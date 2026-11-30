@@ -1,60 +1,49 @@
-# Native bindings in WPF
+# Native XAML examples
 
-Native uses standard WPF XAML compilation. WXSG prepares selected pages and
-generates typed binding factories at build time. Unselected pages use stock WPF.
+Use the [source preview guide](NativeDevelopment.md#try-the-native-preview) to
+install the package and opt in a page. The [README](../README.md#use-a-typed-binding)
+shows the view and view model. Everything below uses a selected Native page
+with a declared `x:DataType`.
 
-## Enable a project
-
-Build a local package using the [Windows instructions](NativeDevelopment.md).
-In a C# WPF project, reference it and opt in a view:
-
-```xml
-<PropertyGroup>
-  <UseWPF>true</UseWPF>
-  <WpfXsgEnabled>true</WpfXsgEnabled>
-  <WpfXsgBackend>Native</WpfXsgBackend>
-  <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
-  <WpfXsgValidateBindings>true</WpfXsgValidateBindings>
-</PropertyGroup>
-<ItemGroup>
-  <PackageReference Include="XamlToCSharpGenerator.Generator.WPF"
-                    Version="0.1.86" PrivateAssets="all" />
-  <Page Update="Views/CheckoutView.xaml" WpfXsgCompile="true" />
-</ItemGroup>
-```
-
-Point restore at the local feed containing that package version. Set the view's
-DataContext in the usual WPF way and give WXSG its declared type:
+## Common bindings
 
 ```xml
-<UserControl x:Class="Example.Views.CheckoutView"
-             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:vm="clr-namespace:Example.ViewModels"
-             xmlns:wx="urn:wxsg"
-             x:DataType="vm:CheckoutViewModel">
-  <TextBlock Text="{wx:Bind EditorTitle}" />
-</UserControl>
+<TextBlock Text="{wx:Bind EditorTitle}" />
+<TextBox Text="{wx:Bind SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+<Button Command="{wx:Bind SaveCommand}" Content="Save" />
+<TextBlock Text="No items" Visibility="{wx:Visible IsEmpty}" />
 ```
 
-With validation enabled, WXSG can also check an ordinary `{Binding EditorTitle}`
-under a declared type while leaving its execution to WPF. Use ordinary WPF
-bindings where a source or target is resolved dynamically.
+Use `wx:Expression` for short view-only logic. A single-quoted XML attribute
+lets the expression use normal C# string literals.
 
-## Native resource dictionaries
+```xml
+<TextBlock Text='{wx:Expression IsBusy ? "Loading…" : "Ready"}' />
+```
 
-Opt in each resource dictionary using `WpfXsgCompile`. Declare the data type
-locally on supported templates and typed styles. WPF still loads the resource
-dictionary and resolves resource keys and component URIs.
+Keep ordinary `Binding` for dynamic paths and sources. To ask WXSG to check
+ordinary bindings on selected typed pages, set
+`<WpfXsgValidateBindings>true</WpfXsgValidateBindings>`.
 
-## Typed Style read bindings
+## Templates and dictionaries
 
-A typed Style needs its own `x:DataType` and a static `TargetType`. Ordinary
-bindings in supported read positions can be validated. The package smoke
-fixture under `tests/NativePackageSmoke` shows typed styles and triggers.
+Declare `x:DataType` on the template for the item it displays.
 
-## Declare namespaces once
+```xml
+<DataTemplate x:DataType="vm:CheckoutRow">
+    <TextBlock Text="{wx:Bind ItemName}" />
+</DataTemplate>
+```
 
-Selected pages can use assembly namespace mappings to share XML namespace
-declarations. The project under `tests/NativePackageSmoke` shows scoped Native
-markup alongside a conventional WPF page.
+Opt a standalone resource dictionary in with its own `WpfXsgCompile` item.
+A typed style also needs a static `TargetType`. For a larger working example
+with styles, resources, and bindings, see
+[`tests/NativePackageSmoke`](../tests/NativePackageSmoke).
+
+## When a binding fails
+
+- Check that the file is opted in with `WpfXsgCompile="true"`.
+- Check that the declared `x:DataType` matches the view or template's actual
+  `DataContext`.
+- Rebuild after changing compiled binding paths in XAML Hot Reload. The live
+  preview can use an ordinary binding until the next build.

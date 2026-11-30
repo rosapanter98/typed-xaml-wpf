@@ -4,31 +4,50 @@ on:
   pull_request:
   push:
     branches:
-      - master
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+env:
+  DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: 'false'
+
 jobs:
-  wpf-sample-regressions:
+  sourcegen-samples:
+    name: SourceGen sample regressions
     runs-on: windows-latest
-
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-          submodules: true
+          submodules: recursive
+          persist-credentials: false
 
-      - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 10.0.200
+          dotnet-version: '10.0.4xx'
 
-      - name: Prepare Local Package Feed
-        run: New-Item -ItemType Directory -Force -Path artifacts/local-packages | Out-Null
+      - name: Restore the source projects
+        run: dotnet restore src/wxsg.slnx
 
-      - name: Restore
-        run: cd .\src && dotnet restore
+      - name: Test SourceGen samples
+        run: dotnet run --project tests/Wxsg.Tests/Wxsg.Tests.csproj
 
-      - name: Run WPF Sample Regression Tests
-        run: cd .\tests\Wxsg.Tests\ && dotnet run
+  native-package:
+    name: Native package regressions
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.4xx'
+
+      - name: Test the Native package
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-Native.ps1 -OutputRoot $output

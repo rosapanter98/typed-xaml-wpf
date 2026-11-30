@@ -81,6 +81,12 @@ short-lived publishing key.
 Run the `publish-nuget.yml` workflow with publishing
 disabled to build, test, and download an archive for inspection. To publish,
 run the workflow from the matching version tag on `main` with the publish
-option enabled. Once NuGet lists the version, create a matching GitHub
-Release with release notes. Clone release tags with `--recurse-submodules`
-to fetch the pinned compiler.
+option enabled. Use GitHub CLI to select the tag:
+
+```powershell
+gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref v0.1.0-preview.1 -f publish=true
+```
+
+Once NuGet lists the version, create a matching GitHub Release with release
+notes. Clone release tags with `--recurse-submodules` to fetch the pinned
+compiler.

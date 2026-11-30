@@ -1,0 +1,120 @@
+name: Publish TypedXaml.Wpf
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the package for the selected release tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    outputs:
+      archive: ${{ steps.verify.outputs.archive-name }}
+      sha256: ${{ steps.verify.outputs.sha256 }}
+      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.4xx'
+
+      - name: Build and verify the package
+        id: verify
+        shell: pwsh
+        env:
+          PUBLISH_REQUESTED: ${{ inputs.publish }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $project = 'src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj'
+          $version = dotnet msbuild $project -getProperty:PackageVersion
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
+              throw 'Could not determine the package version.'
+          }
+          if ($env:PUBLISH_REQUESTED -eq 'true') {
+              if ($env:GITHUB_REF -cne "refs/tags/v$version") {
+                  throw "Select the release tag v$version when publishing."
+              }
+              git merge-base --is-ancestor $env:GITHUB_SHA refs/remotes/origin/main
+              if ($LASTEXITCODE -ne 0) {
+                  throw 'The release tag must point to a commit on main.'
+              }
+          }
+
+          $output = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-Native.ps1 -OutputRoot $output
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if (-not $result.Passed -or $result.PackageId -cne 'TypedXaml.Wpf' -or $result.PackageVersion -cne $version) {
+              throw 'Verification did not produce the expected TypedXaml.Wpf package.'
+          }
+          $archive = Join-Path $output "feed/TypedXaml.Wpf.$version.nupkg"
+          if ((Get-FileHash -LiteralPath $archive).Hash -cne $result.PackageSHA256) {
+              throw 'The package hash differs from the verified archive.'
+          }
+          "archive-path=$archive" >> $env:GITHUB_OUTPUT
+          "archive-name=$([IO.Path]::GetFileName($archive))" >> $env:GITHUB_OUTPUT
+          "sha256=$($result.PackageSHA256)" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: artifact
+        with:
+          name: typed-xaml-wpf-${{ github.run_attempt }}
+          path: ${{ steps.verify.outputs.archive-path }}
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    if: inputs.publish && github.repository == 'rosapanter98/typed-xaml-wpf'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          path: package
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.4xx'
+
+      - name: Check the package before signing in
+        shell: pwsh
+        env:
+          PACKAGE_FILE: ${{ needs.verify.outputs.archive }}
+          PACKAGE_HASH: ${{ needs.verify.outputs.sha256 }}
+          NUGET_USER: ${{ vars.NUGET_USER }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:NUGET_USER) {
+              throw 'Set the NUGET_USER repository variable to your NuGet.org username.'
+          }
+          $archive = Join-Path package $env:PACKAGE_FILE
+          if ((Get-FileHash -LiteralPath $archive).Hash -cne $env:PACKAGE_HASH) {
+              throw 'The downloaded package does not match the verified archive.'
+          }
+
+      - name: Sign in to NuGet with Trusted Publishing
+        id: nuget
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      - name: Publish the verified package
+        shell: pwsh
+        env:
+          PACKAGE_FILE: ${{ needs.verify.outputs.archive }}
+          NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet nuget push (Join-Path package $env:PACKAGE_FILE) --source https://api.nuget.org/v3/index.json
+          exit $LASTEXITCODE

@@ -1,5 +1,8 @@
 <Project>
   <PropertyGroup>
+    <WxsgPackageId Condition="'$(WxsgPackageId)' == ''">TypedXaml.Wpf</WxsgPackageId>
+    <WxsgReleaseVersion>0.1.0-preview.1</WxsgReleaseVersion>
+
     <!-- Disable Roslyn/style analyzers for wxsg subtree to avoid StyleCop errors during local builds -->
     <RunAnalyzersDuringBuild>false</RunAnalyzersDuringBuild>
     <RunAnalyzersDuringLiveAnalysis>false</RunAnalyzersDuringLiveAnalysis>

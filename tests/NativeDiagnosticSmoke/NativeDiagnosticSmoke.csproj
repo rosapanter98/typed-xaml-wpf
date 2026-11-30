@@ -18,7 +18,7 @@
     <DiagnosticCase Condition="'$(DiagnosticCase)' == ''">Valid</DiagnosticCase>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="XamlToCSharpGenerator.Generator.WPF" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+    <PackageReference Include="$(WxsgPackageId)" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
     <Compile Remove="View.xaml.cs" Condition="'$(DiagnosticCase)' == 'Builtin'" />
     <Page Include="View.xaml" WpfXsgCompile="true" Condition="'$(DiagnosticCase)' != 'Builtin' and '$(DiagnosticCase)' != 'Linked'" />
     <Page Include="$(DiagnosticLinkedFile)" Link="Views/LinkedView.xaml" TargetPath="Views/LinkedView.xaml" WpfXsgCompile="true" Condition="'$(DiagnosticCase)' == 'Linked'" />

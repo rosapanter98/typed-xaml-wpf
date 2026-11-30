@@ -21,6 +21,8 @@ if ($verified.Passed -ne $true -or $verified.SmokeResult -cne 'Native package sm
     throw 'VerificationRoot must be a successful Test-Native run.'
 }
 $version = [string]$verified.PackageVersion
+. (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+$packageId = Get-WxsgVerifiedPackageId $verified
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid verified package version.' }
 $archive = [IO.Path]::GetFullPath([string]$verified.PackagePath)
 $packages = [IO.Path]::GetFullPath([string]$verified.IsolatedPackages)
@@ -32,8 +34,8 @@ foreach ($path in @($archive,$packages,$feed,$config)) {
         throw 'Archive, package cache and feed must belong to VerificationRoot.'
     }
 }
-$packageRoot = Join-Path $packages "xamltocsharpgenerator.generator.wpf/$($version.ToLowerInvariant())"
-$cachedArchive = Join-Path $packageRoot "xamltocsharpgenerator.generator.wpf.$($version.ToLowerInvariant()).nupkg"
+$packageRoot = Join-Path $packages "$packageId/$($version.ToLowerInvariant())"
+$cachedArchive = Join-Path $packageRoot "$packageId.$($version.ToLowerInvariant()).nupkg"
 $packageHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 if ($packageHash -cne $verified.PackageSHA256 -or -not (Test-Path -LiteralPath $cachedArchive) -or
     (Get-FileHash -LiteralPath $cachedArchive -Algorithm SHA256).Hash -cne $packageHash) {
@@ -140,7 +142,7 @@ function Build-Phase([string]$Name,[ValidateSet('Auto','ForcedIL','BarePath')][s
     $capture = Join-Path $OutputRoot ($Name+'.capture.txt')
     $captureStock = @($result.Phases | Where-Object Mode -eq $Mode).Count -eq 0
     $stockRoot = Join-Path $OutputRoot ($Name+'.stock')
-    $buildProperties = @("-p:WxsgPackageVersion=$version","-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config",
+    $buildProperties = @("-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config",
         "-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=',
         '-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false','-p:UseSharedCompilation=false','-nr:false','-m:1',
         "-p:CustomAfterMicrosoftCommonTargets=$captureTargets","-p:WxsgR2RCapturePath=$capture")

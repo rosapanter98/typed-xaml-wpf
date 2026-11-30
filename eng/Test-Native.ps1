@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$OutputRoot,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$')]
-    [string]$PackageVersion = '0.1.59',
+    [string]$PackageVersion,
     [string]$ExistingPackage,
     [switch]$IncludeNonUiRoots,
     [switch]$IncludePresenters,
@@ -18,8 +18,28 @@ if (-not (Test-Path -LiteralPath (Join-Path $repo 'external/XamlToCSharpGenerato
 if (-not [IO.Path]::IsPathFullyQualified($OutputRoot)) { throw 'OutputRoot must be an absolute path.' }
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 if (Test-Path -LiteralPath $OutputRoot) { throw 'Use a fresh OutputRoot; previous outputs are never overwritten.' }
+[xml]$metadata = Get-Content -LiteralPath (Join-Path $repo 'Directory.Build.props') -Raw
+$packageId = $metadata.SelectSingleNode('/Project/PropertyGroup/WxsgPackageId').InnerText
 if ($ExistingPackage) {
     $ExistingPackage = (Resolve-Path -LiteralPath $ExistingPackage).Path
+    $zip = [IO.Compression.ZipFile]::OpenRead($ExistingPackage)
+    try {
+        $entries = @($zip.Entries | Where-Object { $_.FullName -match '^[^/]+\.nuspec$' })
+        if ($entries.Count -ne 1) { throw 'Expected one NuGet package manifest.' }
+        $reader = [IO.StreamReader]::new($entries[0].Open())
+        try { [xml]$spec = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        $packageId = [string]$spec.package.metadata.id
+        $archiveVersion = [string]$spec.package.metadata.version
+        if ($packageId -notin ($metadata.SelectSingleNode('/Project/PropertyGroup/WxsgPackageId').InnerText), 'Wxsg.Wpf', 'XamlToCSharpGenerator.Generator.WPF') {
+            throw 'Expected a WXSG package.'
+        }
+        if ($PackageVersion -and $PackageVersion -ine $archiveVersion) {
+            throw 'The requested version does not match the package manifest.'
+        }
+        $PackageVersion = $archiveVersion
+    } finally { $zip.Dispose() }
+} elseif (-not $PackageVersion) {
+    $PackageVersion = [string]$metadata.Project.PropertyGroup.WxsgReleaseVersion
 }
 New-Item -ItemType Directory -Path $OutputRoot | Out-Null
 $feed = Join-Path $OutputRoot 'feed'
@@ -27,9 +47,9 @@ $packages = Join-Path $OutputRoot 'packages'
 $temp = Join-Path $OutputRoot 'tmp'
 $cliHome = Join-Path $OutputRoot 'dotnet-home'
 New-Item -ItemType Directory -Path $feed,$packages,$temp,$cliHome | Out-Null
-$archive = Join-Path $feed ("XamlToCSharpGenerator.Generator.WPF.$PackageVersion.nupkg")
+$archive = Join-Path $feed "$packageId.$PackageVersion.nupkg"
 $repoConfig = Join-Path $repo 'NuGet.Config'
-$common = @('-p:DisableGitVersionTask=true', "-p:RestorePackagesPath=$packages",
+$common = @("-p:WxsgPackageId=$packageId", "-p:RestorePackagesPath=$packages",
     '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=',
     '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false', '--verbosity', 'quiet')
 function Run-DotNet([string]$Step, [string[]]$Arguments) {
@@ -70,7 +90,7 @@ try {
     } else {
         Run-DotNet 'pack' (@('pack', 'src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj',
             '-c', 'Release', '--artifacts-path', (Join-Path $OutputRoot 'pack'), '-o', $feed,
-            "-p:Version=$PackageVersion", "-p:PackageVersion=$PackageVersion", '-p:PackageLicenseExpression=MIT', "-p:RestoreConfigFile=$repoConfig") + $common)
+            "-p:Version=$PackageVersion", "-p:PackageVersion=$PackageVersion", "-p:RestoreConfigFile=$repoConfig") + $common)
     }
     if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'The requested local package was not produced.' }
     $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
@@ -93,7 +113,8 @@ try {
     }
 
     # A separate consumer feed admits this package only from the freshly built/copied archive.
-    [xml]$consumer = '<configuration><packageSources><clear /></packageSources><fallbackPackageFolders><clear /></fallbackPackageFolders><packageSourceMapping><packageSource key="local"><package pattern="XamlToCSharpGenerator.Generator.WPF" /></packageSource><packageSource key="nuget.org"><package pattern="*" /></packageSource></packageSourceMapping></configuration>'
+    [xml]$consumer = '<configuration><packageSources><clear /></packageSources><fallbackPackageFolders><clear /></fallbackPackageFolders><packageSourceMapping><packageSource key="local"><package pattern="" /></packageSource><packageSource key="nuget.org"><package pattern="*" /></packageSource></packageSourceMapping></configuration>'
+    $consumer.configuration.packageSourceMapping.packageSource[0].package.SetAttribute('pattern', $packageId)
     Add-Source $consumer 'local' $feed
     Add-Source $consumer 'nuget.org' 'https://api.nuget.org/v3/index.json'
     $consumerConfig = Join-Path $OutputRoot 'Consumer.NuGet.Config'
@@ -131,7 +152,7 @@ try {
     }
     $assetsPath = Join-Path $smokeArtifacts 'obj/NativePackageSmoke/project.assets.json'
     $assets = Get-Content -LiteralPath $assetsPath -Raw | ConvertFrom-Json
-    if ($assets.libraries.PSObject.Properties.Name -notcontains "XamlToCSharpGenerator.Generator.WPF/$PackageVersion") {
+    if ($assets.libraries.PSObject.Properties.Name -notcontains "$packageId/$PackageVersion") {
         throw 'The smoke test did not resolve the requested package version.'
     }
     if (@($assets.packageFolders.PSObject.Properties.Name).Count -ne 1 -or
@@ -152,8 +173,8 @@ try {
                 '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $rootArtifacts,
                 "-p:TestNativeRoot=$nativeRoot", "-p:WxsgPackageVersion=$PackageVersion", "-p:RestoreConfigFile=$consumerConfig") + $common)
             $rootAssets = Get-Content -LiteralPath (Join-Path $rootArtifacts 'obj/NativeNonUiRootSmoke/project.assets.json') -Raw | ConvertFrom-Json
-            $hasCompiler = @($rootAssets.libraries.PSObject.Properties.Name | Where-Object { $_ -like 'XamlToCSharpGenerator.Generator.WPF/*' })
-            if (($variant -eq 'native' -and ($hasCompiler.Count -ne 1 -or $hasCompiler[0] -cne "XamlToCSharpGenerator.Generator.WPF/$PackageVersion")) -or
+            $hasCompiler = @($rootAssets.libraries.PSObject.Properties.Name | Where-Object { $_ -like "$packageId/*" })
+            if (($variant -eq 'native' -and ($hasCompiler.Count -ne 1 -or $hasCompiler[0] -cne "$packageId/$PackageVersion")) -or
                 ($variant -eq 'stock' -and $hasCompiler.Count -ne 0)) {
                 throw "The $variant non-UI root test resolved unexpected compiler packages."
             }
@@ -191,8 +212,8 @@ try {
                 '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $presenterArtifacts,
                 "-p:TestNativePresenter=$nativePresenter", "-p:WxsgPackageVersion=$PackageVersion", "-p:RestoreConfigFile=$consumerConfig") + $common)
             $presenterAssets = Get-Content -LiteralPath (Join-Path $presenterArtifacts 'obj/NativePresenterContextSmoke/project.assets.json') -Raw | ConvertFrom-Json
-            $hasCompiler = @($presenterAssets.libraries.PSObject.Properties.Name | Where-Object { $_ -like 'XamlToCSharpGenerator.Generator.WPF/*' })
-            if (($variant -eq 'native' -and ($hasCompiler.Count -ne 1 -or $hasCompiler[0] -cne "XamlToCSharpGenerator.Generator.WPF/$PackageVersion")) -or
+            $hasCompiler = @($presenterAssets.libraries.PSObject.Properties.Name | Where-Object { $_ -like "$packageId/*" })
+            if (($variant -eq 'native' -and ($hasCompiler.Count -ne 1 -or $hasCompiler[0] -cne "$packageId/$PackageVersion")) -or
                 ($variant -eq 'stock' -and $hasCompiler.Count -ne 0)) {
                 throw "The $variant presenter test resolved unexpected compiler packages."
             }
@@ -236,8 +257,8 @@ try {
             '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $elementArtifacts,
             "--configfile", $consumerConfig, "-p:WxsgPackageVersion=$PackageVersion") + $common)
         $elementAssets = Get-Content -LiteralPath (Join-Path $elementArtifacts 'obj/NativeElementSourceProbe/project.assets.json') -Raw | ConvertFrom-Json
-        $elementPackages = @($elementAssets.libraries.PSObject.Properties.Name | Where-Object { $_ -like 'XamlToCSharpGenerator.Generator.WPF/*' })
-        if ($elementPackages.Count -ne 1 -or $elementPackages[0] -cne "XamlToCSharpGenerator.Generator.WPF/$PackageVersion") {
+        $elementPackages = @($elementAssets.libraries.PSObject.Properties.Name | Where-Object { $_ -like "$packageId/*" })
+        if ($elementPackages.Count -ne 1 -or $elementPackages[0] -cne "$packageId/$PackageVersion") {
             throw 'The named-source fixture resolved an unexpected compiler package.'
         }
         . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
@@ -311,7 +332,7 @@ try {
         $compilerFolderPublish = [pscustomobject]@{ Passed=$true; Directory=$compilerPublish; PreparedPages=$output.SelectNodes('/NativeOutputs/Page').Count; BindingSources=$output.SelectNodes('/NativeOutputs/Source').Count }
     }
     [pscustomobject]@{
-        Passed = $true; PackageVersion = $PackageVersion; PackagePath = $archive
+        Passed = $true; PackageId = $packageId; PackageVersion = $PackageVersion; PackagePath = $archive
         PackageSHA256 = $archiveHash; NativeTests = $testCount; NativePassed = $passedCount; NativeSkipped = $skippedCount
         SmokeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-smoke.log') -Raw).Trim()
         BackgroundNotificationResult = $backgroundResult

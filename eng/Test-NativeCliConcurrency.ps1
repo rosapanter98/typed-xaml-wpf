@@ -21,6 +21,8 @@ $verified = Get-Content -LiteralPath (Join-Path $VerificationRoot 'result.json')
 if ($verified.Passed -ne $true -or $verified.Published -ne $false -or
     $verified.SmokeResult -cne 'Native package smoke: 12 checks passed.') { throw 'A successful Test-Native run is required.' }
 $version = [string]$verified.PackageVersion
+. (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+$packageId = Get-WxsgVerifiedPackageId $verified
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid package version.' }
 $archive = [IO.Path]::GetFullPath([string]$verified.PackagePath)
 $packages = [IO.Path]::GetFullPath([string]$verified.IsolatedPackages)
@@ -30,7 +32,7 @@ foreach ($path in @($archive,$packages,$config,$feed)) {
     if (-not $path.StartsWith($VerificationRoot + '\',[StringComparison]::OrdinalIgnoreCase) -or
         -not (Test-Path -LiteralPath $path)) { throw 'Verified package inputs must belong to VerificationRoot.' }
 }
-$cached = Join-Path $packages "xamltocsharpgenerator.generator.wpf/$($version.ToLowerInvariant())/xamltocsharpgenerator.generator.wpf.$($version.ToLowerInvariant()).nupkg"
+$cached = Join-Path $packages "$packageId/$($version.ToLowerInvariant())/$packageId.$($version.ToLowerInvariant()).nupkg"
 foreach ($path in @($archive,$cached)) {
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $verified.PackageSHA256) { throw 'Exact verified archive required.' }
 }
@@ -233,7 +235,7 @@ try {
     $borrowed += @($captured.SelectNodes('/NativeCompilation/*/Item') | ForEach-Object { $_.GetAttribute('Path') })
     $protected=@(Snapshot-Files $borrowed)
     $arguments=@('build',(Join-Path $generatorRoot 'NativeInterruptionGenerator.csproj'),'-f','net8.0','-c','Release',
-        '--artifacts-path',(Join-Path $OutputRoot 'generator'),'--verbosity','quiet','-p:DisableGitVersionTask=true',
+        '--artifacts-path',(Join-Path $OutputRoot 'generator'),'--verbosity','quiet',
         "-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=',
         '-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false')
     & $dotnet @arguments *> (Join-Path $OutputRoot 'build-generator.log')

@@ -18,7 +18,7 @@
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="XamlToCSharpGenerator.Generator.WPF" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+    <PackageReference Include="$(WxsgPackageId)" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
     <Page Include="ColumnView.xaml" WpfXsgCompile="true" />
   </ItemGroup>
   <Target Name="RequireWxsgPackageVersion" BeforeTargets="CollectPackageReferences;PrepareForBuild">

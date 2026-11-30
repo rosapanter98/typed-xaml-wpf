@@ -18,7 +18,7 @@
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
   </PropertyGroup>
   <ItemGroup Condition="'$(TestNativeRoot)' == 'true'">
-    <PackageReference Include="XamlToCSharpGenerator.Generator.WPF"
+    <PackageReference Include="$(WxsgPackageId)"
                       Version="$(WxsgPackageVersion)" PrivateAssets="all" />
     <Page Include="Native.xaml" Link="PlainRoot.xaml" WpfXsgCompile="true" />
   </ItemGroup>

@@ -25,6 +25,8 @@ if ($verified.Passed -ne $true -or $verified.Published -ne $false -or $verified.
     throw 'VerificationRoot must contain a successful eng/Test-Native.ps1 result.'
 }
 $version = [string]$verified.PackageVersion
+. (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+$packageId = Get-WxsgVerifiedPackageId $verified
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid verified package version.' }
 $archive = [IO.Path]::GetFullPath([string]$verified.PackagePath)
 $packages = [IO.Path]::GetFullPath([string]$verified.IsolatedPackages)
@@ -36,7 +38,6 @@ foreach ($path in @($archive, $packages, $config, $feed)) {
 }
 $packageHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 if ($packageHash -cne [string]$verified.PackageSHA256) { throw 'The verified package archive hash changed.' }
-$packageId = 'xamltocsharpgenerator.generator.wpf'
 $cachedArchive = Join-Path $packages "$packageId/$($version.ToLowerInvariant())/$packageId.$($version.ToLowerInvariant()).nupkg"
 if (-not (Test-Path -LiteralPath $cachedArchive) -or
     (Get-FileHash -LiteralPath $cachedArchive -Algorithm SHA256).Hash -cne $packageHash) {

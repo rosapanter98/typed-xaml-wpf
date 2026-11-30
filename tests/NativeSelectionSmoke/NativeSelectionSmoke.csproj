@@ -20,7 +20,7 @@
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="XamlToCSharpGenerator.Generator.WPF"
+    <PackageReference Include="$(WxsgPackageId)"
                       Version="$(WxsgPackageVersion)" PrivateAssets="all" />
     <Page Include="View.xaml" WpfXsgCompile="true" />
   </ItemGroup>

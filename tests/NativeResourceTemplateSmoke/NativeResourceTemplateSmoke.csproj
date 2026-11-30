@@ -17,7 +17,7 @@
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="XamlToCSharpGenerator.Generator.WPF" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+    <PackageReference Include="$(WxsgPackageId)" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
     <Page Include="Host.xaml" WpfXsgCompile="false" />
     <Page Include="First\Rows.xaml" WpfXsgCompile="true" />
     <Page Include="Second\Rows.xaml" WpfXsgCompile="true" />

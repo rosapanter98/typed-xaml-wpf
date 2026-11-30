@@ -3,22 +3,22 @@
 Use the [source preview guide](NativeDevelopment.md#try-the-native-preview) to
 install the package and opt in a page. The [README](../README.md#use-a-typed-binding)
 shows the view and view model. Everything below uses a selected Native page
-with a declared `x:DataType`.
+with a declared `x:DataType` and `xmlns:tx="urn:wxsg"`.
 
 ## Common bindings
 
 ```xml
-<TextBlock Text="{wx:Bind EditorTitle}" />
-<TextBox Text="{wx:Bind SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-<Button Command="{wx:Bind SaveCommand}" Content="Save" />
-<TextBlock Text="No items" Visibility="{wx:Visible IsEmpty}" />
+<TextBlock Text="{tx:Bind EditorTitle}" />
+<TextBox Text="{tx:Bind SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+<Button Command="{tx:Bind SaveCommand}" Content="Save" />
+<TextBlock Text="No items" Visibility="{tx:Visible IsEmpty}" />
 ```
 
 Use `wx:Expression` for short view-only logic. A single-quoted XML attribute
 lets the expression use normal C# string literals.
 
 ```xml
-<TextBlock Text='{wx:Expression IsBusy ? "Loading…" : "Ready"}' />
+<TextBlock Text='{tx:Expression IsBusy ? "Loading…" : "Ready"}' />
 ```
 
 Keep ordinary `Binding` for dynamic paths and sources. To ask WXSG to check
@@ -31,7 +31,7 @@ Declare `x:DataType` on the template for the item it displays.
 
 ```xml
 <DataTemplate x:DataType="vm:CheckoutRow">
-    <TextBlock Text="{wx:Bind ItemName}" />
+    <TextBlock Text="{tx:Bind ItemName}" />
 </DataTemplate>
 ```
 

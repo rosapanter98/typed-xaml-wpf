@@ -29,6 +29,8 @@ if ($verified.Passed -ne $true -or $verified.SmokeResult -cne 'Native package sm
     throw 'VerificationRoot must be a successful Test-Native run.'
 }
 $version = [string]$verified.PackageVersion
+. (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+$packageId = Get-WxsgVerifiedPackageId $verified
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid verified package version.' }
 $archive = [IO.Path]::GetFullPath([string]$verified.PackagePath)
 $packages = [IO.Path]::GetFullPath([string]$verified.IsolatedPackages)
@@ -41,7 +43,7 @@ foreach ($path in @($archive,$packages,$feed,$config)) {
     }
 }
 $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
-$cached = Join-Path $packages "xamltocsharpgenerator.generator.wpf/$($version.ToLowerInvariant())/xamltocsharpgenerator.generator.wpf.$($version.ToLowerInvariant()).nupkg"
+$cached = Join-Path $packages "$packageId/$($version.ToLowerInvariant())/$packageId.$($version.ToLowerInvariant()).nupkg"
 if ($hash -cne $verified.PackageSHA256 -or -not (Test-Path -LiteralPath $cached) -or
     (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $hash) { throw 'Exact verified package archive required.' }
 $fixture = Join-Path $repo 'tests/NativeResourceTemplateSmoke'
@@ -77,7 +79,7 @@ try {
     $styleContextsFlag = if ($IncludeStyleContexts) { 'true' } else { 'false' }
     $styleBindingsFlag = if ($IncludeStyleBindings) { 'true' } else { 'false' }
     Run-DotNet 'build' @('build',(Join-Path $fixture 'NativeResourceTemplateSmoke.csproj'),'-c','Release','-f','net10.0-windows',
-        '--artifacts-path',$artifacts,"-p:WxsgPackageVersion=$version","-p:TestClasslessExpressions=$expressionFlag","-p:TestClasslessVisibility=$visibilityFlag","-p:TestClasslessFormatting=$formattingFlag","-p:TestClasslessOneTime=$oneTimeFlag","-p:TestClasslessStyles=$stylesFlag","-p:TestClasslessStyleContexts=$styleContextsFlag","-p:TestClasslessStyleBindings=$styleBindingsFlag","-p:RestorePackagesPath=$packages",
+        '--artifacts-path',$artifacts,"-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:TestClasslessExpressions=$expressionFlag","-p:TestClasslessVisibility=$visibilityFlag","-p:TestClasslessFormatting=$formattingFlag","-p:TestClasslessOneTime=$oneTimeFlag","-p:TestClasslessStyles=$stylesFlag","-p:TestClasslessStyleContexts=$styleContextsFlag","-p:TestClasslessStyleBindings=$styleBindingsFlag","-p:RestorePackagesPath=$packages",
         "-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=',
         '-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false','--verbosity','quiet')
     $runtimeArguments = @((Join-Path $artifacts 'bin/NativeResourceTemplateSmoke/release/NativeResourceTemplateSmoke.dll'))

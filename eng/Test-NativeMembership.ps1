@@ -25,6 +25,8 @@ if ($verified.Passed -ne $true -or $verified.Published -ne $false -or $verified.
     throw 'VerificationRoot must contain a successful eng/Test-Native.ps1 result.'
 }
 $version = [string]$verified.PackageVersion
+. (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+$packageId = Get-WxsgVerifiedPackageId $verified
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid verified package version.' }
 $archive = [IO.Path]::GetFullPath([string]$verified.PackagePath)
 $packages = [IO.Path]::GetFullPath([string]$verified.IsolatedPackages)
@@ -36,7 +38,6 @@ foreach ($path in @($archive, $packages, $config, $feed)) {
 }
 $packageHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 if ($packageHash -cne [string]$verified.PackageSHA256) { throw 'The verified package archive hash changed.' }
-$packageId = 'xamltocsharpgenerator.generator.wpf'
 $cachedArchive = Join-Path $packages "$packageId/$($version.ToLowerInvariant())/$packageId.$($version.ToLowerInvariant()).nupkg"
 if (-not (Test-Path -LiteralPath $cachedArchive) -or
     (Get-FileHash -LiteralPath $cachedArchive -Algorithm SHA256).Hash -cne $packageHash) {
@@ -149,7 +150,7 @@ function Native-Snapshot([string[]]$Selected) {
 }
 function Build-Phase([string]$Name, [string[]]$Selected, [string]$ExtraKey = '', [bool]$Restore = $false, [bool]$Reuse = $false) {
     $arguments = @('build', $project, '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $artifacts,
-        "-p:WxsgPackageVersion=$version", "-p:RestorePackagesPath=$packages", "-p:RestoreConfigFile=$config",
+        "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId", "-p:RestorePackagesPath=$packages", "-p:RestoreConfigFile=$config",
         "-p:RestoreSources=$feed", '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=',
         '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false', '--verbosity', 'diagnostic')
     if (-not $Restore) { $arguments += '--no-restore' }
@@ -219,7 +220,7 @@ try {
     $nativeOriginal = [IO.File]::ReadAllText($nativePath)
     $baseline = Build-Phase '01-baseline' @('SelectedView.xaml','Resources.xaml') -Restore $true
     $assets = Get-Content -LiteralPath (Join-Path $artifacts 'obj/NativePackageSmoke/project.assets.json') -Raw | ConvertFrom-Json
-    if ($assets.libraries.PSObject.Properties.Name -notcontains "XamlToCSharpGenerator.Generator.WPF/$version" -or
+    if ($assets.libraries.PSObject.Properties.Name -notcontains "$packageId/$version" -or
         @($assets.packageFolders.PSObject.Properties.Name).Count -ne 1 -or
         [IO.Path]::GetFullPath(@($assets.packageFolders.PSObject.Properties.Name)[0]).TrimEnd('\','/') -ine $packages.TrimEnd('\','/')) { throw 'Unexpected package version or fallback cache.' }
 

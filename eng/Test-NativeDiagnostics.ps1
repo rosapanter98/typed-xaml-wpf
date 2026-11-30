@@ -26,6 +26,8 @@ if ($verified.Passed -ne $true -or $verified.Published -ne $false -or $verified.
     throw 'VerificationRoot must contain a successful eng/Test-Native.ps1 result.'
 }
 $version = [string]$verified.PackageVersion
+. (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+$packageId = Get-WxsgVerifiedPackageId $verified
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid verified package version.' }
 $archive = [IO.Path]::GetFullPath([string]$verified.PackagePath)
 $packages = [IO.Path]::GetFullPath([string]$verified.IsolatedPackages)
@@ -37,7 +39,6 @@ foreach ($path in @($archive, $packages, $config, $feed)) {
 }
 $packageHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 if ($packageHash -cne [string]$verified.PackageSHA256) { throw 'The verified package archive hash changed.' }
-$packageId = 'xamltocsharpgenerator.generator.wpf'
 $cachedArchive = Join-Path $packages "$packageId/$($version.ToLowerInvariant())/$packageId.$($version.ToLowerInvariant()).nupkg"
 if (-not (Test-Path -LiteralPath $cachedArchive) -or
     (Get-FileHash -LiteralPath $cachedArchive -Algorithm SHA256).Hash -cne $packageHash) {
@@ -123,7 +124,7 @@ function Run-Route($Case,[bool]$Map,[string]$CaseRoot,[string]$Project,[string]$
     $name = $Case.Name + $(if ($Map) { '-mapped' } else { '-stock' }); $json = Join-Path $CaseRoot ($name + '.json')
     $artifacts = Join-Path $CaseRoot 'artifacts'
     $arguments = @('build',$Project,'-c','Release','-f','net10.0-windows','--artifacts-path',$artifacts,'--disable-build-servers','-m:1','-nr:false','-p:UseSharedCompilation=false',
-        "-p:WxsgPackageVersion=$version","-p:DiagnosticCase=$($Case.Select)","-p:DiagnosticLinkedFile=$LinkedFile","-p:WpfXsgMapDiagnostics=$($Map.ToString().ToLowerInvariant())",
+        "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:DiagnosticCase=$($Case.Select)","-p:DiagnosticLinkedFile=$LinkedFile","-p:WpfXsgMapDiagnostics=$($Map.ToString().ToLowerInvariant())",
         "-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false',
         "-logger:Wxsg.NativeDiagnosticLogger.DiagnosticLogger,$loggerDll;$json",'--verbosity','diagnostic')
     # Keep restore outside the logged build: dotnet's restore/main logger lifetimes differ.
@@ -131,7 +132,7 @@ function Run-Route($Case,[bool]$Map,[string]$CaseRoot,[string]$Project,[string]$
     if (-not $Map) {
         $restore = Invoke-DotNet ($name + '-restore') @('msbuild',$Project,'-t:Restore','-m:1','-nr:false','-verbosity:minimal',
             '-p:Configuration=Release','-p:TargetFramework=net10.0-windows',"-p:ArtifactsPath=$artifacts",'-p:UseArtifactsOutput=true',
-            "-p:WxsgPackageVersion=$version","-p:DiagnosticCase=$($Case.Select)","-p:DiagnosticLinkedFile=$LinkedFile",'-p:WpfXsgMapDiagnostics=false',
+            "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:DiagnosticCase=$($Case.Select)","-p:DiagnosticLinkedFile=$LinkedFile",'-p:WpfXsgMapDiagnostics=false',
             "-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false')
         if ($restore.ExitCode -ne 0) { throw "Diagnostic fixture restore failed; see $($restore.Log)." }
     }
@@ -159,7 +160,7 @@ try {
     $zip = [IO.Compression.ZipFile]::OpenRead($archive); $payload = @()
     try {
         foreach ($relative in @('buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll','buildTransitive/tasks/net8.0/XamlToCSharpGenerator.Build.Tasks.dll',
-            'buildTransitive/XamlToCSharpGenerator.Build.WPF.Native.targets','buildTransitive/XamlToCSharpGenerator.Generator.WPF.targets')) {
+            'buildTransitive/XamlToCSharpGenerator.Build.WPF.Native.targets',"buildTransitive/$packageId.targets")) {
             $entry = $zip.GetEntry($relative); if (-not $entry) { throw "Missing package entry $relative." }
             $stream = $entry.Open(); $algorithm = [Security.Cryptography.SHA256]::Create()
             try { $hash = [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-','') } finally { $algorithm.Dispose(); $stream.Dispose() }

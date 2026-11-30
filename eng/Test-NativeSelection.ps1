@@ -24,6 +24,8 @@ if ($verified.Passed -ne $true -or $verified.Published -ne $false -or $verified.
     throw 'VerificationRoot must contain a successful eng/Test-Native.ps1 result.'
 }
 $version = [string]$verified.PackageVersion
+. (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+$packageId = Get-WxsgVerifiedPackageId $verified
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid verified package version.' }
 $archive = [IO.Path]::GetFullPath([string]$verified.PackagePath)
 $packages = [IO.Path]::GetFullPath([string]$verified.IsolatedPackages)
@@ -35,7 +37,6 @@ foreach ($path in @($archive, $packages, $config, $feed)) {
 }
 $packageHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 if ($packageHash -cne [string]$verified.PackageSHA256) { throw 'The verified package archive hash changed.' }
-$packageId = 'xamltocsharpgenerator.generator.wpf'
 $cachedArchive = Join-Path $packages "$packageId/$($version.ToLowerInvariant())/$packageId.$($version.ToLowerInvariant()).nupkg"
 if (-not (Test-Path -LiteralPath $cachedArchive) -or
     (Get-FileHash -LiteralPath $cachedArchive -Algorithm SHA256).Hash -cne $packageHash) {
@@ -167,7 +168,7 @@ function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [bool
     $properties = @($xml.SelectNodes('/Project/PropertyGroup/WpfXsgEnabled'))
     if ($properties.Count -ne 1 -or $properties[0].InnerText -ine $Enabled.ToString()) { throw 'Copied project enable setting changed.' }
     $arguments = @('build', $project, '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $artifacts,
-        "-p:WxsgPackageVersion=$version", "-p:RestorePackagesPath=$packages", "-p:RestoreConfigFile=$config",
+        "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId", "-p:RestorePackagesPath=$packages", "-p:RestoreConfigFile=$config",
         "-p:RestoreSources=$feed", '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=',
         '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false', '--verbosity', 'diagnostic')
     if (-not $Restore) { $arguments += '--no-restore' }
@@ -234,7 +235,7 @@ try {
     if (-not $class.Success) { throw 'The maintained view must declare its class.' }
     $null = Build-Phase '01-baseline-typed' $true -Restore $true
     $assets = Get-Content -LiteralPath (Join-Path $artifacts 'obj/NativeSelectionSmoke/project.assets.json') -Raw | ConvertFrom-Json
-    if ($assets.libraries.PSObject.Properties.Name -notcontains "XamlToCSharpGenerator.Generator.WPF/$version" -or
+    if ($assets.libraries.PSObject.Properties.Name -notcontains "$packageId/$version" -or
         @($assets.packageFolders.PSObject.Properties.Name).Count -ne 1 -or
         [IO.Path]::GetFullPath(@($assets.packageFolders.PSObject.Properties.Name)[0]).TrimEnd('\','/') -ine $packages.TrimEnd('\','/')) { throw 'Unexpected package version or fallback cache.' }
     $classic = '<UserControl x:Class="' + $class.Groups[1].Value + '" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><TextBlock x:Name="Caption" Text="{Binding Name, Mode=OneWay}" /></UserControl>'

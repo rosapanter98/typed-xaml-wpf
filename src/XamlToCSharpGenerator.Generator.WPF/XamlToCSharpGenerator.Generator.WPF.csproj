@@ -10,13 +10,16 @@
     <IsPackable>true</IsPackable>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <NoWarn>$(NoWarn);NU5128</NoWarn>
-    <PackageId>XamlToCSharpGenerator.Generator.WPF</PackageId>
+    <PackageId>$(WxsgPackageId)</PackageId>
+    <Version Condition="'$(Version)' == ''">$(WxsgReleaseVersion)</Version>
+    <Title>Typed XAML for WPF</Title>
+    <Authors>rosapanter98</Authors>
+    <Description>Compile-time checked XAML bindings and shorter XAML for WPF.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Version Condition="'$(Version)' == '' and '$(GitVersion_NuGetVersionV2)' != ''">$(GitVersion_NuGetVersionV2)</Version>
-    <Description>WPF XAML source generator (WXSG) — generates typed InitializeComponent from WPF Page items.</Description>
-    <PackageTags>wpf;analyzer;generator;roslyn;xaml</PackageTags>
-    <PackageProjectUrl Condition="'$(PackageProjectUrl)' == ''">https://github.com/lextudio/wxsg</PackageProjectUrl>
-    <RepositoryUrl Condition="'$(RepositoryUrl)' == ''">https://github.com/lextudio/wxsg</RepositoryUrl>
+    <PackageTags>wpf;xaml;compiled-bindings;analyzer;roslyn</PackageTags>
+    <PackageProjectUrl Condition="'$(PackageProjectUrl)' == ''">https://github.com/rosapanter98/typed-xaml-wpf</PackageProjectUrl>
+    <RepositoryUrl Condition="'$(RepositoryUrl)' == ''">https://github.com/rosapanter98/typed-xaml-wpf</RepositoryUrl>
     <RepositoryType Condition="'$(RepositoryType)' == ''">git</RepositoryType>
     <PublishRepositoryUrl Condition="'$(PublishRepositoryUrl)' == ''">true</PublishRepositoryUrl>
   </PropertyGroup>
@@ -31,7 +34,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="GitVersion.MsBuild" Version="6.0.5" PrivateAssets="all" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0" PrivateAssets="all" />
     <PackageReference Include="Microsoft.CodeAnalysis.VisualBasic" Version="5.6.0" PrivateAssets="all" />
   </ItemGroup>
@@ -47,16 +49,16 @@
   <ItemGroup>
     <None Include="..\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.props"
           Pack="true"
-          PackagePath="build\XamlToCSharpGenerator.Generator.WPF.props" />
+          PackagePath="build\$(PackageId).props" />
     <None Include="..\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.targets"
           Pack="true"
-          PackagePath="build\XamlToCSharpGenerator.Generator.WPF.targets" />
+          PackagePath="build\$(PackageId).targets" />
     <None Include="..\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.props"
           Pack="true"
-          PackagePath="buildTransitive\XamlToCSharpGenerator.Generator.WPF.props" />
+          PackagePath="buildTransitive\$(PackageId).props" />
     <None Include="..\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.targets"
           Pack="true"
-          PackagePath="buildTransitive\XamlToCSharpGenerator.Generator.WPF.targets" />
+          PackagePath="buildTransitive\$(PackageId).targets" />
   </ItemGroup>
 
   <ItemGroup>
@@ -69,6 +71,8 @@
   <!-- Include README from wxsg root -->
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)..\..\README.md" Pack="true" PackagePath="README.md" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\LICENSE" Pack="true" PackagePath="\" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\external\XamlToCSharpGenerator\LICENSE" Pack="true" PackagePath="notices/XamlToCSharpGenerator/" />
     <None Include="$(MSBuildThisFileDirectory)..\..\notices\Mono.Cecil-LICENSE.txt" Pack="true" PackagePath="notices/Mono.Cecil-LICENSE.txt" />
     <None Include="$(MSBuildThisFileDirectory)..\..\notices\dotnet-wpf-LICENSE.txt" Pack="true" PackagePath="notices/dotnet-wpf-LICENSE.txt" />
   </ItemGroup>

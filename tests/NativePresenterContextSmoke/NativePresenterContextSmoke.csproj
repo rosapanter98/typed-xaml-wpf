@@ -22,7 +22,7 @@
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
   </PropertyGroup>
   <ItemGroup Condition="'$(TestNativePresenter)' == 'true'">
-    <PackageReference Include="XamlToCSharpGenerator.Generator.WPF" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+    <PackageReference Include="$(WxsgPackageId)" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
     <Page Include="Host.Native.xaml" Link="Host.xaml" TargetPath="Host.xaml" WpfXsgCompile="true" />
     <Page Include="Styles.Native.xaml" Link="Styles.xaml" TargetPath="Styles.xaml" WpfXsgCompile="true" />
   </ItemGroup>

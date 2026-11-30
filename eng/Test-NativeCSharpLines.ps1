@@ -24,6 +24,8 @@ if ($verified.Passed -ne $true -or $verified.Published -ne $false -or $verified.
     throw 'VerificationRoot must contain a successful eng/Test-Native.ps1 result.'
 }
 $version = [string]$verified.PackageVersion
+. (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+$packageId = Get-WxsgVerifiedPackageId $verified
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid verified package version.' }
 $archive = [IO.Path]::GetFullPath([string]$verified.PackagePath)
 $packages = [IO.Path]::GetFullPath([string]$verified.IsolatedPackages)
@@ -35,7 +37,6 @@ foreach ($path in @($archive, $packages, $config, $feed)) {
 }
 $packageHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 if ($packageHash -cne [string]$verified.PackageSHA256) { throw 'The verified package archive hash changed.' }
-$packageId = 'xamltocsharpgenerator.generator.wpf'
 $cachedArchive = Join-Path $packages "$packageId/$($version.ToLowerInvariant())/$packageId.$($version.ToLowerInvariant()).nupkg"
 if (-not (Test-Path -LiteralPath $cachedArchive) -or
     (Get-FileHash -LiteralPath $cachedArchive -Algorithm SHA256).Hash -cne $packageHash) {
@@ -139,7 +140,7 @@ function Build-Route([string]$Name,[bool]$Map,[bool]$Rebuild=$false,[bool]$SkipA
     $eventsPath=Join-Path $OutputRoot ($Name+'.events.json');$statusPath=Join-Path $OutputRoot ($Name+'.status.txt')
     $target=if($Rebuild){'-t:Rebuild'}else{'-t:Build'}
     $args=@('build',$project,$target,'-c','Release','-f','net10.0-windows','--artifacts-path',$artifacts,'--no-restore','--disable-build-servers','-m:1','-nr:false','-p:UseSharedCompilation=false',
-        "-p:WxsgPackageVersion=$version","-p:WpfXsgMapDiagnostics=$($Map.ToString().ToLowerInvariant())",'-p:ErrorEndLocation=true',"-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false',
+        "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:WpfXsgMapDiagnostics=$($Map.ToString().ToLowerInvariant())",'-p:ErrorEndLocation=true',"-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false',
         "-p:CustomAfterMicrosoftCommonTargets=$statusShim","-p:NativeLineMapStatusPath=$statusPath","-logger:Wxsg.NativeDiagnosticLogger.DiagnosticLogger,$loggerDll;$eventsPath",'--verbosity','diagnostic')
     $build=Invoke-DotNet $Name $args
     $row=[pscustomobject]@{Name=$Name;MapEnabled=$Map;Rebuild=$Rebuild;SkipAuthoredChecksum=$SkipAuthoredChecksum;Build=$build;EventsPath=$eventsPath;StatusPath=$statusPath;Events=$null;Properties=$null;TaskMessages=@()
@@ -247,7 +248,7 @@ try{
     $validCode="using System.Windows;`nusing System.Windows.Controls;`nnamespace NativeDiagnosticSmoke;`npublic partial class View : UserControl`n{`n    public View() => InitializeComponent();`n    private void OnAction(object sender, RoutedEventArgs args) { }`n}`n"
     [IO.File]::WriteAllText($view,$validXaml,[Text.UTF8Encoding]::new($true));[IO.File]::WriteAllText($codebehind,$validCode,[Text.UTF8Encoding]::new($false))
     $result.InitialSources=@(Snapshot-Files @($view,$codebehind))
-    $restore=Invoke-DotNet 'restore' @('msbuild',$project,'-t:Restore','-m:1','-nr:false','-verbosity:minimal','-p:Configuration=Release','-p:TargetFramework=net10.0-windows',"-p:ArtifactsPath=$artifacts",'-p:UseArtifactsOutput=true',"-p:WxsgPackageVersion=$version","-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false')
+    $restore=Invoke-DotNet 'restore' @('msbuild',$project,'-t:Restore','-m:1','-nr:false','-verbosity:minimal','-p:Configuration=Release','-p:TargetFramework=net10.0-windows',"-p:ArtifactsPath=$artifacts",'-p:UseArtifactsOutput=true',"-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false')
     $result.Restore=$restore;if($restore.ExitCode -ne 0){throw 'Fixture restore failed.'}
     $stock=Build-Route '01-stock' $false;$phase=Add-Phase '01-stock' $stock;Assert-Success $stock $false 'restore';$phase.Passed=$true;Save-Receipt
     $mapped=Build-Route '02-mapped' $true;$phase=Add-Phase '02-mapped' $mapped;Assert-Success $mapped $true 'map'

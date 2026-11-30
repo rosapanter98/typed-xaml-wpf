@@ -246,6 +246,8 @@ function Get-VerifiedRetirementPackage([string]$VerificationRoot) {
         throw 'PackageVerificationRoot must contain a successful eng/Test-Native.ps1 result.'
     }
     $version = [string]$verified.PackageVersion
+    . (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+    $packageId = Get-WxsgVerifiedPackageId $verified
     if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$' -or
         [string]$verified.PackageSHA256 -notmatch '^[0-9A-F]{64}$') { throw 'Invalid verified package identity or archive hash.' }
     $archive = [IO.Path]::GetFullPath([string]$verified.PackagePath)
@@ -255,7 +257,7 @@ function Get-VerifiedRetirementPackage([string]$VerificationRoot) {
             throw 'Verified archive and package cache must belong to PackageVerificationRoot.'
         }
     }
-    $id = 'xamltocsharpgenerator.generator.wpf'
+    $id = $packageId
     $package = Join-Path $cache "$id/$($version.ToLowerInvariant())"
     $cachedArchive = Join-Path $package "$id.$($version.ToLowerInvariant()).nupkg"
     $taskEntry = 'buildTransitive/tasks/net8.0/XamlToCSharpGenerator.Build.Tasks.dll'

@@ -26,54 +26,73 @@ You can start with one page and keep your WPF bindings, converters, and
 `MultiBinding` or `PriorityBinding` where they fit. See the
 [WPF before-and-after examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md).
 
-## Get TypedXaml.Wpf
+## Quickstart
 
-Add the preview to a C# WPF project on Windows:
+Use Windows with the .NET 10.0.4xx or .NET 11 SDK. The Native backend was
+tested with `net8.0-windows`, `net10.0-windows`, and `net11.0-windows`.
+Your app can target .NET 8 while building with the newer SDK. NuGet reports
+no framework assets because the package ships build tooling and analyzers.
+See the [compatibility guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#tested-compatibility)
+for SourceGen and older SDK details.
+
+### 1. Create a WPF project and install the packages
 
 ```powershell
+dotnet new wpf -n CheckoutDemo
+Set-Location CheckoutDemo
 dotnet add package TypedXaml.Wpf --version 0.1.0-preview.1
+dotnet add package CommunityToolkit.Mvvm --version 8.4.2
 ```
 
-Use the .NET 10.0.4xx or .NET 11 SDK. You can target `net8.0-windows` with
-the newer SDK. The package defaults to SourceGen. This quickstart uses Native
-so WPF still compiles the view. [Enable Native for one view](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#enable-a-wpf-view) ·
-[Tested compatibility](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#tested-compatibility) ·
-[Build from source](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#build-a-local-package)
+### 2. Enable Native for one view
 
-If your project references LeXtudio's `XamlToCSharpGenerator.Generator.WPF`
-package, replace that reference when you adopt `TypedXaml.Wpf`.
-
-## Use a typed binding
-
-In a page with the Native backend enabled, save this as `CheckoutView.xaml`:
+Add these groups inside the existing `<Project>` element of `CheckoutDemo.csproj`.
+This lets WPF compile and load the view and enables Typed XAML on `MainWindow.xaml` only.
+The package defaults to SourceGen when you enable it without selecting a backend.
 
 ```xml
-<UserControl x:Class="CheckoutDemo.CheckoutView"
-             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:vm="clr-namespace:CheckoutDemo"
-             xmlns:tx="urn:wxsg"
-             x:DataType="vm:CheckoutViewModel">
-    <StackPanel>
+<PropertyGroup>
+  <WpfXsgEnabled>true</WpfXsgEnabled>
+  <WpfXsgBackend>Native</WpfXsgBackend>
+  <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
+</PropertyGroup>
+<ItemGroup>
+  <Page Update="MainWindow.xaml" WpfXsgCompile="true" />
+</ItemGroup>
+```
+
+### 3. Replace the window and run it
+
+Replace `MainWindow.xaml` with the following.
+
+```xml
+<Window x:Class="CheckoutDemo.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:CheckoutDemo"
+        xmlns:tx="urn:wxsg"
+        x:DataType="vm:CheckoutViewModel"
+        Title="Typed XAML quickstart" Width="340" Height="180">
+    <StackPanel Margin="16">
         <TextBox Text="{tx:Bind EditorTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         <TextBlock Text='{tx:Expression ItemCount is > 0 ? "Items ready" : "No items"}' />
         <Button Content="Clear" Command="{tx:Bind ClearCommand}" />
     </StackPanel>
-</UserControl>
+</Window>
 ```
 
-This example uses [CommunityToolkit.Mvvm](https://www.nuget.org/packages/CommunityToolkit.Mvvm). Add the package and save this as `CheckoutView.xaml.cs`:
+Replace `MainWindow.xaml.cs` with the following.
 
 ```csharp
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using System.Windows.Controls;
+using System.Windows;
 
 namespace CheckoutDemo;
 
-public partial class CheckoutView : UserControl
+public partial class MainWindow : Window
 {
-    public CheckoutView()
+    public MainWindow()
     {
         InitializeComponent();
         DataContext = new CheckoutViewModel();
@@ -93,9 +112,15 @@ public sealed partial class CheckoutViewModel : ObservableObject
 }
 ```
 
-Build the project. The toolkit generates the observable properties and
-`ClearCommand`. Typed XAML checks the generated members during the build,
-and the relational pattern updates the message when `ItemCount` changes.
+Run `dotnet run`. You can edit the title, and **Clear** changes the label
+from “Items ready” to “No items”.
+
+To see the compile-time check, close the window, change `EditorTitle` to
+`EditorTtile` in `MainWindow.xaml`, and run `dotnet build`. Expect
+`WXSG0215` on the binding line. Restore the spelling to build again.
+
+If you are migrating from LeXtudio's `XamlToCSharpGenerator.Generator.WPF`
+package, replace the original reference with `TypedXaml.Wpf`.
 
 [More XAML examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
 [Contributor guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md) ·

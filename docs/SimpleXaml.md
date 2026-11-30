@@ -1,8 +1,7 @@
 # WPF before and after
 
-Use the [Native setup guide](NativeDevelopment.md#enable-a-wpf-view)
-to install TypedXaml.Wpf and opt in a page. The [README](../README.md#use-a-typed-binding)
-has a complete MVVM Toolkit view and view model. The examples here use
+The [quickstart](../README.md#quickstart) has the install command, project
+settings, and a complete MVVM Toolkit window. The examples here use
 `xmlns:tx="urn:wxsg"` and a declared `x:DataType` wherever a typed scope is needed.
 
 ## Check the same binding at build time

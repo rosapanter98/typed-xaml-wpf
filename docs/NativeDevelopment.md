@@ -30,31 +30,10 @@ as a package source in NuGet.Config or in Visual Studio.
 
 ## Enable a WPF view
 
-For the Native backend, use a C# WPF project on Windows. This configuration
-enables Typed XAML for `CheckoutView.xaml`; other pages use the usual WPF build.
-NuGet restores the package using your configured sources.
-
-```xml
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
-    <UseWPF>true</UseWPF>
-    <Nullable>enable</Nullable>
-    <WpfXsgEnabled>true</WpfXsgEnabled>
-    <WpfXsgBackend>Native</WpfXsgBackend>
-    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
-  </PropertyGroup>
-  <ItemGroup>
-    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
-    <PackageReference Include="TypedXaml.Wpf"
-                      Version="0.1.0-preview.1"
-                      PrivateAssets="all" />
-    <Page Update="CheckoutView.xaml" WpfXsgCompile="true" />
-  </ItemGroup>
-</Project>
-```
-
-Continue with the [typed binding example](../README.md#use-a-typed-binding).
+The [quickstart](../README.md#quickstart) puts the package install, Native
+settings, and runnable example in one place. To use it in an existing
+C# WPF project, apply the same settings and replace `MainWindow.xaml` in
+the `Page Update` item with the relative path of the view to opt in.
 
 ## Run regression tests
 

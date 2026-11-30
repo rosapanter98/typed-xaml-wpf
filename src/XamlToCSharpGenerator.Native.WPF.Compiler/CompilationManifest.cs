@@ -1,0 +1,92 @@
+using System.Collections.Immutable;
+using System.Xml;
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace XamlToCSharpGenerator.Native.WPF.Compiler;
+
+internal sealed class CompilationManifest
+{
+    internal required string AssemblyName { get; init; }
+    internal required string ProjectDirectory { get; init; }
+    internal required string IntermediateDirectory { get; init; }
+    internal required CSharpCommandLineArguments Arguments { get; init; }
+    internal required ImmutableArray<ManifestItem> Sources { get; init; }
+    internal required ImmutableArray<ManifestItem> References { get; init; }
+    internal required ImmutableArray<ManifestItem> Analyzers { get; init; }
+    internal required ImmutableArray<ManifestItem> AdditionalFiles { get; init; }
+    internal required ImmutableArray<ManifestItem> AnalyzerConfigs { get; init; }
+    internal required ImmutableArray<ManifestItem> Pages { get; init; }
+    internal required ImmutableArray<ManifestItem> ContextPages { get; init; }
+
+    internal static CompilationManifest Read(string path)
+    {
+        using var reader = XmlReader.Create(path, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+        var root = XDocument.Load(reader).Root ?? throw new InvalidDataException("The manifest has no root.");
+        if (root.Name != "NativeCompilation") throw new InvalidDataException("Expected a NativeCompilation manifest.");
+        var project = Path.GetFullPath(Required(root, "ProjectDirectory"));
+        var intermediate = Required(root, "IntermediateDirectory");
+        intermediate = Path.GetFullPath(Path.IsPathRooted(intermediate) ? intermediate : Path.Combine(project, intermediate));
+        var sources = Items(root, "Sources", project);
+        var arguments = new List<string> { "/nologo", "/nostdlib+", "/out:" + Path.Combine(intermediate, Required(root, "AssemblyName") + ".dll") };
+        Add("LangVersion", "/langversion:"); Add("DefineConstants", "/define:"); Add("Nullable", "/nullable:");
+        Add("PlatformTarget", "/platform:"); Add("OutputType", "/target:"); Add("CodePage", "/codepage:");
+        Add("ChecksumAlgorithm", "/checksumalgorithm:"); Add("WarningLevel", "/warn:");
+        var ruleSet = (string?)root.Attribute("RuleSet");
+        if (!string.IsNullOrWhiteSpace(ruleSet)) arguments.Add("/ruleset:" + Path.GetFullPath(Path.IsPathRooted(ruleSet) ? ruleSet : Path.Combine(project, ruleSet)));
+        AddBoolean("AllowUnsafeBlocks", "/unsafe"); AddBoolean("CheckForOverflowUnderflow", "/checked");
+        AddBoolean("Optimize", "/optimize"); AddBoolean("Deterministic", "/deterministic");
+        var namespaces = string.Join(";", new[] { (string?)root.Attribute("InterceptorsNamespaces"), (string?)root.Attribute("InterceptorsPreviewNamespaces") }
+            .Where(value => !string.IsNullOrEmpty(value)));
+        if (namespaces.Length != 0) arguments.Add("/features:InterceptorsNamespaces=" + namespaces);
+        Add("Features", "/features:");
+        AddBoolean("TreatWarningsAsErrors", "/warnaserror");
+        Add("NoWarn", "/nowarn:", warningList: true); Add("WarningsAsErrors", "/warnaserror+:", warningList: true);
+        Add("WarningsNotAsErrors", "/warnaserror-:", warningList: true);
+        arguments.AddRange(sources.Select(source => source.Path));
+        return new CompilationManifest
+        {
+            AssemblyName = Required(root, "AssemblyName"), ProjectDirectory = project, IntermediateDirectory = intermediate,
+            Arguments = CSharpCommandLineParser.Default.Parse(arguments, project, sdkDirectory: null, additionalReferenceDirectories: null),
+            Sources = sources, References = Items(root, "References", project), Analyzers = Items(root, "Analyzers", project),
+            AdditionalFiles = Items(root, "AdditionalFiles", project), AnalyzerConfigs = Items(root, "AnalyzerConfigs", project),
+            Pages = Items(root, "Pages", project),
+            ContextPages = Items(root, "ContextPages", project)
+        };
+
+        void Add(string name, string prefix, bool warningList = false)
+        {
+            var value = (string?)root.Attribute(name);
+            if (!string.IsNullOrWhiteSpace(value)) arguments.Add(prefix + (warningList ? value.Replace(';', ',') : value));
+        }
+        void AddBoolean(string name, string prefix)
+        {
+            var value = (string?)root.Attribute(name);
+            if (string.IsNullOrWhiteSpace(value)) return;
+            if (!bool.TryParse(value, out var parsed)) throw new InvalidDataException("Invalid " + name + ": " + value);
+            arguments.Add(prefix + (parsed ? "+" : "-"));
+        }
+    }
+
+    private static ImmutableArray<ManifestItem> Items(XElement root, string group, string project)
+    {
+        var items = ImmutableArray.CreateBuilder<ManifestItem>();
+        foreach (var item in root.Element(group)?.Elements("Item") ?? [])
+        {
+            var path = Required(item, "Path");
+            path = Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(project, path));
+            items.Add(new ManifestItem(path, item.Attributes().Where(attribute => attribute.Name.LocalName != "Path")
+                .ToImmutableDictionary(attribute => attribute.Name.LocalName, attribute => attribute.Value, StringComparer.OrdinalIgnoreCase)));
+        }
+        return items.ToImmutable();
+    }
+
+    private static string Required(XElement element, string attribute) =>
+        !string.IsNullOrWhiteSpace((string?)element.Attribute(attribute)) ? element.Attribute(attribute)!.Value :
+            throw new InvalidDataException("Missing manifest attribute " + attribute + ".");
+}
+
+internal sealed record ManifestItem(string Path, ImmutableDictionary<string, string> Metadata)
+{
+    internal string Get(string name) => Metadata.TryGetValue(name, out var value) ? value : string.Empty;
+}

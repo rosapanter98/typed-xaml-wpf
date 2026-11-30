@@ -1,0 +1,13 @@
+<UserControl
+    x:Class="NativeDiagnosticSmoke.View">
+    <!-- Keep the multiline attribute: authored positions are independently measured. -->
+    <UserControl.Resources>
+        <Style x:Key="ClassedStyle"
+               TargetType="{x:Type Border}">
+            <Setter
+                Property="Flags.Enabled"
+                Value="True" />
+        </Style>
+    </UserControl.Resources>
+    <Border Style="{StaticResource ClassedStyle}" />
+</UserControl>

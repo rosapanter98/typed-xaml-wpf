@@ -25,6 +25,6 @@ __resourceDictionary.MergedDictionaries.Add("System.Windows.ResourceDictionary",
 ## How to run
 
 ```bash
-cd c:/Users/lextudio/source/repos/WpfDesigner/external/wxsg/samples/mergeddictionaries
+cd samples/mergeddictionaries
 dotnet build
 ```

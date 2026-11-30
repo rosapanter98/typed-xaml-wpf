@@ -38,7 +38,7 @@ __node.Visibility = __multiBinding;
 ## How to run
 
 ```bash
-cd c:/Users/lextudio/source/repos/WpfDesigner/external/wxsg/samples/multibinding-properties
+cd samples/multibinding-properties
 dotnet build
 dotnet run
 ```

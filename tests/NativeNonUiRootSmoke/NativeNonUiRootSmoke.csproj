@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWPF>true</UseWPF>
+    <UseAppHost>false</UseAppHost>
+    <AssemblyName>NativeNonUiRootSmoke</AssemblyName>
+    <RootNamespace>Wxsg.NonUiRoot</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <TestNativeRoot Condition="'$(TestNativeRoot)' == ''">false</TestNativeRoot>
+    <WpfXsgEnabled>$(TestNativeRoot)</WpfXsgEnabled>
+    <WpfXsgBackend>Native</WpfXsgBackend>
+    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
+    <RunAnalyzers>true</RunAnalyzers>
+    <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(TestNativeRoot)' == 'true'">
+    <PackageReference Include="XamlToCSharpGenerator.Generator.WPF"
+                      Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+    <Page Include="Native.xaml" Link="PlainRoot.xaml" WpfXsgCompile="true" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TestNativeRoot)' == 'false'">
+    <Page Include="Stock.xaml" Link="PlainRoot.xaml" />
+  </ItemGroup>
+  <Target Name="ValidateNonUiRootSettings" BeforeTargets="CollectPackageReferences;PrepareForBuild">
+    <Error Condition="'$(TestNativeRoot)' != 'true' and '$(TestNativeRoot)' != 'false'"
+           Text="TestNativeRoot must be true or false." />
+    <Error Condition="'$(TestNativeRoot)' == 'true' and '$(WxsgPackageVersion)' == ''"
+           Text="Specify WxsgPackageVersion for the Native non-UI root test." />
+  </Target>
+</Project>

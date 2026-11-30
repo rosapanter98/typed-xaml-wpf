@@ -1,0 +1,5 @@
+<ResourceDictionary>
+    <!-- No local CLR types: this negative belongs to stock MarkupCompilePass1. -->
+    <Border x:Key="Builtin"
+            Tag="valid" />
+</ResourceDictionary>

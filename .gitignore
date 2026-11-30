@@ -18,3 +18,10 @@ tools/
 test/**/*.js
 test/**/*.js.map
 nuget.exe
+
+# Local validation and Visual Studio state
+.vs/
+*.suo
+*.user
+validation/
+LOCAL.md

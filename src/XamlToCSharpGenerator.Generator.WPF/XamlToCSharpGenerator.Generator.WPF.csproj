@@ -59,9 +59,18 @@
           PackagePath="buildTransitive\XamlToCSharpGenerator.Generator.WPF.targets" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.Native.targets"
+          Pack="true" PackagePath="build\XamlToCSharpGenerator.Build.WPF.Native.targets" />
+    <None Include="..\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.Native.targets"
+          Pack="true" PackagePath="buildTransitive\XamlToCSharpGenerator.Build.WPF.Native.targets" />
+  </ItemGroup>
+
   <!-- Include README from wxsg root -->
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)..\..\README.md" Pack="true" PackagePath="README.md" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\notices\Mono.Cecil-LICENSE.txt" Pack="true" PackagePath="notices/Mono.Cecil-LICENSE.txt" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\notices\dotnet-wpf-LICENSE.txt" Pack="true" PackagePath="notices/dotnet-wpf-LICENSE.txt" />
   </ItemGroup>
 
   <!-- Bundle all required assemblies into the NuGet analyzer path -->
@@ -83,36 +92,88 @@
     <None Include="$(OutputPath)XamlToCSharpGenerator.MiniLanguageParsing.dll" Pack="true" PackagePath="analyzers/dotnet/vb" Visible="false" />
   </ItemGroup>
 
-  <!-- Include task binaries under buildTransitive/tasks/<TFM> so targets can select by MSBuildRuntimeType. -->
-  <ItemGroup>
-    <None Include="..\XamlToCSharpGenerator.Build.Tasks\bin\$(Configuration)\net8.0\*"
-          Exclude="..\XamlToCSharpGenerator.Build.Tasks\bin\$(Configuration)\net8.0\Microsoft.Build.*;..\XamlToCSharpGenerator.Build.Tasks\bin\$(Configuration)\net8.0\Microsoft.NET.StringTools.*"
-          Pack="true"
-          PackagePath="buildTransitive\tasks\net8.0"
-          Visible="false"
-          Condition="Exists('..\\XamlToCSharpGenerator.Build.Tasks\\bin\\$(Configuration)\\net8.0\\XamlToCSharpGenerator.Build.Tasks.dll')" />
-    <None Include="..\XamlToCSharpGenerator.Build.Tasks\bin\$(Configuration)\net48\*"
-          Exclude="..\XamlToCSharpGenerator.Build.Tasks\bin\$(Configuration)\net48\Microsoft.Build.*;..\XamlToCSharpGenerator.Build.Tasks\bin\$(Configuration)\net48\Microsoft.NET.StringTools.*"
-          Pack="true"
-          PackagePath="buildTransitive\tasks\net48"
-          Visible="false"
-          Condition="Exists('..\\XamlToCSharpGenerator.Build.Tasks\\bin\\$(Configuration)\\net48\\XamlToCSharpGenerator.Build.Tasks.dll')" />
-  </ItemGroup>
-
-  <!-- Ensure the Build.Tasks project is built when creating the NuGet package so the task assets exist to be packed. -->
-  <Target Name="BuildXamlToCSharpGeneratorBuildTasks" BeforeTargets="Pack"
+  <!-- Build tasks before collecting package files, honoring external SDK artifact paths. -->
+  <Target Name="BuildXamlToCSharpGeneratorBuildTasks" BeforeTargets="_GetPackageFiles"
           Condition="Exists('..\\XamlToCSharpGenerator.Build.Tasks\\XamlToCSharpGenerator.Build.Tasks.csproj')">
     <MSBuild Projects="..\XamlToCSharpGenerator.Build.Tasks\XamlToCSharpGenerator.Build.Tasks.csproj"
-         Targets="Restore"
-         Properties="Configuration=$(Configuration)"
-         StopOnFirstFailure="true" />
+             Targets="Restore" Properties="Configuration=$(Configuration)" StopOnFirstFailure="true" />
     <MSBuild Projects="..\XamlToCSharpGenerator.Build.Tasks\XamlToCSharpGenerator.Build.Tasks.csproj"
-         Targets="Build"
-         Properties="Configuration=$(Configuration);TargetFramework=net8.0;NoBuild=false"
-         StopOnFirstFailure="true" />
+             Targets="Build" Properties="Configuration=$(Configuration);TargetFramework=net8.0;NoBuild=false"
+             StopOnFirstFailure="true">
+      <Output TaskParameter="TargetOutputs" ItemName="_WxsgBuildTasksNet8Output" />
+    </MSBuild>
     <MSBuild Projects="..\XamlToCSharpGenerator.Build.Tasks\XamlToCSharpGenerator.Build.Tasks.csproj"
-         Targets="Build"
-         Properties="Configuration=$(Configuration);TargetFramework=net48;NoBuild=false"
-         StopOnFirstFailure="true" />
+             Targets="Build" Properties="Configuration=$(Configuration);TargetFramework=net48;NoBuild=false"
+             StopOnFirstFailure="true">
+      <Output TaskParameter="TargetOutputs" ItemName="_WxsgBuildTasksNet48Output" />
+    </MSBuild>
+    <PropertyGroup>
+      <_WxsgBuildTasksNet8Directory>@(_WxsgBuildTasksNet8Output->'%(RootDir)%(Directory)')</_WxsgBuildTasksNet8Directory>
+      <_WxsgBuildTasksNet48Directory>@(_WxsgBuildTasksNet48Output->'%(RootDir)%(Directory)')</_WxsgBuildTasksNet48Directory>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(_WxsgBuildTasksNet8Directory)XamlToCSharpGenerator.Build.Tasks.dll')"
+           Text="The net8.0 task build did not report its output assembly." />
+    <Error Condition="!Exists('$(_WxsgBuildTasksNet48Directory)XamlToCSharpGenerator.Build.Tasks.dll')"
+           Text="The net48 task build did not report its output assembly." />
+    <ItemGroup>
+      <None Include="$(_WxsgBuildTasksNet8Directory)*"
+            Exclude="$(_WxsgBuildTasksNet8Directory)Microsoft.Build.*;$(_WxsgBuildTasksNet8Directory)Microsoft.NET.StringTools.*"
+            Pack="true" PackagePath="buildTransitive\tasks\net8.0" Visible="false" />
+      <None Include="$(_WxsgBuildTasksNet48Directory)*"
+            Exclude="$(_WxsgBuildTasksNet48Directory)Microsoft.Build.*;$(_WxsgBuildTasksNet48Directory)Microsoft.NET.StringTools.*"
+            Pack="true" PackagePath="buildTransitive\tasks\net48" Visible="false" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Native preparation is isolated tooling; no host dependency becomes a consumer library. -->
+  <Target Name="BuildXamlToCSharpGeneratorNativeCompiler" BeforeTargets="_GetPackageFiles">
+    <MSBuild Projects="..\XamlToCSharpGenerator.Native.WPF.Compiler\XamlToCSharpGenerator.Native.WPF.Compiler.csproj"
+             Targets="Restore" Properties="Configuration=$(Configuration)" StopOnFirstFailure="true" />
+    <MSBuild Projects="..\XamlToCSharpGenerator.Native.WPF.Compiler\XamlToCSharpGenerator.Native.WPF.Compiler.csproj"
+             Targets="Build" Properties="Configuration=$(Configuration);TargetFramework=net8.0;NoBuild=false"
+             StopOnFirstFailure="true">
+      <Output TaskParameter="TargetOutputs" ItemName="_WxsgNativeCompilerOutput" />
+    </MSBuild>
+    <PropertyGroup>
+      <_WxsgNativeCompilerDirectory>@(_WxsgNativeCompilerOutput->'%(RootDir)%(Directory)')</_WxsgNativeCompilerDirectory>
+    </PropertyGroup>
+    <ItemGroup>
+      <_WxsgNativeCompilerRequiredFile Include="XamlToCSharpGenerator.Native.WPF.Compiler.dll" />
+      <_WxsgNativeCompilerRequiredFile Include="XamlToCSharpGenerator.Native.WPF.Compiler.runtimeconfig.json" />
+      <_WxsgNativeCompilerRequiredFile Include="XamlToCSharpGenerator.Native.WPF.Compiler.deps.json" />
+      <_WxsgNativeCompilerRequiredFile Include="Microsoft.CodeAnalysis.dll" />
+      <_WxsgNativeCompilerRequiredFile Include="Microsoft.CodeAnalysis.CSharp.dll" />
+      <_WxsgNativeCompilerRequiredFile Include="System.Reflection.Metadata.dll" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(_WxsgNativeCompilerDirectory)%(_WxsgNativeCompilerRequiredFile.Identity)')"
+           Text="The portable native compiler output is incomplete: $(_WxsgNativeCompilerDirectory)%(_WxsgNativeCompilerRequiredFile.Identity)" />
+    <ItemGroup>
+      <None Include="$(_WxsgNativeCompilerDirectory)**\*"
+            Pack="true" PackagePath="buildTransitive\native\net8.0\%(RecursiveDir)" Visible="false" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Keep RID restore/build artifacts outside the portable output and its package wildcard. -->
+  <Target Name="PublishXamlToCSharpGeneratorNativeCompilerReadyToRun" BeforeTargets="_GetPackageFiles"
+          DependsOnTargets="BuildXamlToCSharpGeneratorNativeCompiler">
+    <PropertyGroup>
+      <_WxsgNativeCompilerR2RArtifactsPath>$([MSBuild]::NormalizeDirectory('$(_WxsgNativeCompilerDirectory)', '..', 'wxsg-r2r-artifacts'))</_WxsgNativeCompilerR2RArtifactsPath>
+      <_WxsgNativeCompilerR2RPublishDirectory>$([MSBuild]::NormalizeDirectory('$(_WxsgNativeCompilerR2RArtifactsPath)', 'publish', '$(Configuration)', 'win-x64', 'net8.0'))</_WxsgNativeCompilerR2RPublishDirectory>
+      <_WxsgNativeCompilerR2RProperties>Configuration=$(Configuration);RuntimeIdentifier=win-x64;SelfContained=false;UseAppHost=false;PublishReadyToRun=true;NoBuild=false;BuildProjectReferences=true;ArtifactsPath=$(_WxsgNativeCompilerR2RArtifactsPath);UseArtifactsOutput=true;UseArtifactsIntermediateOutput=true;IncludeProjectNameInArtifactsPaths=true;PublishDir=$(_WxsgNativeCompilerR2RPublishDirectory)</_WxsgNativeCompilerR2RProperties>
+      <_WxsgNativeCompilerR2RRemoveProperties>BaseOutputPath;OutputPath;BaseIntermediateOutputPath;IntermediateOutputPath;MSBuildProjectExtensionsPath;ArtifactsProjectName;ArtifactsPivots</_WxsgNativeCompilerR2RRemoveProperties>
+    </PropertyGroup>
+    <MSBuild Projects="..\XamlToCSharpGenerator.Native.WPF.Compiler\XamlToCSharpGenerator.Native.WPF.Compiler.csproj"
+             Targets="Restore" Properties="$(_WxsgNativeCompilerR2RProperties)"
+             RemoveProperties="$(_WxsgNativeCompilerR2RRemoveProperties);TargetFramework;TargetFrameworks" StopOnFirstFailure="true" />
+    <MSBuild Projects="..\XamlToCSharpGenerator.Native.WPF.Compiler\XamlToCSharpGenerator.Native.WPF.Compiler.csproj"
+             Targets="Publish" Properties="$(_WxsgNativeCompilerR2RProperties);TargetFramework=net8.0"
+             RemoveProperties="$(_WxsgNativeCompilerR2RRemoveProperties)" StopOnFirstFailure="true" />
+    <Error Condition="!Exists('$(_WxsgNativeCompilerR2RPublishDirectory)%(_WxsgNativeCompilerRequiredFile.Identity)')"
+           Text="The win-x64 ReadyToRun native compiler output is incomplete: $(_WxsgNativeCompilerR2RPublishDirectory)%(_WxsgNativeCompilerRequiredFile.Identity)" />
+    <ItemGroup>
+      <_WxsgNativeR2RPackageFile Include="$(_WxsgNativeCompilerR2RPublishDirectory)**\*" />
+      <None Include="@(_WxsgNativeR2RPackageFile)"
+            Pack="true" PackagePath="buildTransitive\native\win-x64\net8.0\%(_WxsgNativeR2RPackageFile.RecursiveDir)%(_WxsgNativeR2RPackageFile.Filename)%(_WxsgNativeR2RPackageFile.Extension)" Visible="false" />
+    </ItemGroup>
   </Target>
 </Project>

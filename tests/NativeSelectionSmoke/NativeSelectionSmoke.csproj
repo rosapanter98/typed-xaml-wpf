@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <AssemblyName>NativeSelectionSmoke</AssemblyName>
+    <RootNamespace>Wxsg.NativeSelectionSmoke</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <WpfXsgEnabled>true</WpfXsgEnabled>
+    <WpfXsgBackend>Native</WpfXsgBackend>
+    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
+    <WpfXsgValidateBindings>true</WpfXsgValidateBindings>
+    <!-- This repository disables analyzers by default; the package consumer needs them. -->
+    <RunAnalyzers>true</RunAnalyzers>
+    <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="XamlToCSharpGenerator.Generator.WPF"
+                      Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+    <Page Include="View.xaml" WpfXsgCompile="true" />
+  </ItemGroup>
+  <Target Name="RequireWxsgPackageVersion" BeforeTargets="CollectPackageReferences;PrepareForBuild">
+    <Error Condition="'$(WxsgPackageVersion)' == ''" Text="Specify WxsgPackageVersion when restoring or building the selection smoke test." />
+  </Target>
+</Project>

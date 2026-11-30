@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <AssemblyName>NativePresenterContextSmoke</AssemblyName>
+    <RootNamespace>Wxsg.NativePresenterContextSmoke</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <TestNativePresenter Condition="'$(TestNativePresenter)' == ''">false</TestNativePresenter>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(TestNativePresenter)' == 'true'">
+    <WpfXsgEnabled>true</WpfXsgEnabled>
+    <WpfXsgBackend>Native</WpfXsgBackend>
+    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
+    <WpfXsgValidateBindings>true</WpfXsgValidateBindings>
+    <!-- Override the repository's development defaults for this package consumer. -->
+    <RunAnalyzers>true</RunAnalyzers>
+    <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(TestNativePresenter)' == 'true'">
+    <PackageReference Include="XamlToCSharpGenerator.Generator.WPF" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+    <Page Include="Host.Native.xaml" Link="Host.xaml" TargetPath="Host.xaml" WpfXsgCompile="true" />
+    <Page Include="Styles.Native.xaml" Link="Styles.xaml" TargetPath="Styles.xaml" WpfXsgCompile="true" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TestNativePresenter)' == 'false'">
+    <Page Include="Host.Stock.xaml" Link="Host.xaml" TargetPath="Host.xaml" />
+    <Page Include="Styles.Stock.xaml" Link="Styles.xaml" TargetPath="Styles.xaml" />
+  </ItemGroup>
+  <Target Name="RequirePresenterInputs" BeforeTargets="CollectPackageReferences;PrepareForBuild">
+    <Error Condition="'$(TestNativePresenter)' != 'true' and '$(TestNativePresenter)' != 'false'"
+           Text="Specify TestNativePresenter=true or false." />
+    <Error Condition="'$(TestNativePresenter)' == 'true' and '$(WxsgPackageVersion)' == ''"
+           Text="Specify WxsgPackageVersion for the Native presenter smoke test." />
+  </Target>
+</Project>

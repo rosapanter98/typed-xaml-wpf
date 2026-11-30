@@ -1,0 +1,13 @@
+<ResourceDictionary>
+  <BooleanToVisibilityConverter x:Key="ContextBooleanVisibility" />
+  <Style x:Key="NativeContext" TargetType="{x:Type Border}">
+    <Setter Property="DataContext" Value="{Binding Child}" />
+    <Setter Property="Tag" Value="{Binding Name, FallbackValue='no model'}" />
+    <Setter Property="Visibility" Value="{Binding IsBusy, Converter={StaticResource ContextBooleanVisibility}, FallbackValue=Collapsed}" />
+  </Style>
+  <Style x:Key="CompiledContext" TargetType="{x:Type Border}" x:DataType="local:Model">
+    <Setter Property="DataContext" Value="{Binding Child}" />
+    <Setter Property="Tag" Value="{wx:Expression Code=Name, FallbackValue='no model'}" />
+    <Setter Property="Visibility" Value="{wx:Visible IsBusy, FallbackValue=Collapsed}" />
+  </Style>
+</ResourceDictionary>

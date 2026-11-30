@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 using XamlToCSharpGenerator.Core.Abstractions;
 using XamlToCSharpGenerator.Core.Models;
@@ -13,39 +15,54 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 
 internal static class TypeResolver
 {
+    // A missing metadata type is a stable result for an immutable compilation too.
+    // Exact compilation identity keeps pre/post-generator and edited inputs separate.
+    private static readonly ConditionalWeakTable<Compilation, MetadataTypeCache> MetadataTypes = new();
+
+    private sealed class MetadataTypeCache
+    {
+        private readonly ConcurrentDictionary<string, INamedTypeSymbol?> types = new(StringComparer.Ordinal);
+        private readonly Func<string, INamedTypeSymbol?> lookup;
+
+        internal MetadataTypeCache(Compilation compilation) => lookup = compilation.GetTypeByMetadataName;
+
+        internal INamedTypeSymbol? Resolve(string metadataName) => types.GetOrAdd(metadataName, lookup);
+    }
+
+    private static readonly ConditionalWeakTable<Compilation, NativeDefinitionCache> NativeDefinitions = new();
+
+    private sealed class NativeDefinitionCache
+    {
+        private readonly Compilation compilation;
+        private readonly ConcurrentDictionary<(XmlnsDefinitionCacheEntry Map, string Uri, string Name), INamedTypeSymbol?> types = new();
+        private readonly Func<(XmlnsDefinitionCacheEntry Map, string Uri, string Name), INamedTypeSymbol?> lookup;
+
+        internal NativeDefinitionCache(Compilation compilation) { this.compilation = compilation; lookup = Lookup; }
+        internal INamedTypeSymbol? Resolve(XmlnsDefinitionCacheEntry map, string uri, string name) =>
+            types.GetOrAdd((map, uri, name), lookup);
+        private INamedTypeSymbol? Lookup((XmlnsDefinitionCacheEntry Map, string Uri, string Name) key) =>
+            ResolveDefinition(key.Uri, key.Name, compilation, key.Map);
+    }
+
     internal static INamedTypeSymbol? ResolveTypeSymbol(
         string xmlNamespace,
         string xmlTypeName,
         ImmutableArray<string> typeArguments,
-        BindingContext context)
+        BindingContext context) =>
+        ResolveTypeSymbolInMap(xmlNamespace, xmlTypeName, typeArguments, context, context.XmlnsMap);
+
+    internal static INamedTypeSymbol? ResolveTypeSymbolInMap(
+        string xmlNamespace,
+        string xmlTypeName,
+        ImmutableArray<string> typeArguments,
+        BindingContext context,
+        XmlnsDefinitionCacheEntry map)
     {
         var genericArity = typeArguments.IsDefaultOrEmpty ? (int?)null : typeArguments.Length;
         var metadataTypeName = AppendGenericArity(xmlTypeName, genericArity);
-
-        INamedTypeSymbol? symbol = null;
-
-        if (XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(
-                xmlNamespace,
-                out var clrNamespace,
-                out var assemblySimpleName))
-        {
-            symbol = ResolveClrNamespaceType(clrNamespace, metadataTypeName, assemblySimpleName, context.Compilation);
-        }
-        else if (context.XmlnsMap.TryGetNamespaces(xmlNamespace, out var clrNamespaces))
-        {
-            foreach (var mapping in clrNamespaces)
-            {
-                symbol = ResolveClrNamespaceType(
-                    mapping.ClrNamespace,
-                    metadataTypeName,
-                    mapping.AssemblyName,
-                    context.Compilation);
-                if (symbol is not null)
-                {
-                    break;
-                }
-            }
-        }
+        var symbol = map.ReferencesOnly
+            ? NativeDefinitions.GetValue(context.Compilation, static c => new NativeDefinitionCache(c)).Resolve(map, xmlNamespace, metadataTypeName)
+            : ResolveDefinition(xmlNamespace, metadataTypeName, context.Compilation, map);
 
         if (symbol is null)
         {
@@ -82,6 +99,62 @@ internal static class TypeResolver
         return symbol;
     }
 
+    private static INamedTypeSymbol? ResolveDefinition(string xmlNamespace, string metadataTypeName,
+        Compilation compilation, XmlnsDefinitionCacheEntry map)
+    {
+        INamedTypeSymbol? symbol;
+        if (XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(xmlNamespace, out var clrNamespace, out var assembly))
+        {
+            if (WpfKnownTypeResolver.TryResolve(clrNamespace, metadataTypeName, compilation, out symbol)) return symbol;
+            return map.ReferencesOnly
+                ? ResolveReferenceClrType(clrNamespace, metadataTypeName, assembly, compilation, map, out _)
+                : ResolveClrNamespaceType(clrNamespace, metadataTypeName, assembly, compilation);
+        }
+        if (!map.TryGetNamespaces(xmlNamespace, out var mappings)) return null;
+        if (WpfKnownTypeResolver.TryResolve(mappings, metadataTypeName, compilation, out symbol)) return symbol;
+
+        symbol = null;
+        foreach (var mapping in mappings)
+        {
+            if (!map.ReferencesOnly)
+            {
+                // Preserve the full semantic policy and its unqualified metadata
+                // memoization. Native visibility must not change that policy.
+                symbol = ResolveClrNamespaceType(mapping.ClrNamespace, metadataTypeName, mapping.AssemblyName, compilation);
+                if (symbol is not null) return symbol;
+                continue;
+            }
+            var candidate = ResolveReferenceClrType(mapping.ClrNamespace, metadataTypeName,
+                mapping.AssemblyName ?? mapping.DeclaringAssemblyName, compilation, map, out var ambiguous);
+            if (ambiguous) return null;
+            if (candidate is null) continue;
+            // WPF's reference registration order need not match Roslyn's. Multiple
+            // distinct candidates cannot prove equivalence; require qualification.
+            if (symbol is not null && !SymbolEqualityComparer.Default.Equals(symbol, candidate)) return null;
+            symbol = candidate;
+        }
+        return symbol;
+    }
+
+    private static INamedTypeSymbol? ResolveReferenceClrType(string clrNamespace, string metadataTypeName,
+        string? assemblyName, Compilation compilation, XmlnsDefinitionCacheEntry map, out bool ambiguous)
+    {
+        ambiguous = false;
+        var metadataName = clrNamespace + "." + metadataTypeName;
+        INamedTypeSymbol? result = null;
+        foreach (var assembly in map.EnumerateAssemblies(compilation))
+        {
+            if (!string.IsNullOrWhiteSpace(assemblyName) &&
+                !string.Equals(assembly.Name, assemblyName, StringComparison.OrdinalIgnoreCase)) continue;
+            var candidate = assembly.GetTypeByMetadataName(metadataName) ?? assembly.ResolveForwardedType(metadataName);
+            if (candidate is null) continue;
+            if (result is not null && !SymbolEqualityComparer.Default.Equals(result, candidate))
+            { ambiguous = true; return null; }
+            result = candidate;
+        }
+        return result;
+    }
+
     internal static ITypeSymbol? ResolveTypeToken(string typeToken, BindingContext context)
     {
         var trimmedToken = XamlTypeTokenSemantics.TrimGlobalQualifier(typeToken.Trim());
@@ -92,7 +165,7 @@ internal static class TypeResolver
 
         // Prefix-qualified XML type token (for example "local:MyType").
         if (XamlTokenSplitSemantics.TrySplitAtFirstSeparator(trimmedToken, ':', out var prefix, out var xmlTypeName) &&
-            context.Document.XmlNamespaces.TryGetValue(prefix, out var prefixXmlNamespace))
+            context.XmlNamespaces.TryGetValue(prefix, out var prefixXmlNamespace))
         {
             return ResolveTypeSymbol(prefixXmlNamespace, xmlTypeName, ImmutableArray<string>.Empty, context);
         }
@@ -101,7 +174,7 @@ internal static class TypeResolver
         // must run BEFORE GetTypeByMetadataName, otherwise tokens like "Path" can match
         // System.IO.Path or other unrelated BCL types via the global namespace and
         // shadow the WPF presentation namespace registration (System.Windows.Shapes.Path).
-        if (context.Document.XmlNamespaces.TryGetValue(string.Empty, out var defaultXmlNamespace))
+        if (context.XmlNamespaces.TryGetValue(string.Empty, out var defaultXmlNamespace))
         {
             var defaultResolved = ResolveTypeSymbol(defaultXmlNamespace, trimmedToken, ImmutableArray<string>.Empty, context);
             if (defaultResolved is not null)
@@ -137,7 +210,8 @@ internal static class TypeResolver
                     continue;
                 }
 
-                var assemblyType = assembly.GetTypeByMetadataName(metadataName);
+                // Facade assemblies such as mscorlib forward core types on modern .NET.
+                var assemblyType = assembly.GetTypeByMetadataName(metadataName) ?? assembly.ResolveForwardedType(metadataName);
                 if (assemblyType is not null)
                 {
                     return assemblyType;
@@ -147,44 +221,61 @@ internal static class TypeResolver
             return null;
         }
 
-        return compilation.GetTypeByMetadataName(metadataName);
+        return MetadataTypes.GetValue(compilation, static c => new MetadataTypeCache(c)).Resolve(metadataName);
     }
 
     internal static INamedTypeSymbol? ResolveOwnerQualifiedTypeSymbol(
         string ownerToken,
         string? explicitXmlNamespace,
         string? ownerObjectXmlNamespace,
-        BindingContext context)
+        BindingContext context) =>
+        ResolveOwnerQualifiedTypeSymbolWithNamespace(ownerToken, explicitXmlNamespace, ownerObjectXmlNamespace,
+            context, out _, out _);
+
+    // Native projection needs the authored owner's winning namespace as well as
+    // its symbol. Keep the ordinary binder's lexical fallback policy in one place.
+    internal static INamedTypeSymbol? ResolveOwnerQualifiedTypeSymbolWithNamespace(
+        string ownerToken,
+        string? explicitXmlNamespace,
+        string? ownerObjectXmlNamespace,
+        BindingContext context,
+        out string xmlNamespace,
+        out string xmlTypeName)
     {
-        var token = ownerToken;
-        if (XamlTokenSplitSemantics.TrySplitAtFirstSeparator(ownerToken, ':', out var prefix, out var xmlTypeName) &&
-            context.Document.XmlNamespaces.TryGetValue(prefix, out var prefixXmlNamespace))
+        xmlNamespace = string.Empty;
+        xmlTypeName = ownerToken;
+        if (XamlTokenSplitSemantics.TrySplitAtFirstSeparator(ownerToken, ':', out var prefix, out var localName) &&
+            context.XmlNamespaces.TryGetValue(prefix, out var prefixXmlNamespace))
         {
-            token = xmlTypeName;
-            return ResolveTypeSymbol(prefixXmlNamespace, token, ImmutableArray<string>.Empty, context);
+            xmlNamespace = prefixXmlNamespace;
+            xmlTypeName = localName;
+            return ResolveTypeSymbol(xmlNamespace, xmlTypeName, ImmutableArray<string>.Empty, context);
         }
 
         if (!string.IsNullOrWhiteSpace(explicitXmlNamespace))
         {
-            var resolved = ResolveTypeSymbol(explicitXmlNamespace!, token, ImmutableArray<string>.Empty, context);
+            var resolved = ResolveTypeSymbol(explicitXmlNamespace!, xmlTypeName, ImmutableArray<string>.Empty, context);
             if (resolved is not null)
             {
+                xmlNamespace = explicitXmlNamespace!;
                 return resolved;
             }
         }
 
-        if (context.Document.XmlNamespaces.TryGetValue(string.Empty, out var defaultXmlNamespace))
+        if (context.XmlNamespaces.TryGetValue(string.Empty, out var defaultXmlNamespace))
         {
-            var resolved = ResolveTypeSymbol(defaultXmlNamespace, token, ImmutableArray<string>.Empty, context);
+            var resolved = ResolveTypeSymbol(defaultXmlNamespace, xmlTypeName, ImmutableArray<string>.Empty, context);
             if (resolved is not null)
             {
+                xmlNamespace = defaultXmlNamespace;
                 return resolved;
             }
         }
 
         if (!string.IsNullOrWhiteSpace(ownerObjectXmlNamespace))
         {
-            return ResolveTypeSymbol(ownerObjectXmlNamespace!, token, ImmutableArray<string>.Empty, context);
+            xmlNamespace = ownerObjectXmlNamespace!;
+            return ResolveTypeSymbol(xmlNamespace, xmlTypeName, ImmutableArray<string>.Empty, context);
         }
 
         return null;
@@ -292,6 +383,14 @@ internal static class TypeResolver
             {
                 return direct;
             }
+        }
+
+        // Exact qualified-name lookups above already searched these assemblies.
+        // A qualified name cannot match Type.Name in the short-name fallback.
+        // Avoid enumerating every type for WPF types absent from the compiler host.
+        if (normalizedName.IndexOf('.') >= 0)
+        {
+            return null;
         }
 
         foreach (var assembly in assemblies)

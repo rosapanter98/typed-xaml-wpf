@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
@@ -15,63 +16,113 @@ internal static class MarkupExtensionResolver
 {
     private static readonly MarkupExpressionParser MarkupParser = new();
 
-    internal static (string ValueExpression, ResolvedValueKind ValueKind) ConvertAssignmentValue(
+    internal static (string ValueExpression, ResolvedValueKind ValueKind, ImmutableArray<ResolvedProvidedMarkupArgument> ProvidedArguments) ConvertAssignmentValue(
         string rawValue,
-        BindingContext context)
+        BindingContext context,
+        int line,
+        int column,
+        ITypeSymbol? targetType = null,
+        IPropertySymbol? targetProperty = null)
     {
+        // WPF attributes remove one escape only at index zero. Retain literal
+        // provenance so decoded braces cannot become active markup in emission.
+        if (rawValue.StartsWith("{}", StringComparison.Ordinal))
+            return ConvertLiteralAssignmentValue(rawValue, context, line, column, targetType, targetProperty, literalText: true);
+
+        if (WpfExpressionOptions.ContainsMarker(rawValue, context))
+        {
+            WpfExpressionBinding.Report(context, line, column,
+                "Use the expression directly on a supported property, not inside another value or binding option.");
+            return ("null", ResolvedValueKind.Literal, default);
+        }
+        if (WpfCompiledBinding.ContainsMarker(rawValue, context))
+        {
+            WpfCompiledBinding.Report(context, line, column,
+                "Use the marker directly on a supported dependency property, not inside another value or binding option.");
+            return ("null", ResolvedValueKind.Literal, default);
+        }
         if (TryParseCsPrefixExpression(rawValue, out var csharpPrefixedExpression))
         {
-            return (csharpPrefixedExpression, ResolvedValueKind.MarkupExtension);
+            return (csharpPrefixedExpression, ResolvedValueKind.MarkupExtension, default);
         }
 
         if (MarkupParser.TryParseMarkupExtension(rawValue, out var markupInfo))
         {
-            var markupKind = XamlMarkupExtensionNameSemantics.Classify(markupInfo.Name);
+            var markupKind = WpfMarkupExtensionSemantics.Classify(markupInfo.Name, context);
             switch (markupKind)
             {
                 case XamlMarkupExtensionKind.Null:
-                    return ("null", ResolvedValueKind.Literal);
+                    return ("null", ResolvedValueKind.Literal, default);
                 // Detect {Binding ...} — keep the raw XAML string as ValueExpression so the emitter
                 // can parse it and emit a SetBinding call.
                 // Pre-process named args that are unknown markup extensions (e.g. Converter={ns:Foo})
                 // so the emitter can resolve them at runtime.
                 case XamlMarkupExtensionKind.Binding:
-                    return (PreprocessBindingNamedArgs(rawValue, markupInfo, context), ResolvedValueKind.Binding);
+                    if (!WpfBindingOptions.Validate(markupInfo, context, line, column) && WpfBindingOptions.IsGeneratedCSharp(context))
+                        return ("{Binding}", ResolvedValueKind.Binding, default);
+                    var binding = PreprocessBindingNamedArgs(rawValue, markupInfo, context, line, column);
+                    return (binding.ValueExpression, ResolvedValueKind.Binding, binding.ProvidedArguments);
                 // Detect {TemplateBinding ...} — keep the raw XAML string so the emitter can emit
                 // a SetBinding call with RelativeSource.TemplatedParent.
                 case XamlMarkupExtensionKind.TemplateBinding:
-                    return (rawValue, ResolvedValueKind.TemplateBinding);
+                    return (rawValue, ResolvedValueKind.TemplateBinding, default);
+                case XamlMarkupExtensionKind.RelativeSource:
+                    if (!WpfBindingOptions.ValidateUniqueNamedArguments(markupInfo, "RelativeSource", context, line, column))
+                        return ("default(object)", ResolvedValueKind.ProvidedValue, default);
+                    if (WpfBindingOptions.IsGeneratedCSharp(context))
+                    {
+                        ImmutableArray<ResolvedProvidedMarkupArgument>.Builder? arguments = null;
+                        BindRelativeSourceArguments(markupInfo, null, context, line, column, ref arguments);
+                        var provided = arguments?.ToImmutable() ?? default;
+                        if (!WpfRelativeSourceOptions.ValidateLiteralConflicts(markupInfo, provided, context, line, column))
+                            return ("default(global::System.Windows.Data.RelativeSource)", ResolvedValueKind.Literal, default);
+                        return (Emission.CodeGenUtilities.EscapeStringLiteral(rawValue), ResolvedValueKind.Literal, provided);
+                    }
+                    return (Emission.CodeGenUtilities.EscapeStringLiteral(
+                        NormalizeRelativeSourceMarkup(rawValue, markupInfo, context, line, column)), ResolvedValueKind.Literal, default);
+                case XamlMarkupExtensionKind.StaticResource:
+                case XamlMarkupExtensionKind.DynamicResource:
+                    return (Emission.CodeGenUtilities.EscapeStringLiteral(
+                        NormalizeResourceKeyMarkup(rawValue, markupInfo, context, line, column)), ResolvedValueKind.Literal, default);
                 case XamlMarkupExtensionKind.Type:
                     if (TryConvertTypeMarkupExtension(markupInfo, context, out var typeExpression))
                     {
-                        return (typeExpression, ResolvedValueKind.MarkupExtension);
+                        return (typeExpression, ResolvedValueKind.MarkupExtension, default);
                     }
 
-                    break;
+                    ReportUnresolvedType(context, rawValue, line, column);
+                    return ("null", ResolvedValueKind.Literal, default);
                 case XamlMarkupExtensionKind.CSharp:
                     if (TryParseInlineCSharpExpression(rawValue, context, out var csharpExpression))
                     {
-                        return (csharpExpression, ResolvedValueKind.MarkupExtension);
+                        return (csharpExpression, ResolvedValueKind.MarkupExtension, default);
                     }
 
                     break;
                 case XamlMarkupExtensionKind.Static:
+                    if (context.Document.IsClassBacked && context.Compilation.Language == LanguageNames.CSharp)
+                    {
+                        var value = WpfStaticMemberBinder.BindMarkup(markupInfo, context, line, column);
+                        return (value.FactoryExpression!, ResolvedValueKind.ProvidedValue, default);
+                    }
                     // Try to qualify {x:Static p:ClassName.Member} with full namespace info
                     // Try the full resolution method first
                     if (TryBuildStaticMarkupExtensionQualified(markupInfo, context, out var qualifiedStaticExpr))
                     {
-                        return (qualifiedStaticExpr, ResolvedValueKind.Literal);
+                        return (qualifiedStaticExpr, ResolvedValueKind.Literal, default);
                     }
                     // Fall through to keep as literal string for emitter's x:Static resolver.
                     break;
                 case XamlMarkupExtensionKind.Unknown:
+                    if (WpfResourceKeySemantics.TryBindKnownKey(rawValue, context, line, column, out var resourceKeyExpression))
+                        return (resourceKeyExpression, ResolvedValueKind.Literal, default);
                     // For unknown markup extensions that carry a namespace prefix (e.g.
                     // {core:Localize Key}), resolve the prefix to its XML namespace URI and
                     // encode all the information into the ValueExpression so the emitter can
                     // generate a runtime call to __WXSG_EvaluateUnknownMarkupExtension.
-                    if (TryBuildUnknownMarkupExtensionEncoding(markupInfo, context, out var unknownMeEncoding))
+                    if (TryBuildUnknownMarkupExtensionEncoding(markupInfo, context, out var unknownMeEncoding, line, column))
                     {
-                        return (unknownMeEncoding, ResolvedValueKind.Literal);
+                        return (unknownMeEncoding, ResolvedValueKind.Literal, default);
                     }
 
                     break;
@@ -79,16 +130,47 @@ internal static class MarkupExtensionResolver
 
             // For non-CSharp markup extensions, keep the source text as a literal.
             // The emitter can later lower known forms (x:Type/x:Static/DynamicResource/etc.).
-            return (Emission.CodeGenUtilities.EscapeStringLiteral(rawValue), ResolvedValueKind.Literal);
+            return (Emission.CodeGenUtilities.EscapeStringLiteral(rawValue), ResolvedValueKind.Literal, default);
         }
 
         if (TryParseInlineCSharpExpression(rawValue, context, out var fallbackCsharpExpression))
         {
-            return (fallbackCsharpExpression, ResolvedValueKind.MarkupExtension);
+            return (fallbackCsharpExpression, ResolvedValueKind.MarkupExtension, default);
         }
 
-        return (Emission.CodeGenUtilities.EscapeStringLiteral(rawValue), ResolvedValueKind.Literal);
+        return ConvertLiteralAssignmentValue(rawValue, context, line, column, targetType, targetProperty);
     }
+
+    internal static (string ValueExpression, ResolvedValueKind ValueKind, ImmutableArray<ResolvedProvidedMarkupArgument> ProvidedArguments) ConvertScalarTextValue(
+        string text, BindingContext context, int line, int column, ITypeSymbol? targetType, IPropertySymbol? targetProperty) =>
+        ConvertLiteralAssignmentValue(text, context, line, column, targetType, targetProperty, literalText: true, unescapeAttribute: false);
+
+    private static (string ValueExpression, ResolvedValueKind ValueKind, ImmutableArray<ResolvedProvidedMarkupArgument> ProvidedArguments) ConvertLiteralAssignmentValue(
+        string rawValue, BindingContext context, int line, int column,
+        ITypeSymbol? targetType, IPropertySymbol? targetProperty, bool literalText = false, bool unescapeAttribute = true)
+    {
+        var value = literalText && unescapeAttribute ? MarkupExpressionEnvelopeSemantics.UnescapeEscapedLiteral(rawValue) : rawValue;
+        var kind = literalText ? ResolvedValueKind.LiteralText : ResolvedValueKind.Literal;
+        if (targetProperty is not null && WpfSetterPropertyLiteral.TryConvert(value, targetProperty, context, line, column, out var setterProperty))
+            return (setterProperty, ResolvedValueKind.ProvidedValue, default);
+        // Property converters already consume the original escape once; do not pass
+        // decoded text here or a repeated leading pair would be removed twice.
+        if (targetProperty is not null && WpfPropertyLiteralConverter.TryConvert(rawValue, targetProperty, context, line, column, out var propertyLiteral, unescapeAttribute, targetType))
+            return (propertyLiteral, kind, default);
+        if (targetType?.ToDisplayString() == "System.Type")
+        {
+            var resolvedType = TypeResolver.ResolveTypeToken(XamlQuotedValueSemantics.TrimAndUnquote(value), context);
+            if (resolvedType is not null)
+                return ("typeof(" + resolvedType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ")", kind, default);
+            ReportUnresolvedType(context, value, line, column);
+            return ("null", kind, default);
+        }
+        return (Emission.CodeGenUtilities.EscapeStringLiteral(value), kind, default);
+    }
+
+    private static void ReportUnresolvedType(BindingContext context, string value, int line, int column) =>
+        context.Diagnostics.Add(new DiagnosticInfo("WXSG0204", "Cannot resolve XAML type value '" + value + "'.",
+            context.Document.FilePath, line, column, true));
 
     internal static bool TryConvertTypeMarkupExtension(
         MarkupExtensionInfo markupInfo,
@@ -121,7 +203,7 @@ internal static class MarkupExtensionResolver
 
         ITypeSymbol? resolvedType = null;
         if (XamlTokenSplitSemantics.TrySplitAtFirstSeparator(typeToken, ':', out var prefix, out var xmlTypeName) &&
-            context.Document.XmlNamespaces.TryGetValue(prefix, out var prefixXmlNamespace))
+            context.XmlNamespaces.TryGetValue(prefix, out var prefixXmlNamespace))
         {
             resolvedType = TypeResolver.ResolveTypeSymbol(prefixXmlNamespace, xmlTypeName, ImmutableArray<string>.Empty, context);
         }
@@ -154,14 +236,14 @@ internal static class MarkupExtensionResolver
             CSharpMarkupExpressionSemantics.TryParseMarkupExpression(
                 value,
                 context.ImplicitCSharpExpressionsEnabled,
-                static candidate =>
+                candidate =>
                 {
                     if (!MarkupParser.TryParseMarkupExtension(candidate, out var info))
                     {
                         return false;
                     }
 
-                    return XamlMarkupExtensionNameSemantics.Classify(info.Name) != XamlMarkupExtensionKind.CSharp;
+                    return WpfMarkupExtensionSemantics.Classify(info.Name, context) != XamlMarkupExtensionKind.CSharp;
                 },
                 out var rawParsedExpression,
                 out _,
@@ -179,7 +261,7 @@ internal static class MarkupExtensionResolver
             return false;
         }
 
-        if (XamlMarkupExtensionNameSemantics.Classify(markupExtension.Name) != XamlMarkupExtensionKind.CSharp)
+        if (WpfMarkupExtensionSemantics.Classify(markupExtension.Name, context) != XamlMarkupExtensionKind.CSharp)
         {
             return false;
         }
@@ -280,7 +362,9 @@ internal static class MarkupExtensionResolver
     internal static bool TryBuildUnknownMarkupExtensionEncoding(
         MarkupExtensionInfo markupInfo,
         BindingContext context,
-        out string encoding)
+        out string encoding,
+        int line = 1,
+        int column = 1)
     {
         encoding = string.Empty;
         // Avoid emitting generator-only encodings into classless (raw) XAML documents.
@@ -292,29 +376,42 @@ internal static class MarkupExtensionResolver
         {
             return false;
         }
-        var name = markupInfo.Name;
-        var colonIndex = name.IndexOf(':');
-        if (colonIndex <= 0 || colonIndex >= name.Length - 1)
+        var resolution = WpfMarkupExtensionSemantics.ResolveCustom(markupInfo.Name, context);
+        if (resolution.Error is not null)
         {
-            return false;
+            context.Diagnostics.Add(new DiagnosticInfo("WXSG0205", resolution.Error, context.Document.FilePath, line, column, true));
+            encoding = "null";
+            return true;
         }
-
-        var prefix = name.Substring(0, colonIndex);
-        var localName = name.Substring(colonIndex + 1).Trim();
-        if (localName.Length == 0)
+        string nsUri;
+        string localName;
+        var exactType = resolution.Type is not null;
+        if (resolution.Type is { } extensionType)
         {
-            return false;
+            nsUri = "clr-namespace:" + (extensionType.ContainingNamespace.IsGlobalNamespace ? string.Empty : extensionType.ContainingNamespace.ToDisplayString()) +
+                ";assembly=" + extensionType.ContainingAssembly.Name;
+            localName = extensionType.MetadataName;
         }
-
-        if (!context.Document.XmlNamespaces.TryGetValue(prefix, out var nsUri) ||
-            string.IsNullOrEmpty(nsUri))
+        else
         {
-            return false;
+            // An unresolved default-namespace token must not reach name-only RelativeSource lowering.
+            if (WpfBindingOptions.IsGeneratedCSharp(context) && markupInfo.Name == "RelativeSource" &&
+                context.XmlNamespaces.TryGetValue(string.Empty, out var defaultNamespace))
+            {
+                context.Diagnostics.Add(new DiagnosticInfo("WXSG0202",
+                    "Cannot resolve markup extension 'RelativeSource' in XML namespace '" + defaultNamespace + "'.",
+                    context.Document.FilePath, line, column, true));
+                encoding = "null";
+                return true;
+            }
+            if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(markupInfo.Name, ':', out var prefix, out localName) ||
+                !context.XmlNamespaces.TryGetValue(prefix, out nsUri!) || string.IsNullOrEmpty(nsUri))
+                return false;
         }
 
         var sb = new StringBuilder();
         sb.Append('\x1e');       // RS: marks the start of an unknown-ME encoding
-        sb.Append("wxsg-ume");
+        sb.Append(exactType ? "wxsg-ume-exact" : "wxsg-ume");
         sb.Append('\x1f');       // US: field separator
         sb.Append(nsUri);
         sb.Append('\x1f');
@@ -349,7 +446,11 @@ internal static class MarkupExtensionResolver
             sb.Append("n:");
             sb.Append(kvp.Key);
             sb.Append('=');
-            sb.Append(kvp.Value);
+            var value = XamlQuotedValueSemantics.TrimAndUnquote(kvp.Value);
+            // Parser normalization already decoded leaf escapes. Quotes and the
+            // XAML literal marker are syntax, not data for the extension property.
+            if (value.StartsWith("{}", StringComparison.Ordinal)) value = value.Substring(2);
+            sb.Append(value);
         }
 
         encoding = Emission.CodeGenUtilities.EscapeStringLiteral(sb.ToString());
@@ -390,7 +491,7 @@ internal static class MarkupExtensionResolver
             }
 
             // Look up the XML namespace for this prefix
-            if (!context.Document.XmlNamespaces.TryGetValue(prefix, out var xmlNamespace))
+            if (!context.XmlNamespaces.TryGetValue(prefix, out var xmlNamespace))
             {
                 return false;
             }
@@ -472,7 +573,7 @@ internal static class MarkupExtensionResolver
 
         // Resolve the XML namespace prefix to a list of CLR namespaces
         string? xmlNamespace = null;
-        if (!string.IsNullOrWhiteSpace(prefix) && context.Document.XmlNamespaces.TryGetValue(prefix, out var prefixXmlNamespace))
+        if (!string.IsNullOrWhiteSpace(prefix) && context.XmlNamespaces.TryGetValue(prefix, out var prefixXmlNamespace))
         {
             xmlNamespace = prefixXmlNamespace;
         }
@@ -536,93 +637,211 @@ internal static class MarkupExtensionResolver
         return true;
     }
 
-    private static string PreprocessBindingNamedArgs(string rawValue, MarkupExtensionInfo bindingInfo, BindingContext context)
+    private static (string ValueExpression, ImmutableArray<ResolvedProvidedMarkupArgument> ProvidedArguments) PreprocessBindingNamedArgs(
+        string rawValue, MarkupExtensionInfo bindingInfo, BindingContext context, int line, int column)
     {
-        // For classless (raw) XAML documents, avoid encoding nested unknown markup
-        // extensions. Preserve the original XAML so the runtime/native loader can
-        // parse it without generator encodings.
-        if (!context.Document.IsClassBacked)
-        {
-            return rawValue;
-        }
+        // Classless documents retain native XAML, including nested extensions.
+        if (!context.Document.IsClassBacked) return (rawValue, default);
 
-        var result = rawValue;
-        foreach (var kvp in bindingInfo.NamedArguments)
+        Dictionary<int, string>? replacements = null;
+        ImmutableArray<ResolvedProvidedMarkupArgument>.Builder? provided = null;
+        foreach (var argument in bindingInfo.Arguments)
         {
-            var argRaw = TryExtractRawBindingNamedArgumentMarkup(rawValue, kvp.Key) ?? kvp.Value.Trim();
+            var argRaw = argument.RawValue ?? argument.Value.Trim();
             if (!MarkupParser.TryParseMarkupExtension(argRaw, out var nestedInfo))
+            {
+                var enumType = argument.IsNamed ? WpfBindingOptions.GetKind(argument.Name!) switch
+                {
+                    WpfBindingOptionKind.Mode => "System.Windows.Data.BindingMode",
+                    WpfBindingOptionKind.UpdateSourceTrigger => "System.Windows.Data.UpdateSourceTrigger",
+                    _ => null
+                } : null;
+                if (enumType is not null && context.Compilation.Language == LanguageNames.CSharp)
+                {
+                    var expression = WpfBindingEnumLiteral.Bind(argument.Value, enumType, "Binding option '" + argument.Name + "'",
+                        context, line, column);
+                    provided ??= ImmutableArray.CreateBuilder<ResolvedProvidedMarkupArgument>();
+                    provided.Add(new ResolvedProvidedMarkupArgument(argument.Name, ImmutableArray.Create(argument.Position), expression));
+                }
                 continue;
+            }
+            var kind = WpfMarkupExtensionSemantics.Classify(nestedInfo.Name, context);
+            if (!argument.IsNamed && kind != XamlMarkupExtensionKind.Static) continue;
 
-            switch (XamlMarkupExtensionNameSemantics.Classify(nestedInfo.Name))
+            string? normalizedArgument = null;
+            switch (kind)
             {
                 case XamlMarkupExtensionKind.Type:
                     if (TryNormalizeBindingTypeMarkupExtension(argRaw, nestedInfo, context, out var normalizedTypeMarkup))
+                        normalizedArgument = normalizedTypeMarkup;
+                    else ReportUnresolvedType(context, argRaw, line, column);
+                    break;
+                case XamlMarkupExtensionKind.RelativeSource:
+                    if (context.Compilation.Language == LanguageNames.CSharp)
+                        BindRelativeSourceArguments(nestedInfo, argument.Position, context, line, column, ref provided);
+                    normalizedArgument = NormalizeRelativeSourceMarkup(argRaw, nestedInfo, context, line, column);
+                    break;
+                case XamlMarkupExtensionKind.StaticResource:
+                case XamlMarkupExtensionKind.DynamicResource:
+                    normalizedArgument = NormalizeResourceKeyMarkup(argRaw, nestedInfo, context, line, column);
+                    break;
+                case XamlMarkupExtensionKind.Static:
+                    if (context.Compilation.Language == LanguageNames.CSharp)
                     {
-                        result = result.Replace(argRaw, normalizedTypeMarkup);
+                        var value = WpfStaticMemberBinder.BindMarkup(nestedInfo, context, line, column);
+                        provided ??= ImmutableArray.CreateBuilder<ResolvedProvidedMarkupArgument>();
+                        provided.Add(new ResolvedProvidedMarkupArgument(argument.Name, ImmutableArray.Create(argument.Position), value.FactoryExpression!));
                     }
-
+                    else if (TryBuildStaticMarkupExtensionQualified(nestedInfo, context, out var staticValue) &&
+                        Emission.CodeGenUtilities.TryUnquote(staticValue, out var normalizedStatic))
+                        normalizedArgument = normalizedStatic;
                     break;
                 case XamlMarkupExtensionKind.Unknown:
-                    if (TryBuildUnknownMarkupExtensionEncoding(nestedInfo, context, out var encoding))
-                    {
-                        // Replace the raw nested markup extension with the UME-encoded quoted string.
-                        // The encoding is already a quoted string literal from AsStringLiteral.
-                        result = result.Replace(argRaw, encoding);
-                    }
-
+                    if (TryBuildUnknownMarkupExtensionEncoding(nestedInfo, context, out var encoding, line, column))
+                        normalizedArgument = encoding;
                     break;
             }
+            if (normalizedArgument is not null && normalizedArgument != argRaw)
+            {
+                replacements ??= new Dictionary<int, string>();
+                replacements[argument.Position] = normalizedArgument;
+            }
         }
-        return result;
+        return (RewriteMarkupArguments(rawValue, bindingInfo, replacements),
+            provided is null ? default : provided.ToImmutable());
     }
 
-    private static string? TryExtractRawBindingNamedArgumentMarkup(string rawBindingValue, string argumentName)
+    internal static string RewriteMarkupArguments(string rawValue, MarkupExtensionInfo markup,
+        Dictionary<int, string>? replacements)
     {
-        var searchToken = argumentName + "=";
-        var searchIndex = 0;
+        if (replacements is null || replacements.Count == 0) return rawValue;
 
-        while (searchIndex < rawBindingValue.Length)
+        // Preserve lexical values until the emitter's single parse. Replacing a
+        // matching substring would also rewrite opaque data in other arguments.
+        var result = new StringBuilder().Append('{').Append(markup.Name);
+        var first = true;
+        foreach (var argument in markup.Arguments)
         {
-            var argumentIndex = rawBindingValue.IndexOf(searchToken, searchIndex, StringComparison.Ordinal);
-            if (argumentIndex < 0)
-            {
-                return null;
-            }
-
-            var valueStart = argumentIndex + searchToken.Length;
-            while (valueStart < rawBindingValue.Length && char.IsWhiteSpace(rawBindingValue[valueStart]))
-            {
-                valueStart++;
-            }
-
-            if (valueStart >= rawBindingValue.Length || rawBindingValue[valueStart] != '{')
-            {
-                searchIndex = valueStart;
-                continue;
-            }
-
-            var depth = 0;
-            for (var i = valueStart; i < rawBindingValue.Length; i++)
-            {
-                if (rawBindingValue[i] == '{')
-                {
-                    depth++;
-                }
-                else if (rawBindingValue[i] == '}')
-                {
-                    depth--;
-                    if (depth == 0)
-                    {
-                        return rawBindingValue.Substring(valueStart, i - valueStart + 1);
-                    }
-                }
-            }
-
-            return null;
+            result.Append(first ? " " : ", ");
+            first = false;
+            if (argument.IsNamed) result.Append(argument.Name).Append('=');
+            result.Append(replacements.TryGetValue(argument.Position, out var replacement)
+                ? replacement : argument.RawValue ?? argument.Value);
         }
-
-        return null;
+        return result.Append('}').ToString();
     }
+
+    private static void BindRelativeSourceArguments(MarkupExtensionInfo relativeSource, int? parentPosition,
+        BindingContext context, int line, int column, ref ImmutableArray<ResolvedProvidedMarkupArgument>.Builder? provided)
+    {
+        if (relativeSource.PositionalArguments.Length is not (0 or 1 or 3))
+            context.Diagnostics.Add(new DiagnosticInfo("WXSG0202", "RelativeSource accepts zero, one or three positional arguments.",
+                context.Document.FilePath, line, column, true));
+        var positionalIndex = 0;
+        foreach (var argument in relativeSource.Arguments)
+        {
+            var position = argument.IsNamed ? -1 : positionalIndex++;
+            var typeArgument = argument.IsNamed ? argument.Name == "AncestorType" : position == 1;
+            var modeArgument = argument.IsNamed ? argument.Name == "Mode" : position == 0;
+            if (argument.IsNamed && argument.Name is not ("Mode" or "AncestorType" or "AncestorLevel"))
+                context.Diagnostics.Add(new DiagnosticInfo("WXSG0202", "Unsupported RelativeSource option '" + argument.Name + "'.",
+                    context.Document.FilePath, line, column, true));
+            string? expression = null;
+            if (MarkupParser.TryParseMarkupExtension(argument.RawValue ?? argument.Value, out var nested))
+            {
+                var kind = WpfMarkupExtensionSemantics.Classify(nested.Name, context);
+                if (kind == XamlMarkupExtensionKind.Static)
+                    expression = WpfStaticMemberBinder.BindMarkup(nested, context, line, column).FactoryExpression;
+                else if (kind == XamlMarkupExtensionKind.Type)
+                {
+                    if (TryConvertTypeMarkupExtension(nested, context, out var typeExpression)) expression = typeExpression;
+                    else ReportUnresolvedType(context, argument.Value, line, column);
+                }
+                else if (kind == XamlMarkupExtensionKind.Unknown)
+                    context.Diagnostics.Add(new DiagnosticInfo("WXSG0202",
+                        "Unsupported nested markup extension '" + nested.Name + "' in RelativeSource. Use x:Type or x:Static for typed values.",
+                        context.Document.FilePath, line, column, true));
+            }
+            else if (modeArgument)
+                expression = WpfBindingEnumLiteral.Bind(argument.Value, "System.Windows.Data.RelativeSourceMode",
+                    "RelativeSource option 'Mode'", context, line, column);
+            else if (typeArgument)
+            {
+                var type = TypeResolver.ResolveTypeToken(XamlQuotedValueSemantics.TrimAndUnquote(argument.Value), context);
+                if (type is null) ReportUnresolvedType(context, argument.Value, line, column);
+                else expression = "typeof(" + type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ")";
+            }
+            if (expression is null) continue;
+            provided ??= ImmutableArray.CreateBuilder<ResolvedProvidedMarkupArgument>();
+            provided.Add(new ResolvedProvidedMarkupArgument(argument.Name,
+                parentPosition.HasValue ? ImmutableArray.Create(parentPosition.Value, argument.Position) :
+                    ImmutableArray.Create(argument.Position), expression));
+        }
+    }
+
+    private static string NormalizeRelativeSourceMarkup(string rawValue, MarkupExtensionInfo markup,
+        BindingContext context, int line, int column)
+    {
+        foreach (var argument in markup.Arguments)
+        {
+            if (!argument.IsNamed || !string.Equals(argument.Name, "AncestorType", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var original = argument.RawValue ?? argument.Value;
+            var normalized = NormalizeAncestorType(original, context, line, column);
+            return normalized == original ? rawValue : RewriteMarkupArguments(rawValue, markup,
+                new Dictionary<int, string> { [argument.Position] = normalized });
+        }
+        return rawValue;
+    }
+
+    private static string NormalizeResourceKeyMarkup(string rawValue, MarkupExtensionInfo markup,
+        BindingContext context, int line, int column)
+    {
+        var key = markup.PositionalArguments.Length > 0 ? markup.PositionalArguments[0] :
+            markup.NamedArguments.TryGetValue("ResourceKey", out var namedKey) ? namedKey : null;
+        if (key is not null && WpfResourceKeySemantics.TryBindKnownKey(key, context, line, column, out var keyExpression))
+        {
+            var kind = WpfMarkupExtensionSemantics.Classify(markup.Name, context);
+            var name = kind == XamlMarkupExtensionKind.DynamicResource ? "DynamicResource" : "StaticResource";
+            return "{" + name + " " + WpfResourceKeySemantics.EncodeExpression(keyExpression) + "}";
+        }
+        if (key is not null && MarkupParser.TryParseMarkupExtension(key, out var keyMarkup) &&
+            WpfMarkupExtensionSemantics.Classify(keyMarkup.Name, context) == XamlMarkupExtensionKind.Static &&
+            TryBuildStaticMarkupExtensionQualified(keyMarkup, context, out var staticValue) &&
+            Emission.CodeGenUtilities.TryUnquote(staticValue, out var normalizedStatic))
+        {
+            foreach (var argument in markup.Arguments)
+            {
+                if (markup.PositionalArguments.Length > 0 ? argument.IsNamed :
+                    !argument.IsNamed || !string.Equals(argument.Name, "ResourceKey", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                return normalizedStatic == (argument.RawValue ?? argument.Value) ? rawValue :
+                    RewriteMarkupArguments(rawValue, markup,
+                        new Dictionary<int, string> { [argument.Position] = normalizedStatic });
+            }
+        }
+        return rawValue;
+    }
+
+    private static string NormalizeAncestorType(string rawValue, BindingContext context, int line, int column)
+    {
+        if (MarkupParser.TryParseMarkupExtension(rawValue, out var markup))
+        {
+            if (WpfMarkupExtensionSemantics.Classify(markup.Name, context) != XamlMarkupExtensionKind.Type)
+                return rawValue;
+            if (TryNormalizeBindingTypeMarkupExtension(rawValue, markup, context, out var normalized))
+                return normalized;
+        }
+        else if (TypeResolver.ResolveTypeToken(XamlQuotedValueSemantics.TrimAndUnquote(rawValue), context) is { } type)
+            return "{x:Type " + CanonicalTypeToken(type) + "}";
+
+        ReportUnresolvedType(context, rawValue, line, column);
+        return rawValue;
+    }
+
+    private static string CanonicalTypeToken(ITypeSymbol type) =>
+        type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
+            SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions & ~SymbolDisplayMiscellaneousOptions.UseSpecialTypes));
 
     private static bool TryNormalizeBindingTypeMarkupExtension(
         string rawMarkup,
@@ -660,9 +879,7 @@ internal static class MarkupExtensionResolver
             return false;
         }
 
-        var displayName = resolvedType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-            .Replace("global::", string.Empty);
-        normalizedMarkup = "{x:Type " + displayName + "}";
+        normalizedMarkup = "{x:Type " + CanonicalTypeToken(resolvedType) + "}";
         return true;
     }
 

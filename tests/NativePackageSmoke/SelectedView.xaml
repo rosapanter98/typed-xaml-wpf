@@ -1,0 +1,273 @@
+<UserControl x:Class="Wxsg.NativePackageSmoke.SelectedView" x:DataType="SmokeModel">
+  <UserControl.Resources>
+    <Style x:Key="NativeBusyRead" TargetType="Border" x:DataType="SmokeModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsBusy}" Value="True">
+          <Setter Property="Tag" Value="busy" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="NativeComparisonRead" TargetType="Border" x:DataType="TriggerReadModel">
+      <Setter Property="Tag" Value="off" />
+      <Setter Property="ToolTip" Value="off" /><Setter Property="Width" Value="10" /><Setter Property="Height" Value="10" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsBusy}" Value="True">
+          <Setter Property="Tag" Value="bool" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Text}" Value="ready">
+          <Setter Property="ToolTip" Value="string" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding State}" Value="{x:Static TriggerReadState.Active}">
+          <Setter Property="Width" Value="20" />
+        </DataTrigger>
+        <DataTrigger Binding="{Binding Missing}" Value="{x:Null}">
+          <Setter Property="Height" Value="30" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="NativeActionRead" TargetType="Border" x:DataType="SmokeModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsBusy}" Value="True">
+          <Setter Property="Tag" Value="busy" />
+          <DataTrigger.EnterActions>
+            <BeginStoryboard><Storyboard><TriggerReadAnimation Token="native-enter-1" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+            <BeginStoryboard><Storyboard><TriggerReadAnimation Token="native-enter-2" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+          </DataTrigger.EnterActions>
+          <DataTrigger.ExitActions>
+            <BeginStoryboard><Storyboard><TriggerReadAnimation Token="native-exit-1" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+            <BeginStoryboard><Storyboard><TriggerReadAnimation Token="native-exit-2" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+          </DataTrigger.ExitActions>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="NativeOneTimeRead" TargetType="Border" x:DataType="PlainTriggerReadModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsBusy, Mode=OneTime, FallbackValue=False}" Value="True">
+          <Setter Property="Tag" Value="busy" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="CompiledBusyRead" TargetType="Border" x:DataType="SmokeModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers>
+        <DataTrigger Binding="{wx:Bind IsBusy}" Value="True">
+          <Setter Property="Tag" Value="busy" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="CompiledComparisonRead" TargetType="Border" x:DataType="TriggerReadModel">
+      <Setter Property="Tag" Value="off" />
+      <Setter Property="ToolTip" Value="off" /><Setter Property="Width" Value="10" /><Setter Property="Height" Value="10" />
+      <Style.Triggers>
+        <DataTrigger Binding="{wx:Bind IsBusy}" Value="True">
+          <Setter Property="Tag" Value="bool" />
+        </DataTrigger>
+        <DataTrigger Binding="{wx:Bind Text}" Value="ready">
+          <Setter Property="ToolTip" Value="string" />
+        </DataTrigger>
+        <DataTrigger Binding="{wx:Bind State}" Value="{x:Static TriggerReadState.Active}">
+          <Setter Property="Width" Value="20" />
+        </DataTrigger>
+        <DataTrigger Binding="{wx:Bind Missing}" Value="{x:Null}">
+          <Setter Property="Height" Value="30" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="CompiledActionRead" TargetType="Border" x:DataType="SmokeModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers>
+        <DataTrigger Binding="{wx:Bind IsBusy}" Value="True">
+          <Setter Property="Tag" Value="busy" />
+          <DataTrigger.EnterActions>
+            <BeginStoryboard><Storyboard><TriggerReadAnimation Token="compiled-enter-1" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+            <BeginStoryboard><Storyboard><TriggerReadAnimation Token="compiled-enter-2" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+          </DataTrigger.EnterActions>
+          <DataTrigger.ExitActions>
+            <BeginStoryboard><Storyboard><TriggerReadAnimation Token="compiled-exit-1" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+            <BeginStoryboard><Storyboard><TriggerReadAnimation Token="compiled-exit-2" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+          </DataTrigger.ExitActions>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="CompiledOneTimeRead" TargetType="Border" x:DataType="PlainTriggerReadModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers>
+        <DataTrigger Binding="{wx:Bind IsBusy, Mode=OneTime, FallbackValue=False}" Value="True">
+          <Setter Property="Tag" Value="busy" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <NativeTriggerAndConverter x:Key="TriggerAndConverter" />
+    <NativeTriggerNumberConverter x:Key="TriggerNumberConverter" />
+    <NativeTriggerIdentityConverter x:Key="TriggerIdentityConverter" />
+    <Style x:Key="NativeExpressionAnd" TargetType="Border" x:DataType="TriggerReadModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Value="True">
+        <DataTrigger.Binding><MultiBinding Mode="OneWay" Converter="{StaticResource TriggerAndConverter}"><Binding Path="IsBusy" /><Binding Path="Ready" /></MultiBinding></DataTrigger.Binding>
+        <Setter Property="Tag" Value="match" />
+      </DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="CompactExpressionAnd" TargetType="Border" x:DataType="TriggerReadModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{IsBusy &amp;&amp; Ready}" Value="True">
+        <Setter Property="Tag" Value="match" />
+      </DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="ExplicitExpressionAnd" TargetType="Border" x:DataType="TriggerReadModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{wx:Expression 'IsBusy &amp;&amp; Ready'}" Value="True">
+        <Setter Property="Tag" Value="match" />
+      </DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="NativeExpressionNumber" TargetType="Border" x:DataType="TriggerReadModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Value="3">
+        <DataTrigger.Binding><MultiBinding Mode="OneWay" Converter="{StaticResource TriggerNumberConverter}" FallbackValue="missing" StringFormat="{}{0:D2}"><Binding Path="Count" /></MultiBinding></DataTrigger.Binding>
+        <Setter Property="Tag" Value="three" />
+      </DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="CompiledExpressionNumber" TargetType="Border" x:DataType="TriggerReadModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{wx:Expression Code='Count + 1', FallbackValue=missing, StringFormat='{}{0:D2}'}" Value="3">
+        <Setter Property="Tag" Value="three" />
+      </DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="NativeExpressionNull" TargetType="Border" x:DataType="TriggerReadModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Value="{x:Null}">
+        <DataTrigger.Binding><MultiBinding Mode="OneWay" Converter="{StaticResource TriggerIdentityConverter}"><Binding Path="Missing" /></MultiBinding></DataTrigger.Binding>
+        <Setter Property="Tag" Value="null" />
+      </DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="CompiledExpressionNull" TargetType="Border" x:DataType="TriggerReadModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{= Missing}" Value="{x:Null}">
+        <Setter Property="Tag" Value="null" />
+      </DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="NativeExpressionFallback" TargetType="Border" x:DataType="TriggerReadModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Value="sentinel">
+        <DataTrigger.Binding><MultiBinding Mode="OneWay" Converter="{StaticResource TriggerIdentityConverter}" FallbackValue="sentinel"><Binding Path="Text" /></MultiBinding></DataTrigger.Binding>
+        <Setter Property="Tag" Value="fallback" />
+      </DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="CompiledExpressionFallback" TargetType="Border" x:DataType="TriggerReadModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{wx:Expression Text, FallbackValue=sentinel}" Value="sentinel">
+        <Setter Property="Tag" Value="fallback" />
+      </DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="NativeExpressionAction" TargetType="Border" x:DataType="TriggerReadModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Value="True">
+        <DataTrigger.Binding><MultiBinding Mode="OneWay" Converter="{StaticResource TriggerAndConverter}"><Binding Path="IsBusy" /><Binding Path="Ready" /></MultiBinding></DataTrigger.Binding>
+        <Setter Property="Tag" Value="match" />
+        <DataTrigger.EnterActions>
+          <BeginStoryboard><Storyboard><TriggerReadAnimation Token="expr-native-enter-1" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+          <BeginStoryboard><Storyboard><TriggerReadAnimation Token="expr-native-enter-2" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+        </DataTrigger.EnterActions>
+        <DataTrigger.ExitActions>
+          <BeginStoryboard><Storyboard><TriggerReadAnimation Token="expr-native-exit-1" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+          <BeginStoryboard><Storyboard><TriggerReadAnimation Token="expr-native-exit-2" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+        </DataTrigger.ExitActions>
+      </DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="CompiledExpressionAction" TargetType="Border" x:DataType="TriggerReadModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{wx:Expression 'IsBusy &amp;&amp; Ready'}" Value="True">
+        <Setter Property="Tag" Value="match" />
+        <DataTrigger.EnterActions>
+          <BeginStoryboard><Storyboard><TriggerReadAnimation Token="expr-compiled-enter-1" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+          <BeginStoryboard><Storyboard><TriggerReadAnimation Token="expr-compiled-enter-2" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+        </DataTrigger.EnterActions>
+        <DataTrigger.ExitActions>
+          <BeginStoryboard><Storyboard><TriggerReadAnimation Token="expr-compiled-exit-1" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+          <BeginStoryboard><Storyboard><TriggerReadAnimation Token="expr-compiled-exit-2" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
+        </DataTrigger.ExitActions>
+      </DataTrigger></Style.Triggers>
+    </Style>
+    <NativeEnumFlagConverter x:Key="EnumFlagConverter" />
+    <Style x:Key="EnumSourceNative" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{Binding State}" Value="{x:Static TriggerReadState.Active}"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="EnumSourceCompiled" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{= State == Wxsg.NativePackageSmoke.Models.TriggerReadState.Active}" Value="True"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="EnumSourceNotEqual" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{= State != Wxsg.NativePackageSmoke.Models.TriggerReadState.Active}" Value="False"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="EnumRawCompiled" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{= State == Wxsg.NativePackageSmoke.Models.TriggerReadState.Active ? Wxsg.NativePackageSmoke.Models.TriggerReadState.Active : Wxsg.NativePackageSmoke.Models.TriggerReadState.Idle}" Value="{x:Static TriggerReadState.Active}"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="EnumReferenceNative" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{Binding Display}" Value="{x:Static Visibility.Visible}"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="EnumReferenceCompiled" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{wx:Expression 'Display == System.Windows.Visibility.Visible'}" Value="True"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="EnumFlagsNative" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{Binding Permissions, Converter={StaticResource EnumFlagConverter}}" Value="True"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="EnumFlagsCompiled" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{= (Permissions &amp; Wxsg.NativePackageSmoke.Models.EnumExpressionFlags.Read) == Wxsg.NativePackageSmoke.Models.EnumExpressionFlags.Read}" Value="True"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="EnumCombinedNative" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{Binding Permissions}" Value="{x:Static EnumExpressionFlags.ReadWrite}"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="EnumCombinedCompiled" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{= Permissions == (Wxsg.NativePackageSmoke.Models.EnumExpressionFlags.Read | Wxsg.NativePackageSmoke.Models.EnumExpressionFlags.Write)}" Value="True"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="EnumNullableNative" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{Binding OptionalState}" Value="{x:Static TriggerReadState.Active}"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="EnumNullableCompiled" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{= OptionalState == Wxsg.NativePackageSmoke.Models.TriggerReadState.Active}" Value="True"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="EnumNullNative" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{Binding OptionalState}" Value="{x:Null}"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+    <Style x:Key="EnumNullCompiled" TargetType="Border" x:DataType="EnumExpressionModel">
+      <Setter Property="Tag" Value="idle" />
+      <Style.Triggers><DataTrigger Binding="{= OptionalState == null}" Value="True"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+    </Style>
+  </UserControl.Resources>
+  <StackPanel>
+    <MappedText x:Name="Caption" Text="{wx:Bind Name, FallbackValue=unavailable}" />
+    <Border x:Name="Ready" Tag="{= !IsBusy &amp;&amp; Count > 0 &amp;&amp; Name != string.Empty}" />
+    <DataGrid x:Name="ReactiveColumns" wx:RowType="SmokeModel"
+              Width="440" Height="110" Language="en-US" AutoGenerateColumns="False" CanUserAddRows="False"
+              EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling">
+      <DataGrid.Columns>
+        <DataGridTextColumn Header="Name" Binding="{wx:Bind Name, FallbackValue=unavailable}" />
+        <DataGridTextColumn Header="Count" SortMemberPath="Name" Binding="{wx:Bind Count, StringFormat='{}{0:D2}'}" />
+      </DataGrid.Columns>
+    </DataGrid>
+    <DataGrid x:Name="SnapshotColumns" Width="440" Height="110" Language="en-US" IsReadOnly="True"
+              AutoGenerateColumns="False" CanUserAddRows="False" EnableRowVirtualization="True"
+              VirtualizingPanel.VirtualizationMode="Recycling">
+      <DataGrid.Columns>
+        <DataGridTextColumn Header="Value" x:DataType="PlainColumnRow" SortMemberPath=""
+                            Binding="{wx:Bind Value, Mode=OneTime, StringFormat='{}{0:F1}', TargetNullValue='(null)', FallbackValue=missing}" />
+      </DataGrid.Columns>
+    </DataGrid>
+    <Border x:Name="NativeTriggerRead" Style="{StaticResource NativeBusyRead}" />
+    <Border x:Name="CompiledTriggerRead" Style="{StaticResource CompiledBusyRead}" />
+  </StackPanel>
+</UserControl>

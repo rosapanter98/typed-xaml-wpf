@@ -1,0 +1,3 @@
+<UserControl x:Class="Wxsg.NativeSelectionSmoke.View" x:DataType="local:SmokeModel">
+  <TextBlock x:Name="Caption" Text="{wx:Bind Name}" />
+</UserControl>

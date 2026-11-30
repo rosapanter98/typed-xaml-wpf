@@ -1,0 +1,15 @@
+<UserControl x:Class="Wxsg.NativeColumnBuildLoop.ColumnView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:wx="urn:wxsg"
+             xmlns:local="clr-namespace:Wxsg.NativeColumnBuildLoop"
+             x:DataType="local:ObservableRow">
+  <DataGrid x:Name="ReadGrid" wx:RowType="local:ObservableRow" Width="440" Height="120" Language="en-US"
+            IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" RowHeight="24"
+            EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling">
+    <DataGrid.Columns>
+      <DataGridTextColumn Header="Name" Binding="{wx:Bind Name, Mode=OneWay, FallbackValue=missing}" />
+      <DataGridTextColumn Header="Count" SortMemberPath="Name" Binding="{wx:Bind Count, Mode=OneWay, StringFormat='{}{0:D2}'}" />
+    </DataGrid.Columns>
+  </DataGrid>
+</UserControl>

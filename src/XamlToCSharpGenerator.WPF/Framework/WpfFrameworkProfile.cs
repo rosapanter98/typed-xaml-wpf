@@ -7,6 +7,7 @@ using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Framework.Abstractions;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Emission;
+using XamlToCSharpGenerator.WPF.Diagnostics;
 using XamlToCSharpGenerator.WPF.Parsing;
 
 namespace XamlToCSharpGenerator.WPF.Framework;
@@ -29,7 +30,7 @@ namespace XamlToCSharpGenerator.WPF.Framework;
 /// assembly level. Type-to-namespace mappings are discovered at bind time via
 /// <c>System.Windows.Markup.XmlnsDefinitionAttribute</c>.
 /// </summary>
-public sealed class WpfFrameworkProfile : IXamlFrameworkProfile
+public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilationAugmenter, IXamlFrameworkDiagnosticProvider
 {
     private const string AvaloniaImplicitDefaultXmlns =
         "https://github.com/avaloniaui";
@@ -83,9 +84,17 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile
 
     public string Id => _profileId;
 
+    /// <inheritdoc />
+    public DiagnosticDescriptor? GetDiagnosticDescriptor(string diagnosticId) => WpfDiagnosticCatalog.GetDescriptor(diagnosticId);
+
     public IXamlFrameworkBuildContract BuildContract => BuildContractInstance;
 
     public IXamlFrameworkTransformProvider TransformProvider => TransformProviderInstance;
+
+    /// <summary>Completes XAML-declared C# base types before semantic member binding.</summary>
+    public Compilation PrepareCompilation(Compilation compilation, ImmutableArray<XamlDocumentModel> documents,
+        System.Threading.CancellationToken cancellationToken) =>
+        WpfXamlCompilationAugmenter.Prepare(compilation, documents, cancellationToken);
 
     public IXamlFrameworkSemanticBinder CreateSemanticBinder() => SemanticBinderInstance;
 
@@ -97,6 +106,10 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile
     public ImmutableArray<IXamlDocumentEnricher> CreateDocumentEnrichers() =>
         ImmutableArray.Create<IXamlDocumentEnricher>(
             WpfDocumentFeatureEnricher.Instance);
+
+    /// <summary>Reads Native compiler annotations along with ordinary WPF document features.</summary>
+    public ImmutableArray<IXamlDocumentEnricher> CreateNativeDocumentEnrichers() =>
+        CreateDocumentEnrichers().Insert(0, WpfNativeTypeScopeEnricher.Instance);
 
     /// <summary>
     /// MAUI-style "simpler XAML" support for WXSG:

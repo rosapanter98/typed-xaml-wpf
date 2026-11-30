@@ -1,0 +1,12 @@
+<UserControl x:Class="Wxsg.NativeResourceTemplates.Host"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="First/Rows.xaml" />
+        <ResourceDictionary Source="Second/Rows.xaml" />
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </UserControl.Resources>
+</UserControl>

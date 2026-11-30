@@ -1,0 +1,11 @@
+<ResourceDictionary>
+  <DataTemplate x:Key="SignalOneTime" DataType="{x:Type local:OneTimeSignal}" x:DataType="local:OneTimeSignal">
+    <TextBox Text="{wx:Bind Name, Mode=OneTime, FallbackValue=unavailable, TargetNullValue=none}" />
+  </DataTemplate>
+  <DataTemplate x:Key="PlainOneTime" DataType="{x:Type local:OneTimeRoot}" x:DataType="local:OneTimeRoot">
+    <TextBox Text="{wx:Bind Child.Name, Mode=OneTime, FallbackValue=unavailable, TargetNullValue=none}" />
+  </DataTemplate>
+  <DataTemplate x:Key="SignalOneWay" DataType="{x:Type local:OneTimeSignal}" x:DataType="local:OneTimeSignal">
+    <TextBox Text="{wx:Bind Name, FallbackValue=unavailable, TargetNullValue=none}" />
+  </DataTemplate>
+</ResourceDictionary>

@@ -1,0 +1,352 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis.CSharp;
+using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.WPF.Native;
+using Xunit;
+
+namespace Wxsg.Native.Tests;
+
+public sealed class NativeVisibilityExpressionTests
+{
+    private const string RuntimeModel = """
+        namespace NativePrepareFixture {
+          public class StringOperand : System.ComponentModel.INotifyPropertyChanged {
+            public string Empty { get; set; } = "instance";
+            public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add {} remove {} }
+          }
+          public class VisibleModel : System.ComponentModel.INotifyPropertyChanged {
+            public bool Flag { get; set; }
+            public string? Name { get; set; }
+            public StringOperand @string { get; set; } = new();
+            public bool? Maybe { get; set; }
+            public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add {} remove {} }
+          }
+        }
+        """;
+
+    [Theory]
+    [InlineData(false, "{wx:Visible Flag}", "Model")]
+    [InlineData(true, "{wx:Visible Flag}", "Model")]
+    [InlineData(false, "{v:Visible Code='!Flag &amp;&amp; Count > 0', FallbackValue=Collapsed}", "Model")]
+    [InlineData(true, "{v:Visible Code='!Flag &amp;&amp; Count > 0', FallbackValue=Collapsed}", "Model")]
+    [InlineData(false, "{wx:Visible 'Maybe ?? false'}", "VisibleModel")]
+    [InlineData(true, "{wx:Visible 'Maybe ?? false'}", "VisibleModel")]
+    public void Typed_conditions_and_aliases_prepare_one_compilable_factory(bool classless, string value, string model)
+    {
+        var fixture = Prepare(classless, "Visibility", value, model);
+        fixture.AssertSuccess(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Real_factory_adapts_bool_and_preserves_typed_root_unset_semantics(bool classless)
+    {
+        var fixture = Prepare(classless, "Visibility", "{wx:Visible Flag, FallbackValue=Collapsed}", "VisibleModel");
+        var (assembly, binding) = Factory(fixture);
+        var model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.VisibleModel", true)!)!;
+        object? Evaluate(object? root) => binding.Converter.Convert(new[] { root! }, typeof(System.Windows.Visibility), null!, CultureInfo.InvariantCulture);
+        Assert.Equal(System.Windows.Visibility.Collapsed, Assert.IsType<System.Windows.Visibility>(Evaluate(model)));
+        model.GetType().GetProperty("Flag")!.SetValue(model, true);
+        Assert.Equal(System.Windows.Visibility.Visible, Assert.IsType<System.Windows.Visibility>(Evaluate(model)));
+        Assert.Same(System.Windows.DependencyProperty.UnsetValue, Evaluate(null));
+        Assert.Same(System.Windows.DependencyProperty.UnsetValue, Evaluate(new { Flag = true }));
+        Assert.Equal("Collapsed", binding.FallbackValue);
+        Assert.Equal(System.Windows.Visibility.Visible, Assert.IsType<System.Windows.Visibility>(Evaluate(model)));
+        Assert.Null(System.Windows.Application.Current);
+    }
+
+    [Theory]
+    [InlineData(false, "IsEnabled", "{wx:Visible Flag}", "Model")]
+    [InlineData(true, "Tag", "{wx:Visible Flag}", "Model")]
+    [InlineData(false, "Visibility", "{wx:Visible Count}", "Model")]
+    [InlineData(true, "Visibility", "{wx:Visible Maybe}", "VisibleModel")]
+    [InlineData(false, "Visibility", "{wx:Visible Missing}", "Model")]
+    [InlineData(true, "Visibility", "{wx:Visible 'Name.StartsWith(&quot;x&quot;)'}", "Model")]
+    [InlineData(false, "Visibility", "{wx:Visible Flag, FallbackValue=Collapsed, FallbackValue=Visible}", "Model")]
+    [InlineData(true, "Visibility", "{wx:Visible Flag, TargetNullValue=Collapsed}", "Model")]
+    [InlineData(false, "Visibility", "{wx:Visible}", "Model")]
+    [InlineData(true, "Visibility", "{wx:Visible 'Flag', =Collapsed}", "Model")]
+    public void Invalid_owned_values_fail_at_the_original_attribute_without_outputs(bool classless, string property, string value, string model)
+    {
+        var fixture = Prepare(classless, property, value, model);
+        AssertOwnedFailure(fixture, property);
+    }
+
+    [Fact]
+    public void Ordinary_bool_expression_is_not_implicitly_adapted_to_visibility()
+    {
+        AssertOwnedFailure(Prepare(false, "Visibility", "{!Flag}"), "Visibility");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Foreign_prefix_and_unqualified_custom_visible_are_not_reserved(bool custom)
+    {
+        const string customSource = """
+            [assembly: System.Windows.Markup.XmlnsDefinition("http://schemas.microsoft.com/winfx/2006/xaml/presentation", "NativeVisibleCustom")]
+            namespace NativeVisibleCustom {
+              public class VisibleExtension : System.Windows.Markup.MarkupExtension {
+                public override object ProvideValue(System.IServiceProvider provider) => "custom";
+              }
+            }
+            """;
+        string value = custom ? "{Visible}" : "{foreign:Visible Flag}";
+        var fixture = Prepare(false, "Tag", value, extraSource: custom ? customSource : "",
+            declarations: "xmlns:foreign=\"urn:foreign-visible\"");
+        fixture.AssertSuccess(0);
+        if (!custom)
+        {
+            var xml = XDocument.Parse(fixture.Result.PreparedXaml);
+            var target = xml.Descendants(XName.Get("Button", NativeTestSchema.Presentation)).Single();
+            Assert.Equal(value, target.Attribute("Tag")!.Value);
+            Assert.Equal("urn:foreign-visible", target.GetNamespaceOfPrefix("foreign")!.NamespaceName);
+        }
+    }
+
+    [Theory]
+    [InlineData("<DataTemplate x:Key=\"T\"><Button Visibility=\"{wx:Visible Flag}\" /></DataTemplate>")]
+    [InlineData("<DataTemplate x:Key=\"T\" x:DataType=\"local:Model\"><Button DataContext=\"{Binding Child}\" Visibility=\"{wx:Visible Flag}\" /></DataTemplate>")]
+    [InlineData("<DataTemplate x:Key=\"T\" x:DataType=\"local:Model\"><ContentControl><ContentControl.ContentTemplate><DataTemplate><Button Visibility=\"{wx:Visible Flag}\" /></DataTemplate></ContentControl.ContentTemplate></ContentControl></DataTemplate>")]
+    public void Untyped_and_changed_context_scopes_do_not_reuse_an_outer_model(string body)
+    {
+        var schema = NativeTestSchema.Prepare("<Button />");
+        var fixture = Dictionary(schema, body);
+        Assert.False(fixture.Result.Success);
+        Assert.Empty(fixture.Result.PreparedXaml); Assert.Empty(fixture.Result.GeneratedSource);
+        Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.IsError);
+        Assert.All(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError), diagnostic => {
+            Assert.Equal(fixture.Input.FilePath, diagnostic.FilePath);
+            Assert.True(diagnostic.Line > 0); Assert.True(diagnostic.Column > 0);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void User_defined_implicit_bool_does_not_bypass_the_boolean_contract(bool classless)
+    {
+        const string source = """
+            namespace NativePrepareFixture {
+              public struct Truth { public static implicit operator bool(Truth value) => true; }
+              public class TruthModel : System.ComponentModel.INotifyPropertyChanged {
+                public Truth Ready => default;
+                public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add {} remove {} }
+              }
+            }
+            """;
+        AssertOwnedFailure(Prepare(classless, "Visibility", "{wx:Visible Ready}", "TruthModel", source), "Visibility");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_same_name_source_enum_cannot_replace_the_canonical_wpf_values(bool classless)
+    {
+        const string shadow = "namespace System.Windows { public enum Visibility { Visible, Collapsed } }";
+        AssertOwnedFailure(Prepare(classless, "Visibility", "{wx:Visible Flag}", extraSource: shadow), "Visibility");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Nested_owned_markers_are_not_runtime_converter_extensions(bool classless)
+    {
+        AssertOwnedFailure(Prepare(classless, "Visibility", "{Binding Flag, Converter={wx:Visible Flag}}"), "Visibility");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Escaped_owned_text_remains_a_literal(bool classless)
+    {
+        Prepare(classless, "Tag", "{}{wx:Visible Flag}").AssertSuccess(0);
+    }
+
+    [Theory]
+    [InlineData("{wx:Visible 'Name != string.Empty'}")]
+    [InlineData("{wx:Visible 'Name != string.@Empty'}")]
+    [InlineData("{wx:Expression 'Name == string.Empty ? Visibility.Collapsed : Visibility.Visible'}")]
+    public void Keyword_string_empty_preserves_real_factory_empty_null_and_whitespace_results(string value)
+    {
+        var (assembly, binding) = Factory(Prepare(false, "Visibility", value, "VisibleModel"));
+        var model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.VisibleModel", true)!)!;
+        foreach (var name in new string?[] { "", "selected range", null, " " })
+        {
+            model.GetType().GetProperty("Name")!.SetValue(model, name);
+            var result = binding.Converter.Convert(new[] { model }, typeof(System.Windows.Visibility), null!, CultureInfo.InvariantCulture);
+            Assert.Equal(name == "" ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible,
+                Assert.IsType<System.Windows.Visibility>(result));
+        }
+        Assert.Same(System.Windows.DependencyProperty.UnsetValue,
+            binding.Converter.Convert(new object[] { null! }, typeof(System.Windows.Visibility), null!, CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void Classless_own_typed_style_admits_keyword_empty_with_the_actual_setter_target_type()
+    {
+        var schema = Prepare(false, "Visibility", "{wx:Visible Flag}", "VisibleModel");
+        var fixture = Dictionary(schema, """
+            <Style x:Key="Range" TargetType="StackPanel" x:DataType="local:VisibleModel">
+              <Setter Property="Visibility" Value="{wx:Visible 'Name != string.Empty', FallbackValue=Visible}" />
+            </Style>
+            """);
+        var (assembly, binding) = Factory(fixture);
+        var model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.VisibleModel", true)!)!;
+        Assert.Equal("Visible", binding.FallbackValue);
+        foreach (var name in new string?[] { "", "range", null, " " })
+        {
+            model.GetType().GetProperty("Name")!.SetValue(model, name);
+            Assert.Equal(name == "" ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible,
+                Assert.IsType<System.Windows.Visibility>(binding.Converter.Convert(new[] { model },
+                    typeof(System.Windows.Visibility), null!, CultureInfo.InvariantCulture)));
+        }
+    }
+
+    [Fact]
+    public void Escaped_string_model_property_remains_an_observed_instance_chain()
+    {
+        var (assembly, binding) = Factory(Prepare(false, "Visibility", "{wx:Visible 'Name == @string.Empty'}", "VisibleModel"));
+        var model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.VisibleModel", true)!)!;
+        model.GetType().GetProperty("Name")!.SetValue(model, "instance");
+        object? Evaluate() => binding.Converter.Convert(new[] { model }, typeof(System.Windows.Visibility), null!, CultureInfo.InvariantCulture);
+        Assert.Equal(System.Windows.Visibility.Visible, Assert.IsType<System.Windows.Visibility>(Evaluate()));
+        var operand = model.GetType().GetProperty("string")!.GetValue(model)!;
+        operand.GetType().GetProperty("Empty")!.SetValue(operand, "");
+        Assert.Equal(System.Windows.Visibility.Collapsed, Assert.IsType<System.Windows.Visibility>(Evaluate()));
+    }
+
+    [Theory]
+    [InlineData("{wx:Expression string.Empty}")]
+    [InlineData("{wx:Visible 'Name == string.Missing'}")]
+    [InlineData("{wx:Visible 'string.IsNullOrEmpty(Name)'}")]
+    [InlineData("{wx:Visible 'Name == string.Empty&lt;int&gt;'}")]
+    [InlineData("{wx:Visible 'Name == System.String.Empty'}")]
+    public void Empty_keyword_does_not_admit_constant_only_wrong_member_calls_or_other_static_shapes(string value)
+    {
+        AssertOwnedFailure(Prepare(false, "Visibility", value, "VisibleModel"), "Visibility");
+    }
+
+    [Theory]
+    [InlineData("string.Empty")]
+    [InlineData("string.Empty&lt;int&gt;")]
+    public void Keyword_empty_is_not_an_enum_constant_when_the_target_enum_is_named_string(string member)
+    {
+        const string source = """
+            namespace NativePrepareFixture {
+              public enum @string { Empty, Other }
+              public class KeywordEnumControl : System.Windows.FrameworkElement {
+                public static readonly System.Windows.DependencyProperty ValueProperty =
+                  System.Windows.DependencyProperty.Register("Value", typeof(@string), typeof(KeywordEnumControl));
+                public @string Value { get => (@string)GetValue(ValueProperty); set => SetValue(ValueProperty, value); }
+              }
+            }
+            """;
+        var fixture = NativeTestSchema.Prepare("<local:KeywordEnumControl Value=\"{wx:Expression 'Flag ? "
+            + member + " : global::NativePrepareFixture.@string.Other'}\" />", extraSource: source);
+        AssertOwnedFailure(fixture, "Value");
+    }
+
+    [Fact]
+    public void A_heterogeneous_conditional_cannot_bypass_the_actual_visibility_result_type()
+    {
+        AssertOwnedFailure(Prepare(false, "Visibility",
+            "{wx:Expression 'Flag ? &quot;&quot; : Visibility.Visible'}"), "Visibility");
+    }
+
+    [Fact]
+    public void An_interface_target_accepts_unrelated_conditional_branches_with_real_identity()
+    {
+        const string source = """
+            namespace NativePrepareFixture {
+              public interface IChoice { string Name { get; } }
+              public sealed class LeftChoice : IChoice { public string Name => "left"; }
+              public sealed class RightChoice : IChoice { public string Name => "right"; }
+              public class InterfaceModel : System.ComponentModel.INotifyPropertyChanged {
+                public bool Flag { get; set; }
+                public LeftChoice Left { get; } = new();
+                public RightChoice Right { get; } = new();
+                public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add {} remove {} }
+              }
+              public class InterfaceControl : System.Windows.FrameworkElement {
+                public static readonly System.Windows.DependencyProperty ValueProperty =
+                  System.Windows.DependencyProperty.Register("Value", typeof(IChoice), typeof(InterfaceControl));
+                public IChoice Value { get => (IChoice)GetValue(ValueProperty); set => SetValue(ValueProperty, value); }
+              }
+            }
+            """;
+        var fixture = NativeTestSchema.Prepare("""
+            <local:InterfaceControl Value="{wx:Expression 'Flag ? Left : Right'}" />
+            """, dataType: "local:InterfaceModel", extraSource: source);
+        var (assembly, binding) = Factory(fixture);
+        var model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.InterfaceModel", true)!)!;
+        var target = assembly.GetType("NativePrepareFixture.IChoice", true)!;
+        object? Evaluate() => binding.Converter.Convert(new[] { model }, target, null!, CultureInfo.InvariantCulture);
+        Assert.Same(model.GetType().GetProperty("Right")!.GetValue(model), Evaluate());
+        model.GetType().GetProperty("Flag")!.SetValue(model, true);
+        Assert.Same(model.GetType().GetProperty("Left")!.GetValue(model), Evaluate());
+    }
+
+    [Fact]
+    public void String_targets_keep_existing_mixed_conditional_rendering()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <TextBlock Text="{wx:Expression 'Flag ? Name : Flag'}" />
+            """, dataType: "local:VisibleModel", extraSource: RuntimeModel);
+        var (assembly, binding) = Factory(fixture);
+        var model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.VisibleModel", true)!)!;
+        model.GetType().GetProperty("Name")!.SetValue(model, "ready");
+        object? Evaluate() => binding.Converter.Convert(new[] { model }, typeof(string), null!, CultureInfo.InvariantCulture);
+        Assert.Equal("False", Assert.IsType<string>(Evaluate()));
+        model.GetType().GetProperty("Flag")!.SetValue(model, true);
+        Assert.Equal("ready", Assert.IsType<string>(Evaluate()));
+    }
+
+    private static NativeFixture Prepare(bool classless, string property, string value, string model = "Model", string extraSource = "", string declarations = "")
+    {
+        string body = "<Button " + property + "=\"" + value + "\" />";
+        var schema = NativeTestSchema.Prepare(body, dataType: "local:" + model,
+            declarations: "xmlns:v=\"urn:wxsg\" " + declarations, extraSource: extraSource + RuntimeModel);
+        return classless ? Dictionary(schema, "<DataTemplate x:Key=\"T\" x:DataType=\"local:" + model + "\">\n" + body + "\n</DataTemplate>") : schema;
+    }
+
+    private static NativeFixture Dictionary(NativeFixture schema, string body)
+    {
+        var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
+            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:wxsg\" xmlns:v=\"urn:wxsg\">\n" + body + "\n</ResourceDictionary>";
+        var input = new XamlFileInput("E:/TestSpace/wxsg/visibility/Rows.xaml", "Resources/Rows.xaml", "Page", text);
+        return new(schema.Compilation, input, schema.Options, new WpfNativeBindingCompiler().PrepareResourceDictionary(
+            input, schema.Compilation, schema.Options, TestContext.Current.CancellationToken));
+    }
+
+    private static void AssertOwnedFailure(NativeFixture fixture, string property)
+    {
+        fixture.AssertFailure("WXSG0201");
+        var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
+        Assert.Equal("WXSG0201", error.Id); Assert.Equal(fixture.Input.FilePath, error.FilePath);
+        var lines = fixture.Input.Text.Split('\n');
+        int line = Array.FindIndex(lines, text => text.Contains(property + "=", StringComparison.Ordinal));
+        Assert.Equal(line + 1, error.Line);
+        Assert.Equal(lines[line].IndexOf(property + "=", StringComparison.Ordinal) + 1, error.Column);
+    }
+
+    private static (Assembly Assembly, System.Windows.Data.MultiBinding Binding) Factory(NativeFixture fixture)
+    {
+        fixture.AssertSuccess(1);
+        var compilation = fixture.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource));
+        using var image = new MemoryStream();
+        var emitted = compilation.Emit(image, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emitted.Success, string.Join(", ", emitted.Diagnostics));
+        var assembly = Assembly.Load(image.ToArray());
+        var method = assembly.GetTypes().SelectMany(type => type.GetMethods(
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            .Single(method => method.Name.StartsWith("__WXSG_CreateNativeBinding_", StringComparison.Ordinal));
+        return (assembly, (System.Windows.Data.MultiBinding)method.Invoke(null, new object[] { 0 })!);
+    }
+}

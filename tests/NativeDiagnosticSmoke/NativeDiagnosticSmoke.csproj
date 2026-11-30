@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <OutputType>Library</OutputType>
+    <AssemblyName>NativeDiagnosticSmoke</AssemblyName>
+    <RootNamespace>NativeDiagnosticSmoke</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <GenerateTemporaryTargetAssemblyDebuggingInformation>true</GenerateTemporaryTargetAssemblyDebuggingInformation>
+    <WpfXsgEnabled>true</WpfXsgEnabled>
+    <WpfXsgBackend>Native</WpfXsgBackend>
+    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
+    <RunAnalyzers>true</RunAnalyzers>
+    <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
+    <DiagnosticCase Condition="'$(DiagnosticCase)' == ''">Valid</DiagnosticCase>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="XamlToCSharpGenerator.Generator.WPF" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+    <Compile Remove="View.xaml.cs" Condition="'$(DiagnosticCase)' == 'Builtin'" />
+    <Page Include="View.xaml" WpfXsgCompile="true" Condition="'$(DiagnosticCase)' != 'Builtin' and '$(DiagnosticCase)' != 'Linked'" />
+    <Page Include="$(DiagnosticLinkedFile)" Link="Views/LinkedView.xaml" TargetPath="Views/LinkedView.xaml" WpfXsgCompile="true" Condition="'$(DiagnosticCase)' == 'Linked'" />
+    <Page Include="Styles.xaml" WpfXsgCompile="true" Condition="'$(DiagnosticCase)' != 'Builtin'" />
+    <Page Include="Builtin.xaml" WpfXsgCompile="true" />
+    <Page Include="Ordinary.xaml" WpfXsgCompile="false" Condition="'$(DiagnosticCase)' == 'Ordinary'" />
+  </ItemGroup>
+  <Target Name="RequireDiagnosticInputs" BeforeTargets="CollectPackageReferences;PrepareForBuild">
+    <Error Condition="'$(WxsgPackageVersion)' == ''" Text="Specify WxsgPackageVersion for the diagnostic package fixture." />
+    <Error Condition="'$(DiagnosticCase)' == 'Linked' and '$(DiagnosticLinkedFile)' == ''" Text="Linked diagnostics require DiagnosticLinkedFile." />
+  </Target>
+</Project>

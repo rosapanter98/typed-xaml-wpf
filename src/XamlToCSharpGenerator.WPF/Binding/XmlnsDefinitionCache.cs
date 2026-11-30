@@ -29,15 +29,25 @@ internal static class XmlnsDefinitionCache
 
     // Cache the XmlnsDefinition map per compilation to avoid repeated assembly scans.
     private static readonly ConditionalWeakTable<Compilation, XmlnsDefinitionCacheEntry> XmlnsCache = new();
+    private static readonly ConditionalWeakTable<Compilation, XmlnsDefinitionCacheEntry> NativeReferenceCache = new();
 
     internal static XmlnsDefinitionCacheEntry GetOrBuildXmlnsDefinitionMap(Compilation compilation) =>
         XmlnsCache.GetValue(compilation, static c => BuildXmlnsDefinitionMap(c));
 
-    internal static XmlnsDefinitionCacheEntry BuildXmlnsDefinitionMap(Compilation compilation)
+    internal static XmlnsDefinitionCacheEntry GetOrBuildNativeReferenceMap(Compilation compilation) =>
+        NativeReferenceCache.GetValue(compilation, static c => BuildMap(c, referencesOnly: true));
+
+    internal static XmlnsDefinitionCacheEntry BuildXmlnsDefinitionMap(Compilation compilation) =>
+        BuildMap(compilation, referencesOnly: false);
+
+    private static XmlnsDefinitionCacheEntry BuildMap(Compilation compilation, bool referencesOnly)
     {
         var map = new Dictionary<string, List<XmlnsDefinitionMapping>>(StringComparer.Ordinal);
 
-        foreach (var assembly in EnumerateAssemblies(compilation))
+        IEnumerable<IAssemblySymbol> assemblies = referencesOnly
+            ? compilation.SourceModule.ReferencedAssemblySymbols
+            : EnumerateAssemblies(compilation);
+        foreach (var assembly in assemblies)
         {
             foreach (var attr in assembly.GetAttributes())
             {
@@ -52,6 +62,9 @@ internal static class XmlnsDefinitionCache
                 string? mappedAssemblyName = null;
                 foreach (var namedArgument in attr.NamedArguments)
                 {
+                    // Stock markup compilation binds registrations to their
+                    // declaring reference assembly and ignores AssemblyName.
+                    if (referencesOnly) break;
                     if (!namedArgument.Key.Equals("AssemblyName", StringComparison.Ordinal) ||
                         namedArgument.Value.Value is not string assemblyName ||
                         string.IsNullOrWhiteSpace(assemblyName))
@@ -69,7 +82,7 @@ internal static class XmlnsDefinitionCache
                     map[xmlNamespace] = list;
                 }
 
-                list.Add(new XmlnsDefinitionMapping(clrNamespace, mappedAssemblyName));
+                list.Add(new XmlnsDefinitionMapping(clrNamespace, mappedAssemblyName, assembly.Name));
             }
         }
 
@@ -84,7 +97,7 @@ internal static class XmlnsDefinitionCache
             map[WpfPresentationXmlNamespace] = fallbackMappings;
         }
 
-        return new XmlnsDefinitionCacheEntry(map);
+        return new XmlnsDefinitionCacheEntry(map, referencesOnly);
     }
 
     internal static bool IsXmlnsDefinitionAttribute(AttributeData attribute)
@@ -119,11 +132,22 @@ internal sealed class XmlnsDefinitionCacheEntry
         new Dictionary<string, List<XmlnsDefinitionMapping>>(StringComparer.Ordinal));
 
     private readonly Dictionary<string, List<XmlnsDefinitionMapping>> _map;
+    private readonly bool referencesOnly;
+
+    internal bool ReferencesOnly => referencesOnly;
 
     public XmlnsDefinitionCacheEntry(Dictionary<string, List<XmlnsDefinitionMapping>> map)
+        : this(map, referencesOnly: false) { }
+
+    internal XmlnsDefinitionCacheEntry(Dictionary<string, List<XmlnsDefinitionMapping>> map, bool referencesOnly)
     {
         _map = map;
+        this.referencesOnly = referencesOnly;
     }
+
+    internal IEnumerable<IAssemblySymbol> EnumerateAssemblies(Compilation compilation) => referencesOnly
+        ? compilation.SourceModule.ReferencedAssemblySymbols
+        : XmlnsDefinitionCache.EnumerateAssemblies(compilation);
 
     public bool TryGetNamespaces(string xmlNamespace, out IReadOnlyList<XmlnsDefinitionMapping> namespaces)
     {
@@ -140,13 +164,16 @@ internal sealed class XmlnsDefinitionCacheEntry
 
 internal sealed class XmlnsDefinitionMapping
 {
-    public XmlnsDefinitionMapping(string clrNamespace, string? assemblyName)
+    public XmlnsDefinitionMapping(string clrNamespace, string? assemblyName, string? declaringAssemblyName = null)
     {
         ClrNamespace = clrNamespace;
         AssemblyName = assemblyName;
+        DeclaringAssemblyName = declaringAssemblyName;
     }
 
     public string ClrNamespace { get; }
 
     public string? AssemblyName { get; }
+
+    public string? DeclaringAssemblyName { get; }
 }

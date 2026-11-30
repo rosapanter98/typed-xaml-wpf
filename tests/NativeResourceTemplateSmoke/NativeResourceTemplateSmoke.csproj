@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>Wxsg.NativeResourceTemplates</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <WpfXsgEnabled>true</WpfXsgEnabled>
+    <WpfXsgBackend>Native</WpfXsgBackend>
+    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
+    <WpfXsgValidateBindings>true</WpfXsgValidateBindings>
+    <RunAnalyzers>true</RunAnalyzers>
+    <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="XamlToCSharpGenerator.Generator.WPF" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+    <Page Include="Host.xaml" WpfXsgCompile="false" />
+    <Page Include="First\Rows.xaml" WpfXsgCompile="true" />
+    <Page Include="Second\Rows.xaml" WpfXsgCompile="true" />
+    <Page Include="Expressions.xaml" WpfXsgCompile="true" Condition="'$(TestClasslessExpressions)' == 'true'" />
+    <Page Include="Visibility.xaml" WpfXsgCompile="true" Condition="'$(TestClasslessVisibility)' == 'true'" />
+    <Page Include="Formatting.xaml" WpfXsgCompile="true" Condition="'$(TestClasslessFormatting)' == 'true'" />
+    <Page Include="OneTime.xaml" WpfXsgCompile="true" Condition="'$(TestClasslessOneTime)' == 'true'" />
+    <Page Include="Styles.xaml" WpfXsgCompile="true" Condition="'$(TestClasslessStyles)' == 'true'" />
+    <Page Include="StyleContexts.xaml" WpfXsgCompile="true" Condition="'$(TestClasslessStyleContexts)' == 'true'" />
+    <Page Include="StyleBindings.xaml" WpfXsgCompile="true" Condition="'$(TestClasslessStyleBindings)' == 'true'" />
+  </ItemGroup>
+  <Target Name="RequireWxsgPackageVersion" BeforeTargets="CollectPackageReferences;PrepareForBuild">
+    <Error Condition="'$(WxsgPackageVersion)' == ''" Text="Specify WxsgPackageVersion when restoring or building this package-only smoke test." />
+  </Target>
+</Project>

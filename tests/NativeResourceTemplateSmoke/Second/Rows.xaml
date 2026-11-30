@@ -1,0 +1,7 @@
+<ResourceDictionary>
+  <SolidColorBrush x:Key="Accent" Color="#FF8844CC" />
+  <DataTemplate x:Key="Summary" DataType="{x:Type local:OtherModel}" x:DataType="local:OtherModel">
+    <TextBlock x:Name="Caption" Text="{wx:Bind Caption, FallbackValue=other unavailable}"
+               Foreground="{StaticResource Accent}" />
+  </DataTemplate>
+</ResourceDictionary>

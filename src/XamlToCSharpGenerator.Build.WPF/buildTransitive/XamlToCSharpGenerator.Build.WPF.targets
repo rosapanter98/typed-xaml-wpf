@@ -67,7 +67,9 @@
     <WpfXsgLanguageSupported Condition="'$(WpfXsgLanguageSupported)' == '' and ('$(WpfXsgCSharpMode)' == 'true' or '$(WpfXsgVisualBasicMode)' == 'true' or '$(WpfXsgFSharpMode)' == 'true')">true</WpfXsgLanguageSupported>
     <WpfXsgLanguageSupported Condition="'$(WpfXsgLanguageSupported)' == ''">false</WpfXsgLanguageSupported>
 
+    <XamlSourceGenEnabled Condition="'$(WpfXsgBackend)' == 'Native'">false</XamlSourceGenEnabled>
     <XamlSourceGenEnabled Condition="'$(XamlSourceGenEnabled)' == '' and '$(WpfXsgEnabled)' == 'true' and '$(WpfXsgLanguageSupported)' == 'true' and '$(WpfXsgFSharpMode)' != 'true'">true</XamlSourceGenEnabled>
+
     <XamlSourceGenEnabled Condition="'$(XamlSourceGenEnabled)' == ''">false</XamlSourceGenEnabled>
 
     <!--
@@ -111,14 +113,16 @@
     <CompilerVisibleProperty Include="AvaloniaSourceGenInferClassFromPath" />
     <CompilerVisibleProperty Include="WpfXsgTargetLanguage" />
     <CompilerVisibleProperty Include="WpfXsgAppendPoweredBy" />
+    <CompilerVisibleProperty Include="WpfXsgAutoMergeClasslessResources" />
+    <CompilerVisibleProperty Include="WpfXsgValidateBindings" />
   </ItemGroup>
 
   <!--
     WXSG (WPF XAML Source Generator) — MSBuild targets.
 
     This file handles two responsibilities:
-      1. Move XAML files from the WPF-native Page/ApplicationDefinition build actions
-         to None, bypassing BAML compilation (MarkupCompilePass1/2) entirely.
+      1. Select classed Page/ApplicationDefinition items for graph generation;
+         retain unselected items on the native WPF compilation path.
       2. Inject those files into AdditionalFiles (with SourceItemGroup/TargetPath metadata)
          BEFORE the Roslyn editorconfig snapshot is taken, so the generator sees them.
 
@@ -149,174 +153,116 @@
     </PropertyGroup>
   </Target>
 
+  <PropertyGroup>
+    <_WxsgTaskTfm Condition="'$(MSBuildRuntimeType)' == 'Core'">net8.0</_WxsgTaskTfm>
+    <_WxsgTaskTfm Condition="'$(MSBuildRuntimeType)' != 'Core'">net48</_WxsgTaskTfm>
+    <_WxsgPackagedTaskAssembly Condition="'$(_WxsgPackagedTaskAssembly)' == '' and !Exists('$(MSBuildThisFileDirectory)tasks\$(_WxsgTaskTfm)\XamlToCSharpGenerator.Build.Tasks.dll') and Exists('$(MSBuildThisFileDirectory)..\buildTransitive\tasks\$(_WxsgTaskTfm)\XamlToCSharpGenerator.Build.Tasks.dll')">$(MSBuildThisFileDirectory)..\buildTransitive\tasks\$(_WxsgTaskTfm)\XamlToCSharpGenerator.Build.Tasks.dll</_WxsgPackagedTaskAssembly>
+    <_WxsgPackagedTaskAssembly Condition="'$(_WxsgPackagedTaskAssembly)' == ''">$(MSBuildThisFileDirectory)tasks\$(_WxsgTaskTfm)\XamlToCSharpGenerator.Build.Tasks.dll</_WxsgPackagedTaskAssembly>
+    <_WxsgSourceTaskAssembly Condition="'$(_WxsgSourceTaskAssembly)' == ''">$(MSBuildThisFileDirectory)..\..\XamlToCSharpGenerator.Build.Tasks\bin\$(Configuration)\$(_WxsgTaskTfm)\XamlToCSharpGenerator.Build.Tasks.dll</_WxsgSourceTaskAssembly>
+  </PropertyGroup>
+
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgStripXSharedFromXaml"
+             AssemblyFile="$(_WxsgPackagedTaskAssembly)"
+             Condition="Exists('$(_WxsgPackagedTaskAssembly)')" />
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgStripXSharedFromXaml"
+             AssemblyFile="$(_WxsgSourceTaskAssembly)"
+             Condition="!Exists('$(_WxsgPackagedTaskAssembly)') and Exists('$(_WxsgSourceTaskAssembly)')" />
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgNormalizeXamlForBaml"
+             AssemblyFile="$(_WxsgPackagedTaskAssembly)"
+             Condition="Exists('$(_WxsgPackagedTaskAssembly)')" />
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgNormalizeXamlForBaml"
+             AssemblyFile="$(_WxsgSourceTaskAssembly)"
+             Condition="!Exists('$(_WxsgPackagedTaskAssembly)') and Exists('$(_WxsgSourceTaskAssembly)')" />
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgWriteLrefFile"
+             AssemblyFile="$(_WxsgPackagedTaskAssembly)"
+             Condition="Exists('$(_WxsgPackagedTaskAssembly)')" />
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgWriteLrefFile"
+             AssemblyFile="$(_WxsgSourceTaskAssembly)"
+             Condition="!Exists('$(_WxsgPackagedTaskAssembly)') and Exists('$(_WxsgSourceTaskAssembly)')" />
+
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml" AssemblyFile="$(_WxsgPackagedTaskAssembly)" Condition="Exists('$(_WxsgPackagedTaskAssembly)')" />
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml" AssemblyFile="$(_WxsgSourceTaskAssembly)" Condition="!Exists('$(_WxsgPackagedTaskAssembly)') and Exists('$(_WxsgSourceTaskAssembly)')" />
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgMergeMarkupReferences" AssemblyFile="$(_WxsgPackagedTaskAssembly)" Condition="Exists('$(_WxsgPackagedTaskAssembly)')" />
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgMergeMarkupReferences" AssemblyFile="$(_WxsgSourceTaskAssembly)" Condition="!Exists('$(_WxsgPackagedTaskAssembly)') and Exists('$(_WxsgSourceTaskAssembly)')" />
+
+  <!-- Selected files build object graphs; unselected files retain native fields/connectors. -->
   <Target Name="_WxsgPrepareXamlCSharp"
           BeforeTargets="MarkupCompilePass1;GenerateMSBuildEditorConfigFileShouldRun"
-      Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgCSharpMode)' == 'true'">
-
-    <Message Importance="High"
-             Text="[WXSG_DEBUG] _WxsgPrepareXamlCSharp: project=$(MSBuildProjectName) tfm=$(TargetFramework) lang=$(Language) ext=$(MSBuildProjectExtension) CSharpMode=$(WpfXsgCSharpMode)"
-             Condition="'$(WXSG_DEBUG)' != ''" />
-
-    <!--
-      Remove stale BAML files for CLASSED pages only (those moved out of Page below).
-      We KEEP classless pages in Page so MarkupCompilePass1 produces fresh BAML for them.
-    -->
-    <ItemGroup>
-      <_WxsgClassedPage Include="@(Page)"
-        Condition="'%(FullPath)' != '' and $([System.IO.File]::Exists('%(FullPath)')) and $([System.Text.RegularExpressions.Regex]::IsMatch($([System.IO.File]::ReadAllText('%(FullPath)')), 'x:Class\s*='))" />
-      <_WxsgClasslessPage Include="@(Page)"
-        Condition="'%(FullPath)' != '' and $([System.IO.File]::Exists('%(FullPath)')) and !$([System.Text.RegularExpressions.Regex]::IsMatch($([System.IO.File]::ReadAllText('%(FullPath)')), 'x:Class\s*='))" />
-    </ItemGroup>
-
-    <!-- Capture as a property so it can be used safely in per-item batching conditions below. -->
+          Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgCSharpMode)' == 'true' and '$(WpfXsgBackend)' != 'Native'">
     <PropertyGroup>
-      <_WxsgHasClassedPages Condition="'@(_WxsgClassedPage)' != ''">true</_WxsgHasClassedPages>
-      <_WxsgHasClassedPages Condition="'$(_WxsgHasClassedPages)' == ''">false</_WxsgHasClassedPages>
+      <_WxsgWriteSelectionManifest>true</_WxsgWriteSelectionManifest>
+      <_WxsgWriteSelectionManifest Condition="'$(DesignTimeBuild)' == 'true' or '$(SkipCompilerExecution)' == 'true'">false</_WxsgWriteSelectionManifest>
     </PropertyGroup>
-
-    <Message Importance="High"
-             Text="[WXSG_DEBUG] _WxsgPrepareXamlCSharp: classed-pages=@(_WxsgClassedPage) classless-pages=@(_WxsgClasslessPage) has-classed=$(_WxsgHasClassedPages)"
-             Condition="'$(WXSG_DEBUG)' != ''" />
-
-    <Delete Files="@(_WxsgClassedPage -> '$(IntermediateOutputPath)%(RelativeDir)%(Filename).baml')"
-            ContinueOnError="true" />
-    <Delete Files="@(ApplicationDefinition -> '$(IntermediateOutputPath)%(RelativeDir)%(Filename).baml')"
-            ContinueOnError="true" />
-
+    <XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml Pages="@(Page)" Applications="@(ApplicationDefinition)"
+        DefaultCompile="$(WpfXsgDefaultCompile)" ProjectDirectory="$(MSBuildProjectDirectory)" IntermediateDirectory="$(IntermediateOutputPath)"
+        AssemblyName="$(AssemblyName)" ManifestFile="$(IntermediateOutputPath)wxsg/selection.inputs" WriteManifest="$(_WxsgWriteSelectionManifest)">
+      <Output TaskParameter="SelectedPages" ItemName="_WxsgClassedPage" />
+      <Output TaskParameter="NativePages" ItemName="_WxsgNativeClassedPage" />
+      <Output TaskParameter="ClasslessPages" ItemName="_WxsgClasslessPage" />
+      <Output TaskParameter="SelectedApplications" ItemName="_WxsgSelectedApplication" />
+      <Output TaskParameter="NativeApplications" ItemName="_WxsgNativeApplication" />
+      <Output TaskParameter="SelectedGeneratedCode" ItemName="_WxsgSelectedGeneratedCode" />
+      <Output TaskParameter="HasGenerated" PropertyName="_WxsgHasGeneratedXaml" />
+      <Output TaskParameter="SelectionChanged" PropertyName="_WxsgSelectionChanged" />
+    </XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml>
+    <!-- A compiler/path membership transition invalidates native code-generation caches,
+         even when moved XAML retains its previous timestamp. -->
+    <Delete Files="$(IntermediateOutputPath)$(AssemblyName)_MarkupCompile.cache;$(IntermediateOutputPath)$(AssemblyName)_MarkupCompile.i.cache;$(IntermediateOutputPath)$(AssemblyName)_MarkupCompile.lref"
+            Condition="'$(_WxsgWriteSelectionManifest)' == 'true' and '$(_WxsgSelectionChanged)' == 'true'" />
+    <Delete Files="@(_WxsgClassedPage->'%(WxsgBamlFile)');@(_WxsgSelectedApplication->'%(WxsgBamlFile)')"
+            Condition="'$(_WxsgWriteSelectionManifest)' == 'true'" />
     <ItemGroup>
-      <!--
-        Page items are split into classed (x:Class present) and classless (ResourceDictionaries).
-
-        CLASSED XAML files: WXSG replaces InitializeComponent() codegen for these. They are moved
-        out of Page so MarkupCompilePass1 does not produce conflicting .g.cs files alongside
-        WXSG's source-generated output. This must run in both the main project and any
-        _wpftmp temporary project so WXSG-generated partial classes remain available anywhere
-        WPF compiles code-behind.
-
-        CLASSLESS XAML files (theme dictionaries such as Themes/generic.xaml): These have no
-        x:Class and no code-behind, so the _wpftmp issue does not apply. We KEEP them in Page
-        so MarkupCompilePass1 compiles them to BAML. This is critical because WPF's
-        SystemResources.FindThemeStyle (used for DefaultStyleKey lookups via [ThemeInfo]) only
-        finds theme styles in BAML embedded under "Themes/<theme>.xaml" — Application.Resources
-        is NOT consulted for that path. Without BAML, controls that override DefaultStyleKey
-        (e.g. AvalonDock's LayoutGridResizerControl) would receive no template even though we
-        also merge the dictionary into Application.Resources via __WxsgThemeLoader.
-
-        We still feed classless pages to the source generator as AdditionalFiles so
-        __WxsgThemeLoader can also merge them into Application.Resources (which makes
-        TryFindResource and implicit-style lookups work for the same keys).
-      -->
-    </ItemGroup>
-
-    <ItemGroup>
-      <!-- Feed classed XAML into Roslyn as AdditionalFiles so the source generator sees them. -->
-      <AdditionalFiles Include="@(_WxsgClassedPage)">
-        <SourceItemGroup>Page</SourceItemGroup>
-        <TargetPath>%(_WxsgClassedPage.RecursiveDir)%(_WxsgClassedPage.Filename)%(_WxsgClassedPage.Extension)</TargetPath>
-      </AdditionalFiles>
-
-      <AdditionalFiles Include="@(ApplicationDefinition)">
-        <SourceItemGroup>ApplicationDefinition</SourceItemGroup>
-        <TargetPath>%(ApplicationDefinition.RecursiveDir)%(ApplicationDefinition.Filename)%(ApplicationDefinition.Extension)</TargetPath>
-      </AdditionalFiles>
-
-      <!--
-        Feed classless XAML into Roslyn as AdditionalFiles with SourceItemGroup=ClasslessPage.
-        The source generator emits __WxsgThemeLoader to merge them into Application.Resources
-        at runtime — for explicit TryFindResource and implicit-style scenarios.
-
-        This MUST happen for ALL assemblies, including those with no App.xaml or classed pages,
-        so that libraries can provide themes/generic.xaml without requiring a host application.
-      -->
-      <AdditionalFiles Include="@(_WxsgClasslessPage)">
+      <AdditionalFiles Include="@(_WxsgClassedPage)"><SourceItemGroup>Page</SourceItemGroup></AdditionalFiles>
+      <AdditionalFiles Include="@(_WxsgSelectedApplication)"><SourceItemGroup>ApplicationDefinition</SourceItemGroup></AdditionalFiles>
+      <AdditionalFiles Include="@(_WxsgClasslessPage)" Condition="'$(WpfXsgAutoMergeClasslessResources)' == 'true'">
         <SourceItemGroup>ClasslessPage</SourceItemGroup>
-        <TargetPath>%(_WxsgClasslessPage.RelativeDir)%(_WxsgClasslessPage.Filename)%(_WxsgClasslessPage.Extension)</TargetPath>
       </AdditionalFiles>
-
-      <!--
-        Remove only CLASSED pages from the Page build action.  Classless pages stay in Page
-        so MarkupCompilePass1 produces BAML for them (required by WPF's ThemeInfo lookup).
-      -->
-      <None Include="@(_WxsgClassedPage)" />
+      <None Include="@(_WxsgClassedPage);@(_WxsgSelectedApplication)" />
       <Page Remove="@(_WxsgClassedPage)" />
-
-      <None Include="@(ApplicationDefinition)" />
-      <ApplicationDefinition Remove="@(ApplicationDefinition)" />
-
-      <!--
-        Embed classed XAML as Resource items so pack://application:,,,/ URIs resolve
-        at runtime for Application.LoadComponent in WXSG-generated InitializeComponent.
-        Classless XAML does NOT need this — it stays in Page above and is embedded as BAML.
-      -->
+      <ApplicationDefinition Remove="@(_WxsgSelectedApplication)" />
       <Resource Include="@(_WxsgClassedPage)" KeepDuplicates="false" />
-
-      <!--
-        BAML bypass: in projects that contain any classed XAML, defer ALL classless pages
-        to post-CoreCompile BAML generation. WPF's Pass1-to-Pass2 deferral heuristics are
-        broader than a simple local-type text scan and can still route seemingly harmless
-        classless dictionaries into _wpftmp (for example SharpDevelop's ColumnPicker.xaml).
-
-        Once _wpftmp is invoked, the temporary compilation contains user code-behind but not
-        the WXSG-generated partial classes for classed XAML, leading to missing
-        InitializeComponent, named fields, and classed ResourceDictionary types.
-
-        For pure resource-dictionary projects (no x:Class pages), _wpftmp does not create
-        that mismatch, so classless pages stay on @(Page).
-      -->
-      <_WxsgDeferredClasslessPage Include="@(_WxsgClasslessPage)"
-        Condition="'$(_WxsgHasClassedPages)' == 'true' and '%(FullPath)' != '' and $([System.IO.File]::Exists('%(FullPath)'))" />
-
-      <!--
-        Also include any Page items that are explicitly in the project file but are classless.
-        This handles cases where project files pre-declare classless pages as <Page> items.
-        Match by identity (relative path) with _WxsgClasslessPage to identify them.
-      -->
-      <_WxsgDeferredClasslessPage Include="@(Page)"
-        Condition="'$(_WxsgHasClassedPages)' == 'true' and '@(_WxsgClasslessPage->WithMetadataValue('Identity', '%(Identity)'))' != ''" />
-
+      <_WxsgDeferredClasslessPage Include="@(_WxsgClasslessPage)" Condition="'$(_WxsgHasGeneratedXaml)' == 'true'" />
       <Page Remove="@(_WxsgDeferredClasslessPage)" />
       <None Include="@(_WxsgDeferredClasslessPage)" />
+      <FileWrites Include="$(IntermediateOutputPath)wxsg/selection.inputs" Condition="'$(_WxsgWriteSelectionManifest)' == 'true'" />
+      <CustomAdditionalCompileInputs Include="$(IntermediateOutputPath)wxsg/selection.inputs" Condition="'$(_WxsgWriteSelectionManifest)' == 'true'" />
     </ItemGroup>
-
-    <!--
-      Generate normalized raw XAML copies of deferred classless pages.
-      WxsgStripXSharedFromXaml strips x:Shared (BAML-only, rejected by raw XAML parser)
-      and assembly-qualifies same-assembly x:Static member tokens, while leaving bare
-      clr-namespace: xmlns declarations intact so WPF can instantiate same-assembly types
-      when the resource is loaded via its component pack URI.
-
-      These stripped copies are embedded as Resource items (raw XAML) so that
-      __WxsgThemeLoader can load them at runtime via Application.GetResourceStream().
-      This is the reliable fallback when _WxsgBamlBypass BAML injection is skipped
-      (e.g. incremental builds where CoreCompile is up-to-date) or not yet run.
-
-      When _WxsgBamlBypass also succeeds, the injected BAML takes precedence: WPF's
-      pack URI resolver redirects .xaml requests to .baml when a compiled BAML entry
-      exists in the same .g.resources, so BAML is preferred and the raw copy is ignored.
-    -->
-    <WxsgStripXSharedFromXaml
-        InputFiles="@(_WxsgDeferredClasslessPage)"
-        OutputDirectory="$(IntermediateOutputPath)wxsg\raw-deferred"
-        ProjectDirectory="$(MSBuildProjectDirectory)"
-        AssemblyName="$(AssemblyName)"
-        Condition="'@(_WxsgDeferredClasslessPage)' != ''">
+    <XamlToCSharpGenerator.Build.Tasks.WxsgStripXSharedFromXaml InputFiles="@(_WxsgDeferredClasslessPage)"
+        OutputDirectory="$(IntermediateOutputPath)wxsg/raw-deferred" ProjectDirectory="$(MSBuildProjectDirectory)" AssemblyName="$(AssemblyName)"
+        Condition="'@(_WxsgDeferredClasslessPage)' != '' and '$(_WxsgWriteSelectionManifest)' == 'true'">
       <Output TaskParameter="StrippedFiles" ItemName="_WxsgEmbeddedDeferredClasslessPage" />
-    </WxsgStripXSharedFromXaml>
+    </XamlToCSharpGenerator.Build.Tasks.WxsgStripXSharedFromXaml>
+    <ItemGroup><Resource Include="@(_WxsgEmbeddedDeferredClasslessPage)" KeepDuplicates="false" /></ItemGroup>
+  </Target>
 
-    <!--
-      Embed the stripped copies as Resource items so they are accessible via pack URIs
-      at runtime (Application.GetResourceStream / ResourceDictionary.Source).
-      KeepDuplicates=false prevents double-embedding on incremental rebuilds.
-    -->
+  <!-- Pass1 emits native .g.cs; defer only its BAML step until generated types exist. -->
+  <Target Name="_WxsgCaptureNativeMarkupReferences" AfterTargets="MarkupCompilePass1"
+          Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgCSharpMode)' == 'true' and '$(_WxsgHasGeneratedXaml)' == 'true'">
+    <Error Code="WXSG0304" Condition="'$(UICulture)' != '' and ('@(_WxsgNativeClassedPage)' != '' or '@(_WxsgNativeApplication)' != '')"
+           Text="Hybrid WXSG/native XAML with UICulture is not qualified. Keep this project native or omit per-view selection." />
     <ItemGroup>
-      <Resource Include="@(_WxsgEmbeddedDeferredClasslessPage)" KeepDuplicates="false" />
+      <Compile Remove="@(_WxsgSelectedGeneratedCode)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
+      <_GeneratedCodeFiles Remove="@(_WxsgSelectedGeneratedCode)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
     </ItemGroup>
-
-    <Message Importance="Low"
-             Text="WXSG: deferring classless page to post-CoreCompile BAML: %(_WxsgDeferredClasslessPage.Identity)" />
-    <Message Importance="High"
-             Text="[WXSG_DEBUG] _WxsgPrepareXamlCSharp: deferred-classless=@(_WxsgDeferredClasslessPage)"
-             Condition="'$(WXSG_DEBUG)' != ''" />
+    <XamlToCSharpGenerator.Build.Tasks.WxsgMergeMarkupReferences
+        NativeReferenceFile="$(IntermediateOutputPath)$(AssemblyName)_MarkupCompile.lref"
+        OutputFile="$(IntermediateOutputPath)wxsg/pending-markup.lref"
+        NativePages="@(_WxsgNativeClassedPage)" NativeApplications="@(_WxsgNativeApplication)" DeferredPages="@(_WxsgDeferredClasslessPage)"
+        RetainCompiledInternalHelper="true" Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
+      <Output TaskParameter="LocalMarkupPages" ItemName="_WxsgPendingMarkupPage" />
+    </XamlToCSharpGenerator.Build.Tasks.WxsgMergeMarkupReferences>
+    <PropertyGroup>
+      <_RequireMCPass2ForMainAssembly>false</_RequireMCPass2ForMainAssembly>
+      <_RequireMCPass2ForSatelliteAssemblyOnly>false</_RequireMCPass2ForSatelliteAssemblyOnly>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
+      <FileWrites Include="$(IntermediateOutputPath)wxsg/pending-markup.lref" />
+      <CustomAdditionalCompileInputs Include="$(IntermediateOutputPath)wxsg/pending-markup.lref" />
+      <_WxsgPendingBamlFile Include="@(_WxsgPendingMarkupPage->'%(WxsgBamlFile)')" />
+      <!-- Native Pass1 can return last build's local BAML; it belongs only to postcompile injection. -->
+      <GeneratedBaml Remove="@(_WxsgPendingBamlFile)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
+      <GeneratedBamlWithLocalType Remove="@(_WxsgPendingBamlFile)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
+    </ItemGroup>
   </Target>
 
   <Target Name="_WxsgPrepareXamlVisualBasic"
@@ -356,226 +302,24 @@
     The Link metadata is set so MSBuild embeds the processed copy under the same
     pack URI path as the original.
   -->
-  <UsingTask TaskName="WxsgStripXSharedFromXaml"
-             TaskFactory="RoslynCodeTaskFactory"
-             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
-    <ParameterGroup>
-      <InputFiles ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
-      <OutputDirectory ParameterType="System.String" Required="true" />
-      <ProjectDirectory ParameterType="System.String" Required="true" />
-      <AssemblyName ParameterType="System.String" Required="false" />
-      <StrippedFiles ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
-    </ParameterGroup>
-    <Task>
-      <Using Namespace="System" />
-      <Using Namespace="System.Collections.Generic" />
-      <Using Namespace="System.IO" />
-      <Using Namespace="System.Text" />
-      <Using Namespace="System.Text.RegularExpressions" />
-      <Using Namespace="Microsoft.Build.Framework" />
-      <Using Namespace="Microsoft.Build.Utilities" />
-      <Code Type="Fragment" Language="cs"><![CDATA[
-        var result = new List<ITaskItem>();
-        Directory.CreateDirectory(OutputDirectory);
-        foreach (var inputFile in InputFiles)
-        {
-            try
-            {
-                var fullPath = inputFile.GetMetadata("FullPath");
-                if (string.IsNullOrEmpty(fullPath)) fullPath = inputFile.ItemSpec;
-                var content = File.ReadAllText(fullPath, Encoding.UTF8);
 
-                // 1. Strip x:Shared (BAML-only attribute).
-                var processed = Regex.Replace(
-                    content,
-                    @"[ \t]*x:Shared\s*=\s*""[^""]*""",
-                    string.Empty,
-                    RegexOptions.IgnoreCase);
-
-                // 2. For bare same-assembly xmlns declarations, qualify only x:Static
-                //    member tokens. Leave xmlns values bare so internal same-assembly
-                //    elements can still be created by WPF's raw XAML loader.
-                if (!string.IsNullOrEmpty(AssemblyName))
-                {
-                    var localClrNamespacesByPrefix = new Dictionary<string, string>(StringComparer.Ordinal);
-                    foreach (Match match in Regex.Matches(
-                        processed,
-                        @"xmlns:(?<prefix>[A-Za-z_][\w.-]*)\s*=\s*[""']clr-namespace:(?<namespace>[^;""']+)[""']",
-                        RegexOptions.IgnoreCase))
-                    {
-                        var prefix = match.Groups["prefix"].Value;
-                        var clrNamespace = match.Groups["namespace"].Value;
-                        if (!string.IsNullOrWhiteSpace(prefix) &&
-                            !string.IsNullOrWhiteSpace(clrNamespace) &&
-                            !localClrNamespacesByPrefix.ContainsKey(prefix))
-                        {
-                            localClrNamespacesByPrefix.Add(prefix, clrNamespace);
-                        }
-                    }
-
-                    // For raw XAML parsing, we cannot inline a full "clr-namespace:...;assembly=...:Type.Member"
-                    // inside the markup extension value — the WPF XAML parser rejects that syntax.
-                    // Instead, add a new xmlns prefix that includes the assembly and rewrite
-                    // the {x:Static prefix:...} occurrences to use the new prefix. This preserves
-                    // the original xmlns declarations (which may be intentionally bare to allow
-                    // same-assembly internal types), and provides an assembly-qualified alias
-                    // only for the static member usages that need it.
-                    var prefixCounter = 0;
-                    // Find the start tag of the root element so we can inject new xmlns declarations.
-                    var rootMatch = Regex.Match(processed, @"<\s*(?<name>[A-Za-z_][\w\.\-]*)(?<attrs>[^>]*)>", RegexOptions.IgnoreCase);
-                    for (var mappingEnum = localClrNamespacesByPrefix.GetEnumerator(); mappingEnum.MoveNext();) {
-                      var mapping = mappingEnum.Current;
-                      var existingPrefix = mapping.Key;
-                      var clrNamespace = mapping.Value;
-
-                      // Generate a unique temporary prefix that is unlikely to collide with user prefixes.
-                      string newPrefix;
-                      do {
-                        newPrefix = "wxsg_asm" + prefixCounter++;
-                      } while (processed.IndexOf("xmlns:" + newPrefix + "=", StringComparison.OrdinalIgnoreCase) >= 0);
-
-                      // Inject the new xmlns declaration into the root start tag, if found.
-                      if (rootMatch.Success)
-                      {
-                        var xmlnsDecl = " xmlns:" + newPrefix + "=\"clr-namespace:" + clrNamespace + ";assembly=" + AssemblyName + "\"";
-                        var originalStart = rootMatch.Value;
-                        var injectedStart = "<" + rootMatch.Groups["name"].Value + rootMatch.Groups["attrs"].Value + xmlnsDecl + ">";
-                        processed = processed.Substring(0, rootMatch.Index) + injectedStart + processed.Substring(rootMatch.Index + originalStart.Length);
-                        // Update rootMatch so subsequent injections don't use stale indices.
-                        rootMatch = Regex.Match(processed, @"<\s*(?<name>[A-Za-z_][\w\.\-]*)(?<attrs>[^>]*)>", RegexOptions.IgnoreCase);
-                      }
-
-                      // Replace usages of the original prefix in x:Static markup extensions with the new prefix.
-                      var pattern = @"\{x:Static\s+" + Regex.Escape(existingPrefix) + @":";
-                      var replacement = "{x:Static " + newPrefix + ":";
-                      processed = Regex.Replace(processed, pattern, _ => replacement, RegexOptions.IgnoreCase);
-                    }
-                }
-
-                // Determine the link path (relative to project dir) so the embedded
-                // resource gets the same name as the original file.
-                var linkPath = inputFile.GetMetadata("Link");
-                if (string.IsNullOrEmpty(linkPath))
-                {
-                    // Compute relative path from project dir
-                    var proj = ProjectDirectory.TrimEnd(Path.DirectorySeparatorChar,
-                                                        Path.AltDirectorySeparatorChar)
-                                               + Path.DirectorySeparatorChar;
-                    linkPath = fullPath.StartsWith(proj, StringComparison.OrdinalIgnoreCase)
-                        ? fullPath.Substring(proj.Length)
-                        : Path.GetFileName(fullPath);
-                }
-
-                var outPath = Path.Combine(OutputDirectory, linkPath);
-                Directory.CreateDirectory(Path.GetDirectoryName(outPath));
-                File.WriteAllText(outPath, processed, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-
-                var outItem = new TaskItem(outPath);
-                inputFile.CopyMetadataTo(outItem);
-                outItem.SetMetadata("Link", linkPath);
-                result.Add(outItem);
-            }
-            catch (Exception ex)
-            {
-                Log.LogWarning("WxsgStripXShared: failed to process '{0}': {1}",
-                               inputFile.ItemSpec, ex.Message);
-            }
-        }
-        StrippedFiles = result.ToArray();
-      ]]></Code>
-    </Task>
-  </UsingTask>
 
   <!-- Normalize classless XAML for BAML: remove assembly=$(AssemblyName) from
        clr-namespace values that reference the current assembly, and strip
        x:Shared attributes. This helps MarkupCompilePass1 resolve same-assembly
        types even when XAML files include an explicit assembly= reference. -->
-  <UsingTask TaskName="WxsgNormalizeXamlForBaml"
-             TaskFactory="RoslynCodeTaskFactory"
-             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
-    <ParameterGroup>
-      <InputFiles ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
-      <OutputDirectory ParameterType="System.String" Required="true" />
-      <ProjectDirectory ParameterType="System.String" Required="true" />
-      <AssemblyName ParameterType="System.String" Required="false" />
-      <NormalizedFiles ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
-    </ParameterGroup>
-    <Task>
-      <Using Namespace="System" />
-      <Using Namespace="System.Collections.Generic" />
-      <Using Namespace="System.IO" />
-      <Using Namespace="System.Text" />
-      <Using Namespace="System.Text.RegularExpressions" />
-      <Using Namespace="Microsoft.Build.Framework" />
-      <Using Namespace="Microsoft.Build.Utilities" />
-      <Code Type="Fragment" Language="cs"><![CDATA[
-        var result = new List<ITaskItem>();
-        Directory.CreateDirectory(OutputDirectory);
-        foreach (var inputFile in InputFiles)
-        {
-            try
-            {
-                var fullPath = inputFile.GetMetadata("FullPath");
-                if (string.IsNullOrEmpty(fullPath)) fullPath = inputFile.ItemSpec;
-                var content = File.ReadAllText(fullPath, Encoding.UTF8);
 
-                // 1. Strip x:Shared (BAML-only attribute).
-                var processed = Regex.Replace(
-                  content,
-                  @"[ \t]*x:Shared\s*=\s*""[^""]*""",
-                  string.Empty,
-                  RegexOptions.IgnoreCase);
-
-                // 2. Remove assembly=$(AssemblyName) when present on clr-namespace: values
-                //    so the compiler treats the xmlns as same-assembly. This avoids
-                //    MC3xxx errors when the XAML explicitly names the current assembly.
-                if (!string.IsNullOrEmpty(AssemblyName))
-                {
-                    var pattern = @"(clr-namespace:[^;""']+)\s*;\s*assembly\s*=\s*" + Regex.Escape(AssemblyName);
-                    processed = Regex.Replace(processed, pattern, "$1", RegexOptions.IgnoreCase);
-                }
-
-                // Determine the link path (relative to project dir) so the embedded
-                // resource gets the same name as the original file.
-                var linkPath = inputFile.GetMetadata("Link");
-                if (string.IsNullOrEmpty(linkPath))
-                {
-                    var proj = ProjectDirectory.TrimEnd(Path.DirectorySeparatorChar,
-                                                        Path.AltDirectorySeparatorChar)
-                                               + Path.DirectorySeparatorChar;
-                    linkPath = fullPath.StartsWith(proj, StringComparison.OrdinalIgnoreCase)
-                        ? fullPath.Substring(proj.Length)
-                        : Path.GetFileName(fullPath);
-                }
-
-                var outPath = Path.Combine(OutputDirectory, linkPath);
-                Directory.CreateDirectory(Path.GetDirectoryName(outPath));
-                File.WriteAllText(outPath, processed, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-
-                var outItem = new TaskItem(outPath);
-                inputFile.CopyMetadataTo(outItem);
-                outItem.SetMetadata("Link", linkPath);
-                result.Add(outItem);
-            }
-            catch (Exception ex)
-            {
-                Log.LogWarning("WxsgNormalizeXamlForBaml: failed to process '{0}': {1}", inputFile.ItemSpec, ex.Message);
-            }
-        }
-        NormalizedFiles = result.ToArray();
-      ]]></Code>
-    </Task>
-  </UsingTask>
 
     <!-- Preprocess classless Page XAML (themes/resource dictionaries) before
          MarkupCompilePass1 so the WPF XAML compiler can resolve same-assembly
          clr-namespace declarations and BAML generation succeeds without
-         modifying upstream source files. This uses the inline WxsgNormalizeXamlForBaml
+         modifying upstream source files. This uses the precompiled WxsgNormalizeXamlForBaml
          task to strip x:Shared and remove assembly=$(AssemblyName) from
          "clr-namespace:...;assembly=X" xmlns values. -->
+    <!-- Legacy VB/F# preprocessing only. C# defers classless BAML through pending markup. -->
     <Target Name="_WxsgPreprocessClasslessXaml"
             BeforeTargets="MarkupCompilePass1"
-            Condition="'$(WpfXsgEnabled)' == 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+            Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgCSharpMode)' != 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
 
       <!-- Select Page items that do NOT contain x:Class (classless/theme dictionaries). -->
       <ItemGroup>
@@ -613,12 +357,12 @@
       <Message Importance="Low" Text="WXSG: normalizing classless XAML (x:Shared or assembly= present): %(_WxsgClasslessNeedingNorm.Identity)" />
       <Message Importance="Low" Text="WXSG: skipping classless XAML normalization (no changes needed): %(_WxsgClasslessUnchanged.Identity)" />
 
-      <WxsgNormalizeXamlForBaml InputFiles="@(_WxsgClasslessNeedingNorm)"
+      <XamlToCSharpGenerator.Build.Tasks.WxsgNormalizeXamlForBaml Condition="'@(_WxsgClasslessNeedingNorm)' != ''" InputFiles="@(_WxsgClasslessNeedingNorm)"
                                  OutputDirectory="$(IntermediateOutputPath)wxsg\stripped"
                                  ProjectDirectory="$(MSBuildProjectDirectory)"
                                  AssemblyName="$(AssemblyName)">
         <Output TaskParameter="NormalizedFiles" ItemName="_WxsgStrippedClassless" />
-      </WxsgNormalizeXamlForBaml>
+      </XamlToCSharpGenerator.Build.Tasks.WxsgNormalizeXamlForBaml>
 
       <!-- Replace only files that actually needed normalization with their processed
            copies.  Files in _WxsgClasslessUnchanged keep their original Page entry. -->
@@ -965,132 +709,78 @@
              Text="WXSG F# mode uses an MSBuild prototype path (generated .g.fs + loose XAML copy). Roslyn source generators are unavailable in F# compilation." />
   </Target>
 
-  <!--
-    Inline task: write a MarkupCompilePass2 .lref cache file for a given list of XAML files.
-    Format (from MS.Internal.Tasks.CompilerLocalReference / LocalReferenceFile.Serialize):
-      Line 1: InternalTypeHelperFile path (empty if not needed)
-      Line 2: LocalApplicationFile serialized (empty for libraries)
-      Line 3+: F<absolute-path>;<LinkAlias>;<LogicalName>
-    'F' means the file failed Pass1 and needs Pass2 with local type assembly.
-  -->
-  <UsingTask TaskName="WxsgWriteLrefFile"
-             TaskFactory="RoslynCodeTaskFactory"
-             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
-    <ParameterGroup>
-      <LocalMarkupPages ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
-      <OutputFile ParameterType="System.String" Required="true" />
-    </ParameterGroup>
-    <Task>
-      <Using Namespace="System" />
-      <Using Namespace="System.IO" />
-      <Using Namespace="System.Text" />
-      <Using Namespace="Microsoft.Build.Framework" />
-      <Code Type="Fragment" Language="cs"><![CDATA[
-        var sb = new StringBuilder();
-        sb.AppendLine("");   // line 1: InternalTypeHelperFile (empty)
-        sb.AppendLine("");   // line 2: LocalApplicationFile (empty for non-application)
-        foreach (var page in LocalMarkupPages ?? Array.Empty<ITaskItem>())
-        {
-            var path = page.GetMetadata("FullPath");
-            if (string.IsNullOrEmpty(path)) path = page.ItemSpec;
-            var linkAlias    = page.GetMetadata("Link") ?? "";
-            var logicalName  = page.GetMetadata("LogicalName") ?? "";
-            sb.AppendLine("F" + path + ";" + linkAlias + ";" + logicalName);
-        }
-        var dir = Path.GetDirectoryName(OutputFile);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        // Write without BOM — MarkupCompilePass2 reads without BOM detection.
-        File.WriteAllText(OutputFile, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-      ]]></Code>
-    </Task>
-  </UsingTask>
-
-  <!-- Task that rewrites the compiled assembly to inject BAML into .g.resources.
-       Select the task binary for the MSBuild host runtime, not for the target project TFM. -->
-  <PropertyGroup>
-    <_WxsgInjectBamlTaskTfm Condition="'$(MSBuildRuntimeType)' == 'Core'">net8.0</_WxsgInjectBamlTaskTfm>
-    <_WxsgInjectBamlTaskTfm Condition="'$(MSBuildRuntimeType)' != 'Core'">net48</_WxsgInjectBamlTaskTfm>
-    <_WxsgPackagedInjectBamlTaskAssembly>$(MSBuildThisFileDirectory)tasks\$(_WxsgInjectBamlTaskTfm)\XamlToCSharpGenerator.Build.Tasks.dll</_WxsgPackagedInjectBamlTaskAssembly>
-    <_WxsgSourceInjectBamlTaskAssembly>$(MSBuildThisFileDirectory)..\..\XamlToCSharpGenerator.Build.Tasks\bin\$(Configuration)\$(_WxsgInjectBamlTaskTfm)\XamlToCSharpGenerator.Build.Tasks.dll</_WxsgSourceInjectBamlTaskAssembly>
-  </PropertyGroup>
+  <!-- Complete native local-type BAML after the final C# assembly exists.
+       .lref records retain native App/Page metadata; F/T means Localizable=false/true. -->
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgInjectBamlTask"
+             AssemblyFile="$(_WxsgPackagedTaskAssembly)"
+             Condition="Exists('$(_WxsgPackagedTaskAssembly)')" />
 
   <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgInjectBamlTask"
-             AssemblyFile="$(_WxsgPackagedInjectBamlTaskAssembly)"
-             Condition="Exists('$(_WxsgPackagedInjectBamlTaskAssembly)')" />
+             AssemblyFile="$(_WxsgSourceTaskAssembly)"
+             Condition="!Exists('$(_WxsgPackagedTaskAssembly)') and Exists('$(_WxsgSourceTaskAssembly)')" />
 
-  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgInjectBamlTask"
-             AssemblyFile="$(_WxsgSourceInjectBamlTaskAssembly)"
-             Condition="!Exists('$(_WxsgPackagedInjectBamlTaskAssembly)') and Exists('$(_WxsgSourceInjectBamlTaskAssembly)')" />
+  <!-- Pending markup includes native classed views/Application plus classless dictionaries.
+       Retain native fields/connectors from Pass1 and compile BAML against the final assembly. -->
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgSortResourceMembership"
+             AssemblyFile="$(_WxsgPackagedTaskAssembly)"
+             Condition="Exists('$(_WxsgPackagedTaskAssembly)')" />
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgSortResourceMembership"
+             AssemblyFile="$(_WxsgSourceTaskAssembly)"
+             Condition="!Exists('$(_WxsgPackagedTaskAssembly)') and Exists('$(_WxsgSourceTaskAssembly)')" />
 
-  <!--
-    Post-CoreCompile BAML bypass: generate BAML for classless pages that were removed from
-    @(Page) in _WxsgPrepareXamlCSharp to prevent _wpftmp from being triggered.
-    MarkupCompilePass2 is invoked here with the real compiled assembly as the local-type
-    reference, so {x:Type local:Foo} can be resolved without a temporary project.
-    WxsgInjectBamlTask then rewrites the assembly to embed the generated BAML into
-    the .g.resources manifest resource so WPF BAML template loading works at runtime.
-  -->
-  <Target Name="_WxsgBamlBypass"
-          AfterTargets="CoreCompile"
-      Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgCSharpMode)' == 'true' and '@(_WxsgDeferredClasslessPage)' != '' and !$(MSBuildProjectName.Contains('_wpftmp'))">
-
-    <Message Importance="High"
-             Text="[WXSG_DEBUG] _WxsgBamlBypass: starting post-CoreCompile BAML bypass for project=$(MSBuildProjectName)"
-             Condition="'$(WXSG_DEBUG)' != ''" />
-    <Message Importance="High"
-             Text="[WXSG_DEBUG] _WxsgBamlBypass: deferred-classless-pages=@(_WxsgDeferredClasslessPage)"
-             Condition="'$(WXSG_DEBUG)' != ''" />
-
-    <WxsgWriteLrefFile
-        LocalMarkupPages="@(_WxsgDeferredClasslessPage)"
-        OutputFile="$(IntermediateOutputPath)$(AssemblyName)_MarkupCompile.lref" />
-
-    <!-- After CoreCompile the assembly lives in IntermediateOutputPath, not TargetPath yet
-         (CopyFilesToOutputDirectory hasn't run). Add it so Pass2 can resolve local types. -->
-    <PropertyGroup>
-      <_WxsgCompiledAssemblyPath>$(IntermediateOutputPath)$(TargetFileName)</_WxsgCompiledAssemblyPath>
-    </PropertyGroup>
+  <!-- Native WPF resource generation tracks timestamps of current inputs. A removed
+       resource leaves no newer input, so invalidate its cache when membership changes. -->
+  <Target Name="_WxsgTrackResourceMembership"
+          BeforeTargets="MainResourcesGeneration;SatelliteResourceGeneration"
+          Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
+    <MakeDir Directories="$(IntermediateOutputPath)wxsg" />
+    <XamlToCSharpGenerator.Build.Tasks.WxsgSortResourceMembership
+        Items="@(MainEmbeddedFiles->'%(FullPath)|%(Link)|%(LogicalName)');@(SatelliteEmbeddedFiles->'%(FullPath)|%(Link)|%(LogicalName)');@(_WxsgPendingMarkupPage->'%(FullPath)|%(Link)|%(LogicalName)')">
+      <Output TaskParameter="SortedItems" ItemName="_WxsgCanonicalResourceMembership" />
+    </XamlToCSharpGenerator.Build.Tasks.WxsgSortResourceMembership>
+    <Hash ItemsToHash="@(_WxsgCanonicalResourceMembership)">
+      <Output TaskParameter="HashResult" PropertyName="_WxsgResourceMembershipHash" />
+    </Hash>
+    <ReadLinesFromFile File="$(IntermediateOutputPath)wxsg/resource-membership.hash"
+                       Condition="Exists('$(IntermediateOutputPath)wxsg/resource-membership.hash')">
+      <Output TaskParameter="Lines" ItemName="_WxsgPreviousResourceMembershipHash" />
+    </ReadLinesFromFile>
+    <Delete Files="$(IntermediateOutputPath)$(_ResourceNameInMainAssembly)"
+            Condition="'$(_ResourceNameInMainAssembly)' != '' and '$(_WxsgResourceMembershipHash)' != '@(_WxsgPreviousResourceMembershipHash)'" />
+    <Delete Files="$(IntermediateOutputPath)$(AssemblyName).g.$(UICulture).resources"
+            Condition="'$(UICulture)' != '' and '$(_WxsgResourceMembershipHash)' != '@(_WxsgPreviousResourceMembershipHash)'" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)wxsg/resource-membership.hash"
+                      Lines="$(_WxsgResourceMembershipHash)" Overwrite="true" WriteOnlyWhenDifferent="true" />
     <ItemGroup>
-      <_WxsgPass2References Include="@(ReferencePath)" />
-      <_WxsgPass2References Include="$(_WxsgCompiledAssemblyPath)"
-                            Condition="$([System.IO.File]::Exists('$(_WxsgCompiledAssemblyPath)'))" />
+      <FileWrites Include="$(IntermediateOutputPath)wxsg/resource-membership.hash" />
     </ItemGroup>
-
-    <Message Importance="High"
-             Text="[WXSG_DEBUG] _WxsgBamlBypass: compiled-assembly=$(_WxsgCompiledAssemblyPath)"
-             Condition="'$(WXSG_DEBUG)' != ''" />
-
-    <MarkupCompilePass2
-        AssemblyName="$(AssemblyName)"
-        Language="$(Language)"
-        OutputPath="$(IntermediateOutputPath)"
-        OutputType="$(OutputType)"
-        References="@(_WxsgPass2References)"
-        ContinueOnError="WarnAndContinue" />
-
-    <Message Importance="High"
-             Text="[WXSG_DEBUG] _WxsgBamlBypass: MarkupCompilePass2 completed"
-             Condition="'$(WXSG_DEBUG)' != ''" />
-
-    <!-- Collect the BAML files produced by MarkupCompilePass2 for each deferred page -->
-    <ItemGroup>
-      <_WxsgGeneratedBaml Include="$(IntermediateOutputPath)%(_WxsgDeferredClasslessPage.RecursiveDir)%(_WxsgDeferredClasslessPage.Filename).baml"
-                          Condition="$([System.IO.File]::Exists('$(IntermediateOutputPath)%(_WxsgDeferredClasslessPage.RecursiveDir)%(_WxsgDeferredClasslessPage.Filename).baml'))" />
-    </ItemGroup>
-
-    <Message Importance="High"
-             Text="[WXSG_DEBUG] _WxsgBamlBypass: generated-baml=@(_WxsgGeneratedBaml)"
-             Condition="'$(WXSG_DEBUG)' != ''" />
-
-    <!-- Inject BAML into the compiled assembly's .g.resources -->
-    <XamlToCSharpGenerator.Build.Tasks.WxsgInjectBamlTask
-        AssemblyPath="$(_WxsgCompiledAssemblyPath)"
-        BamlFiles="@(_WxsgGeneratedBaml)"
-        AssemblyName="$(AssemblyName)"
-        ProjectDirectory="$(IntermediateOutputPath)"
-        Condition="'@(_WxsgGeneratedBaml)' != '' and $([System.IO.File]::Exists('$(_WxsgCompiledAssemblyPath)'))" />
-
-    <Message Importance="Normal"
-             Text="WXSG BamlBypass: injected BAML for @(_WxsgDeferredClasslessPage) into $(TargetFileName)." />
   </Target>
+
+  <Target Name="_WxsgBamlBypass" AfterTargets="CoreCompile"
+          Inputs="$(IntermediateOutputPath)$(TargetFileName);$(IntermediateOutputPath)wxsg/pending-markup.lref;@(_WxsgPendingMarkupPage);@(ReferencePath);$(MSBuildAllProjects)"
+          Outputs="$(IntermediateOutputPath)wxsg/baml-injected.stamp"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(WpfXsgEnabled)' == 'true' and '$(WpfXsgCSharpMode)' == 'true' and '@(_WxsgPendingMarkupPage)' != '' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+    <Copy SourceFiles="$(IntermediateOutputPath)wxsg/pending-markup.lref" DestinationFiles="$(IntermediateOutputPath)$(AssemblyName)_MarkupCompile.lref" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <_WxsgPass2References Include="@(ReferencePath);$(IntermediateOutputPath)$(TargetFileName)" />
+    </ItemGroup>
+    <MarkupCompilePass2 AssemblyName="$(AssemblyName)" Language="$(Language)" RootNamespace="$(RootNamespace)"
+        OutputPath="$(IntermediateOutputPath)" OutputType="$(OutputType)" References="@(_WxsgPass2References)">
+      <Output TaskParameter="GeneratedBaml" ItemName="_WxsgGeneratedBaml" />
+    </MarkupCompilePass2>
+    <Error Code="WXSG0305" Condition="'@(_WxsgGeneratedBaml)' == ''" Text="WPF produced no BAML for pending markup. Refusing to reuse stale resources." />
+    <XamlToCSharpGenerator.Build.Tasks.WxsgInjectBamlTask AssemblyPath="$(IntermediateOutputPath)$(TargetFileName)"
+        BamlFiles="@(_WxsgGeneratedBaml)" AssemblyName="$(AssemblyName)" ProjectDirectory="$(IntermediateOutputPath)"
+        References="@(ReferencePath)" />
+    <Touch Files="$(IntermediateOutputPath)wxsg/baml-injected.stamp" AlwaysCreate="true" />
+    <ItemGroup><FileWrites Include="$(IntermediateOutputPath)wxsg/baml-injected.stamp;@(_WxsgGeneratedBaml)" /></ItemGroup>
+  </Target>
+  <Target Name="ValidateWpfXsgBindingAnalysisConfiguration" BeforeTargets="CoreCompile"
+          Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgValidateBindings)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <Error Code="WXSG0211" Condition="'$(WpfXsgCSharpMode)' != 'true'"
+           Text="WpfXsgValidateBindings currently supports C# projects only." />
+    <Error Code="WXSG0211" Condition="'$(RunAnalyzers)' == 'false' or '$(RunAnalyzersDuringBuild)' == 'false'"
+           Text="WpfXsgValidateBindings requires analyzers during the build. Set RunAnalyzers and RunAnalyzersDuringBuild to true, or disable WpfXsgValidateBindings." />
+  </Target>
+  <Import Project="XamlToCSharpGenerator.Build.WPF.Native.targets" Condition="Exists('$(MSBuildThisFileDirectory)XamlToCSharpGenerator.Build.WPF.Native.targets')" />
 </Project>

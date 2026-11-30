@@ -1,0 +1,51 @@
+<UserControl
+    x:Class="NativeElementSourceProbe.NativeView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:NativeElementSourceProbe"
+    xmlns:wx="urn:wxsg"
+    x:DataType="local:Model">
+    <Grid local:OrdinaryScopeData.NameScope="data">
+        <TextBlock x:Name="Placeholder" Text="Placeholder">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock" x:DataType="local:Model">
+                    <Setter Property="Visibility"
+                            Value="{wx:Visible 'Name == &quot;&quot; &amp;&amp; !Element.IsEnabled', ElementName=Editor, FallbackValue=Collapsed}" />
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
+        <TextBlock x:Name="FocusLabel" Text="Unfocused">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock" x:DataType="local:Model">
+                    <Setter Property="Visibility"
+                            Value="{wx:Visible 'Name == &quot;&quot; &amp;&amp; !Element.IsKeyboardFocusWithin', ElementName=Editor, FallbackValue=Collapsed}" />
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
+        <TextBlock x:Name="NamedOnlyLabel" Text="Named source only">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock" x:DataType="local:Model">
+                    <Setter Property="Visibility"
+                            Value="{wx:Visible Element.IsEnabled, ElementName=Editor, FallbackValue=Collapsed}" />
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
+        <TextBlock x:Name="NestedLabel" Text="Nested source">
+            <TextBlock.Style>
+                <Style TargetType="TextBlock" x:DataType="local:Model">
+                    <Setter Property="Visibility"
+                            Value="{wx:Visible 'Child.Name == &quot;&quot; &amp;&amp; !Element.IsEnabled', ElementName=Editor, FallbackValue=Collapsed}" />
+                </Style>
+            </TextBlock.Style>
+        </TextBlock>
+        <local:ShadowStyleTextBlock x:Name="QualifiedLabel" Text="Qualified framework Style">
+            <FrameworkElement.Style>
+                <Style TargetType="TextBlock" x:DataType="local:Model">
+                    <Setter Property="Visibility"
+                            Value="{wx:Visible 'Name == &quot;&quot; &amp;&amp; !Element.IsEnabled', ElementName=Editor, FallbackValue=Collapsed}" />
+                </Style>
+            </FrameworkElement.Style>
+        </local:ShadowStyleTextBlock>
+        <TextBox x:Name="Editor" />
+    </Grid>
+</UserControl>

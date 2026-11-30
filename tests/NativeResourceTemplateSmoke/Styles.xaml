@@ -1,0 +1,31 @@
+<ResourceDictionary>
+  <SolidColorBrush x:Key="StyleAccent" Color="#FF4F73A8" />
+  <Style x:Key="NativeStatus" TargetType="{x:Type Border}">
+    <Setter Property="Background" Value="{StaticResource StyleAccent}" />
+    <Setter Property="Padding" Value="3" />
+    <Setter Property="Tag" Value="status literal" />
+    <Setter Property="Visibility" Value="Collapsed" />
+    <Style.Triggers>
+      <DataTrigger Binding="{Binding IsBusy}" Value="True">
+        <Setter Property="Visibility" Value="Visible" />
+      </DataTrigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="CompiledStatus" TargetType="{x:Type Border}" x:DataType="local:Model">
+    <Setter Property="Background" Value="{StaticResource StyleAccent}" />
+    <Setter Property="Padding" Value="3" />
+    <Setter Property="Tag" Value="status literal" />
+    <Setter Property="Visibility" Value="{wx:Visible IsBusy, FallbackValue=Collapsed}" />
+  </Style>
+  <Style x:Key="DerivedStatus" TargetType="{x:Type Border}" BasedOn="{StaticResource CompiledStatus}">
+    <Setter Property="BorderThickness" Value="2" />
+  </Style>
+  <Style x:Key="NativeCaption" TargetType="{x:Type Border}">
+    <Setter Property="Background" Value="{StaticResource StyleAccent}" />
+    <Setter Property="Tag" Value="{Binding Caption, FallbackValue='no other'}" />
+  </Style>
+  <Style x:Key="CompiledCaption" TargetType="{x:Type Border}" x:DataType="local:OtherModel">
+    <Setter Property="Background" Value="{StaticResource StyleAccent}" />
+    <Setter Property="Tag" Value="{wx:Expression Code=Caption, FallbackValue='no other'}" />
+  </Style>
+</ResourceDictionary>

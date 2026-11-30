@@ -1,0 +1,20 @@
+<ResourceDictionary>
+  <BooleanToVisibilityConverter x:Key="BooleanVisibility" />
+  <DataTemplate x:Key="NativeVisibility" DataType="{x:Type local:Model}">
+    <StackPanel>
+      <Button x:Name="BusyButton" Content="Busy"
+              Visibility="{Binding IsBusy, Converter={StaticResource BooleanVisibility}}" />
+      <Border x:Name="NullableBorder"
+              Visibility="{Binding NullableFlag, Converter={StaticResource BooleanVisibility}}" />
+    </StackPanel>
+  </DataTemplate>
+  <DataTemplate x:Key="CompiledVisibility" DataType="{x:Type local:Model}" x:DataType="local:Model">
+    <StackPanel>
+      <Button x:Name="BusyButton" Content="Busy" Visibility="{wx:Visible IsBusy}" />
+      <Border x:Name="NullableBorder" Visibility="{wx:Visible 'NullableFlag ?? false'}" />
+    </StackPanel>
+  </DataTemplate>
+  <DataTemplate x:Key="ExplicitVisibility" DataType="{x:Type local:Model}" x:DataType="local:Model">
+    <Border x:Name="NegatedBorder" Visibility="{wx:Visible Code='!IsBusy', FallbackValue=Hidden}" />
+  </DataTemplate>
+</ResourceDictionary>

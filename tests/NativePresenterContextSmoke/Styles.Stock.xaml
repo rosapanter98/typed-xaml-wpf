@@ -1,0 +1,8 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Style x:Key="ChildPresenter" TargetType="{x:Type ContentPresenter}">
+    <Setter Property="Content" Value="{Binding Child}" />
+    <Setter Property="Tag" Value="{Binding Name, FallbackValue='no model'}" />
+    <Setter Property="IsEnabled" Value="{Binding Flag, FallbackValue=True}" />
+  </Style>
+</ResourceDictionary>

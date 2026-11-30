@@ -1,0 +1,24 @@
+<ResourceDictionary>
+  <Style x:Key="NativePath" TargetType="{x:Type TextBlock}" x:DataType="local:StyleBindingModel">
+    <Setter Property="Text" Value="{Binding Child.Name, FallbackValue='path unavailable', TargetNullValue='no name'}" />
+    <Setter Property="Tag" Value="{Binding Child.Name, Mode=OneWay, FallbackValue='tag unavailable', TargetNullValue='no tag'}" />
+  </Style>
+  <Style x:Key="CompiledPath" TargetType="{x:Type TextBlock}" x:DataType="local:StyleBindingModel">
+    <Setter Property="Text" Value="{wx:Bind Child.Name, FallbackValue='path unavailable', TargetNullValue='no name'}" />
+    <Setter Property="Tag" Value="{wx:Bind Child.Name, Mode=OneWay, FallbackValue='tag unavailable', TargetNullValue='no tag'}" />
+  </Style>
+  <Style x:Key="NativeDerived" TargetType="{x:Type TextBlock}" x:DataType="local:StyleBindingModel" BasedOn="{StaticResource NativePath}">
+    <Setter Property="Tag" Value="derived tag" />
+  </Style>
+  <Style x:Key="CompiledDerived" TargetType="{x:Type TextBlock}" x:DataType="local:StyleBindingModel" BasedOn="{StaticResource CompiledPath}">
+    <Setter Property="Tag" Value="derived tag" />
+  </Style>
+  <Style x:Key="NativeOneTime" TargetType="{x:Type TextBlock}" x:DataType="local:StyleBindingPoco">
+    <Setter Property="Text" Value="{Binding Child.Name, Mode=OneTime, FallbackValue='path unavailable', TargetNullValue='no name'}" />
+    <Setter Property="Tag" Value="{Binding Child.Name, Mode=OneTime, FallbackValue='tag unavailable', TargetNullValue='no tag'}" />
+  </Style>
+  <Style x:Key="CompiledOneTime" TargetType="{x:Type TextBlock}" x:DataType="local:StyleBindingPoco">
+    <Setter Property="Text" Value="{wx:Bind Child.Name, Mode=OneTime, FallbackValue='path unavailable', TargetNullValue='no name'}" />
+    <Setter Property="Tag" Value="{wx:Bind Child.Name, Mode=OneTime, FallbackValue='tag unavailable', TargetNullValue='no tag'}" />
+  </Style>
+</ResourceDictionary>

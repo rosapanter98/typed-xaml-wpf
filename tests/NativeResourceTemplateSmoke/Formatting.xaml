@@ -1,0 +1,11 @@
+<ResourceDictionary>
+  <DataTemplate x:Key="Format" DataType="{x:Type local:Model}" x:DataType="local:Model">
+    <TextBlock Text="{wx:Expression Code='Count + 0.5', StringFormat='value={0:N1}', FallbackValue='no model'}" />
+  </DataTemplate>
+  <DataTemplate x:Key="Empty" DataType="{x:Type local:Model}" x:DataType="local:Model">
+    <TextBlock Text="{wx:Expression Code='Count + 0.5', StringFormat='', FallbackValue='no model'}" />
+  </DataTemplate>
+  <DataTemplate x:Key="Null" DataType="{x:Type local:Model}" x:DataType="local:Model">
+    <TextBlock Text="{wx:Expression Code='Count + 0.5', StringFormat={x:Null}, FallbackValue='no model'}" />
+  </DataTemplate>
+</ResourceDictionary>

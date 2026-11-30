@@ -1,25 +1,202 @@
+using System;
+using System.Collections.Generic;
 using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace XamlToCSharpGenerator.WPF.Emission;
 
 internal static class RuntimeHelpersEmitter
 {
+    private static readonly CSharpParseOptions HelperParseOptions =
+        CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+
+    // Each group owns its declarations. Dependencies are discovered from the emitted
+    // C# identifiers, so adding a helper call does not require a second dependency list.
+    private static readonly HelperGroup[] HelperGroups =
+    {
+        new(new[] { "__WXSG_CurrentRootResourceScope" }, (e, _) => EmitResourceScopeHelper(e)),
+        new(new[] { "__WXSG_ResolveTypeToken" }, EmitTypeTokenHelper),
+        new(new[] { "__WXSG_ResolveSetterDependencyProperty" }, (e, _) => EmitDependencyPropertyHelper(e)),
+        new(new[] { "__WXSG_ResolveRoutedEvent" }, (e, _) => EmitRoutedEventHelper(e)),
+        new(new[] { "__WXSG_LoadImageSource" }, (e, _) => EmitImageSourceLoaderHelper(e)),
+        new(new[] { "__WXSG_ResolveStaticResource" }, (e, _) => EmitStaticResourceHelper(e)),
+        new(new[] { "__WXSG_FindResourceInScope" }, (e, _) => EmitResourceLookupHelper(e)),
+        new(new[] { "__WXSG_ResolveXStatic" }, EmitXStaticHelper),
+        new(new[] { "__WXSG_CompleteRelativeSource" }, (e, _) => EmitRelativeSourceCompletionHelper(e)),
+        new(new[] { "__WXSG_PrepareTemplateStaticValue" }, (e, _) => EmitTemplateStaticValueHelper(e)),
+        new(new[] { "__WXSG_ParseWpfDouble" }, (e, _) => EmitWpfDoubleParserHelper(e)),
+        new(new[] { "__WXSG_TrySetDynamicResourceReference" }, (e, _) => EmitDynamicResourceReferenceHelper(e)),
+        new(new[] { "__WXSG_ConvertSetterValue" }, (e, _) => EmitSetterValueHelper(e)),
+        new(new[] { "__WXSG_SetUriContext" }, (e, _) => EmitUriContextHelper(e)),
+        new(new[] { "__WxsgContentServiceProvider" }, (e, _) => EmitContentServiceProvider(e)),
+        new(new[] { "__WxsgServiceProvider", "__WXSG_ConvertMarkupExtensionNamedArg", "__WXSG_EvaluateUnknownMarkupExtension", "__WXSG_CreateUnknownMarkupExtensionForFef" },
+            (e, _) => EmitUnknownMarkupExtensionHelper(e)),
+        new(new[] { "__WXSG_TrySetBinding" }, (e, _) => EmitTrySetBindingHelper(e)),
+        new(new[] { "__WXSG_ResolveElementReference" }, (e, _) => EmitElementReferenceResolverHelper(e)),
+        new(new[] { "__WXSG_ResolveWpfCommand" }, EmitWpfCommandResolver)
+    };
+
     public static void Emit(GraphEmitter emitter, string? docClassFullName)
     {
-        EmitTypeTokenHelper(emitter, docClassFullName);
-        EmitDependencyPropertyHelper(emitter);
-        EmitRoutedEventHelper(emitter);
-        EmitImageSourceLoaderHelper(emitter);
-        EmitStaticResourceHelper(emitter);
-        EmitResourceLookupHelper(emitter);
-        EmitXStaticHelper(emitter, docClassFullName);
-        EmitWpfDoubleParserHelper(emitter);
-        EmitDynamicResourceReferenceHelper(emitter);
-        EmitSetterValueHelper(emitter);
-        EmitUnknownMarkupExtensionHelper(emitter);
-        EmitTrySetBindingHelper(emitter);
-        EmitElementReferenceResolverHelper(emitter);
-        EmitWpfCommandResolver(emitter, docClassFullName);
+        var referencedNames = new HashSet<string>(StringComparer.Ordinal);
+        CollectIdentifiers(emitter.Builder.ToString(), referencedNames);
+        var emitted = new bool[HelperGroups.Length];
+        bool changed;
+        do
+        {
+            changed = false;
+            for (var index = 0; index < HelperGroups.Length; index++)
+            {
+                if (emitted[index]) continue;
+                var group = HelperGroups[index];
+                if (!group.IsReferenced(referencedNames)) continue;
+                emitted[index] = true;
+                changed = true;
+                var start = emitter.Builder.Length;
+                group.Emit(emitter, docClassFullName);
+                CollectIdentifiers(emitter.Builder.ToString(start, emitter.Builder.Length - start), referencedNames);
+            }
+        } while (changed);
+    }
+
+    private static void CollectIdentifiers(string source, HashSet<string> names)
+    {
+        // Parse expressions as well as lexical tokens: an interpolated string's
+        // embedded calls are not exposed as identifiers by ParseTokens alone.
+        var syntax = SyntaxFactory.ParseCompilationUnit(source, options: HelperParseOptions);
+        foreach (var token in syntax.DescendantTokens(descendIntoTrivia: true))
+        {
+            if (token.IsKind(SyntaxKind.IdentifierToken) &&
+                (token.ValueText.StartsWith("__WXSG_", StringComparison.Ordinal) ||
+                 token.ValueText.StartsWith("__Wxsg", StringComparison.Ordinal)))
+                names.Add(token.ValueText);
+
+            // Keep helpers referenced under any preprocessor branch. The consumer's
+            // symbols can differ from the generator host's symbols.
+            foreach (var trivia in token.LeadingTrivia)
+                if (trivia.IsKind(SyntaxKind.DisabledTextTrivia)) CollectIdentifiers(trivia.ToFullString(), names);
+            foreach (var trivia in token.TrailingTrivia)
+                if (trivia.IsKind(SyntaxKind.DisabledTextTrivia)) CollectIdentifiers(trivia.ToFullString(), names);
+        }
+    }
+
+    private sealed class HelperGroup
+    {
+        private readonly string[] names;
+        internal readonly Action<GraphEmitter, string?> Emit;
+        internal HelperGroup(string[] names, Action<GraphEmitter, string?> emit)
+        { this.names = names; Emit = emit; }
+        internal bool IsReferenced(HashSet<string> referenced)
+        {
+            foreach (var name in names)
+                if (referenced.Contains(name)) return true;
+            return false;
+        }
+    }
+
+    private static void EmitUriContextHelper(GraphEmitter emitter)
+    {
+        var sb = emitter.Builder;
+        var i = emitter.MemberIndent;
+        sb.AppendLine(i + "private static void __WXSG_SetUriContext(object value, global::System.Uri documentUri)");
+        sb.AppendLine(i + "{");
+        sb.AppendLine(i + "    if (value is global::System.Windows.Markup.IUriContext context) context.BaseUri = documentUri;");
+        sb.AppendLine(i + "}");
+        sb.AppendLine();
+    }
+
+    private static void EmitContentServiceProvider(GraphEmitter emitter)
+    {
+        var sb = emitter.Builder;
+        var i = emitter.MemberIndent;
+        sb.AppendLine(i + "private sealed class __WxsgContentServiceProvider");
+        sb.AppendLine(i + "    : global::System.IServiceProvider, global::System.Windows.Markup.IProvideValueTarget,");
+        sb.AppendLine(i + "      global::System.Xaml.IRootObjectProvider, global::System.Windows.Markup.IUriContext");
+        sb.AppendLine(i + "{");
+        sb.AppendLine(i + "    private readonly object _target;");
+        sb.AppendLine(i + "    private readonly object _property;");
+        sb.AppendLine(i + "    private readonly object _rootObject;");
+        sb.AppendLine(i + "    private readonly global::System.Uri _documentUri;");
+        sb.AppendLine(i + "    public __WxsgContentServiceProvider(object target, object property, object rootObject, global::System.Uri documentUri)");
+        sb.AppendLine(i + "    { _target = target; _property = property; _rootObject = rootObject; _documentUri = documentUri; }");
+        sb.AppendLine(i + "    public object TargetObject => _target;");
+        sb.AppendLine(i + "    public object TargetProperty => _property;");
+        sb.AppendLine(i + "    public object RootObject => _rootObject;");
+        sb.AppendLine(i + "    public global::System.Uri BaseUri");
+        sb.AppendLine(i + "    {");
+        sb.AppendLine(i + "        get => _documentUri;");
+        sb.AppendLine(i + "        set => throw new global::System.InvalidOperationException(\"The content markup-extension base URI is read-only.\");");
+        sb.AppendLine(i + "    }");
+        sb.AppendLine(i + "    public object GetService(global::System.Type serviceType)");
+        sb.AppendLine(i + "    {");
+        sb.AppendLine(i + "        if (serviceType == typeof(global::System.Windows.Markup.IProvideValueTarget) ||");
+        sb.AppendLine(i + "            serviceType == typeof(global::System.Xaml.IRootObjectProvider) ||");
+        sb.AppendLine(i + "            serviceType == typeof(global::System.Windows.Markup.IUriContext)) return this;");
+        sb.AppendLine(i + "        return null;");
+        sb.AppendLine(i + "    }");
+        sb.AppendLine(i + "}");
+        sb.AppendLine();
+    }
+
+    private static void EmitRelativeSourceCompletionHelper(GraphEmitter emitter)
+    {
+        var sb = emitter.Builder;
+        var i = emitter.MemberIndent;
+        sb.AppendLine(i + "private static global::System.Windows.Data.RelativeSource __WXSG_CompleteRelativeSource(global::System.Windows.Data.RelativeSource value)");
+        sb.AppendLine(i + "{");
+        sb.AppendLine(i + "    ((global::System.ComponentModel.ISupportInitialize)value).EndInit();");
+        sb.AppendLine(i + "    return (global::System.Windows.Data.RelativeSource)value.ProvideValue(null);");
+        sb.AppendLine(i + "}");
+        sb.AppendLine();
+    }
+
+    private static void EmitTemplateStaticValueHelper(GraphEmitter emitter)
+    {
+        var sb = emitter.Builder;
+        var i = emitter.MemberIndent;
+        // Match TemplateContent's public shared-value cases. Replay other static
+        // getters through WPF's deferred-value mechanism instead of snapshotting them.
+        // Internal markup services and CollectionViewSource sharing stay native.
+        sb.AppendLine(i + "private static object __WXSG_PrepareTemplateStaticValue(object value, global::System.Func<object> getter, string location)");
+        sb.AppendLine(i + "{");
+        sb.AppendLine(i + "    if (value is global::System.Windows.Data.BindingBase ||");
+        sb.AppendLine(i + "        value is global::System.Windows.TemplateBindingExtension ||");
+        sb.AppendLine(i + "        value is global::System.Windows.DynamicResourceExtension) return value;");
+        sb.AppendLine(i + "    __WXSG_ValidateDeferredStaticValue(value, location);");
+        sb.AppendLine(i + "    if (value == null || value is global::System.ValueType || value is string ||");
+        sb.AppendLine(i + "        value.GetType() == typeof(global::System.Uri) || value.GetType() == typeof(global::System.Type) ||");
+        sb.AppendLine(i + "        value is global::System.Windows.Style || value is global::System.Windows.FrameworkTemplate) return value;");
+        sb.AppendLine(i + "    if (value is global::System.Windows.Freezable freezable && freezable.CanFreeze)");
+        sb.AppendLine(i + "    { freezable.Freeze(); return value; }");
+        sb.AppendLine(i + "    return new __WxsgDeferredStaticValue(getter, location);");
+        sb.AppendLine(i + "}");
+        sb.AppendLine(i + "private static void __WXSG_ValidateDeferredStaticValue(object value, string location)");
+        sb.AppendLine(i + "{");
+        sb.AppendLine(i + "    if (value is global::System.Windows.Markup.MarkupExtension || value is global::System.Windows.Data.CollectionViewSource)");
+        sb.AppendLine(i + "        throw new global::System.NotSupportedException(\"The generated template cannot safely use this x:Static value at \" + location + \". Set WpfXsgCompile=false on this Page to use native WPF.\");");
+        sb.AppendLine(i + "}");
+        sb.AppendLine(i + "private sealed class __WxsgDeferredStaticValue : global::System.Windows.Markup.MarkupExtension");
+        sb.AppendLine(i + "{");
+        sb.AppendLine(i + "    private readonly global::System.Func<object> getter;");
+        sb.AppendLine(i + "    private readonly string location;");
+        sb.AppendLine(i + "    public __WxsgDeferredStaticValue(global::System.Func<object> getter, string location)");
+        sb.AppendLine(i + "    { this.getter = getter; this.location = location; }");
+        sb.AppendLine(i + "    public override object ProvideValue(global::System.IServiceProvider serviceProvider)");
+        sb.AppendLine(i + "    {");
+        sb.AppendLine(i + "        var value = getter();");
+        sb.AppendLine(i + "        __WXSG_ValidateDeferredStaticValue(value, location);");
+        sb.AppendLine(i + "        return value;");
+        sb.AppendLine(i + "    }");
+        sb.AppendLine(i + "}");
+        sb.AppendLine();
+    }
+
+    private static void EmitResourceScopeHelper(GraphEmitter emitter)
+    {
+        emitter.Builder.AppendLine(emitter.MemberIndent + "[global::System.ThreadStatic]");
+        emitter.Builder.AppendLine(emitter.MemberIndent + "private static object __WXSG_CurrentRootResourceScope;");
+        emitter.Builder.AppendLine();
     }
 
     private static void EmitImageSourceLoaderHelper(GraphEmitter emitter)
@@ -182,6 +359,26 @@ internal static class RuntimeHelpersEmitter
         sb.AppendLine(i + "        return null;");
         sb.AppendLine(i + "    }");
         sb.AppendLine(i + "");
+        // The object graph is initialized before children acquire their logical
+        // parents. Search the explicit lexical owners before application fallback.
+        sb.AppendLine(i + "    if (__scope is object[] __lexicalScopes)");
+        sb.AppendLine(i + "    {");
+        sb.AppendLine(i + "        foreach (var __owner in __lexicalScopes)");
+        sb.AppendLine(i + "        {");
+        sb.AppendLine(i + "            var __dictionary = __owner switch");
+        sb.AppendLine(i + "            {");
+        sb.AppendLine(i + "                global::System.Windows.FrameworkElement __fe => __fe.Resources,");
+        sb.AppendLine(i + "                global::System.Windows.FrameworkContentElement __fce => __fce.Resources,");
+        sb.AppendLine(i + "                global::System.Windows.Style __style => __style.Resources,");
+        sb.AppendLine(i + "                global::System.Windows.FrameworkTemplate __template => __template.Resources,");
+        sb.AppendLine(i + "                global::System.Windows.Application __app => __app.Resources,");
+        sb.AppendLine(i + "                global::System.Windows.ResourceDictionary __rd => __rd,");
+        sb.AppendLine(i + "                _ => null");
+        sb.AppendLine(i + "            };");
+        sb.AppendLine(i + "            if (__dictionary is not null && __dictionary.Contains(__key)) return __dictionary[__key];");
+        sb.AppendLine(i + "        }");
+        sb.AppendLine(i + "        return __WXSG_FindResourceInScope(__lexicalScopes.Length == 0 ? null : __lexicalScopes[0], __key);");
+        sb.AppendLine(i + "    }");
         sb.AppendLine(i + "    object __resource = null;");
         sb.AppendLine(i + "    if (__scope is global::System.Windows.FrameworkElement __frameworkElement)");
         sb.AppendLine(i + "    {");
@@ -466,9 +663,7 @@ internal static class RuntimeHelpersEmitter
         var sb = emitter.Builder;
         var i = emitter.MemberIndent;
 
-        sb.AppendLine(i + "[global::System.ThreadStatic]");
-        sb.AppendLine(i + "private static object __WXSG_CurrentRootResourceScope;");
-        sb.AppendLine();
+
         sb.AppendLine(i + "private static object __WXSG_ResolveStaticResource(object __scope, string __token)");
         sb.AppendLine(i + "{");
         sb.AppendLine(i + "    if (string.IsNullOrWhiteSpace(__token))");
@@ -795,7 +990,7 @@ internal static class RuntimeHelpersEmitter
         var sb = emitter.Builder;
         var i = emitter.MemberIndent;
 
-        sb.AppendLine(i + "private static object __WXSG_ConvertSetterValue(global::System.Windows.DependencyProperty __property, global::System.Type __styleTargetType, object __rawValue)");
+        sb.AppendLine(i + "private static object __WXSG_ConvertSetterValue(global::System.Windows.DependencyProperty __property, global::System.Type __styleTargetType, object __rawValue, bool __interpretMarkup = true)");
         sb.AppendLine(i + "{");
         sb.AppendLine(i + "    if (__property is null || __rawValue is null)");
         sb.AppendLine(i + "    {");
@@ -808,7 +1003,7 @@ internal static class RuntimeHelpersEmitter
         sb.AppendLine(i + "    }");
         sb.AppendLine(i + "");
         sb.AppendLine(i + "    var __targetType = __property.PropertyType;");
-        sb.AppendLine(i + "    if (__text.StartsWith(\"{StaticResource \", global::System.StringComparison.Ordinal) && __text.EndsWith(\"}\", global::System.StringComparison.Ordinal))");
+        sb.AppendLine(i + "    if (__interpretMarkup && __text.StartsWith(\"{StaticResource \", global::System.StringComparison.Ordinal) && __text.EndsWith(\"}\", global::System.StringComparison.Ordinal))");
         sb.AppendLine(i + "    {");
         sb.AppendLine(i + "        var __scope = __WXSG_CurrentRootResourceScope ?? global::System.Windows.Application.Current;");
         sb.AppendLine(i + "        var __resource = __WXSG_ResolveStaticResource(__scope, __text);");
@@ -1010,7 +1205,9 @@ internal static class RuntimeHelpersEmitter
         sb.AppendLine(i + "    string[] __namedArgKeys,");
         sb.AppendLine(i + "    string[] __namedArgValues,");
         sb.AppendLine(i + "    object __targetObject = null,");
-        sb.AppendLine(i + "    string __targetPropName = null)");
+        sb.AppendLine(i + "    string __targetPropName = null,");
+        sb.AppendLine(i + "    bool __exactType = false,");
+        sb.AppendLine(i + "    object __targetProperty = null)");
         sb.AppendLine(i + "{");
         sb.AppendLine(i + "    __WxsgTrace(\"[ume] begin ns=\" + __xmlNsUri + \", local=\" + __localName + \", target=\" + (__targetObject?.GetType().FullName ?? \"<null>\") + \", prop=\" + (__targetPropName ?? \"<null>\"));");
         // Resolve positional args: "t:FullyQualifiedName" → System.Type
@@ -1047,8 +1244,8 @@ internal static class RuntimeHelpersEmitter
         sb.AppendLine(i + "    global::System.IServiceProvider __sp = new __WxsgServiceProvider(null, null, __rootObject);");
         sb.AppendLine(i + "    if (__targetObject is not null)");
         sb.AppendLine(i + "    {");
-        sb.AppendLine(i + "        object __targetProp = __targetPropName;");
-        sb.AppendLine(i + "        if (__targetObject is global::System.Windows.DependencyObject __spDepObj && __targetPropName != null)");
+        sb.AppendLine(i + "        object __targetProp = __targetProperty ?? __targetPropName;");
+        sb.AppendLine(i + "        if (__targetProperty is null && __targetObject is global::System.Windows.DependencyObject __spDepObj && __targetPropName != null)");
         sb.AppendLine(i + "        {");
         sb.AppendLine(i + "        var __dpFlags = global::System.Reflection.BindingFlags.Public |");
         sb.AppendLine(i + "            global::System.Reflection.BindingFlags.Static |");
@@ -1063,7 +1260,7 @@ internal static class RuntimeHelpersEmitter
         sb.AppendLine(i + "        __sp = new __WxsgServiceProvider(__targetObject, __targetProp, __rootObject);");
         sb.AppendLine(i + "        __WxsgTrace(\"[ume] service-provider target=\" + __targetObject.GetType().FullName + \", prop=\" + (__targetProp?.ToString() ?? \"<null>\"));");
         sb.AppendLine(i + "    }");
-        sb.AppendLine(i + "    var __typeNames = __localName.EndsWith(\"Extension\", global::System.StringComparison.OrdinalIgnoreCase)");
+        sb.AppendLine(i + "    var __typeNames = __exactType || __localName.EndsWith(\"Extension\", global::System.StringComparison.OrdinalIgnoreCase)");
         sb.AppendLine(i + "        ? new[] { __localName }");
         sb.AppendLine(i + "        : new[] { __localName + \"Extension\", __localName };");
         sb.AppendLine(i + "    var __assemblies = global::System.AppDomain.CurrentDomain.GetAssemblies();");
@@ -1200,6 +1397,15 @@ internal static class RuntimeHelpersEmitter
         sb.AppendLine(i + "}");
         sb.AppendLine();
 
+        // A non-extension selected by XAML suffix precedence must be constructed per template instance.
+        sb.AppendLine(i + "private sealed class __WxsgDeferredMarkupObject : global::System.Windows.Markup.MarkupExtension");
+        sb.AppendLine(i + "{");
+        sb.AppendLine(i + "    private readonly global::System.Func<global::System.IServiceProvider, object> __factory;");
+        sb.AppendLine(i + "    public __WxsgDeferredMarkupObject(global::System.Func<global::System.IServiceProvider, object> factory) => __factory = factory;");
+        sb.AppendLine(i + "    public override object ProvideValue(global::System.IServiceProvider serviceProvider) => __factory(serviceProvider);");
+        sb.AppendLine(i + "}");
+        sb.AppendLine();
+
         // FEF variant: constructs the MarkupExtension instance but does NOT call ProvideValue().
         // FrameworkElementFactory.SetValue() accepts a MarkupExtension and defers ProvideValue
         // to template-instantiation time, but rejects Visual/ContentElement results up-front.
@@ -1208,7 +1414,8 @@ internal static class RuntimeHelpersEmitter
         sb.AppendLine(i + "    string __localName,");
         sb.AppendLine(i + "    string[] __positionalArgs,");
         sb.AppendLine(i + "    string[] __namedArgKeys,");
-        sb.AppendLine(i + "    string[] __namedArgValues)");
+        sb.AppendLine(i + "    string[] __namedArgValues,");
+        sb.AppendLine(i + "    bool __exactType = false)");
         sb.AppendLine(i + "{");
         sb.AppendLine(i + "    object[] __resolvedArgs = null;");
         sb.AppendLine(i + "    if (__positionalArgs.Length > 0)");
@@ -1235,7 +1442,7 @@ internal static class RuntimeHelpersEmitter
         sb.AppendLine(i + "            }");
         sb.AppendLine(i + "        }");
         sb.AppendLine(i + "    }");
-        sb.AppendLine(i + "    var __typeNames = __localName.EndsWith(\"Extension\", global::System.StringComparison.OrdinalIgnoreCase)");
+        sb.AppendLine(i + "    var __typeNames = __exactType || __localName.EndsWith(\"Extension\", global::System.StringComparison.OrdinalIgnoreCase)");
         sb.AppendLine(i + "        ? new[] { __localName }");
         sb.AppendLine(i + "        : new[] { __localName + \"Extension\", __localName };");
         sb.AppendLine(i + "    var __assemblies = global::System.AppDomain.CurrentDomain.GetAssemblies();");
@@ -1259,7 +1466,17 @@ internal static class RuntimeHelpersEmitter
         sb.AppendLine(i + "            {");
         sb.AppendLine(i + "                var __fullTypeName = string.IsNullOrEmpty(__clrNs) ? __typeName : __clrNs + \".\" + __typeName;");
         sb.AppendLine(i + "                var __type = __assembly.GetType(__fullTypeName, throwOnError: false);");
-        sb.AppendLine(i + "                if (__type is null || !typeof(global::System.Windows.Markup.MarkupExtension).IsAssignableFrom(__type)) continue;");
+        sb.AppendLine(i + "                if (__type is null) continue;");
+        sb.AppendLine(i + "                if (!typeof(global::System.Windows.Markup.MarkupExtension).IsAssignableFrom(__type))");
+        sb.AppendLine(i + "                {");
+        sb.AppendLine(i + "                    if (__exactType) return new __WxsgDeferredMarkupObject(__provider =>");
+        sb.AppendLine(i + "                    {");
+        sb.AppendLine(i + "                        var __target = __provider?.GetService(typeof(global::System.Windows.Markup.IProvideValueTarget)) as global::System.Windows.Markup.IProvideValueTarget;");
+        sb.AppendLine(i + "                        var __propertyName = (__target?.TargetProperty as global::System.Windows.DependencyProperty)?.Name ?? __target?.TargetProperty as string;");
+        sb.AppendLine(i + "                        return __WXSG_EvaluateUnknownMarkupExtension(__xmlNsUri, __localName, __positionalArgs, __namedArgKeys, __namedArgValues, __target?.TargetObject, __propertyName, true);");
+        sb.AppendLine(i + "                    });");
+        sb.AppendLine(i + "                    continue;");
+        sb.AppendLine(i + "                }");
         sb.AppendLine(i + "                object __instance;");
         sb.AppendLine(i + "                try");
         sb.AppendLine(i + "                {");
@@ -1292,7 +1509,17 @@ internal static class RuntimeHelpersEmitter
         sb.AppendLine(i + "            {");
         sb.AppendLine(i + "                var __fullTypeName = string.IsNullOrEmpty(__clrNs) ? __typeName : __clrNs + \".\" + __typeName;");
         sb.AppendLine(i + "                var __type = __assembly.GetType(__fullTypeName, throwOnError: false);");
-        sb.AppendLine(i + "                if (__type is null || !typeof(global::System.Windows.Markup.MarkupExtension).IsAssignableFrom(__type)) continue;");
+        sb.AppendLine(i + "                if (__type is null) continue;");
+        sb.AppendLine(i + "                if (!typeof(global::System.Windows.Markup.MarkupExtension).IsAssignableFrom(__type))");
+        sb.AppendLine(i + "                {");
+        sb.AppendLine(i + "                    if (__exactType) return new __WxsgDeferredMarkupObject(__provider =>");
+        sb.AppendLine(i + "                    {");
+        sb.AppendLine(i + "                        var __target = __provider?.GetService(typeof(global::System.Windows.Markup.IProvideValueTarget)) as global::System.Windows.Markup.IProvideValueTarget;");
+        sb.AppendLine(i + "                        var __propertyName = (__target?.TargetProperty as global::System.Windows.DependencyProperty)?.Name ?? __target?.TargetProperty as string;");
+        sb.AppendLine(i + "                        return __WXSG_EvaluateUnknownMarkupExtension(__xmlNsUri, __localName, __positionalArgs, __namedArgKeys, __namedArgValues, __target?.TargetObject, __propertyName, true);");
+        sb.AppendLine(i + "                    });");
+        sb.AppendLine(i + "                    continue;");
+        sb.AppendLine(i + "                }");
         sb.AppendLine(i + "                object __instance;");
         sb.AppendLine(i + "                try");
         sb.AppendLine(i + "                {");

@@ -1,0 +1,21 @@
+<UserControl x:Class="Wxsg.NativePresenterContextSmoke.Host"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Wxsg.NativePresenterContextSmoke">
+  <StackPanel>
+    <StackPanel.Resources>
+      <ResourceDictionary>
+        <ResourceDictionary.MergedDictionaries>
+          <ResourceDictionary Source="Styles.xaml" />
+        </ResourceDictionary.MergedDictionaries>
+        <DataTemplate DataType="{x:Type local:ChildModel}">
+          <TextBlock Text="{Binding Name}" Tag="{Binding Flag}" />
+        </DataTemplate>
+      </ResourceDictionary>
+    </StackPanel.Resources>
+    <ContentPresenter x:Name="Styled" Style="{StaticResource ChildPresenter}" />
+    <ContentPresenter x:Name="Direct" Content="{Binding Child}"
+                      Tag="{Binding Name, FallbackValue='no model'}"
+                      IsEnabled="{Binding Flag, FallbackValue=True}" />
+  </StackPanel>
+</UserControl>

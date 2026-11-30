@@ -39,6 +39,7 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         XamlSourceGeneratorCompilerHost.Initialize(context, WpfFrameworkProfile.Instance);
+        WpfNativeDesignTimeSupport.Initialize(context);
         InitializeClasslessThemeLoader(context);
         InitializePoweredByAttribution(context);
     }
@@ -105,13 +106,20 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
         var assemblyName = context.CompilationProvider
             .Select(static (c, _) => c.AssemblyName ?? string.Empty);
 
-        var combined = classlessSnapshot.Combine(appXamlSnapshot).Combine(assemblyName);
+        // Classless dictionaries retain native BAML/explicit Source semantics by default.
+        // Auto-merging every library dictionary can activate mutually exclusive palettes.
+        var autoMerge = context.AnalyzerConfigOptionsProvider.Select(static (options, _) =>
+            options.GlobalOptions.TryGetValue("build_property.WpfXsgAutoMergeClasslessResources", out var value) &&
+            string.Equals(value, "true", System.StringComparison.OrdinalIgnoreCase));
+        var combined = classlessSnapshot.Combine(appXamlSnapshot).Combine(assemblyName).Combine(autoMerge);
 
         context.RegisterSourceOutput(combined, static (spc, pair) =>
         {
-            var paths = pair.Left.Left;
-            var appXamls = pair.Left.Right;
-            var asmName = pair.Right;
+            if (!pair.Right) return;
+            var inputs = pair.Left;
+            var paths = inputs.Left.Left;
+            var appXamls = inputs.Left.Right;
+            var asmName = inputs.Right;
 
             if (string.IsNullOrEmpty(asmName))
                 return;
@@ -268,12 +276,12 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
 
     private static void InitializePoweredByAttribution(IncrementalGeneratorInitializationContext context)
     {
-        // Read opt-out flag. Default true when absent or empty; only false when explicitly "false".
+        // Attribution is opt-in; ordinary WPF window titles are preserved by default.
         var appendPoweredBy = context.AnalyzerConfigOptionsProvider
             .Select(static (opts, _) =>
             {
                 opts.GlobalOptions.TryGetValue("build_property.WpfXsgAppendPoweredBy", out var v);
-                var result = !string.Equals(v, "false", System.StringComparison.OrdinalIgnoreCase);
+                var result = string.Equals(v, "true", System.StringComparison.OrdinalIgnoreCase);
                 if (System.Environment.GetEnvironmentVariable("WXSG_DEBUG") != null)
                 {
                     var log = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "wxsg_poweredby_gen.log");

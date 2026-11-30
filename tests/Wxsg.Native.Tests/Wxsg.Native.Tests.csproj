@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <OutputType>Exe</OutputType>
+    <IsTestProject>true</IsTestProject>
+    <IsPackable>false</IsPackable>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" Version="3.2.2" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0" />
+    <ProjectReference Include="..\..\src\XamlToCSharpGenerator.WPF\XamlToCSharpGenerator.WPF.csproj" />
+    <ProjectReference Include="..\..\src\XamlToCSharpGenerator.Generator.WPF\XamlToCSharpGenerator.Generator.WPF.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\XamlToCSharpGenerator.Native.WPF.Compiler\NativeCSharpSourceParser.cs" Link="NativeCSharpSourceParser.cs" />
+    <Compile Include="..\..\src\XamlToCSharpGenerator.Build.Tasks\NativeCompilerLaunch.cs" Link="NativeCompilerLaunch.cs" />
+    <Compile Include="..\..\src\XamlToCSharpGenerator.Build.Tasks\NativeXamlSourceMap.cs" Link="NativeXamlSourceMap.cs" />
+    <Compile Include="..\..\src\XamlToCSharpGenerator.Build.Tasks\NativeCSharpLineEdits.cs" Link="NativeCSharpLineEdits.cs" />
+    <Compile Include="..\..\src\XamlToCSharpGenerator.Native.WPF.Compiler\NativeCSharpLineMapper.cs" Link="NativeCSharpLineMapper.cs" />
+    <Compile Include="..\..\src\XamlToCSharpGenerator.Native.WPF.Compiler\NativeCSharpEventProof.cs" Link="NativeCSharpEventProof.cs" />
+  </ItemGroup>
+</Project>

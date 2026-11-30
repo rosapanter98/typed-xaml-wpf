@@ -1,0 +1,18 @@
+<UserControl x:Class="Wxsg.NativePresenterContextSmoke.Host" x:DataType="local:ParentModel">
+  <StackPanel>
+    <StackPanel.Resources>
+      <ResourceDictionary>
+        <ResourceDictionary.MergedDictionaries>
+          <ResourceDictionary Source="Styles.xaml" />
+        </ResourceDictionary.MergedDictionaries>
+        <DataTemplate DataType="{x:Type local:ChildModel}">
+          <TextBlock Text="{Binding Name}" Tag="{Binding Flag}" />
+        </DataTemplate>
+      </ResourceDictionary>
+    </StackPanel.Resources>
+    <ContentPresenter x:Name="Styled" Style="{StaticResource ChildPresenter}" />
+    <ContentPresenter x:Name="Direct" x:DataType="local:ChildModel" Content="{Binding Child}"
+                      Tag="{wx:Expression Code=Name, FallbackValue='no model'}"
+                      IsEnabled="{wx:Expression Code=Flag, FallbackValue=True}" />
+  </StackPanel>
+</UserControl>

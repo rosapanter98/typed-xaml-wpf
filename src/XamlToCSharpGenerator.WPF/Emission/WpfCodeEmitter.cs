@@ -230,6 +230,9 @@ public sealed class WpfCodeEmitter : IXamlCodeEmitter
         sb.AppendLine(i + "{");
         sb.AppendLine(i + "    __WxsgTrace(\"[rt] BuildObjectGraph: begin \" + GetType().FullName + \" _contentLoaded=\" + _contentLoaded);");
         sb.AppendLine(i + "    var __root = this;");
+        sb.AppendLine(i + "    var __wxsg_document_uri = new global::System.Uri(");
+        sb.AppendLine(i + "        global::System.IO.Packaging.PackUriHelper.Create(new global::System.Uri(\"application:///\")),");
+        sb.AppendLine(i + "        new global::System.Uri(" + CodeGenUtilities.EscapeStringLiteral(viewModel.BuildUri) + ", global::System.UriKind.Relative));");
         if (viewModel.NamedElements.Length > 0)
         {
             // Always replace the NameScope so that a prior Application.LoadComponent call
@@ -240,13 +243,16 @@ public sealed class WpfCodeEmitter : IXamlCodeEmitter
         }
         sb.AppendLine(i + "    var __previousRootResourceScope = __WXSG_CurrentRootResourceScope;");
         sb.AppendLine(i + "    __WXSG_CurrentRootResourceScope = __root;");
-        sb.AppendLine(i + "    var __rootInit = __root as global::System.ComponentModel.ISupportInitialize;");
+        sb.AppendLine(i + "    var __rootInit = (object)__root as global::System.ComponentModel.ISupportInitialize;");
         sb.AppendLine(i + "    __rootInit?.BeginInit();");
         sb.AppendLine(i + "    try");
         sb.AppendLine(i + "    {");
+        sb.AppendLine(i + "        __WXSG_SetUriContext(__root, __wxsg_document_uri);");
         emitter.EmitNodeInitialization(viewModel.RootObject, "__root", ambientStyleTargetTypeExpression: null);
         emitter.EmitDeferredEventSubscriptions();
         sb.AppendLine(i + "        __rootInit?.EndInit();");
+        sb.AppendLine(i + "        if ((object)__root is global::System.Windows.DependencyObject __wxsg_root_dependency_object)");
+        sb.AppendLine(i + "            __wxsg_root_dependency_object.SetValue(global::System.Windows.Navigation.BaseUriHelper.BaseUriProperty, __wxsg_document_uri);");
         sb.AppendLine(i + "    }");
         sb.AppendLine(i + "    finally");
         sb.AppendLine(i + "    {");
@@ -284,6 +290,9 @@ public sealed class WpfCodeEmitter : IXamlCodeEmitter
         sb.AppendLine();
 
         EmitHotReloadReset(emitter, viewModel);
+        emitter.EmitContentPropertyMetadataFields();
+        if (emitter.HasExpressionBindings) ExpressionBindingEmitter.EmitHelpers(emitter);
+        if (emitter.HasTypedPropertyBindings) PropertyDescriptorEmitter.EmitHelpers(emitter);
         RuntimeHelpersEmitter.Emit(emitter, viewModel.Document.ClassFullName);
     }
 

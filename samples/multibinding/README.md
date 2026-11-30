@@ -38,7 +38,7 @@ global::System.Windows.Data.BindingOperations.SetBinding(__node8, global::System
 ### How to Reproduce
 
 ```bash
-cd c:/Users/lextudio/source/repos/WpfDesigner/external/wxsg/samples/multibinding
+cd samples/multibinding
 dotnet build
 ```
 

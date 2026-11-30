@@ -5,7 +5,8 @@ using System.Resources;
 using System.Threading;
 using Microsoft.Build.Framework;
 using Microsoft.Build.Utilities;
-using LeXtudio.Metadata.Mutable;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
 
 namespace XamlToCSharpGenerator.Build.Tasks
 {
@@ -41,6 +42,9 @@ namespace XamlToCSharpGenerator.Build.Tasks
         [Required]
         public string ProjectDirectory { get; set; } = string.Empty;
 
+        /// <summary>Resolved compile references used for metadata-only dependency resolution.</summary>
+        public ITaskItem[] References { get; set; } = Array.Empty<ITaskItem>();
+
         public override bool Execute()
         {
             if (!File.Exists(AssemblyPath))
@@ -69,7 +73,7 @@ namespace XamlToCSharpGenerator.Build.Tasks
                 // Diagnostic snapshot: write pre-modification copy to temp for inspection
                 try
                 {
-                    var prePath = Path.Combine(Path.GetTempPath(), Path.GetFileName(AssemblyPath) + ".wxsg.pre");
+                    var prePath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(AssemblyPath))!, Path.GetFileName(AssemblyPath) + ".wxsg.pre");
                     File.WriteAllBytes(prePath, assemblyBytes);
                     Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: wrote pre-snapshot to '{0}'", prePath);
                 }
@@ -77,20 +81,63 @@ namespace XamlToCSharpGenerator.Build.Tasks
                 {
                     Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: failed to write pre-snapshot: {0}", ex.Message);
                 }
-                var reader = new MutableAssemblyReader();
-                var assembly = reader.Read(new MemoryStream(assemblyBytes), new MutableReaderParameters { ReadMethodBodies = true });
-                assembly.MainModule.FileName = AssemblyPath;
-                var module = assembly.MainModule;
-                if (reader is IDisposable readerDisposable)
+                using var resolver = new DefaultAssemblyResolver();
+                var referenceDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 {
-                    readerDisposable.Dispose();
+                    Path.GetDirectoryName(Path.GetFullPath(AssemblyPath))!
+                };
+                foreach (var reference in References)
+                {
+                    var referencePath = reference.GetMetadata("FullPath");
+                    if (string.IsNullOrEmpty(referencePath))
+                        referencePath = reference.ItemSpec;
+                    if (!string.IsNullOrEmpty(referencePath))
+                        referenceDirectories.Add(Path.GetDirectoryName(Path.GetFullPath(referencePath))!);
                 }
+                foreach (var directory in referenceDirectories)
+                    resolver.AddSearchDirectory(directory);
+
+                using var assemblyInput = new MemoryStream(assemblyBytes);
+                // Deferred reading preserves original custom-attribute blobs without resolving their arguments.
+                using var assembly = AssemblyDefinition.ReadAssembly(assemblyInput, new ReaderParameters
+                {
+                    ReadingMode = ReadingMode.Deferred,
+                    InMemory = true,
+                    AssemblyResolver = resolver
+                });
+                var module = assembly.MainModule;
+                if (assembly.Name.HasPublicKey || (module.Attributes & ModuleAttributes.StrongNameSigned) != 0)
+                    throw new InvalidOperationException("WXSG cannot rewrite a signed or delay-signed assembly without a signing key. Resource injection does not provide signing support.");
+                if (!string.Equals(Path.GetFileNameWithoutExtension(AssemblyPath), assembly.Name.Name, StringComparison.OrdinalIgnoreCase))
+                    throw new NotSupportedException("WXSG resource injection requires the assembly file name to match its assembly identity so the portable PDB retains its final file name.");
+
+                bool embeddedSymbols = false;
+                bool requiresSymbols = false;
+                foreach (var entry in module.GetDebugHeader().Entries)
+                {
+                    embeddedSymbols |= entry.Directory.Type == ImageDebugType.EmbeddedPortablePdb;
+                    requiresSymbols |= entry.Directory.Type is ImageDebugType.CodeView or ImageDebugType.PdbChecksum;
+                }
+                var pdbPath = Path.ChangeExtension(Path.GetFullPath(AssemblyPath), ".pdb");
+                var originalPdb = !embeddedSymbols && requiresSymbols && File.Exists(pdbPath) ? File.ReadAllBytes(pdbPath) : null;
+                using var symbolInput = originalPdb is null ? null : new MemoryStream(originalPdb);
+                if (embeddedSymbols)
+                    module.ReadSymbols(new EmbeddedPortablePdbReaderProvider().GetSymbolReader(module, AssemblyPath));
+                else if (originalPdb is not null)
+                {
+                    if (originalPdb.Length < 4 || originalPdb[0] != 0x42 || originalPdb[1] != 0x53 || originalPdb[2] != 0x4a || originalPdb[3] != 0x42)
+                        throw new NotSupportedException("WXSG resource injection supports portable PDB symbols only. The existing PDB will not be stripped or overwritten.");
+                    module.ReadSymbols(new PortablePdbReaderProvider().GetSymbolReader(module, symbolInput!));
+                }
+                else if (requiresSymbols)
+                    throw new FileNotFoundException("WXSG resource injection requires the assembly's portable PDB; rewriting without its symbols is not supported.", pdbPath);
+                bool sidecarSymbols = originalPdb is not null;
 
                 // Find the .g.resources embedded resource
-                MutableEmbeddedResource? gResources = null;
+                EmbeddedResource? gResources = null;
                 foreach (var res in module.Resources)
                 {
-                    if (res is MutableEmbeddedResource embedded &&
+                    if (res is EmbeddedResource embedded &&
                         string.Equals(embedded.Name, resourceName, StringComparison.OrdinalIgnoreCase))
                     {
                         gResources = embedded;
@@ -100,9 +147,11 @@ namespace XamlToCSharpGenerator.Build.Tasks
 
                 if (gResources == null)
                 {
-                    Log.LogError("WxsgInjectBaml: could not find manifest resource '{0}' in '{1}'",
-                        resourceName, AssemblyPath);
-                    return false;
+                    // A selected App plus only deferred native pages may have no first-pass resources.
+                    using var empty = new MemoryStream();
+                    using (var resourceWriter = new ResourceWriter(empty)) resourceWriter.Generate();
+                    gResources = new EmbeddedResource(resourceName, ManifestResourceAttributes.Public, empty.ToArray());
+                    module.Resources.Add(gResources);
                 }
 
                 // Parse existing .g.resources entries and preserve their type names
@@ -127,7 +176,7 @@ namespace XamlToCSharpGenerator.Build.Tasks
                     // Diagnostic: write pre .g.resources snapshot
                     try
                     {
-                        var preGResPath = Path.Combine(Path.GetTempPath(), Path.GetFileName(AssemblyPath) + ".g.resources.pre");
+                        var preGResPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(AssemblyPath))!, Path.GetFileName(AssemblyPath) + ".g.resources.pre");
                         File.WriteAllBytes(preGResPath, existingData);
                         Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: wrote pre .g.resources snapshot to '{0}'", preGResPath);
                     }
@@ -162,6 +211,14 @@ namespace XamlToCSharpGenerator.Build.Tasks
                     var resourceKey = item.GetMetadata("ResourceKey");
                     if (string.IsNullOrEmpty(resourceKey))
                     {
+                        var logicalName = item.GetMetadata("LogicalName");
+                        var link = item.GetMetadata("Link");
+                        var alias = string.IsNullOrEmpty(logicalName) ? link : logicalName;
+                        if (!string.IsNullOrEmpty(alias))
+                            resourceKey = Path.ChangeExtension(alias, ".baml").Replace('\\', '/').ToLowerInvariant();
+                    }
+                    if (string.IsNullOrEmpty(resourceKey))
+                    {
                         // Derive from the BAML file path relative to the project dir
                         var rel = MakeRelativePath(projectDir, bamlPath)
                             .Replace('\\', '/')
@@ -194,7 +251,7 @@ namespace XamlToCSharpGenerator.Build.Tasks
                 // Diagnostic: write post .g.resources snapshot
                 try
                 {
-                    var postGResPath = Path.Combine(Path.GetTempPath(), Path.GetFileName(AssemblyPath) + ".g.resources.post");
+                    var postGResPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(AssemblyPath))!, Path.GetFileName(AssemblyPath) + ".g.resources.post");
                     File.WriteAllBytes(postGResPath, updatedData);
                     Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: wrote post .g.resources snapshot to '{0}'", postGResPath);
                 }
@@ -204,29 +261,33 @@ namespace XamlToCSharpGenerator.Build.Tasks
                 }
 
                 // Replace the resource data in the module
-                gResources.SetResourceData(updatedData);
+                module.Resources[module.Resources.IndexOf(gResources)] = new EmbeddedResource(gResources.Name, gResources.Attributes, updatedData);
 
-                // Rewrite to a temp file in %TEMP% to avoid any directory-permission issues,
+                // Rewrite beside the task-owned assembly with a unique name to avoid cross-build collisions,
                 // then copy back over the original assembly.
-                var tempPath = Path.Combine(Path.GetTempPath(), Path.GetFileNameWithoutExtension(AssemblyPath) + ".wxsg.tmp");
+                var tempPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(AssemblyPath))!, Path.GetFileNameWithoutExtension(AssemblyPath) + "." + Guid.NewGuid().ToString("N") + ".wxsg.tmp");
+                var tempPdbPath = tempPath + ".pdb";
                 try
                 {
-                    Log.LogMessage(MessageImportance.Normal, "WxsgInjectBaml: module.Attributes={0}", assembly.MainModule.Attributes);
-                    MutableAssemblyWriter writer2 = null;
-                    try
+                    Log.LogMessage(MessageImportance.Normal, "WxsgInjectBaml: module.Attributes={0}", module.Attributes);
+                    using var symbolOutput = new MemoryStream();
+                    var writerParameters = new WriterParameters { WriteSymbols = module.HasSymbols };
+                    if (sidecarSymbols)
                     {
-                        writer2 = new MutableAssemblyWriter(assembly);
-                        writer2.Write(tempPath);
+                        // A symbol stream gives CodeView the stable assembly-identity PDB name, not the temporary output path.
+                        writerParameters.SymbolWriterProvider = new PortablePdbWriterProvider();
+                        writerParameters.SymbolStream = symbolOutput;
                     }
-                    finally
-                    {
-                        if (writer2 is IDisposable w) w.Dispose();
-                    }
+                    else if (embeddedSymbols)
+                        writerParameters.SymbolWriterProvider = new EmbeddedPortablePdbWriterProvider();
+                    assembly.Write(tempPath, writerParameters);
+                    if (sidecarSymbols)
+                        File.WriteAllBytes(tempPdbPath, symbolOutput.ToArray());
 
                     // Diagnostic snapshot: copy the temp output for inspection before overwriting
                     try
                     {
-                        var postPath = Path.Combine(Path.GetTempPath(), Path.GetFileName(AssemblyPath) + ".wxsg.post");
+                        var postPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(AssemblyPath))!, Path.GetFileName(AssemblyPath) + ".wxsg.post");
                         File.Copy(tempPath, postPath, overwrite: true);
                         Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: wrote post-snapshot to '{0}'", postPath);
                     }
@@ -235,36 +296,43 @@ namespace XamlToCSharpGenerator.Build.Tasks
                         Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: failed to write post-snapshot: {0}", ex.Message);
                     }
 
-                    // Overwrite the original assembly (retry to avoid transient file-locks)
-                    const int MaxAttempts = 5;
-                    var copied = false;
-                    for (var attempt = 1; attempt <= MaxAttempts; attempt++)
+                    // Publish the completed assembly/PDB pair, retrying transient locks as before.
+                    try
+                    {
+                        const int MaxAttempts = 5;
+                        for (var attempt = 1; ; attempt++)
+                        {
+                            try
+                            {
+                                if (sidecarSymbols) File.Copy(tempPdbPath, pdbPath, overwrite: true);
+                                File.Copy(tempPath, AssemblyPath, overwrite: true);
+                                break;
+                            }
+                            catch (IOException) when (attempt < MaxAttempts) { Thread.Sleep(200); }
+                            catch (UnauthorizedAccessException) when (attempt < MaxAttempts) { Thread.Sleep(200); }
+                        }
+                    }
+                    catch (Exception publishFailure)
                     {
                         try
                         {
-                            File.Copy(tempPath, AssemblyPath, overwrite: true);
-                            copied = true;
-                            break;
+                            if (sidecarSymbols) File.WriteAllBytes(pdbPath, originalPdb!);
+                            File.WriteAllBytes(AssemblyPath, assemblyBytes);
                         }
-                        catch (IOException) when (attempt < MaxAttempts)
+                        catch (Exception restoreFailure)
                         {
-                            Thread.Sleep(200);
+                            throw new IOException("WXSG could not publish or restore the original assembly/PDB pair. Rebuild this output before use.",
+                                new AggregateException(publishFailure, restoreFailure));
                         }
-                        catch (UnauthorizedAccessException) when (attempt < MaxAttempts)
-                        {
-                            Thread.Sleep(200);
-                        }
-                    }
-                    if (!copied)
-                    {
-                        // Final attempt to throw the actual exception if any
-                        File.Copy(tempPath, AssemblyPath, overwrite: true);
+                        throw;
                     }
                 }
                 finally
                 {
                     if (File.Exists(tempPath))
                         File.Delete(tempPath);
+                    if (File.Exists(tempPdbPath))
+                        File.Delete(tempPdbPath);
                 }
 
                 Log.LogMessage(MessageImportance.Normal,

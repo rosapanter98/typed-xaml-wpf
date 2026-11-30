@@ -1,0 +1,3 @@
+<PlainRootBase x:Class="Wxsg.NonUiRoot.PlainRoot">
+  <Token Marker="ready" />
+</PlainRootBase>

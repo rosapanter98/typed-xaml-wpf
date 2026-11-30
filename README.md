@@ -1,24 +1,89 @@
-# XAML Source Generator for WPF (WXSG) Toolset
+# WXSG
 
-[![Become a Sponsor](https://img.shields.io/badge/Become%20a%20Sponsor-lextudio-orange.svg?style=for-readme)](https://github.com/sponsors/lextudio)
+WXSG adds compile-time checked bindings and shorter XAML to WPF. With the Native
+backend, WPF still loads BAML and owns controls, templates, and resources.
 
-WXSG replaces WPF's classic XAML/BAML codegen path with Roslyn source generation and emits
-typed `InitializeComponent()` code directly in C# and VB.NET.
+```xml
+<!-- Stock WPF -->
+<TextBlock Text="{Binding EditorTitle}" />
 
-**This toolset is independent and unaffiliated with Microsoft.**
+<!-- WXSG with an x:DataType on the view -->
+<TextBlock Text="{wx:Bind EditorTitle}" />
+```
+
+- [Try Native bindings](docs/SimpleXaml.md).
+- [Build and test from a clean Windows clone](docs/NativeDevelopment.md).
+
+This is a fork of [LeXtudio WXSG](https://github.com/lextudio/wxsg). It builds
+against a [pinned shared compiler fork](https://github.com/rosapanter98/XamlToCSharpGenerator).
+Native is opt-in. The package's existing SourceGen backend remains the default.
+The Native fork is available as source and can be packaged locally.
+
+## Native authoring
+
+Explicitly selected classless ResourceDictionary pages (`WpfXsgCompile="true"`)
+retain WPF BAML/resource loading, component URIs, keys and ordinary Binding. No
+dictionary class is generated. Supported typed DataTemplate bodies and direct
+typed Style setters can use `wx:Bind`, expressions and `wx:Visible`; compiled
+bindings emit separate static helpers. These scopes need their own `x:DataType`
+contracts, and Styles need a static TargetType. Ordinary Binding path validation
+is opt-in and emits no helper. See [resource dictionaries](docs/SimpleXaml.md#native-resource-dictionaries)
+and [typed Style read bindings](docs/SimpleXaml.md#typed-style-read-bindings) for
+scope restrictions. Unselected dictionaries keep the stock path; SourceGen
+selection is unchanged.
+
+For ordinary typed `Binding`, a named `Path` takes precedence over the constructor
+path. Empty or deferred paths retain native fallback; duplicate or incorrectly
+cased `Path` options retain their owning diagnostics.
+
+In class-backed Native XAML, `x:DataType` belongs to an object element. Placing it
+on a property element such as `DataGrid.Columns` reports WXSG0218 at the original
+attribute instead of silently discarding it, even when path validation is disabled.
+An individual column's declared type scopes its ordinary binding-valued attributes;
+it does not independently infer a header context or enable compiled column bindings.
+Typed HeaderTemplate/CellTemplate objects and explicit data sources retain their
+separate scope rules.
+
+Class-backed Native DataGrid views can declare `wx:RowType="RowModel"` once on
+the grid (`wx` maps to `urn:wxsg`). With binding validation enabled, its direct
+`Columns` validate native row bindings, clipboard bindings and ComboBox column
+text/selection bindings against that type. Headers, templates, styles, pane
+bindings and nested grids keep their separate scopes. A column's own x:DataType
+takes precedence, including an empty opt-out. The hint is consumed before WPF
+compilation and emits no runtime helper. Unsupported placement or an unresolved
+type fails even with path validation disabled; classless and SourceGen pages do
+not support this hint.
+
+Typed reactive expressions use their declared `x:DataType` for both top-level and
+nested property access. Runtime roots must match that type (derived instances are
+accepted), and hidden members follow normal C# declared-type selection. WPF still
+owns observation, notifications and replacement through typed property descriptors
+or dependency-property paths. This extends the older flat-expression behavior,
+which used WPF name lookup; use ordinary `Binding` for dynamic/provider semantics.
+Use side-effect-free getters: observation and evaluation can read them separately,
+and arbitrary getter exceptions are not suppressed. No speed improvement is claimed.
+
+Public `NameChanged` event observers validate their component type during both
+attachment and removal. Incompatible or null custom-event sources are ignored;
+normal valid event accessors retain their exception behavior. Dependency-property
+observation and ordinary Binding behavior remain unchanged.
 
 This repo's reference usage can be found [in this sample](https://github.com/lextudio/vscode-wpf/tree/master/sample/net6.0-csharp-expressions).
 
-## What You Get
+For this fork's typed reactive expressions and reduced namespace boilerplate, see [Simple XAML](docs/SimpleXaml.md).
 
-- WXSG takes over `InitializeComponent()` generation for WPF XAML.
+The staged plan for compatibility, expressions, typed bindings and measured runtime work is in the [WPF roadmap](docs/WpfRoadmap.md).
+
+## SourceGen compatibility features
+
+- SourceGen takes over `InitializeComponent()` generation for WPF XAML.
 - Typed `x:Name` fields in generated partial classes.
 - C# expression support in XAML via `{cs: ...}`. This feature mirrors the MAUI preview in .NET MAUI 11. Not available in VB.NET projects.
 - Simpler XAML support (implicit standard namespaces for WXSG parsing). This feature mirrors the MAUI preview in .NET MAUI 10.
 
-## Quick Start (Project Consumption)
+## Quick Start (upstream SourceGen package)
 
-WXSG is published as a NuGet package. [![NuGet Version](https://img.shields.io/nuget/v/XamlToCSharpGenerator.Generator.WPF.svg?style=flat-square&label=WXSG)](https://www.nuget.org/packages/XamlToCSharpGenerator.Generator.WPF/)
+Upstream WXSG is published as a NuGet package. [![NuGet Version](https://img.shields.io/nuget/v/XamlToCSharpGenerator.Generator.WPF.svg?style=flat-square&label=WXSG)](https://www.nuget.org/packages/XamlToCSharpGenerator.Generator.WPF/)
 
 1. Add WXSG package reference:
 
@@ -40,6 +105,8 @@ WXSG is published as a NuGet package. [![NuGet Version](https://img.shields.io/n
 > VB.NET projects must add `<WpfXsgTargetLanguage>VisualBasic</WpfXsgTargetLanguage>`.
 
 That is enough for normal package usage because the package ships `buildTransitive` props/targets.
+
+Window titles are preserved by default. `WpfXsgAppendPoweredBy` is an optional attribution flag; set it to `true` to enable it.
 
 ## Classic .NET Framework WPF Projects
 
@@ -193,7 +260,7 @@ To inspect the generated code for a .NET Framework project:
 ## Notes
 
 - `xmlns:local="clr-namespace:YourNamespace"` is still needed when referencing your own CLR types
-  (for example view models in `Window.Resources`), unless you declare an equivalent global prefix.
+  (for example view models in `Window.Resources`), unless you declare an equivalent global prefix or an [assembly namespace mapping](docs/SimpleXaml.md#declare-namespaces-once).
 - Simpler XAML here means you can omit repeated standard header declarations in WXSG input while
   still keeping normal WPF semantics.
 - Well-known WPF apps like ILSpy and SharpDevelop 4 have been tested for compatibility, but WXSG is still under development and testing. Please open new issues if it doesn't work for your apps.

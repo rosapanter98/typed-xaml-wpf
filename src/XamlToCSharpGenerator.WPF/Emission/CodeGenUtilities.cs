@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using XamlToCSharpGenerator.Core.Parsing;
+using XamlToCSharpGenerator.WPF.Binding;
 
 namespace XamlToCSharpGenerator.WPF.Emission;
 
@@ -312,7 +313,9 @@ internal static class CodeGenUtilities
     {
         result = default;
         const string marker = "\x1ewxsg-ume\x1f";
-        if (!literalValue.StartsWith(marker, StringComparison.Ordinal))
+        const string exactMarker = "\x1ewxsg-ume-exact\x1f";
+        var exactType = literalValue.StartsWith(exactMarker, StringComparison.Ordinal);
+        if (!exactType && !literalValue.StartsWith(marker, StringComparison.Ordinal))
         {
             return false;
         }
@@ -359,11 +362,36 @@ internal static class CodeGenUtilities
             localName,
             positionalArgs.ToArray(),
             namedArgKeys.ToArray(),
-            namedArgValues.ToArray());
+            namedArgValues.ToArray(), exactType);
         return true;
     }
 
-    internal static string ConvertLiteralExpression(string valueExpression, string? clrPropertyTypeName, string? scopeExpression = null)
+    internal static string BuildResourceKeyExpression(string token)
+    {
+        if (WpfResourceKeySemantics.TryDecodeExpression(token, out var compiledExpression))
+            return compiledExpression;
+        if (token.StartsWith("{x:Static ", StringComparison.Ordinal) && token.EndsWith("}", StringComparison.Ordinal))
+        {
+            if (TryBuildXStaticDirectMemberAccessExpression(token, out var directMemberAccess))
+                return directMemberAccess;
+            return "__WXSG_ResolveXStatic(" + EscapeStringLiteral(token) + ")";
+        }
+        return EscapeStringLiteral(token);
+    }
+
+    internal static string BuildStaticResourceExpression(string token, string scopeExpression, string tokenExpression)
+    {
+        const string open = "{StaticResource ";
+        if (token.StartsWith(open, StringComparison.Ordinal) && token.EndsWith("}", StringComparison.Ordinal))
+        {
+            var key = token.Substring(open.Length, token.Length - open.Length - 1).Trim();
+            if (WpfResourceKeySemantics.TryDecodeExpression(key, out var compiledExpression))
+                return "__WXSG_FindResourceInScope(" + scopeExpression + ", " + compiledExpression + ")";
+        }
+        return "__WXSG_ResolveStaticResource(" + scopeExpression + ", " + tokenExpression + ")";
+    }
+
+    internal static string ConvertLiteralExpression(string valueExpression, string? clrPropertyTypeName, string? scopeExpression = null, string? ambientResourceScopeExpression = null, bool interpretMarkup = true)
     {
         if (string.IsNullOrWhiteSpace(clrPropertyTypeName))
         {
@@ -381,13 +409,13 @@ internal static class CodeGenUtilities
             return valueExpression;
         }
 
-        if (MarkupParser.TryParseMarkupExtension(literalValue, out var markupInfo) &&
+        if (interpretMarkup && MarkupParser.TryParseMarkupExtension(literalValue, out var markupInfo) &&
             XamlMarkupExtensionNameSemantics.Classify(markupInfo.Name) == XamlMarkupExtensionKind.Null)
         {
             return "null";
         }
 
-        if (MarkupParser.TryParseMarkupExtension(literalValue, out var typeMarkupInfo) &&
+        if (interpretMarkup && MarkupParser.TryParseMarkupExtension(literalValue, out var typeMarkupInfo) &&
             XamlMarkupExtensionNameSemantics.Classify(typeMarkupInfo.Name) == XamlMarkupExtensionKind.Type)
         {
             string? typeToken = null;
@@ -404,6 +432,9 @@ internal static class CodeGenUtilities
             if (!string.IsNullOrWhiteSpace(typeToken))
             {
                 var __plainTypeToken = XamlQuotedValueSemantics.TrimAndUnquote(typeToken).Trim();
+                // The semantic binder emits globally qualified CLR tokens after scoped resolution.
+                if (__plainTypeToken.StartsWith("global::", StringComparison.Ordinal))
+                    return "typeof(" + __plainTypeToken + ")";
                 var __directTypeToken = __plainTypeToken.Contains(':')
                     ? __plainTypeToken.Substring(__plainTypeToken.IndexOf(':') + 1)
                     : __plainTypeToken;
@@ -422,7 +453,7 @@ internal static class CodeGenUtilities
 
         // Check for a WXSG-encoded unknown markup extension written by the binder.
         // The encoding starts with '\x1e' (Record Separator) followed by "wxsg-ume".
-        if (literalValue.Length > 0 && literalValue[0] == '\x1e' &&
+        if (interpretMarkup && literalValue.Length > 0 && literalValue[0] == '\x1e' &&
             TryParseUnknownMarkupExtensionEncoding(literalValue, out var ume))
         {
             var callExpr =
@@ -431,7 +462,7 @@ internal static class CodeGenUtilities
                 EscapeStringLiteral(ume.LocalName) + ", " +
                 BuildStringArrayExpression(ume.PositionalArgs) + ", " +
                 BuildStringArrayExpression(ume.NamedArgKeys) + ", " +
-                BuildStringArrayExpression(ume.NamedArgValues) + ")";
+                BuildStringArrayExpression(ume.NamedArgValues) + ", __exactType: " + (ume.ExactType ? "true" : "false") + ")";
 
             if (normalizedType == "string" || normalizedType == "System.String")
                 return "(string)" + callExpr;
@@ -444,37 +475,27 @@ internal static class CodeGenUtilities
         // and factory contexts preserve the markup extension semantics instead of
         // attempting to convert the literal string (which would call e.g. Brush.Parse
         // and throw when the token contains markup).  Handle nested x:Static keys.
-        if (literalValue.StartsWith("{DynamicResource ", StringComparison.Ordinal) &&
+        if (interpretMarkup && literalValue.StartsWith("{DynamicResource ", StringComparison.Ordinal) &&
             literalValue.EndsWith("}", StringComparison.Ordinal))
         {
             const string dynOpen = "{DynamicResource ";
             var dynKey = literalValue.Substring(dynOpen.Length, literalValue.Length - dynOpen.Length - 1).Trim();
-            if (dynKey.StartsWith("{x:Static ", StringComparison.Ordinal) && dynKey.EndsWith("}", StringComparison.Ordinal))
-            {
-                if (TryBuildXStaticDirectMemberAccessExpression(dynKey, out var directMemberAccess))
-                {
-                    return "new global::System.Windows.DynamicResourceExtension(" + directMemberAccess + ")";
-                }
-
-                return "new global::System.Windows.DynamicResourceExtension(__WXSG_ResolveXStatic(" + EscapeStringLiteral(dynKey) + "))";
-            }
-
-            return "new global::System.Windows.DynamicResourceExtension(" + EscapeStringLiteral(dynKey) + ")";
+            return "new global::System.Windows.DynamicResourceExtension(" + BuildResourceKeyExpression(dynKey) + ")";
         }
 
-        if (literalValue.StartsWith("{StaticResource ", StringComparison.Ordinal) &&
+        if (interpretMarkup && literalValue.StartsWith("{StaticResource ", StringComparison.Ordinal) &&
             literalValue.EndsWith("}", StringComparison.Ordinal))
         {
-            var resourceScopeExpression = string.IsNullOrWhiteSpace(scopeExpression)
+            var resourceScopeExpression = ambientResourceScopeExpression ?? (string.IsNullOrWhiteSpace(scopeExpression)
                 ? "global::System.Windows.Application.Current"
-                : scopeExpression;
-            var callExpr = "__WXSG_ResolveStaticResource(" + resourceScopeExpression + ", " + valueExpression + ")";
+                : scopeExpression);
+            var callExpr = BuildStaticResourceExpression(literalValue, resourceScopeExpression, valueExpression);
             return normalizedType == "object" || normalizedType == "System.Object"
                 ? callExpr
                 : "(" + QualifyType(normalizedType) + ")" + callExpr;
         }
 
-        if (literalValue.StartsWith("{x:Static ", StringComparison.Ordinal) &&
+        if (interpretMarkup && literalValue.StartsWith("{x:Static ", StringComparison.Ordinal) &&
             literalValue.EndsWith("}", StringComparison.Ordinal))
         {
             if (TryBuildXStaticDirectMemberAccessExpression(literalValue, out var directMemberAccess))
@@ -490,7 +511,7 @@ internal static class CodeGenUtilities
                 : "(" + QualifyType(normalizedType) + ")" + callExpr;
         }
 
-        if ((normalizedType == "RelativeSource" || normalizedType == "System.Windows.Data.RelativeSource") &&
+        if (interpretMarkup && (normalizedType == "RelativeSource" || normalizedType == "System.Windows.Data.RelativeSource") &&
             MarkupParser.TryParseMarkupExtension(literalValue, out var relativeSourceInfo) &&
             XamlMarkupExtensionNameSemantics.Classify(relativeSourceInfo.Name) == XamlMarkupExtensionKind.RelativeSource)
         {
@@ -504,6 +525,11 @@ internal static class CodeGenUtilities
             {
                 modeToken = XamlQuotedValueSemantics.TrimAndUnquote(relativeSourceInfo.PositionalArguments[0]).Trim();
             }
+
+            if (string.IsNullOrWhiteSpace(modeToken) &&
+                (relativeSourceInfo.NamedArguments.ContainsKey("AncestorType") ||
+                 relativeSourceInfo.NamedArguments.ContainsKey("AncestorLevel")))
+                modeToken = "FindAncestor";
 
             if (!string.IsNullOrWhiteSpace(modeToken))
             {
@@ -529,13 +555,8 @@ internal static class CodeGenUtilities
 
                     if (!string.IsNullOrWhiteSpace(ancestorTypeToken))
                     {
-                        var resolvedAncestorType = ResolveRuntimeType(
-                            ancestorTypeToken.Contains(':')
-                                ? ancestorTypeToken.Substring(ancestorTypeToken.IndexOf(':') + 1)
-                                : ancestorTypeToken);
-                        var ancestorTypeExpr = resolvedAncestorType is not null
-                            ? "typeof(" + QualifyType(resolvedAncestorType.FullName) + ")"
-                            : "__WXSG_ResolveTypeToken(" + EscapeStringLiteral(ancestorTypeToken) + ")";
+                        var ancestorTypeExpr = ConvertLiteralExpression(EscapeStringLiteral(ancestorTypeToken),
+                            "System.Type", scopeExpression, ambientResourceScopeExpression);
 
                         return "new global::System.Windows.Data.RelativeSource(" +
                                qualifiedMode + ", " + ancestorTypeExpr + ", " + ancestorLevelLiteral + ")";
@@ -574,18 +595,6 @@ internal static class CodeGenUtilities
             }
 
             return "__WXSG_ResolveTypeToken(" + valueExpression + ")";
-        }
-
-        var runtimeType = ResolveRuntimeType(normalizedType);
-           if ((runtimeType is not null && IsWpfDependencyObjectLike(runtimeType) ||
-               IsWpfDependencyObjectTypeName(normalizedType)) &&
-            !string.IsNullOrWhiteSpace(scopeExpression) &&
-            literalValue.Length > 0 &&
-            literalValue.IndexOfAny(new[] { '{', '}', '.', '/', '\\', ':', ',', ' ' }) < 0)
-        {
-            var qualifiedTypeName = QualifyType(normalizedType);
-            return "(" + qualifiedTypeName + ")__WXSG_ResolveElementReference(" +
-                   scopeExpression + ", " + valueExpression + ", typeof(" + qualifiedTypeName + "))";
         }
 
         if (normalizedType == "bool" || normalizedType == "System.Boolean")
@@ -638,7 +647,21 @@ internal static class CodeGenUtilities
                 return "null";
             }
 
-            return ConvertLiteralExpression(valueExpression, innerType);
+            return ConvertLiteralExpression(valueExpression, innerType, scopeExpression, ambientResourceScopeExpression, interpretMarkup);
+        }
+
+        // Primitive values cannot be WPF dependency objects. Convert them before
+        // runtime type probing; C# aliases such as bool/double are not metadata names.
+        var runtimeType = ResolveRuntimeType(normalizedType);
+           if ((runtimeType is not null && IsWpfDependencyObjectLike(runtimeType) ||
+               IsWpfDependencyObjectTypeName(normalizedType)) &&
+            !string.IsNullOrWhiteSpace(scopeExpression) &&
+            literalValue.Length > 0 &&
+            literalValue.IndexOfAny(new[] { '{', '}', '.', '/', '\\', ':', ',', ' ' }) < 0)
+        {
+            var qualifiedTypeName = QualifyType(normalizedType);
+            return "(" + qualifiedTypeName + ")__WXSG_ResolveElementReference(" +
+                   scopeExpression + ", " + valueExpression + ", typeof(" + qualifiedTypeName + "))";
         }
 
         // ImageSource: handle common resource URI forms that ConvertFromInvariantString
@@ -751,6 +774,14 @@ internal static class CodeGenUtilities
             {
                 return direct;
             }
+        }
+
+        // Exact qualified-name lookups above already searched these assemblies.
+        // A qualified name cannot match Type.Name in the short-name fallback.
+        // Avoid enumerating every type for WPF types absent from the compiler host.
+        if (normalizedName.IndexOf('.') >= 0)
+        {
+            return Type.GetType(normalizedName, throwOnError: false);
         }
 
         foreach (var assembly in assemblies)
@@ -874,16 +905,6 @@ internal static class CodeGenUtilities
                normalizedTypeName.Equals("System.Windows.Data.PriorityBinding", StringComparison.Ordinal);
     }
 
-    internal static bool IsMarkupExtensionTypeName(string? typeName)
-    {
-        if (string.IsNullOrWhiteSpace(typeName))
-        {
-            return false;
-        }
-
-        return typeName.EndsWith("Extension", StringComparison.Ordinal);
-    }
-
     internal static string? GetCollectionElementTypeName(string? collectionTypeName)
     {
         if (string.IsNullOrWhiteSpace(collectionTypeName))
@@ -909,19 +930,22 @@ internal static class CodeGenUtilities
         public string[] PositionalArgs { get; }
         public string[] NamedArgKeys { get; }
         public string[] NamedArgValues { get; }
+        public bool ExactType { get; }
 
         public UnknownMarkupExtensionData(
             string nsUri,
             string localName,
             string[] positionalArgs,
             string[] namedArgKeys,
-            string[] namedArgValues)
+            string[] namedArgValues,
+            bool exactType = false)
         {
             NsUri = nsUri;
             LocalName = localName;
             PositionalArgs = positionalArgs;
             NamedArgKeys = namedArgKeys;
             NamedArgValues = namedArgValues;
+            ExactType = exactType;
         }
     }
 }

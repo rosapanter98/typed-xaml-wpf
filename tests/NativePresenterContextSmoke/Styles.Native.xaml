@@ -1,0 +1,7 @@
+<ResourceDictionary>
+  <Style x:Key="ChildPresenter" TargetType="{x:Type ContentPresenter}" x:DataType="local:ChildModel">
+    <Setter Property="Content" Value="{Binding Child}" />
+    <Setter Property="Tag" Value="{wx:Expression Code=Name, FallbackValue='no model'}" />
+    <Setter Property="IsEnabled" Value="{wx:Expression Code=Flag, FallbackValue=True}" />
+  </Style>
+</ResourceDictionary>

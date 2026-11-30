@@ -1,0 +1,9 @@
+<ResourceDictionary>
+    <!-- This classless source owner is resolved by stock MarkupCompilePass2. -->
+    <Style x:Key="DictionaryStyle"
+           TargetType="{x:Type Border}">
+        <Setter
+            Property="Flags.Enabled"
+            Value="True" />
+    </Style>
+</ResourceDictionary>

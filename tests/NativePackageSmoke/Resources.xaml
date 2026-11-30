@@ -1,0 +1,7 @@
+<ResourceDictionary>
+  <SolidColorBrush x:Key="Accent" Color="#FF336699" />
+  <SmokeModel x:Key="MappedModel" Name="mapped resource" />
+  <DataTemplate x:Key="Summary" DataType="{x:Type SmokeModel}" x:DataType="SmokeModel">
+    <TextBlock Text="{Binding Name}" Foreground="{StaticResource Accent}" />
+  </DataTemplate>
+</ResourceDictionary>

@@ -1,7 +1,7 @@
 <UserControl x:Class="EquipmentCheckout.Verification.CompiledMultiProbe"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:wx="urn:wxsg" x:DataType="local:MultiDraft">
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:tx="urn:wxsg" x:DataType="local:MultiDraft">
   <UserControl.Resources>
     <local:CheckoutSummaryConverter x:Key="SummaryConverter" />
   </UserControl.Resources>
@@ -9,7 +9,7 @@
     <TextBox x:Name="SummaryEditor">
       <TextBox.Text>
         <MultiBinding Mode="TwoWay" UpdateSourceTrigger="PropertyChanged" Converter="{StaticResource SummaryConverter}">
-          <wx:Bind Path="Quantity" Mode="TwoWay" />
+          <tx:Bind Path="Quantity" Mode="TwoWay" />
           <Binding Path="Equipment" Mode="OneWay" />
         </MultiBinding>
       </TextBox.Text>
@@ -18,7 +18,7 @@
       <TextBlock.Text>
         <MultiBinding Mode="OneWay" Converter="{StaticResource SummaryConverter}">
           <MultiBinding.Bindings>
-            <wx:Bind Path="Quantity" Mode="OneWay" />
+            <tx:Bind Path="Quantity" Mode="OneWay" />
             <Binding Path="Equipment" />
           </MultiBinding.Bindings>
         </MultiBinding>
@@ -27,7 +27,7 @@
     <TextBox x:Name="PriorityEditor">
       <TextBox.Text>
         <PriorityBinding>
-          <wx:Bind Path="Primary.Equipment" Mode="TwoWay" />
+          <tx:Bind Path="Primary.Equipment" Mode="TwoWay" />
           <Binding Path="Equipment" Mode="TwoWay" />
         </PriorityBinding>
       </TextBox.Text>
@@ -36,7 +36,7 @@
       <TextBlock.Text>
         <PriorityBinding FallbackValue="No supplier">
           <PriorityBinding.Bindings>
-            <wx:Bind Path="Primary.Equipment" Mode="OneWay" />
+            <tx:Bind Path="Primary.Equipment" Mode="OneWay" />
             <Binding Path="Backup.Equipment" Mode="OneWay" />
           </PriorityBinding.Bindings>
         </PriorityBinding>

@@ -4,7 +4,7 @@
   <DataTemplate x:Key="DynamicDraftStatusTemplate" x:DataType="local:CommandProbeModel">
     <Border x:Name="DraftStatus" Height="8">
       <Border.Background>
-        <SolidColorBrush Color="{wx:Bind Draft.AlternateStatusColor}" />
+        <SolidColorBrush Color="{tx:Bind Draft.AlternateStatusColor}" />
       </Border.Background>
     </Border>
   </DataTemplate>

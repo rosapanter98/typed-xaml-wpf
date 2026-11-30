@@ -325,7 +325,7 @@ internal static class BindingSmoke
         HeadlessWindow.Pump();
         Require(AppSmoke.Named<TextBox>(view, "EscapedFallback").Text == "{waiting}",
             "An unavailable source uses the escaped fallback text.");
-        Require(AppSmoke.Named<TextBox>(view, "MarkerFallback").Text == "{wx:Bind Display text}",
+        Require(AppSmoke.Named<TextBox>(view, "MarkerFallback").Text == "{tx:Bind Display text}",
             "An escaped marker inside stock Binding remains literal text.");
     }
 

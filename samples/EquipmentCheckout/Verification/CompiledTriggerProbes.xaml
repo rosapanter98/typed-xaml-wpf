@@ -7,13 +7,13 @@
       <Setter Property="Content" Value="Waiting for checkout" />
       <Setter Property="ToolTip" Value="Enter a quantity" />
       <Style.Triggers>
-        <DataTrigger Binding="{wx:Bind Leaf.Number, FallbackValue=missing}" Value="missing">
+        <DataTrigger Binding="{tx:Bind Leaf.Number, FallbackValue=missing}" Value="missing">
           <Setter Property="ToolTip" Value="No draft selected" />
         </DataTrigger>
-        <DataTrigger Binding="{wx:Bind Leaf.Number}" Value="10">
+        <DataTrigger Binding="{tx:Bind Leaf.Number}" Value="10">
           <Setter Property="ToolTip" Value="Batch quantity" />
         </DataTrigger>
-        <DataTrigger Binding="{wx:Expression 'Flag == true &amp;&amp; Leaf?.Number == 10'}" Value="True">
+        <DataTrigger Binding="{tx:Expression 'Flag == true &amp;&amp; Leaf?.Number == 10'}" Value="True">
           <Setter Property="Content" Value="Ready for collection" />
         </DataTrigger>
       </Style.Triggers>

@@ -2,7 +2,7 @@
           xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
           xmlns:local="clr-namespace:EquipmentCheckout.Verification"
-          xmlns:wx="urn:wxsg" wx:RowType="local:EditableGridRow" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+          xmlns:tx="urn:wxsg" tx:RowType="local:EditableGridRow" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
           EnableRowVirtualization="True" EnableColumnVirtualization="True" Language="en-US">
   <DataGrid.Resources>
     <local:CheckoutSummaryConverter x:Key="GridSummaryConverter" />
@@ -11,9 +11,9 @@
   <DataGrid.RowDetailsTemplate>
     <DataTemplate x:DataType="local:EditableGridRow">
       <StackPanel>
-        <TextBlock x:Name="DetailLabel" Text="{wx:Bind Equipment}" />
+        <TextBlock x:Name="DetailLabel" Text="{tx:Bind Equipment}" />
         <TextBox x:Name="DetailQuantity"
-                 Text="{wx:Bind Quantity, Mode=TwoWay, UpdateSourceTrigger=Explicit, ValidatesOnExceptions=True}" />
+                 Text="{tx:Bind Quantity, Mode=TwoWay, UpdateSourceTrigger=Explicit, ValidatesOnExceptions=True}" />
       </StackPanel>
     </DataTemplate>
   </DataGrid.RowDetailsTemplate>
@@ -21,35 +21,35 @@
     <DataGridTemplateColumn Header="Quantity" SortMemberPath="Quantity" Width="*">
       <DataGridTemplateColumn.CellTemplate>
         <DataTemplate x:DataType="local:EditableGridRow">
-          <TextBlock Text="{wx:Bind Quantity}" />
+          <TextBlock Text="{tx:Bind Quantity}" />
         </DataTemplate>
       </DataGridTemplateColumn.CellTemplate>
       <DataGridTemplateColumn.CellEditingTemplate>
         <DataTemplate x:DataType="local:EditableGridRow">
-          <TextBox Text="{wx:Bind Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+          <TextBox Text="{tx:Bind Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
         </DataTemplate>
       </DataGridTemplateColumn.CellEditingTemplate>
     </DataGridTemplateColumn>
     <DataGridTemplateColumn Header="Delayed quantity" SortMemberPath="Quantity" Width="*">
       <DataGridTemplateColumn.CellTemplate>
         <DataTemplate x:DataType="local:EditableGridRow">
-          <TextBlock Text="{wx:Bind Quantity}" />
+          <TextBlock Text="{tx:Bind Quantity}" />
         </DataTemplate>
       </DataGridTemplateColumn.CellTemplate>
       <DataGridTemplateColumn.CellEditingTemplate>
         <DataTemplate x:DataType="local:EditableGridRow">
-          <TextBox Text="{wx:Bind Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=150}" />
+          <TextBox Text="{tx:Bind Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=150}" />
         </DataTemplate>
       </DataGridTemplateColumn.CellEditingTemplate>
     </DataGridTemplateColumn>
-    <DataGridTextColumn Header="Sortable quantity" IsReadOnly="True" Binding="{wx:Bind Quantity, Mode=OneWay}" />
+    <DataGridTextColumn Header="Sortable quantity" IsReadOnly="True" Binding="{tx:Bind Quantity, Mode=OneWay}" />
     <DataGridTemplateColumn Header="Checkout summary" SortMemberPath="Quantity" Width="2*">
       <DataGridTemplateColumn.CellTemplate>
         <DataTemplate x:DataType="local:EditableGridRow">
           <TextBlock>
             <TextBlock.Text>
               <MultiBinding Converter="{StaticResource GridSummaryConverter}" Mode="OneWay">
-                <wx:Bind Path="Quantity" Mode="OneWay" />
+                <tx:Bind Path="Quantity" Mode="OneWay" />
                 <Binding Path="Equipment" Mode="OneWay" />
               </MultiBinding>
             </TextBlock.Text>
@@ -66,7 +66,7 @@
                   <local:GridSummaryValidation />
                 </MultiBinding.ValidationRules>
                 <MultiBinding.Bindings>
-                  <wx:Bind Path="Quantity" Mode="Default" />
+                  <tx:Bind Path="Quantity" Mode="Default" />
                   <Binding Path="Equipment" Mode="OneWay" />
                 </MultiBinding.Bindings>
               </MultiBinding>
@@ -78,7 +78,7 @@
     <DataGridTextColumn Header="Warehouse summary" SortMemberPath="Equipment" IsReadOnly="True" Width="125">
       <DataGridTextColumn.Binding>
         <MultiBinding StringFormat="{}{0}: {1}" Mode="OneWay" ValidatesOnNotifyDataErrors="True">
-          <wx:Bind Path="Quantity" Mode="OneWay" NotifyOnValidationError="True" />
+          <tx:Bind Path="Quantity" Mode="OneWay" NotifyOnValidationError="True" />
           <Binding Path="Equipment" />
         </MultiBinding>
       </DataGridTextColumn.Binding>
@@ -87,7 +87,7 @@
       <DataGridTextColumn.Binding>
         <PriorityBinding>
           <PriorityBinding.Bindings>
-            <wx:Bind Path="Equipment" Mode="OneWay" />
+            <tx:Bind Path="Equipment" Mode="OneWay" />
             <Binding Path="Quantity" Mode="OneWay" />
           </PriorityBinding.Bindings>
         </PriorityBinding>
@@ -101,8 +101,8 @@
             <local:GridSummaryValidation />
           </MultiBinding.ValidationRules>
           <MultiBinding.Bindings>
-            <wx:Bind Path="Quantity" Mode="Default" />
-            <wx:Bind Path="Equipment" Mode="OneWay" ValidatesOnNotifyDataErrors="False" />
+            <tx:Bind Path="Quantity" Mode="Default" />
+            <tx:Bind Path="Equipment" Mode="OneWay" ValidatesOnNotifyDataErrors="False" />
           </MultiBinding.Bindings>
         </MultiBinding>
       </DataGridTextColumn.Binding>
@@ -110,20 +110,20 @@
     <DataGridTextColumn Header="Dispatch quantity" Width="120" SortMemberPath="Quantity">
       <DataGridTextColumn.Binding>
         <PriorityBinding>
-          <wx:Bind Path="WarehouseStock.Quantity" Mode="Default" UpdateSourceTrigger="PropertyChanged" Delay="250" ValidatesOnExceptions="True" />
-          <wx:Bind Path="Quantity" Mode="Default" UpdateSourceTrigger="PropertyChanged" Delay="250" ValidatesOnExceptions="True" />
+          <tx:Bind Path="WarehouseStock.Quantity" Mode="Default" UpdateSourceTrigger="PropertyChanged" Delay="250" ValidatesOnExceptions="True" />
+          <tx:Bind Path="Quantity" Mode="Default" UpdateSourceTrigger="PropertyChanged" Delay="250" ValidatesOnExceptions="True" />
         </PriorityBinding>
       </DataGridTextColumn.Binding>
     </DataGridTextColumn>
-    <DataGridTextColumn Header="Receipt capture" Width="125" ClipboardContentBinding="{wx:Bind ReceiptCapture, Mode=OneWayToSource, UpdateSourceTrigger=Explicit}">
+    <DataGridTextColumn Header="Receipt capture" Width="125" ClipboardContentBinding="{tx:Bind ReceiptCapture, Mode=OneWayToSource, UpdateSourceTrigger=Explicit}">
       <DataGridTextColumn.Binding>
         <MultiBinding Converter="{StaticResource GridCaptureConverter}" Mode="TwoWay" UpdateSourceTrigger="Explicit">
           <Binding Path="Equipment" Mode="OneWay" />
-          <wx:Bind Path="Quantity" Mode="OneWayToSource" />
+          <tx:Bind Path="Quantity" Mode="OneWayToSource" />
         </MultiBinding>
       </DataGridTextColumn.Binding>
     </DataGridTextColumn>
     <DataGridTextColumn Header="Receipt code" Width="110" CanUserSort="False" SortMemberPath="Equipment"
-                        Binding="{wx:Bind ReceiptCapture, Mode=OneWayToSource, UpdateSourceTrigger=Explicit}" />
+                        Binding="{tx:Bind ReceiptCapture, Mode=OneWayToSource, UpdateSourceTrigger=Explicit}" />
   </DataGrid.Columns>
 </DataGrid>

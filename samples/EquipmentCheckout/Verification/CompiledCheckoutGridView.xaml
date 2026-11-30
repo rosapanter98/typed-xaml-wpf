@@ -6,8 +6,8 @@
           VirtualizingPanel.VirtualizationMode="Recycling">
   <ListView.View>
     <GridView>
-      <GridViewColumn Header="Equipment" Width="130" x:DataType="local:CollectionDraftRow" DisplayMemberBinding="{wx:Bind Name}" />
-      <GridViewColumn Header="Category" Width="120" x:DataType="local:CollectionDraftRow" DisplayMemberBinding="{wx:Bind Category}">
+      <GridViewColumn Header="Equipment" Width="130" x:DataType="local:CollectionDraftRow" DisplayMemberBinding="{tx:Bind Name}" />
+      <GridViewColumn Header="Category" Width="120" x:DataType="local:CollectionDraftRow" DisplayMemberBinding="{tx:Bind Category}">
         <GridViewColumn.CellTemplate>
           <DataTemplate><TextBlock Text="CellTemplate fallback" /></DataTemplate>
         </GridViewColumn.CellTemplate>
@@ -18,7 +18,7 @@
             <TextBlock>
               <TextBlock.Text>
                 <MultiBinding StringFormat="{}{0} after {1}">
-                  <wx:Bind Path="Name" />
+                  <tx:Bind Path="Name" />
                   <Binding Path="Name" RelativeSource="{RelativeSource PreviousData}" FallbackValue="(first)" />
                 </MultiBinding>
               </TextBlock.Text>

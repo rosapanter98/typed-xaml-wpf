@@ -1,9 +1,23 @@
 # Build and test Typed XAML for WPF
 
-## Try the Native preview
+## Tested compatibility
 
-On Windows, use the .NET 10 SDK and PowerShell. Build the package from this
-fork to try the Native backend.
+Use the .NET 10.0.4xx or .NET 11 SDK for the Native backend on Windows.
+
+| Backend | App targets checked |
+| --- | --- |
+| Native | `net8.0-windows`, `net10.0-windows`, and `net11.0-windows` |
+| SourceGen | `net8.0-windows`, `net10.0-windows`, and an SDK-style `net48` smoke project using the .NET 10.0.4xx SDK |
+
+An app's target framework can be older than its build SDK. The .NET 8 SDK
+and early .NET 10 SDKs lack the Roslyn version needed to load the packaged
+analyzer. Use a [Microsoft-supported .NET runtime](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
+for new deployments. The Native sample was checked with Visual Studio 18.12
+MSBuild. Designer and Hot Reload compatibility varies by scenario.
+
+## Build a local package
+
+On Windows, use the .NET 10.0.4xx SDK and PowerShell.
 
 ```powershell
 git clone --recurse-submodules https://github.com/rosapanter98/typed-xaml-wpf.git
@@ -11,11 +25,14 @@ Set-Location typed-xaml-wpf
 dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o artifacts/local-packages
 ```
 
+To install your local build, add the full path to `artifacts/local-packages`
+as a package source in NuGet.Config or in Visual Studio.
+
 ## Enable a WPF view
 
-Add the build properties and items below to your project. Replace the
-package source path with the folder created by `dotnet pack`. The `Page`
-item opts in just this view.
+For the Native backend, use a C# WPF project on Windows. This configuration
+enables Typed XAML for `CheckoutView.xaml`; other pages use the usual WPF build.
+NuGet restores the package using your configured sources.
 
 ```xml
 <Project Sdk="Microsoft.NET.Sdk">
@@ -26,7 +43,6 @@ item opts in just this view.
     <WpfXsgEnabled>true</WpfXsgEnabled>
     <WpfXsgBackend>Native</WpfXsgBackend>
     <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
-    <RestoreAdditionalProjectSources>$(RestoreAdditionalProjectSources);C:\path\to\typed-xaml-wpf\artifacts\local-packages</RestoreAdditionalProjectSources>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />

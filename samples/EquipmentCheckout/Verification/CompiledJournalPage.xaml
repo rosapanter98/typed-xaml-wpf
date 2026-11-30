@@ -9,9 +9,9 @@
   <StackPanel Margin="20">
     <TextBlock Text="Checkout draft" Style="{StaticResource SectionTitle}" />
     <TextBox x:Name="ReservationQuantity"
-             Text="{wx:Bind Leaf.Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+             Text="{tx:Bind Leaf.Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
     <TextBox x:Name="ReservationCaption" IsReadOnly="True"
-             Text="{wx:Expression 'Name + Leaf.Query'}" />
+             Text="{tx:Expression 'Name + Leaf.Query'}" />
     <TextBox x:Name="LocalNote" />
   </StackPanel>
 </Page>

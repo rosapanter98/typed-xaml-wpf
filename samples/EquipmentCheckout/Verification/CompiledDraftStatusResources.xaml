@@ -1,11 +1,11 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:local="clr-namespace:EquipmentCheckout.Verification">
-  <SolidColorBrush x:Key="MergedDraftStatusBrush" x:Shared="False" x:DataType="local:CommandProbeModel" Color="{wx:Bind Draft.StatusColor}" />
+  <SolidColorBrush x:Key="MergedDraftStatusBrush" x:Shared="False" x:DataType="local:CommandProbeModel" Color="{tx:Bind Draft.StatusColor}" />
   <DataTemplate x:Key="DynamicDraftStatusTemplate" x:DataType="local:CommandProbeModel">
     <Border x:Name="DraftStatus" Height="8">
       <Border.Background>
-        <SolidColorBrush Color="{wx:Bind Draft.StatusColor}" />
+        <SolidColorBrush Color="{tx:Bind Draft.StatusColor}" />
       </Border.Background>
     </Border>
   </DataTemplate>
@@ -14,7 +14,7 @@
       <StackPanel DataContext="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" x:DataType="local:CommandProbeModel">
         <Button x:Name="Approve" Content="Approve"
                 Command="{Binding DataContext.SubmitCommand, RelativeSource={RelativeSource TemplatedParent}}"
-                CommandParameter="{wx:Bind Selection}"
+                CommandParameter="{tx:Bind Selection}"
                 Visibility="{Binding DataContext.CanSubmitDraft, RelativeSource={RelativeSource AncestorType={x:Type local:CheckoutActionHost}}, Converter={StaticResource MergedBooleanVisibility}, FallbackValue=Collapsed}" />
       </StackPanel>
     </ControlTemplate>

@@ -1,13 +1,13 @@
 <UserControl x:Class="EquipmentCheckout.Verification.CompiledDefaultProbe"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:wx="urn:wxsg" x:DataType="local:DefaultDispatchDraft">
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:tx="urn:wxsg" x:DataType="local:DefaultDispatchDraft">
   <StackPanel>
-    <TextBox x:Name="Editor" Text="{wx:Bind Caption, Mode=Default, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
-    <TextBlock x:Name="Display" Text="{wx:Bind Status, Mode=Default}" />
-    <TextBox x:Name="Omitted" Text="{wx:Bind Caption}" />
-    <local:DefaultNumberBox x:Name="Indicator" Value="{wx:Bind Number, Mode=Default}" />
-    <local:EditableNumberBox x:Name="Adjuster" Value="{wx:Bind Number, Mode=Default}" />
-    <TextBox x:Name="RejectedEditor" DataContext="{x:Null}" x:DataType="local:DefaultDispatchDraft" Text="{wx:Bind Status, Mode=Default}" />
+    <TextBox x:Name="Editor" Text="{tx:Bind Caption, Mode=Default, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+    <TextBlock x:Name="Display" Text="{tx:Bind Status, Mode=Default}" />
+    <TextBox x:Name="Omitted" Text="{tx:Bind Caption}" />
+    <local:DefaultNumberBox x:Name="Indicator" Value="{tx:Bind Number, Mode=Default}" />
+    <local:EditableNumberBox x:Name="Adjuster" Value="{tx:Bind Number, Mode=Default}" />
+    <TextBox x:Name="RejectedEditor" DataContext="{x:Null}" x:DataType="local:DefaultDispatchDraft" Text="{tx:Bind Status, Mode=Default}" />
   </StackPanel>
 </UserControl>

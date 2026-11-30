@@ -1,14 +1,14 @@
 <UserControl x:Class="EquipmentCheckout.Verification.CompiledCaptureProbe"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:wx="urn:wxsg" x:DataType="local:CaptureDraft">
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:tx="urn:wxsg" x:DataType="local:CaptureDraft">
   <StackPanel>
-    <TextBox x:Name="DispatchNote" Text="{wx:Bind Notes.Remark, Mode=OneWayToSource, UpdateSourceTrigger=Explicit, ValidatesOnExceptions=True}" />
-    <TextBox x:Name="Scanner" Text="{wx:Bind Notes.Scanner, Mode=OneWayToSource, UpdateSourceTrigger=PropertyChanged}" />
-    <TextBox x:Name="DockCode" Text="{wx:Bind Notes.DockCode, Mode=OneWayToSource, UpdateSourceTrigger=Explicit, ValidatesOnExceptions=True}" />
+    <TextBox x:Name="DispatchNote" Text="{tx:Bind Notes.Remark, Mode=OneWayToSource, UpdateSourceTrigger=Explicit, ValidatesOnExceptions=True}" />
+    <TextBox x:Name="Scanner" Text="{tx:Bind Notes.Scanner, Mode=OneWayToSource, UpdateSourceTrigger=PropertyChanged}" />
+    <TextBox x:Name="DockCode" Text="{tx:Bind Notes.DockCode, Mode=OneWayToSource, UpdateSourceTrigger=Explicit, ValidatesOnExceptions=True}" />
     <StackPanel x:Name="ReceiptDraft" x:DataType="local:ReceiptCaptureDraft">
-      <TextBox x:Name="ReceiptNumber" Text="{wx:Bind Number, Mode=OneWayToSource, UpdateSourceTrigger=PropertyChanged}" />
-      <TextBox x:Name="ReceiptTicket" Text="{wx:Bind Record.Ticket, Mode=OneWayToSource, UpdateSourceTrigger=Explicit, ValidatesOnExceptions=True}" />
+      <TextBox x:Name="ReceiptNumber" Text="{tx:Bind Number, Mode=OneWayToSource, UpdateSourceTrigger=PropertyChanged}" />
+      <TextBox x:Name="ReceiptTicket" Text="{tx:Bind Record.Ticket, Mode=OneWayToSource, UpdateSourceTrigger=Explicit, ValidatesOnExceptions=True}" />
     </StackPanel>
   </StackPanel>
 </UserControl>

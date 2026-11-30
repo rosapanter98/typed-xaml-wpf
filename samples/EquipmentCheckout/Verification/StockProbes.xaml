@@ -47,7 +47,7 @@
         <TextBlock x:Name="OptionalDay" Text="{Binding DueDate.Day, FallbackValue=0}" />
         <TextBlock x:Name="GuardedDay" Text="{Binding DueDate.Day, FallbackValue=0}" />
         <TextBlock x:Name="OptionalLength" Text="{Binding Leaf.Query.Length, FallbackValue=0}" />
-        <TextBox x:Name="MarkerFallback" Text="{Binding Leaf.Number, FallbackValue=\{wx:Bind Display text\}}" />
+        <TextBox x:Name="MarkerFallback" Text="{Binding Leaf.Number, FallbackValue=\{tx:Bind Display text\}}" />
       </StackPanel>
       <TextBox x:Name="Note" Text="{Binding Note, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, TargetNullValue=(none)}" />
       <TextBox x:Name="Deferred" Text="{Binding Name, Mode=TwoWay}" />

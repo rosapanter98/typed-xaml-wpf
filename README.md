@@ -1,8 +1,8 @@
 # Typed XAML for WPF
 
 Add typed bindings, C# expressions, and visibility helpers to WPF XAML.
-Typed XAML checks property paths and expression types at build time. WPF
-still loads your views, styles, and resources.
+Typed XAML checks property paths and expression types at build time. With
+the Native backend, WPF compiles and loads your views, styles, and resources.
 
 ## Try the checkout demo
 
@@ -28,9 +28,17 @@ You can start with one page and keep your WPF bindings, converters, and
 
 ## Get TypedXaml.Wpf
 
-`TypedXaml.Wpf` is the package for this project. The first NuGet preview is in
-preparation. [Build and install the source preview](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#try-the-native-preview)
-to try it today.
+Add the preview to a C# WPF project on Windows:
+
+```powershell
+dotnet add package TypedXaml.Wpf --version 0.1.0-preview.1
+```
+
+Use the .NET 10.0.4xx or .NET 11 SDK. You can target `net8.0-windows` with
+the newer SDK. The package defaults to SourceGen. This quickstart uses Native
+so WPF still compiles the view. [Enable Native for one view](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#enable-a-wpf-view) ·
+[Tested compatibility](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#tested-compatibility) ·
+[Build from source](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#build-a-local-package)
 
 If your project references LeXtudio's `XamlToCSharpGenerator.Generator.WPF`
 package, replace that reference when you adopt `TypedXaml.Wpf`.

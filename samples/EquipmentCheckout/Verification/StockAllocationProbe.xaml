@@ -1,7 +1,7 @@
 <UserControl x:Class="EquipmentCheckout.Verification.StockAllocationProbe"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:wx="urn:wxsg">
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:tx="urn:wxsg">
   <StackPanel x:Name="Allocation">
     <StackPanel.BindingGroup>
       <BindingGroup Name="allocation, draft" NotifyOnValidationError="True">

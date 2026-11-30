@@ -3,11 +3,11 @@
           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
           xmlns:local="clr-namespace:EquipmentCheckout.Verification">
   <TreeView.Resources>
-    <HierarchicalDataTemplate DataType="{x:Type local:CheckoutTreeGroup}" x:DataType="local:CheckoutTreeGroup" ItemsSource="{wx:Bind Children}">
-      <TextBlock x:Name="GroupName" Text="{wx:Bind Name}" />
+    <HierarchicalDataTemplate DataType="{x:Type local:CheckoutTreeGroup}" x:DataType="local:CheckoutTreeGroup" ItemsSource="{tx:Bind Children}">
+      <TextBlock x:Name="GroupName" Text="{tx:Bind Name}" />
     </HierarchicalDataTemplate>
     <DataTemplate DataType="{x:Type local:ProbeLeaf}" x:DataType="local:ProbeLeaf">
-      <TextBox x:Name="Quantity" Text="{wx:Bind Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+      <TextBox x:Name="Quantity" Text="{tx:Bind Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
     </DataTemplate>
   </TreeView.Resources>
 </TreeView>

@@ -1,6 +1,6 @@
 # WPF before and after
 
-Use the [source preview guide](NativeDevelopment.md#try-the-native-preview)
+Use the [Native setup guide](NativeDevelopment.md#enable-a-wpf-view)
 to install TypedXaml.Wpf and opt in a page. The [README](../README.md#use-a-typed-binding)
 has a complete MVVM Toolkit view and view model. The examples here use
 `xmlns:tx="urn:wxsg"` and a declared `x:DataType` wherever a typed scope is needed.
@@ -18,7 +18,9 @@ On the view, `x:DataType="vm:CheckoutViewModel"` declares the type. Set
 You can also opt in to path checks for ordinary `Binding` with
 `<WpfXsgValidateBindings>true</WpfXsgValidateBindings>`.
 
-Keep standard binding options and WPF update timing.
+`tx:Bind` defaults to `OneWay`. For an editable control, specify `Mode=TwoWay`
+or use `Mode=Default` on supported Native targets to follow the WPF property's
+default. Set `UpdateSourceTrigger` when the view model should update as you type.
 
 ```xml
 <TextBox Text="{tx:Bind EditorTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />

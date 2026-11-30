@@ -4,13 +4,13 @@
             xmlns:local="clr-namespace:EquipmentCheckout.Verification">
   <TabControl.ItemTemplate>
     <DataTemplate x:DataType="local:ProbeLeaf">
-      <TextBlock Text="{wx:Bind Query}" />
+      <TextBlock Text="{tx:Bind Query}" />
     </DataTemplate>
   </TabControl.ItemTemplate>
   <TabControl.ContentTemplate>
     <DataTemplate x:DataType="local:ProbeLeaf">
       <TextBox x:Name="Quantity"
-               Text="{wx:Bind Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=400, ValidatesOnExceptions=True, ValidatesOnNotifyDataErrors=True}" />
+               Text="{tx:Bind Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=400, ValidatesOnExceptions=True, ValidatesOnNotifyDataErrors=True}" />
     </DataTemplate>
   </TabControl.ContentTemplate>
 </TabControl>

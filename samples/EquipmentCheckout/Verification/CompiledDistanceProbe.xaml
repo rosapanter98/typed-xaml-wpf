@@ -1,7 +1,7 @@
 <UserControl x:Class="EquipmentCheckout.Verification.CompiledDistanceProbe"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:wx="urn:wxsg" xmlns:units="urn:checkout:conversion" x:DataType="local:DistanceDraft">
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:tx="urn:wxsg" xmlns:units="urn:checkout:conversion" x:DataType="local:DistanceDraft">
   <UserControl.Resources>
     <ResourceDictionary>
       <ResourceDictionary.MergedDictionaries>
@@ -12,19 +12,19 @@
   </UserControl.Resources>
   <StackPanel>
     <TextBox x:Name="Centimetres"
-             Text="{wx:Bind Metres, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Converter={StaticResource Distance}, ConverterParameter=' cm', ConverterCulture=en-US}" />
+             Text="{tx:Bind Metres, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Converter={StaticResource Distance}, ConverterParameter=' cm', ConverterCulture=en-US}" />
     <StackPanel x:Name="UnitScope">
       <StackPanel.Resources>
         <local:DistanceConverter x:Key="Distance" Factor="1000" />
         <local:DistanceUnit x:Key="MillimetreParameter" Suffix=" mm" />
       </StackPanel.Resources>
       <TextBox x:Name="Millimetres"
-               Text="{wx:Bind Metres, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Converter='{StaticResource Distance}', ConverterParameter={StaticResource MillimetreParameter}, ConverterCulture=en-US}" />
+               Text="{tx:Bind Metres, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Converter='{StaticResource Distance}', ConverterParameter={StaticResource MillimetreParameter}, ConverterCulture=en-US}" />
       <ContentPresenter x:Name="DistanceCard" Content="{Binding}" ContentTemplate="{StaticResource DistanceTemplate}" />
       <TextBlock x:Name="StyledDistance" Style="{StaticResource DistanceBadge}" />
       <TextBlock x:Name="DerivedStyledDistance" Style="{StaticResource DerivedDistanceBadge}" />
       <TextBox x:Name="StaticCentimetres"
-               Text="{wx:Bind Metres, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Converter={x:Static units:BuiltInDistanceConverters.Centimetres}, ConverterParameter={x:Static Member=units:BuiltInDistanceConverters.CentimetreSuffix}, ConverterCulture=en-US}" />
+               Text="{tx:Bind Metres, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Converter={x:Static units:BuiltInDistanceConverters.Centimetres}, ConverterParameter={x:Static Member=units:BuiltInDistanceConverters.CentimetreSuffix}, ConverterCulture=en-US}" />
     </StackPanel>
   </StackPanel>
 </UserControl>

@@ -3,7 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:EquipmentCheckout.Verification" x:DataType="local:ProbeModel" Language="en-US">
   <UserControl.Resources>
     <Style x:Key="StatusText" TargetType="TextBlock" x:DataType="local:ProbeModel">
-      <Setter Property="Text" Value="{wx:Bind Leaf.Query, FallbackValue=unavailable}" />
+      <Setter Property="Text" Value="{tx:Bind Leaf.Query, FallbackValue=unavailable}" />
     </Style>
     <Style x:Key="StrongStatusText" TargetType="TextBlock" BasedOn="{StaticResource StatusText}">
       <Setter Property="FontWeight" Value="SemiBold" />
@@ -12,50 +12,50 @@
   <Grid>
     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition /></Grid.RowDefinitions>
     <StackPanel>
-      <TextBox x:Name="Number" Text="{wx:Bind Leaf.Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True, ValidatesOnDataErrors=True, ValidatesOnNotifyDataErrors=True, NotifyOnValidationError=True, FallbackValue=unavailable}" />
-      <TextBox x:Name="Cost" Language="fr-FR" Text="{wx:Bind Leaf.Price, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, StringFormat=F2, ValidatesOnExceptions=True}" />
-      <TextBox x:Name="FieldLocale" Language="fr-FR" Text="{wx:Bind Leaf.Price, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ConverterCulture=en-US, StringFormat=F2, ValidatesOnExceptions=True}" />
-      <TextBlock x:Name="InheritedCulture" Language="fr-FR" Text="{wx:Bind Leaf.Price, ConverterCulture={x:Null}, StringFormat=F2}" />
-      <TextBlock x:Name="InvariantCulture" Language="fr-FR" Text="{wx:Bind Leaf.Price, ConverterCulture='', StringFormat=F2}" />
+      <TextBox x:Name="Number" Text="{tx:Bind Leaf.Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True, ValidatesOnDataErrors=True, ValidatesOnNotifyDataErrors=True, NotifyOnValidationError=True, FallbackValue=unavailable}" />
+      <TextBox x:Name="Cost" Language="fr-FR" Text="{tx:Bind Leaf.Price, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, StringFormat=F2, ValidatesOnExceptions=True}" />
+      <TextBox x:Name="FieldLocale" Language="fr-FR" Text="{tx:Bind Leaf.Price, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ConverterCulture=en-US, StringFormat=F2, ValidatesOnExceptions=True}" />
+      <TextBlock x:Name="InheritedCulture" Language="fr-FR" Text="{tx:Bind Leaf.Price, ConverterCulture={x:Null}, StringFormat=F2}" />
+      <TextBlock x:Name="InvariantCulture" Language="fr-FR" Text="{tx:Bind Leaf.Price, ConverterCulture='', StringFormat=F2}" />
       <StackPanel Visibility="Collapsed">
-        <TextBox x:Name="EscapedNull" Text="{wx:Bind Note, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, TargetNullValue=\{x:Null\}}" />
-        <TextBox x:Name="LiteralPrefix" Text="{wx:Bind Note, TargetNullValue=\{\}pending}" />
-        <TextBox x:Name="StandardPrefix" Text="{wx:Bind Note, TargetNullValue='{}{x:Null}'}" />
-        <TextBox x:Name="QuotedNull" Text="{wx:Bind Note, TargetNullValue='{x:Null}'}" />
-        <TextBox x:Name="NestedNull" Text="{wx:Bind Note, TargetNullValue={x:Null}}" />
-        <TextBox x:Name="EscapedFallback" Text="{wx:Bind Leaf.Number, FallbackValue=\{waiting\}}" />
-        <TextBox x:Name="EscapedFormat" Text="{wx:Bind Leaf.Number, StringFormat=\{0:D3\}}" />
-        <TextBlock x:Name="ExpressionEscapedFormat" Text="{wx:Expression Leaf.Number, StringFormat=\{0:D3\}}" />
-        <TextBlock x:Name="ExpressionEscapedFallback" Text="{wx:Expression Leaf.Number, FallbackValue=\{ready\}}" />
-        <TextBlock x:Name="ExpressionEscapedPrefix" Text="{wx:Expression Leaf.Number, FallbackValue=\{\}waiting}" />
-        <TextBlock x:Name="ExpressionNestedNull" Text="{wx:Expression Leaf.Number, StringFormat={x:Null}}" />
-        <TextBox x:Name="Delayed" Text="{wx:Bind Leaf.Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=100}" />
+        <TextBox x:Name="EscapedNull" Text="{tx:Bind Note, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, TargetNullValue=\{x:Null\}}" />
+        <TextBox x:Name="LiteralPrefix" Text="{tx:Bind Note, TargetNullValue=\{\}pending}" />
+        <TextBox x:Name="StandardPrefix" Text="{tx:Bind Note, TargetNullValue='{}{x:Null}'}" />
+        <TextBox x:Name="QuotedNull" Text="{tx:Bind Note, TargetNullValue='{x:Null}'}" />
+        <TextBox x:Name="NestedNull" Text="{tx:Bind Note, TargetNullValue={x:Null}}" />
+        <TextBox x:Name="EscapedFallback" Text="{tx:Bind Leaf.Number, FallbackValue=\{waiting\}}" />
+        <TextBox x:Name="EscapedFormat" Text="{tx:Bind Leaf.Number, StringFormat=\{0:D3\}}" />
+        <TextBlock x:Name="ExpressionEscapedFormat" Text="{tx:Expression Leaf.Number, StringFormat=\{0:D3\}}" />
+        <TextBlock x:Name="ExpressionEscapedFallback" Text="{tx:Expression Leaf.Number, FallbackValue=\{ready\}}" />
+        <TextBlock x:Name="ExpressionEscapedPrefix" Text="{tx:Expression Leaf.Number, FallbackValue=\{\}waiting}" />
+        <TextBlock x:Name="ExpressionNestedNull" Text="{tx:Expression Leaf.Number, StringFormat={x:Null}}" />
+        <TextBox x:Name="Delayed" Text="{tx:Bind Leaf.Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=100}" />
         <TextBlock x:Name="AttachedPosition"
-                   Grid.Column="{wx:Bind Leaf.Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                   Grid.Row="{wx:Bind Leaf.Number, Mode=OneWay}" />
-        <TextBlock x:Name="AliasedPosition" local:ProbeLayoutAlias.Column="{wx:Bind Leaf.Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-        <TextBox x:Name="TransferEditor" Text="{wx:Bind Leaf.Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True, NotifyOnTargetUpdated=True}" />
-        <TextBlock x:Name="TransferPreview" Text="{wx:Bind Leaf.Query, Mode=OneWay, NotifyOnSourceUpdated=True, NotifyOnTargetUpdated=True}" />
+                   Grid.Column="{tx:Bind Leaf.Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                   Grid.Row="{tx:Bind Leaf.Number, Mode=OneWay}" />
+        <TextBlock x:Name="AliasedPosition" local:ProbeLayoutAlias.Column="{tx:Bind Leaf.Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBox x:Name="TransferEditor" Text="{tx:Bind Leaf.Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True, NotifyOnTargetUpdated=True}" />
+        <TextBlock x:Name="TransferPreview" Text="{tx:Bind Leaf.Query, Mode=OneWay, NotifyOnSourceUpdated=True, NotifyOnTargetUpdated=True}" />
         <ComboBox x:Name="KeyedChoice" ItemsSource="{Binding KeyedOptions}" DisplayMemberPath="Caption"
-                  SelectedValuePath="Id" SelectedValue="{wx:Bind KeyedSelection, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                  SelectedValuePath="Id" SelectedValue="{tx:Bind KeyedSelection, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         <DatePicker x:Name="ReturnDue" Language="en-US" SelectedDateFormat="Short"
-                    SelectedDate="{wx:Bind DueDate, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    SelectedDate="{tx:Bind DueDate, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         <TextBlock x:Name="StyledOriginal" Style="{StaticResource StrongStatusText}" />
         <TextBlock x:Name="StyledReplacement" Style="{StaticResource StrongStatusText}" />
-        <TextBlock x:Name="SnapshotQuery" Text="{wx:Bind Leaf.Query, Mode=OneTime, FallbackValue=unavailable}" />
-        <TextBlock x:Name="LiveQuery" Text="{wx:Bind Leaf.Query, FallbackValue=unavailable}" />
-        <TextBlock x:Name="OptionalDay" Text="{wx:Expression 'DueDate?.Day ?? 0'}" />
-        <TextBlock x:Name="GuardedDay" Text="{wx:Expression 'DueDate.HasValue ? DueDate.Value.Day : 0'}" />
-        <TextBlock x:Name="OptionalLength" Text="{wx:Expression 'Leaf?.Query.Length ?? 0'}" />
-        <TextBox x:Name="MarkerFallback" Text="{Binding Leaf.Number, FallbackValue=\{wx:Bind Display text\}}" />
+        <TextBlock x:Name="SnapshotQuery" Text="{tx:Bind Leaf.Query, Mode=OneTime, FallbackValue=unavailable}" />
+        <TextBlock x:Name="LiveQuery" Text="{tx:Bind Leaf.Query, FallbackValue=unavailable}" />
+        <TextBlock x:Name="OptionalDay" Text="{tx:Expression 'DueDate?.Day ?? 0'}" />
+        <TextBlock x:Name="GuardedDay" Text="{tx:Expression 'DueDate.HasValue ? DueDate.Value.Day : 0'}" />
+        <TextBlock x:Name="OptionalLength" Text="{tx:Expression 'Leaf?.Query.Length ?? 0'}" />
+        <TextBox x:Name="MarkerFallback" Text="{Binding Leaf.Number, FallbackValue=\{tx:Bind Display text\}}" />
       </StackPanel>
-      <TextBox x:Name="Note" Text="{wx:Bind Note, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, TargetNullValue=(none)}" />
-      <TextBox x:Name="Deferred" Text="{wx:Bind Name, Mode=TwoWay}" />
-      <CheckBox x:Name="Flag" IsThreeState="True" IsChecked="{wx:Bind Flag, Mode=TwoWay}" />
-      <ComboBox x:Name="Choice" ItemsSource="{wx:Bind Options}" SelectedItem="{wx:Bind Choice, Mode=TwoWay}" />
+      <TextBox x:Name="Note" Text="{tx:Bind Note, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, TargetNullValue=(none)}" />
+      <TextBox x:Name="Deferred" Text="{tx:Bind Name, Mode=TwoWay}" />
+      <CheckBox x:Name="Flag" IsThreeState="True" IsChecked="{tx:Bind Flag, Mode=TwoWay}" />
+      <ComboBox x:Name="Choice" ItemsSource="{tx:Bind Options}" SelectedItem="{tx:Bind Choice, Mode=TwoWay}" />
       <StackPanel x:Name="Transaction">
         <StackPanel.BindingGroup><BindingGroup /></StackPanel.BindingGroup>
-        <TextBox x:Name="Pending" Text="{wx:Bind Name, Mode=TwoWay, UpdateSourceTrigger=Explicit}" />
+        <TextBox x:Name="Pending" Text="{tx:Bind Name, Mode=TwoWay, UpdateSourceTrigger=Explicit}" />
       </StackPanel>
     </StackPanel>
     <ListBox x:Name="RecycledRows" Grid.Row="1" ItemsSource="{Binding Rows}"
@@ -63,7 +63,7 @@
              ScrollViewer.CanContentScroll="True">
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="local:ProbeLeaf">
-          <TextBox MinHeight="30" Text="{wx:Bind Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+          <TextBox MinHeight="30" Text="{tx:Bind Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         </DataTemplate>
       </ListBox.ItemTemplate>
     </ListBox>

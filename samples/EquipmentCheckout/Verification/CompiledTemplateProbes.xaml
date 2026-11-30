@@ -1,7 +1,7 @@
 <UserControl x:Class="EquipmentCheckout.Verification.CompiledTemplateProbes"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:EquipmentCheckout.Verification"
-             xmlns:wx="urn:wxsg" x:DataType="local:TemplateProbeModel">
+             xmlns:tx="urn:wxsg" x:DataType="local:TemplateProbeModel">
   <UserControl.Resources>
     <ResourceDictionary>
       <ResourceDictionary.MergedDictionaries>
@@ -11,32 +11,32 @@
     </ResourceDictionary>
   </UserControl.Resources>
   <StackPanel>
-    <Button x:Name="First" DataContext="{wx:Bind Left}" x:DataType="local:ProbeLeaf">
+    <Button x:Name="First" DataContext="{tx:Bind Left}" x:DataType="local:ProbeLeaf">
       <Button.Template>
         <ControlTemplate TargetType="Button" x:DataType="local:ProbeLeaf">
-          <TextBox x:Name="TemplateEditor" Text="{wx:Bind Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+          <TextBox x:Name="TemplateEditor" Text="{tx:Bind Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         </ControlTemplate>
       </Button.Template>
     </Button>
-    <Button x:Name="Second" DataContext="{wx:Bind Right}" x:DataType="local:ProbeLeaf" />
-    <ContentPresenter x:Name="Presenter" Content="{wx:Bind Left}" x:DataType="local:ProbeLeaf">
+    <Button x:Name="Second" DataContext="{tx:Bind Right}" x:DataType="local:ProbeLeaf" />
+    <ContentPresenter x:Name="Presenter" Content="{tx:Bind Left}" x:DataType="local:ProbeLeaf">
       <ContentPresenter.ContentTemplate>
         <DataTemplate x:DataType="local:ProbeLeaf">
-          <TextBox x:Name="DataEditor" Text="{wx:Bind Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+          <TextBox x:Name="DataEditor" Text="{tx:Bind Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         </DataTemplate>
       </ContentPresenter.ContentTemplate>
     </ContentPresenter>
-    <StackPanel DataContext="{wx:Bind Selection}" x:DataType="local:ISubmittedDraft">
-      <TextBox x:Name="InterfaceEditor" Text="{wx:Bind @event, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+    <StackPanel DataContext="{tx:Bind Selection}" x:DataType="local:ISubmittedDraft">
+      <TextBox x:Name="InterfaceEditor" Text="{tx:Bind @event, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
     </StackPanel>
-    <ContentPresenter x:Name="ResourcePresenter" Content="{wx:Bind Left}" ContentTemplate="{StaticResource CheckoutCard}" />
-    <ContentPresenter x:Name="SelectedCard" Content="{wx:Bind Left}"
+    <ContentPresenter x:Name="ResourcePresenter" Content="{tx:Bind Left}" ContentTemplate="{StaticResource CheckoutCard}" />
+    <ContentPresenter x:Name="SelectedCard" Content="{tx:Bind Left}"
                       ContentTemplateSelector="{DynamicResource CheckoutCardSelector}" />
-    <ContentPresenter x:Name="AlternateSelectedCard" Content="{wx:Bind Left}"
+    <ContentPresenter x:Name="AlternateSelectedCard" Content="{tx:Bind Left}"
                       ContentTemplateSelector="{DynamicResource CheckoutCardSelector}">
       <ContentPresenter.Resources>
         <DataTemplate x:Key="ReviewCheckoutCard" x:DataType="local:ProbeLeaf">
-          <TextBox x:Name="SelectedDraftEditor" Text="{wx:Bind Query, Mode=TwoWay, UpdateSourceTrigger=Explicit}" />
+          <TextBox x:Name="SelectedDraftEditor" Text="{tx:Bind Query, Mode=TwoWay, UpdateSourceTrigger=Explicit}" />
         </DataTemplate>
       </ContentPresenter.Resources>
     </ContentPresenter>

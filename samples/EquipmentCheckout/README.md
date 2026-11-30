@@ -5,11 +5,28 @@ A .NET 11 WPF app that tracks equipment loans with EF Core and MySQL. Both edito
 | Stock WPF | Typed XAML |
 | --- | --- |
 | [Stock editor](Views/StockEditor.xaml) | [Compiled editor](Views/CompiledEditor.xaml) |
-| `Text="{Binding EditorTitle}"` | `Text="{wx:Bind EditorTitle}"` |
+| `Text="{Binding EditorTitle}"` | `Text="{tx:Bind EditorTitle}"` |
 
 The app opens the Typed XAML editor by default. Use `--stock` to open the stock editor. Both use the same commands and checkout records.
 
-## Build from a clone
+![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
+
+The demo uses the same `tx` prefix as the library README. It maps to
+`urn:wxsg` in [XamlNamespaces.cs](XamlNamespaces.cs), so selected views can omit
+the repeated declaration.
+
+## Build with the NuGet preview
+
+Install the .NET 11 SDK on Windows. From this sample directory:
+
+~~~powershell
+dotnet build
+dotnet run --no-build -- --verify-grid
+~~~
+
+The grid check runs without MySQL.
+
+## Build the package from a clone
 
 Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The repository builds the library with .NET 10 and the sample uses .NET 11. From the repository root:
 

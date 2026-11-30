@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <WpfXsgEnabled>true</WpfXsgEnabled>
+    <WpfXsgBackend>Native</WpfXsgBackend>
+    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
+    <WpfXsgValidateBindings>true</WpfXsgValidateBindings>
+    <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
+    <RunAnalyzersDuringLiveAnalysis>true</RunAnalyzersDuringLiveAnalysis>
+    <CheckoutLocalFeed>$(MSBuildThisFileDirectory)..\..\artifacts\local-packages</CheckoutLocalFeed>
+    <RestoreAdditionalProjectSources Condition="Exists('$(CheckoutLocalFeed)')">$(RestoreAdditionalProjectSources);$(CheckoutLocalFeed)</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="MySql.EntityFrameworkCore" Version="10.0.12" />
+    <PackageReference Include="TypedXaml.Wpf" Version="$(WxsgReleaseVersion)" PrivateAssets="all" />
+    <Page Update="Views\CompiledEditor.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledProbes.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledGridProbes.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledCheckoutGridView.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledSupplierGrid.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledTemplateProbes.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledCards.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledPopupProbes.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledFocusProbes.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledTriggerProbes.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledStyleBindingProbes.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledStyleTriggerResources.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledDataTemplateTriggerProbe.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledDataTemplateTriggerResources.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledControlTemplateTriggerProbe.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledControlTemplateTriggerResources.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledQuantityRangeProbes.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledDelayedCompositionProbes.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledJournalPage.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledDraftTabs.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledCheckoutTree.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledCheckoutTreeGroups.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledDesignerProbe.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledCommandProbe.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledDraftStatusResources.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\AlternateTheme\CompiledDraftStatusResources.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledDraftCollectionView.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledMergedDraftResources.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledAllocationProbe.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledAllocationGrid.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledCaptureProbe.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledDefaultProbe.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledDistanceProbe.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledDistanceTemplates.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledMultiProbe.xaml" WpfXsgCompile="true" />
+    <Page Update="Verification\CompiledAsyncSupplierProbe.xaml" WpfXsgCompile="true" />
+  </ItemGroup>
+</Project>

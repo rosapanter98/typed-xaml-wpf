@@ -1,0 +1,15 @@
+<TabControl x:Class="EquipmentCheckout.Verification.StockDraftTabs"
+            xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <TabControl.ItemTemplate>
+    <DataTemplate>
+      <TextBlock Text="{Binding Query}" />
+    </DataTemplate>
+  </TabControl.ItemTemplate>
+  <TabControl.ContentTemplate>
+    <DataTemplate>
+      <TextBox x:Name="Quantity"
+               Text="{Binding Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=400, ValidatesOnExceptions=True, ValidatesOnNotifyDataErrors=True}" />
+    </DataTemplate>
+  </TabControl.ContentTemplate>
+</TabControl>

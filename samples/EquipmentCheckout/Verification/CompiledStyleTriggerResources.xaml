@@ -1,0 +1,50 @@
+<ResourceDictionary
+                    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+                    xmlns:wx="urn:wxsg">
+  <local:DispatchReadyConverter x:Key="DispatchReady" />
+  <Style x:Key="SharedMerged" TargetType="Button" x:DataType="local:DispatchTriggerDraft">
+      <Setter Property="Content" Value="Waiting" />
+      <Setter Property="ToolTip" Value="Dispatch open" />
+      <Style.Triggers>
+        <DataTrigger Value="True">
+          <DataTrigger.Binding>
+            <MultiBinding Mode="OneWay" Converter="{StaticResource DispatchReady}">
+              <wx:Bind Path="Line.Quantity" />
+              <Binding Path="Approved" />
+            </MultiBinding>
+          </DataTrigger.Binding>
+          <Setter Property="Content" Value="Batch ready" />
+        </DataTrigger>
+        <DataTrigger Value="Hold">
+          <DataTrigger.Binding>
+            <PriorityBinding FallbackValue="Hold">
+              <PriorityBinding.Bindings>
+                <wx:Bind Path="Line.Status" />
+                <Binding Path="Status" />
+              </PriorityBinding.Bindings>
+            </PriorityBinding>
+          </DataTrigger.Binding>
+          <Setter Property="ToolTip" Value="Dispatch held" />
+        </DataTrigger>
+        <MultiDataTrigger>
+          <MultiDataTrigger.Conditions>
+            <Condition Binding="{wx:Bind Status}" Value="Open" />
+            <Condition Value="True">
+              <Condition.Binding>
+                <MultiBinding Mode="OneWay" Converter="{StaticResource DispatchReady}">
+                  <MultiBinding.Bindings>
+                    <wx:Bind Path="Line.Quantity" />
+                    <Binding Path="Approved" />
+                  </MultiBinding.Bindings>
+                </MultiBinding>
+              </Condition.Binding>
+            </Condition>
+            <Condition Binding="{wx:Expression 'Line?.Status == &quot;Open&quot;'}" Value="True" />
+          </MultiDataTrigger.Conditions>
+          <Setter Property="Tag" Value="Dispatch verified" />
+        </MultiDataTrigger>
+      </Style.Triggers>
+  </Style>
+</ResourceDictionary>

@@ -1,0 +1,11 @@
+<UserControl x:Class="EquipmentCheckout.Verification.StockQuantityRangeProbes"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <StackPanel Margin="18">
+    <Slider x:Name="QuantitySlider" Minimum="1" Maximum="{Binding Available, Mode=OneWay}"
+            SmallChange="1" TickFrequency="1" IsSnapToTickEnabled="True"
+            Value="{Binding Draft.Number, Mode=TwoWay}" />
+    <TextBox x:Name="QuantityEditor"
+             Text="{Binding Draft.Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+  </StackPanel>
+</UserControl>

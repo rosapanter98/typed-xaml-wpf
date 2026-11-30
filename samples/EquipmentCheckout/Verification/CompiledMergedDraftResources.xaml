@@ -1,0 +1,19 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+                    xmlns:wx="urn:wxsg"
+                    xmlns:scm="clr-namespace:System.ComponentModel;assembly=WindowsBase">
+  <CollectionViewSource x:Key="SortedDrafts" x:DataType="local:CollectionDraftModel" Source="{wx:Bind Rows}"
+                        IsLiveSortingRequested="{wx:Bind LiveSorting}"
+                        CollectionViewSource.IsLiveGroupingRequested="{wx:Bind LiveGrouping}"
+                        IsLiveFilteringRequested="{wx:Bind LiveFiltering}">
+    <CollectionViewSource.GroupDescriptions>
+      <PropertyGroupDescription PropertyName="Category" />
+    </CollectionViewSource.GroupDescriptions>
+    <CollectionViewSource.SortDescriptions>
+      <scm:SortDescription PropertyName="Name" Direction="Ascending" />
+    </CollectionViewSource.SortDescriptions>
+  </CollectionViewSource>
+  <CollectionViewSource x:Key="OneTimeDrafts" x:DataType="local:CollectionDraftModel" Source="{wx:Bind Rows}"
+                        IsLiveFilteringRequested="{wx:Bind LiveFiltering, Mode=OneTime}" />
+</ResourceDictionary>

@@ -1,0 +1,112 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:wx="urn:wxsg">
+  <DataTemplate x:Key="CheckoutCard" x:DataType="local:ProbeLeaf">
+    <TextBlock x:Name="CardText" Text="{wx:Bind Query, FallbackValue=missing}" />
+  </DataTemplate>
+  <DataTemplate x:Key="ValidatedCheckoutCard" x:DataType="local:ProbeLeaf">
+    <StackPanel>
+      <TextBlock x:Name="Quantity" Text="{wx:Bind Number, Mode=OneWay, ValidatesOnDataErrors=True, ValidatesOnNotifyDataErrors=True, NotifyOnValidationError=True}" />
+      <TextBlock x:Name="QuantitySnapshot"
+                 Text="{wx:Bind Number, Mode=OneTime, ValidatesOnDataErrors=True, NotifyOnValidationError=True}" />
+      <TextBlock x:Name="SummaryQuantity">
+        <TextBlock.Text>
+          <MultiBinding StringFormat="{}{0} for {1}" Mode="OneWay">
+            <wx:Bind Path="Number" Mode="OneWay" ValidatesOnDataErrors="True" NotifyOnValidationError="True" />
+            <Binding Path="Query" />
+          </MultiBinding>
+        </TextBlock.Text>
+      </TextBlock>
+    </StackPanel>
+  </DataTemplate>
+  <DataTemplate x:Key="EditableCheckoutCard" x:DataType="local:ProbeLeaf">
+    <StackPanel>
+      <TextBox x:Name="QuantityEditor"
+               Text="{wx:Bind Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=250, ValidatesOnExceptions=True}" />
+      <TextBox x:Name="CaptionEditor" Text="{wx:Bind Query, Mode=Default, UpdateSourceTrigger=Explicit}" />
+      <TextBox x:Name="PriceCapture" Text="{wx:Bind Price, Mode=OneWayToSource, UpdateSourceTrigger=Explicit}" />
+    </StackPanel>
+  </DataTemplate>
+  <ControlTemplate x:Key="EditableCheckoutControl" TargetType="ContentControl" x:DataType="local:ProbeLeaf">
+    <TextBox x:Name="ControlQuantityEditor"
+             Text="{wx:Bind Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+  </ControlTemplate>
+  <local:CheckoutSummaryConverter x:Key="TemplateSummaryConverter" />
+  <DataTemplate x:Key="CheckoutAggregateEditor" x:DataType="local:EditableGridRow">
+    <StackPanel>
+      <TextBox x:Name="SummaryEditor">
+        <TextBox.Text>
+          <MultiBinding Converter="{StaticResource TemplateSummaryConverter}" Mode="TwoWay"
+                        UpdateSourceTrigger="PropertyChanged" Delay="250">
+            <MultiBinding.ValidationRules>
+              <local:GridSummaryValidation />
+            </MultiBinding.ValidationRules>
+            <MultiBinding.Bindings>
+              <wx:Bind Path="Quantity" Mode="Default" />
+              <Binding Path="Equipment" Mode="OneWay" />
+            </MultiBinding.Bindings>
+          </MultiBinding>
+        </TextBox.Text>
+      </TextBox>
+      <TextBox x:Name="PriorityEditor">
+        <TextBox.Text>
+          <PriorityBinding>
+            <wx:Bind Path="WarehouseStock.Quantity" Mode="Default" UpdateSourceTrigger="Explicit" />
+            <wx:Bind Path="Quantity" Mode="TwoWay" UpdateSourceTrigger="Explicit" />
+          </PriorityBinding>
+        </TextBox.Text>
+      </TextBox>
+    </StackPanel>
+  </DataTemplate>
+  <local:TemplateCaptureConverter x:Key="TemplateCaptureConverter" />
+  <ControlTemplate x:Key="CheckoutAggregateControl" TargetType="ContentControl">
+    <StackPanel x:DataType="local:EditableGridRow" DataContext="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}">
+      <TextBox x:Name="SummaryEditor">
+        <TextBox.Text>
+          <MultiBinding Converter="{StaticResource TemplateSummaryConverter}" Mode="TwoWay"
+                        UpdateSourceTrigger="PropertyChanged" Delay="250">
+            <MultiBinding.ValidationRules>
+              <local:GridSummaryValidation />
+            </MultiBinding.ValidationRules>
+            <MultiBinding.Bindings>
+              <wx:Bind Path="Quantity" Mode="Default" />
+              <Binding Path="Equipment" Mode="OneWay" />
+            </MultiBinding.Bindings>
+          </MultiBinding>
+        </TextBox.Text>
+      </TextBox>
+      <TextBox x:Name="PriorityEditor">
+        <TextBox.Text>
+          <PriorityBinding>
+            <wx:Bind Path="WarehouseStock.Quantity" Mode="Default" UpdateSourceTrigger="Explicit" />
+            <wx:Bind Path="Quantity" Mode="TwoWay" UpdateSourceTrigger="Explicit" />
+          </PriorityBinding>
+        </TextBox.Text>
+      </TextBox>
+      <TextBox x:Name="MultiCapture">
+        <TextBox.Text>
+          <MultiBinding Converter="{StaticResource TemplateCaptureConverter}" Mode="TwoWay" UpdateSourceTrigger="Explicit">
+            <Binding Path="Equipment" Mode="OneWay" />
+            <wx:Bind Path="Quantity" Mode="OneWayToSource" />
+          </MultiBinding>
+        </TextBox.Text>
+      </TextBox>
+      <TextBox x:Name="PriorityCapture">
+        <TextBox.Text>
+          <PriorityBinding>
+            <wx:Bind Path="WarehouseStock.Quantity" Mode="OneWayToSource" UpdateSourceTrigger="Explicit" />
+            <Binding Path="Quantity" Mode="OneWay" />
+          </PriorityBinding>
+        </TextBox.Text>
+      </TextBox>
+    </StackPanel>
+  </ControlTemplate>
+  <DataTemplate x:Key="StandardCheckoutCard" x:DataType="local:ProbeLeaf">
+    <TextBox x:Name="SelectedDraftEditor" Text="{wx:Bind Query, Mode=TwoWay, UpdateSourceTrigger=Explicit}" />
+  </DataTemplate>
+  <DataTemplate x:Key="ReviewCheckoutCard" x:DataType="local:ProbeLeaf">
+    <Border Padding="2">
+      <TextBox x:Name="SelectedDraftEditor" Text="{wx:Bind Query, Mode=TwoWay, UpdateSourceTrigger=Explicit}" />
+    </Border>
+  </DataTemplate>
+</ResourceDictionary>

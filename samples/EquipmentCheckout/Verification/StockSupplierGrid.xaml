@@ -1,0 +1,122 @@
+<DataGrid x:Class="EquipmentCheckout.Verification.StockSupplierGrid"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:wx="urn:wxsg"
+          AutoGenerateColumns="False" CanUserAddRows="False" EnableRowVirtualization="True">
+  <DataGrid.Resources>
+    <local:SupplierAliasConverter x:Key="SupplierAlias" />
+    <local:SupplierSelectionConverter x:Key="AggregateSupplier" />
+    <local:ManifestLinkConverter x:Key="ManifestLink" />
+    <local:PickupRouteConverter x:Key="AggregatePickupRoute" />
+    <local:InspectionStatusConverter x:Key="InspectionStatus" />
+    <Style x:Key="PickupRouteDisplay" TargetType="ComboBox">
+      <Setter Property="IsEditable" Value="True" />
+      <Setter Property="IsReadOnly" Value="True" />
+      <Setter Property="Focusable" Value="False" />
+      <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+    <Style x:Key="PickupRouteEditor" TargetType="ComboBox">
+      <Setter Property="IsEditable" Value="True" />
+      <Setter Property="IsTextSearchEnabled" Value="False" />
+    </Style>
+  </DataGrid.Resources>
+  <DataGrid.Columns>
+    <DataGridComboBoxColumn Header="Supplier" Width="*"
+        ItemsSource="{x:Static local:SupplierChoice.Options}" DisplayMemberPath="Name" SelectedValuePath="Id"
+        SelectedValueBinding="{Binding SupplierId, Mode=Default, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+    <DataGridTextColumn Header="Units" Width="100"
+        Binding="{Binding Quantity, Mode=Default, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+    <DataGridCheckBoxColumn Header="Inspected" Width="85" IsThreeState="True"
+        Binding="{Binding Inspected, Mode=Default, UpdateSourceTrigger=PropertyChanged}" />
+    <DataGridComboBoxColumn Header="Dispatch supplier" Width="120"
+        ItemsSource="{x:Static local:SupplierChoice.Options}" DisplayMemberPath="Name"
+        SortMemberPath="DispatchSupplier.Name"
+        SelectedItemBinding="{Binding DispatchSupplier, Mode=Default, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+    <DataGridComboBoxColumn Header="Pickup route" Width="120"
+        ItemsSource="{x:Static local:SupplierChoice.PickupRoutes}"
+        ElementStyle="{StaticResource PickupRouteDisplay}" EditingElementStyle="{StaticResource PickupRouteEditor}"
+        TextBinding="{Binding PickupRoute, Mode=Default, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+    <DataGridTextColumn Header="Route label" Width="115"
+        Binding="{Binding PickupRoute, Mode=Default}"
+        ClipboardContentBinding="{Binding DockReference, Mode=Default, ValidatesOnExceptions=True}" />
+    <DataGridTemplateColumn Header="Dock details" Width="125"
+        ClipboardContentBinding="{Binding DockReference, Mode=Default, ValidatesOnExceptions=True}">
+      <DataGridTemplateColumn.CellTemplate>
+        <DataTemplate>
+          <TextBlock Text="{Binding PickupRoute, StringFormat='Pickup: {0}'}" />
+        </DataTemplate>
+      </DataGridTemplateColumn.CellTemplate>
+    </DataGridTemplateColumn>
+    <DataGridHyperlinkColumn Header="Dispatch manifest" Width="125" TargetName="DispatchManifest"
+        SortMemberPath="ManifestUri.AbsolutePath"
+        Binding="{Binding ManifestUri, Mode=Default, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}"
+        ContentBinding="{Binding DockReference, Mode=Default}" />
+    <DataGridTextColumn Header="Count snapshot" Width="120"
+        Binding="{Binding Quantity, Mode=OneTime}" />
+    <DataGridComboBoxColumn Header="Supplier snapshot" Width="120"
+        ItemsSource="{x:Static local:SupplierChoice.Options}" DisplayMemberPath="Name" SelectedValuePath="Id"
+        SelectedValueBinding="{Binding SupplierId, Mode=OneTime}" />
+    <DataGridTextColumn Header="Count readout" Width="120" IsReadOnly="True" Binding="{Binding DoubleQuantity, Mode=Default}" />
+    <DataGridCheckBoxColumn Header="Inspection capture" CanUserSort="False" IsThreeState="True"
+        Binding="{Binding CaptureInspection, Mode=OneWayToSource, UpdateSourceTrigger=Explicit}" />
+    <DataGridComboBoxColumn Header="Supplier ID capture" CanUserSort="False"
+        ItemsSource="{x:Static local:SupplierChoice.Options}" DisplayMemberPath="Name" SelectedValuePath="Id"
+        SelectedValueBinding="{Binding CaptureSupplierId, Mode=OneWayToSource, UpdateSourceTrigger=Explicit}" />
+    <DataGridComboBoxColumn Header="Supplier object capture" CanUserSort="False"
+        ItemsSource="{x:Static local:SupplierChoice.Options}" DisplayMemberPath="Name"
+        SelectedItemBinding="{Binding CaptureSupplier, Mode=OneWayToSource, UpdateSourceTrigger=Explicit}" />
+    <DataGridComboBoxColumn Header="Route capture" CanUserSort="False"
+        ItemsSource="{x:Static local:SupplierChoice.PickupRoutes}"
+        ElementStyle="{StaticResource PickupRouteDisplay}" EditingElementStyle="{StaticResource PickupRouteEditor}"
+        TextBinding="{Binding CaptureRoute, Mode=OneWayToSource, UpdateSourceTrigger=Explicit}" />
+    <DataGridComboBoxColumn Header="Priority supplier" CanUserSort="False"
+        ItemsSource="{x:Static local:SupplierChoice.Options}" DisplayMemberPath="Name" SelectedValuePath="Id"
+        ClipboardContentBinding="{Binding SupplierId, Mode=Default, ValidatesOnExceptions=True}">
+      <DataGridComboBoxColumn.SelectedValueBinding>
+        <PriorityBinding>
+          <Binding Path="PreferredSupplierRow.SupplierId" Mode="Default" UpdateSourceTrigger="PropertyChanged" />
+          <Binding Path="SupplierId" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged" />
+        </PriorityBinding>
+      </DataGridComboBoxColumn.SelectedValueBinding>
+    </DataGridComboBoxColumn>
+    <DataGridCheckBoxColumn Header="Inspection status" IsThreeState="True" SortMemberPath="Inspected">
+      <DataGridCheckBoxColumn.Binding>
+        <MultiBinding Converter="{StaticResource InspectionStatus}" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged">
+          <Binding Path="Inspected" Mode="Default" />
+          <Binding Path="Quantity" Mode="OneWay" />
+        </MultiBinding>
+      </DataGridCheckBoxColumn.Binding>
+    </DataGridCheckBoxColumn>
+    <DataGridComboBoxColumn Header="Pickup route text" SortMemberPath="PickupRoute"
+        ItemsSource="{x:Static local:SupplierChoice.PickupRoutes}"
+        ElementStyle="{StaticResource PickupRouteDisplay}" EditingElementStyle="{StaticResource PickupRouteEditor}">
+      <DataGridComboBoxColumn.TextBinding>
+        <MultiBinding Converter="{StaticResource AggregatePickupRoute}" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged">
+          <Binding Path="PickupRoute" Mode="Default" />
+          <Binding Path="Quantity" Mode="OneWay" />
+        </MultiBinding>
+      </DataGridComboBoxColumn.TextBinding>
+    </DataGridComboBoxColumn>
+    <DataGridHyperlinkColumn Header="Validated manifest" SortMemberPath="ManifestUri.AbsolutePath"
+        ContentBinding="{Binding DockReference, Mode=Default}">
+      <DataGridHyperlinkColumn.Binding>
+        <MultiBinding Converter="{StaticResource ManifestLink}" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged">
+          <MultiBinding.Bindings>
+            <Binding Path="ManifestUri" Mode="Default" />
+            <Binding Path="DockReference" Mode="OneTime" />
+          </MultiBinding.Bindings>
+        </MultiBinding>
+      </DataGridHyperlinkColumn.Binding>
+    </DataGridHyperlinkColumn>
+    <DataGridComboBoxColumn Header="Current dispatch supplier" SortMemberPath="DispatchSupplier.Name"
+        ItemsSource="{x:Static local:SupplierChoice.Options}" DisplayMemberPath="Name">
+      <DataGridComboBoxColumn.SelectedItemBinding>
+        <MultiBinding Converter="{StaticResource AggregateSupplier}" Mode="TwoWay" UpdateSourceTrigger="PropertyChanged">
+          <Binding Path="DispatchSupplier" Mode="Default" ValidatesOnExceptions="True"
+              Converter="{StaticResource SupplierAlias}" ConverterParameter="{x:Static local:SupplierChoice.Options}" />
+          <Binding Path="Quantity" Mode="OneWay" />
+        </MultiBinding>
+      </DataGridComboBoxColumn.SelectedItemBinding>
+    </DataGridComboBoxColumn>
+  </DataGrid.Columns>
+</DataGrid>

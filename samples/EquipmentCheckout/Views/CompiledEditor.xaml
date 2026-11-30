@@ -1,0 +1,46 @@
+<UserControl x:Class="EquipmentCheckout.Views.CompiledEditor"
+             xmlns:vm="clr-namespace:EquipmentCheckout"
+             xmlns:layout="clr-namespace:EquipmentCheckout.Views"
+             x:DataType="vm:CheckoutViewModel">
+  <StackPanel>
+    <TextBlock Text="{wx:Bind EditorTitle}" Style="{StaticResource SectionTitle}" />
+    <TextBlock Text="{wx:Bind EditorHint}" Foreground="{StaticResource MutedText}" Margin="0,5,0,19" />
+
+    <Label Content="_Equipment" Target="{Binding ElementName=EquipmentField}" />
+    <TextBox x:Name="EquipmentField" MaxLength="100"
+             Text="{wx:Bind Draft.Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+
+    <Label Content="_Borrower" Target="{Binding ElementName=BorrowerField}" />
+    <TextBox x:Name="BorrowerField" MaxLength="100"
+             Text="{wx:Bind Draft.Borrower, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+
+    <Label Content="_Quantity" Target="{Binding ElementName=QuantityField}" />
+    <TextBox x:Name="QuantityField" MaxLength="5" Width="110" HorizontalAlignment="Left"
+             Text="{wx:Bind Draft.Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+    <TextBlock Text="Enter a quantity from 1 to 99." Foreground="{StaticResource ErrorText}" Margin="0,5,0,0"
+               Visibility="{Binding (Validation.HasError), ElementName=QuantityField, Converter={StaticResource BoolToVisibility}}" />
+
+    <CheckBox x:Name="ReturnedField" Content="_Returned to inventory" Margin="0,20,0,20"
+              IsChecked="{wx:Bind Draft.Returned, Mode=TwoWay}" />
+
+    <Separator Margin="0,0,0,18" />
+    <DockPanel LastChildFill="False">
+      <Button x:Name="RemoveButton" DockPanel.Dock="Left" Content="Remove" Command="{wx:Bind RemoveCommand}"
+              Visibility="{wx:Visible HasSelection}" />
+      <layout:SpacedStackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+        <Button Content="Cancel" Command="{wx:Bind CancelCommand}" />
+        <Button x:Name="SaveButton" Content="Save checkout" Command="{wx:Bind SaveCommand}">
+          <Button.Style>
+            <Style TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding (Validation.HasError), ElementName=QuantityField}" Value="True">
+                  <Setter Property="IsEnabled" Value="False" />
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </Button.Style>
+        </Button>
+      </layout:SpacedStackPanel>
+    </DockPanel>
+  </StackPanel>
+</UserControl>

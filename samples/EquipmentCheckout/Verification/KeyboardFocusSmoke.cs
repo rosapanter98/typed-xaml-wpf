@@ -1,0 +1,221 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using CommunityToolkit.Mvvm.ComponentModel;
+
+namespace EquipmentCheckout.Verification;
+
+public sealed class FocusProbeDraft(string note, int quantity) : ObservableObject
+{
+    private string currentNote = note;
+    private int currentQuantity = quantity;
+
+    public string Note { get => currentNote; set => SetProperty(ref currentNote, value); }
+    public int Quantity { get => currentQuantity; set => SetProperty(ref currentQuantity, value); }
+}
+
+public sealed class FocusProbeModel : ObservableObject
+{
+    private FocusProbeDraft draft = new("Original note", 4);
+
+    public FocusProbeDraft Draft { get => draft; set => SetProperty(ref draft, value); }
+}
+
+public partial class StockFocusProbes : UserControl
+{
+    public StockFocusProbes() => InitializeComponent();
+}
+
+public partial class CompiledFocusProbes : UserControl
+{
+    public CompiledFocusProbes() => InitializeComponent();
+}
+
+internal static class KeyboardFocusSmoke
+{
+    private const uint KeyDown = 0x0100;
+    private const uint KeyUp = 0x0101;
+    private const uint Character = 0x0102;
+    private const int TabKey = 0x09;
+
+    internal static int Run()
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Dispatcher.InvokeAsync(() =>
+        {
+            var failures = new List<string>();
+            foreach (bool stock in new[] { true, false })
+            {
+                string variant = stock ? "stock" : "compiled";
+                try
+                {
+                    Exercise(stock);
+                    Console.WriteLine($"{variant}: window-targeted Unicode text and Tab, keyboard traversal, focus veto, logical focus scope, validation, and draft replacement passed.");
+                }
+                catch (Exception error)
+                {
+                    failures.Add($"{variant}: {error}");
+                }
+            }
+
+            foreach (string failure in failures)
+                Console.Error.WriteLine(failure);
+            app.Shutdown(failures.Count == 0 ? 0 : 1);
+        });
+        return app.Run();
+    }
+
+    private static void Exercise(bool stock)
+    {
+        var model = new FocusProbeModel();
+        UserControl view = stock ? new StockFocusProbes() : new CompiledFocusProbes();
+        view.DataContext = model;
+        var note = AppSmoke.Named<TextBox>(view, "Note");
+        var quantity = AppSmoke.Named<TextBox>(view, "Quantity");
+        var next = AppSmoke.Named<Button>(view, "Next");
+        var tools = AppSmoke.Named<StackPanel>(view, "Tools");
+        var scopedButton = AppSmoke.Named<Button>(view, "ScopedButton");
+        var window = new Window { Content = view, Width = 420, Height = 260, ShowInTaskbar = false };
+        window.Show();
+
+        try
+        {
+            HeadlessWindow.Pump();
+            var handle = new WindowInteropHelper(window).Handle;
+            GiveFocus(note);
+            Require(handle != IntPtr.Zero && GetFocus() == handle, "The private window owns Win32 keyboard focus.");
+
+            ReplaceText(note, "Ready to collect");
+            Require(model.Draft.Note == "Original note", "The default trigger waits while the editor is focused.");
+
+            KeyboardFocusChangedEventHandler veto = (_, args) => args.Handled = true;
+            note.PreviewLostKeyboardFocus += veto;
+            try
+            {
+                Keyboard.Focus(quantity);
+                Require(note.IsKeyboardFocused && model.Draft.Note == "Original note",
+                    "A vetoed focus transition cannot commit the note.");
+            }
+            finally
+            {
+                note.PreviewLostKeyboardFocus -= veto;
+            }
+
+            Traverse(note, FocusNavigationDirection.Next, quantity);
+            Require(model.Draft.Note == "Ready to collect", "Forward traversal commits the edited note.");
+
+            ReplaceText(quantity, "four");
+            Require(!Validation.GetHasError(quantity) && model.Draft.Quantity == 4,
+                "Uncommitted text has no conversion error yet.");
+            Traverse(quantity, FocusNavigationDirection.Next, next);
+            Require(Validation.GetHasError(quantity) && model.Draft.Quantity == 4,
+                "Invalid text surfaces a conversion error when focus leaves.");
+            Traverse(next, FocusNavigationDirection.Previous, quantity);
+            ReplaceText(quantity, "11");
+            Traverse(quantity, FocusNavigationDirection.Next, next);
+            Require(!Validation.GetHasError(quantity) && model.Draft.Quantity == 11,
+                "Reverse traversal returns to the editor and its corrected value commits.");
+
+            GiveFocus(note);
+            ReplaceText(note, "Edit in window scope");
+            GiveFocus(scopedButton);
+            Require(!note.IsKeyboardFocused && ReferenceEquals(FocusManager.GetFocusedElement(window), note) &&
+                ReferenceEquals(FocusManager.GetFocusedElement(tools), scopedButton) && model.Draft.Note == "Ready to collect",
+                "A separate focus scope keeps the editor's logical focus and its uncommitted value.");
+            GiveFocus(note);
+            Require(note.Text == "Edit in window scope", "Returning to the original scope restores the pending editor.");
+            Traverse(note, FocusNavigationDirection.Next, quantity);
+            Require(model.Draft.Note == "Edit in window scope", "Leaving logical focus in the original scope commits the edit.");
+
+            ReplaceText(quantity, "99");
+            var retired = model.Draft;
+            model.Draft = new FocusProbeDraft("Replacement note", 7);
+            HeadlessWindow.Pump();
+            Require(quantity.IsKeyboardFocused && quantity.Text == "7", "Replacing the draft refreshes the focused editor.");
+            Traverse(quantity, FocusNavigationDirection.Next, next);
+            Require(retired.Quantity == 11 && model.Draft.Quantity == 7,
+                "Focus loss after replacement must not transfer the retired draft's uncommitted input.");
+            Traverse(next, FocusNavigationDirection.Previous, quantity);
+            ReplaceText(quantity, "13");
+            Traverse(quantity, FocusNavigationDirection.Next, next);
+            Require(retired.Quantity == 11 && model.Draft.Quantity == 13, "Only the replacement draft receives the new edit.");
+
+            Traverse(next, FocusNavigationDirection.Previous, quantity);
+            ReplaceText(quantity, "invalid");
+            Traverse(quantity, FocusNavigationDirection.Next, next);
+            Require(Validation.GetHasError(quantity), "The replacement can acquire a conversion error.");
+            var rejected = model.Draft;
+            model.Draft = new FocusProbeDraft("New record", 21);
+            HeadlessWindow.Pump();
+            Require(!Validation.GetHasError(quantity) && quantity.Text == "21" && rejected.Quantity == 13,
+                "Switching records clears the previous record's validation error and keeps its last valid value.");
+
+            GiveFocus(note);
+            note.SelectAll();
+            const string message = "Lån – 機材";
+            foreach (char character in message)
+                PostWindowInput(handle, Character, character, 1);
+            HeadlessWindow.Pump();
+            Require(note.Text == message && model.Draft.Note == "New record",
+                "Unicode window input reaches the editor and stays pending until focus leaves.");
+
+            int scanCode = (int)MapVirtualKey(TabKey, 0);
+            int keyData = 1 | (scanCode << 16);
+            PostWindowInput(handle, KeyDown, TabKey, keyData);
+            PostWindowInput(handle, KeyUp, TabKey, keyData | unchecked((int)0xc0000000));
+            HeadlessWindow.Pump();
+            Require(quantity.IsKeyboardFocused && model.Draft.Note == message,
+                "The window's Tab key messages navigate to quantity and commit the Unicode note.");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    private static void ReplaceText(TextBox editor, string value)
+    {
+        editor.SelectAll();
+        editor.SelectedText = value;
+        HeadlessWindow.Pump();
+    }
+
+    private static void GiveFocus(UIElement element)
+    {
+        Keyboard.Focus(element);
+        HeadlessWindow.Pump();
+        Require(element.IsKeyboardFocused && ReferenceEquals(Keyboard.FocusedElement, element),
+            $"WPF did not focus {((FrameworkElement)element).Name}.");
+    }
+
+    private static void Traverse(UIElement start, FocusNavigationDirection direction, FrameworkElement expected)
+    {
+        bool moved = start.MoveFocus(new TraversalRequest(direction));
+        HeadlessWindow.Pump();
+        Require(moved && expected.IsKeyboardFocused && ReferenceEquals(Keyboard.FocusedElement, expected),
+            $"{direction} traversal did not focus {expected.Name}.");
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException(message);
+    }
+
+    private static void PostWindowInput(IntPtr handle, uint message, int value, int data)
+    {
+        Require(PostMessage(handle, message, value, data), "Posting input to the private window failed.");
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessage(IntPtr handle, uint message, nint value, nint data);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint MapVirtualKey(uint code, uint mapType);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetFocus();
+}

@@ -1,0 +1,44 @@
+<UserControl x:Class="EquipmentCheckout.Verification.StockCommandProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification">
+  <UserControl.Resources>
+    <SolidColorBrush x:Key="DraftStatusBrush" x:Shared="False" Color="{Binding Draft.StatusColor}" />
+    <BooleanToVisibilityConverter x:Key="BooleanVisibility" />
+    <ControlTemplate x:Key="CheckoutAction" TargetType="{x:Type local:CheckoutActionHost}">
+      <StackPanel DataContext="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}">
+        <Button x:Name="Approve" Content="Approve"
+                Command="{Binding DataContext.SubmitCommand, RelativeSource={RelativeSource TemplatedParent}}"
+                CommandParameter="{Binding Selection}"
+                Visibility="{Binding DataContext.CanSubmitDraft, RelativeSource={RelativeSource AncestorType={x:Type local:CheckoutActionHost}}, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}" />
+      </StackPanel>
+    </ControlTemplate>
+  </UserControl.Resources>
+  <UserControl.InputBindings>
+    <KeyBinding Key="F9" Command="{Binding Draft.SubmitCommand}" CommandParameter="{Binding Selection}" />
+  </UserControl.InputBindings>
+  <StackPanel>
+    <TextBox x:Name="ShortcutInput" />
+    <Button x:Name="SubmitDraft" Content="Submit checkout"
+            Command="{Binding Draft.SubmitCommand}"
+            CommandParameter="{Binding Selection}" />
+    <Border x:Name="FirstDraft" Height="8" Background="{StaticResource DraftStatusBrush}" />
+    <Border x:Name="SecondDraft" Height="8" Background="{StaticResource DraftStatusBrush}" />
+    <StackPanel x:Name="MergedResourcesHost">
+      <StackPanel.Resources>
+        <ResourceDictionary>
+          <ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary Source="StockDraftStatusResources.xaml" />
+          </ResourceDictionary.MergedDictionaries>
+          <SolidColorBrush x:Key="InlineDraftStatusBrush" x:Shared="False" Color="{Binding Draft.StatusColor}" />
+        </ResourceDictionary>
+      </StackPanel.Resources>
+      <Border x:Name="MergedFirstDraft" Height="8" Background="{StaticResource MergedDraftStatusBrush}" />
+      <Border x:Name="MergedSecondDraft" Height="8" Background="{StaticResource MergedDraftStatusBrush}" />
+      <Border x:Name="InlineFirstDraft" Height="8" Background="{StaticResource InlineDraftStatusBrush}" />
+      <Border x:Name="InlineSecondDraft" Height="8" Background="{StaticResource InlineDraftStatusBrush}" />
+      <Border x:Name="DynamicFirstDraft" Height="8" Background="{DynamicResource MergedDraftStatusBrush}" />
+      <Border x:Name="DynamicSecondDraft" Height="8" Background="{DynamicResource MergedDraftStatusBrush}" />
+    </StackPanel>
+  </StackPanel>
+</UserControl>

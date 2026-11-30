@@ -1,0 +1,32 @@
+<UserControl x:Class="EquipmentCheckout.Verification.StockAllocationProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:wx="urn:wxsg">
+  <StackPanel x:Name="Allocation">
+    <StackPanel.BindingGroup>
+      <BindingGroup Name="allocation, draft" NotifyOnValidationError="True">
+        <BindingGroup.ValidationRules>
+          <local:AllocationRule ValidationStep="ConvertedProposedValue" />
+        </BindingGroup.ValidationRules>
+      </BindingGroup>
+    </StackPanel.BindingGroup>
+    <TextBox x:Name="Requested" Text="{Binding Requested, Mode=TwoWay, UpdateSourceTrigger=Explicit, BindingGroupName='allocation, draft'}" />
+    <StackPanel x:Name="OtherGroup">
+      <StackPanel.BindingGroup><BindingGroup /></StackPanel.BindingGroup>
+      <TextBox x:Name="Available" Text="{Binding Available, Mode=TwoWay, UpdateSourceTrigger=Explicit, BindingGroupName='allocation, draft'}" />
+      <TextBox x:Name="Ambient" Text="{Binding Available, Mode=TwoWay, UpdateSourceTrigger=Explicit, BindingGroupName=''}" />
+      <TextBox x:Name="Independent" Text="{Binding Available, Mode=TwoWay, UpdateSourceTrigger=Explicit, BindingGroupName={x:Null}}" />
+    </StackPanel>
+    <StackPanel x:Name="NestedAllocation">
+      <StackPanel.BindingGroup>
+        <BindingGroup Name="nested allocation">
+          <BindingGroup.ValidationRules>
+            <local:NestedAllocationRule ValidationStep="ConvertedProposedValue" />
+          </BindingGroup.ValidationRules>
+        </BindingGroup>
+      </StackPanel.BindingGroup>
+      <TextBox x:Name="NestedRequested" Text="{Binding RequestLine.Quantity, Mode=TwoWay, UpdateSourceTrigger=Explicit, BindingGroupName='nested allocation'}" />
+      <TextBox x:Name="NestedAvailable" Text="{Binding SupplyLine.Quantity, Mode=TwoWay, UpdateSourceTrigger=Explicit, BindingGroupName='nested allocation'}" />
+    </StackPanel>
+  </StackPanel>
+</UserControl>

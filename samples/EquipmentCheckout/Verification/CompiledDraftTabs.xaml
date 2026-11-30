@@ -1,0 +1,16 @@
+<TabControl x:Class="EquipmentCheckout.Verification.CompiledDraftTabs"
+            xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+            xmlns:local="clr-namespace:EquipmentCheckout.Verification">
+  <TabControl.ItemTemplate>
+    <DataTemplate x:DataType="local:ProbeLeaf">
+      <TextBlock Text="{wx:Bind Query}" />
+    </DataTemplate>
+  </TabControl.ItemTemplate>
+  <TabControl.ContentTemplate>
+    <DataTemplate x:DataType="local:ProbeLeaf">
+      <TextBox x:Name="Quantity"
+               Text="{wx:Bind Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=400, ValidatesOnExceptions=True, ValidatesOnNotifyDataErrors=True}" />
+    </DataTemplate>
+  </TabControl.ContentTemplate>
+</TabControl>

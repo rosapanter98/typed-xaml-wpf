@@ -1,0 +1,11 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:EquipmentCheckout.Verification">
+  <DataTemplate x:Key="DynamicDraftStatusTemplate" x:DataType="local:CommandProbeModel">
+    <Border x:Name="DraftStatus" Height="8">
+      <Border.Background>
+        <SolidColorBrush Color="{wx:Bind Draft.AlternateStatusColor}" />
+      </Border.Background>
+    </Border>
+  </DataTemplate>
+</ResourceDictionary>

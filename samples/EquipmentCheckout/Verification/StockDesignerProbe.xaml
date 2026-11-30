@@ -1,0 +1,14 @@
+<UserControl x:Class="EquipmentCheckout.Verification.StockDesignerProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+             mc:Ignorable="d"
+             d:DesignWidth="380" d:DesignHeight="180"
+             d:DataContext="{d:DesignInstance Type=local:DesignerProbeDraft, IsDesignTimeCreatable=True}">
+  <StackPanel>
+    <TextBlock Text="Checkout preview" />
+    <local:DesignerProbeReadout Variant="stock" Text="{Binding Path=Name, Mode=OneWay}" />
+  </StackPanel>
+</UserControl>

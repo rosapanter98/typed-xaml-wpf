@@ -1,0 +1,44 @@
+<UserControl x:Class="EquipmentCheckout.Verification.StockTemplateProbes"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+             >
+  <UserControl.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="/EquipmentCheckout;component/Verification/StockCards.xaml" />
+      </ResourceDictionary.MergedDictionaries>
+      <local:CheckoutCardSelector x:Key="CheckoutCardSelector" />
+    </ResourceDictionary>
+  </UserControl.Resources>
+  <StackPanel>
+    <Button x:Name="First" DataContext="{Binding Left}">
+      <Button.Template>
+        <ControlTemplate TargetType="Button">
+          <TextBox x:Name="TemplateEditor" Text="{Binding Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        </ControlTemplate>
+      </Button.Template>
+    </Button>
+    <Button x:Name="Second" DataContext="{Binding Right}" />
+    <ContentPresenter x:Name="Presenter" Content="{Binding Left}">
+      <ContentPresenter.ContentTemplate>
+        <DataTemplate>
+          <TextBox x:Name="DataEditor" Text="{Binding Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        </DataTemplate>
+      </ContentPresenter.ContentTemplate>
+    </ContentPresenter>
+    <StackPanel DataContext="{Binding Selection}">
+      <TextBox x:Name="InterfaceEditor" Text="{Binding Path=(local:IDraftState.event), Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+    </StackPanel>
+    <ContentPresenter x:Name="ResourcePresenter" Content="{Binding Left}" ContentTemplate="{StaticResource CheckoutCard}" />
+    <ContentPresenter x:Name="SelectedCard" Content="{Binding Left}"
+                      ContentTemplateSelector="{DynamicResource CheckoutCardSelector}" />
+    <ContentPresenter x:Name="AlternateSelectedCard" Content="{Binding Left}"
+                      ContentTemplateSelector="{DynamicResource CheckoutCardSelector}">
+      <ContentPresenter.Resources>
+        <DataTemplate x:Key="ReviewCheckoutCard">
+          <TextBox x:Name="SelectedDraftEditor" Text="{Binding Query, Mode=TwoWay, UpdateSourceTrigger=Explicit}" />
+        </DataTemplate>
+      </ContentPresenter.Resources>
+    </ContentPresenter>
+  </StackPanel>
+</UserControl>

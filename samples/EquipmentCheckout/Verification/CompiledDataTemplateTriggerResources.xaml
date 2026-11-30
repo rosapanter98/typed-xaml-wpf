@@ -1,0 +1,29 @@
+<ResourceDictionary
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+             xmlns:wx="urn:wxsg">
+  <local:DispatchReadyConverter x:Key="DispatchReady" />
+    <DataTemplate x:Key="MergedCard" x:DataType="local:DispatchTriggerDraft">
+      <TextBlock x:Name="Card" Text="Checkout item" ToolTip="Available" />
+      <DataTemplate.Triggers>
+        <DataTrigger Binding="{wx:Bind Line.Status}" Value="Hold">
+          <Setter TargetName="Card" Property="ToolTip" Value="Held" />
+        </DataTrigger>
+        <MultiDataTrigger>
+          <MultiDataTrigger.Conditions>
+            <Condition Binding="{wx:Expression 'Status == &quot;Open&quot;'}" Value="True" />
+            <Condition Value="True">
+              <Condition.Binding>
+                <MultiBinding Mode="OneWay" Converter="{StaticResource DispatchReady}">
+                  <wx:Bind Path="Line.Quantity" />
+                  <Binding Path="Approved" />
+                </MultiBinding>
+              </Condition.Binding>
+            </Condition>
+          </MultiDataTrigger.Conditions>
+          <Setter TargetName="Card" Property="Tag" Value="Ready" />
+        </MultiDataTrigger>
+      </DataTemplate.Triggers>
+    </DataTemplate>
+</ResourceDictionary>

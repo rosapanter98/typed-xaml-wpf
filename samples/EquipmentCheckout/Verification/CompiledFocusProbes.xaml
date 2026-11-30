@@ -1,0 +1,14 @@
+<UserControl x:Class="EquipmentCheckout.Verification.CompiledFocusProbes"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification" x:DataType="local:FocusProbeModel">
+  <StackPanel Margin="18">
+    <TextBox x:Name="Note" Text="{wx:Bind Draft.Note, Mode=TwoWay}" />
+    <TextBox x:Name="Quantity"
+             Text="{wx:Bind Draft.Quantity, Mode=TwoWay, UpdateSourceTrigger=LostFocus, ValidatesOnExceptions=True}" />
+    <Button x:Name="Next" Content="Review checkout" />
+    <StackPanel x:Name="Tools" FocusManager.IsFocusScope="True">
+      <Button x:Name="ScopedButton" Content="Checkout tools" />
+    </StackPanel>
+  </StackPanel>
+</UserControl>

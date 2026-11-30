@@ -1,0 +1,30 @@
+<ResourceDictionary
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+             xmlns:wx="urn:wxsg">
+  <local:DispatchReadyConverter x:Key="DispatchReady" />
+    <ControlTemplate x:Key="MergedCard" TargetType="Button">
+      <TextBlock x:Name="Card" Text="{TemplateBinding Content}" ToolTip="Available" />
+      <ControlTemplate.Triggers>
+        <DataTrigger Binding="{Binding Line.Status}" Value="Hold">
+          <Setter TargetName="Card" Property="ToolTip" Value="Held" />
+        </DataTrigger>
+        <MultiDataTrigger>
+          <MultiDataTrigger.Conditions>
+            <Condition Binding="{Binding Status}" Value="Open" />
+            <Condition Binding="{Binding Path=Tag, RelativeSource={RelativeSource Self}}" Value="Open" />
+            <Condition Value="True">
+              <Condition.Binding>
+                <MultiBinding Mode="OneWay" Converter="{StaticResource DispatchReady}">
+                  <Binding Path="Line.Quantity" />
+                  <Binding Path="Approved" />
+                </MultiBinding>
+              </Condition.Binding>
+            </Condition>
+          </MultiDataTrigger.Conditions>
+          <Setter TargetName="Card" Property="Tag" Value="Ready" />
+        </MultiDataTrigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate>
+</ResourceDictionary>

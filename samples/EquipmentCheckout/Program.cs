@@ -1,0 +1,159 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Threading;
+using EquipmentCheckout.Data;
+using EquipmentCheckout.Verification;
+using EquipmentCheckout.Views;
+
+namespace EquipmentCheckout;
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        if (args is ["--verify-popups" or "--verify-keyboard-focus"] or ["--verify-composition", "stock" or "compiled" or "stock-delayed" or "compiled-delayed"])
+        {
+            if (!CheckoutProbeDesktop.IsPrivate())
+            {
+                Console.Error.WriteLine("Use Test-CheckoutPopups.ps1 to run this probe on a private desktop.");
+                return 2;
+            }
+
+            return args[0] switch
+            {
+                "--verify-popups" => PopupLifecycleSmoke.Run(),
+                "--verify-keyboard-focus" => KeyboardFocusSmoke.Run(),
+                _ => TsfCheckoutSmoke.Run(args[1].StartsWith("stock", StringComparison.Ordinal), args[1].EndsWith("-delayed", StringComparison.Ordinal))
+            };
+        }
+
+        if (args is ["--verify-supplier-columns"] or ["--verify-supplier-columns", "stock"])
+        {
+            _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            SupplierColumnSmoke.Run(stockOnly: args.Length == 2);
+            return 0;
+        }
+
+        if (args is ["--verify-default-binding"] or ["--verify-default-binding", "stock"])
+        {
+            _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            CheckoutDefaultSmoke.Run(stockOnly: args.Length == 2);
+            return 0;
+        }
+
+        if (args is ["--verify-capture"] or ["--verify-capture", "stock"])
+        {
+            _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            CheckoutCaptureSmoke.Run(stockOnly: args.Length == 2);
+            return 0;
+        }
+
+        if (args is ["--verify-allocation"])
+        {
+            _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            CheckoutAllocationSmoke.Run();
+            return 0;
+        }
+
+        if (args is ["--verify-grid" or "--verify-async-supplier" or "--verify-templates"]
+            or ["--verify-grid" or "--verify-async-supplier" or "--verify-templates", "stock"])
+        {
+            var verificationApp = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            verificationApp.Dispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    if (args[0] == "--verify-grid")
+                        await GridEditSmoke.RunAsync(stockOnly: args.Length == 2);
+                    else if (args[0] == "--verify-templates")
+                        await TemplateLifecycleSmoke.RunAsync(stockOnly: args.Length == 2);
+                    else
+                        await CheckoutAsyncSupplierSmoke.RunAsync(stockOnly: args.Length == 2);
+                    verificationApp.Shutdown(0);
+                }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine(error);
+                    verificationApp.Shutdown(1);
+                }
+            });
+            return verificationApp.Run();
+        }
+
+        string? connection = Environment.GetEnvironmentVariable("CHECKOUT_MYSQL");
+        if (string.IsNullOrWhiteSpace(connection))
+        {
+            Console.Error.WriteLine("Set CHECKOUT_MYSQL to the connection string for the demo database.");
+            return 2;
+        }
+
+        var repository = new CheckoutRepository(connection);
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/EquipmentCheckout;component/Views/Theme.xaml", UriKind.Relative)
+        });
+
+        app.Dispatcher.InvokeAsync(async () =>
+        {
+            try
+            {
+                await repository.InitializeAsync();
+                if (args is ["--verify", var output])
+                {
+                    await AppSmoke.RunAsync(repository, Path.GetFullPath(output));
+                    await BusyWriteSmoke.RunAsync(repository, connection, Path.GetFullPath(output));
+                    await BindingSmoke.RunAsync();
+                    CheckoutCaptureSmoke.Run();
+                    CheckoutDefaultSmoke.Run();
+                    await BindingLifetimeSmoke.RunAsync();
+                    await GridEditSmoke.RunAsync();
+                    RowDetailsSmoke.Run();
+                    CheckoutGridViewSmoke.Run();
+                    SupplierColumnSmoke.Run();
+                    await TemplateLifecycleSmoke.RunAsync();
+                    TriggerLifecycleSmoke.Run();
+                    StyleBindingCollectionSmoke.Run();
+                    DataTemplateTriggerSmoke.Run();
+                    ControlTemplateTriggerSmoke.Run();
+                    QuantityRangeSmoke.Run();
+                    await NavigationJournalSmoke.RunAsync();
+                    await DraftTabsSmoke.RunAsync();
+                    CheckoutTreeSmoke.Run();
+                    CheckoutDesignerProbe.VerifyRuntime();
+                    CheckoutCommandSmoke.Run();
+                    CheckoutCollectionViewSmoke.Run();
+                    CheckoutAllocationSmoke.Run();
+                    CheckoutDistanceSmoke.Run();
+                    CheckoutMultiSmoke.Run();
+                    await CheckoutAsyncSupplierSmoke.RunAsync();
+                    app.Shutdown(0);
+                    return;
+                }
+
+                var model = new CheckoutViewModel(repository);
+                await model.LoadAsync();
+                var window = new Window
+                {
+                    Title = "Equipment checkout",
+                    Width = 1180,
+                    Height = 750,
+                    MinWidth = 900,
+                    MinHeight = 610,
+                    WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                    Content = new Dashboard(args.Contains("--stock", StringComparer.Ordinal)) { DataContext = model }
+                };
+                app.MainWindow = window;
+                app.ShutdownMode = ShutdownMode.OnMainWindowClose;
+                window.Show();
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                app.Shutdown(1);
+            }
+        });
+        return app.Run();
+    }
+}

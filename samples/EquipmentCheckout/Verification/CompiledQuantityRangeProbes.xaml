@@ -1,0 +1,12 @@
+<UserControl x:Class="EquipmentCheckout.Verification.CompiledQuantityRangeProbes"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification" x:DataType="local:QuantityRangeProbeModel">
+  <StackPanel Margin="18">
+    <Slider x:Name="QuantitySlider" Minimum="1" Maximum="{wx:Bind Available, Mode=OneWay}"
+            SmallChange="1" TickFrequency="1" IsSnapToTickEnabled="True"
+            Value="{wx:Bind Draft.Number, Mode=TwoWay}" />
+    <TextBox x:Name="QuantityEditor"
+             Text="{wx:Bind Draft.Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+  </StackPanel>
+</UserControl>

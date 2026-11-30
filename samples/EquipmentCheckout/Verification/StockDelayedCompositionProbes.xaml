@@ -1,0 +1,6 @@
+<UserControl x:Class="EquipmentCheckout.Verification.StockDelayedCompositionProbes"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <TextBox x:Name="DelayedCompositionField"
+           Text="{Binding Leaf.Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=350}" />
+</UserControl>

@@ -1,0 +1,33 @@
+<UserControl x:Class="EquipmentCheckout.Verification.CompiledPopupProbes"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification" x:DataType="local:PopupProbeModel">
+  <StackPanel Margin="18">
+    <Button x:Name="First" Content="First checkout" DataContext="{Binding First}">
+      <Button.ContextMenu>
+        <ContextMenu x:Name="CheckoutMenu" StaysOpen="True" Placement="Bottom" IsOpen="{wx:Bind MenuOpen, Mode=TwoWay}"
+                     DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}" x:DataType="local:PopupProbeDraft">
+          <MenuItem x:Name="MenuCheck" Header="{wx:Bind Label}" IsCheckable="True" StaysOpenOnClick="True"
+                    IsChecked="{wx:Bind Returned, Mode=TwoWay}" />
+          <MenuItem Header="{wx:Expression Element.IsChecked, ElementName=MenuCheck, FallbackValue=missing}" />
+          <MenuItem Header="{wx:Expression Element.IsChecked, ElementName=OutsideCheck, FallbackValue=missing}" />
+        </ContextMenu>
+      </Button.ContextMenu>
+    </Button>
+    <Button x:Name="Second" Content="Second checkout" DataContext="{Binding Second}" />
+    <CheckBox x:Name="OutsideCheck" Content="Receipt required" IsChecked="True" />
+    <TextBlock x:Name="InsideStatus" Text="{wx:Expression Element.IsChecked, ElementName=InsideCheck, FallbackValue=missing}" />
+    <Popup x:Name="QuantityPopup" Placement="Right" PlacementTarget="{Binding ElementName=First}" StaysOpen="True" IsOpen="{wx:Bind PopupOpen, Mode=TwoWay}"
+           DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}" x:DataType="local:PopupProbeDraft">
+      <Border Background="White" Padding="8">
+        <StackPanel>
+          <TextBox x:Name="Quantity" MinWidth="90"
+                   Text="{wx:Bind Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+          <CheckBox x:Name="InsideCheck" Content="Include note" IsChecked="True" />
+          <TextBlock x:Name="OutsideStatus" Text="{wx:Expression Element.IsChecked, ElementName=OutsideCheck, FallbackValue=missing}" />
+          <TextBlock x:Name="PeerStatus" Text="{wx:Expression Element.IsChecked, ElementName=InsideCheck, FallbackValue=missing}" />
+        </StackPanel>
+      </Border>
+    </Popup>
+  </StackPanel>
+</UserControl>

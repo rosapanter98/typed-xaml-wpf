@@ -81,6 +81,8 @@ Build the project. The toolkit generates the observable properties and
 `ClearCommand`. Typed XAML checks the generated members during the build,
 and the relational pattern updates the message when `ItemCount` changes.
 
+The [Equipment Checkout sample](https://github.com/rosapanter98/typed-xaml-wpf/tree/main/samples/EquipmentCheckout) runs the same loan workflow with stock WPF and Typed XAML editors.
+
 [More XAML examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
 [Contributor guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md) ·
 [SourceGen compatibility](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SourceGen.md)

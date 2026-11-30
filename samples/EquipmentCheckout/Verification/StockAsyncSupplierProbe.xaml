@@ -1,0 +1,34 @@
+<UserControl x:Class="EquipmentCheckout.Verification.StockAsyncSupplierProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+             xmlns:wx="urn:wxsg">
+  <StackPanel>
+    <TextBlock x:Name="Supplier">
+      <TextBlock.Text>
+        <PriorityBinding>
+          <Binding Path="Warehouse" IsAsync="True" />
+          <Binding Path="Depot" Mode="OneWay" />
+        </PriorityBinding>
+      </TextBlock.Text>
+    </TextBlock>
+    <TextBlock x:Name="DirectSupplier" Text="{Binding Warehouse, IsAsync=True, FallbackValue=Checking supplier}" />
+    <TextBox x:Name="ContactEditor" Text="{Binding Contact, Mode=TwoWay, UpdateSourceTrigger=Explicit, IsAsync=True}" />
+    <CheckBox x:Name="Inspection" Content="Inspection cleared">
+      <CheckBox.IsChecked>
+        <PriorityBinding>
+          <Binding Path="WarehouseInspection.Cleared" Mode="Default" UpdateSourceTrigger="Explicit" />
+          <Binding Path="DepotInspection.Cleared" Mode="Default" />
+        </PriorityBinding>
+      </CheckBox.IsChecked>
+    </CheckBox>
+    <CheckBox x:Name="DelayedInspection" Content="Delayed inspection">
+      <CheckBox.IsChecked>
+        <PriorityBinding>
+          <Binding Path="WarehouseInspection.Cleared" Mode="Default" UpdateSourceTrigger="PropertyChanged" Delay="300" />
+          <Binding Path="DepotInspection.Cleared" Mode="Default" UpdateSourceTrigger="PropertyChanged" Delay="300" />
+        </PriorityBinding>
+      </CheckBox.IsChecked>
+    </CheckBox>
+  </StackPanel>
+</UserControl>

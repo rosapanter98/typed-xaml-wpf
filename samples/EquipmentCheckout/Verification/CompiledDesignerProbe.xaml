@@ -1,0 +1,14 @@
+<UserControl x:Class="EquipmentCheckout.Verification.CompiledDesignerProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+             xmlns:wx="urn:wxsg" mc:Ignorable="d wxc" xmlns:wxc="urn:wxsg:scope" wxc:DataType="local:DesignerProbeDraft"
+             d:DesignWidth="380" d:DesignHeight="180"
+             d:DataContext="{d:DesignInstance Type=local:DesignerProbeDraft, IsDesignTimeCreatable=True}">
+  <StackPanel>
+    <TextBlock Text="Checkout preview" />
+    <local:DesignerProbeReadout Variant="compiled" Text="{wx:Bind Path=Name, Mode=OneWay}" />
+  </StackPanel>
+</UserControl>

@@ -1,0 +1,33 @@
+<UserControl x:Class="EquipmentCheckout.Verification.StockPopupProbes"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification">
+  <StackPanel Margin="18">
+    <Button x:Name="First" Content="First checkout" DataContext="{Binding First}">
+      <Button.ContextMenu>
+        <ContextMenu x:Name="CheckoutMenu" StaysOpen="True" Placement="Bottom" IsOpen="{Binding MenuOpen, Mode=TwoWay}"
+                     DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+          <MenuItem x:Name="MenuCheck" Header="{Binding Label}" IsCheckable="True" StaysOpenOnClick="True"
+                    IsChecked="{Binding Returned, Mode=TwoWay}" />
+          <MenuItem Header="{Binding IsChecked, ElementName=MenuCheck, FallbackValue=missing}" />
+          <MenuItem Header="{Binding IsChecked, ElementName=OutsideCheck, FallbackValue=missing}" />
+        </ContextMenu>
+      </Button.ContextMenu>
+    </Button>
+    <Button x:Name="Second" Content="Second checkout" DataContext="{Binding Second}" />
+    <CheckBox x:Name="OutsideCheck" Content="Receipt required" IsChecked="True" />
+    <TextBlock x:Name="InsideStatus" Text="{Binding IsChecked, ElementName=InsideCheck, FallbackValue=missing}" />
+    <Popup x:Name="QuantityPopup" Placement="Right" PlacementTarget="{Binding ElementName=First}" StaysOpen="True" IsOpen="{Binding PopupOpen, Mode=TwoWay}"
+           DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+      <Border Background="White" Padding="8">
+        <StackPanel>
+          <TextBox x:Name="Quantity" MinWidth="90"
+                   Text="{Binding Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+          <CheckBox x:Name="InsideCheck" Content="Include note" IsChecked="True" />
+          <TextBlock x:Name="OutsideStatus" Text="{Binding IsChecked, ElementName=OutsideCheck, FallbackValue=missing}" />
+          <TextBlock x:Name="PeerStatus" Text="{Binding IsChecked, ElementName=InsideCheck, FallbackValue=missing}" />
+        </StackPanel>
+      </Border>
+    </Popup>
+  </StackPanel>
+</UserControl>

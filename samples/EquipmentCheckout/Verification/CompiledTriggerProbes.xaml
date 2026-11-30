@@ -1,0 +1,29 @@
+<UserControl x:Class="EquipmentCheckout.Verification.CompiledTriggerProbes"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification">
+  <UserControl.Resources>
+    <Style x:Key="CheckoutStatus" TargetType="Button" x:DataType="local:ProbeModel">
+      <Setter Property="Content" Value="Waiting for checkout" />
+      <Setter Property="ToolTip" Value="Enter a quantity" />
+      <Style.Triggers>
+        <DataTrigger Binding="{wx:Bind Leaf.Number, FallbackValue=missing}" Value="missing">
+          <Setter Property="ToolTip" Value="No draft selected" />
+        </DataTrigger>
+        <DataTrigger Binding="{wx:Bind Leaf.Number}" Value="10">
+          <Setter Property="ToolTip" Value="Batch quantity" />
+        </DataTrigger>
+        <DataTrigger Binding="{wx:Expression 'Flag == true &amp;&amp; Leaf?.Number == 10'}" Value="True">
+          <Setter Property="Content" Value="Ready for collection" />
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="PrimaryCheckoutStatus" TargetType="Button" BasedOn="{StaticResource CheckoutStatus}">
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+  </UserControl.Resources>
+  <StackPanel>
+    <Button x:Name="Primary" Style="{StaticResource PrimaryCheckoutStatus}" />
+    <Button x:Name="Secondary" Style="{StaticResource CheckoutStatus}" />
+  </StackPanel>
+</UserControl>

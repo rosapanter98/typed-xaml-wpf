@@ -1,0 +1,84 @@
+<UserControl x:Class="EquipmentCheckout.Views.Dashboard"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontFamily="Segoe UI" FontSize="15" Foreground="{StaticResource MainText}"
+             Background="{StaticResource CanvasBrush}">
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+    <Border Background="{StaticResource HeaderBrush}" Padding="36,27">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <StackPanel VerticalAlignment="Center" Margin="0,0,20,0">
+          <TextBlock Text="Equipment checkout" Foreground="White" FontSize="35" FontWeight="SemiBold" />
+          <TextBlock Text="Track loans, edit checkout details, and record returns." Foreground="{StaticResource HeaderMutedText}"
+                     FontSize="16" Margin="0,8,0,0" />
+        </StackPanel>
+        <StackPanel Grid.Column="1" Orientation="Horizontal">
+          <Border Background="{StaticResource HeaderMetricBrush}" CornerRadius="8" Padding="18,9" MinWidth="118" Margin="0,0,10,0">
+            <StackPanel>
+              <TextBlock Text="On loan" Foreground="{StaticResource HeaderMutedText}" />
+              <TextBlock Text="{Binding OnLoanCount}" Foreground="White" FontSize="27" FontWeight="SemiBold" />
+            </StackPanel>
+          </Border>
+          <Border Background="{StaticResource HeaderMetricBrush}" CornerRadius="8" Padding="18,9" MinWidth="118">
+            <StackPanel>
+              <TextBlock Text="Returned" Foreground="{StaticResource HeaderMutedText}" />
+              <TextBlock Text="{Binding ReturnedCount}" Foreground="White" FontSize="27" FontWeight="SemiBold" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </Grid>
+    </Border>
+    <Grid Grid.Row="1" Margin="36,26,36,0" IsEnabled="{Binding CanEdit}">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="1.13*" />
+        <ColumnDefinition Width="22" />
+        <ColumnDefinition />
+      </Grid.ColumnDefinitions>
+      <Border Style="{StaticResource SurfacePanel}">
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="0,0,0,20">
+            <Button DockPanel.Dock="Right" Content="New checkout" Command="{Binding NewCheckoutCommand}" />
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock Text="Checkout log" Style="{StaticResource SectionTitle}" />
+              <TextBlock Text="Select a checkout to edit" Foreground="{StaticResource MutedText}" Margin="0,4,0,0" />
+            </StackPanel>
+          </DockPanel>
+          <ListBox x:Name="CheckoutList" ItemsSource="{Binding Checkouts}" SelectedItem="{Binding Selection, Mode=TwoWay}"
+                   AutomationProperties.Name="Checkout log" Background="Transparent" BorderThickness="0"
+                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" ItemContainerStyle="{StaticResource CheckoutListItem}">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                  <StackPanel Margin="0,0,10,0">
+                    <TextBlock Text="{Binding Equipment}" FontWeight="SemiBold" FontSize="16" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding Borrower}" Foreground="{StaticResource MutedText}" Margin="0,5,0,0" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+                    <TextBlock Text="{Binding Status}" Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" TextAlignment="Right" />
+                    <TextBlock Text="{Binding QuantityLabel}" Foreground="{StaticResource MutedText}" TextAlignment="Right" Margin="0,4,0,0" />
+                  </StackPanel>
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+      </Border>
+      <Border Grid.Column="2" Style="{StaticResource SurfacePanel}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <ContentControl x:Name="EditorHost" />
+        </ScrollViewer>
+      </Border>
+    </Grid>
+    <TextBlock Grid.Row="2" Text="{Binding Status}" Foreground="{StaticResource MutedText}" Margin="36,14,36,16"
+               AutomationProperties.LiveSetting="Polite" />
+  </Grid>
+</UserControl>

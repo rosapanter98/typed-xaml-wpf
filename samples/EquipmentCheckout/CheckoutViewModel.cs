@@ -1,0 +1,192 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using EquipmentCheckout.Data;
+
+namespace EquipmentCheckout;
+
+public sealed class CheckoutDraft : ObservableObject
+{
+    private string equipment = "";
+    private string borrower = "";
+    private int quantity = 1;
+    private bool returned;
+
+    public string Equipment { get => equipment; set => SetProperty(ref equipment, value); }
+    public string Borrower { get => borrower; set => SetProperty(ref borrower, value); }
+    public bool Returned { get => returned; set => SetProperty(ref returned, value); }
+
+    public int Quantity
+    {
+        get => quantity;
+        set
+        {
+            if (value is < 1 or > 99)
+                throw new ArgumentOutOfRangeException(nameof(value), "Enter a quantity from 1 to 99.");
+            SetProperty(ref quantity, value);
+        }
+    }
+
+    internal static CheckoutDraft From(Checkout? checkout)
+        => checkout is null ? new() : new()
+        {
+            Equipment = checkout.Equipment,
+            Borrower = checkout.Borrower,
+            Quantity = checkout.Quantity,
+            Returned = checkout.Returned
+        };
+}
+
+public sealed partial class CheckoutViewModel : ObservableObject
+{
+    private readonly CheckoutRepository repository;
+    private Checkout? selection;
+    private CheckoutDraft draft = new();
+    private bool isBusy;
+
+    [ObservableProperty]
+    private string status = "Ready";
+
+    public ObservableCollection<Checkout> Checkouts { get; } = [];
+
+    internal CheckoutViewModel(CheckoutRepository repository)
+    {
+        this.repository = repository;
+        draft.PropertyChanged += OnDraftChanged;
+    }
+
+    public Checkout? Selection
+    {
+        get => selection;
+        set
+        {
+            if (SetProperty(ref selection, value))
+                ResetDraft();
+        }
+    }
+
+    public CheckoutDraft Draft => draft;
+    public bool HasSelection => Selection is not null;
+    public string EditorTitle => HasSelection ? "Edit checkout" : "New checkout";
+    public string EditorHint => HasSelection ? $"Checkout #{Selection!.Id:D3}" : "Add a record to the equipment log";
+    public int OnLoanCount => Checkouts.Count(row => !row.Returned);
+    public int ReturnedCount => Checkouts.Count(row => row.Returned);
+    public bool CanEdit => !IsBusy;
+
+    public bool IsBusy
+    {
+        get => isBusy;
+        private set
+        {
+            if (SetProperty(ref isBusy, value))
+            {
+                OnPropertyChanged(nameof(CanEdit));
+                RefreshCommands();
+            }
+        }
+    }
+
+    private void ResetDraft()
+    {
+        draft.PropertyChanged -= OnDraftChanged;
+        draft = CheckoutDraft.From(Selection);
+        draft.PropertyChanged += OnDraftChanged;
+        OnPropertyChanged(nameof(Draft));
+        OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(EditorTitle));
+        OnPropertyChanged(nameof(EditorHint));
+        RefreshCommands();
+    }
+
+    private void OnDraftChanged(object? sender, PropertyChangedEventArgs args)
+        => SaveCommand.NotifyCanExecuteChanged();
+
+    private void RefreshCommands()
+    {
+        SaveCommand.NotifyCanExecuteChanged();
+        RemoveCommand.NotifyCanExecuteChanged();
+        NewCheckoutCommand.NotifyCanExecuteChanged();
+        CancelCommand.NotifyCanExecuteChanged();
+    }
+
+    internal async Task LoadAsync(int? selectedId = null)
+    {
+        var rows = await repository.ListAsync();
+        Checkouts.Clear();
+        foreach (var row in rows)
+            Checkouts.Add(row);
+
+        Selection = rows.FirstOrDefault(row => row.Id == selectedId) ?? rows.FirstOrDefault();
+        OnPropertyChanged(nameof(OnLoanCount));
+        OnPropertyChanged(nameof(ReturnedCount));
+    }
+
+    private bool CanRemove() => CanEdit && HasSelection;
+    private bool CanSave() => CanEdit &&
+        Draft.Equipment.Trim().Length is > 0 and <= 100 &&
+        Draft.Borrower.Trim().Length is > 0 and <= 100;
+
+    [RelayCommand(CanExecute = nameof(CanEdit))]
+    private void NewCheckout()
+    {
+        if (Selection is null)
+            ResetDraft();
+        else
+            Selection = null;
+
+        Status = "New draft";
+    }
+
+    [RelayCommand(CanExecute = nameof(CanEdit))]
+    private void Cancel()
+    {
+        ResetDraft();
+        Status = "Draft discarded";
+    }
+
+    [RelayCommand(CanExecute = nameof(CanSave))]
+    private async Task SaveAsync()
+    {
+        var checkout = new Checkout(Selection?.Id ?? 0, Draft.Equipment.Trim(), Draft.Borrower.Trim(),
+            Draft.Quantity, Draft.Returned);
+        IsBusy = true;
+        Status = "Saving checkout…";
+        try
+        {
+            int id = await repository.SaveAsync(checkout);
+            await LoadAsync(id);
+            Status = "Checkout saved";
+        }
+        catch (Exception error)
+        {
+            Status = "Save failed. " + error.GetBaseException().Message;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanRemove))]
+    private async Task RemoveAsync()
+    {
+        int id = Selection!.Id;
+        IsBusy = true;
+        Status = "Removing checkout…";
+        try
+        {
+            await repository.RemoveAsync(id);
+            await LoadAsync();
+            Status = "Checkout removed";
+        }
+        catch (Exception error)
+        {
+            Status = "Remove failed. " + error.GetBaseException().Message;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+}

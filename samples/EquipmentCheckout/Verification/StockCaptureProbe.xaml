@@ -1,0 +1,14 @@
+<UserControl x:Class="EquipmentCheckout.Verification.StockCaptureProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:wx="urn:wxsg">
+  <StackPanel>
+    <TextBox x:Name="DispatchNote" Text="{Binding Notes.Remark, Mode=OneWayToSource, UpdateSourceTrigger=Explicit, ValidatesOnExceptions=True}" />
+    <TextBox x:Name="Scanner" Text="{Binding Notes.Scanner, Mode=OneWayToSource, UpdateSourceTrigger=PropertyChanged}" />
+    <TextBox x:Name="DockCode" Text="{Binding Notes.DockCode, Mode=OneWayToSource, UpdateSourceTrigger=Explicit, ValidatesOnExceptions=True}" />
+    <StackPanel x:Name="ReceiptDraft" >
+      <TextBox x:Name="ReceiptNumber" Text="{Binding Number, Mode=OneWayToSource, UpdateSourceTrigger=PropertyChanged}" />
+      <TextBox x:Name="ReceiptTicket" Text="{Binding Record.Ticket, Mode=OneWayToSource, UpdateSourceTrigger=Explicit, ValidatesOnExceptions=True}" />
+    </StackPanel>
+  </StackPanel>
+</UserControl>

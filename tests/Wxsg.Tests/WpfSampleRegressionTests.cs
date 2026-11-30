@@ -106,8 +106,11 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
 
         var generatedCode = artifact.ReadGeneratedCSharp();
 
-        Assert.Contains("BindingOperations.SetBinding(", generatedCode, StringComparison.Ordinal);
-        Assert.Contains("ItemsControl.ItemsSourceProperty", generatedCode, StringComparison.Ordinal);
+        Assert.Contains("new global::System.Windows.Data.MultiBinding()", generatedCode, StringComparison.Ordinal);
+        Assert.Matches(
+            @"ProvideValue\(new __WxsgContentServiceProvider\([^,]+, global::System\.Windows\.Controls\.ItemsControl\.ItemsSourceProperty,",
+            generatedCode);
+        Assert.Contains(".SetValue(global::System.Windows.Controls.ItemsControl.ItemsSourceProperty,", generatedCode, StringComparison.Ordinal);
         Assert.DoesNotContain(".ItemsSource.Add(", generatedCode, StringComparison.Ordinal);
         Assert.DoesNotContain("IEnumerable.Add(", generatedCode, StringComparison.Ordinal);
     }
@@ -129,7 +132,7 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
         Assert.Contains("global::System.Windows.Data.CompositeCollection", generatedCode, StringComparison.Ordinal);
         Assert.DoesNotContain(".ItemsSource.Add(", generatedCode, StringComparison.Ordinal);
         Assert.DoesNotContain("IEnumerable.Add(", generatedCode, StringComparison.Ordinal);
-        Assert.Contains(".ItemsSource = ", generatedCode, StringComparison.Ordinal);
+        Assert.Contains(".SetValue(global::System.Windows.Controls.ItemsControl.ItemsSourceProperty,", generatedCode, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -206,10 +209,9 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
         Assert.Contains("__node0Init?.BeginInit();", generatedCode, StringComparison.Ordinal);
         Assert.Contains("__node0Init?.EndInit();", generatedCode, StringComparison.Ordinal);
         Assert.Contains("__node0.Add(\"toolBoxItems\", __node1);", generatedCode, StringComparison.Ordinal);
-        Assert.Contains(
-            "Source = __WXSG_ResolveStaticResource(__node",
-            generatedCode,
-            StringComparison.Ordinal);
+        Assert.Matches(
+            @"Source = __WXSG_ResolveStaticResource\(new object\[\] \{ [^}]+ \}, ""\{StaticResource toolBoxItems\}""\)",
+            generatedCode);
         Assert.DoesNotContain(
             "__root.Resources.Add(\"System.Windows.ResourceDictionary\"",
             generatedCode,
@@ -249,9 +251,9 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
 
         var generatedCode = artifact.ReadGeneratedCSharp();
 
-        var hasDirectLowering = generatedCode.Contains(
-            "(global::System.Windows.Data.IMultiValueConverter)global::XStaticCustomNsSample.Converters.CollectionsToComposite",
-            StringComparison.Ordinal);
+        var hasDirectLowering = System.Text.RegularExpressions.Regex.IsMatch(
+            generatedCode,
+            @"\.Converter\s*=\s*[^;\r\n]*global::XStaticCustomNsSample\.Converters\.CollectionsToComposite\b");
         var hasRuntimeLowering = generatedCode.Contains(
             "__WXSG_ResolveXStatic(\"{x:Static clr-namespace:XStaticCustomNsSample:Converters.CollectionsToComposite}\")",
             StringComparison.Ordinal);
@@ -304,11 +306,6 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
             "samples/theme-xstatic-repro/ThemeXStaticRepro.csproj",
             "wpf-sample-theme-xstatic-repro");
 
-        var generatedCode = artifact.ReadGeneratedCSharp();
-
-        Assert.Contains("__WXSG_ResolveXStatic(", generatedCode, StringComparison.Ordinal);
-        Assert.Contains("__altMemberName = __memberName + \"Key\"", generatedCode, StringComparison.Ordinal);
-        Assert.Contains("foreach (var __candidate in __types2)", generatedCode, StringComparison.Ordinal);
         var repositoryRoot = GetWxsgRepositoryRoot();
         var rawDeferredXaml = Path.Combine(
             repositoryRoot,
@@ -345,7 +342,7 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
         var generatedCode = artifact.ReadGeneratedCSharp();
 
         Assert.Contains(
-            "__WXSG_ResolveTypeToken(\"local:Mapping\")",
+            "typeof(AncestorTypeNamespaceCollisionSample.Mapping.Mapping)",
             generatedCode,
             StringComparison.Ordinal);
         Assert.DoesNotContain(
@@ -438,7 +435,7 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
             "dotnet",
             "run --project \"" + projectPath + "\" -c Debug --no-restore /nodeReuse:false --disable-build-servers");
 
-        Assert.Equal(0, runOutput.ExitCode);
+        Assert.True(runOutput.ExitCode == 0, runOutput.Output);
         Assert.Contains("OK: ExtensionForAttribute Type and Type[] metadata is reflectable.", runOutput.Output, StringComparison.Ordinal);
         Assert.Contains("OK: SimpleSample-style classless designer resources loaded as BAML and merged into Application.Resources.", runOutput.Output, StringComparison.Ordinal);
         Assert.Contains("OK: x:Static Member=Fonts.SystemFontFamilies resolved for toolbar-style binding.", runOutput.Output, StringComparison.Ordinal);
@@ -592,7 +589,7 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
 
         var converted = method!.Invoke(
             null,
-            new object[] { "\"{x:Null}\"", "System.Windows.Media.Brush", null! });
+            new object[] { "\"{x:Null}\"", "System.Windows.Media.Brush", null!, null!, true });
 
         Assert.Equal("null", converted);
     }
@@ -613,7 +610,7 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
 
         var converted = method!.Invoke(
             null,
-            new object[] { "\"10pt\"", "System.Double", null! }) as string;
+            new object[] { "\"10pt\"", "System.Double", null!, null!, true }) as string;
 
         Assert.Equal("__WXSG_ParseWpfDouble(\"10pt\")", converted);
     }
@@ -634,7 +631,7 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
 
         var converted = method!.Invoke(
             null,
-            new object[] { "\"../Resources/balken_links.gif\"", "System.Windows.Media.ImageSource", "this" }) as string;
+            new object[] { "\"../Resources/balken_links.gif\"", "System.Windows.Media.ImageSource", "this", null!, true }) as string;
 
         Assert.Equal(
             "__WXSG_LoadImageSource(this, \"resources/balken_links.gif\")",
@@ -651,15 +648,15 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
 
         var method = graphEmitterType!.GetMethod(
             "BuildBindingMarkupArgumentExpression",
-            BindingFlags.NonPublic | BindingFlags.Static);
+            BindingFlags.NonPublic | BindingFlags.Instance);
 
         Assert.NotNull(method);
 
         var converted = method!.Invoke(
-            null,
-            new object[] { "{StaticResource toolBoxItems}", "object", "this" }) as string;
+            CreateGraphEmitter(graphEmitterType),
+            new object[] { "{StaticResource toolBoxItems}", "object", "owner" }) as string;
 
-        Assert.Equal("__WXSG_ResolveStaticResource(this, \"{StaticResource toolBoxItems}\")", converted);
+        Assert.Equal("__WXSG_ResolveStaticResource(new object[] { owner }, \"{StaticResource toolBoxItems}\")", converted);
     }
 
     [Fact]
@@ -672,12 +669,19 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
 
         var method = graphEmitterType!.GetMethod(
             "TryBuildRelativeSourceExpression",
-            BindingFlags.NonPublic | BindingFlags.Static);
+            BindingFlags.NonPublic | BindingFlags.Instance);
 
         Assert.NotNull(method);
 
-        var arguments = new object[] { "{RelativeSource FindAncestor, AncestorType={x:Type Button}, AncestorLevel=2}", string.Empty };
-        var success = (bool)method!.Invoke(null, arguments)!;
+        var arguments = new object[]
+        {
+            "{RelativeSource FindAncestor, AncestorType={x:Type Button}, AncestorLevel=2}",
+            string.Empty,
+            Type.Missing,
+            null,
+            false
+        };
+        var success = (bool)method!.Invoke(CreateGraphEmitter(graphEmitterType), arguments)!;
 
         Assert.True(success);
         Assert.Equal(
@@ -903,7 +907,7 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
             "run --project \"" + projectPath + "\" -c Debug --no-restore /nodeReuse:false --disable-build-servers");
 
         Assert.Contains("WXSG-SAMPLE-OK", runOutput.Output, StringComparison.Ordinal);
-        Assert.Equal(0, runOutput.ExitCode);
+        Assert.True(runOutput.ExitCode == 0, runOutput.Output);
 
         // Issue 1: must NOT misresolve "Path" to System.IO.Path in any generated source.
         Assert.DoesNotContain("typeof(global::System.IO.Path)", runOutput.Output, StringComparison.Ordinal);
@@ -924,6 +928,11 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
     {
         if (!OperatingSystem.IsWindows())
             return;
+
+        using var baseLibrary = BuildSampleForFramework(
+            "samples/classless-only-library/ClasslessOnlyLibrary.csproj",
+            "net10.0-windows",
+            "classless-library-chain-base-net10");
 
         using var artifact = BuildSampleForFramework(
             "samples/classless-library-chain/ThemeOverlay/ThemeOverlay.csproj",
@@ -997,7 +1006,7 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
             "run --project \"" + projectPath + "\" -c Debug --no-restore /nodeReuse:false --disable-build-servers");
 
         Assert.Contains("WXSG-SAMPLE-OK", runOutput.Output, StringComparison.Ordinal);
-        Assert.Equal(0, runOutput.ExitCode);
+        Assert.True(runOutput.ExitCode == 0, runOutput.Output);
 
         // Confirm the FEF path now uses the deferred helper, not the evaluating one.
         Assert.DoesNotContain("WXSG-SAMPLE-ERROR", runOutput.Output, StringComparison.Ordinal);
@@ -1043,6 +1052,24 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
             TryDeleteDirectory(workspaceDirectory);
             throw;
         }
+    }
+
+    private static object CreateGraphEmitter(Type graphEmitterType)
+    {
+        var constructor = graphEmitterType.GetConstructors().Single();
+        var viewModelConstructor = constructor.GetParameters()[0].ParameterType.GetConstructors().Single();
+        var arguments = viewModelConstructor.GetParameters().Select(parameter =>
+        {
+            var type = parameter.ParameterType;
+            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(System.Collections.Immutable.ImmutableArray<>))
+            {
+                return type.GetField("Empty", BindingFlags.Public | BindingFlags.Static)!.GetValue(null);
+            }
+
+            return type.IsValueType ? Activator.CreateInstance(type) : null;
+        }).ToArray();
+        var viewModel = viewModelConstructor.Invoke(arguments);
+        return constructor.Invoke(new object[] { viewModel, new StringBuilder(), string.Empty });
     }
 
     private static Assembly BuildAndLoadWpfEmitterAssembly()

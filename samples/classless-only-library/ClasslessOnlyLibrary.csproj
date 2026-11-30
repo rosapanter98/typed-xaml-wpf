@@ -27,6 +27,7 @@
     <TargetFrameworks>net10.0-windows;net48</TargetFrameworks>
     <UseWPF>true</UseWPF>
     <WpfXsgEnabled>true</WpfXsgEnabled>
+    <WpfXsgAutoMergeClasslessResources>true</WpfXsgAutoMergeClasslessResources>
     <WpfXsgCSharpMode>true</WpfXsgCSharpMode>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>

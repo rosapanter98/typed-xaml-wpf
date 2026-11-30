@@ -14,14 +14,20 @@ with a declared `x:DataType` and `xmlns:tx="urn:wxsg"`.
 <TextBlock Text="No items" Visibility="{tx:Visible IsEmpty}" />
 ```
 
-Use `wx:Expression` for short view-only logic. A single-quoted XML attribute
+Use `tx:Expression` for short view-only logic. A single-quoted XML attribute
 lets the expression use normal C# string literals.
 
 ```xml
 <TextBlock Text='{tx:Expression IsBusy ? "Loading…" : "Ready"}' />
 ```
 
-Keep ordinary `Binding` for dynamic paths and sources. To ask WXSG to check
+Expressions can use simple patterns on values the compiler can observe.
+For example, `ItemCount is > 0` is a relational pattern and `Child is { }`
+checks whether a value exists. Property patterns that read members,
+positional and list patterns, and patterns that introduce variables
+report `WXSG0201`.
+
+Keep ordinary `Binding` for dynamic paths and sources. To ask Typed XAML to check
 ordinary bindings on selected typed pages, set
 `<WpfXsgValidateBindings>true</WpfXsgValidateBindings>`.
 

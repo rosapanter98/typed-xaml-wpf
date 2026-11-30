@@ -1,7 +1,8 @@
 # Typed XAML for WPF
 
-Use typed bindings in WPF XAML. WXSG checks C# property paths at build time
-and lets WPF load the view as usual.
+Add typed bindings, C# expressions, and visibility helpers to WPF XAML.
+Typed XAML checks property paths and expression types at build time. WPF
+still loads your views, styles, and resources.
 
 | Stock WPF | Typed XAML |
 | --- | --- |
@@ -29,14 +30,19 @@ In a page with the Native backend enabled, save this as `CheckoutView.xaml`:
              xmlns:vm="clr-namespace:CheckoutDemo"
              xmlns:tx="urn:wxsg"
              x:DataType="vm:CheckoutViewModel">
-    <TextBlock Text="{tx:Bind EditorTitle}" />
+    <StackPanel>
+        <TextBox Text="{tx:Bind EditorTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock Text='{tx:Expression ItemCount is > 0 ? "Items ready" : "No items"}' />
+        <Button Content="Clear" Command="{tx:Bind ClearCommand}" />
+    </StackPanel>
 </UserControl>
 ```
 
-Save this as `CheckoutView.xaml.cs`:
+This example uses [CommunityToolkit.Mvvm](https://www.nuget.org/packages/CommunityToolkit.Mvvm). Add the package and save this as `CheckoutView.xaml.cs`:
 
 ```csharp
-using System.ComponentModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using System.Windows.Controls;
 
 namespace CheckoutDemo;
@@ -50,30 +56,22 @@ public partial class CheckoutView : UserControl
     }
 }
 
-public sealed class CheckoutViewModel : INotifyPropertyChanged
+public sealed partial class CheckoutViewModel : ObservableObject
 {
+    [ObservableProperty]
     private string editorTitle = "New checkout";
 
-    public string EditorTitle
-    {
-        get => editorTitle;
-        set
-        {
-            if (editorTitle == value)
-                return;
+    [ObservableProperty]
+    private int itemCount = 1;
 
-            editorTitle = value;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EditorTitle)));
-        }
-    }
-
-    public event PropertyChangedEventHandler? PropertyChanged;
+    [RelayCommand]
+    private void Clear() => ItemCount = 0;
 }
 ```
 
-Build the project. If you mistype `EditorTitle` in XAML, the build reports the
-bad binding path. The view model implements `INotifyPropertyChanged` so WPF can update the text
-when the property changes.
+Build the project. The toolkit generates the observable properties and
+`ClearCommand`. Typed XAML checks the generated members during the build,
+and the relational pattern updates the message when `ItemCount` changes.
 
 [More XAML examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
 [Contributor guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md) ·

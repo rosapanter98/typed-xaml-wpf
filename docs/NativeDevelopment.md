@@ -29,6 +29,7 @@ item opts in just this view.
     <RestoreAdditionalProjectSources>$(RestoreAdditionalProjectSources);C:\path\to\typed-xaml-wpf\artifacts\local-packages</RestoreAdditionalProjectSources>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="TypedXaml.Wpf"
                       Version="0.1.0-preview.1"
                       PrivateAssets="all" />

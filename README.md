@@ -4,11 +4,19 @@ Add typed bindings, C# expressions, and visibility helpers to WPF XAML.
 Typed XAML checks property paths and expression types at build time. WPF
 still loads your views, styles, and resources.
 
-| Stock WPF | Typed XAML |
-| --- | --- |
-| `Text="{Binding EditorTitle}"` | `Text="{tx:Bind EditorTitle}"` |
+## What changes in your XAML
 
-Declare the view model type on the view and set its `DataContext` as usual.
+| In a stock WPF view | With Typed XAML |
+| --- | --- |
+| `Text="{Binding EditorTitle}"` | `Text="{tx:Bind EditorTitle}"` checks the property at build time. |
+| A converter resource for Boolean visibility | `Visibility="{tx:Visible IsEmpty}"` |
+| A converter or a calculated view-model property for a display label | `{tx:Expression ...}` handles small C# expressions and supported patterns. |
+| Standard XAML namespace headers on each view | Selected pages can omit the standard headers. Assembly mappings can share app namespaces too. |
+| Untyped bindings in templates, styles, and grid columns | Declare a type for the scope. `tx:RowType` can cover several DataGrid columns. |
+
+You can start with one page and keep your WPF bindings, converters, and
+`MultiBinding` or `PriorityBinding` where they fit. See the
+[WPF before-and-after examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md).
 
 ## Get TypedXaml.Wpf
 

@@ -1,39 +1,120 @@
-# Native XAML examples
+# WPF before and after
 
-Use the [source preview guide](NativeDevelopment.md#try-the-native-preview) to
-install the package and opt in a page. The [README](../README.md#use-a-typed-binding)
-shows the view and view model. Everything below uses a selected Native page
-with a declared `x:DataType` and `xmlns:tx="urn:wxsg"`.
+Use the [source preview guide](NativeDevelopment.md#try-the-native-preview)
+to install TypedXaml.Wpf and opt in a page. The [README](../README.md#use-a-typed-binding)
+has a complete MVVM Toolkit view and view model. The examples here use
+`xmlns:tx="urn:wxsg"` and a declared `x:DataType` wherever a typed scope is needed.
 
-## Common bindings
+## Check the same binding at build time
+
+Keep the same view model and change the binding markup.
+
+| Stock WPF | Typed XAML |
+| --- | --- |
+| `<TextBlock Text="{Binding EditorTitle}" />` | `<TextBlock Text="{tx:Bind EditorTitle}" />` |
+
+On the view, `x:DataType="vm:CheckoutViewModel"` declares the type. Set
+`DataContext` as usual. A typo in the declared path shows up in the build.
+You can also opt in to path checks for ordinary `Binding` with
+`<WpfXsgValidateBindings>true</WpfXsgValidateBindings>`.
+
+Keep standard binding options and WPF update timing.
 
 ```xml
-<TextBlock Text="{tx:Bind EditorTitle}" />
-<TextBox Text="{tx:Bind SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-<Button Command="{tx:Bind SaveCommand}" Content="Save" />
+<TextBox Text="{tx:Bind EditorTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+<Button Content="Clear" Command="{tx:Bind ClearCommand}" />
+```
+
+The command in the README comes from MVVM Toolkit's `[RelayCommand]`.
+
+## Skip simple converter resources
+
+Stock WPF can map a Boolean to visibility with a converter resource.
+
+```xml
+<UserControl.Resources>
+    <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+</UserControl.Resources>
+<TextBlock Text="No items"
+           Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}" />
+```
+
+Use `tx:Visible` to get the same visible-or-collapsed behavior.
+
+```xml
 <TextBlock Text="No items" Visibility="{tx:Visible IsEmpty}" />
 ```
 
-Use `tx:Expression` for short view-only logic. A single-quoted XML attribute
-lets the expression use normal C# string literals.
+For a reusable conversion or `ConvertBack` logic, use your existing WPF
+converter. Formatting can still use `StringFormat`.
 
 ```xml
-<TextBlock Text='{tx:Expression IsBusy ? "Loading…" : "Ready"}' />
+<TextBlock Text="{tx:Bind EditorTitle, Converter={StaticResource TitleConverter}}" />
+<TextBlock Text="{tx:Bind ItemCount, StringFormat='{}{0:D2}'}" />
 ```
 
-Expressions can use simple patterns on values the compiler can observe.
-For example, `ItemCount is > 0` is a relational pattern and `Child is { }`
-checks whether a value exists. Property patterns that read members,
-positional and list patterns, and patterns that introduce variables
-report `WXSG0201`.
+## Put small display expressions in XAML
 
-Keep ordinary `Binding` for dynamic paths and sources. To ask Typed XAML to check
-ordinary bindings on selected typed pages, set
-`<WpfXsgValidateBindings>true</WpfXsgValidateBindings>`.
+Stock WPF can use `<TextBlock Text="{Binding ItemStatus}" />` to bind to a calculated property.
+With MVVM Toolkit, `[NotifyPropertyChangedFor(nameof(ItemStatus))]` can keep
+that property current when `ItemCount` changes. The calculated property could be `ItemCount is > 0 ? "Items ready" : "No items"`. For a label used in just one
+view, you can put the rule there instead.
 
-## Templates and dictionaries
+```xml
+<TextBlock Text='{tx:Expression ItemCount is > 0 ? "Items ready" : "No items"}' />
+```
 
-Declare `x:DataType` on the template for the item it displays.
+A single-quoted XML attribute leaves C# string literals readable. Simple
+patterns such as `ItemCount is > 0` and `Child is { }` work on values the
+compiler can observe. Property patterns that read members, positional and
+list patterns, and patterns that introduce variables report `WXSG0201`.
+Keep a named view-model property when the rule is shared or reads better there.
+
+You can also use the shorter expression spelling on a selected page.
+
+```xml
+<TextBlock Text='{= ItemCount is > 0 ? "Items ready" : "No items"}' />
+```
+
+## Share namespace declarations
+
+A stock WPF view usually repeats its standard headers and app prefixes.
+
+```xml
+<UserControl x:Class="CheckoutDemo.CompactView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <TextBlock Text="{Binding EditorTitle}" />
+</UserControl>
+```
+
+Selected Native pages can omit the standard WPF and `x` declarations. To
+share the model namespace and the `tx` prefix, add these attributes once
+in the consuming assembly.
+
+```csharp
+using System.Windows.Markup;
+
+[assembly: XmlnsDefinition("http://schemas.microsoft.com/winfx/2006/xaml/presentation",
+    "CheckoutDemo")]
+[assembly: XmlnsPrefix("urn:wxsg", "tx")]
+```
+
+Then the selected view can be written like this.
+
+```xml
+<UserControl x:Class="CheckoutDemo.CompactView" x:DataType="CheckoutViewModel">
+    <TextBlock Text="{tx:Bind EditorTitle}" />
+</UserControl>
+```
+
+`XmlnsDefinition` and `XmlnsPrefix` are WPF attributes. Typed XAML uses the
+mappings when it prepares the selected view. Explicit declarations work
+as well.
+
+## Type templates, styles, and grid columns
+
+Keep an ordinary WPF template and declare the type of the item it displays.
 
 ```xml
 <DataTemplate x:DataType="vm:CheckoutRow">
@@ -41,15 +122,75 @@ Declare `x:DataType` on the template for the item it displays.
 </DataTemplate>
 ```
 
+A row declaration lets supported DataGrid columns share the same type.
+Keep the grid and its columns, and check the paths against the row model.
+
+```xml
+<DataGrid ItemsSource="{Binding Items}" AutoGenerateColumns="False" tx:RowType="vm:CheckoutRow">
+    <DataGrid.Columns>
+        <DataGridTextColumn Header="Item" Binding="{tx:Bind ItemName}" />
+        <DataGridTextColumn Header="Quantity" Binding="{tx:Bind Quantity}" />
+    </DataGrid.Columns>
+</DataGrid>
+```
+
+For a typed style, declare its data type and ordinary WPF `TargetType`.
+A small expression can be the condition of a normal WPF trigger.
+
+```xml
+<Style x:Key="ReadyStyle" TargetType="Border" x:DataType="vm:CheckoutViewModel">
+    <Style.Triggers>
+        <DataTrigger Binding="{tx:Expression ItemCount > 0}" Value="True">
+            <Setter Property="BorderThickness" Value="2" />
+        </DataTrigger>
+    </Style.Triggers>
+</Style>
+```
+
 Opt a standalone resource dictionary in with its own `WpfXsgCompile` item.
-A typed style also needs a static `TargetType`. For a larger working example
-with styles, resources, and bindings, see
-[`tests/NativePackageSmoke`](../tests/NativePackageSmoke).
+The [package smoke sample](../tests/NativePackageSmoke) has larger examples
+with templates, dictionary styles, and triggers.
+
+## Mix typed and ordinary bindings
+
+Use the same WPF containers for combining values or trying alternate sources.
+Supported children can use `tx:Bind` alongside ordinary bindings.
+
+```xml
+<TextBlock>
+    <TextBlock.Text>
+        <MultiBinding StringFormat="{}{0} ({1})">
+            <tx:Bind Path="EditorTitle" />
+            <Binding Path="ItemCount" />
+        </MultiBinding>
+    </TextBlock.Text>
+</TextBlock>
+```
+
+```xml
+<TextBlock>
+    <TextBlock.Text>
+        <PriorityBinding>
+            <tx:Bind Path="Child.Name" />
+            <Binding Path="EditorTitle" />
+        </PriorityBinding>
+    </TextBlock.Text>
+</TextBlock>
+```
+
+On supported scopes, expressions can also read a named element alongside
+the view model. This lets a small condition replace a compound trigger.
+Here, `ItemCount` comes from the view model and `Element.IsEnabled` comes
+from the control named `Editor`.
+
+```xml
+<TextBlock Text="No editable items"
+           Visibility="{tx:Visible 'ItemCount is 0 &amp;&amp; !Element.IsEnabled', ElementName=Editor, FallbackValue=Collapsed}" />
+```
 
 ## When a binding fails
 
 - Check that the file is opted in with `WpfXsgCompile="true"`.
-- Check that the declared `x:DataType` matches the view or template's actual
-  `DataContext`.
-- Rebuild after changing compiled binding paths in XAML Hot Reload. The live
+- Check that `x:DataType` matches the view or template's actual `DataContext`.
+- Rebuild after changing a compiled path through XAML Hot Reload. The live
   preview can use an ordinary binding until the next build.

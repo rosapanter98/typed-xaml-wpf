@@ -4,6 +4,14 @@ Add typed bindings, C# expressions, and visibility helpers to WPF XAML.
 Typed XAML checks property paths and expression types at build time. WPF
 still loads your views, styles, and resources.
 
+## Try the checkout demo
+
+Both editors run the same equipment loan workflow with a shared ViewModel and MySQL database.
+
+[Build and run the demo](https://github.com/rosapanter98/typed-xaml-wpf/tree/main/samples/EquipmentCheckout) ·
+[Stock WPF XAML](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/StockEditor.xaml) ·
+[Typed XAML](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/CompiledEditor.xaml)
+
 ## What changes in your XAML
 
 | In a stock WPF view | With Typed XAML |
@@ -80,8 +88,6 @@ public sealed partial class CheckoutViewModel : ObservableObject
 Build the project. The toolkit generates the observable properties and
 `ClearCommand`. Typed XAML checks the generated members during the build,
 and the relational pattern updates the message when `ItemCount` changes.
-
-The [Equipment Checkout sample](https://github.com/rosapanter98/typed-xaml-wpf/tree/main/samples/EquipmentCheckout) runs the same loan workflow with stock WPF and Typed XAML editors.
 
 [More XAML examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
 [Contributor guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md) ·

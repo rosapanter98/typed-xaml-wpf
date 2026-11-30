@@ -152,6 +152,54 @@ Opt a standalone resource dictionary in with its own `WpfXsgCompile` item.
 The [package smoke sample](../tests/NativePackageSmoke) has larger examples
 with templates, dictionary styles, and triggers.
 
+## Bind to a named element or ancestor
+
+In a selected Native view, direct bindings can use `ElementName`,
+`RelativeSource Self`, or `RelativeSource FindAncestor`. The compiler
+checks the property path against the selected source type. WPF resolves
+the source at runtime and observes its properties.
+
+```xml
+<StackPanel Tag="Checkout details">
+    <TextBox x:Name="Editor" />
+    <TextBlock Text="{tx:Bind Text, ElementName=Editor}" />
+    <TextBlock Text="{tx:Bind Tag, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type StackPanel}}}" />
+</StackPanel>
+```
+
+Use ordinary `Binding` for `TemplatedParent`, `PreviousData`, style setters,
+and named sources across independent namescopes. If a nested control
+creates its own namescope at runtime, WPF can resolve an internal name
+before the page's name.
+
+## Bind to an indexed item
+
+In a direct Native binding, use one nonnegative integer or one double-quoted
+string literal per pair of brackets. The compiler checks the chosen indexer,
+the rest of the path, and the setter for `Mode=TwoWay`.
+
+```xml
+<TextBox Text="{tx:Bind Rows[0].Query, Mode=TwoWay}" />
+<TextBlock Text='{tx:Bind Bins["overflow"].Query, FallbackValue=unavailable}' />
+```
+
+Arrays and concrete CLR types with a public indexer are supported. Use a
+collection that raises `PropertyChanged("Item[]")`, such as
+`ObservableCollection<T>`, to refresh the binding when entries change. Ordinary
+dictionaries and arrays can refresh when the containing property is replaced.
+
+The binding group and validation name for an indexed leaf follows its typed
+key syntax, such as `[0]` or `["overflow"]`. Use ordinary `Binding` when a
+group with `SharesProposedValues` needs to commit an indexed edit after the
+editor detaches. WPF rebuilds that binding from the key name.
+
+When several editors share a collection in one group, an `Item[]` notification
+during commit can refresh another editor before its pending value is written.
+This also occurs with ordinary WPF `Binding`.
+
+Use ordinary `Binding` for WPF-specific path forms and indexed DataGrid column
+bindings. Key expressions and from-end or range syntax are outside this slice.
+
 ## Mix typed and ordinary bindings
 
 Use the same WPF containers for combining values or trying alternate sources.

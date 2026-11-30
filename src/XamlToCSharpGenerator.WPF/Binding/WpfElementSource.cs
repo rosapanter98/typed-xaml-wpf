@@ -7,14 +7,15 @@ using XamlToCSharpGenerator.Core.Parsing;
 
 namespace XamlToCSharpGenerator.WPF.Binding;
 
-// Explicit named operands are native lookups, not generated view-field access.
-internal static class WpfElementExpressionSource
+// Resolve names from the same lexical scope WPF uses for explicit source lookup.
+internal static class WpfElementSource
 {
     internal static bool IsUsed(XamlObjectNode node, BindingContext context)
     {
         context = context.WithXmlNamespaces(node.XmlNamespaces);
         if (node.PropertyAssignments.Any(p => p.Value.IndexOf("ElementName", StringComparison.Ordinal) >= 0 &&
-                WpfExpressionOptions.Parse(p.Value, context)?.ElementName is not null)) return true;
+                (WpfExpressionOptions.Parse(p.Value, context)?.ElementName is not null ||
+                 WpfCompiledBinding.HasElementName(p.Value, context)))) return true;
         return node.ChildObjects.Any(child => IsUsed(child, context)) ||
             node.PropertyElements.Any(p => p.ObjectValues.Any(child => IsUsed(child, context.WithXmlNamespaces(p.XmlNamespaces))));
     }
@@ -24,7 +25,7 @@ internal static class WpfElementExpressionSource
         error = null;
         if (!context.NativeElementNamesAllowed)
         {
-            error = "ElementName expressions require a class-backed Native page scope or its direct inline Style; use Binding in deferred or independent namescopes.";
+            error = "ElementName requires a class-backed Native page scope or its direct inline Style; use Binding in deferred or independent namescopes.";
             return null;
         }
         var candidates = new List<(INamedTypeSymbol? Type, bool Conditional)>();
@@ -45,7 +46,8 @@ internal static class WpfElementExpressionSource
             var named = WpfRuntimeNameSemantics.Resolve(node, type, scoped);
             conditional |= node.Condition is not null;
             if (named.Name == name)
-                candidates.Add((type, conditional || node.PropertyAssignments.Any(p => p.Condition is not null)));
+                candidates.Add((WpfSemanticBinder.ResolveMemberReceiverType(node, type, scoped),
+                    conditional || node.PropertyAssignments.Any(p => p.Condition is not null)));
             foreach (var child in node.ChildObjects) Walk(child, scoped, conditional);
             foreach (var property in node.PropertyElements)
             {

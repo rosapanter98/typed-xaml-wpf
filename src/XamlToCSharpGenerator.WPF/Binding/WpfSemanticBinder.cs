@@ -123,6 +123,11 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
                      .Concat(node.PropertyElements.SelectMany(property => property.ObjectValues)))
             foreach (var declaration in NativeRowTypeDeclarations(child)) yield return declaration;
     }
+    internal static INamedTypeSymbol? ResolveMemberReceiverType(XamlObjectNode node, INamedTypeSymbol? nodeType,
+        BindingContext context)
+        => ReferenceEquals(node, context.Document.RootObject) && context.Document.ClassFullName is { } rootClassName
+            ? context.Compilation.GetTypeByMetadataName(rootClassName) ?? nodeType : nodeType;
+
     private static ResolvedObjectNode BindObjectNode(XamlObjectNode node, BindingContext context)
     {
         var isDocumentRoot = ReferenceEquals(node, context.Document.RootObject);
@@ -131,8 +136,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         var inheritedContext = scope.InheritedContext;
         var nodeType = scope.Type;
         // The generated root local has the class's CLR type, including code-behind hiding members.
-        var memberReceiverType = isDocumentRoot && context.Document.ClassFullName is { } rootClassName
-            ? context.Compilation.GetTypeByMetadataName(rootClassName) ?? nodeType : nodeType;
+        var memberReceiverType = ResolveMemberReceiverType(node, nodeType, context);
         node = WpfRuntimeNameSemantics.Resolve(node, nodeType, context);
         if (string.Equals(node.XmlNamespace, Framework.WpfXmlNamespaces.Xaml, StringComparison.Ordinal) &&
             string.Equals(node.XmlTypeName, "Static", StringComparison.Ordinal))
@@ -291,7 +295,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         var nodeType = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, context);
         if (WpfCompiledBinding.IsDeferredScope(nodeType, context)) context = context.WithoutCompiledBindings();
         if (context.NativeElementNamesAllowed &&
-            (WpfElementExpressionSource.IsBoundary(node, nodeType, context) ||
+            (WpfElementSource.IsBoundary(node, nodeType, context) ||
              context.Compilation.GetTypeByMetadataName("System.Windows.ResourceDictionary") is { } dictionary &&
                  nodeType is not null && TypeMemberFinder.IsSameOrDerivedFrom(nodeType, dictionary) ||
              context.Compilation.GetTypeByMetadataName("System.Windows.Controls.DataGridColumn") is { } column &&

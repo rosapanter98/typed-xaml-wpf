@@ -21,6 +21,8 @@ public sealed class ProbeLayoutAlias : ProbeGridAlias { }
 
 public sealed record ProbeOption(int Id, string Caption);
 
+public sealed class ProbeBinCodes : ObservableCollection<string> { }
+
 public sealed class ProbeModel : ObservableObject, IEditableObject
 {
     private ProbeLeaf? leaf = new();
@@ -31,6 +33,7 @@ public sealed class ProbeModel : ObservableObject, IEditableObject
     private string? note;
     private int? keyedSelection = 22;
     private IReadOnlyList<ProbeOption> keyedOptions = [];
+    private Dictionary<string, ProbeLeaf> bins = new() { ["overflow"] = new() { Query = "Overflow bin" } };
     private DateTime? dueDate = new DateTime(2026, 11, 25);
 
     public ProbeLeaf? Leaf { get => leaf; set => SetProperty(ref leaf, value); }
@@ -44,6 +47,10 @@ public sealed class ProbeModel : ObservableObject, IEditableObject
     public List<string> Options { get; } = [with(capacity: 3), "A", "B", "C"];
     public ObservableCollection<ProbeLeaf> Rows { get; } = new(Enumerable.Range(0, 96)
         .Select(number => new ProbeLeaf { Number = number }));
+
+    public Dictionary<string, ProbeLeaf> Bins { get => bins; set => SetProperty(ref bins, value); }
+    public ProbeBinCodes BinCodes { get; } = new() { "A1", "B2" };
+    public List<string> PendingBinCodes { get; } = new() { "E1", "F2" };
 
     public void BeginEdit() => originalName ??= Name;
     public void EndEdit() => originalName = null;

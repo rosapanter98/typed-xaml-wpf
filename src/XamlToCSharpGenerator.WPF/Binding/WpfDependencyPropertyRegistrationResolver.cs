@@ -17,7 +17,11 @@ internal static class WpfDependencyPropertyRegistrationResolver
 {
     internal static bool TryResolve(IFieldSymbol field, BindingContext context,
         out WpfDependencyPropertyRegistration registration, out string? reason) =>
-        new Resolver(context).ResolveField(field, out registration, out reason);
+        TryResolve(field, context.Compilation, out registration, out reason);
+
+    internal static bool TryResolve(IFieldSymbol field, Compilation compilation,
+        out WpfDependencyPropertyRegistration registration, out string? reason) =>
+        new Resolver(compilation).ResolveField(field, out registration, out reason);
 
     internal static bool HasCanonicalColumnSortIdentity(IFieldSymbol field, BindingContext context)
     {
@@ -28,24 +32,24 @@ internal static class WpfDependencyPropertyRegistrationResolver
             element.ContainingAssembly.ResolveForwardedType(metadataName);
         var canonical = owner?.GetMembers("SortMemberPathProperty").OfType<IFieldSymbol>().SingleOrDefault();
         if (canonical is null) return false;
-        var resolver = new Resolver(context, canonical);
+        var resolver = new Resolver(context.Compilation, canonical);
         return resolver.ResolveField(field, out _, out _) && resolver.ResolvedColumnSortIdentity;
     }
 
     private sealed class Resolver
     {
-        private readonly BindingContext context;
+        private readonly Compilation compilation;
         private readonly INamedTypeSymbol? dependencyProperty;
         private readonly ITypeSymbol? dependencyPropertyKey;
         private readonly HashSet<IFieldSymbol> resolving = new(SymbolEqualityComparer.Default);
         private readonly IFieldSymbol? canonicalColumnSort;
         internal bool ResolvedColumnSortIdentity { get; private set; }
 
-        internal Resolver(BindingContext context, IFieldSymbol? canonicalColumnSort = null)
+        internal Resolver(Compilation compilation, IFieldSymbol? canonicalColumnSort = null)
         {
-            this.context = context;
+            this.compilation = compilation;
             this.canonicalColumnSort = canonicalColumnSort;
-            WpfKnownTypeResolver.TryResolve("System.Windows", "DependencyProperty", context.Compilation, out dependencyProperty);
+            WpfKnownTypeResolver.TryResolve("System.Windows", "DependencyProperty", compilation, out dependencyProperty);
             dependencyPropertyKey = dependencyProperty?.GetMembers("RegisterReadOnly").OfType<IMethodSymbol>()
                 .FirstOrDefault(method => method.IsStatic)?.ReturnType;
         }
@@ -66,7 +70,7 @@ internal static class WpfDependencyPropertyRegistrationResolver
                 {
                     ResolvedColumnSortIdentity = true;
                     registration = new WpfDependencyPropertyRegistration(
-                        context.Compilation.GetSpecialType(SpecialType.System_String), "SortMemberPath",
+                        compilation.GetSpecialType(SpecialType.System_String), "SortMemberPath",
                         ImmutableArray.Create(field.ContainingType), IsReadOnly: null);
                     reason = null;
                     return true;
@@ -78,7 +82,7 @@ internal static class WpfDependencyPropertyRegistrationResolver
                 foreach (var reference in field.DeclaringSyntaxReferences)
                 {
                     if (reference.GetSyntax() is not VariableDeclaratorSyntax { Initializer: { } initializer }) continue;
-                    var operation = context.Compilation.GetSemanticModel(reference.SyntaxTree).GetOperation(initializer.Value);
+                    var operation = compilation.GetSemanticModel(reference.SyntaxTree).GetOperation(initializer.Value);
                     if (operation is not null) return ResolveValue(operation, out registration, out reason);
                 }
                 return Unsupported("The source field has no supported direct initializer; static-constructor assignments are not supported.", out registration, out reason);
@@ -156,13 +160,13 @@ internal static class WpfDependencyPropertyRegistrationResolver
         private bool IsCanonicalMetadataOwner(INamedTypeSymbol owner)
         {
             if (WpfKnownTypeResolver.TryResolve(owner.ContainingNamespace.ToDisplayString(), owner.MetadataName,
-                    context.Compilation, out var knownOwner) && Same(owner, knownOwner)) return true;
+                    compilation, out var knownOwner) && Same(owner, knownOwner)) return true;
             // AutomationProperties is outside the BAML known-type table. Anchor
             // its metadata to WPF's UIElement assembly, without changing QName lookup.
             const string metadataName = "System.Windows.Automation.AutomationProperties";
             if (owner.MetadataName != "AutomationProperties" ||
                 owner.ContainingNamespace.ToDisplayString() != "System.Windows.Automation" ||
-                !WpfKnownTypeResolver.TryResolve("System.Windows", "UIElement", context.Compilation, out var element) ||
+                !WpfKnownTypeResolver.TryResolve("System.Windows", "UIElement", compilation, out var element) ||
                 element is null) return false;
             var canonicalOwner = element.ContainingAssembly.GetTypeByMetadataName(metadataName) ??
                 element.ContainingAssembly.ResolveForwardedType(metadataName);

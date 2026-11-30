@@ -18,6 +18,28 @@
       <TextBlock x:Name="InheritedCulture" Language="fr-FR" Text="{tx:Bind Leaf.Price, ConverterCulture={x:Null}, StringFormat=F2}" />
       <TextBlock x:Name="InvariantCulture" Language="fr-FR" Text="{tx:Bind Leaf.Price, ConverterCulture='', StringFormat=F2}" />
       <StackPanel Visibility="Collapsed">
+        <TextBox x:Name="IndexedRow" Text="{tx:Bind Rows[0].Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock x:Name="MissingRow" Text="{tx:Bind Rows[96].Query, FallbackValue=not loaded}" />
+        <TextBlock x:Name="IndexedBin" Text='{tx:Bind Bins["overflow"].Query}' />
+        <TextBox x:Name="FirstBinCode" Text="{tx:Bind BinCodes[0], Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock x:Name="SecondBinCode" Text="{tx:Bind BinCodes[1]}" />
+        <TextBox x:Name="RootBinCode" DataContext="{Binding BinCodes}" x:DataType="local:ProbeBinCodes"
+                 Text="{tx:Bind [0], Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True, FallbackValue=wrong type}" />
+        <StackPanel x:Name="IndexedTransaction">
+          <StackPanel.BindingGroup><BindingGroup /></StackPanel.BindingGroup>
+          <TextBox x:Name="PendingFirstCode" Text="{tx:Bind PendingBinCodes[0], Mode=TwoWay, UpdateSourceTrigger=Explicit}" />
+          <TextBox x:Name="PendingSecondCode" Text="{tx:Bind PendingBinCodes[1], Mode=TwoWay, UpdateSourceTrigger=Explicit}" />
+        </StackPanel>
+        <TextBox x:Name="ExplicitSource" Text="From source" />
+        <TextBox x:Name="ExplicitMirror" Text="{tx:Bind Text, ElementName=ExplicitSource, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock x:Name="ExplicitLength" Text="{tx:Bind Text.Length, ElementName=ExplicitSource}" />
+        <StackPanel x:Name="OuterSource" Tag="outer">
+          <StackPanel Tag="inner">
+            <TextBlock x:Name="AncestorPreview" Text="{tx:Bind Tag, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type StackPanel}, AncestorLevel=2}}" />
+          </StackPanel>
+        </StackPanel>
+        <TextBlock x:Name="SelfPreview" Tag="self" Text="{tx:Bind Tag, RelativeSource={RelativeSource Self}}" />
+        <TextBlock x:Name="MarginPreview" Margin="4,0,0,0" Text="{tx:Bind Margin.Left, RelativeSource={RelativeSource Self}}" />
         <TextBox x:Name="EscapedNull" Text="{tx:Bind Note, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, TargetNullValue=\{x:Null\}}" />
         <TextBox x:Name="LiteralPrefix" Text="{tx:Bind Note, TargetNullValue=\{\}pending}" />
         <TextBox x:Name="StandardPrefix" Text="{tx:Bind Note, TargetNullValue='{}{x:Null}'}" />

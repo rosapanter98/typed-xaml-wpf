@@ -161,7 +161,7 @@ public sealed class WpfNativeBindingCompiler
             XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(compilation), diagnostics,
             options.StrictMode, options.CSharpExpressionsEnabled, options.ImplicitCSharpExpressionsEnabled,
             nativeTemplateFactoryOwner: factoryOwner, validationSession: validationSession, nativeBindingArguments: nativeBindingArguments);
-        if (!namespaceOnly && WpfElementExpressionSource.IsUsed(document.RootObject, context))
+        if (!namespaceOnly && WpfElementSource.IsUsed(document.RootObject, context))
             context = new BindingContext(document, compilation, context.XmlnsMap, diagnostics,
                 options.StrictMode, options.CSharpExpressionsEnabled, options.ImplicitCSharpExpressionsEnabled,
                 validationSession: validationSession, nativeElementNamesAllowed: true, nativeBindingArguments: nativeBindingArguments);
@@ -931,6 +931,12 @@ public sealed class WpfNativeBindingCompiler
         if (hasMarker && setterScope is not null && WpfNativeStyleScope.IsSetterProperty(
                 assignment.PropertyName, assignment.XmlNamespace, node, objectType, context, "Value"))
         {
+            if (WpfCompiledBinding.HasExplicitSource(assignment.Value, context))
+            {
+                WpfCompiledBinding.Report(context, assignment.Line, assignment.Column,
+                    "Use Binding for explicit sources in Style Setter.Value.");
+                return;
+            }
             if (!setterScope.TryResolveBindingTarget(node, objectType, assignment, context,
                     out var styledOwner, out var styledProperty, out var styledReceiver, out var styledAttached)) return;
             if (!WpfCompiledBinding.TryBind(assignment, styledOwner!, styledProperty, styledAttached, styledReceiver,
@@ -950,8 +956,9 @@ public sealed class WpfNativeBindingCompiler
                 assignment.PropertyName, assignment.XmlNamespace, node, objectType, context, "Value") &&
             !setterScope.TryResolveValueType(node, objectType, assignment, context, out expressionTargetType)) return;
         var count = bindings.Count;
+        var bindingTargetType = hasMarker ? WpfSemanticBinder.ResolveMemberReceiverType(node, objectType, context) : objectType;
         if (!WpfSemanticBinder.TryBindExpressionAssignment(assignment, propertyName, propertyType!, owner!,
-                objectType, isResourceRead ? context.WithCompiledBindings() : context, bindings, attached,
+                bindingTargetType, isResourceRead ? context.WithCompiledBindings() : context, bindings, attached,
                 expressionTargetType, targetPayload, effectivePropertyType, allowNativeWrites: !isResourceRead))
         {
             if (hasMarker)

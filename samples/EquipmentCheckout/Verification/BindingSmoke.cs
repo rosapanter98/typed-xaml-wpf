@@ -23,6 +23,8 @@ internal static class BindingSmoke
         RunPair("OneTime snapshot versus live updates and root replacement", ControlLifecycleSmoke.OneTimeSnapshot, failures);
         RunPair("nullable expressions recover through guarded and optional paths", ControlLifecycleSmoke.NullableExpressions, failures);
         RunPair("OneWay and TwoWay updates on attached Grid properties", AttachedGridPosition, failures);
+        RunPair("named element edits and relative source updates", ExplicitSources, failures);
+        RunPair("indexed rows, keyed bins, fallback recovery, and indexed TwoWay edits", Indexers, failures);
         RunPair("routed transfer events and draft replacement", TransferSmoke.Exercise, failures);
         RunPair("120 leaf replacements, null recovery, and DataContext replacement", SourceReplacement, failures);
         RunPair("typed item templates while scrolling and recycling", RecycledTemplates, failures);
@@ -393,6 +395,91 @@ internal static class BindingSmoke
                 "A buffered edit cannot leak across receiver replacement.");
         }
         Console.WriteLine("PASS  native delayed writes coalesce and survive receiver replacement");
+    }
+
+    private static void Indexers(UserControl view, ProbeModel model)
+    {
+        var row = AppSmoke.Named<TextBox>(view, "IndexedRow");
+        var late = AppSmoke.Named<TextBlock>(view, "MissingRow");
+        var bin = AppSmoke.Named<TextBlock>(view, "IndexedBin");
+        var first = AppSmoke.Named<TextBox>(view, "FirstBinCode");
+        var second = AppSmoke.Named<TextBlock>(view, "SecondBinCode");
+
+        Require(row.Text == "initial" && late.Text == "not loaded" && bin.Text == "Overflow bin" &&
+            first.Text == "A1" && second.Text == "B2", "Integer and string indexers select the expected items.");
+        var previousRow = model.Rows[0];
+        model.Rows[0] = new ProbeLeaf { Query = "Replacement row" };
+        model.Rows.Add(new ProbeLeaf { Query = "Now loaded" });
+        model.Bins = new() { ["overflow"] = new() { Query = "Relocated bin" } };
+        HeadlessWindow.Pump();
+        Require(row.Text == "Replacement row" && late.Text == "Now loaded" && bin.Text == "Relocated bin",
+            "Indexed paths follow item and collection replacement and recover when an index appears.");
+
+        AppSmoke.SetText(row, "Edited row");
+        AppSmoke.SetText(first, "C3");
+        Require(model.Rows[0].Query == "Edited row" && previousRow.Query == "initial" &&
+            model.BinCodes[0] == "C3" && model.BinCodes[1] == "B2" && second.Text == "B2",
+            "TwoWay writes reach the current indexed row or collection entry only.");
+
+        model.Rows[0].Query = "Updated row";
+        model.BinCodes[1] = "D4";
+        HeadlessWindow.Pump();
+        Require(row.Text == "Updated row" && first.Text == "C3" && second.Text == "D4",
+            "Item notifications and separate indices stay isolated.");
+
+        var group = AppSmoke.Named<StackPanel>(view, "IndexedTransaction").BindingGroup;
+        var pendingFirst = AppSmoke.Named<TextBox>(view, "PendingFirstCode");
+        var pendingSecond = AppSmoke.Named<TextBox>(view, "PendingSecondCode");
+        group.BeginEdit();
+        AppSmoke.SetText(pendingFirst, "East");
+        AppSmoke.SetText(pendingSecond, "West");
+        Require(model.PendingBinCodes[0] == "E1" && model.PendingBinCodes[1] == "F2" &&
+            Equals(group.GetValue(model.PendingBinCodes, "[0]"), "East") &&
+            Equals(group.GetValue(model.PendingBinCodes, "[1]"), "West"),
+            "The binding group keeps proposed edits separate by index.");
+        Require(group.CommitEdit() && model.PendingBinCodes[0] == "East" && model.PendingBinCodes[1] == "West",
+            "The binding group commits both attached indexed editors.");
+
+        var rootIndex = AppSmoke.Named<TextBox>(view, "RootBinCode");
+        Require(rootIndex.Text == "C3", "An index can start at the current data context.");
+        var unrelated = new List<string> { "Unrelated" };
+        rootIndex.DataContext = unrelated;
+        HeadlessWindow.Pump();
+        var compiled = view is CompiledProbes;
+        Require(rootIndex.Text == (compiled ? "wrong type" : "Unrelated"),
+            "Typed root indexing enforces the declared data context type.");
+        AppSmoke.SetText(rootIndex, "Edited");
+        Require(unrelated[0] == (compiled ? "Unrelated" : "Edited"),
+            "Typed writes cannot mutate an unrelated collection.");
+    }
+
+    private static void ExplicitSources(UserControl view, ProbeModel _)
+    {
+        var source = AppSmoke.Named<TextBox>(view, "ExplicitSource");
+        var mirror = AppSmoke.Named<TextBox>(view, "ExplicitMirror");
+        var length = AppSmoke.Named<TextBlock>(view, "ExplicitLength");
+        var margin = AppSmoke.Named<TextBlock>(view, "MarginPreview");
+        var ancestor = AppSmoke.Named<TextBlock>(view, "AncestorPreview");
+        var outer = AppSmoke.Named<StackPanel>(view, "OuterSource");
+        var self = AppSmoke.Named<TextBlock>(view, "SelfPreview");
+
+        Require(mirror.Text == "From source", "The binding resolves the named TextBox.");
+        Require(length.Text == source.Text.Length.ToString(), "The read path reaches the named element's nested property.");
+        AppSmoke.SetText(source, "Edited source");
+        Require(length.Text == source.Text.Length.ToString(), "The nested read updates when the named element's text changes.");
+        Require(mirror.Text == "Edited source", "The named source's dependency-property change reaches the target.");
+        AppSmoke.SetText(mirror, "Edited mirror");
+        Require(source.Text == "Edited mirror", "TwoWay binding writes back to the named element.");
+
+        Require(ancestor.Text == "outer", "FindAncestor honors AncestorLevel and selects the second panel.");
+        Require(self.Text == "self", "RelativeSource Self reads the target's own property.");
+        Require(margin.Text == "4", "RelativeSource Self reads a nested value property.");
+        margin.Margin = new Thickness(7, 0, 0, 0);
+        outer.Tag = "Updated ancestor";
+        self.Tag = "Updated self";
+        HeadlessWindow.Pump();
+        Require(ancestor.Text == "Updated ancestor" && self.Text == "Updated self" && margin.Text == "7",
+            "Relative bindings observe changes on their resolved source.");
     }
 
     private static void AttachedGridPosition(UserControl view, ProbeModel model)

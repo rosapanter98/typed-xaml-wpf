@@ -78,7 +78,7 @@ internal static class WpfExpressionBinding
         INamedTypeSymbol? elementType = null;
         if (options?.ElementName is { } elementName)
         {
-            elementType = WpfElementExpressionSource.Resolve(elementName, context, out var elementError);
+            elementType = WpfElementSource.Resolve(elementName, context, out var elementError);
             if (elementError is null && TypeMemberFinder.EnumerateInstanceMemberLookupTypes(context.DataType)
                     .Any(type => !type.GetMembers("Element").IsEmpty))
                 elementError = "ElementName reserves the Element operand; the ViewModel already declares a member named Element.";

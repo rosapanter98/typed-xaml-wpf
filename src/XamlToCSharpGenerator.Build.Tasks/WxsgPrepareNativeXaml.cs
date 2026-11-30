@@ -239,20 +239,27 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             foreach (var file in Directory.EnumerateFiles(folder))
                 if (Path.GetExtension(file) is ".dll" or ".json" or ".exe") paths.Add(file);
         }
-        paths.Add(Path.Combine(ProjectDirectory, "xaml-sourcegen.config.json"));
-        if (!string.IsNullOrWhiteSpace(RuleSet)) paths.Add(FullPath(RuleSet));
-        // Both authored XAML and the C# read by binding validation can change
-        // without changing file length or timestamp.
-        var contentPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var projectConfig = Path.Combine(ProjectDirectory, "xaml-sourcegen.config.json");
+        paths.Add(projectConfig);
+        // Project text inputs can change without changing file length or timestamp.
+        var contentPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { projectConfig };
+        if (!string.IsNullOrWhiteSpace(RuleSet))
+        {
+            var ruleSetPath = FullPath(RuleSet);
+            paths.Add(ruleSetPath);
+            contentPaths.Add(ruleSetPath);
+        }
         foreach (XmlElement item in manifest.SelectNodes(
-                     "/NativeCompilation/Sources/Item | /NativeCompilation/Pages/Item | /NativeCompilation/ContextPages/Item")!)
+                     "/NativeCompilation/Sources/Item | /NativeCompilation/Pages/Item | /NativeCompilation/ContextPages/Item | " +
+                     "/NativeCompilation/AdditionalFiles/Item | /NativeCompilation/AnalyzerConfigs/Item")!)
             contentPaths.Add(item.GetAttribute("Path"));
         var text = new StringBuilder(manifest.OuterXml).Append('\n').Append(launch.Identity);
         using var hash = SHA256.Create();
         foreach (var path in paths)
         {
-            text.Append('\n').Append(path).Append('|').Append(FileSignature(path));
-            if (!contentPaths.Contains(path)) continue;
+            var metadataSignature = FileSignature(path);
+            text.Append('\n').Append(path).Append('|').Append(metadataSignature);
+            if (metadataSignature == "missing" || !contentPaths.Contains(path)) continue;
             using var stream = File.OpenRead(path);
             text.Append('|').Append(BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", string.Empty));
         }

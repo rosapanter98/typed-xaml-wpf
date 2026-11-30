@@ -309,6 +309,31 @@ try {
     (Get-Item -LiteralPath $selected).LastWriteTimeUtc = $sourceTime
     $final = Build-Phase '09-xml-recovery'
     Assert-Same $changed.Native $final.Native 'XML recovery did not retain last-good native publication/state.'
+
+    $projectConfig = Join-Path $source 'xaml-sourcegen.config.json'
+    $validConfig = '{"schemaVersion":1}'
+    [IO.File]::WriteAllText($projectConfig, $validConfig)
+    $configBaseline = Build-Phase '10-project-config-baseline'
+    $metadataBefore = Get-Item -LiteralPath $projectConfig
+    $configTime = $metadataBefore.LastWriteTimeUtc
+    $configLength = $metadataBefore.Length
+
+    [IO.File]::WriteAllText($projectConfig, '{"schemaVersion":x}')
+    [IO.File]::SetLastWriteTimeUtc($projectConfig, $configTime)
+    $metadataAfter = Get-Item -LiteralPath $projectConfig
+    if ($metadataAfter.Length -ne $configLength -or $metadataAfter.LastWriteTimeUtc -ne $configTime) {
+        throw 'The config probe must preserve file length and timestamp.'
+    }
+    $invalidConfig = Build-Phase '11-invalid-project-config' -ExpectSuccess $false
+    if (!(Select-String -LiteralPath $invalidConfig.Log -Pattern 'error AXSG0916:.+xaml-sourcegen\.config\.json' -Quiet)) {
+        throw 'The edited project config did not report invalid JSON.'
+    }
+    Assert-Same $configBaseline.Native $invalidConfig.Native 'Invalid configuration changed the last-good native publication.'
+
+    [IO.File]::WriteAllText($projectConfig, $validConfig)
+    [IO.File]::SetLastWriteTimeUtc($projectConfig, $configTime)
+    $recoveredConfig = Build-Phase '12-project-config-recovery'
+    Assert-Same $configBaseline.Native $recoveredConfig.Native 'Project config recovery did not reuse the last-good native publication.'
     Assert-Same $originals @(Snapshot-Files @($names | ForEach-Object { Join-Path $fixture $_ }) $fixture) 'Maintained fixture sources changed.'
     Assert-Same $protected @(Snapshot-Files @((Join-Path $VerificationRoot 'result.json'), $archive, $cachedArchive, $config) $VerificationRoot) 'Verified package/config inputs changed.'
     $result.ProtectedInputsUnchanged = $true
@@ -322,4 +347,4 @@ try {
     Pop-Location
     foreach ($name in $environmentNames) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
 }
-Write-Host 'Native build loop: 11 phases passed; no performance measurement.'
+Write-Host 'Native build loop: 14 phases passed; no performance measurement.'

@@ -56,7 +56,7 @@ For changes to the compiler or test harness, see the
 
 Keep development on short-lived branches and merge tested changes to `main`.
 The package version is set in `Directory.Build.props`. Tag the exact release
-commit with that version, for example `v0.1.0-preview.1`.
+commit with that version, for example `v0.1.0-preview.2`.
 
 Set up [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
 for the personal NuGet account that will own the package.
@@ -80,7 +80,7 @@ run the workflow from the matching version tag on `main` with the publish
 option enabled. Use GitHub CLI to select the tag:
 
 ```powershell
-gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref v0.1.0-preview.1 -f publish=true
+gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref v0.1.0-preview.2 -f publish=true
 ```
 
 Once NuGet lists the version, create a matching GitHub Release with release

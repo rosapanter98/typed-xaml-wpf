@@ -40,7 +40,7 @@ for SourceGen and older SDK details.
 ```powershell
 dotnet new wpf -n CheckoutDemo
 Set-Location CheckoutDemo
-dotnet add package TypedXaml.Wpf --version 0.1.0-preview.1
+dotnet add package TypedXaml.Wpf --version 0.1.0-preview.2
 dotnet add package CommunityToolkit.Mvvm --version 8.4.2
 ```
 

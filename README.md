@@ -29,7 +29,7 @@ You can start with one page and keep your WPF bindings, converters, and
 ## Quickstart
 
 Use Windows with the .NET 10.0.4xx or .NET 11 SDK. The Native backend was
-tested with `net8.0-windows`, `net10.0-windows`, and `net11.0-windows`.
+tested with `net8.0-windows`, `net9.0-windows`, `net10.0-windows`, and `net11.0-windows`.
 Your app can target .NET 8 while building with the newer SDK. NuGet reports
 no framework assets because the package ships build tooling and analyzers.
 See the [compatibility guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#tested-compatibility)
@@ -40,7 +40,7 @@ for SourceGen and older SDK details.
 ```powershell
 dotnet new wpf -n CheckoutDemo
 Set-Location CheckoutDemo
-dotnet add package TypedXaml.Wpf --version 0.1.0-preview.2
+dotnet add package TypedXaml.Wpf --version 0.1.0
 dotnet add package CommunityToolkit.Mvvm --version 8.4.2
 ```
 

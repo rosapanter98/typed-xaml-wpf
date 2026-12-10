@@ -3,7 +3,7 @@ name: Documentation site
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, development/roadmap]
     paths: [README.md, 'docs/**', '.github/workflows/pages.yml']
   pull_request:
     branches: [main]

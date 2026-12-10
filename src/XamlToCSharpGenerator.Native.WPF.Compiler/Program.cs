@@ -12,6 +12,7 @@ using XamlToCSharpGenerator.Build.Tasks;
 using XamlToCSharpGenerator.Core.Configuration;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
+using XamlToCSharpGenerator.Framework.Abstractions;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Diagnostics;
 using XamlToCSharpGenerator.WPF.Framework;
@@ -158,6 +159,23 @@ internal static class Program
         }
     }
 
+    private static (string Hint, string Source)[] ReadKeyDeclarations(IEnumerable<XamlDocumentModel> documents,
+        CancellationToken cancellationToken)
+    {
+        var declarations = new List<(string Hint, string Source)>();
+        foreach (var document in documents)
+        {
+            var source = WpfNativeResourceKeyClass.GetDeclarations(document, cancellationToken);
+            if (source.Length != 0) declarations.Add((WpfNativeResourceKeyClass.HintName(document), source));
+        }
+        return declarations.OrderBy(key => key.Hint, StringComparer.Ordinal).ToArray();
+    }
+
+    private static bool SameNamespaces(XamlFrameworkParserSettings left, XamlFrameworkParserSettings right) =>
+        left.ImplicitDefaultXmlns == right.ImplicitDefaultXmlns && left.AllowImplicitDefaultXmlns == right.AllowImplicitDefaultXmlns &&
+        left.GlobalXmlnsPrefixes.Count == right.GlobalXmlnsPrefixes.Count && left.GlobalXmlnsPrefixes.All(pair =>
+            right.GlobalXmlnsPrefixes.TryGetValue(pair.Key, out var uri) && pair.Value == uri);
+
     private static EventWaitHandle? OpenCancellationSignal(string? name, string? candidate)
     {
         const string prefix = @"Local\TypedXaml.NativeCancel.";
@@ -244,10 +262,20 @@ internal static class Program
         // Real preparation below owns parse errors, including prefixes a peer may introduce.
         // Context-only native pages supply their XAML-declared base types, but
         // only selected inputs below are lowered, validated, or published.
-        var documents = manifest.ContextPages.Concat(manifest.Pages)
+        var contextInputs = manifest.ContextPages.Concat(manifest.Pages)
             .DistinctBy(page => page.Path, StringComparer.OrdinalIgnoreCase)
-            .Select(page => parser.Parse(ReadPage(page, selected: false)).Document)
-            .OfType<XamlDocumentModel>().ToImmutableArray();
+            .Select(page => ReadPage(page, selected: false)).ToArray();
+        ImmutableArray<XamlDocumentModel> ParseContext()
+        {
+            var parsed = ImmutableArray.CreateBuilder<XamlDocumentModel>();
+            foreach (var input in contextInputs)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (parser.Parse(input).Document is { } document) parsed.Add(document);
+            }
+            return parsed.ToImmutable();
+        }
+        var documents = ParseContext();
         compilation = profile.PrepareCompilation(compilation, documents, cancellationToken);
 
         timings?.BeginPhase("discover-peer-generators");
@@ -282,56 +310,72 @@ internal static class Program
             }
         }
         if (failed) return false;
+        var selectedPaths = inputs.Select(input => input.Page.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        (string Hint, string Source)[] ReadSelectedKeys() => ReadKeyDeclarations(
+            documents.Where(document => selectedPaths.Contains(document.FilePath)), cancellationToken);
+        var keyDeclarations = ReadSelectedKeys();
+        var peerInput = compilation;
+        GeneratorDriver? driver = generators.Count == 0 ? null : CSharpGeneratorDriver.Create(generators,
+            additionalFiles, manifest.Arguments.ParseOptions, optionsProvider);
         timings?.BeginPhase("run-peer-generators");
-        if (generators.Count != 0)
+        var priorKeys = new List<(string Hint, string Source)[]>();
+        while (true)
         {
-            GeneratorDriver driver = CSharpGeneratorDriver.Create(generators, additionalFiles,
-                manifest.Arguments.ParseOptions, optionsProvider);
-            driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var updated, out var diagnostics, cancellationToken);
-            timings?.SetGeneratorTimings(driver.GetTimingInfo());
-            failed |= Report(CompilationWithAnalyzers.GetEffectiveDiagnostics(diagnostics, updated), manifestPath);
-            foreach (var result in driver.GetRunResult().Results)
+            cancellationToken.ThrowIfCancellationRequested();
+            // Final WPF Csc sees the published key classes as ordinary source files.
+            compilation = peerInput.AddSyntaxTrees(keyDeclarations.Select(key => CSharpSyntaxTree.ParseText(
+                key.Source, manifest.Arguments.ParseOptions, key.Hint, Encoding.UTF8, cancellationToken)));
+            ImmutableArray<Diagnostic> diagnostics = [];
+            if (driver is not null)
             {
-                if (result.Exception is null) continue;
-                Write(manifestPath, 1, 1, "error", HostErrorCode,
-                    "Peer generator " + result.Generator.GetGeneratorType().FullName + " failed: " + result.Exception.Message);
-                failed = true;
+                driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out compilation, out diagnostics, cancellationToken);
+                timings?.AddGeneratorTimings(driver.GetTimingInfo());
             }
-            if (failed) return false;
-            compilation = updated;
+
+            generatorOptions = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, optionsProvider, additionalFiles,
+                profile, out configurationIssues, cancellationToken);
+            var finalSettings = profile.BuildParserSettings(compilation, generatorOptions);
+            if (!SameNamespaces(parserSettings, finalSettings))
+            {
+                parserSettings = finalSettings;
+                parser = new SimpleXamlDocumentParser(finalSettings.GlobalXmlnsPrefixes, finalSettings.AllowImplicitDefaultXmlns,
+                    finalSettings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
+                documents = ParseContext();
+                var updatedKeys = ReadSelectedKeys();
+                // A peer may supply the XML prefix that makes a dictionary readable.
+                // Replay only if that changed the C# declarations seen by the peers.
+                if (!keyDeclarations.SequenceEqual(updatedKeys))
+                {
+                    // Stop immediately on an oscillating generator; also bound chains of
+                    // distinct states by the number of pages that can contribute a class.
+                    if (priorKeys.Count >= selectedPaths.Count || priorKeys.Any(previous => previous.SequenceEqual(updatedKeys)))
+                    {
+                        Write(manifestPath, 1, 1, "error", HostErrorCode,
+                            "Native resource key declarations and peer-generated XAML namespaces did not stabilize. " +
+                            "Declare the namespace used by the dictionary explicitly in XAML.");
+                        return false;
+                    }
+                    priorKeys.Add(keyDeclarations);
+                    keyDeclarations = updatedKeys;
+                    continue;
+                }
+            }
+            if (driver is not null)
+            {
+                failed |= Report(CompilationWithAnalyzers.GetEffectiveDiagnostics(diagnostics, compilation), manifestPath);
+                foreach (var result in driver.GetRunResult().Results)
+                {
+                    if (result.Exception is null) continue;
+                    Write(manifestPath, 1, 1, "error", HostErrorCode,
+                        "Peer generator " + result.Generator.GetGeneratorType().FullName + " failed: " + result.Exception.Message);
+                    failed = true;
+                }
+            }
+            if (ReportConfigurationIssues(configurationIssues, reportedConfigurationIssues, manifestPath) || failed) return false;
+            break;
         }
-        timings?.BeginPhase("read-post-generation-options");
-        generatorOptions = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, optionsProvider, additionalFiles,
-            profile, out configurationIssues, cancellationToken);
-        if (ReportConfigurationIssues(configurationIssues, reportedConfigurationIssues, manifestPath)) return false;
         var validateBindings = optionsProvider.GlobalOptions.TryGetValue("build_property.TypedXamlValidateBindings", out var validationText) &&
             bool.TryParse(validationText, out var validationEnabled) && validationEnabled;
-        // Peer generators may supply XmlnsPrefix attributes used in the dictionary itself.
-        // Reuse the original models when the effective namespace bindings stayed the same.
-        var finalSettings = profile.BuildParserSettings(compilation, generatorOptions);
-        var selectedPaths = inputs.Select(input => input.Page.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var keyDocuments = documents.Where(document => selectedPaths.Contains(document.FilePath));
-        if (finalSettings.ImplicitDefaultXmlns != parserSettings.ImplicitDefaultXmlns ||
-            finalSettings.AllowImplicitDefaultXmlns != parserSettings.AllowImplicitDefaultXmlns ||
-            finalSettings.GlobalXmlnsPrefixes.Count != parserSettings.GlobalXmlnsPrefixes.Count ||
-            !parserSettings.GlobalXmlnsPrefixes.All(pair =>
-                finalSettings.GlobalXmlnsPrefixes.TryGetValue(pair.Key, out var uri) && uri == pair.Value))
-        {
-            parser = new SimpleXamlDocumentParser(finalSettings.GlobalXmlnsPrefixes, finalSettings.AllowImplicitDefaultXmlns,
-                finalSettings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
-            keyDocuments = inputs.Select(input => parser.Parse(input.Input).Document).OfType<XamlDocumentModel>();
-        }
-        // Context-only dictionaries do not publish constants. Normal preparation owns
-        // authored diagnostics; the trees here supply symbols for mapped x:Static and expressions.
-        var keyDeclarations = new List<SyntaxTree>();
-        foreach (var document in keyDocuments)
-        {
-            var source = WpfNativeResourceKeyClass.GetDeclarations(document, cancellationToken);
-            if (source.Length != 0)
-                keyDeclarations.Add(CSharpSyntaxTree.ParseText(source, manifest.Arguments.ParseOptions,
-                    WpfNativeResourceKeyClass.HintName(document), Encoding.UTF8, cancellationToken));
-        }
-        if (keyDeclarations.Count != 0) compilation = compilation.AddSyntaxTrees(keyDeclarations);
         var validationParser = validateBindings ? parser : null;
         timings?.BeginPhase("prepare-and-validate-bindings");
         var preparations = new List<(ManifestItem Page, WpfNativeBindingCompilation Result, bool NamespaceOnly)>();

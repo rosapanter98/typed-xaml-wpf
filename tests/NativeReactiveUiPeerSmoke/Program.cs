@@ -28,8 +28,11 @@ internal static class Program
 
         Require(view.SaveButton.Background is System.Windows.Media.SolidColorBrush { Color: var accent } &&
             accent == System.Windows.Media.Colors.DarkOrange &&
-            ReferenceEquals(view.SaveButton.Background, view.FindResource(ThemeKeys.Accent)),
+            ReferenceEquals(view.SaveButton.Background, view.FindResource(ThemeKeys.Accent)) &&
+            ReferenceEquals(view.SetQuantityButton.Foreground, view.SaveButton.Background),
             "Mapped x:Static and C# did not find the same brush in the dictionary using the peer namespace.");
+        Require(Equals(view.MetadataLabel.Tag, ThemeKeys.Accent),
+            "The peer-generated property did not expose the generated dictionary key.");
         var expectedLabel = args.Length == 0 ? "From peer metadata" : args.Single();
         Require(view.MetadataLabel.Text == expectedLabel && view.MetadataLabel.Text == model.MetadataLabel,
             "The binding did not read the property supplied by additional-file metadata.");

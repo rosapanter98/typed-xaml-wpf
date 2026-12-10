@@ -198,6 +198,9 @@ try {
     $buildArguments = @('build', $project, '-c', 'Release', '--artifacts-path', $artifacts,
         '--no-restore', '--disable-build-servers') + $buildOptions + $common
     Run-Step 'build' 'dotnet' $buildArguments
+    if (Select-String -LiteralPath (Join-Path $OutputRoot 'build.log') -Pattern "TX0228: Resource key 'Accent'" -Quiet) {
+        throw 'Native could not check the type of the brush in the dictionary using the peer namespace.'
+    }
     $temporary = @(Get-Content -LiteralPath (Join-Path $OutputRoot 'temporary-compile.txt'))
     $preparations = @(Get-Content -LiteralPath (Join-Path $OutputRoot 'native-prepare.txt'))
     if ($temporary.Count -ne 1 -or $temporary[0] -notmatch ('^' + $fixtureName + '_\w+_wpftmp$') -or

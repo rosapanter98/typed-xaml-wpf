@@ -294,7 +294,14 @@ created by Hot Reload.
 ## Skip peer generators in Native preparation
 
 Native runs the project's source generators before checking typed XAML so
-bindings can refer to generated properties. If some generator output is
+bindings can refer to generated properties. In the development build, a peer
+generator can also read the constants from a dictionary with `tx:ResourceKeys.Class`.
+If that dictionary uses a prefix supplied by a peer, Native resolves the prefix
+and reruns the generators with the resulting key declarations. If a generator
+makes its namespace conditional on the very key it enables, declare the
+namespace explicitly on the dictionary.
+
+If some generator output is
 irrelevant to your XAML and to the generators that produce its types, list
 the corresponding assembly filenames to skip during Native preparation.
 

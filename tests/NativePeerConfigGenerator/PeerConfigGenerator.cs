@@ -15,6 +15,17 @@ public sealed class PeerConfigGenerator : ISourceGenerator
         if (!options.GlobalOptions.Keys.Contains("build_property.RootNamespace", StringComparer.OrdinalIgnoreCase))
             return;
 
+        var keys = context.Compilation.GetTypeByMetadataName("NativeReactiveUiPeerSmoke.ThemeKeys");
+        if (keys?.GetMembers("Accent").OfType<IFieldSymbol>().Any(field => field.ConstantValue is "Accent") == true)
+        {
+            context.AddSource("PeerThemeKey.g.cs", """
+                namespace NativeReactiveUiPeerSmoke
+                {
+                    public sealed partial class PeerModel { public string AccentKey => ThemeKeys.Accent; }
+                }
+                """);
+        }
+
         foreach (var file in context.AdditionalFiles)
         {
             var metadata = options.GetOptions(file);

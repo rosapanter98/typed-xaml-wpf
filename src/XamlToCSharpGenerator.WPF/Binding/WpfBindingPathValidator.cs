@@ -198,13 +198,13 @@ internal static partial class WpfBindingPathValidator
                     AddMigrationFinding(findings, bindingPath, mode, current, line, column, supportsPathCheck,
                         plan: null, ownDesignHint is not null);
                 else if (supportsPathCheck)
-                    ValidatePath(bindingPath, mode, current, line, column);
+                    ValidatePath(bindingPath, mode, current, line, column, authoredAssignment: path);
                 else if (pageNames is not null && explicitSource && !string.IsNullOrWhiteSpace(node.DataType) &&
                     (pathElement is null || pathElement.ObjectValues.IsEmpty) &&
                     !node.PropertyElements.Any(property => LocalProperty(property.PropertyName) == "Mode" && !property.ObjectValues.IsEmpty) &&
                     WpfKnownTypeResolver.TryResolve("System.Windows.Data", "Binding", compilation, out var binding) &&
                     binding is not null && SymbolEqualityComparer.Default.Equals(type, binding) && UsesFindAncestor(node, binding, current))
-                    ValidatePath(bindingPath, mode, current, line, column, ancestorDataContext: true);
+                    ValidatePath(bindingPath, mode, current, line, column, ancestorDataContext: true, authoredAssignment: path);
             }
             var directTarget = pageNames is not null && !ReferenceEquals(node, document.RootObject) && node.FactoryMethod is null
                 ? type : null;
@@ -330,7 +330,7 @@ internal static partial class WpfBindingPathValidator
     private static bool HasExplicitSource(string name) => name is "Source" or "RelativeSource" or "ElementName" or "XPath";
 
     private static ITypeSymbol? ValidatePath(string path, string? mode, BindingContext context, int line, int column,
-        bool ancestorDataContext = false, string? defaultTwoWayTarget = null, XamlPropertyAssignment? markupAssignment = null)
+        bool ancestorDataContext = false, string? defaultTwoWayTarget = null, XamlPropertyAssignment? authoredAssignment = null)
     {
         var authoredPath = NormalizePath(path);
         path = authoredPath;
@@ -347,8 +347,8 @@ internal static partial class WpfBindingPathValidator
             var diagnostic = new DiagnosticInfo(DiagnosticId, "Binding path '" + authoredPath + "': " + error,
                 context.Document.FilePath, line, column, IsError: false);
             context.Diagnostics.Add(diagnostic);
-            if (markupAssignment is { Condition: null } && check.MissingMember is { } missing)
-                context.RecordMissingBindingMember?.Invoke(diagnostic, markupAssignment, missing.Index, missing.Name);
+            if (authoredAssignment is { Condition: null } && check.MissingMember is { } missing)
+                context.RecordMissingBindingMember?.Invoke(diagnostic, authoredAssignment, ancestorDataContext ? missing.Index + 1 : missing.Index, missing.Name);
         }
         else if (defaultTwoWayTarget is not null && effectiveMode == "Default" && check.Endpoint is { } endpoint &&
             endpoint.SetMethod?.DeclaredAccessibility != Accessibility.Public)

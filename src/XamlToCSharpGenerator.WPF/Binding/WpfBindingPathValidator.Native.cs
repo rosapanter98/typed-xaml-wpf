@@ -132,14 +132,15 @@ internal static partial class WpfBindingPathValidator
                 if (annotations.Length == 1 && TryGetAncestorPath(markup, context, out var ancestorPath) &&
                     TypeResolver.ResolveTypeToken(XamlQuotedValueSemantics.TrimAndUnquote(annotations[0].Value).Trim(), context)
                         is INamedTypeSymbol { TypeKind: not TypeKind.Error } model)
-                    ValidatePath(ancestorPath, mode, context.WithDataType(model), assignment.Line, assignment.Column, ancestorDataContext: true, defaultTwoWayTarget: defaultTwoWayTarget);
+                    ValidatePath(ancestorPath, mode, context.WithDataType(model), assignment.Line, assignment.Column,
+                        ancestorDataContext: true, defaultTwoWayTarget: defaultTwoWayTarget, authoredAssignment: assignment);
                 return;
             }
         }
         if (!markup.NamedArguments.Keys.Any(HasExplicitSource) && TryGetMarkupPath(markup, out var path))
         {
             var sourceType = ValidatePath(path, mode, context, assignment.Line, assignment.Column,
-                defaultTwoWayTarget: defaultTwoWayTarget, markupAssignment: assignment);
+                defaultTwoWayTarget: defaultTwoWayTarget, authoredAssignment: assignment);
             if (assignment.PropertyName == "ItemsSource" && itemsSourceType is not null && elementTarget is not null &&
                 sourceType is not null && !IsWpfView(sourceType))
                 ValidateItemPaths(assignment, node, elementTarget, itemsSourceType, context);
@@ -257,9 +258,11 @@ internal static partial class WpfBindingPathValidator
 
         // WPF can supply properties through runtime registration and descriptors. Later
         // segments can also cross into a derived type or a dynamic DataContext.
-        context.Diagnostics.Add(new DiagnosticInfo(ElementPathDiagnosticId,
+        var diagnostic = new DiagnosticInfo(ElementPathDiagnosticId,
             description + " binding path '" + path + "': '" + member + "' was not found on '" + source.ToDisplayString() + "'.",
-            context.Document.FilePath, assignment.Line, assignment.Column, false));
+            context.Document.FilePath, assignment.Line, assignment.Column, false);
+        context.Diagnostics.Add(diagnostic);
+        context.RecordMissingBindingMember?.Invoke(diagnostic, assignment, 0, member);
     }
 
     internal static string? GetRelativeSourceShorthand(MarkupExtensionInfo markup, BindingContext context) =>

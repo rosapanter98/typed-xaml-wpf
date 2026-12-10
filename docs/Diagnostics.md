@@ -79,7 +79,7 @@ A binding or related markup extension has invalid options or arguments. Check th
 
 ### TX0210
 
-An ordinary `Binding` path does not match its declared source type. TX0210 is a warning from the optional `TypedXamlValidateBindings` check. In Native builds and editor analysis, simple markup paths highlight the missing member when its location can be verified. WPF still compiles the page and resolves the binding at runtime. Correct the property path or its declared source type. See [build-time binding checks](SimpleXaml.md#check-the-same-binding-at-build-time).
+An ordinary `Binding` path does not match its declared source type. TX0210 is a warning from the optional `TypedXamlValidateBindings` check. In Native builds and editor analysis, simple markup paths highlight the missing member when its location can be verified. In development builds, this includes literal `Path` attributes on `Binding` elements and annotated ancestor paths such as `DataContext.Customer.Naem`. WPF still compiles the page and resolves the binding at runtime. Correct the property path or its declared source type. See [build-time binding checks](SimpleXaml.md#check-the-same-binding-at-build-time).
 
 ### TX0211
 
@@ -114,7 +114,9 @@ Native preparation rejected the XAML construct or could not preserve its ownersh
 
 The first member of a simple `ElementName` or `RelativeSource Self` path
 could not be found on the known WPF element. Check its spelling and the
-binding source. This advisory is part of `TypedXamlValidateBindings`.
+binding source. The development compiler and editor underline that member in
+ordinary bindings and the `tx:Self` shorthand when its authored location can
+be verified. This advisory is part of `TypedXamlValidateBindings`.
 
 ### TX0220
 

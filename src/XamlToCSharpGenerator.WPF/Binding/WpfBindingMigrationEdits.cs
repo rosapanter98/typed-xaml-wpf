@@ -187,7 +187,7 @@ internal sealed class WpfBindingMigrationEdits
         if (!attributes.TryGetValue((line, column), out var attribute) || !string.Equals(attribute.Value, originalValue, StringComparison.Ordinal) ||
             !TryGetValueSpan(attribute, out var valueStart, out var valueEnd) || attribute.Parent is not { } target ||
             target.AncestorsAndSelf().Any(element => element.Name.Namespace == Compatibility) ||
-            !TryGetPathMember(originalValue, segmentIndex, ordinaryBinding, out var valueMember) ||
+            !TryGetPathMember(originalValue, segmentIndex, ordinaryBinding, attribute.Name == "Path", out var valueMember) ||
             !TryMapXmlValueSpan(valueStart, valueEnd, originalValue, valueMember, out authoredMember))
             return false;
 
@@ -200,11 +200,12 @@ internal sealed class WpfBindingMigrationEdits
         return true;
     }
 
-    private static bool TryGetPathMember(string decodedValue, int segmentIndex, bool ordinaryBinding, out TextSpan member)
+    private static bool TryGetPathMember(string decodedValue, int segmentIndex, bool ordinaryBinding, bool pathAttribute, out TextSpan member)
     {
         member = default;
-        if (segmentIndex < 0 || !TryReadBindingHead(decodedValue, out var arguments, out var argumentsStart, ordinaryBinding))
-            return false;
+        if (segmentIndex < 0) return false;
+        if (!TryReadBindingHead(decodedValue, out var arguments, out var argumentsStart, ordinaryBinding))
+            return ordinaryBinding && pathAttribute && TryGetSegmentSpan(decodedValue, 0, segmentIndex, out member);
 
         var foundPath = false;
         foreach (var argument in MarkupExtensionTextParser.SplitTopLevelSegments(arguments, ',', trimTokens: true, removeEmpty: true))
@@ -227,14 +228,20 @@ internal sealed class WpfBindingMigrationEdits
                 pathStart++;
             }
 
-            var segments = MarkupExtensionTextParser.SplitTopLevelSegments(path, '.', trimTokens: true);
-            if (segmentIndex >= segments.Length || segments[segmentIndex].Length == 0)
-                return false;
-            var segment = segments[segmentIndex];
-            member = new TextSpan(pathStart + segment.Start, segment.Length);
+            if (!TryGetSegmentSpan(path, pathStart, segmentIndex, out member)) return false;
         }
 
         return foundPath;
+    }
+
+    private static bool TryGetSegmentSpan(string path, int pathStart, int segmentIndex, out TextSpan member)
+    {
+        member = default;
+        var segments = MarkupExtensionTextParser.SplitTopLevelSegments(path, '.', trimTokens: true);
+        if (segmentIndex >= segments.Length || segments[segmentIndex].Length == 0) return false;
+        var segment = segments[segmentIndex];
+        member = new TextSpan(pathStart + segment.Start, segment.Length);
+        return true;
     }
 
     private static bool TryReadBindingHead(string decodedValue, out string arguments, out int argumentsStart,
@@ -247,9 +254,9 @@ internal sealed class WpfBindingMigrationEdits
             return false;
         if (ordinaryBinding)
         {
-            // The caller has already resolved the extension to WPF's Binding.
+            // The caller has resolved this as a WPF Binding or the typed Self shorthand.
             var local = name.Substring(name.LastIndexOf(':') + 1);
-            if (local is not ("Binding" or "BindingExtension")) return false;
+            if (local is not ("Binding" or "BindingExtension") && !name.EndsWith(":Self", StringComparison.Ordinal)) return false;
         }
         else if (!name.EndsWith(":Bind", StringComparison.Ordinal)) return false;
 

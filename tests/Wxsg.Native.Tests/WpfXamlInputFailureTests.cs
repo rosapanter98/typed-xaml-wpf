@@ -291,15 +291,20 @@ public sealed class WpfXamlInputFailureTests
     }
 
     [Theory]
-    [InlineData(false, "Child.Nmae", "Nmae", true)]
-    [InlineData(false, "Missing.Name", "Missing", true)]
-    [InlineData(false, "Mode=OneWay, Path='Child.N&#109;ae'", "N&#109;ae", true)]
-    [InlineData(true, "Path=Child.Nmae", "Nmae", true)]
-    [InlineData(false, "Child.Name, Path=Child.Nmae", "Nmae", false)]
+    [InlineData(false, """<TextBlock Text="{Binding Child.Nmae}" />""", "Nmae", true)]
+    [InlineData(false, """<TextBlock Text="{Binding Missing.Name}" />""", "Missing", true)]
+    [InlineData(false, """<TextBlock Text="{Binding Mode=OneWay, Path='Child.N&#109;ae'}" />""", "N&#109;ae", true)]
+    [InlineData(true, """<TextBlock Text="{Binding Path=Child.Nmae}" />""", "Nmae", true)]
+    [InlineData(false, """<TextBlock Text="{Binding Child.Name, Path=Child.Nmae}" />""", "Nmae", false)]
+    [InlineData(false, """<TextBlock Text="{Binding Path=DataContext.Child.Nmae, RelativeSource={RelativeSource AncestorType=ListBox}, x:DataType=local:Model}" />""", "Nmae", true)]
+    [InlineData(false, """<TextBlock Text="{Binding FallbackValue=N&#97;meX, RelativeSource={RelativeSource Self}, Path=N&#97;meX}" />""", "N&#97;meX", true, "TX0219")]
+    [InlineData(false, """<TextBlock x:Name="Source" Text="{Binding WrongProperty, ElementName=Source}" />""", "WrongProperty", true, "TX0219")]
+    [InlineData(false, """<TextBlock Text="{wx:Self WrongProperty}" />""", "WrongProperty", true, "TX0219")]
+    [InlineData(false, """<TextBlock><TextBlock.Text><Binding FallbackValue="B&#97;d" Path="Child.B&#97;d" /></TextBlock.Text></TextBlock>""", "B&#97;d", true)]
+    [InlineData(false, """<TextBlock><TextBlock.Text><Binding Path="DataContext.Child.Oops" x:DataType="local:Model" RelativeSource="{RelativeSource AncestorType=ListBox}" /></TextBlock.Text></TextBlock>""", "Oops", true)]
     public async Task Native_ordinary_binding_warning_marks_the_verified_member(
-        bool dictionary, string arguments, string member, bool precise)
+        bool dictionary, string markup, string member, bool precise, string code = "TX0210")
     {
-        var markup = $$"""<TextBlock Text="{Binding {{arguments}}}" />""";
         var fixture = NativeTestSchema.Prepare(markup);
         var source = dictionary ? $$"""
             <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -318,11 +323,11 @@ public sealed class WpfXamlInputFailureTests
         var analysis = fixture.Compilation.WithAnalyzers([analyzer], new AnalyzerOptions([input], provider));
         var result = await analysis.GetAnalysisResultAsync(input, TestContext.Current.CancellationToken);
         var diagnostic = Assert.Single(result.AdditionalFileDiagnostics[input][analyzer],
-            diagnostic => diagnostic.Id == "TX0210");
+            diagnostic => diagnostic.Id == code);
 
         var expected = precise ? member : "T";
         var text = xaml.ToString();
-        var expectedStart = text.IndexOf(precise ? member : "Text=", StringComparison.Ordinal);
+        var expectedStart = precise ? text.LastIndexOf(member, StringComparison.Ordinal) : text.IndexOf("Text=", StringComparison.Ordinal);
         var span = new TextSpan(expectedStart, expected.Length);
         Assert.Equal(DiagnosticSeverity.Warning, diagnostic.Severity);
         Assert.Equal(input.Path, diagnostic.Location.GetLineSpan().Path);

@@ -578,7 +578,13 @@ internal static class Program
         output.Add(new XElement("File", new XAttribute("Path", outputManifestPath)));
         // Reject every pre-existing redirect before writing any candidate file.
         foreach (var path in files.Keys.Append(outputManifestPath)) candidateStorage.CheckPrivatePath(path);
-        foreach (var file in files) { cancellationToken.ThrowIfCancellationRequested(); WriteIfChanged(file.Key, file.Value); }
+        // Csc applies /codepage to BOM-free sources, including generated binding accessors.
+        var needsCSharpPreamble = manifest.Arguments.Encoding is { } encoding && encoding.CodePage != Encoding.UTF8.CodePage;
+        foreach (var file in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            WriteIfChanged(file.Key, file.Value, needsCSharpPreamble && file.Key.EndsWith(".cs", StringComparison.OrdinalIgnoreCase));
+        }
         cancellationToken.ThrowIfCancellationRequested();
         WriteIfChanged(outputManifestPath, new XDocument(output).ToString(SaveOptions.DisableFormatting));
         return true;
@@ -679,10 +685,16 @@ internal static class Program
         }
     }
 
-    private static void WriteIfChanged(string path, string content)
+    private static void WriteIfChanged(string path, string content, bool emitUtf8Preamble = false)
     {
-        if (File.Exists(path) && File.ReadAllText(path) == content) return;
+        var encoding = new UTF8Encoding(emitUtf8Preamble);
+        if (File.Exists(path))
+        {
+            var existing = File.ReadAllBytes(path).AsSpan();
+            var preamble = encoding.Preamble;
+            if (existing.StartsWith(preamble) && existing[preamble.Length..].SequenceEqual(encoding.GetBytes(content))) return;
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, content, new UTF8Encoding(false));
+        File.WriteAllText(path, content, encoding);
     }
 }

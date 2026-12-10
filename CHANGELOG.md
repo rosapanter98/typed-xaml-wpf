@@ -10,6 +10,8 @@
 - Native dictionaries can expose their direct string keys as C# constants with
   `tx:ResourceKeys.Class`. Use them in code-behind or in stock WPF `x:Static` markup.
   Native views can reference these classes through an application-defined XAML namespace.
+- A WPF project using Windows-1252 can bind to C# properties such as `Résumé`.
+  Generated accessors now tell the C# compiler which encoding to read.
 - SourceGen reports an unresolved `x:TypeArguments` type at its XAML element (`TX0101`).
 - The migration tool finds ordinary bindings in partially migrated Native projects.
   It can preview and apply single-binding replacements on pages compiled by Native

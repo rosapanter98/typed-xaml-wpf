@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$VerificationRoot,
     [Parameter(Mandatory)][string]$OutputRoot,
-    [ValidateSet('valid','valid-linked','classed-setter','classless-setter','linked-setter','builtin-attribute','ordinary-attribute','mixed-property-text','classless-event','unknown-type','unknown-type-classed','unknown-type-authored-prefix')]
+    [ValidateSet('valid','valid-linked','valid-codepage','classed-setter','classless-setter','linked-setter','builtin-attribute','ordinary-attribute','mixed-property-text','classless-event','unknown-type','unknown-type-classed','unknown-type-authored-prefix')]
     [string[]]$CaseFilter = @()
 )
 $ErrorActionPreference = 'Stop'
@@ -127,6 +127,7 @@ function Run-Route($Case,[bool]$Map,[string]$CaseRoot,[string]$Project,[string]$
         "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:DiagnosticCase=$($Case.Select)","-p:DiagnosticLinkedFile=$LinkedFile","-p:TypedXamlMapDiagnostics=$($Map.ToString().ToLowerInvariant())",
         "-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false',
         "-logger:Wxsg.NativeDiagnosticLogger.DiagnosticLogger,$loggerDll;$json",'--verbosity','diagnostic')
+    if ($Case.Select -ceq 'CodePage') { $arguments += '-p:CodePage=1252' }
     # Keep restore outside the logged build: dotnet's restore/main logger lifetimes differ.
     $restore = $null
     if (-not $Map) {
@@ -194,6 +195,7 @@ try {
     $cases = @(
         [pscustomobject]@{Name='valid';Select='Valid';Positive=$true;Target='';Code='';Pass=''},
         [pscustomobject]@{Name='valid-linked';Select='Linked';Positive=$true;Target='';Code='';Pass=''},
+        [pscustomobject]@{Name='valid-codepage';Select='CodePage';Positive=$true;Target='';Code='';Pass=''},
         [pscustomobject]@{Name='classed-setter';Select='Valid';Positive=$false;Target='View.xaml';Code='MC4005';Pass='MarkupCompilePass2'},
         [pscustomobject]@{Name='classless-setter';Select='Valid';Positive=$false;Target='Styles.xaml';Code='MC4005';Pass='MarkupCompilePass2'},
         [pscustomobject]@{Name='linked-setter';Select='Linked';Positive=$false;Target='View.xaml';Code='MC4005';Pass='MarkupCompilePass2'},
@@ -210,6 +212,17 @@ try {
         $caseRoot = Join-Path $OutputRoot $case.Name; $source = Join-Path $caseRoot 'source'; [void][IO.Directory]::CreateDirectory($source)
         foreach ($name in $names) { Copy-Item -LiteralPath (Join-Path $fixture $name) -Destination (Join-Path $source $name) }
         $linked = ''; if ($case.Select -eq 'Linked') { $linkedDir = Join-Path $caseRoot 'linked'; [void][IO.Directory]::CreateDirectory($linkedDir); $linked = Join-Path $linkedDir 'View.xaml'; Copy-Item -LiteralPath (Join-Path $source 'View.xaml') -Destination $linked }
+        if ($case.Select -ceq 'CodePage') {
+            $view = Join-Path $source 'View.xaml'
+            $xaml = [IO.File]::ReadAllText($view).Replace('x:Class=',
+                'xmlns:tx="urn:typed-xaml" xmlns:local="clr-namespace:NativeDiagnosticSmoke" tx:Scope.DataType="local:CodePageModel" x:Class=')
+            $xaml = $xaml.Replace('<Border Style=', '<Border Tag="{tx:Bind Résumé, Mode=OneTime}" Style=')
+            [IO.File]::WriteAllText($view, $xaml)
+            $model = Join-Path $source 'CodePageModel.cs'
+            $code = 'namespace NativeDiagnosticSmoke; public sealed class CodePageModel { public string Résumé => "Café"; }'
+            [Text.Encoding]::RegisterProvider([Text.CodePagesEncodingProvider]::Instance)
+            [IO.File]::WriteAllText($model, $code, [Text.Encoding]::GetEncoding(1252))
+        }
         $expected = $null
         if (-not $case.Positive) {
             $target = if ($case.Select -eq 'Linked') { $linked } else { Join-Path $source $case.Target }

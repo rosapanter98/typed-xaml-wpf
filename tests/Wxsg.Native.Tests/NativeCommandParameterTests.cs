@@ -156,10 +156,115 @@ public sealed class NativeCommandParameterTests
     }
 
     [Fact]
-    public void An_explicit_command_source_defers_parameter_validation()
+    public void An_explicit_ancestor_command_checks_the_typed_row_argument()
     {
-        Prepare(Element("DirectCommand, RelativeSource={RelativeSource Self}", "42", "local:SelfCommandButton")).AssertSuccess(1);
+        const string markup = """
+            <local:CommandHost>
+              <ItemsControl>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="local:CommandModel">
+                    <Button Command="{tx:Bind Checkout, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type local:CommandHost}}}"
+                            CommandParameter="{tx:Bind Selected.Name}" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </local:CommandHost>
+            """;
+
+        var fixture = Prepare(markup, dataType: null);
+        AssertExplicitMismatch(fixture, markup, "'string'", "int");
+        Prepare(markup.Replace("Selected.Name", "Selected.Count", StringComparison.Ordinal), dataType: null).AssertSuccess(2);
     }
+
+    [Fact]
+    public void Two_named_bindings_supply_the_contract_without_a_data_type()
+    {
+        const string markup = """
+            <StackPanel>
+              <local:CommandHost x:Name="Owner" />
+              <local:CommandHost x:Name="Argument" />
+              <Button CommandParameter="{tx:Bind WrongRow, ElementName=Argument}"
+                      Command="{tx:Bind CheckoutRow, ElementName=Owner}" />
+            </StackPanel>
+            """;
+
+        var fixture = Prepare(markup, dataType: null);
+        AssertExplicitMismatch(fixture, markup, "'NativePrepareFixture.AlternateCommandModel'", "NativePrepareFixture.CommandModel");
+        Prepare(markup.Replace("WrongRow", "RightRow", StringComparison.Ordinal), dataType: null).AssertSuccess(2);
+    }
+
+    [Theory]
+    [InlineData("42", "'string'")]
+    [InlineData("{x:Null}", "null")]
+    public void An_authored_named_control_can_check_a_literal_parameter(string parameter, string actual)
+    {
+        var markup = "<StackPanel><local:BaseCommandHost x:Name='Host' />" +
+            Element("Checkout, ElementName=Host", parameter) + "</StackPanel>";
+        AssertExplicitMismatch(Prepare(markup, dataType: null), markup, actual, "int");
+    }
+
+    [Fact]
+    public void A_stock_self_source_can_supply_the_parameter_type()
+    {
+        const string parameter = "{tx:Bind Name, RelativeSource={RelativeSource Self}}";
+        var markup = Element("Checkout", parameter);
+        AssertExplicitMismatch(Prepare(markup), markup, "'string'", "int");
+        Prepare(Element("CheckoutText", parameter)).AssertSuccess(2);
+    }
+
+    [Theory]
+    [InlineData("{tx:Bind Polymorphic.Value, ElementName=Host}")]
+    [InlineData("{tx:Bind DescriptorValue.Value, ElementName=Host}")]
+    [InlineData("{tx:Bind Opaque.Value, ElementName=Host}")]
+    [InlineData("{tx:Bind Misnamed.Value, ElementName=Host}")]
+    [InlineData("{tx:Bind Label, ElementName=Host, Converter={x:Null}}")]
+    [InlineData("{tx:Bind Label, ElementName=Host, FallbackValue=runtime}")]
+    [InlineData("{tx:Bind Label, ElementName=Host, TargetNullValue={x:Null}}")]
+    [InlineData("{Binding Label, ElementName=Host}")]
+    public void Runtime_parameter_values_do_not_supply_a_definite_type(string parameter)
+    {
+        var markup = WithCommandHost(Element("Checkout, ElementName=Host", parameter));
+        Prepare(markup, dataType: null).AssertSuccess(parameter.StartsWith("{Binding", StringComparison.Ordinal) ? 1 : 2);
+    }
+
+    [Theory]
+    [InlineData("Checkout, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type local:BaseCommandHost}}")]
+    [InlineData("Checkout, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type local:CommandHost}}, Converter={x:Null}")]
+    public void A_polymorphic_or_converted_ancestor_command_does_not_supply_a_contract(string command)
+    {
+        var markup = "<local:CommandHost>" + Element(command, "42") + "</local:CommandHost>";
+        Prepare(markup, dataType: null).AssertSuccess(1);
+    }
+
+    [Fact]
+    public void A_named_page_root_can_be_derived_at_runtime()
+    {
+        var fixture = NativeTestSchema.Prepare(Element("RootCommand, ElementName=Root", "42"),
+            dataType: null, declarations: """xmlns:tx="urn:typed-xaml" x:Name="Root" """,
+            extraSource: Models, reference: Toolkit.Value);
+        fixture.AssertSuccess(1);
+    }
+
+    [Fact]
+    public void A_custom_command_target_can_coerce_an_explicit_value()
+    {
+        Prepare(Element("DirectCommand, RelativeSource={RelativeSource Self}", "42", "local:CoercingCommandButton"),
+            dataType: null).AssertSuccess(1);
+    }
+
+    [Theory]
+    [InlineData("Checkout, ElementName=Missing", "{tx:Bind Label, ElementName=Host}")]
+    [InlineData("Checkout, ElementName=Host", "{tx:Bind Missing, ElementName=Host}")]
+    [InlineData("Checkout, ElementName=Host", "{tx:Bind Selected.Name}")]
+    public void A_missing_explicit_source_or_path_keeps_only_the_original_diagnostic(string command, string parameter)
+    {
+        var fixture = Prepare(WithCommandHost(Element(command, parameter)), dataType: null);
+        fixture.AssertFailure("TX0215");
+        Assert.Equal("TX0215", Assert.Single(fixture.Result.Diagnostics, item => item.IsError).Id);
+    }
+
+    private static string WithCommandHost(string button) =>
+        "<StackPanel><local:CommandHost x:Name='Host' />" + button + "</StackPanel>";
 
     [Fact]
     public void Does_not_infer_a_literal_contract_for_a_shadowed_Wpf_property()
@@ -220,8 +325,21 @@ public sealed class NativeCommandParameterTests
         </{{element}}>
         """;
 
-    private static NativeFixture Prepare(string body, MetadataReference? reference = null) =>
-        NativeTestSchema.Prepare(body, dataType: "local:CommandModel",
+    private static void AssertExplicitMismatch(NativeFixture fixture, string markup, string actual, string expected)
+    {
+        fixture.AssertFailure("TX0225");
+        var issue = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        var lines = markup.Split('\n');
+        var lineIndex = Array.FindIndex(lines, line => line.Contains("CommandParameter", StringComparison.Ordinal));
+        Assert.Equal(NativeTestSchema.FilePath, issue.FilePath);
+        Assert.Equal(lineIndex + 2, issue.Line);
+        Assert.Equal(lines[lineIndex].IndexOf("CommandParameter", StringComparison.Ordinal) + 1, issue.Column);
+        Assert.Contains(actual, issue.Message, StringComparison.Ordinal);
+        Assert.Contains("expecting '" + expected + "'", issue.Message, StringComparison.Ordinal);
+    }
+
+    private static NativeFixture Prepare(string body, MetadataReference? reference = null, string? dataType = "local:CommandModel") =>
+        NativeTestSchema.Prepare(body, dataType: dataType,
             declarations: "xmlns:tx=\"urn:typed-xaml\" xmlns:sys=\"clr-namespace:System;assembly=mscorlib\"",
             extraSource: Models, reference: reference ?? Toolkit.Value);
 
@@ -282,6 +400,11 @@ public sealed class NativeCommandParameterTests
         {
             public interface IAmbiguousCommand : IRelayCommand<int>, IRelayCommand<long> { }
 
+            public partial class View
+            {
+                public IRelayCommand<int> RootCommand => throw new System.NotImplementedException();
+            }
+
             public class CommandModel : Model
             {
                 public IRelayCommand<int> Checkout => throw new System.NotImplementedException();
@@ -308,9 +431,65 @@ public sealed class NativeCommandParameterTests
             public class DerivedCommandModel : CommandModel { }
             public sealed class AlternateCommandModel { }
 
-            public class SelfCommandButton : System.Windows.Controls.Button
+            public class BaseCommandHost : System.Windows.Controls.ContentControl
+            {
+                public IRelayCommand<int> Checkout => throw new System.NotImplementedException();
+            }
+
+            public sealed class CommandHost : BaseCommandHost
+            {
+
+                public IRelayCommand<CommandModel> CheckoutRow => throw new System.NotImplementedException();
+                public AlternateCommandModel WrongRow => new();
+                public CommandModel RightRow => new();
+                public string Label => "42";
+                public BaseRowArgument Polymorphic => new DerivedRowArgument();
+                public DescriptorArgument DescriptorValue => new();
+                public OpaqueDependencyArgument Opaque => new();
+                public MisnamedDependencyArgument Misnamed => new();
+            }
+
+            public sealed class OpaqueDependencyArgument : System.Windows.DependencyObject
+            {
+                public static readonly System.Windows.DependencyProperty ValueProperty = RegisterOpaqueValue();
+                private static System.Windows.DependencyProperty RegisterOpaqueValue() =>
+                    System.Windows.DependencyProperty.Register(nameof(Value), typeof(object), typeof(OpaqueDependencyArgument));
+                public string Value => "not the registered dependency value";
+            }
+
+            public sealed class MisnamedDependencyArgument : System.Windows.DependencyObject
+            {
+                private static readonly System.Windows.DependencyProperty RegisteredValue =
+                    System.Windows.DependencyProperty.Register(nameof(Value), typeof(int), typeof(MisnamedDependencyArgument),
+                        new System.Windows.PropertyMetadata(42));
+                public string Value => "not the registered dependency value";
+            }
+
+            public class BaseRowArgument
+            {
+                public string Value => "42";
+            }
+
+            public sealed class DerivedRowArgument : BaseRowArgument
+            {
+                public new int Value => 42;
+            }
+
+            public sealed class DescriptorArgument
+            {
+                public string Value => "42";
+            }
+
+            public sealed class CoercingCommandButton : System.Windows.Controls.Button
             {
                 public IRelayCommand<int> DirectCommand => throw new System.NotImplementedException();
+            }
+
+            public static class ControlMetadata
+            {
+                public static void Initialize() =>
+                    System.Windows.Controls.Button.CommandParameterProperty.OverrideMetadata(typeof(CoercingCommandButton),
+                        new System.Windows.PropertyMetadata(null, null, (_, _) => 42));
             }
 
             public sealed class Null : System.Windows.Markup.MarkupExtension

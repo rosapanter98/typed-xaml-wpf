@@ -36,7 +36,7 @@ internal static class WpfNativeCommandParameterValidation
 
     internal static BindingCapture? TryCreateCapture(XamlObjectNode node, INamedTypeSymbol? target, BindingContext context)
     {
-        if (target is null || !context.CompiledBindingsAllowed || context.DataType is null ||
+        if (target is null || node.FactoryMethod is not null || !context.CompiledBindingsAllowed ||
             context.Compilation is not CSharpCompilation compilation)
             return null;
 
@@ -179,6 +179,12 @@ internal static class WpfNativeCommandParameterValidation
 
     private static bool IsDirectAttribute(XamlPropertyAssignment assignment) =>
         assignment.Condition is null && !assignment.IsAttached && assignment.XmlNamespace.Length == 0;
+
+    // A custom control can change the stock CommandParameter coercion through
+    // metadata registered outside the control's own declaration.
+    internal static bool HasKnownTargetMetadata(INamedTypeSymbol target, Compilation compilation) =>
+        WpfKnownTypeResolver.TryResolve("System.Windows.Controls.Primitives", "ButtonBase", compilation, out var button) &&
+        button is not null && SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, button.ContainingAssembly);
 
     private static bool IsWpfCommandSource(INamedTypeSymbol target, Compilation compilation)
     {

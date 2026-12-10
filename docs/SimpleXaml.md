@@ -587,9 +587,25 @@ Native compares a direct typed parameter binding or a literal with the command's
 argument type. It supports CommunityToolkit generic relay interfaces, Prism's
 `DelegateCommand<T>`, and ReactiveUI's `ReactiveCommand<TParam, TResult>`.
 The command and argument paths can both include indexers, such as
-`Drafts[0].RemoveCommand` and `RecentSelections[0]`. When a converter,
-fallback, or explicit source can change the value, WPF handles it at runtime.
-ReactiveUI uses `default(TParam)` for an explicit null argument.
+`Drafts[0].RemoveCommand` and `RecentSelections[0]`. ReactiveUI uses
+`default(TParam)` for an explicit null argument.
+
+In the development version after 0.2.0, the command and its parameter can
+come from different sources. For example, the button below gets its command
+from a named checkout panel and passes the selected checkout from its own
+data context.
+
+~~~xml
+<Button Content="Return checkout"
+        Command="{tx:Bind ViewModel.ReturnCheckoutCommand, ElementName=CommandSourceHost}"
+        CommandParameter="{tx:Bind CheckoutSelection}" />
+~~~
+
+If the command expects a checkout and the parameter supplies its integer ID,
+Native reports `TX0225` on `CommandParameter`. The same check applies to a
+typed ancestor when the compiler can establish which members WPF will read.
+Converters, fallback values, and paths whose member depends on the runtime
+type still go through WPF.
 
 Native also checks stock `CommandParameter` property elements containing
 `x:Null` or a literal `System.String` or `System.Int32`. For example,

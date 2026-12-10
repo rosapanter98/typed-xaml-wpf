@@ -11,14 +11,16 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 internal static class WpfExplicitBindingSource
 {
     private const string RelativeSource = "global::System.Windows.Data.RelativeSource";
+    internal const string SelfOption = "RelativeSource = " + RelativeSource + ".Self";
     private static readonly MarkupExpressionParser Parser = new();
 
     // Returns true when an explicit source was requested, even if it could not be resolved.
     internal static bool TryResolve(MarkupExtensionInfo markup, INamedTypeSymbol? targetType,
         BindingContext context, bool directNativeTarget, out INamedTypeSymbol? sourceType,
-        out string? bindingOption, out string? error)
+        out string? bindingOption, out string? error, out bool isExactType)
     {
         sourceType = null;
+        isExactType = false;
         bindingOption = null;
         error = null;
         var hasName = markup.NamedArguments.TryGetValue("ElementName", out var name);
@@ -37,7 +39,7 @@ internal static class WpfExplicitBindingSource
         if (hasName)
         {
             var elementName = Literal(name!);
-            sourceType = WpfElementSource.Resolve(elementName, context, out error);
+            sourceType = WpfElementSource.Resolve(elementName, context, out isExactType, out error);
             if (sourceType is not null)
                 bindingOption = "ElementName = " + CodeGenUtilities.EscapeStringLiteral(elementName);
             return true;
@@ -68,6 +70,39 @@ internal static class WpfExplicitBindingSource
             return field;
         }
         return null;
+    }
+
+    internal static bool HasProvenDependencyValueType(INamedTypeSymbol receiver, IPropertySymbol property, Compilation compilation)
+    {
+        var conventionalField = FindDependencyProperty(receiver, property, compilation, out var conventionalRegistration);
+        if (conventionalField is not null && conventionalRegistration is null) return false;
+
+        if (!WpfKnownTypeResolver.TryResolve("System.Windows", "DependencyProperty", compilation, out var dependencyProperty) ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows", "UIElement", compilation, out var element) ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement", compilation, out var frameworkElement) ||
+            dependencyProperty is null || element is null || frameworkElement is null) return false;
+
+        var dependencyKey = dependencyProperty.ContainingAssembly.GetTypeByMetadataName("System.Windows.DependencyPropertyKey");
+        var equal = SymbolEqualityComparer.Default;
+        for (var type = receiver; type is not null; type = type.BaseType)
+        {
+            // Canonical WPF metadata uses published names. A custom field can
+            // register a different name, or a registration we cannot inspect.
+            if (equal.Equals(type.ContainingAssembly, dependencyProperty.ContainingAssembly) ||
+                equal.Equals(type.ContainingAssembly, element.ContainingAssembly) ||
+                equal.Equals(type.ContainingAssembly, frameworkElement.ContainingAssembly)) continue;
+
+            foreach (var field in type.GetMembers().OfType<IFieldSymbol>())
+            {
+                if (!field.IsStatic || equal.Equals(field, conventionalField) ||
+                    !(equal.Equals(field.Type, dependencyProperty) || equal.Equals(field.Type, dependencyKey))) continue;
+                if (!WpfDependencyPropertyRegistrationResolver.TryResolve(field, compilation, out var registration, out _) ||
+                    registration.Name == property.Name && !equal.Equals(registration.ValueType, property.Type) &&
+                    registration.OwnerTypes.Any(owner => TypeMemberFinder.IsSameOrDerivedFrom(receiver, owner)))
+                    return false;
+            }
+        }
+        return true;
     }
 
     private static INamedTypeSymbol? ResolveRelativeSource(string raw, INamedTypeSymbol targetType, BindingContext context,
@@ -103,7 +138,7 @@ internal static class WpfExplicitBindingSource
             ancestor is null && !named.ContainsKey("AncestorLevel") ? null : "FindAncestor";
         if (mode == "Self" && ancestor is null && positional.Length != 3 && !named.ContainsKey("AncestorLevel"))
         {
-            bindingOption = "RelativeSource = " + RelativeSource + ".Self";
+            bindingOption = SelfOption;
             return targetType;
         }
         if (mode != "FindAncestor")

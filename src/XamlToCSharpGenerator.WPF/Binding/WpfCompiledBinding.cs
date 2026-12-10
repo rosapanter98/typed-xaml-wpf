@@ -244,7 +244,7 @@ internal static class WpfCompiledBinding
             _ => "Use Mode=Default, Mode=OneWay, Mode=OneTime, Mode=TwoWay, or Mode=OneWayToSource on a supported Native target."
         };
         var explicitSource = WpfExplicitBindingSource.TryResolve(markup, targetObjectType, context,
-            requiresDependencyPropertyTarget, out var sourceType, out var sourceOption, out var sourceError);
+            requiresDependencyPropertyTarget, out var sourceType, out var sourceOption, out var sourceError, out var exactNamedSource);
         if (explicitSource)
         {
             failure ??= sourceError;
@@ -314,7 +314,7 @@ internal static class WpfCompiledBinding
                 else
                     stockOptions = null;
             }
-            else if (sourceOption == "RelativeSource = global::System.Windows.Data.RelativeSource.Self")
+            else if (sourceOption == WpfExplicitBindingSource.SelfOption)
                 stockOptions.Add("RelativeSource={RelativeSource Self}");
             else
                 stockOptions = null;
@@ -486,11 +486,7 @@ internal static class WpfCompiledBinding
             return true;
         }
         if (captureValueType is not null && requiresDependencyPropertyTarget && !objectForm && !attached &&
-            (explicitSource
-                ? targetProperty == "ItemsSource" && !hasIndexers && mode is ("Default" or "OneWay" or "OneTime") &&
-                    markup.NamedArguments.ContainsKey("ElementName") &&
-                    markup.NamedArguments.Keys.All(name => name is "Path" or "Mode" or "ElementName")
-                : mode != "OneWayToSource" && markup.NamedArguments.Keys.All(name => name is "Path" or "Mode")))
+            mode != "OneWayToSource" && CanCaptureValueType())
             captureValueType(new BoundValueType(steps[steps.Count - 1].ValueType, (CSharpCompilation)pathCompilation));
         if (nativeArguments is not null)
             context.NativeBindingArguments![(assignment.Line, assignment.Column)] = nativeArguments
@@ -542,6 +538,20 @@ internal static class WpfCompiledBinding
             parameters + ")" + (options.Count == 0 ? "" : ", " + string.Join(", ", options)) + " }";
         return true;
 
+        bool CanCaptureValueType()
+        {
+            var names = markup.NamedArguments.Keys;
+            if (!explicitSource) return names.All(name => name is "Path" or "Mode");
+            if (hasIndexers || mode is not ("Default" or "OneWay" or "OneTime")) return false;
+            if (targetProperty == "ItemsSource")
+                return markup.NamedArguments.ContainsKey("ElementName") && names.All(name => name is "Path" or "Mode" or "ElementName");
+
+            return targetProperty is "Command" or "CommandParameter" && targetObjectType is not null &&
+                names.All(name => name is "Path" or "Mode" or "ElementName" or "RelativeSource") &&
+                WpfNativeCommandParameterValidation.HasKnownTargetMetadata(targetObjectType, context.Compilation) &&
+                HasStableExplicitSourcePath(steps, pathCompilation, exactNamedSource || sourceOption == WpfExplicitBindingSource.SelfOption);
+        }
+
         void AddPathParameter(string parameter)
         {
             pathParts.Add("(" + pathParameters.Count + ")");
@@ -557,9 +567,33 @@ internal static class WpfCompiledBinding
                 GetMethod.DeclaredAccessibility: Accessibility.Public } property)
             return false;
 
-        var rootProperty = OverrideRoot(property);
         // WPF resolves path names against the runtime type. A sealed class rules
         // out derived members and INPC makes WPF try reflection before providers.
+        return HasUnambiguousPropertyIdentity(receiver, property);
+    }
+
+    private static bool HasStableExplicitSourcePath(List<PathStep> steps, Compilation compilation, bool exactRoot)
+    {
+        var dependencyObject = compilation.GetTypeByMetadataName("System.Windows.DependencyObject");
+        for (var index = 0; index < steps.Count; index++)
+        {
+            var step = steps[index];
+            if (step.Receiver is not INamedTypeSymbol receiver || step.Property is not { } property) return false;
+            var isDependencyObject = dependencyObject is not null && TypeMemberFinder.IsSameOrDerivedFrom(receiver, dependencyObject);
+            // WPF uses reflection before arbitrary TypeDescriptor providers for
+            // DependencyObject and INPC. A polymorphic hop can still hide a member.
+            if ((!receiver.IsSealed && !(index == 0 && exactRoot && isDependencyObject)) ||
+                (!isDependencyObject && !IsReadSource(receiver, requiresNotifications: true, explicitSource: true)) ||
+                !HasUnambiguousPropertyIdentity(receiver, property) ||
+                isDependencyObject && !WpfExplicitBindingSource.HasProvenDependencyValueType(receiver, property, compilation))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool HasUnambiguousPropertyIdentity(INamedTypeSymbol receiver, IPropertySymbol property)
+    {
+        var rootProperty = OverrideRoot(property);
         // A member on the declared class can still hide one from a base class.
         for (var type = receiver; type is not null; type = type.BaseType)
         {

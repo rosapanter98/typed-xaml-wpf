@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Native checks generic command arguments on stock WPF controls when a named
+  element or typed ancestor supplies a statically known command or parameter.
 - Native infers template and grid row types when a direct `tx:Bind` on
   `ItemsSource` reads a typed collection from a named element in the same scope.
 - Native checks `FallbackValue` and `TargetNullValue` literals on GUID targets

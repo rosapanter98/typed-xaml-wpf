@@ -1,6 +1,6 @@
 # SourceGen compatibility
 
-SourceGen generates `InitializeComponent()` for WPF views. For the newer typed
+In C# projects, SourceGen generates `InitializeComponent()` for WPF views. For the newer typed
 bindings path that uses standard WPF XAML compilation, start with the [README](../README.md).
 
 ## Enable SourceGen
@@ -27,6 +27,11 @@ with preprocessor directives, line numbers after the comment can differ from
 the editor. Columns are relative to the emitted C# line. Diagnostics on named
 fields point to the XAML element that declares the field.
 Visual Basic defaults `TypedXamlInferClassFromPath` to `true`.
+On SDKs 8.0.100 and 10.0.405, a VB view with `x:Class` and code-behind
+built and ran with the 0.2.0 package using WPF's generated `.g.vb`. The VB
+compiler reported `BC42502` while loading the Typed XAML generator.
+For checking resource sharing and pack URI resolution in VB,
+use the [classless BAML sample](../samples/vb-classless-resources).
 
 When migrating from LeXtudio WXSG, use explicit merged dictionaries for
 classless resources. Set `TypedXamlAutoMergeClasslessResources` to `true` if

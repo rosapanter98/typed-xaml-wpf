@@ -289,6 +289,12 @@ sample values in the Designer.
 | C# Hot Reload through `dotnet watch` | The [detached WPF probe](../eng/Test-NativeCSharpHotReload.ps1) passed on SDKs 8.0.100 and 8.0.428. The alpha.82 archive passed on 8.0.100 with the same process and app DLL throughout the edit. The probe adds a getter to the ViewModel, raises `PropertyChanged` for the existing bound property, and verifies that stock and compiled bindings and a typed expression all update in the same running view. |
 | C# Hot Reload through Visual Studio | Visual Studio 2026 18.12 applied an unsaved ViewModel edit with the Hot Reload command in the same .NET 8 app. The edit added a getter and updated a value used by an expression. After existing property-change notifications, stock and compiled bindings and the typed expression all updated in the running views. |
 
+On VS 2026 18.12 with SDK 8.0.100 and `0.2.1-alpha.113`, the Designer loaded
+all four views with their expected text and models. In a disconnected Windows
+session, all four captures were fully transparent, including stock WPF. The
+typed view without design data also reported a missing `System.Object` on its
+first run. Two isolated retries had no scoped errors.
+
 The Visual Studio template probe checked authored source URIs and lines at
 startup. WPF reported a generic pack URI for the replacement template visuals
 created by Hot Reload.

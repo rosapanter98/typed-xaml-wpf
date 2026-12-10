@@ -12,12 +12,19 @@ Run from the target repository so the build uses its `global.json`. Pass
 `--scratch` with an existing absolute directory to choose where the tool writes
 its temporary build and report files.
 
-| Status | What the report found |
-| --- | --- |
-| Valid | The supported path and accessors match the source type available to the compiler. |
-| Broken | The source type lacks a member or accessor needed by the binding. |
-| Convertible | A narrow, supported binding is a candidate for `tx:Bind`. Review the declared source before editing. |
-| Unverified | The tool could not establish the binding's source, path, or effective access requirements. |
+## Migration diagnostics
+
+The command line groups findings by status. Roslyn error logs also include
+the diagnostic ID, which identifies the same finding in build tools.
+
+| ID | Status | What to do |
+| --- | --- | --- |
+| TX0700 | Scan completed | Read the per-project and per-framework totals to see which XAML files the compiler examined. |
+| TX0701 | Valid | The compiler verified the supported path and accessors. You can keep the binding. |
+| TX0702 | Broken | Check the named member or accessor against the view's source type. Correct the path or its declared scope. |
+| TX0703 | Convertible | Review the runtime source, then run `migrate` to preview the proposed edit. |
+| TX0704 | Unverified | Check the path, binding options, and runtime source manually. The migration tool leaves it in place. |
+| TX0705 | Scan incomplete | Follow the accompanying message, fix the missing input or configuration error, and rerun the scan before using its totals. |
 
 For example, a stock `TextBox.Text` binding writes back by default. If a derived
 view model can supply a setter for a get-only base property, the development

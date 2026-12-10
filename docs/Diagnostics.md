@@ -4,6 +4,8 @@ Typed XAML 0.1 used the WXSG prefix for its own diagnostics. Use the same
 four-digit suffix with `TX` in 0.2. Diagnostics produced by stock WPF, Roslyn,
 and other analyzers keep their original IDs.
 
+For `TX0700` through `TX0705`, see the [migration diagnostics](Migration.md#migration-diagnostics).
+
 ## Shared compiler diagnostics
 
 Typed XAML reports diagnostics from its shared compiler under the `TX` prefix.

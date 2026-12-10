@@ -142,6 +142,7 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
     private static DiagnosticDescriptor Create(string id, string title, string message,
         DiagnosticSeverity severity = DiagnosticSeverity.Info) =>
         new(id, title, message, "Typed XAML Migration", severity, isEnabledByDefault: true,
+            helpLinkUri: "https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md#migration-diagnostics",
             customTags: new[] { WellKnownDiagnosticTags.NotConfigurable });
 
     private static void ReportIncomplete(CompilationAnalysisContext context, string path, string message)

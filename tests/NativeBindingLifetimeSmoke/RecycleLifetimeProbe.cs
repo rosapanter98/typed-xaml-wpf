@@ -65,8 +65,15 @@ internal static class RecycleLifetimeProbe
         if (!BindingsDisplay(originalLabels, retired, typed, mode) || retired.PropertyChangedSubscribers == 0)
             throw new InvalidOperationException($"{mode}: the initial template did not observe the original row.");
 
+        var originalBindings = originalLabels.Select(label => label.GetBindingExpression(TextBlock.TextProperty)
+            ?? throw new InvalidOperationException($"{mode}: the initial template label had no active binding.")).ToArray();
+
         var current = RecycleContainer(view, panel, original, retired, mode);
         var labels = FindLabels(view, original);
+        if (!originalLabels.SequenceEqual(labels, ReferenceEqualityComparer.Instance) ||
+            !originalBindings.SequenceEqual(labels.Select(label => label.GetBindingExpression(TextBlock.TextProperty)),
+                ReferenceEqualityComparer.Instance))
+            throw new InvalidOperationException($"{mode}: recycling did not reuse the bound cells or their binding expressions.");
         if (!BindingsDisplay(labels, current, typed, mode))
             throw new InvalidOperationException($"{mode}: the recycled template did not bind to the current row.");
 

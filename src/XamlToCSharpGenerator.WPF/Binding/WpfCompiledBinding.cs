@@ -554,9 +554,8 @@ internal static class WpfCompiledBinding
                     HasStableExplicitSourcePath(steps, pathCompilation, exactNamedSource || isSelf, allowValueReceivers: true);
             }
 
-            return targetProperty is "Command" or "CommandParameter" && targetObjectType is not null &&
+            return targetProperty is "Command" or "CommandParameter" &&
                 names.All(name => name is "Path" or "Mode" or "ElementName" or "RelativeSource") &&
-                WpfNativeCommandParameterValidation.HasKnownTargetMetadata(targetObjectType, context.Compilation) &&
                 HasStableExplicitSourcePath(steps, pathCompilation, exactNamedSource || sourceOption == WpfExplicitBindingSource.SelfOption);
         }
 

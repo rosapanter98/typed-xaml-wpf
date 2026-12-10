@@ -285,6 +285,39 @@ public sealed class NativeCommandParameterTests
         fixture.AssertSuccess(1);
     }
 
+    [Theory]
+    [InlineData("42", 1)]
+    [InlineData("{tx:Bind Selected.Name}", 2)]
+    public void A_custom_command_target_can_coerce_an_ambient_parameter(string parameter, int bindings)
+    {
+        Prepare(Element("Checkout", parameter, "local:CoercingCommandButton")).AssertSuccess(bindings);
+    }
+
+    [Fact]
+    public void A_custom_shortcut_can_coerce_a_literal_parameter_element()
+    {
+        var shortcut = ParameterElement("Checkout", "<sys:String>42</sys:String>", "local:NumericShortcut");
+        Prepare(WithInputBinding(shortcut)).AssertSuccess(1);
+    }
+
+    [Fact]
+    public void A_class_backed_button_root_can_coerce_its_command_parameter()
+    {
+        var schema = Prepare("<Border />");
+        var input = schema.Input with
+        {
+            Text = $$"""
+                <Button xmlns="{{NativeTestSchema.Presentation}}" xmlns:x="{{NativeTestSchema.Xaml}}"
+                        xmlns:local="clr-namespace:NativePrepareFixture" xmlns:tx="urn:typed-xaml"
+                        x:Class="NativePrepareFixture.CoercingCommandButton" x:DataType="local:CommandModel"
+                        Command="{tx:Bind Checkout}" CommandParameter="42" />
+                """
+        };
+        var result = new WpfNativeBindingCompiler().Prepare(input, schema.Compilation, schema.Options,
+            TestContext.Current.CancellationToken);
+        (schema with { Input = input, Result = result }).AssertSuccess(1);
+    }
+
     [Fact]
     public void A_custom_command_target_can_coerce_an_explicit_value()
     {
@@ -535,7 +568,7 @@ public sealed class NativeCommandParameterTests
                     new System.Windows.PropertyMetadata(null, null, (_, _) => 42));
             }
 
-            public sealed class CoercingCommandButton : System.Windows.Controls.Button
+            public sealed partial class CoercingCommandButton : System.Windows.Controls.Button
             {
                 public IRelayCommand<int> DirectCommand => throw new System.NotImplementedException();
             }

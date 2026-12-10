@@ -36,8 +36,11 @@ internal static class WpfNativeCommandParameterValidation
 
     internal static BindingCapture? TryCreateCapture(XamlObjectNode node, INamedTypeSymbol? target, BindingContext context)
     {
+        // An x:Class root can apply application-defined dependency property metadata
+        // even when its XAML tag names a stock WPF control.
         if (target is null || node.FactoryMethod is not null || !context.CompiledBindingsAllowed ||
-            context.Compilation is not CSharpCompilation compilation)
+            context.Compilation is not CSharpCompilation compilation ||
+            (context.Document.IsClassBacked && ReferenceEquals(node, context.Document.RootObject)))
             return null;
 
         XamlPropertyAssignment? command = null;
@@ -50,7 +53,7 @@ internal static class WpfNativeCommandParameterValidation
         }
 
         if (command is null || !WpfCompiledBinding.IsDirectMarker(command.Value, context) ||
-            !IsWpfCommandSource(target, compilation)) return null;
+            !IsStockCommandSource(target, compilation)) return null;
 
         var literalElement = parameter is null ? FindLiteralParameterElement(node, target, context) : null;
         return parameter is not null || literalElement.HasValue ? new BindingCapture(command, parameter, literalElement) : null;
@@ -184,20 +187,7 @@ internal static class WpfNativeCommandParameterValidation
     private static bool IsDirectAttribute(XamlPropertyAssignment assignment) =>
         assignment.Condition is null && !assignment.IsAttached && assignment.XmlNamespace.Length == 0;
 
-    // A custom control can change the stock CommandParameter coercion through
-    // metadata registered outside the control's own declaration.
-    internal static bool HasKnownTargetMetadata(INamedTypeSymbol target, Compilation compilation)
-    {
-        if (WpfKnownTypeResolver.TryResolve("System.Windows.Controls.Primitives", "ButtonBase", compilation, out var button) &&
-            button is not null && SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, button.ContainingAssembly))
-            return true;
-
-        return WpfKnownTypeResolver.TryResolve("System.Windows.Input", "InputBinding", compilation, out var input) &&
-            input is not null && SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, input.ContainingAssembly) &&
-            TypeMemberFinder.IsSameOrDerivedFrom(target, input);
-    }
-
-    private static bool IsWpfCommandSource(INamedTypeSymbol target, Compilation compilation)
+    private static bool IsStockCommandSource(INamedTypeSymbol target, Compilation compilation)
     {
         if (!WpfKnownTypeResolver.TryResolve("System.Windows.Input", "RoutedCommand", compilation, out var routed) ||
             !WpfKnownTypeResolver.TryResolve("System.Windows.Controls.Primitives", "ButtonBase", compilation, out var button) ||
@@ -205,8 +195,12 @@ internal static class WpfNativeCommandParameterValidation
             core.GetTypeByMetadataName("System.Windows.Input.ICommandSource") is not { } commandSource)
             return false;
 
-        // Resolve the public WPF CLR properties themselves so a shadowing member or a
-        // custom ICommandSource implementation cannot supply a different XAML contract.
+        // A custom control or input binding can coerce the parameter through
+        // metadata registered elsewhere in the application.
+        var assembly = target.ContainingAssembly;
+        if (!SymbolEqualityComparer.Default.Equals(assembly, core) &&
+            !SymbolEqualityComparer.Default.Equals(assembly, framework)) return false;
+
         return UsesStockProperty("Command") && UsesStockProperty("CommandParameter");
 
         bool UsesStockProperty(string name)

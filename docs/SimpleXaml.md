@@ -698,8 +698,13 @@ typed ancestor when the compiler can establish which members WPF will read.
 In the development build this also covers stock `KeyBinding` and `MouseBinding`.
 The [checkout shortcut example](../samples/EquipmentCheckout/Verification/CompiledCommandProbe.xaml)
 gets its F8 command from a named control and passes the current selection.
+The check assumes stock WPF property metadata. A custom button or input
+binding can coerce its parameter before the command receives it, so Native
+leaves that check to WPF. This also applies to a button declared with
+`x:Class`. For a stock control whose metadata your app replaces at startup,
+use an ordinary WPF command binding if the override changes the expected type.
 Converters, fallback values, and paths whose member depends on the runtime
-type still go through WPF.
+type also go through WPF.
 
 Native also checks stock `CommandParameter` property elements containing
 `x:Null` or a literal `System.String`, `System.Int32` or `System.Boolean`.

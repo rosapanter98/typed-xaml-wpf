@@ -89,6 +89,12 @@ Typed binding-path validation requires a C# project with build analyzers enabled
 
 A compiled binding could not be generated. Check the path, source type, binding mode, and target property in the diagnostic. See [compiled bindings](SimpleXaml.md#check-the-same-binding-at-build-time).
 
+If the message asks for an explicit type inside an item template, check
+which collection supplies its rows. A derived view can hide a collection
+on the named root. Declare the shared row type on the template with
+`x:DataType`, or use WPF `Binding` when the rows have no common contract.
+[Row type inference](SimpleXaml.md#infer-a-row-type-from-itemssource)
+
 For a supported attribute path with a unique compiler-verified replacement,
 the optional [Visual Studio Quick Actions extension](Migration.md#convert-a-binding-from-visual-studio) can correct the misspelled property.
 
@@ -147,7 +153,10 @@ The authored `CommandParameter` has a type the bound generic command cannot
 accept. Compare the parameter's binding or value with the argument type on
 the CommunityToolkit relay interface, Prism `DelegateCommand<T>`, or ReactiveUI
 `ReactiveCommand<TParam, TResult>`. For an object-valued WPF command parameter,
-an untyped XAML literal is a string.
+an untyped XAML literal is a string. To pass a Boolean to a command expecting
+`bool`, use a `System.Boolean` property element. A custom control can also
+coerce the parameter before the command sees it.
+[Typed command parameters](SimpleXaml.md#check-a-command-parameter)
 
 ### TX0226
 

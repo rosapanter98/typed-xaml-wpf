@@ -112,12 +112,38 @@ internal static class Program
         Publish(store, original, "NativePublicationHarness", "Original", "old");
         Publish(store, original, "NativePublicationHarness", "NewAssembly", "new");
 
-        var unrelated = CreateRequest(original, store, "old");
-        unrelated.DocumentElement!.SetAttribute("ProjectName", "SecondProject");
-        var rejected = false;
-        try { store.ValidateOwner(unrelated); }
-        catch (InvalidDataException) { rejected = true; }
-        if (!rejected) throw new InvalidDataException("Another project in the same directory was allowed to use active storage.");
+        using (store.AcquireMutation())
+        {
+            var request = CreateRequest(original, store, "new");
+            var current = store.ReadCurrentForOwner(request)
+                ?? throw new InvalidDataException("The current owner could not reuse its complete publication.");
+            if (current.InputSignature != InputSignature("new"))
+                throw new InvalidDataException("The owned read did not return the latest complete publication.");
+
+            var page = ((XmlElement)current.Document.SelectSingleNode("/NativeOutputs/Page")!).GetAttribute("Path");
+            var bytes = File.ReadAllBytes(page);
+            var timestamp = File.GetLastWriteTimeUtc(page);
+            try
+            {
+                var text = Utf8.GetString(bytes).Replace("Text=\"new\"", "Text=\"bad\"", StringComparison.Ordinal);
+                File.WriteAllText(page, text, Utf8);
+                File.SetLastWriteTimeUtc(page, timestamp);
+                if (store.ReadCurrentForOwner(request)?.InputSignature != InputSignature("old"))
+                    throw new InvalidDataException("The owned read did not fall back from the changed dependency.");
+
+                var unrelated = CreateRequest(original, store, "old");
+                unrelated.DocumentElement!.SetAttribute("ProjectName", "SecondProject");
+                var rejected = false;
+                try { store.ReadCurrentForOwner(unrelated); }
+                catch (InvalidDataException) { rejected = true; }
+                if (!rejected) throw new InvalidDataException("Another project was allowed to read owned storage after a dependency changed.");
+            }
+            finally
+            {
+                File.WriteAllBytes(page, bytes);
+                File.SetLastWriteTimeUtc(page, timestamp);
+            }
+        }
 
         File.Move(originalProject, Path.Combine(original, "Renamed.csproj"));
         Publish(store, original, "Renamed", "NewAssembly", "old");
@@ -137,6 +163,12 @@ internal static class Program
         var copiedRecord = copiedStore.RecordPaths().First();
         if (copiedStore.ReadDescriptor(copiedRecord, allowRelocated: true) is null || copiedStore.ReadCurrent() is not null)
             throw new InvalidDataException("Copied records should establish ownership without becoming reusable outputs.");
+        var copiedRequest = CreateRequest(relocated, copiedStore, "new");
+        copiedRequest.DocumentElement!.SetAttribute("ProjectName", "Renamed");
+        using (copiedStore.AcquireMutation())
+            if (copiedStore.ReadCurrentForOwner(copiedRequest) is not null)
+                throw new InvalidDataException("An owned read must not reuse dependency paths from relocated storage.");
+
         Publish(copiedStore, relocated, "Renamed", "NewAssembly", "new");
         if (store.ReadCurrent()?.InputSignature != InputSignature("old") ||
             copiedStore.ReadCurrent()?.InputSignature != InputSignature("new"))

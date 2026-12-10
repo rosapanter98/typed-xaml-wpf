@@ -140,23 +140,34 @@ internal sealed class NativePublicationStore
             throw new InvalidOperationException("Native publication changes require an active mutation lease.");
     }
 
-    internal void ValidateOwner(XmlDocument request)
+    internal void ValidateOwner(XmlDocument request) => ReadOwner(request);
+
+    internal string? FindOwnerRecord(string project, string projectName) =>
+        ReadOwner(project, projectName)?.RecordPath;
+
+    internal NativePublication? ReadCurrentForOwner(XmlDocument request)
     {
-        var expected = request.DocumentElement ?? throw new InvalidDataException("Missing Native publication owner.");
-        FindOwnerRecord(expected.GetAttribute("ProjectDirectory"), expected.GetAttribute("ProjectName"));
+        RequireMutation();
+        return ValidateCurrentRecord(ReadOwner(request)) ?? ReadCurrent();
     }
 
-    internal string? FindOwnerRecord(string project, string projectName)
+    private NativePublication? ReadOwner(XmlDocument request)
+    {
+        var expected = request.DocumentElement ?? throw new InvalidDataException("Missing Native publication owner.");
+        return ReadOwner(expected.GetAttribute("ProjectDirectory"), expected.GetAttribute("ProjectName"));
+    }
+
+    private NativePublication? ReadOwner(string project, string projectName)
     {
         // Ownership follows the newest intact descriptor, even when its output files have
         // been retired. Older descriptors can carry the same project's previous identity.
         foreach (var path in RecordPaths().OrderByDescending(path => Path.GetFileName(path), StringComparer.Ordinal))
         {
-            var existing = ReadDescriptor(path, allowRelocated: true)?.Document.DocumentElement;
-            if (existing is null) continue;
-            if (!OwnsStorage(existing, project, projectName, IntermediateDirectory))
+            var record = ReadDescriptor(path, allowRelocated: true);
+            if (record is null) continue;
+            if (!OwnsStorage(record.Document.DocumentElement!, project, projectName, IntermediateDirectory))
                 throw new InvalidDataException("The Native publication directory belongs to a different project: " + path);
-            return path;
+            return record;
         }
         return null;
     }
@@ -342,9 +353,10 @@ internal sealed class NativePublicationStore
         checkpoint?.Invoke("after-commit");
     }
 
-    internal NativePublication? ReadRecord(string path)
+    internal NativePublication? ReadRecord(string path) => ValidateCurrentRecord(ReadDescriptor(path));
+
+    private NativePublication? ValidateCurrentRecord(NativePublication? record)
     {
-        var record = ReadDescriptor(path);
         if (record is null || !SamePath(record.Document.DocumentElement!.GetAttribute("IntermediateDirectory"), IntermediateDirectory)) return null;
         try { return ValidateDependencies(record) ? record : null; }
         catch (ArgumentException) { return null; }

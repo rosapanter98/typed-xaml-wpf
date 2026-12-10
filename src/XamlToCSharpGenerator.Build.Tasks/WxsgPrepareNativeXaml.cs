@@ -112,8 +112,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             NativePublication? publication;
             using (store.AcquireMutation(ThrowIfCancelled))
             {
-                store.ValidateOwner(manifest);
-                publication = store.ReadCurrent();
+                publication = store.ReadCurrentForOwner(manifest);
                 PreparationSkipped = publication?.InputSignature == signature;
                 if (PreparationSkipped)
                 {

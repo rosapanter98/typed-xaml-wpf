@@ -1514,6 +1514,68 @@ public sealed class NativeTypedResourceTests
         => Prepare("<Border Background=\"" + value + "\" />").AssertFailure("TX0227");
 
     [Theory]
+    [InlineData("../Checkout%20Themes/Status%20Colors.xaml", false, false)]
+    [InlineData("pack://application:,,,/Checkout%20Themes/Status%20Colors.xaml", false, true)]
+    [InlineData("../Checkout Themes/Status Colors.xaml", false, false)]
+    [InlineData("/ThemeLibrary;component/Checkout%20Themes/Status%20Colors.xaml", true, false)]
+    [InlineData("/ThemeLibrary;component/Checkout%20Themes/Status%20Colors.xaml", true, true)]
+    public void Escaped_spaces_resolve_the_dictionary_at_its_logical_path(string source, bool referenced, bool incompatible)
+    {
+        var colors = Dictionary("Checkout Themes/Status Colors.xaml", incompatible
+            ? """<Color x:Key="Accent" />"""
+            : """<SolidColorBrush x:Key="Accent" Color="Coral" />""");
+        var fixture = Prepare(ResourceFromMergedDictionary(source), "urn:typed-xaml",
+            referenced ? [] : [colors], referenced ? [("ThemeLibrary", colors)] : []);
+
+        if (incompatible)
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains("cannot be assigned", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+    }
+
+    [Theory]
+    [InlineData("../Checkout%2520Themes/Status%20Colors.xaml", "Checkout%20Themes/Status Colors.xaml")]
+    [InlineData("../Checkout%2FThemes/Status%20Colors.xaml", "Checkout/Themes/Status Colors.xaml")]
+    [InlineData("../Checkout%23Themes/Status%20Colors.xaml", "Checkout#Themes/Status Colors.xaml")]
+    [InlineData("../Checkout%Themes/Status%20Colors.xaml", "Checkout%Themes/Status Colors.xaml")]
+    public void Other_percent_escapes_keep_dictionary_lookup_unverified(string source, string logicalPath)
+    {
+        var fixture = Prepare(ResourceFromMergedDictionary(source), "urn:typed-xaml",
+            Dictionary(logicalPath, """<Color x:Key="Accent" />"""));
+        fixture.AssertSuccess(0);
+        Assert.Equal("TX0228", Assert.Single(fixture.Result.Diagnostics).Id);
+    }
+
+    [Fact]
+    public void A_space_escape_does_not_decode_the_catalog_path_or_the_component_assembly_name()
+    {
+        var brush = Dictionary("Themes/Status Colors.xaml", """<SolidColorBrush x:Key="Accent" Color="Coral" />""");
+        var sameSpellingWithPercent = Dictionary("Themes/Status%20Colors.xaml", """<Color x:Key="Accent" />""");
+
+        var relative = Prepare(ResourceFromMergedDictionary("../Themes/Status%20Colors.xaml"), "urn:typed-xaml", brush, sameSpellingWithPercent);
+        relative.AssertSuccess(0);
+        Assert.Empty(relative.Result.Diagnostics);
+
+        var escapedAssembly = Prepare(ResourceFromMergedDictionary("/Theme%20Library;component/Themes/Status%20Colors.xaml"),
+            "urn:typed-xaml", [], [("Theme Library", brush)]);
+        escapedAssembly.AssertSuccess(0);
+        Assert.Equal("TX0228", Assert.Single(escapedAssembly.Result.Diagnostics).Id);
+    }
+
+    private static string ResourceFromMergedDictionary(string source) => $$"""
+        <UserControl.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries>
+          <ResourceDictionary Source="{{source}}" />
+        </ResourceDictionary.MergedDictionaries></ResourceDictionary></UserControl.Resources>
+        <Border Background="{tx:Resource Accent}" />
+        """;
+
+    [Theory]
     [InlineData("Accent", false, null)]
     [InlineData("accent", false, "was not found")]
     [InlineData("Accent", true, "cannot be assigned")]

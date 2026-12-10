@@ -593,6 +593,8 @@ In the development build, Native also checks a dictionary that sets
 directly in `Base.xaml` wins. If the key comes from one of its merges, a
 later merge on the outer dictionary can override it. Each relative URI is
 resolved from the file that declares it.
+Dictionary paths can contain literal spaces or URI-escaped spaces, for example
+`Source="Checkout%20Themes/Status%20Colors.xaml"`.
 
 When a resource inside an inline merged dictionary needs a key during
 loading, it can see its own earlier entries and earlier sibling dictionaries.

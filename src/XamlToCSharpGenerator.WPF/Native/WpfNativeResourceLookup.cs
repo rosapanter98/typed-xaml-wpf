@@ -781,7 +781,7 @@ internal sealed partial class WpfNativeResourceLookup
             value = value.Substring(ApplicationPackPrefix.Length);
         }
         if (value.Length == 0 || value.StartsWith("{", StringComparison.Ordinal) || value.StartsWith("//", StringComparison.Ordinal) ||
-            value.IndexOfAny(new[] { ':', '?', '#', '%' }) >= 0)
+            value.IndexOfAny(new[] { ':', '?', '#' }) >= 0)
             return false;
         value = value.TrimStart('/');
         int component = value.IndexOf(";component/", StringComparison.OrdinalIgnoreCase);
@@ -790,7 +790,7 @@ internal sealed partial class WpfNativeResourceLookup
             var componentName = value.Substring(0, component);
             // With a relative Source, WPF retains the directory of the containing
             // pack URI. An embedded ;component segment is not an assembly root.
-            if (!rooted || componentName.Length == 0 || componentName.IndexOfAny(new[] { '/', ';' }) >= 0) return false;
+            if (!rooted || componentName.Length == 0 || componentName.IndexOfAny(new[] { '/', ';', '%' }) >= 0) return false;
             assembly = string.Equals(componentName, context.Compilation.AssemblyName, StringComparison.OrdinalIgnoreCase)
                 ? null : componentName;
             rooted = true;
@@ -802,6 +802,11 @@ internal sealed partial class WpfNativeResourceLookup
             // assembly, which a referenced dictionary does not identify.
             return false;
         }
+
+        // Local pages and referenced BAML catalogs expose an MSBuild logical path.
+        // Decode URI spaces once; other escapes can change path structure or identify a literal percent.
+        value = value.Replace("%20", " ");
+        if (value.IndexOf('%') >= 0) return false;
 
         var owner = ownerPath.Replace('\\', '/');
         int lastSeparator = owner.LastIndexOf('/');

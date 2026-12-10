@@ -18,5 +18,6 @@
     <Reference Include="PresentationFramework" />
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.8.37222" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="18.5.38461" PrivateAssets="all" />
+    <PackageDownload Include="Microsoft.VSSDK.BuildTools" Version="[17.8.2365]" Condition="'$(LiveObserverVisualStudio)' == '2022'" />
   </ItemGroup>
 </Project>

@@ -147,7 +147,7 @@ internal static class WpfNativeCommandParameterValidation
 
         // Keep the check on simple stock CLR literals. A custom object, unresolved alias,
         // or markup extension may supply a different value at runtime.
-        if (value.XmlTypeName is not ("String" or "Int32") ||
+        if (value.XmlTypeName is not ("String" or "Int32" or "Boolean") ||
             !XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(value.XmlNamespace, out var clrNamespace, out var assembly) ||
             clrNamespace != "System" || assembly is not ("mscorlib" or "System.Runtime" or "System.Private.CoreLib") ||
             value.Condition is not null || value.Key is not null || value.Name is not null || value.FieldModifier is not null ||
@@ -157,12 +157,16 @@ internal static class WpfNativeCommandParameterValidation
             !value.PropertyElements.IsDefaultOrEmpty || (value.RawTextContent ?? value.TextContent) is not { } text ||
             text.TrimStart().StartsWith("{", StringComparison.Ordinal)) return null;
 
-        var type = TypeResolver.ResolveTypeSymbol(value.XmlNamespace, value.XmlTypeName, value.TypeArguments,
-            context.WithXmlNamespaces(value.XmlNamespaces));
-        if (type is null || type.SpecialType is not (SpecialType.System_String or SpecialType.System_Int32) ||
-            (type.SpecialType == SpecialType.System_Int32 && !int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out _)))
-            return null;
-        return new ElementParameter(element.Line, element.Column, type.SpecialType);
+        var boxedType = TypeResolver.ResolveTypeSymbol(value.XmlNamespace, value.XmlTypeName, value.TypeArguments,
+            context.WithXmlNamespaces(value.XmlNamespaces))?.SpecialType ?? SpecialType.None;
+        var isLiteral = boxedType switch
+        {
+            SpecialType.System_String => true,
+            SpecialType.System_Int32 => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out _),
+            SpecialType.System_Boolean => bool.TryParse(text, out _),
+            _ => false
+        };
+        return isLiteral ? new ElementParameter(element.Line, element.Column, boxedType) : null;
 
         bool IsCommandParameter(XamlPropertyElement property)
         {

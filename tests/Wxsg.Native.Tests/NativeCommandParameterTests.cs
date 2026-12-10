@@ -21,6 +21,7 @@ public sealed class NativeCommandParameterTests
     [InlineData("CheckoutRow", "{tx:Bind OtherRows[0]}", "'NativePrepareFixture.AlternateCommandModel'", "NativePrepareFixture.CommandModel")]
     [InlineData("CheckoutLong", "{tx:Bind Path=Count, Mode=OneTime}", "'int'", "long")]
     [InlineData("Checkout", "42", "'string'", "int")]
+    [InlineData("CheckoutFlag", "True", "'string'", "bool")]
     [InlineData("Checkout", "{}{text}", "'string'", "int")]
     [InlineData("Checkout", "{x:Null}", "null", "int")]
     [InlineData("Commands[0]", "42", "'string'", "int")]
@@ -100,6 +101,8 @@ public sealed class NativeCommandParameterTests
     [InlineData("Checkout", "<x:Null />", "null", "int")]
     [InlineData("Checkout", "<sys:String>42</sys:String>", "'string'", "int")]
     [InlineData("CheckoutLong", "<sys:Int32>42</sys:Int32>", "'int'", "long")]
+    [InlineData("Checkout", "<sys:Boolean>True</sys:Boolean>", "'bool'", "int")]
+    [InlineData("CheckoutText", "<sys:Boolean>  fAlSe  </sys:Boolean>", "'bool'", "string")]
     public void Reports_definite_mismatch_on_the_parameter_property_element(
         string command, string parameter, string actual, string expected)
     {
@@ -118,6 +121,11 @@ public sealed class NativeCommandParameterTests
     [Theory]
     [InlineData("CheckoutNullable", "<x:Null />", "Null", "")]
     [InlineData("Checkout", "<sys:Int32>42</sys:Int32>", "Int32", "42")]
+    [InlineData("CheckoutFlag", "<sys:Boolean>False</sys:Boolean>", "Boolean", "False")]
+    [InlineData("CheckoutNullableFlag", "<sys:Boolean>True</sys:Boolean>", "Boolean", "True")]
+    [InlineData("CheckoutObject", "<sys:Boolean>tRuE</sys:Boolean>", "Boolean", "tRuE")]
+    [InlineData("CheckoutText", "<sys:Boolean>1</sys:Boolean>", "Boolean", "1")]
+    [InlineData("CheckoutText", "<sys:Boolean>yes</sys:Boolean>", "Boolean", "yes")]
     [InlineData("CheckoutText", "<sys:String>42</sys:String>", "String", "42")]
     [InlineData("Checkout", "<Binding Path='Name' />", "Binding", "")]
     [InlineData("Checkout", "<local:Null />", "Null", "")]
@@ -449,6 +457,8 @@ public sealed class NativeCommandParameterTests
                 public IRelayCommand<int> Checkout => throw new System.NotImplementedException();
                 public IAsyncRelayCommand<long> CheckoutLong => throw new System.NotImplementedException();
                 public IRelayCommand<int?> CheckoutNullable => throw new System.NotImplementedException();
+                public IRelayCommand<bool> CheckoutFlag => throw new System.NotImplementedException();
+                public IRelayCommand<bool?> CheckoutNullableFlag => throw new System.NotImplementedException();
                 public IRelayCommand<string> CheckoutText => throw new System.NotImplementedException();
                 public IRelayCommand<object> CheckoutObject => throw new System.NotImplementedException();
                 public ICommand UntypedCommand => throw new System.NotImplementedException();

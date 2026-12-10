@@ -696,10 +696,12 @@ Converters, fallback values, and paths whose member depends on the runtime
 type still go through WPF.
 
 Native also checks stock `CommandParameter` property elements containing
-`x:Null` or a literal `System.String` or `System.Int32`. For example,
-`<sys:Int32>42</sys:Int32>` passes an integer when `sys` maps to
-`clr-namespace:System;assembly=mscorlib`. A bare `CommandParameter="42"`
-passes a string.
+`x:Null` or a literal `System.String`, `System.Int32` or `System.Boolean`.
+With `sys` mapped to `clr-namespace:System;assembly=mscorlib`,
+`<sys:Int32>42</sys:Int32>` passes an integer and
+`<sys:Boolean>False</sys:Boolean>` passes a Boolean. WPF accepts
+`True` and `False` case-insensitively with surrounding whitespace.
+Bare attributes such as `CommandParameter="True"` pass a string.
 [Command parameter diagnostic](Diagnostics.md#tx0225)
 
 ### Show a typed validation error

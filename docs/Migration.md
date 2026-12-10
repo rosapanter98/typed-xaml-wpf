@@ -204,6 +204,13 @@ Keep the authored sources in version control to recover the original markup.
 
 Ejection supports one SDK-style C# project with an unconditional package
 reference and matching Native exports from each target framework in the SDK's
-default build configuration. Linked XAML outside the project and XAML shared
-with evaluated project references
-require a manual migration. Review the resulting diff before committing.
+default build configuration. Before rewriting a page, ejection checks whether
+another project includes the same physical file. It checks project references
+and sibling projects in enclosing solutions up to the Git root. For each project,
+it evaluates the default, Debug and Release configurations on the default platform.
+A shared-page diagnostic names the page and its other owner. Give each project
+its own copy if the two views need to change independently.
+
+Solutions outside the project's parent directories are outside this check.
+Review any external consumers of linked XAML before applying. Linked pages
+outside the project directory still require manual migration.

@@ -647,6 +647,21 @@ internal static class Program
                 throw "Repeating Native migration changed the source snapshot. $nativeRepeat"
             }
             Test-NativeMigrationOwners $libraryVersion
+            $link = '<Page Include="../Primary/Editor.xaml" Link="Editor.xaml" />'
+            $releaseLink = '<Page Include="../Primary/Editor.xaml" Link="Editor.xaml" Condition="''$(Configuration)'' == ''Release''" />'
+            $hiddenXml = [IO.File]::ReadAllText($hiddenProject)
+            $hiddenXml = $hiddenXml.Replace('<Project Sdk=', '<Project InitialTargets="DoNotBuildSibling" Sdk=').Replace(
+                '</Project>', '<Target Name="DoNotBuildSibling"><Error Text="Unexpected sibling build during ejection." /></Target></Project>')
+            if (!$hiddenXml.Contains($link)) { throw 'The sibling fixture has no shared page.' }
+            [IO.File]::WriteAllText($hiddenProject, $hiddenXml.Replace($link, $releaseLink))
+            $beforeSharedEjection = Read-SourceSnapshot
+            $sharedEjection = Run-DotNet 'reject-eject-shared-sibling' @('typed-xaml','eject',$primaryProject,'--apply','--scratch',$scratch) 1
+            if ($sharedEjection -notmatch 'Editor\.xaml' -or $sharedEjection -notmatch 'Hidden\.vbproj' -or
+                (Read-SourceSnapshot) -cne $beforeSharedEjection) {
+                throw "Ejection did not preserve the page linked by the other solution project. $sharedEjection"
+            }
+            # Remove the fixture link so the remaining cases can eject the now-private page.
+            [IO.File]::WriteAllText($hiddenProject, $hiddenXml.Replace($link, ''))
             $beforeEjection = Read-SourceSnapshot
             $nativeMigrationChecked = $true
             $preview = Run-DotNet 'eject-preview' @('typed-xaml','eject',$primaryProject,'--scratch',$scratch)
@@ -788,7 +803,7 @@ internal static class Program
     $result = [pscustomobject]@{ Passed = $true; PackageVersion = $PackageVersion; PackageSHA256 = $hash
         ToolPackage = $archive; LibraryPackageSHA256 = $libraryHash
         ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; NativeProjectAnalysis = $nativeAnalysisChecked
-        NativeProjectMigration = $nativeMigrationChecked
+        NativeProjectMigration = $nativeMigrationChecked; EjectionSharedSiblingProtected = $nativeMigrationChecked
         PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; GeneratedCompileItemsVerified = $ejectionChecked; ImportedCompileMetadataPreserved = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
     if ($consumerDotNet) {
         $result | Add-Member -NotePropertyName ConsumerDotNet -NotePropertyValue $consumerDotNet

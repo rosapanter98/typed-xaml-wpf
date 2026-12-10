@@ -41,6 +41,9 @@ internal static partial class Program
                 !selected.Updated.AsSpan().SequenceEqual(entry.Value.Updated))))
             throw new InvalidOperationException("Target frameworks produced different WPF outputs. Eject requires identical output across the project's frameworks.");
 
+        await graph.CheckEjectionPageOwnersAsync(plan.Values.Where(change => change.Original is not null)
+            .Select(change => change.File), token);
+
         var generatedSources = plan.Values.Where(change => change.Original is null)
             .Select(change => Path.GetFileName(change.File)).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
         var projectEdit = new PreparedMigration(project, authoredProject.Bytes, authoredProject.Encode(stockProject));
@@ -112,8 +115,6 @@ internal static partial class Program
                 var relative = Path.GetRelativePath(root, page.OriginalPath);
                 if (Path.IsPathRooted(relative) || relative.StartsWith(@"..\", StringComparison.Ordinal) || relative == "..")
                     throw new InvalidOperationException($"The Native page {page.OriginalPath} is linked from outside the project directory.");
-                if (graph.KnownSources.Any(source => PathEquals(source.File, page.OriginalPath) && !PathEquals(source.Project, project)))
-                    throw new InvalidOperationException($"The Native page {page.OriginalPath} is shared with a referenced project.");
                 if (!authored.TryGetValue(page.OriginalPath, out var original))
                     throw new InvalidDataException($"The Native page {page.OriginalPath} was not in the evaluated project before the build.");
                 var prepared = ReadSourceDocument(page.PreparedPath);

@@ -299,7 +299,7 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
                     var name = reader.Name;
                     var colon = name.IndexOf(':');
                     if (colon > 0 && name.Substring(colon + 1) == "DataType" &&
-                        namespaces.LookupNamespace(name.Substring(0, colon)) == XamlNamespace)
+                        namespaces.LookupNamespace(name.Substring(0, colon)) is XamlNamespace or "urn:typed-xaml:scope" or "urn:wxsg:scope")
                         return true;
                     if (HasBindingTypeHint(reader.Value, namespaces)) return true;
                 }

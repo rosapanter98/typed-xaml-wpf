@@ -805,6 +805,12 @@ try {
         $typedView.Replace(' xmlns:local="clr-namespace:NativeAutoDiscoverySmoke"', '').Replace('local:Model', 'model:Model') |
             Set-Content -LiteralPath $view
         $typed = Build-Phase '01-project-namespace-prefix' $true
+        # The designer-safe scope annotation is the only local Typed XAML signal.
+        $scopedProject = $namespaceProject.Replace('model=clr-namespace:NativeAutoDiscoverySmoke</', 'model=clr-namespace:NativeAutoDiscoverySmoke;tx=urn:typed-xaml</')
+        [IO.File]::WriteAllText($project, $scopedProject)
+        $typedView.Replace('xmlns:tx="urn:typed-xaml"', 'xmlns:compiler="urn:typed-xaml:scope" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="compiler"').
+            Replace('tx:Scope.DataType=', 'compiler:DataType=') | Set-Content -LiteralPath $view
+        $typed = Build-Phase '01-designer-safe-scope' $true
     } finally {
         [IO.File]::WriteAllText($project, $baseProjectXml)
     }

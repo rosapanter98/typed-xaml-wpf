@@ -129,6 +129,14 @@
       >true</TypedXamlInferClassFromPath>
   </PropertyGroup>
 
+  <!-- Semicolons in the public alias list start comments in Roslyn's editorconfig reader. -->
+  <Target Name="_TypedXamlPrepareXmlnsPrefixes" BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun"
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgLanguageSupported)' == 'true'">
+    <PropertyGroup>
+      <_TypedXamlCompilerXmlnsPrefixes>$(TypedXamlGlobalXmlnsPrefixes.Replace(';', ','))</_TypedXamlCompilerXmlnsPrefixes>
+    </PropertyGroup>
+  </Target>
+
   <!--
     Make MSBuild properties and per-file item metadata visible to Roslyn source generators
     via the generated .editorconfig file. These are in .targets (not .props) so TypedXamlEnabled
@@ -143,7 +151,7 @@
     <!-- Global properties the generator reads at file-independent level. -->
     <CompilerVisibleProperty Include="_TypedXamlSourceGenEnabled" />
     <CompilerVisibleProperty Include="RootNamespace" />
-    <CompilerVisibleProperty Include="TypedXamlGlobalXmlnsPrefixes" />
+    <CompilerVisibleProperty Include="_TypedXamlCompilerXmlnsPrefixes" />
     <CompilerVisibleProperty Include="TypedXamlInferClassFromPath" />
     <CompilerVisibleProperty Include="TypedXamlTargetLanguage" />
     <CompilerVisibleProperty Include="TypedXamlAppendPoweredBy" />

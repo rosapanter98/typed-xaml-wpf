@@ -392,7 +392,7 @@ internal static class Program
                     ImmutableArray<(DiagnosticInfo Diagnostic, TextSpan? Span)> validationDiagnostics;
                     using (timings?.MeasureBindingStep("validate-ordinary-paths"))
                         validationDiagnostics = WpfSemanticBinder.ValidateNativeBindingPaths(validationDocument, compilation,
-                            input.Input.Text, namespaceOnly, cancellationToken);
+                            input.Input.Text, namespaceOnly, result, cancellationToken);
                     foreach (var (diagnostic, _) in validationDiagnostics)
                     {
                         var error = diagnostic.IsError || WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id)?.DefaultSeverity == DiagnosticSeverity.Error;

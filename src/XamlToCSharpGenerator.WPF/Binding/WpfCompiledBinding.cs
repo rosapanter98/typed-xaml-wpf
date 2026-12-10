@@ -485,8 +485,12 @@ internal static class WpfCompiledBinding
                 context.RecordMissingBindingMember?.Invoke(diagnostic, assignment, missing.SegmentIndex, missing.Name);
             return true;
         }
-        if (captureValueType is not null && requiresDependencyPropertyTarget && !objectForm && !attached && !explicitSource &&
-            mode != "OneWayToSource" && markup.NamedArguments.Keys.All(name => name is "Path" or "Mode"))
+        if (captureValueType is not null && requiresDependencyPropertyTarget && !objectForm && !attached &&
+            (explicitSource
+                ? targetProperty == "ItemsSource" && !hasIndexers && mode is ("Default" or "OneWay" or "OneTime") &&
+                    markup.NamedArguments.ContainsKey("ElementName") &&
+                    markup.NamedArguments.Keys.All(name => name is "Path" or "Mode" or "ElementName")
+                : mode != "OneWayToSource" && markup.NamedArguments.Keys.All(name => name is "Path" or "Mode")))
             captureValueType(new BoundValueType(steps[steps.Count - 1].ValueType, (CSharpCompilation)pathCompilation));
         if (nativeArguments is not null)
             context.NativeBindingArguments![(assignment.Line, assignment.Column)] = nativeArguments

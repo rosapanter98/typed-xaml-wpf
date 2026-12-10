@@ -8,14 +8,32 @@ using XamlToCSharpGenerator.WPF.Binding;
 
 namespace XamlToCSharpGenerator.WPF.Native;
 
-/// <summary>Proves the item type of a direct DataContext ItemsSource path.</summary>
+/// <summary>Proves the item type of a direct ItemsSource path.</summary>
 internal static class WpfNativeItemsSourceType
 {
     private static readonly MarkupExpressionParser Parser = new();
 
-    internal static INamedTypeSymbol? Infer(XamlObjectNode node, INamedTypeSymbol? type, BindingContext context)
+    internal sealed class NamedSourceCapture(XamlPropertyAssignment assignment, Compilation compilation)
     {
-        if (!context.CompiledBindingsAllowed || context.DataType is not { } source ||
+        internal XamlPropertyAssignment Assignment { get; } = assignment;
+        internal INamedTypeSymbol? ItemType { get; private set; }
+
+        internal void Record(WpfCompiledBinding.BoundValueType value)
+        {
+            if (GetItemType(value.Type, value.Compilation) is { } item &&
+                WpfValidationTargetTypes.TryMap(item, value.Compilation, compilation, out var mapped))
+                ItemType = mapped as INamedTypeSymbol;
+        }
+    }
+
+    internal static INamedTypeSymbol? Infer(XamlObjectNode node, INamedTypeSymbol? type, BindingContext context) =>
+        Infer(node, type, context, out _);
+
+    internal static INamedTypeSymbol? Infer(XamlObjectNode node, INamedTypeSymbol? type, BindingContext context,
+        out NamedSourceCapture? namedSource)
+    {
+        namedSource = null;
+        if (!context.CompiledBindingsAllowed || context.DataType is null && !context.NativeElementNamesAllowed ||
             node.Condition is not null || type is null ||
             !WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "ItemsControl", context.Compilation, out var itemsControl) ||
             itemsControl is null || !TypeMemberFinder.IsSameOrDerivedFrom(type, itemsControl)) return null;
@@ -26,6 +44,13 @@ internal static class WpfNativeItemsSourceType
         var properties = node.PropertyElements.Where(property =>
             IsStockPropertyElement(property, node, type, context, "ItemsSource")).Take(2).ToArray();
         if (attributes.Length + properties.Length != 1) return null;
+        if (attributes.Length == 1 && context.NativeElementNamesAllowed && attributes[0].Condition is null &&
+            WpfCompiledBinding.HasElementName(attributes[0].Value, context))
+        {
+            namedSource = new NamedSourceCapture(attributes[0], context.Compilation);
+            return null;
+        }
+        if (context.DataType is not { } source) return null;
 
         var path = attributes.Length == 1
             ? ReadAttributePath(attributes[0], context)

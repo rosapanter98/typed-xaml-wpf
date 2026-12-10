@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Native infers template and grid row types when a direct `tx:Bind` on
+  `ItemsSource` reads a typed collection from a named element in the same scope.
+
 ## [0.2.0] · 2026-12-10
 
 - The Native backend automatically detects eligible typed XAML in C# WPF

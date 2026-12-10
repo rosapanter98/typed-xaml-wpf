@@ -42,7 +42,7 @@ internal static partial class WpfBindingPathValidator
 
     internal static ImmutableArray<(DiagnosticInfo Diagnostic, TextSpan? Span)> ValidateNativeDocument(
         XamlDocumentModel document, Compilation compilation, string authoredXaml, bool resourceDictionary,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, WpfNativeBindingCompilation? preparation = null)
     {
         if (!document.IsValid || document.IsClassBacked == resourceDictionary)
             return ImmutableArray<(DiagnosticInfo Diagnostic, TextSpan? Span)>.Empty;
@@ -52,7 +52,7 @@ internal static partial class WpfBindingPathValidator
         Dictionary<DiagnosticInfo, TextSpan>? spans = null;
         SourceText? sourceText = null;
         var diagnostics = ValidateCore(document, compilation, cancellationToken, resourceDictionary,
-            nativeRowTypes: !resourceDictionary, recordMissingBindingMember: RecordMissingBindingMember);
+            nativeRowTypes: !resourceDictionary, recordMissingBindingMember: RecordMissingBindingMember, preparation: preparation);
         return diagnostics.Select(Locate).ToImmutableArray();
 
         void RecordMissingBindingMember(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment, int index, string member)
@@ -93,7 +93,7 @@ internal static partial class WpfBindingPathValidator
         CancellationToken cancellationToken, bool resourceDictionary, bool nativeRowTypes = false,
         ImmutableArray<WpfBindingMigrationFinding>.Builder? findings = null,
         WpfBindingMigrationEdits? migrationEdits = null,
-        Action<DiagnosticInfo, XamlPropertyAssignment, int, string>? recordMissingBindingMember = null)
+        Action<DiagnosticInfo, XamlPropertyAssignment, int, string>? recordMissingBindingMember = null, WpfNativeBindingCompilation? preparation = null)
     {
         var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
         var context = new BindingContext(document, compilation, XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(compilation),
@@ -166,6 +166,11 @@ internal static partial class WpfBindingPathValidator
             // template would lose the hint needed to justify migration edits.
             var itemsSourceType = ownDesignHint is null && (resourceDictionary || nativeRowTypes)
                 ? WpfNativeItemsSourceType.Infer(node, type, current) : null;
+            if (itemsSourceType is null && ownDesignHint is null &&
+                preparation?.NamedItemsSourceTypes is { } namedScopes &&
+                namedScopes.Types.TryGetValue((node.Line, node.Column), out var namedItemType) &&
+                WpfValidationTargetTypes.TryMap(namedItemType, namedScopes.Compilation, compilation, out var mapped))
+                itemsSourceType = mapped as INamedTypeSymbol;
             var effectiveRowType = resourceDictionary || nativeRowTypes
                 ? WpfDataGridRowType.ResolveEffectiveType(node, type, current, itemsSourceType) : null;
             // A column annotation is authoritative, including an explicit empty

@@ -422,6 +422,15 @@ probe tools to SDK 8.0.100. For the stock completion control, it requests
 checks use the same inputs across IDE versions. The receipt records the selected installation
 and the version of the executable loaded by the private IDE process.
 
+The retained 17.8 Designer run loaded the stock WPF view and reported its
+expected design text. Its capture contained no pixels that matched the white
+background or dark glyph checks. The same stock fixture passed the pixel check
+on a separate private desktop with .NET 8.0.0, including with software
+rendering. Capturing that control at zero opacity reproduced the old failure
+counts. A current failure receipt also reports pixel alpha counts and visual
+state to help diagnose the live host. A verified 17.8 Designer preview is
+still pending.
+
 Publishing a stable 1.x version automatically runs live XAML editor and
 Designer qualification in Visual Studio 2022 and 2026. For a prerelease or a
 run with publishing disabled, select **Verify the package and VSIX in Visual

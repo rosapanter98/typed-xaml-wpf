@@ -147,7 +147,12 @@ public sealed class ProbeStamp : TextBlock
         var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(view);
         if (!HasExpectedPixels(bitmap, view, out var pixels))
-            throw new InvalidOperationException($"The live Designer surface for {CaseName} did not render the expected pixels ({pixels}).");
+        {
+            var surface = PresentationSource.FromVisual(view)?.GetType().Name ?? "none";
+            throw new InvalidOperationException(
+                $"The live Designer surface for {CaseName} did not render the expected pixels ({pixels}). " +
+                $"RootVisible={view.IsVisible}, RootOpacity={view.Opacity}, PresentationSource={surface}, Tier={RenderCapability.Tier >> 16}.");
+        }
 
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
@@ -182,9 +187,14 @@ public sealed class ProbeStamp : TextBlock
         var light = 0;
         var darkText = 0;
         var unexpectedBackground = 0;
+        var transparentPixels = 0;
+        var opaquePixels = 0;
         for (var offset = 0; offset < pixels.Length; offset += 4)
         {
-            var opaque = pixels[offset + 3] == 255;
+            var alpha = pixels[offset + 3];
+            if (alpha == 0) transparentPixels++;
+            var opaque = alpha == 255;
+            if (opaque) opaquePixels++;
             var isLight = opaque && pixels[offset] >= 240 && pixels[offset + 1] >= 240 && pixels[offset + 2] >= 240;
             if (isLight)
             {
@@ -200,7 +210,8 @@ public sealed class ProbeStamp : TextBlock
         }
 
         var total = pixels.Length / 4;
-        summary = $"light={light}, darkText={darkText}, unexpectedBackground={unexpectedBackground}, total={total}, ink={ink}";
+        summary = $"light={light}, darkText={darkText}, unexpectedBackground={unexpectedBackground}, " +
+            $"transparent={transparentPixels}, opaque={opaquePixels}, total={total}, ink={ink}";
         return unexpectedBackground == 0 && light >= total * 0.90 &&
             (CaseName == "WithoutData" || darkText >= 16);
     }

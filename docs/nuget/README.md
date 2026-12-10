@@ -76,7 +76,7 @@ Run `dotnet run`. Typing updates the view model and the label. Misspelling
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
 
-[WPF examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
+[Before-and-after gallery](https://rosapanter98.github.io/typed-xaml-wpf/) · [XAML syntax guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
 [Equipment Checkout demo](https://github.com/rosapanter98/typed-xaml-wpf/tree/main/samples/EquipmentCheckout) ·
 [SDK and IDE compatibility](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#development-build-compatibility-and-settings) ·
 [Migration and ejection](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md) ·

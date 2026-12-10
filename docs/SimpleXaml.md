@@ -1,6 +1,6 @@
 # WPF before and after
 
-The [0.2 setup guide](NativeDevelopment.md#try-the-02-development-build) covers installation and project settings. These examples use
+The [NuGet quickstart](../README.md#quickstart) shows how to install the package and build your first typed view. These examples use
 `xmlns:tx="urn:typed-xaml"` and declare a source type where Native needs a typed scope.
 
 ## Check the same binding at build time

@@ -746,6 +746,8 @@ project ran zero Native preparations in that build.
 
 ## Build and publish the documentation site
 
+Browse the [before-and-after gallery](https://rosapanter98.github.io/typed-xaml-wpf/) for the published examples.
+
 Windows CI builds the gallery’s stock WPF and Typed XAML snippets with the
 .NET 8 SDK. It checks the copyable line counts, the displayed `TX0215`
 diagnostic, and a successful build after correcting the typo. It loads the

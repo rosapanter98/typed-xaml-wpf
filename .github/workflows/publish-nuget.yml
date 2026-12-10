@@ -7,6 +7,10 @@ on:
         description: Publish the package for the selected release tag
         type: boolean
         default: false
+      recover-symbols-run:
+        description: Original successful release run ID for symbols-only recovery from main
+        type: string
+        default: ''
       qualify-visual-studio:
         description: Verify the package and VSIX in Visual Studio 2022 and 2026 (required automatically for stable v1 releases)
         type: boolean
@@ -17,6 +21,7 @@ permissions:
 
 jobs:
   verify:
+    if: inputs.recover-symbols-run == ''
     runs-on: windows-latest
     env:
       ContinuousIntegrationBuild: 'true'
@@ -514,6 +519,7 @@ jobs:
     if: >-
       !cancelled() &&
       inputs.publish &&
+      inputs.recover-symbols-run == '' &&
       github.repository == 'rosapanter98/typed-xaml-wpf' &&
       needs.verify.result == 'success' &&
       needs.reproduce.result == 'success' &&
@@ -596,15 +602,122 @@ jobs:
           dotnet nuget push (Join-Path package $env:PACKAGE_FILE) --source https://api.nuget.org/v3/index.json --no-symbols
           exit $LASTEXITCODE
 
-  publish-symbols:
-    needs: [verify, publish]
+  recover-symbols-source:
+    if: inputs.recover-symbols-run != '' && github.repository == 'rosapanter98/typed-xaml-wpf'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
+      contents: read
+    outputs:
+      run-id: ${{ steps.source.outputs.run-id }}
+      artifact-id: ${{ steps.source.outputs.artifact-id }}
+      package-version: ${{ steps.source.outputs.package-version }}
+      archive: ${{ steps.source.outputs.archive }}
+      sha256: ${{ steps.source.outputs.sha256 }}
+      symbols: ${{ steps.source.outputs.symbols }}
+      symbols-sha256: ${{ steps.source.outputs.symbols-sha256 }}
+    steps:
+      - name: Verify the original release and immutable Actions artifact
+        id: source
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.recover-symbols-run }}
+          PUBLISH_REQUESTED: ${{ inputs.publish }}
+          QUALIFY_VISUAL_STUDIO_REQUESTED: ${{ inputs.qualify-visual-studio }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:PUBLISH_REQUESTED -ne 'false' -or $env:QUALIFY_VISUAL_STUDIO_REQUESTED -ne 'false' -or
+              $env:SOURCE_RUN_ID -cnotmatch '^[1-9][0-9]{0,18}$') {
+              throw 'Recover symbols from main using only the original successful release run ID.'
+          }
+
+          function Get-ReleaseApi([string]$Resource) {
+              $json = & gh api "repos/$env:GITHUB_REPOSITORY/$Resource"
+              if ($LASTEXITCODE -ne 0) { throw "Could not read GitHub release evidence: $Resource" }
+              $json | ConvertFrom-Json
+          }
+
+          $workflow = Get-ReleaseApi 'actions/workflows/publish-nuget.yml'
+          $run = Get-ReleaseApi "actions/runs/$env:SOURCE_RUN_ID"
+          $tag = $run.head_branch
+          $sha = $run.head_sha
+          if ([string]$run.id -cne $env:SOURCE_RUN_ID -or $run.workflow_id -ne $workflow.id -or
+              $run.path -cne '.github/workflows/publish-nuget.yml' -or
+              $run.repository.full_name -cne $env:GITHUB_REPOSITORY -or $run.head_repository.id -ne $run.repository.id -or
+              $run.event -cne 'workflow_dispatch' -or $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or
+              $tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or $sha -cnotmatch '^[0-9a-f]{40}$' -or $run.run_attempt -lt 1) {
+              throw 'The original run must be a successful stable-tag dispatch of this repository and workflow.'
+          }
+
+          $tagRef = Get-ReleaseApi "git/ref/tags/$tag"
+          $tagObject = $tagRef.object
+          if ($tagObject.type -ceq 'tag') { $tagObject = (Get-ReleaseApi "git/tags/$($tagObject.sha)").object }
+          $ancestry = Get-ReleaseApi "compare/$sha...$env:GITHUB_SHA"
+          if ($tagRef.ref -cne "refs/tags/$tag" -or $tagObject.type -cne 'commit' -or $tagObject.sha -cne $sha -or
+              $ancestry.status -cnotin @('ahead', 'identical') -or $ancestry.merge_base_commit.sha -cne $sha) {
+              throw 'The original run must match the current release tag on the selected main history.'
+          }
+
+          $jobs = (Get-ReleaseApi "actions/runs/$($run.id)/attempts/$($run.run_attempt)/jobs?per_page=100").jobs
+          $publisher = @($jobs | Where-Object { $_.name -ceq 'publish' -and $_.conclusion -ceq 'success' })
+          $trustedSteps = @($publisher.steps | Where-Object { $_.conclusion -ceq 'success' })
+          if ($publisher.Count -ne 1 -or $trustedSteps.name -cnotcontains 'Sign in to NuGet with Trusted Publishing' -or
+              $trustedSteps.name -cnotcontains 'Publish the verified package') {
+              throw 'The original run did not successfully upload the package using Trusted Publishing.'
+          }
+
+          $name = "typed-xaml-wpf-$($run.run_attempt)"
+          $artifacts = (Get-ReleaseApi "actions/runs/$($run.id)/artifacts?name=$name").artifacts
+          $artifact = @($artifacts | Where-Object { $_.name -ceq $name })
+          if ($artifact.Count -ne 1 -or $artifact[0].expired -ne $false -or
+              $artifact[0].digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or $artifact[0].workflow_run.id -ne $run.id -or
+              $artifact[0].workflow_run.repository_id -ne $run.repository.id -or
+              $artifact[0].workflow_run.head_repository_id -ne $run.repository.id -or $artifact[0].workflow_run.head_sha -cne $sha) {
+              throw 'The original immutable package artifact is missing, expired, or belongs to another run.'
+          }
+
+          $release = Get-ReleaseApi "releases/tags/$tag"
+          if ($release.tag_name -cne $tag -or $release.draft -ne $false -or $release.prerelease -ne $false) {
+              throw 'The original stable tag needs its published GitHub Release.'
+          }
+          function Get-AssetHash([string]$Name) {
+              $asset = @($release.assets | Where-Object { $_.name -ceq $Name -and $_.state -ceq 'uploaded' })
+              if ($asset.Count -ne 1 -or $asset[0].digest -cnotmatch '^sha256:[0-9a-f]{64}$') {
+                  throw "The release must contain exactly one uploaded asset with a SHA-256 digest: $Name"
+              }
+              $asset[0].digest.Substring(7).ToUpperInvariant()
+          }
+          $version = $tag.Substring(1)
+          $archive = "TypedXaml.Wpf.$version.nupkg"
+          $symbols = "TypedXaml.Wpf.$version.snupkg"
+          $archiveHash = Get-AssetHash $archive
+          $symbolsHash = Get-AssetHash $symbols
+          "run-id=$($run.id)" >> $env:GITHUB_OUTPUT
+          "artifact-id=$($artifact[0].id)" >> $env:GITHUB_OUTPUT
+          "package-version=$version" >> $env:GITHUB_OUTPUT
+          "archive=$archive" >> $env:GITHUB_OUTPUT
+          "sha256=$archiveHash" >> $env:GITHUB_OUTPUT
+          "symbols=$symbols" >> $env:GITHUB_OUTPUT
+          "symbols-sha256=$symbolsHash" >> $env:GITHUB_OUTPUT
+
+  publish-symbols:
+    needs: [verify, publish, recover-symbols-source]
+    if: >-
+      !cancelled() &&
+      ((inputs.recover-symbols-run == '' && needs.verify.result == 'success' && needs.publish.result == 'success') ||
+       (inputs.recover-symbols-run != '' && needs.recover-symbols-source.result == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
       id-token: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          artifact-ids: ${{ needs.recover-symbols-source.outputs.artifact-id || needs.verify.outputs.artifact-id }}
+          github-token: ${{ inputs.recover-symbols-run != '' && github.token || '' }}
+          run-id: ${{ needs.recover-symbols-source.outputs.run-id || github.run_id }}
           path: package
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -614,12 +727,19 @@ jobs:
       - name: Check the package and symbols before signing in
         shell: pwsh
         env:
-          PACKAGE_FILE: ${{ needs.verify.outputs.archive }}
-          PACKAGE_HASH: ${{ needs.verify.outputs.sha256 }}
-          SYMBOLS_FILE: ${{ needs.verify.outputs.symbols }}
-          SYMBOLS_HASH: ${{ needs.verify.outputs.symbols-sha256 }}
+          PACKAGE_VERSION: ${{ needs.recover-symbols-source.outputs.package-version || needs.verify.outputs.package-version }}
+          PACKAGE_FILE: ${{ needs.recover-symbols-source.outputs.archive || needs.verify.outputs.archive }}
+          PACKAGE_HASH: ${{ needs.recover-symbols-source.outputs.sha256 || needs.verify.outputs.sha256 }}
+          SYMBOLS_FILE: ${{ needs.recover-symbols-source.outputs.symbols || needs.verify.outputs.symbols }}
+          SYMBOLS_HASH: ${{ needs.recover-symbols-source.outputs.symbols-sha256 || needs.verify.outputs.symbols-sha256 }}
+          NUGET_USER: ${{ vars.NUGET_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if (!$env:NUGET_USER -or $env:PACKAGE_VERSION -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$' -or
+              $env:PACKAGE_FILE -cne "TypedXaml.Wpf.$env:PACKAGE_VERSION.nupkg" -or
+              $env:SYMBOLS_FILE -cne "TypedXaml.Wpf.$env:PACKAGE_VERSION.snupkg") {
+              throw 'Expected the verified archive names and the NuGet.org owner.'
+          }
           $archive = Join-Path package $env:PACKAGE_FILE
           if ((Get-FileHash -LiteralPath $archive).Hash -cne $env:PACKAGE_HASH) {
               throw 'The downloaded package does not match the verified archive.'
@@ -638,8 +758,9 @@ jobs:
       - name: Publish the verified symbols
         shell: pwsh
         env:
-          SYMBOLS_FILE: ${{ needs.verify.outputs.symbols }}
+          SYMBOLS_FILE: ${{ needs.recover-symbols-source.outputs.symbols || needs.verify.outputs.symbols }}
           NUGET_SYMBOL_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
         run: |
-          dotnet nuget push (Join-Path package $env:SYMBOLS_FILE) --source https://api.nuget.org/v3/index.json
+          if (!$env:NUGET_SYMBOL_API_KEY) { throw 'Trusted Publishing did not return a NuGet API key.' }
+          dotnet nuget push (Join-Path package $env:SYMBOLS_FILE) --source https://api.nuget.org/v3/index.json --symbol-api-key $env:NUGET_SYMBOL_API_KEY
           exit $LASTEXITCODE

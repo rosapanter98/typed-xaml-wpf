@@ -124,6 +124,36 @@ public sealed class WpfXamlInputFailureTests
     }
 
     [Fact]
+    public void Native_editor_exposes_dictionary_constants_to_CSharp_and_updates_them_after_a_rename()
+    {
+        const string path = "Theme.xaml";
+        const string markup = """
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:tx="urn:typed-xaml"
+                tx:ResourceKeys.Class="Demo.ThemeKeys">
+                <SolidColorBrush x:Key="Accent" Color="Red" />
+            </ResourceDictionary>
+            """;
+        var fixture = NativeTestSchema.Prepare("<TextBlock />");
+        var input = new XamlText(path, _ => SourceText.From(markup, Encoding.UTF8));
+        var options = new OptionsProvider(native: true, groups: new Dictionary<string, string> { [path] = "WxsgNativeResourceDictionary" });
+        var cancellation = TestContext.Current.CancellationToken;
+        var driver = CreateDriver(fixture.Compilation, [input], options)
+            .RunGeneratorsAndUpdateCompilation(fixture.Compilation, out var initial, out var diagnostics, cancellation);
+        Assert.Empty(diagnostics);
+        Assert.Equal("Accent", Assert.IsAssignableFrom<IFieldSymbol>(
+            Assert.Single(initial.GetTypeByMetadataName("Demo.ThemeKeys")!.GetMembers("Accent"))).ConstantValue);
+
+        var renamedInput = new XamlText(path, _ => SourceText.From(markup.Replace("Accent", "Highlight"), Encoding.UTF8));
+        driver.ReplaceAdditionalText(input, renamedInput)
+            .RunGeneratorsAndUpdateCompilation(fixture.Compilation, out var updated, out diagnostics, cancellation);
+        Assert.Empty(diagnostics);
+        var keys = updated.GetTypeByMetadataName("Demo.ThemeKeys")!;
+        Assert.Empty(keys.GetMembers("Accent"));
+        Assert.Equal("Highlight", Assert.IsAssignableFrom<IFieldSymbol>(Assert.Single(keys.GetMembers("Highlight"))).ConstantValue);
+    }
+
+    [Fact]
     public void Native_design_time_generation_keeps_a_valid_sibling_after_a_read_failure()
     {
         var fixture = NativeTestSchema.Prepare("<TextBlock x:Name=\"HealthyLabel\" />");

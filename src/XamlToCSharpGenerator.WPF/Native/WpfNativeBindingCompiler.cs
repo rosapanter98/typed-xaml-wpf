@@ -259,6 +259,13 @@ public sealed class WpfNativeBindingCompiler
             recordMissingBindingMember: includeDiagnosticSpans ? RecordMissingBindingMember : null, sharedDescriptors: sharedDescriptors);
         if (!namespaceOnly && document.IsClassBacked && WpfElementSource.IsUsed(document.RootObject, context))
             context = context.WithElementNames();
+        var keyClass = capture.Document.Root.Attribute(XName.Get("ResourceKeys.Class", WpfXmlNamespaces.TypedXaml));
+        if (keyClass is not null && !document.RootObject.PropertyAssignments.Any(WpfNativeResourceKeyClass.IsDeclaration))
+        {
+            var location = Location(keyClass);
+            Report(diagnostics, input, location.Line, location.Column, "tx:ResourceKeys.Class cannot be in an ignored namespace.");
+        }
+        var resourceKeySource = WpfNativeResourceKeyClass.Emit(document, diagnostics, cancellationToken);
         var rowTypeDeclarations = ValidateRowTypeDeclarations(document, capture.Document.Root, context, namespaceOnly, cancellationToken);
         var gridShorthand = new WpfNativeGridShorthand(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken);
         var spacing = new WpfNativeStackPanelSpacing(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken);
@@ -283,6 +290,7 @@ public sealed class WpfNativeBindingCompiler
                 .Where(attribute => WpfNativeTypeScopeEnricher.IsDataType(attribute.Name)).Remove();
         }
         capture.Document.Root.Attributes().Where(attribute => WpfNativeTypeScopeEnricher.IsPreviewBindings(attribute.Name)).Remove();
+        keyClass?.Remove();
         var eventReceivers = namespaceOnly ? null : new WpfNativeEventReceiverCollector(document, capture.Document);
         var bindings = ImmutableArray.CreateBuilder<ResolvedPropertyAssignment>();
         var nativeValues = new Dictionary<(int Line, int Column), string>();
@@ -452,8 +460,8 @@ public sealed class WpfNativeBindingCompiler
         {
             var (prepared, sourceMap) = NativeXamlSourceMap.SerializeWithSourceMap(input.FilePath, input.Text, xml);
             var dictionarySource = WpfNativeBindingEmitter.Emit(document, extensionName, factoryName, adapters,
-                markupBindings.ToImmutable(), factoryOwner, includeLocalDescriptors: sharedDescriptors is null);
-            var dictionaryHint = adapters.Length == 0
+                markupBindings.ToImmutable(), factoryOwner, includeLocalDescriptors: sharedDescriptors is null) + resourceKeySource;
+            var dictionaryHint = dictionarySource.Length == 0
                 ? "dictionary_" + Identity(document) + ".native-dictionary.xaml"
                 : factoryOwner + ".native-bindings.g.cs";
             return new WpfNativeBindingCompilation(true, prepared,
@@ -481,7 +489,7 @@ public sealed class WpfNativeBindingCompiler
             xml.Root.DescendantsAndSelf().Where(IsDesignElement).Remove();
 
         var generated = WpfNativeBindingEmitter.Emit(document, extensionName, factoryName, adapters,
-            markupBindings.ToImmutable(), includeLocalDescriptors: sharedDescriptors is null);
+            markupBindings.ToImmutable(), includeLocalDescriptors: sharedDescriptors is null) + resourceKeySource;
         var hint = document.ClassFullName!.Replace('.', '_').Replace('+', '_') + ".native-bindings.g.cs";
         var (preparedXaml, preparedSourceMap) = NativeXamlSourceMap.SerializeWithSourceMap(input.FilePath, input.Text, xml);
         return new WpfNativeBindingCompilation(true, preparedXaml,
@@ -810,6 +818,13 @@ public sealed class WpfNativeBindingCompiler
             {
                 if (assignment.Condition is not null)
                     context.Diagnostics.Add(new DiagnosticInfo("TX0218", "Conditional tx:Grid.RowType declarations are not supported.",
+                        context.Document.FilePath, assignment.Line, assignment.Column, true));
+                continue;
+            }
+            if (WpfNativeResourceKeyClass.IsDeclaration(assignment))
+            {
+                if (!ReferenceEquals(node, context.Document.RootObject))
+                    context.Diagnostics.Add(new DiagnosticInfo("TX0218", "tx:ResourceKeys.Class belongs on the root ResourceDictionary.",
                         context.Document.FilePath, assignment.Line, assignment.Column, true));
                 continue;
             }
@@ -1360,7 +1375,7 @@ public sealed class WpfNativeBindingCompiler
         return prefix;
     }
 
-    private static string Identity(XamlDocumentModel document)
+    internal static string Identity(XamlDocumentModel document)
     {
         using var hash = SHA256.Create();
         return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(

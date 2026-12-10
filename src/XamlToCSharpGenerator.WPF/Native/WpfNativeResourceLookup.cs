@@ -631,19 +631,22 @@ internal sealed partial class WpfNativeResourceLookup
     private static string DictionaryIdentity(XamlDocumentModel document, string? assemblyName) =>
         assemblyName is null ? document.FilePath : assemblyName + "|" + document.TargetPath;
 
+    // WPF's {} escape makes the rest of an x:Key literal, including an empty string.
+    internal static string? ReadLiteralKey(string raw) =>
+        raw.StartsWith("{}", StringComparison.Ordinal) ? raw.Substring(2) :
+        raw.StartsWith("{", StringComparison.Ordinal) ? null : raw;
+
     private Lookup FindEntry(IEnumerable<XamlObjectNode> entries, string key, XamlObjectNode? before, string? assemblyName = null)
     {
         XamlObjectNode? found = null;
         var unknownKey = false;
         foreach (var entry in entries)
         {
-            if (entry.Key is not { } entryKey || !IsBefore(entry, before)) continue;
-            if (entryKey.StartsWith("{}", StringComparison.Ordinal))
-                entryKey = entryKey.Substring(2);
-            else if (entryKey.StartsWith("{", StringComparison.Ordinal))
+            if (entry.Key is not { } raw || !IsBefore(entry, before)) continue;
+            if (ReadLiteralKey(raw) is not { } entryKey)
             {
                 var scoped = context.WithXmlNamespaces(entry.XmlNamespaces);
-                unknownKey |= !parser.TryParseMarkupExtension(entryKey, out var markup) || !IsNonStringKey(markup.Name, scoped);
+                unknownKey |= !parser.TryParseMarkupExtension(raw, out var markup) || !IsNonStringKey(markup.Name, scoped);
                 continue;
             }
             if (!string.Equals(entryKey, key, StringComparison.Ordinal)) continue;

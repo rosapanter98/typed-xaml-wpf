@@ -579,6 +579,29 @@ dictionary at that point in the XAML. When a constructor can supply the
 requested key, Native reports `TX0228` and leaves the choice to WPF.
 [Resource diagnostics](Diagnostics.md#tx0227)
 
+### Use resource keys from C# (unreleased)
+
+Give a Native dictionary a class name to expose its direct string keys as C# constants.
+
+```xml
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:tx="urn:typed-xaml"
+                    tx:ResourceKeys.Class="Checkout.ThemeKeys">
+    <SolidColorBrush x:Key="Accent" Color="SteelBlue" />
+</ResourceDictionary>
+```
+
+Code-behind can now use `FindResource(ThemeKeys.Accent)`. Stock WPF XAML can use
+`Foreground="{StaticResource {x:Static local:ThemeKeys.Accent}}"` with
+`xmlns:local="clr-namespace:Checkout"`. Renaming `Accent` in the dictionary
+makes existing references to the old constant fail at build time.
+Keys such as `AccentBrush` keep their spelling. A keyword such as `class` is
+available as `ThemeKeys.@class`. For punctuation or name collisions, IntelliSense
+lists an encoded field name whose value is the original WPF key.
+Implicit style keys, markup extension keys and entries in merged dictionaries
+belong to their respective WPF scopes and do not produce constants here.
+
 ### Check for overlapping resource keys
 
 Set this project property to enable the Native build audit.

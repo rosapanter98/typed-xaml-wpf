@@ -588,18 +588,19 @@ function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [stri
     return $publication
 }
 
-function Assert-DesignTimePageSelection([string]$Step, [bool]$Selected) {
+function Assert-DesignTimeSelection([string]$Step, [bool]$Selected, [string]$File = $view, [string]$Kind = 'Page') {
+    $selectedItems = "_WxsgNativeDesignTime$Kind"
     Run-DotNet $Step @('msbuild', $project, '-nologo', '-v:quiet', '-nr:false', "-p:ArtifactsPath=$artifacts",
         '-p:UseArtifactsOutput=true', '-p:Configuration=Release', '-p:DesignTimeBuild=true', '-p:SkipCompilerExecution=true',
-        '-t:_WxsgSelectNativeDesignTimeXaml', '-getItem:_WxsgNativeDesignTimePage,Page,AdditionalFiles')
+        '-t:_WxsgSelectNativeDesignTimeXaml', "-getItem:$selectedItems,Page,AdditionalFiles")
     $items = (Get-Content -LiteralPath (Join-Path $OutputRoot "$Step.log") -Raw | ConvertFrom-Json).Items
-    $nativeCount = @($items._WxsgNativeDesignTimePage | Where-Object FullPath -eq $view).Count
-    $stockCount = @($items.Page | Where-Object FullPath -eq $view).Count
+    $nativeCount = @($items.$selectedItems | Where-Object FullPath -eq $File).Count
+    $stockCount = @($items.Page | Where-Object FullPath -eq $File).Count
     $editorCount = @($items.AdditionalFiles | Where-Object {
-        $_.FullPath -eq $view -and $_.SourceItemGroup -ceq 'WxsgNativePage'
+        $_.FullPath -eq $File -and $_.SourceItemGroup -ceq "WxsgNative$Kind"
     }).Count
     if ($nativeCount -ne [int]$Selected -or $stockCount -ne [int](-not $Selected) -or $editorCount -ne $nativeCount) {
-        throw "Unexpected Native design-time selection of $view in $Step."
+        throw "Unexpected Native design-time selection of $File in $Step."
     }
 }
 
@@ -834,9 +835,27 @@ try {
         [IO.File]::WriteAllText($view, $projectAliasView)
         $typed = Build-Phase '01-project-typed-alias' $true
 
+        $authoredTheme = [IO.File]::ReadAllText($theme)
+        try {
+            $clrTheme = $classicDictionary.Replace('<ResourceDictionary ',
+                '<pf:ResourceDictionary xmlns:pf="clr-namespace:System.Windows;assembly=PresentationFramework" ').
+                Replace('</ResourceDictionary>', '</pf:ResourceDictionary>')
+            [IO.File]::WriteAllText($theme, $clrTheme)
+            Assert-DesignTimeSelection '01-clr-dictionary-unmarked-design-time' $false -File $theme -Kind ResourceDictionary
+
+            $markedTheme = $clrTheme.Replace('<pf:ResourceDictionary ', '<pf:ResourceDictionary tx:ResourceKeys.Class="NativeAutoDiscoverySmoke.ThemeKeys" ')
+            [IO.File]::WriteAllText($theme, $markedTheme)
+            Assert-DesignTimeSelection '01-clr-dictionary-marked-design-time' $true -File $theme -Kind ResourceDictionary
+
+            [IO.File]::WriteAllText($theme, $markedTheme.Replace('assembly=PresentationFramework', 'assembly=Foreign'))
+            Assert-DesignTimeSelection '01-clr-dictionary-foreign-design-time' $false -File $theme -Kind ResourceDictionary
+        } finally {
+            [IO.File]::WriteAllText($theme, $authoredTheme)
+        }
+
         $scopeOnlyView = $classicView.Replace('x:Class=', 'tx:Scope.DataType="model:Model" x:Class=')
         [IO.File]::WriteAllText($view, $scopeOnlyView)
-        Assert-DesignTimePageSelection '01-project-alias-scope-design-time' $true
+        Assert-DesignTimeSelection '01-project-alias-scope-design-time' $true
 
         $caption = '<TextBlock x:Name="Caption" Text="{Binding Name}" />'
         $stockLookalikes = @'
@@ -863,7 +882,7 @@ try {
 '@
         $stockAliasView = $classicView.Replace($caption, $stockLookalikes)
         [IO.File]::WriteAllText($view, $stockAliasView)
-        Assert-DesignTimePageSelection '01-project-alias-stock-design-time' $false
+        Assert-DesignTimeSelection '01-project-alias-stock-design-time' $false
 
         $processContentView = $classicView.Replace($caption, @'
 <notes:Metadata xmlns:notes="urn:fixture-notes"
@@ -873,16 +892,16 @@ try {
   </notes:Metadata>
 '@)
         [IO.File]::WriteAllText($view, $processContentView)
-        Assert-DesignTimePageSelection '01-project-alias-existing-process-content-design-time' $true
+        Assert-DesignTimeSelection '01-project-alias-existing-process-content-design-time' $true
 
         # The local stock alias has ended by the time a following sibling uses the project alias.
         $directOnlyView = $stockAliasView.Replace('</StackPanel>', '<TextBlock Text="{tx:Bind Name}" /></StackPanel>')
         [IO.File]::WriteAllText($view, $directOnlyView)
-        Assert-DesignTimePageSelection '01-project-alias-direct-design-time' $true
+        Assert-DesignTimeSelection '01-project-alias-direct-design-time' $true
 
         [IO.File]::WriteAllText($project, $scopedProject.Replace('</Project>',
             '<ItemGroup><Page Update="DiscoveredView.xaml" TypedXamlCompile="false" /></ItemGroup></Project>'))
-        Assert-DesignTimePageSelection '01-project-alias-opt-out-design-time' $false
+        Assert-DesignTimeSelection '01-project-alias-opt-out-design-time' $false
         [IO.File]::WriteAllText($project, $scopedProject)
 
         # The designer-safe scope annotation is the only local Typed XAML signal.

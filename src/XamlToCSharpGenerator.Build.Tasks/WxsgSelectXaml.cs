@@ -258,7 +258,8 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
         var colon = name.IndexOf(':');
         var prefix = colon < 0 ? string.Empty : name.Substring(0, colon);
         return name.Substring(colon + 1) == "ResourceDictionary" &&
-            ResolveRootNamespace(prefix, attributes, globalPrefixes) == PresentationNamespace;
+            ResolveRootNamespace(prefix, attributes, globalPrefixes) is
+                PresentationNamespace or "clr-namespace:System.Windows;assembly=PresentationFramework";
     }
 
     private static string? ResolveRootNamespace(string prefix, Dictionary<string, string> attributes,

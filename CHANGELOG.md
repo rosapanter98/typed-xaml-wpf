@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native dictionaries can expose their direct string keys as C# constants with
+  `tx:ResourceKeys.Class`. Use them in code-behind or in stock WPF `x:Static` markup.
+
 - Native checks generic command arguments on stock WPF controls when a named
   element or typed ancestor supplies a statically known command or parameter.
 - Native infers template and grid row types when a direct `tx:Bind` on

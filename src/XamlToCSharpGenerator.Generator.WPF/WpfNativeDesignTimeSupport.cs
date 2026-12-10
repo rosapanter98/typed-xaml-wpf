@@ -54,7 +54,15 @@ internal static class WpfNativeDesignTimeSupport
             production.CancellationToken.ThrowIfCancellationRequested();
             try
             {
-                if (parser.Parse(input.Input).Document is { } document) documents.Add(document);
+                if (parser.Parse(input.Input).Document is not { } document) continue;
+                documents.Add(document);
+                // The companion analyzer reports invalid declarations against their authored XAML.
+                if (document.IsValid && document.RootObject.PropertyAssignments.Any(WpfNativeResourceKeyClass.IsDeclaration))
+                {
+                    var source = WpfNativeResourceKeyClass.Emit(document, ImmutableArray.CreateBuilder<DiagnosticInfo>(), production.CancellationToken);
+                    if (source.Length != 0)
+                        production.AddSource(WpfNativeResourceKeyClass.HintName(document), SourceText.From(source, Encoding.UTF8));
+                }
             }
             catch (Exception error) when (WpfCompilerCallback.IsRecoverable(error))
             {
@@ -66,8 +74,7 @@ internal static class WpfNativeDesignTimeSupport
         var knownDocuments = documents.ToImmutable();
         foreach (var input in selected)
         {
-            // Namespace-only dictionaries have no C# owner or design-time declarations.
-            // Their original buffers are checked by the post-generation analyzer.
+            // Classless dictionaries have no view members to generate.
             if (input.NamespaceOnly || failedDocuments.Contains(input.Input.FilePath)) continue;
             WpfCompilerCallback.Run("generating Native design-time declarations", production.CancellationToken,
                 production.ReportDiagnostic, () =>

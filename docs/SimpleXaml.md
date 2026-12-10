@@ -658,6 +658,9 @@ data context.
 If the command expects a checkout and the parameter supplies its integer ID,
 Native reports `TX0225` on `CommandParameter`. The same check applies to a
 typed ancestor when the compiler can establish which members WPF will read.
+In the development build this also covers stock `KeyBinding` and `MouseBinding`.
+The [checkout shortcut example](../samples/EquipmentCheckout/Verification/CompiledCommandProbe.xaml)
+gets its F8 command from a named control and passes the current selection.
 Converters, fallback values, and paths whose member depends on the runtime
 type still go through WPF.
 

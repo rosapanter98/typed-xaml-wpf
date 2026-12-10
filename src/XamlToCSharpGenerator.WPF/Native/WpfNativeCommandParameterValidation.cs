@@ -182,9 +182,16 @@ internal static class WpfNativeCommandParameterValidation
 
     // A custom control can change the stock CommandParameter coercion through
     // metadata registered outside the control's own declaration.
-    internal static bool HasKnownTargetMetadata(INamedTypeSymbol target, Compilation compilation) =>
-        WpfKnownTypeResolver.TryResolve("System.Windows.Controls.Primitives", "ButtonBase", compilation, out var button) &&
-        button is not null && SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, button.ContainingAssembly);
+    internal static bool HasKnownTargetMetadata(INamedTypeSymbol target, Compilation compilation)
+    {
+        if (WpfKnownTypeResolver.TryResolve("System.Windows.Controls.Primitives", "ButtonBase", compilation, out var button) &&
+            button is not null && SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, button.ContainingAssembly))
+            return true;
+
+        return WpfKnownTypeResolver.TryResolve("System.Windows.Input", "InputBinding", compilation, out var input) &&
+            input is not null && SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, input.ContainingAssembly) &&
+            TypeMemberFinder.IsSameOrDerivedFrom(target, input);
+    }
 
     private static bool IsWpfCommandSource(INamedTypeSymbol target, Compilation compilation)
     {

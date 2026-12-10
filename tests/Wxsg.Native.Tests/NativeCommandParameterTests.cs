@@ -203,6 +203,38 @@ public sealed class NativeCommandParameterTests
         AssertExplicitMismatch(Prepare(markup, dataType: null), markup, actual, "int");
     }
 
+    [Theory]
+    [InlineData("KeyBinding", "Key='F8'")]
+    [InlineData("MouseBinding", "MouseAction='LeftClick'")]
+    public void A_named_command_checks_the_stock_input_binding_parameter(string element, string gesture)
+    {
+        var markup = WithInputBinding($$"""
+            <{{element}} {{gesture}} Command="{tx:Bind Checkout, ElementName=Host}" CommandParameter="42" />
+            """);
+        AssertExplicitMismatch(Prepare(markup), markup, "'string'", "int");
+        Prepare(markup.Replace("CommandParameter=\"42\"", "CommandParameter=\"{tx:Bind Count}\"", StringComparison.Ordinal))
+            .AssertSuccess(2);
+    }
+
+    [Fact]
+    public void A_keyboard_shortcut_passes_its_boxed_key_to_the_command()
+    {
+        var markup = WithInputBinding("""
+            <KeyBinding Key="F9" Command="{tx:Bind Checkout}" CommandParameter="{tx:Bind Key, RelativeSource={RelativeSource Self}}" />
+            """);
+        AssertExplicitMismatch(Prepare(markup), markup, "'System.Windows.Input.Key'", "int");
+        Prepare(markup.Replace("tx:Bind Checkout}", "tx:Bind CheckoutObject}", StringComparison.Ordinal)).AssertSuccess(2);
+    }
+
+    [Fact]
+    public void A_custom_input_binding_can_coerce_the_parameter_of_a_named_command()
+    {
+        var markup = WithInputBinding("""
+            <local:NumericShortcut Key="F8" Command="{tx:Bind Checkout, ElementName=Host}" CommandParameter="42" />
+            """);
+        Prepare(markup).AssertSuccess(1);
+    }
+
     [Fact]
     public void A_stock_self_source_can_supply_the_parameter_type()
     {
@@ -315,6 +347,13 @@ public sealed class NativeCommandParameterTests
         fixture.AssertFailure("TX0215");
         Assert.DoesNotContain(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "TX0225");
     }
+
+    private static string WithInputBinding(string binding) => $"""
+        <UserControl.InputBindings>
+          {binding}
+        </UserControl.InputBindings>
+        <local:CommandHost x:Name="Host" />
+        """;
 
     private static string Element(string command, string parameter, string element = "Button") =>
         $"<{element} Command=\"{{tx:Bind {System.Security.SecurityElement.Escape(command)}}}\" CommandParameter=\"{System.Security.SecurityElement.Escape(parameter)}\" />";
@@ -478,6 +517,12 @@ public sealed class NativeCommandParameterTests
             public sealed class DescriptorArgument
             {
                 public string Value => "42";
+            }
+
+            public sealed class NumericShortcut : System.Windows.Input.KeyBinding
+            {
+                static NumericShortcut() => CommandParameterProperty.OverrideMetadata(typeof(NumericShortcut),
+                    new System.Windows.PropertyMetadata(null, null, (_, _) => 42));
             }
 
             public sealed class CoercingCommandButton : System.Windows.Controls.Button

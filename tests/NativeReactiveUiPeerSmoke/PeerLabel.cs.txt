@@ -1,0 +1,6 @@
+namespace NativeReactiveUiPeerSmoke;
+
+public sealed partial class PeerModel
+{
+    public string MetadataLabel => "From peer metadata";
+}

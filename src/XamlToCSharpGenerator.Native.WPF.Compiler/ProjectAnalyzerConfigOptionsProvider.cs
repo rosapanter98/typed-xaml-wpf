@@ -55,6 +55,7 @@ internal sealed class ProjectAnalyzerConfigOptionsProvider : AnalyzerConfigOptio
 
     private sealed class DictionaryOptions(ImmutableDictionary<string, string> values) : AnalyzerConfigOptions
     {
+        public override IEnumerable<string> Keys => values.Keys;
         public override bool TryGetValue(string key, out string value) => values.TryGetValue(key, out value!);
     }
 }

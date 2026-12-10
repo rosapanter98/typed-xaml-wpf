@@ -13,7 +13,7 @@ namespace NativeReactiveUiPeerSmoke;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         var builder = RxAppBuilder.CreateReactiveUIBuilder();
         builder.WithMainThreadScheduler(Sequencer.Immediate);
@@ -24,6 +24,9 @@ internal static class Program
         var view = new PeerView { DataContext = model };
         Pump();
 
+        var expectedLabel = args.Length == 0 ? "From peer metadata" : args.Single();
+        Require(view.MetadataLabel.Text == expectedLabel && view.MetadataLabel.Text == model.MetadataLabel,
+            "The binding did not read the property supplied by additional-file metadata.");
         Require(view.TitleLabel.Text == "initial", "WPF did not read the generated Reactive property.");
         Require(view.TitleLabel.GetBindingExpression(TextBlock.TextProperty)?.ParentBinding.Path.Path == "(0)",
             "The Reactive property is not using the compiled typed path.");

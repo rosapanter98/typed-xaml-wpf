@@ -5,6 +5,7 @@
              xmlns:local="clr-namespace:NativeReactiveUiPeerSmoke"
              x:DataType="local:PeerModel">
   <StackPanel>
+    <TextBlock x:Name="MetadataLabel" Text="{tx:Bind MetadataLabel, Mode=OneWay}" />
     <local:ProbeLabel x:Name="TitleLabel" Text="{tx:Bind Title, Mode=OneWay}" />
     <Button x:Name="SaveButton" Content="Save" Command="{tx:Bind SaveCommand, Mode=OneWay}" />
     <Button x:Name="SetQuantityButton" Content="Set quantity" Command="{tx:Bind SetQuantityCommand, Mode=OneWay}"

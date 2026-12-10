@@ -42,11 +42,16 @@ $intermediate = Join-Path $obj 'release'
 $config = Join-Path $OutputRoot 'NuGet.Config'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 New-Item -ItemType Directory -Path $source, $analyzerSource, $feed | Out-Null
-foreach ($name in @("$fixtureName.csproj", 'PeerView.xaml', 'Program.cs')) {
+foreach ($name in @("$fixtureName.csproj", 'PeerView.xaml', 'Program.cs', 'PeerLabel.cs.txt')) {
     Copy-Item -LiteralPath (Join-Path $repo "tests/$fixtureName/$name") -Destination $source
 }
 foreach ($name in "$analyzerName.csproj", 'ProbeLabelAnalyzer.cs') {
     Copy-Item -LiteralPath (Join-Path $repo "tests/$analyzerName/$name") -Destination $analyzerSource
+}
+$configGenerator = Join-Path $OutputRoot 'NativePeerConfigGenerator'
+[void][IO.Directory]::CreateDirectory($configGenerator)
+foreach ($name in 'NativePeerConfigGenerator.csproj', 'PeerConfigGenerator.cs') {
+    Copy-Item -LiteralPath (Join-Path $repo "tests/NativePeerConfigGenerator/$name") -Destination $configGenerator
 }
 Copy-Item -LiteralPath $archive -Destination $feed
 # Exact package-ID mapping reserves the candidate for the verified local feed.
@@ -190,8 +195,9 @@ try {
     } else {
         @('--verbosity', 'normal')
     }
-    Run-Step 'build' 'dotnet' (@('build', $project, '-c', 'Release', '--artifacts-path', $artifacts,
-        '--no-restore', '--disable-build-servers') + $buildOptions + $common)
+    $buildArguments = @('build', $project, '-c', 'Release', '--artifacts-path', $artifacts,
+        '--no-restore', '--disable-build-servers') + $buildOptions + $common
+    Run-Step 'build' 'dotnet' $buildArguments
     $temporary = @(Get-Content -LiteralPath (Join-Path $OutputRoot 'temporary-compile.txt'))
     $preparations = @(Get-Content -LiteralPath (Join-Path $OutputRoot 'native-prepare.txt'))
     if ($temporary.Count -ne 1 -or $temporary[0] -notmatch ('^' + $fixtureName + '_\w+_wpftmp$') -or
@@ -205,8 +211,8 @@ try {
 
     $cscDiagnostics = @(Read-CscPeerDiagnostics (Join-Path $source 'Program.cs') @($temporary[0], $fixtureName))
     $bin = Join-Path $artifacts "bin/$fixtureName/release"
-    if (Get-ChildItem -LiteralPath $bin -File -Recurse -Filter "$analyzerName.dll") {
-        throw 'The diagnostic analyzer leaked into the WPF runtime output.'
+    if (Get-ChildItem -LiteralPath $bin -File -Recurse | Where-Object Name -in "$analyzerName.dll", 'NativePeerConfigGenerator.dll') {
+        throw 'A test analyzer or generator leaked into the WPF runtime output.'
     }
     $binary = Join-Path $bin "$fixtureName.dll"
     $runtimeMessage = 'Native ReactiveUI peer smoke passed.'
@@ -234,7 +240,9 @@ try {
     $phase = @($report.Phases | Where-Object Name -ceq 'run-peer-generators')
     $reactive = @($report.Generators | Where-Object Name -clike 'ReactiveUI.*')
     $toolkit = @($report.Generators | Where-Object Name -clike 'CommunityToolkit.Mvvm.SourceGenerators.*')
+    $configPeer = 'NativePeerConfigGenerator.PeerConfigGenerator'
     if ($report.Succeeded -ne $true -or $phase.Count -ne 1 -or
+        $report.Generators.Name -cnotcontains $configPeer -or
         $reactive.Name -cnotcontains 'ReactiveUI.SourceGenerators.ReactiveGenerator' -or
         $reactive.Name -cnotcontains 'ReactiveUI.SourceGenerators.ReactiveCommandGenerator' -or
         $toolkit.Name -cnotcontains 'CommunityToolkit.Mvvm.SourceGenerators.ObservablePropertyGenerator' -or
@@ -250,6 +258,14 @@ try {
         $log = Join-Path $OutputRoot 'build.log'
         Get-CscPeerTimings $log @("$($temporary[0]).csproj", "$fixtureName.csproj") @($reactive.Name + $toolkit.Name)
     })
+    # Change only the additional file. The next build must update the value seen by the real view.
+    $peerInput = Join-Path $source 'PeerLabel.cs.txt'
+    $updatedLabel = 'Updated peer metadata'
+    $original = [IO.File]::ReadAllText($peerInput)
+    [IO.File]::WriteAllText($peerInput, $original.Replace('From peer metadata', $updatedLabel))
+    Run-Step 'metadata-edit-build' 'dotnet' $buildArguments
+    Run-Step 'metadata-edit-runtime' 'dotnet' @($binary, $updatedLabel)
+
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $hash -or
         (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $hash) {
         throw 'The verified package or restored package changed.'
@@ -267,6 +283,7 @@ try {
         NativePreparationRuns = $preparations.Count
         NativePeerReplayMilliseconds = $phase[0].Milliseconds
         NativeGeneratorDriverMilliseconds = $report.GeneratorDriverMilliseconds
+        ConfigurationGenerator = $configPeer
         NativeReactiveUIGenerators = $reactive
         NativeToolkitGenerators = $toolkit
         CscPasses = $csc

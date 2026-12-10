@@ -22,6 +22,9 @@ internal static partial class Program
     private const uint HandleInherit = 0x00000001;
     private const uint WaitTimeout = 258;
     private const uint CleanupExit = 125;
+    private const int DefaultSolutionStartupSeconds = 85;
+    private const int HostedVisualStudio2022StartupSeconds = 180;
+    private const int WorkerSecondsAfterStartup = 180;
     private static readonly JsonSerializerOptions JsonSettings = new() { WriteIndented = true };
 
     [STAThread]
@@ -85,8 +88,21 @@ internal static partial class Program
         return fullPath;
     }
 
+    private static int SolutionStartupSeconds(Inputs inputs)
+    {
+        if (inputs.Designer || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
+            return DefaultSolutionStartupSeconds;
+
+        var version = FileVersionInfo.GetVersionInfo(inputs.Devenv);
+        return version.FileMajorPart == 17 && version.FileMinorPart == 14
+            ? HostedVisualStudio2022StartupSeconds
+            : DefaultSolutionStartupSeconds;
+    }
+
     private static int Launch(Inputs inputs)
     {
+        var workerSeconds = SolutionStartupSeconds(inputs) + WorkerSecondsAfterStartup;
         var run = Directory.CreateDirectory(inputs.Run);
         if (run.Attributes.HasFlag(FileAttributes.ReparsePoint) || run.EnumerateFileSystemInfos().Any())
             throw new InvalidOperationException("Use a new or empty run directory that is not a reparse point.");
@@ -149,8 +165,8 @@ internal static partial class Program
                     break;
                 }
                 if (wait != WaitTimeout) throw new Win32Exception();
-                if (deadline.Elapsed >= TimeSpan.FromSeconds(265))
-                    throw new TimeoutException("The private Visual Studio worker exceeded its 265-second deadline.");
+                if (deadline.Elapsed >= TimeSpan.FromSeconds(workerSeconds))
+                    throw new TimeoutException($"The private Visual Studio worker exceeded its {workerSeconds}-second deadline.");
             }
         }
         catch (SystemException error)
@@ -263,7 +279,9 @@ internal static partial class Program
             RequireOwned(worker.Handle, job);
 
             // Initialize this disposable editor profile without showing the first-launch dialog.
-            bool initializeEditorProfile = !inputs.Designer && FileVersionInfo.GetVersionInfo(inputs.Devenv).FileMajorPart == 18;
+            var startupSeconds = SolutionStartupSeconds(inputs);
+            bool initializeEditorProfile = startupSeconds == HostedVisualStudio2022StartupSeconds ||
+                (!inputs.Designer && FileVersionInfo.GetVersionInfo(inputs.Devenv).FileMajorPart == 18);
             string[] profileInitialization = initializeEditorProfile || Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_VS_FLOOR") == "1"
                 ? ["/ResetSettings", "General"]
                 : [];
@@ -281,7 +299,7 @@ internal static partial class Program
             ideExecutable = ide.MainModule?.FileName;
             if (!string.Equals(ideExecutable, inputs.Devenv, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("The owned IDE process did not load the selected Visual Studio executable.");
-            var connected = WaitForSolution(ide, inputs);
+            var connected = WaitForSolution(ide, inputs, startupSeconds);
             dte = connected;
             ideVersion = RetryCom(() => connected.Version);
             Console.WriteLine($"Opening {inputs.Xaml} in private Visual Studio {ideVersion}.");
@@ -372,71 +390,120 @@ internal static partial class Program
         throw new TimeoutException($"The private editor did not reach {TerminalMarker}; Visual Studio exited={ide.HasExited}.");
     }
 
-    private static DTE2 WaitForSolution(Process process, Inputs inputs)
+    private sealed class DteStartup
+    {
+        public bool OwnedMonikerSeen;
+        public bool DteBound;
+        public string Stage = "waiting for the owned process";
+        public string? LastFailureStage;
+        public int? LastComHResult;
+        public int? LastUnreadableMonikerHResult;
+
+        public void RecordFailure(SystemException error)
+        {
+            LastFailureStage = Stage;
+            LastComHResult = error.HResult;
+        }
+    }
+
+    private static string FormatHResult(int? value)
+        => value is { } status ? "0x" + status.ToString("X8", CultureInfo.InvariantCulture) : "unavailable";
+
+    private static DTE2 WaitForSolution(Process process, Inputs inputs, int startupSeconds)
     {
         var timer = Stopwatch.StartNew();
-        var foundDte = false;
+        var progress = new DteStartup();
         string? lastSolutionPath = null;
         int? lastProjectCount = null;
-        while (!process.HasExited && timer.Elapsed < TimeSpan.FromSeconds(85))
+        var budget = TimeSpan.FromSeconds(startupSeconds);
+        while (!process.HasExited && timer.Elapsed < budget)
         {
             try
             {
-                if (FindDte(process.Id) is { } dte)
+                if (FindDte(process.Id, progress) is { } dte)
                 {
-                    foundDte = true;
+                    progress.DteBound = true;
+                    progress.Stage = "checking the owned profile";
                     var registryRoot = dte.RegistryRoot;
                     if (!registryRoot.EndsWith(inputs.Suffix, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException("The owned IDE did not use its isolated RootSuffix.");
+                    progress.Stage = "reading the solution path";
                     var solution = dte.Solution;
                     lastSolutionPath = solution.FullName;
-                    lastProjectCount = string.Equals(lastSolutionPath, inputs.Solution, StringComparison.OrdinalIgnoreCase)
-                        ? solution.Projects.Count
-                        : null;
-                    if (lastProjectCount is > 0)
-                        return dte;
+                    lastProjectCount = null;
+                    if (string.Equals(lastSolutionPath, inputs.Solution, StringComparison.OrdinalIgnoreCase))
+                    {
+                        progress.Stage = "reading the fixture project count";
+                        lastProjectCount = solution.Projects.Count;
+                        if (lastProjectCount > 0)
+                            return dte;
+                    }
                 }
             }
-            catch (COMException) { /* The exact owned instance may still be loading. */ }
+            catch (COMException error) { progress.RecordFailure(error); }
             Thread.Sleep(250);
         }
-        throw new TimeoutException($"The owned Visual Studio instance did not open the fixture solution; exited={process.HasExited}, " +
-            $"DTE found={foundDte}, last solution={JsonSerializer.Serialize(lastSolutionPath)}, " +
+        throw new TimeoutException($"The owned Visual Studio instance did not open the fixture solution; startup budget={startupSeconds} seconds, " +
+            $"exited={process.HasExited}, owned DTE moniker seen={progress.OwnedMonikerSeen}, DTE bound={progress.DteBound}, " +
+            $"last stage={progress.Stage}, last COM HRESULT={FormatHResult(progress.LastComHResult)} " +
+            $"at {progress.LastFailureStage ?? "unavailable"}, " +
+            $"unidentified ROT entry HRESULT={FormatHResult(progress.LastUnreadableMonikerHResult)}, " +
+            $"last solution={JsonSerializer.Serialize(lastSolutionPath)}, " +
             $"fixture project count={lastProjectCount?.ToString(CultureInfo.InvariantCulture) ?? "unavailable"}. See activity.xml.");
     }
 
-    private static DTE2? FindDte(int pid)
+    private static DTE2? FindDte(int pid, DteStartup progress)
     {
+        progress.Stage = "enumerating the Running Object Table";
         Marshal.ThrowExceptionForHR(Native.GetRunningObjectTable(0, out var table));
         try
         {
             Marshal.ThrowExceptionForHR(Native.CreateBindCtx(0, out var context));
-            table!.EnumRunning(out var monikers);
             try
             {
-                var entry = new IMoniker[1];
-                var expectedPid = ":" + pid.ToString(CultureInfo.InvariantCulture);
-                while (monikers.Next(1, entry, IntPtr.Zero) == 0)
+                table!.EnumRunning(out var monikers);
+                try
                 {
-                    var moniker = entry[0];
-                    try
+                    var entry = new IMoniker[1];
+                    var expectedPid = ":" + pid.ToString(CultureInfo.InvariantCulture);
+                    int status;
+                    while ((status = monikers.Next(1, entry, IntPtr.Zero)) == 0)
                     {
-                        moniker.GetDisplayName(context!, null, out var name);
-                        if (!name.StartsWith("!VisualStudio.DTE.", StringComparison.OrdinalIgnoreCase) ||
-                            !name.EndsWith(expectedPid, StringComparison.Ordinal)) continue;
-                        Marshal.ThrowExceptionForHR(table.GetObject(moniker, out var instance));
-                        return (DTE2)instance;
+                        var moniker = entry[0];
+                        try
+                        {
+                            string name;
+                            try { moniker.GetDisplayName(context!, null, out name); }
+                            catch (SystemException error) when (error is COMException or UnauthorizedAccessException)
+                            {
+                                // Its PID is unknown. Record only HRESULT and keep looking for the owned IDE.
+                                progress.LastUnreadableMonikerHResult = error.HResult;
+                                continue;
+                            }
+                            if (!name.StartsWith("!VisualStudio.DTE.", StringComparison.OrdinalIgnoreCase) ||
+                                !name.EndsWith(expectedPid, StringComparison.Ordinal)) continue;
+
+                            progress.OwnedMonikerSeen = true;
+                            progress.Stage = "binding the owned DTE moniker";
+                            try
+                            {
+                                Marshal.ThrowExceptionForHR(table.GetObject(moniker, out var instance));
+                                return (DTE2)instance;
+                            }
+                            catch (UnauthorizedAccessException error)
+                            {
+                                progress.RecordFailure(error);
+                                return null;
+                            }
+                        }
+                        finally { Marshal.ReleaseComObject(moniker); }
                     }
-                    catch (UnauthorizedAccessException) { /* Unrelated protected ROT objects are never activated. */ }
-                    finally { Marshal.ReleaseComObject(moniker); }
+                    Marshal.ThrowExceptionForHR(status);
+                    return null;
                 }
-                return null;
+                finally { Marshal.ReleaseComObject(monikers); }
             }
-            finally
-            {
-                Marshal.ReleaseComObject(monikers);
-                Marshal.ReleaseComObject(context!);
-            }
+            finally { Marshal.ReleaseComObject(context!); }
         }
         finally { Marshal.ReleaseComObject(table!); }
     }

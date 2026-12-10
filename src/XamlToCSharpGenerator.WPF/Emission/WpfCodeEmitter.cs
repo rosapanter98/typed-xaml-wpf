@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
-using System.Globalization;
 using System.Reflection;
 using System.IO;
 using System.Xml.Linq;
@@ -109,8 +108,8 @@ public sealed class WpfCodeEmitter : IXamlCodeEmitter
 
         foreach (var element in viewModel.NamedElements)
         {
-            sb.AppendLine(emitter.MemberIndent + "#line " + element.Line.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine(emitter.MemberIndent + "[global::System.Diagnostics.CodeAnalysis.SuppressMessage(\"Microsoft.Performance\", \"CA1823:AvoidUnusedPrivateFields\")]" );
+            sb.AppendLine(emitter.MemberIndent + new WpfAuthoredLocation(doc.FilePath, element.Line, element.Column).LineDirective);
             sb.AppendLine(emitter.MemberIndent + element.FieldModifier + " " + CodeGenUtilities.QualifyType(element.TypeName) + " " + CodeGenUtilities.EscapeIdentifier(element.Name) + ";");
             sb.AppendLine(emitter.MemberIndent + "#line default");
             sb.AppendLine();
@@ -303,8 +302,8 @@ public sealed class WpfCodeEmitter : IXamlCodeEmitter
 
         foreach (var codeBlock in CodeBlockRegistry.Get(doc))
         {
-            sb.AppendLine(i + "#line " + codeBlock.Line.ToString(CultureInfo.InvariantCulture));
-            sb.Append(codeBlock.RawCode.TrimStart('\r', '\n'));
+            sb.AppendLine(i + new WpfAuthoredLocation(doc.FilePath, codeBlock.Line, codeBlock.Column).LineDirective);
+            sb.Append(codeBlock.RawCode);
             sb.AppendLine();
             sb.AppendLine(i + "#line default");
             sb.AppendLine();

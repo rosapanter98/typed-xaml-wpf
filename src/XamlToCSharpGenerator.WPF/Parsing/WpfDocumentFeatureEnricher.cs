@@ -4,6 +4,9 @@ using System.Collections.Immutable;
 using System.Linq;
 using System.Xml;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Abstractions;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
@@ -93,16 +96,51 @@ public sealed class WpfDocumentFeatureEnricher : IXamlDocumentEnricher
             return;
         }
 
-        var rawCode = element.Value;
         var condition = XamlConditionalNamespaceUtilities.TryGetConditionalExpression(
-            element.Name.NamespaceName,
-            conditionalNamespacesByRawUri);
+            element.Name.NamespaceName, conditionalNamespacesByRawUri);
+        var fragments = element.DescendantNodes().OfType<XText>().ToArray();
+        var rawCode = element.Value;
+        // The opening tag can span several lines before its first text or CDATA node.
+        var origin = (IXmlLineInfo?)fragments.FirstOrDefault();
+        var firstLine = origin?.HasLineInfo() == true ? origin.LineNumber : line;
+        if (fragments.Length < 2)
+        {
+            codeBlocks.Add(new WxsgCodeBlock(rawCode, firstLine, column, condition));
+            return;
+        }
 
-        codeBlocks.Add(new WxsgCodeBlock(
-            RawCode: rawCode,
-            Line: line,
-            Column: column,
-            Condition: condition));
+        // XML comments can consume physical lines without adding any C# text.
+        // Resume mapping after a real C# end-of-line, never inside a token or comment.
+        var lines = SourceText.From(rawCode).Lines;
+        HashSet<int>? directivePositions = null;
+        var start = 0;
+        var offset = 0;
+        var lineOffset = firstLine;
+        foreach (var fragment in fragments)
+        {
+            var end = offset + fragment.Value.Length;
+            var location = (IXmlLineInfo)fragment;
+            var logicalLine = lines.GetLineFromPosition(offset).LineNumber;
+            if (location.HasLineInfo() && location.LineNumber - logicalLine != lineOffset)
+            {
+                directivePositions ??= new HashSet<int>(SyntaxFactory.ParseCompilationUnit(rawCode).DescendantTrivia()
+                    .Where(trivia => trivia.RawKind == (int)SyntaxKind.EndOfLineTrivia &&
+                        trivia.Token.Parent?.AncestorsAndSelf().OfType<InterpolatedStringExpressionSyntax>().Any() != true)
+                    .Select(trivia => trivia.Span.End));
+                for (var i = logicalLine; i < lines.Count && lines[i].Start < end; i++)
+                {
+                    var boundary = lines[i].Start;
+                    if (boundary < offset || !directivePositions.Contains(boundary)) continue;
+                    codeBlocks.Add(new WxsgCodeBlock(rawCode.Substring(start, boundary - start), firstLine, column, condition));
+                    start = boundary;
+                    lineOffset = location.LineNumber - logicalLine;
+                    firstLine = i + lineOffset;
+                    break;
+                }
+            }
+            offset = end;
+        }
+        codeBlocks.Add(new WxsgCodeBlock(rawCode.Substring(start), firstLine, column, condition));
     }
 
     private static XObject? FindRetiredNamespace(XElement element, ImmutableDictionary<string, string> namespaces,

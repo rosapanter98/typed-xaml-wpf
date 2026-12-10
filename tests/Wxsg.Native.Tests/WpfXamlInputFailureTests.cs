@@ -424,6 +424,67 @@ public sealed class WpfXamlInputFailureTests
         }
     }
 
+    [Theory]
+    [InlineData("<x:Code><![CDATA[int Fault() => MissingSymbol;]]></x:Code>")]
+    [InlineData("<x:Code><![CDATA[\n\nint Fault() => MissingSymbol;\n]]></x:Code>")]
+    [InlineData("<x:Code\n>\n  <![CDATA[\nint Fault() => MissingSymbol;]]></x:Code>")]
+    [InlineData("<x:Code>\r\nint Fault() =&gt; MissingSymbol;</x:Code>")]
+    [InlineData("<x:Code><![CDATA[int First() => 1;\n]]><!-- skipped\nxml lines --><![CDATA[\nint Fault() => MissingSymbol;]]></x:Code>")]
+    public void SourceGen_maps_inline_code_and_named_fields_to_their_authored_Xaml_lines(string code)
+    {
+        var fixture = NativeTestSchema.Prepare("<Border x:Name=\"LocationProbe\" />\n" + code, dataType: null);
+        var text = SourceText.From(fixture.Input.Text, Encoding.UTF8);
+        var input = new XamlText(fixture.Input.FilePath, _ => text);
+        CreateDriver(fixture.Compilation, [input], new OptionsProvider(native: false))
+            .RunGeneratorsAndUpdateCompilation(fixture.Compilation, out var output, out _, TestContext.Current.CancellationToken);
+
+        var diagnostic = Assert.Single(output.GetDiagnostics(TestContext.Current.CancellationToken),
+            value => value.Id == "CS0103" && value.GetMessage().Contains("MissingSymbol", StringComparison.Ordinal));
+        AssertAuthoredLine(diagnostic.Location, "MissingSymbol");
+
+        var field = Assert.Single(output.GetTypeByMetadataName("NativePrepareFixture.View")!.GetMembers("LocationProbe"));
+        AssertAuthoredLine(Assert.Single(field.Locations), "LocationProbe");
+
+        void AssertAuthoredLine(Location location, string token)
+        {
+            var mapped = location.GetMappedLineSpan();
+            Assert.Equal(input.Path, mapped.Path);
+            Assert.Equal(text.Lines.GetLinePosition(fixture.Input.Text.IndexOf(token, StringComparison.Ordinal)).Line,
+                mapped.StartLinePosition.Line);
+        }
+    }
+
+    [Fact]
+    public void Xml_fragment_boundaries_do_not_insert_CSharp_directives_inside_literals_or_identifiers()
+    {
+        const string body = """
+            <x:Code><![CDATA[public const string Split]]><!-- split
+            identifier --><![CDATA[Value = @"one]]><!-- split
+            string --><![CDATA[
+            two";
+            private string Interpolated() => $@"total {1 +
+            ]]><!-- split expression
+            across XML --><![CDATA[  2} today";
+            private int Fault() => MissingSymbol;]]></x:Code>
+            """;
+        var fixture = NativeTestSchema.Prepare(body, dataType: null);
+        var text = SourceText.From(fixture.Input.Text, Encoding.UTF8);
+        var input = new XamlText(fixture.Input.FilePath, _ => text);
+        CreateDriver(fixture.Compilation, [input], new OptionsProvider(native: false))
+            .RunGeneratorsAndUpdateCompilation(fixture.Compilation, out var output, out _, TestContext.Current.CancellationToken);
+
+        var constant = Assert.IsAssignableFrom<IFieldSymbol>(
+            Assert.Single(output.GetTypeByMetadataName("NativePrepareFixture.View")!.GetMembers("SplitValue")));
+        Assert.Equal("one\ntwo", constant.ConstantValue);
+        var issue = Assert.Single(output.GetDiagnostics(TestContext.Current.CancellationToken),
+            diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+        Assert.Equal("CS0103", issue.Id);
+        var mapped = issue.Location.GetMappedLineSpan();
+        Assert.Equal(input.Path, mapped.Path);
+        Assert.Equal(text.Lines.GetLinePosition(fixture.Input.Text.IndexOf("MissingSymbol", StringComparison.Ordinal)).Line,
+            mapped.StartLinePosition.Line);
+    }
+
     [Fact]
     public void SourceGen_reports_the_retired_namespace_at_the_authored_declaration()
     {

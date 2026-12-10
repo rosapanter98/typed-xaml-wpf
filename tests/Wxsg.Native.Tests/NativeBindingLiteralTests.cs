@@ -88,6 +88,15 @@ public sealed class NativeBindingLiteralTests
     [Theory]
     [InlineData("local:IdentifierBox", "Identifier", "wx:Bind Id, Mode=OneWay", "FallbackValue", "not-a-guid", "TX0215", "Guid")]
     [InlineData("local:IdentifierBox", "OptionalIdentifier", "wx:Expression Id", "TargetNullValue", "broken", "TX0201", "Guid")]
+    [InlineData("Border", "CornerRadius", "wx:Bind Radii", "FallbackValue", "\"3 4\"", "TX0215", "CornerRadius")]
+    [InlineData("Border", "Margin", "wx:Expression Edges", "TargetNullValue", "\"1, 2 3\"", "TX0201", "Thickness")]
+    [InlineData("Border", "CornerRadius", "wx:Expression Radii", "TargetNullValue", "\"1,,2,3,4\"", "TX0201", "CornerRadius")]
+    [InlineData("Border", "Margin", "wx:Bind Edges", "FallbackValue", "thin", "TX0215", "Thickness")]
+    [InlineData("Border", "Margin", "wx:Expression Edges", "TargetNullValue", "\"1PX 2mm\"", "TX0201", "Thickness")]
+    [InlineData("Border", "Margin", "wx:Bind Edges", "FallbackValue", "AutoPX", "TX0215", "Thickness")]
+    [InlineData("Border", "Padding", "wx:Bind Edges", "FallbackValue", "\"\"", "TX0215", "Thickness")]
+    [InlineData("Border", "CornerRadius", "wx:Bind Radii", "FallbackValue", "AuTo", "TX0215", "CornerRadius")]
+    [InlineData("Border", "CornerRadius", "wx:Expression Radii", "TargetNullValue", "\"1,2,3,4px\"", "TX0201", "CornerRadius")]
     [InlineData("DatePicker", "SelectedDate", "wx:Bind Day, Mode=OneWay", "FallbackValue", "2026-02-29", "TX0215", "DateTime")]
     [InlineData("Calendar", "DisplayDate", "wx:Expression Day", "TargetNullValue", "2028-02-30", "TX0201", "DateTime")]
     [InlineData("DoubleAnimation", "BeginTime", "wx:Bind Delay, Mode=OneWay", "FallbackValue", "not-an-interval", "TX0215", "TimeSpan")]
@@ -106,6 +115,15 @@ public sealed class NativeBindingLiteralTests
     [Theory]
     [InlineData("local:IdentifierBox", "Identifier", "wx:Bind Id, Mode=OneWay", "FallbackValue", "F73CFCDE13DC450EB49982BE2B1114C9")]
     [InlineData("local:IdentifierBox", "OptionalIdentifier", "wx:Expression Id", "TargetNullValue", "f73cfcde-13dc-450e-b499-82be2b1114c9")]
+    [InlineData("Border", "CornerRadius", "wx:Bind Radii", "FallbackValue", "1.5e1")]
+    [InlineData("Border", "CornerRadius", "wx:Expression Radii", "TargetNullValue", "1, 2 3,4")]
+    [InlineData("Border", "Margin", "wx:Bind Edges", "FallbackValue", "-2")]
+    [InlineData("Border", "Padding", "wx:Bind Edges", "FallbackValue", "-2")]
+    [InlineData("Border", "Margin", "wx:Bind Edges", "FallbackValue", "1in,2px")]
+    [InlineData("Border", "Margin", "wx:Bind Edges", "FallbackValue", "1IN 2cM +.5e1PX 3.pt")]
+    [InlineData("Border", "Padding", "wx:Bind Edges", "FallbackValue", "aUtO")]
+    [InlineData("Border", "Margin", "wx:Bind Edges", "FallbackValue", "cm")]
+    [InlineData("Border", "CornerRadius", "wx:Expression Radii", "TargetNullValue", "-nAn +iNFinity -Infinity 1e9999")]
     [InlineData("DatePicker", "SelectedDate", "wx:Bind Day, Mode=OneWay", "FallbackValue", "2028-02-29")]
     [InlineData("Calendar", "DisplayDate", "wx:Expression Day", "TargetNullValue", "February 29")]
     [InlineData("DatePicker", "SelectedDate", "wx:Bind Day, Mode=OneWay", "FallbackValue", "not-a-date")]
@@ -114,7 +132,7 @@ public sealed class NativeBindingLiteralTests
     public void Accepted_and_deferred_replacements_preserve_the_authored_text(string control, string property,
         string binding, string option, string literal)
     {
-        var fixture = PrepareLiteral(control, property, binding, option, literal);
+        var fixture = PrepareLiteral(control, property, binding, option, "\"" + literal + "\"");
         fixture.AssertSuccess(1);
         Assert.Contains(option + " = \"" + literal + "\"", fixture.Result.GeneratedSource, StringComparison.Ordinal);
     }
@@ -141,16 +159,19 @@ public sealed class NativeBindingLiteralTests
     }
 
     [Theory]
-    [InlineData("Guid")]
-    [InlineData("TimeSpan")]
-    public void An_application_type_with_a_core_type_name_keeps_its_own_conversion(string name)
+    [InlineData("System", "Guid", "application-format")]
+    [InlineData("System", "TimeSpan", "application-format")]
+    [InlineData("System.Windows", "CornerRadius", "1 2 3")]
+    [InlineData("System.Windows", "Thickness", "1 2 3")]
+    public void An_application_type_with_a_framework_type_name_keeps_its_own_conversion(
+        string typeNamespace, string name, string literal)
     {
         var fixture = NativeTestSchema.Prepare(
-            """<local:IdentifierBox Identifier="{wx:Bind Id, Mode=OneWay, FallbackValue=application-format}" />""",
-            dataType: "local:LiteralModel", extraSource: LiteralTypes.Replace("System.Guid", "System." + name) +
-                "\nnamespace System { public struct " + name + " { } }");
+            $"<local:IdentifierBox Identifier='{{wx:Bind Id, Mode=OneWay, FallbackValue=\"{literal}\"}}' />",
+            dataType: "local:LiteralModel", extraSource: LiteralTypes.Replace("System.Guid", typeNamespace + "." + name) +
+                "\nnamespace " + typeNamespace + " { public struct " + name + " { } }");
         fixture.AssertSuccess(1);
-        Assert.Contains("FallbackValue = \"application-format\"", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("FallbackValue = \"" + literal + "\"", fixture.Result.GeneratedSource, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -188,6 +209,8 @@ public sealed class NativeBindingLiteralTests
         {
             public sealed class LiteralModel : Model
             {
+                public System.Windows.CornerRadius Radii => default;
+                public System.Windows.Thickness Edges => default;
                 public System.Guid Id => default;
                 public System.DateTime Day => default;
                 public System.TimeSpan Delay => default;

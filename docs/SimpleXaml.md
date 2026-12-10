@@ -774,6 +774,14 @@ For example, `2028-02-29` is valid and `2026-02-29` produces a diagnostic.
 Other date spellings pass through to WPF, including yearless dates whose
 validity can change between build and use. WPF converts values at runtime and handles custom
 converters, dynamic targets, and dependency-property validation rules.
+
+In the development build, a literal `Thickness` replacement takes one, two, or four
+components. A `CornerRadius` takes one or four. Separate components with whitespace
+or commas and quote a list containing commas, for example `FallbackValue='1in,2px'`.
+Each corner radius must be a number. Thickness also accepts `Auto` and the length
+units `px`, `in`, `cm`, and `pt`, ignoring case. WPF applies the target property's rules.
+For example, `Margin` accepts a negative thickness and `Padding` rejects it.
+
 Runtime traces identify the authored XAML attribute when a generated CLR
 getter or expression evaluator fails. Stock WPF paths use WPF's own binding
 diagnostics. [Runtime binding traces](Diagnostics.md#runtime-binding-traces)

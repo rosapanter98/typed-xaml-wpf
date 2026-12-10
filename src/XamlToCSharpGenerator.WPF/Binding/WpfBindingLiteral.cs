@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
@@ -27,6 +28,16 @@ internal readonly record struct WpfBindingLiteral(string? Value)
             !enumType.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() is
                 "System.ComponentModel.TypeConverterAttribute" or "System.ComponentModel.TypeDescriptionProviderAttribute"))
             return WpfBindingEnumLiteral.CanConvert(Value, enumType) ? null : Invalid();
+
+        if (targetType.Name is "Thickness" or "CornerRadius" &&
+            WpfKnownTypeResolver.TryResolve("System.Windows", targetType.Name, compilation, out var layoutType) &&
+            SymbolEqualityComparer.Default.Equals(targetType, layoutType))
+        {
+            var thickness = targetType.Name == "Thickness";
+            var components = Regex.Split(Value.Trim(), @"\s*,\s*|\s+");
+            var validCount = components.Length is 1 or 4 || (thickness && components.Length == 2);
+            return validCount && components.All(component => CanConvertLayoutComponent(component, thickness)) ? null : Invalid();
+        }
 
         // These converters have fixed BCL behavior. Leave application and framework-specific
         // converters, custom DP validators and runtime-shaped values to WPF.
@@ -75,6 +86,38 @@ internal readonly record struct WpfBindingLiteral(string? Value)
             compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly.GetTypeByMetadataName("System." + name));
 
         string Invalid() => option + " cannot be converted to target property type '" + targetType.ToDisplayString() + "'.";
+    }
+
+    private static bool CanConvertLayoutComponent(string component, bool thickness)
+    {
+        if (thickness)
+        {
+            if (component.Equals("Auto", StringComparison.OrdinalIgnoreCase)) return true;
+            if (component.Length >= 2 && component.Substring(component.Length - 2).ToLowerInvariant() is "px" or "in" or "cm" or "pt")
+            {
+                component = component.Substring(0, component.Length - 2);
+                // Newer WPF versions convert a bare unit to zero.
+                if (component.Length == 0) return true;
+            }
+        }
+
+        // WPF converts replacements using invariant double.Parse. The DP validates the
+        // result, so negative lengths and nonfinite values must reach the target intact.
+        try
+        {
+            _ = double.Parse(component, CultureInfo.InvariantCulture);
+            return true;
+        }
+        catch (OverflowException)
+        {
+            // Modern .NET can return infinity for numbers that overflow on .NET Framework.
+            return true;
+        }
+        catch (FormatException)
+        {
+            // Older hosts reject some spellings of the IEEE values accepted by modern .NET.
+            return Regex.IsMatch(component, @"\A[+-]?(?:NaN|Infinity)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
     }
 
     internal static ITypeSymbol? ResolveTargetType(INamedTypeSymbol owner, string propertyName, BindingContext context)

@@ -125,7 +125,7 @@ internal static partial class Program
         // Count each source location once per project, using the most conservative
         // result when different target frameworks reach different conclusions.
         var sites = reports.SelectMany(scan => scan.Findings.Select(finding => (scan, finding)))
-            .GroupBy(item => (item.scan.Project, item.finding.File, item.finding.Line, item.finding.Column))
+            .GroupBy(item => new BindingLocation(item.scan.Project, item.finding.File, item.finding.Line, item.finding.Column))
             .Select(site => (Location: site.Key, State: site.Max(item => item.finding.State), Results: site))
             .OrderBy(site => site.Location.Project, StringComparer.OrdinalIgnoreCase)
             .ThenBy(site => site.Location.File, StringComparer.OrdinalIgnoreCase)
@@ -149,6 +149,16 @@ internal static partial class Program
 
     // Higher values take precedence when a source location differs across frameworks.
     private enum BindingState { Convertible, Valid, Unverified, Broken }
+
+    private readonly record struct BindingLocation(string Project, string File, int Line, int Column)
+    {
+        public bool Equals(BindingLocation other) => Line == other.Line && Column == other.Column &&
+            StringComparer.OrdinalIgnoreCase.Equals(Project, other.Project) &&
+            StringComparer.OrdinalIgnoreCase.Equals(File, other.File);
+
+        public override int GetHashCode() => HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(Project),
+            StringComparer.OrdinalIgnoreCase.GetHashCode(File), Line, Column);
+    }
 
     private sealed record BindingFinding(BindingState State, string Message, string File, int Line, int Column,
         EditPlan? Plan);

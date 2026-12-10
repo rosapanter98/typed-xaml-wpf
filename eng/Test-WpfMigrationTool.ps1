@@ -214,6 +214,24 @@ try {
     $solution = Join-Path $workspace 'Migration.sln'
     $null = Run-DotNet 'create-solution' @('new','sln','--format','sln','--name','Migration','--output',$workspace)
     $null = Run-DotNet 'add-projects' @('sln',$solution,'add',$primaryProject,$companionProject,$plainProject)
+    $caseOwner = New-Item -ItemType Directory -Path (Join-Path $workspace 'CaseOwner')
+    $caseProject = Join-Path $caseOwner.FullName 'CaseOwner.csproj'
+    @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0-windows;net8.0-windows8.0</TargetFrameworks>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Primary/WpfMigrationSmoke.csproj" ReferenceOutputAssembly="false" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <Compile Include="../Primary/Editor.xaml.cs" />
+    <Page Include="../Primary/Editor.xaml" Link="Editor.xaml" Condition="'$(TargetFramework)' == 'net8.0-windows'" />
+    <Page Include="../PRIMARY/Editor.xaml" Link="Editor.xaml" Condition="'$(TargetFramework)' != 'net8.0-windows'" />
+    <Page Include="../Primary/Templates.xaml" Link="Templates.xaml" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath $caseProject
     $custom = Join-Path $workspace 'Custom'
     New-Item -ItemType Directory -Path $custom | Out-Null
     $customProject = Join-Path $custom 'Custom.csproj'
@@ -289,6 +307,11 @@ try {
         Assert-Findings $report 1
         $report = Run-DotNet 'analyze-solution' @('typed-xaml','analyze',$solution,'--scratch',$scratch)
         Assert-Findings $report 2
+        $caseReport = Run-DotNet 'analyze-multitarget-linked-path-case' @('typed-xaml','analyze',$caseProject,'--scratch',$scratch)
+        Assert-Findings $caseReport 2
+        if ($caseReport -notmatch '(?i)Editor\.xaml\(10,20\) \[net8\.0-windows, net8\.0-windows8\.0\] Convertible') {
+            throw 'The multi-target project did not group both spellings of its linked binding.'
+        }
         $null = Run-DotNet 'reject-no-wpf-project' @('typed-xaml','analyze',$plainProject,'--scratch',$scratch) 1
         foreach ($inputCase in @(
             @{ Name = 'reject-custom-project-hook'; Path = $customProject }

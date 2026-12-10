@@ -89,6 +89,11 @@ $render = Join-Path (Get-Location).Path 'artifacts/renders'
 dotnet run -p:CheckoutIncludeVerification=true -- --verify $render
 ~~~
 
+To check only what a user sees and saves, use `--verify-workflow $render` in
+the same command. This also works after ejecting the app to stock WPF. The
+full `--verify` run additionally checks how the Typed XAML compiler builds
+its bindings.
+
 The test exercises the checkout workflow in both editors and writes `stock.png` and `compiled.png`.
 It creates a separate SQLite database in the output folder. Set `CHECKOUT_MYSQL`
 to use a disposable MySQL database and include the MySQL lock checks. The [binding probes](Verification/BindingSmoke.cs) cover typed paths, templates, converters, and validation.

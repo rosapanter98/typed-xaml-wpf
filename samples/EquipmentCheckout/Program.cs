@@ -25,7 +25,7 @@ internal static class Program
             return 2;
         }
 #elif CHECKOUT_TYPED_XAML_0_1
-        if (args is [var probe, ..] && probe.StartsWith("--verify-", StringComparison.Ordinal))
+        if (args is [var probe, ..] && probe.StartsWith("--verify-", StringComparison.Ordinal) && probe != "--verify-workflow")
         {
             Console.Error.WriteLine("This probe requires a local TypedXaml.Wpf 0.2 build. See the sample README.");
             return 2;
@@ -104,7 +104,7 @@ internal static class Program
 
 #endif
 
-        const string usage = "EquipmentCheckout [--stock] | --verify <output-folder> | --help. See the sample README for individual verification probes.";
+        const string usage = "EquipmentCheckout [--stock] | --verify <output-folder> | --verify-workflow <output-folder> | --help. See the sample README for individual verification probes.";
         string? verificationOutput = null;
         switch (args)
         {
@@ -112,7 +112,7 @@ internal static class Program
             case ["--stock"]:
                 break;
 #if CHECKOUT_INCLUDE_VERIFICATION
-            case ["--verify", var output] when !string.IsNullOrWhiteSpace(output) && !output.StartsWith("--", StringComparison.Ordinal):
+            case ["--verify" or "--verify-workflow", var output] when !string.IsNullOrWhiteSpace(output) && !output.StartsWith("--", StringComparison.Ordinal):
                 verificationOutput = Path.GetFullPath(output);
                 break;
 #endif
@@ -146,6 +146,11 @@ internal static class Program
                     await AppSmoke.RunAsync(repository, verificationOutput);
                     if (!string.IsNullOrWhiteSpace(mySql))
                         await BusyWriteSmoke.RunAsync(repository, mySql, verificationOutput);
+                    if (args[0] == "--verify-workflow")
+                    {
+                        app.Shutdown(0);
+                        return;
+                    }
 #if !CHECKOUT_TYPED_XAML_0_1
                     await BindingSmoke.RunAsync();
                     CheckoutCaptureSmoke.Run();

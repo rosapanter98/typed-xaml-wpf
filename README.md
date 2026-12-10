@@ -11,10 +11,12 @@ resources.
 
 ## Try the checkout demo
 
-Both editors run the same equipment loan workflow with a shared ViewModel.
-The demo uses SQLite by default and supports an optional MySQL connection.
-From a clone on Windows with the .NET 11 SDK installed, run the sample with
-the published package.
+Equipment Checkout is a standalone sample in this repository. Its stock WPF
+and Typed XAML editors share a ViewModel so you can compare the XAML for the
+same workflow. EF Core, SQLite, and optional MySQL support belong to the sample.
+
+To run it against the published NuGet package, clone the repository and run
+these commands on Windows with the .NET 11 SDK installed.
 
 ~~~powershell
 Set-Location samples/EquipmentCheckout

@@ -36,6 +36,8 @@ Use x:Code only in a file with a class-backed root. Move code for classless mark
 ### TX0101
 
 Typed XAML could not resolve a XAML type. Check the element name, namespace mapping, and assembly reference.
+In the development build, SourceGen names an unresolved `x:TypeArguments` argument at the element that uses it.
+For example, if `x:TypeArguments="vm:Order"` fails, check that `vm` maps to the namespace containing `Order` at that element.
 
 ### TX0102
 

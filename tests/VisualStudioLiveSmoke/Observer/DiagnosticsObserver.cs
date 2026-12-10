@@ -187,7 +187,10 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         Write(run, "OrdinaryBinding.Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
 
         await ObserveResourceKeyAsync();
-        await ObserveCommandParameterAsync();
+        await ObserveCommandParameterAsync("CommandParameter", "x:Static ", "HorizontalAlignment.Right",
+            "System.Windows.HorizontalAlignment", "after-unsaved-command-parameter", barrierTypo);
+        await ObserveCommandParameterAsync("TypeCommandParameter", "x:Type TypeName=", "Button",
+            "System.Type", "after-unsaved-type-command-parameter", "StcokNmae");
 
         await ObserveMigrationAsync("Migration", stockMember, stock, "Text=\"{tx:Bind StockName, Mode=OneWay}\"");
         await ObserveMigrationAsync("Migration.EditableDefault", "EditableName",
@@ -213,11 +216,11 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             Write(run, "Completion.Passed=True");
         }
 
-        async Task ObserveCommandParameterAsync()
+        async Task ObserveCommandParameterAsync(string scenario, string extension, string operand, string actualType, string captureName, string repairWitness)
         {
-            const string valid = "Visibility.Visible";
-            const string invalid = "HorizontalAlignment.Right";
-            const string prefix = "<Button tx:Scope.DataType=\"local:CommandProbeModel\" Command=\"{tx:Bind SetVisibility}\" CommandParameter=\"{x:Static ";
+            const string valid = "x:Static Visibility.Visible";
+            var invalid = extension + operand;
+            const string prefix = "<Button tx:Scope.DataType=\"local:CommandProbeModel\" Command=\"{tx:Bind SetVisibility}\" CommandParameter=\"{";
             const string suffix = "}\" />";
             var offset = AttributeStart("</StackPanel>");
             var brokenButton = prefix + invalid + suffix;
@@ -226,7 +229,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             try
             {
                 Replace(buffer, offset, "", brokenButton);
-                await WaitUntilAsync(view, "unsaved enum parameter: Error List row and editor underline", () =>
+                await WaitUntilAsync(view, scenario + ": Error List row and editor underline", () =>
                 {
                     var snapshot = buffer.CurrentSnapshot;
                     var rows = table.Find(fixture, CommandParameterCode).ToArray();
@@ -237,26 +240,26 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     var line = tag.Span.Start.GetContainingLine();
                     if (row.Severity != "EC_ERROR" || row.Line != line.LineNumber || row.Column != tag.Span.Start - line.Start ||
                         row.HelpLink != DiagnosticHelp + "tx0225" ||
-                        row.Message.IndexOf("'System.Windows.HorizontalAlignment'", StringComparison.Ordinal) < 0 ||
+                        row.Message.IndexOf("'" + actualType + "'", StringComparison.Ordinal) < 0 ||
                         row.Message.IndexOf("expecting 'System.Windows.Visibility'", StringComparison.Ordinal) < 0 ||
                         tag.Type != PredefinedErrorTypeNames.OtherError || !MatchesDiagnostic(tag.Tooltip, CommandParameterCode, row.Message))
                         return false;
-                    exactSpan = tag.Span.Start.Position == offset + prefix.Length && tag.Span.GetText() == invalid;
-                    Write(run, $"CommandParameter.Typo.Code={CommandParameterCode}; Line={row.Line + 1}; Column={row.Column + 1}; Text={tag.Span.GetText()}; Severity={row.Severity}; Tag={tag.Type}; HelpLink={row.HelpLink}; Message={row.Message}");
+                    exactSpan = tag.Span.Start.Position == offset + prefix.Length + extension.Length && tag.Span.GetText() == operand;
+                    Write(run, $"{scenario}.Typo.Code={CommandParameterCode}; Line={row.Line + 1}; Column={row.Column + 1}; Text={tag.Span.GetText()}; Severity={row.Severity}; Tag={tag.Type}; HelpLink={row.HelpLink}; Message={row.Message}");
                     return true;
                 });
                 AssertBuffer(initial.Insert(offset, brokenButton), "Command parameter type error");
-                Capture(run, "after-unsaved-command-parameter", view);
+                Capture(run, captureName, view);
 
                 using (var edit = buffer.CreateEdit())
                 {
                     if (!edit.Replace(offset + prefix.Length, invalid.Length, valid) ||
-                        !edit.Replace(barrierOffset, stockMember.Length, barrierTypo))
+                        !edit.Replace(barrierOffset, stockMember.Length, repairWitness))
                         throw new InvalidOperationException("The fixture buffer refused the command parameter recovery edit.");
                     edit.Apply();
                 }
-                await WaitForDiagnosticAsync("CommandParameter.Reanalysis", OrdinaryDiagnosticCode, "EC_WARNING",
-                    PredefinedErrorTypeNames.Warning, barrierOffset, barrierTypo, "is not an instance property");
+                await WaitForDiagnosticAsync(scenario + ".Reanalysis", OrdinaryDiagnosticCode, "EC_WARNING",
+                    PredefinedErrorTypeNames.Warning, barrierOffset, repairWitness, "is not an instance property");
                 if (table.Find(fixture, CommandParameterCode).Any() ||
                     GetDiagnosticTags(tags, buffer.CurrentSnapshot).Any(tag => IsCommandParameterTag(tag.Tooltip)))
                     throw new InvalidOperationException("The command parameter error survived reanalysis.");
@@ -266,14 +269,14 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 RestoreTypo(offset, brokenButton, "");
                 RestoreTypo(offset, repairedButton, "");
-                RestoreTypo(barrierOffset, barrierTypo, stockMember);
+                RestoreTypo(barrierOffset, repairWitness, stockMember);
             }
 
             await WaitUntilAsync(view, "command parameter: restored original buffer and cleared diagnostics",
                 () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
             AssertBuffer(initial, "Command parameter cleanup");
-            Write(run, "CommandParameter.Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
-            if (!exactSpan) throw new InvalidOperationException("TX0225 must underline the authored enum reference: " + invalid);
+            Write(run, scenario + ".Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
+            if (!exactSpan) throw new InvalidOperationException("TX0225 must underline the authored command parameter operand: " + operand);
         }
 
         async Task ObserveResourceKeyAsync()

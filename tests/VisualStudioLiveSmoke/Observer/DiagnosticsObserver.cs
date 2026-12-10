@@ -183,12 +183,12 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         AssertBuffer(initial, "Ordinary binding cleanup");
         Write(run, "OrdinaryBinding.Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
 
-        await ApplyQuickActionAsync(view, buffer, release, stockMemberOffset, "Convert to {tx:Bind}");
-        var converted = initial.Remove(stockOffset, stock.Length).Insert(stockOffset, "Text=\"{tx:Bind StockName, Mode=OneWay}\"");
-        AssertBuffer(converted, "Binding migration");
-        await WaitUntilAsync(view, "clean migrated binding", () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
-        UndoTo(initial, "Binding migration");
-        Write(run, "Migration.QuickAction.Applied=True; EditorClean=True; OneUndoRestoredBinding=True; DiskIntact=True");
+        await ObserveMigrationAsync("Migration", stockMember, stock, "Text=\"{tx:Bind StockName, Mode=OneWay}\"");
+        await ObserveMigrationAsync("Migration.EditableDefault", "EditableName",
+            "Text=\"{Binding EditableName}\"", "Text=\"{tx:Bind EditableName}\"");
+        await ObserveMigrationAsync("Migration.EditablePropertyChanged", "EditableName",
+            "Text=\"{Binding EditableName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}\"",
+            "Text=\"{tx:Bind EditableName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}\"");
         Capture(run, "after-repair", view);
 
         if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_COMPLETION") == "1")
@@ -205,6 +205,17 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             await CheckCompletionAsync("VisibleExtension", "{tx:Vis}", "Visible", property: "Visibility");
             await CheckCompletionAsync("VisibleOption", "{tx:Visible true, Anc}", "AncestorType", property: "Visibility");
             Write(run, "Completion.Passed=True");
+        }
+
+        async Task ObserveMigrationAsync(string scenario, string member, string before, string after)
+        {
+            var start = AttributeStart(before);
+            var memberOffset = start + before.IndexOf(member, StringComparison.Ordinal);
+            await ApplyQuickActionAsync(view, buffer, release, memberOffset, "Convert to {tx:Bind}");
+            AssertBuffer(initial.Remove(start, before.Length).Insert(start, after), scenario);
+            await WaitUntilAsync(view, scenario + ": clean migrated binding", () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+            UndoTo(initial, scenario);
+            Write(run, $"{scenario}.QuickAction.Applied=True; EditorClean=True; OneUndoRestoredBinding=True; DiskIntact=True");
         }
 
         async Task CheckCompletionAsync(string scenario, string expression, string expectedItem, string property = "Text")

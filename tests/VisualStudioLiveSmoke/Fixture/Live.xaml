@@ -8,6 +8,8 @@
     <StackPanel tx:StackPanel.Spacing="7">
         <TextBlock Text="{tx:Bind Name}" Tag="{Binding StockName}" d:Text="Attached-scope design preview" />
         <TextBlock Text="{Binding StockName}" />
+        <TextBox Text="{Binding EditableName}" />
+        <TextBox Text="{Binding EditableName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         <ListView ItemsSource="{tx:Bind Rows}">
             <ListView.View>
                 <GridView>

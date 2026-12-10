@@ -317,7 +317,7 @@ can recover ownership and publish fresh paths when the latest intact descriptor
 uses the same project file name and both intermediate paths avoid reparse
 points. Copied outputs still need that intact record for retirement. Projects
 sharing a live intermediate directory are rejected. If an interrupted build
-leaves an empty lock file, a later build can
+leaves an empty `wxsg/native.mutation.lock`, a later build can
 reclaim it. Closing the exclusive handle removes the file, including after
 recovery, so earlier package versions can acquire the same lock.
 
@@ -373,7 +373,10 @@ retains the previous publication. The second leaves a complete new record
 and the previously built WPF assembly. The retry consumes that record without
 republishing, updates SDK FileWrites, retires the old generation, and loads
 the edited resource from BAML in a detached view. An unchanged build retains
-the recovered publication. The source-linked worker covers the record rename
+the recovered publication. A separate interrupted build leaves a new record
+and generated files absent from the SDK file list. The runner uses `dotnet clean`
+to retire both generations, checks that an unowned sibling survives, and
+rebuilds and runs the detached view. The source-linked worker covers the record rename
 itself. Both Windows verification workflows run the installed boundary check.
 
 The same installed runner's Cancel mode qualifies actual scheduler cancellation

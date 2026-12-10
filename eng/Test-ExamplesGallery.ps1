@@ -48,7 +48,7 @@ function Read-GallerySnippet([string]$Id) {
 $examples = [ordered]@{
     Grid = @{ Section = 'grid'; Root = 'UserControl' }
     Expressions = @{ Section = 'expressions'; Root = 'UserControl'; Model = 'TypedExpressionModel' }
-    Rows = @{ Section = 'rows'; Root = 'UserControl'; Model = 'CheckoutViewModel' }
+    Rows = @{ Section = 'rows'; Root = 'UserControl' }
     Resources = @{ Section = 'resources'; Root = 'UserControl' }
     Visibility = @{ Section = 'visibility'; Root = 'Window' }
 }

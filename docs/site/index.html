@@ -139,7 +139,8 @@ private int itemCount;</code></pre>
 
     <section class="example" id="rows">
       <h2>Infer a DataGrid’s row type</h2>
-      <p>The compiler infers the column type from <code>ObservableCollection&lt;CheckoutRow&gt;</code> and checks the path against <code>CheckoutRow</code>. For this live binding, the row implements <code>INotifyPropertyChanged</code>.</p>
+      <p>Set the view’s <code>DataContext</code> to a <code>CheckoutViewModel</code> with a public <code>ObservableCollection&lt;CheckoutRow&gt; Rows</code> property. Both model types implement <code>INotifyPropertyChanged</code>. The typed grid infers <code>CheckoutRow</code> and checks its <code>Equipment</code> binding.</p>
+      <p>For the typed example, add <code>xmlns:tx="urn:typed-xaml"</code> to the view and map <code>vm</code> to the view model’s namespace. In <code>CheckoutDemo</code>, use <code>xmlns:vm="clr-namespace:CheckoutDemo"</code>.</p>
       <div class="comparison">
         <figure class="panel">
           <figcaption class="panel-header" id="rows-stock-label">
@@ -159,13 +160,14 @@ private int itemCount;</code></pre>
         </figure>
         <figure class="panel panel-typed">
           <figcaption class="panel-header" id="rows-typed-label">
-            <span>Typed XAML <small>7 lines</small></span>
+            <span>Typed XAML <small>8 lines</small></span>
             <span class="copy-control">
               <button type="button" command="--copy" commandfor="rows-typed" aria-describedby="rows-typed-label" hidden>Copy</button>
               <span class="copy-status" role="status"></span>
             </span>
           </figcaption>
-          <pre tabindex="0" aria-labelledby="rows-typed-label"><code id="rows-typed"><span class="tag">&lt;DataGrid</span> ItemsSource=<span class="value">&quot;{tx:Bind Rows}&quot;</span>
+          <pre tabindex="0" aria-labelledby="rows-typed-label"><code id="rows-typed"><span class="tag">&lt;DataGrid</span> tx:Scope.DataType=<span class="value">&quot;vm:CheckoutViewModel&quot;</span>
+          ItemsSource=<span class="value">&quot;{tx:Bind Rows}&quot;</span>
           AutoGenerateColumns=<span class="value">&quot;False&quot;</span> IsReadOnly=<span class="value">&quot;True&quot;</span><span class="tag">&gt;</span>
   <span class="tag">&lt;DataGrid.Columns</span><span class="tag">&gt;</span>
     <span class="tag">&lt;DataGridTextColumn</span> Header=<span class="value">&quot;Equipment&quot;</span>

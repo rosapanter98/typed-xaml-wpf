@@ -8,7 +8,14 @@
   <UserControl.Resources>
     <ResourceDictionary>
       <ResourceDictionary.MergedDictionaries>
-        <ResourceDictionary Source="/Wxsg.SolutionResources.SharedThemesLib;component/Themes/Generic.xaml" />
+        <ResourceDictionary Source="/Wxsg.SolutionResources.SharedThemesLib;component/Themes/Generic.xaml">
+          <ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary>
+              <!-- The brush in Generic.xaml takes precedence over this Color. -->
+              <Color x:Key="SharedAccent">OrangeRed</Color>
+            </ResourceDictionary>
+          </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
       </ResourceDictionary.MergedDictionaries>
     </ResourceDictionary>
   </UserControl.Resources>

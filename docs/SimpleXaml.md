@@ -631,6 +631,12 @@ A view can also put a brush in its own `Resources` before calling
 keeps that brush. Assigning an explicit `<ResourceDictionary>` replaces the
 dictionary at that point in the XAML. When a constructor can supply the
 requested key, Native reports `TX0228` and leaves the choice to WPF.
+
+An application can also supply or replace a resource before a view loads.
+If the application has constructor, startup, or activation code and an
+application-level key is missing or has an incompatible type in XAML, Native reports `TX0228`.
+A compatible authored key and a verified key in a closer scope retain their
+usual checks.
 [Resource diagnostics](Diagnostics.md#tx0227)
 
 ### Use resource keys from C# (unreleased)

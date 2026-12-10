@@ -880,6 +880,91 @@ public sealed class NativeTypedResourceTests
         }
     }
 
+    [Theory]
+    [InlineData("public App() => Resources[\"Accent\"] = System.Windows.Media.Brushes.Red;", "", "")]
+    [InlineData("public App() { InitializeComponent(); Resources[\"Accent\"] = System.Windows.Media.Brushes.Red; }", "", "<Color x:Key='Accent'>Blue</Color>")]
+    [InlineData("protected override void OnStartup(System.Windows.StartupEventArgs e) { Resources[\"Accent\"] = System.Windows.Media.Brushes.Red; base.OnStartup(e); }", "", "<Color x:Key='Accent'>Blue</Color>")]
+    [InlineData("private void ApplyTheme(object sender, System.Windows.StartupEventArgs e) => Resources[\"Accent\"] = System.Windows.Media.Brushes.Red;", " Startup='ApplyTheme'", "")]
+    [InlineData("protected override void OnActivated(System.EventArgs e) => Resources[\"Accent\"] = System.Windows.Media.Brushes.Red;", "", "<Color x:Key='Accent'>Blue</Color>")]
+    [InlineData("private void ApplyTheme(object sender, System.EventArgs e) => Resources[\"Accent\"] = System.Windows.Media.Brushes.Red;", " Activated='ApplyTheme'", "")]
+    public void An_application_can_supply_or_replace_a_resource_before_a_later_view(
+        string appCode, string appAttributes, string resources)
+    {
+        var fixture = PrepareUsingClassBackedApp(appCode, appAttributes, resources);
+        AssertUnverifiedLookup(fixture);
+        Assert.Single(fixture.Result.Diagnostics);
+    }
+
+    [Fact]
+    public void An_application_can_replace_a_resource_from_inline_startup_code()
+    {
+        var app = new XamlFileInput("Shell/App.xaml", "Shell/App.xaml", "ApplicationDefinition", $$"""
+            <Application xmlns="{{NativeTestSchema.Presentation}}" xmlns:x="{{NativeTestSchema.Xaml}}" x:Class="NativePrepareFixture.App">
+                <x:Code><![CDATA[
+                    protected override void OnStartup(System.Windows.StartupEventArgs e)
+                    {
+                        Resources["Accent"] = System.Windows.Media.Brushes.Red;
+                        base.OnStartup(e);
+                    }
+                ]]></x:Code>
+                <Application.Resources><Color x:Key="Accent">Blue</Color></Application.Resources>
+            </Application>
+            """);
+        AssertUnverifiedLookup(Prepare("""<Border Background="{tx:Resource Accent}" />""", "urn:typed-xaml", app));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("public App() { }")]
+    [InlineData("public App() => InitializeComponent();")]
+    public void A_static_application_keeps_its_authored_type_check(string appCode)
+    {
+        var fixture = PrepareUsingClassBackedApp(appCode, "", "<Color x:Key='Accent'>Blue</Color>");
+        fixture.AssertFailure("TX0227");
+        Assert.Contains("System.Windows.Media.Color", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_compatible_application_key_does_not_warn_when_startup_is_authored()
+    {
+        var fixture = PrepareUsingClassBackedApp(
+            "protected override void OnStartup(System.Windows.StartupEventArgs e) => base.OnStartup(e);",
+            "", "<SolidColorBrush x:Key='Accent' Color='Blue' />");
+        fixture.AssertSuccess(0);
+        Assert.Empty(fixture.Result.Diagnostics);
+    }
+
+    [Fact]
+    public void A_view_resource_takes_precedence_over_an_application_startup_change()
+    {
+        var fixture = PrepareUsingClassBackedApp(
+            "public App() => Resources[\"Accent\"] = System.Windows.Media.Brushes.Red;",
+            "", "", """
+            <UserControl.Resources><Color x:Key="Accent">Blue</Color></UserControl.Resources>
+            <Border Background="{tx:Resource Accent}" />
+            """);
+        fixture.AssertFailure("TX0227");
+        Assert.Contains("System.Windows.Media.Color", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+    }
+
+    private static NativeFixture PrepareUsingClassBackedApp(string appCode, string appAttributes, string resources,
+        string body = """<Border Background="{tx:Resource Accent}" />""")
+    {
+        var app = App(resources);
+        app = app with
+        {
+            Text = app.Text.Replace("<Application ", "<Application x:Class='NativePrepareFixture.App'" + appAttributes + " ",
+                StringComparison.Ordinal)
+        };
+        return Prepare(body, "urn:typed-xaml", [app], [], preMarkupSource: CSharpSyntaxTree.ParseText($$"""
+            namespace NativePrepareFixture;
+            public partial class App : System.Windows.Application
+            {
+                {{appCode}}
+            }
+            """));
+    }
+
     [Fact]
     public void Class_backed_window_can_supply_resources_before_component_initialization()
     {

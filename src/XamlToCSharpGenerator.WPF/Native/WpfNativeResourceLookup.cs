@@ -10,6 +10,7 @@ using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Framework;
+using XamlToCSharpGenerator.WPF.Models;
 
 namespace XamlToCSharpGenerator.WPF.Native;
 
@@ -24,6 +25,7 @@ internal sealed partial class WpfNativeResourceLookup
     private readonly IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources;
     private readonly Dictionary<XamlObjectNode, (XamlObjectNode Parent, XamlPropertyElement? Property)> parents = new();
     private string? presentationPrefix;
+    private bool? applicationResourcesCanChange;
     internal Action<DiagnosticInfo, XamlPropertyAssignment, string>? RecordLiteralKey { get; init; }
 
     internal WpfNativeResourceLookup(BindingContext context, IReadOnlyList<XamlDocumentModel> documents,
@@ -74,28 +76,40 @@ internal sealed partial class WpfNativeResourceLookup
         var result = FindResource(node, key, requestingDocument, assignment, kind, owningStyle);
         if (result.State == LookupState.Missing)
         {
-            Report("Resource key '" + key + "' was not found in the XAML dictionaries in scope.");
-            return true;
+            if (!ApplicationResourcesCanChange(result))
+            {
+                Report("Resource key '" + key + "' was not found in the XAML dictionaries in scope.");
+                return true;
+            }
+            Warn("Resource key '" + key + "' was not found in the XAML dictionaries in scope. " +
+                "Application initialization can supply the key. WPF resolves it at load time.");
         }
-        if (result.State == LookupState.Unknown)
+        else if (result.State == LookupState.Unknown)
             Warn("Resource key '" + key + "' could not be verified because a higher-priority dictionary or the application's resources are unavailable at build time. WPF resolves it at load time.");
         else
         {
             var targetType = isSetterValue ? setterValueType : ResolveTargetType(node, nodeType, assignment, valueContext);
             if (targetType is null || !TryGetResourceType(result.Entry!, result.AssemblyName, out var sourceType))
                 Warn("The value type of Resource '" + key + "' or its target property could not be verified. WPF assigns it at load time.");
-            else if (!IsAssignable(sourceType, targetType))
+            else
             {
-                Report("Resource '" + key + "' has value type '" + (sourceType?.ToDisplayString() ?? "null") +
-                    "', which cannot be assigned to '" + targetType.ToDisplayString() + "'.");
-                return true;
-            }
-            else if ((kind != TargetKind.Property || templateSetter is not null) &&
-                     FindTargetMismatch(node, nodeType, valueContext, kind, result, sourceType as INamedTypeSymbol, key,
-                         templateSetter) is { } mismatch)
-            {
-                Report(mismatch);
-                return true;
+                string? mismatch = null;
+                if (!IsAssignable(sourceType, targetType))
+                    mismatch = "Resource '" + key + "' has value type '" + (sourceType?.ToDisplayString() ?? "null") +
+                        "', which cannot be assigned to '" + targetType.ToDisplayString() + "'.";
+                else if (kind != TargetKind.Property || templateSetter is not null)
+                    mismatch = FindTargetMismatch(node, nodeType, valueContext, kind, result, sourceType as INamedTypeSymbol,
+                        key, templateSetter);
+
+                if (mismatch is not null)
+                {
+                    if (!ApplicationResourcesCanChange(result))
+                    {
+                        Report(mismatch);
+                        return true;
+                    }
+                    Warn(mismatch + " Application initialization can replace the resource. WPF resolves it at load time.");
+                }
             }
         }
 
@@ -372,7 +386,29 @@ internal sealed partial class WpfNativeResourceLookup
         }
         // A library or an editor snapshot may acquire resources from a host application.
         if (application is null) return Lookup.Unknown;
-        return FindInOwnerResources(application, application.RootObject, key, null, null, visited);
+        return FindInOwnerResources(application, application.RootObject, key, null, null, visited) with { Application = application };
+    }
+
+    // Only an otherwise conclusive missing or incompatible application lookup
+    // needs this check. Keep successful authored type checks quiet.
+    private bool ApplicationResourcesCanChange(Lookup result) =>
+        result.Application is { } app && (applicationResourcesCanChange ??= HasCustomApplicationInitialization(app));
+
+    private bool HasCustomApplicationInitialization(XamlDocumentModel app)
+    {
+        if (!app.IsClassBacked) return false;
+        if (!CodeBlockRegistry.Get(app).IsEmpty) return true;
+        if (app.RootObject.PropertyAssignments.Any(assignment => !assignment.IsAttached &&
+                assignment.XmlNamespace.Length == 0 && assignment.PropertyName is "Startup" or "Activated"))
+            return true;
+
+        var compilation = context.Compilation;
+        var owner = compilation.Assembly.GetTypeByMetadataName(app.ClassFullName!);
+        return owner is not null &&
+            (owner.GetMembers().Any(member => CanRunTypeInitializationCode(member) ||
+                member is IMethodSymbol { Name: "OnStartup" or "OnActivated", IsOverride: true }) ||
+            owner.InstanceConstructors.Any(constructor => !constructor.IsImplicitlyDeclared &&
+                !HasProvenResourceConstruction(compilation, owner, constructor, allowCodeAfterMarkup: false)));
     }
 
     private Lookup FindInOwnerResources(XamlDocumentModel document, XamlObjectNode node, string key,
@@ -449,25 +485,12 @@ internal sealed partial class WpfNativeResourceLookup
                 constructedType.InstanceConstructors.Length != 1 ||
                 constructedType.InstanceConstructors[0] is not
                     { DeclaredAccessibility: Accessibility.Public } constructor ||
-                constructedType.GetMembers().Any(CanRunInitializationCode))
+                // WPF base constructors can call overrides and use metadata initialized by the subclass.
+                constructedType.GetMembers().Any(member => !member.IsStatic && member.IsOverride || CanRunTypeInitializationCode(member)))
                 return false;
             return constructor.IsImplicitlyDeclared && constructor.Parameters.IsEmpty ||
-                hydratedRoot && LoadsMarkupBeforeCustomCode(context.Compilation, constructedType, constructor);
+                hydratedRoot && HasProvenResourceConstruction(context.Compilation, constructedType, constructor, allowCodeAfterMarkup: true);
         }
-
-        // WPF base constructors can call overrides and use metadata initialized by the subclass.
-        static bool CanRunInitializationCode(ISymbol member) =>
-            (!member.IsStatic && member.IsOverride) ||
-            member is IMethodSymbol { MethodKind: MethodKind.StaticConstructor, IsImplicitlyDeclared: false } ||
-            (member is not IFieldSymbol { IsConst: true } && member.DeclaringSyntaxReferences.Any(HasInitializer));
-
-        static bool HasInitializer(SyntaxReference reference) => reference.GetSyntax() switch
-        {
-            VariableDeclaratorSyntax variable => variable.Initializer is not null,
-            PropertyDeclarationSyntax property => property.Initializer is not null,
-            EventFieldDeclarationSyntax field => field.Declaration.Variables.Any(variable => variable.Initializer is not null),
-            _ => false,
-        };
 
         bool IsLaterElementResources(XamlPropertyElement property)
         {
@@ -484,7 +507,19 @@ internal sealed partial class WpfNativeResourceLookup
         }
     }
 
-    private static bool LoadsMarkupBeforeCustomCode(Compilation compilation, INamedTypeSymbol owner, IMethodSymbol constructor)
+    private static bool CanRunTypeInitializationCode(ISymbol member) =>
+        member is IMethodSymbol { MethodKind: MethodKind.StaticConstructor, IsImplicitlyDeclared: false } ||
+        member is not IFieldSymbol { IsConst: true } && member.DeclaringSyntaxReferences.Any(reference =>
+            reference.GetSyntax() switch
+            {
+                VariableDeclaratorSyntax variable => variable.Initializer is not null,
+                PropertyDeclarationSyntax property => property.Initializer is not null,
+                EventFieldDeclarationSyntax field => field.Declaration.Variables.Any(variable => variable.Initializer is not null),
+                _ => false,
+            });
+
+    private static bool HasProvenResourceConstruction(Compilation compilation, INamedTypeSymbol owner,
+        IMethodSymbol constructor, bool allowCodeAfterMarkup)
     {
         if (constructor.DeclaringSyntaxReferences.Length != 1 ||
             constructor.DeclaringSyntaxReferences[0].GetSyntax() is not ConstructorDeclarationSyntax declaration ||
@@ -500,10 +535,15 @@ internal sealed partial class WpfNativeResourceLookup
         foreach (var statement in declaration.Body.Statements)
         {
             if (statement is not ExpressionStatementSyntax expression) return false;
-            if (IsMarkupInitialization(expression.Expression)) return true;
-            if (!IsParameterFieldStore(expression)) return false;
+            if (IsMarkupInitialization(expression.Expression))
+            {
+                if (allowCodeAfterMarkup) return true;
+            }
+            else if (!IsParameterFieldStore(expression)) return false;
         }
-        return false;
+        // An Application can change resources after its own markup loads, before
+        // a later view uses them. An empty or field-store-only constructor is safe.
+        return !allowCodeAfterMarkup;
 
         bool IsMarkupInitialization(ExpressionSyntax expression)
         {
@@ -918,7 +958,8 @@ internal sealed partial class WpfNativeResourceLookup
 
     private enum LookupState { Missing, Found, Unknown }
 
-    private readonly record struct Lookup(LookupState State, XamlObjectNode? Entry, string? AssemblyName = null)
+    private readonly record struct Lookup(LookupState State, XamlObjectNode? Entry, string? AssemblyName = null,
+        XamlDocumentModel? Application = null)
     {
         internal static Lookup Missing => new(LookupState.Missing, null);
         internal static Lookup Unknown => new(LookupState.Unknown, null);

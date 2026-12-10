@@ -25,6 +25,15 @@ The task owns publication because it knows the input signature, current Page
 metadata, zero-selection case and cancellation state. The compiler host prepares
 only a private candidate under native-staging.
 
+For a nonempty MSBuild preparation request, its signature supplies the expected
+SHA-256 of each local XAML, C# source, additional file and analyzer config.
+The compiler verifies the exact bytes it reads for preparation against those
+digests. If an input is missing or changes before the compiler reads it, TX0306
+identifies the affected file and the preceding publication stays available.
+Retry uses the new snapshot. A save after the compiler reads its input follows
+normal incremental invalidation on the next build. These checks cover the
+compiler request's text inputs. WPF and Csc still read their own inputs.
+
 Each complete record contains NativeOutputs schema2, the input signature, four
 project ownership fields, original Page metadata, generated Source identities,
 the immutable context pair, and every dependency's path, SHA256, length and UTC

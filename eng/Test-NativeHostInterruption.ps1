@@ -223,6 +223,23 @@ function Verify-Pause($Build,$Signal,[string]$ExpectedPhase,$Previous) {
             @($request.SelectNodes('/NativeCompilation/AdditionalFiles/Item') | Where-Object { $_.GetAttribute('Path') -ieq $gate }).Count -ne 1 -or
             @($request.SelectNodes('/NativeCompilation/Sources/Item') | Where-Object { $_.GetAttribute('Path') -ieq (Join-Path $source 'SmokeModel.cs') }).Count -ne 1 -or
             @($request.SelectNodes('/NativeCompilation/Pages/Item') | Where-Object { $_.GetAttribute('Path') -ieq $selected }).Count -ne 1) { throw 'Actual staged request does not belong to the copied fixture/gate/analyzer.' }
+        $snapshotNamespace = 'urn:typed-xaml:native-input-snapshot'
+        $snapshotInputs = [ordered]@{
+            Pages = $selected
+            ContextPages = $selected
+            Sources = Join-Path $source 'SmokeModel.cs'
+            AdditionalFiles = $gate
+            AnalyzerConfigs = Join-Path (Split-Path $Previous.StorageRoot) 'NativePackageSmoke.GeneratedMSBuildEditorConfig.editorconfig'
+        }
+        $snapshotProof = foreach ($group in $snapshotInputs.Keys) {
+            $path = $snapshotInputs[$group]
+            $items = @($request.SelectNodes("/NativeCompilation/$group/Item") | Where-Object { $_.GetAttribute('Path') -ieq $path })
+            $digest = (Get-FileHash -LiteralPath $path).Hash
+            if ($items.Count -ne 1 -or $items[0].GetAttribute('NativeInputSHA256', $snapshotNamespace) -cne $digest) {
+                throw "Actual staged $group input did not carry its expected compiler snapshot digest."
+            }
+            [pscustomobject]@{ Group = $group; Path = $path; SHA256 = $digest }
+        }
         $lineage = @(); $current = $row; $lastStart = [long]$Signal.StartTimeUtcTicks
         for ($depth = 0; $depth -lt 32; $depth++) {
             $handle = [Diagnostics.Process]::GetProcessById([int]$current.ProcessId)
@@ -236,7 +253,8 @@ function Verify-Pause($Build,$Signal,[string]$ExpectedPhase,$Previous) {
             [string]$lineage[-1].CommandLine -notmatch [regex]::Escape($project)) { throw 'Native CLI ancestry does not reach the exact owned build.' }
         if ((Get-FileHash -LiteralPath $nativeCli).Hash -cne $nativeHash -or (Get-FileHash -LiteralPath $generatorDll).Hash -cne $generatorHash) { throw 'Verified host/generator bytes changed.' }
         $proof = [pscustomobject]@{ Signal = $Signal; Lineage = $lineage; StagedRequest = $staged; StagedDirectory = [IO.Path]::GetDirectoryName($staged); StagedRequestSHA256 = (Get-FileHash -LiteralPath $staged).Hash
-            CompilerSHA256 = $nativeHash; GeneratorSHA256 = $generatorHash; GeneratorModuleVersionId = $generatorMvid }
+            CompilerSHA256 = $nativeHash; GeneratorSHA256 = $generatorHash; GeneratorModuleVersionId = $generatorMvid
+            SnapshotInputs = @($snapshotProof) }
         return [pscustomobject]@{ Process = $nativeProcess; Proof = $proof }
     } catch { $nativeProcess.Dispose(); throw }
 }

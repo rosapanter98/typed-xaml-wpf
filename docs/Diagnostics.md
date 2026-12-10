@@ -227,7 +227,7 @@ WPF did not produce the BAML expected by SourceGen. Check preceding markup error
 
 ### TX0306
 
-The Native host or its output management failed. Check the message for manifest ownership, compiler loading, cancellation, or cleanup details. See [Native publication](NativePublication.md).
+If the message names a file that changed during Native preparation, let the save or code generation finish and rebuild. The last successful build remains available. For other host failures, the message identifies the problem with manifest ownership, compiler loading, cancellation, or cleanup. See [Native publication](NativePublication.md).
 
 ### TX0307
 

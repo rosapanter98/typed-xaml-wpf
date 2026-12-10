@@ -66,6 +66,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
 
     private readonly object gate = new();
     private bool cancelled;
+    private const string SnapshotItems = "/NativeCompilation/Sources/Item | /NativeCompilation/Pages/Item | " +
+        "/NativeCompilation/ContextPages/Item | /NativeCompilation/AdditionalFiles/Item | /NativeCompilation/AnalyzerConfigs/Item";
     private static readonly Regex DiagnosticLine = new(
         @"^(.*)\((\d+),(\d+)\): (error|warning) ([^:]+): (.*)$", RegexOptions.CultureInvariant);
 
@@ -105,7 +107,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     ResourceSatelliteReferences, ThrowIfCancelled)
                 : Array.Empty<ITaskItem>();
             var manifest = CreateManifest(referencedResources);
-            var signature = InputSignature(manifest, launch);
+            var snapshotHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var signature = InputSignature(manifest, launch, snapshotHashes);
             NativePublication? publication;
             using (store.AcquireMutation(ThrowIfCancelled))
             {
@@ -134,7 +137,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 else
                 {
                     var inputs = Path.Combine(staging, NativeTemporaryContext.ManifestFileName);
-                    WriteIfChanged(inputs, CompilerRequest(manifest, referencedResources));
+                    WriteIfChanged(inputs, CompilerRequest(manifest, referencedResources, snapshotHashes));
                     var warnings = new List<BuildWarningEventArgs>();
                     if (!RunCompiler(launch, inputs, candidateRoot, warnings)) return false;
                     candidate = LoadXml(Path.Combine(candidateRoot, "outputs.xml"));
@@ -182,12 +185,17 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         }
     }
 
-    private static string CompilerRequest(XmlDocument manifest, ITaskItem[] referencedResources)
+    private static string CompilerRequest(XmlDocument manifest, ITaskItem[] referencedResources,
+        Dictionary<string, string> snapshotHashes)
     {
-        if (referencedResources.Length == 0) return manifest.OuterXml;
-        // Carry the exact snapshots into the compiler. Keep only their digests in
-        // the long-lived publication context and avoid reading the source paths again.
         var request = (XmlDocument)manifest.CloneNode(deep: true);
+        // Tie preparation to the text bytes already hashed into the signature.
+        // These digests belong to this private request, not to the retained context.
+        foreach (XmlElement item in request.SelectNodes(SnapshotItems)!)
+            if (snapshotHashes.TryGetValue(item.GetAttribute("Path"), out var digest))
+                item.SetAttribute(NativeInputFile.SnapshotHashAttribute, NativeInputFile.SnapshotNamespace, digest);
+
+        // Pass referenced resource snapshots without asking the compiler to reopen them.
         var entries = request.SelectNodes("/NativeCompilation/ReferencedResourcePages/Item")!;
         for (int i = 0; i < referencedResources.Length; i++)
             ((XmlElement)entries[i]!).SetAttribute("CatalogContent", referencedResources[i].GetMetadata("CatalogContent"));
@@ -258,7 +266,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         }
     }
 
-    private string InputSignature(XmlDocument manifest, NativeCompilerLaunch? launch)
+    private string InputSignature(XmlDocument manifest, NativeCompilerLaunch? launch,
+        Dictionary<string, string> snapshotHashes)
     {
         using var hash = SHA256.Create();
         // An empty publication forwards the declared parent context to WPF. The
@@ -283,17 +292,16 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         var projectConfig = Path.Combine(ProjectDirectory, "xaml-sourcegen.config.json");
         paths.Add(projectConfig);
         // Project text inputs and reference assemblies can change without changing file length or timestamp.
-        var contentPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { projectConfig };
+        var snapshotPaths = new HashSet<string>(manifest.SelectNodes(SnapshotItems)!.Cast<XmlElement>()
+            .Select(item => item.GetAttribute("Path")), StringComparer.OrdinalIgnoreCase);
+        var contentPaths = new HashSet<string>(snapshotPaths, StringComparer.OrdinalIgnoreCase) { projectConfig };
         if (!string.IsNullOrWhiteSpace(RuleSet))
         {
             var ruleSetPath = FullPath(RuleSet);
             paths.Add(ruleSetPath);
             contentPaths.Add(ruleSetPath);
         }
-        foreach (XmlElement item in manifest.SelectNodes(
-                     "/NativeCompilation/Sources/Item | /NativeCompilation/Pages/Item | /NativeCompilation/ContextPages/Item | " +
-                     "/NativeCompilation/AdditionalFiles/Item | /NativeCompilation/AnalyzerConfigs/Item | " +
-                     "/NativeCompilation/References/Item")!)
+        foreach (XmlElement item in manifest.SelectNodes("/NativeCompilation/References/Item")!)
             contentPaths.Add(item.GetAttribute("Path"));
         var text = new StringBuilder(manifest.OuterXml).Append('\n').Append(launch.Identity);
         foreach (var path in paths)
@@ -301,9 +309,16 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             ThrowIfCancelled();
             var metadataSignature = FileSignature(path);
             text.Append('\n').Append(path).Append('|').Append(metadataSignature);
-            if (metadataSignature == "missing" || !contentPaths.Contains(path)) continue;
+            if (!contentPaths.Contains(path)) continue;
+            if (metadataSignature == NativeInputFile.MissingSnapshot)
+            {
+                if (snapshotPaths.Contains(path)) snapshotHashes.Add(path, NativeInputFile.MissingSnapshot);
+                continue;
+            }
             using var stream = NativeInputFile.OpenRead(path);
-            text.Append('|').Append(BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", string.Empty));
+            var digest = BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", string.Empty);
+            text.Append('|').Append(digest);
+            if (snapshotPaths.Contains(path)) snapshotHashes.Add(path, digest);
         }
         return HashText(hash, text.ToString());
     }
@@ -315,7 +330,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     {
         var info = new FileInfo(path);
         return info.Exists ? info.Length.ToString(CultureInfo.InvariantCulture) + "|" +
-            info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture) : "missing";
+            info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture) : NativeInputFile.MissingSnapshot;
     }
 
     private void ReadOutputs(XmlDocument xml, string nativeRoot)

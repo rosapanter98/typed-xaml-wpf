@@ -3,7 +3,6 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
-using XamlToCSharpGenerator.Build.Tasks;
 
 namespace XamlToCSharpGenerator.Native.WPF.Compiler;
 
@@ -13,7 +12,7 @@ internal sealed class ProjectAnalyzerConfigOptionsProvider : AnalyzerConfigOptio
 
     internal ProjectAnalyzerConfigOptionsProvider(CompilationManifest manifest)
     {
-        var parsed = manifest.AnalyzerConfigs.Select(item => AnalyzerConfig.Parse(NativeInputFile.ReadAllText(item.Path), item.Path)).ToImmutableArray();
+        var parsed = manifest.AnalyzerConfigs.Select(item => AnalyzerConfig.Parse(item.ReadInputText(), item.Path)).ToImmutableArray();
         configs = AnalyzerConfigSet.Create(parsed);
         GlobalOptions = new DictionaryOptions(configs.GlobalConfigOptions.AnalyzerOptions);
         SyntaxTreeOptions = new TreeOptions(configs);
@@ -63,7 +62,11 @@ internal sealed class ProjectAnalyzerConfigOptionsProvider : AnalyzerConfigOptio
 internal sealed class ProjectAdditionalText : AdditionalText
 {
     private readonly SourceText text;
-    internal ProjectAdditionalText(string path) { Path = path; text = SourceText.From(NativeInputFile.ReadAllText(path), Encoding.UTF8); }
+    internal ProjectAdditionalText(ManifestItem item)
+    {
+        Path = item.Path;
+        text = SourceText.From(item.ReadInputText(), Encoding.UTF8);
+    }
     public override string Path { get; }
     public override SourceText GetText(CancellationToken cancellationToken = default) { cancellationToken.ThrowIfCancellationRequested(); return text; }
 }

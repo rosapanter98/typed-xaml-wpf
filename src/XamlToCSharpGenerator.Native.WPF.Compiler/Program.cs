@@ -142,6 +142,11 @@ internal static class Program
             Write(manifestPath, 1, 1, "error", NativePublicationStore.BuildLeaseDiagnosticCode, exception.Message);
             return 1;
         }
+        catch (NativeInputChangedException exception)
+        {
+            Write(exception.InputPath, 1, 1, "error", HostErrorCode, exception.Message);
+            return 1;
+        }
         catch (OperationCanceledException exception)
         {
             Write(manifestPath, 1, 1, "error", HostErrorCode, exception.Message);
@@ -223,10 +228,12 @@ internal static class Program
         var optionsProvider = new ProjectAnalyzerConfigOptionsProvider(manifest);
         if (Report(optionsProvider.Diagnostics, manifestPath)) return false;
         var additionalFiles = manifest.AdditionalFiles.DistinctBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
-            .Select(item => (AdditionalText)new ProjectAdditionalText(item.Path)).ToImmutableArray();
+            .Select(item => (AdditionalText)new ProjectAdditionalText(item)).ToImmutableArray();
         timings?.BeginPhase("parse-csharp");
+        var sourceItems = new Dictionary<string, ManifestItem>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in manifest.Sources) sourceItems.TryAdd(item.Path, item);
         var trees = NativeCSharpSourceParser.Parse(manifest.Sources.Select(item => item.Path),
-            path => ReadSource(path, manifest), manifest.Arguments.ParseOptions,
+            path => ReadSource(sourceItems[path], manifest), manifest.Arguments.ParseOptions,
             Math.Min(4, Environment.ProcessorCount), cancellationToken);
         timings?.BeginPhase("register-references-and-compilation");
         var references = manifest.References.Select(item => MetadataReference.CreateFromFile(item.Path,
@@ -248,7 +255,7 @@ internal static class Program
             cancellationToken.ThrowIfCancellationRequested();
             if (!pageText.TryGetValue(page.Path, out var text))
             {
-                text = NativeInputFile.ReadAllText(page.Path);
+                text = page.ReadInputText();
                 if (selected) pageText.Add(page.Path, text);
             }
             return new XamlFileInput(page.Path, page.Get("TargetPath"), page.Get("SourceItemGroup"), text);
@@ -588,9 +595,9 @@ internal static class Program
         return "global::" + name;
     }
 
-    private static SourceText ReadSource(string path, CompilationManifest manifest)
+    private static SourceText ReadSource(ManifestItem item, CompilationManifest manifest)
     {
-        using var stream = NativeInputFile.OpenRead(path);
+        using var stream = item.OpenInput();
         return SourceText.From(stream, manifest.Arguments.Encoding, manifest.Arguments.ChecksumAlgorithm, throwIfBinaryDetected: true);
     }
 

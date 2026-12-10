@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis.CSharp;
+using XamlToCSharpGenerator.Build.Tasks;
 
 namespace XamlToCSharpGenerator.Native.WPF.Compiler;
 
@@ -79,8 +80,11 @@ internal sealed class CompilationManifest
         {
             var path = Required(item, "Path");
             path = Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(project, path));
-            items.Add(new ManifestItem(path, item.Attributes().Where(attribute => attribute.Name.LocalName != "Path")
-                .ToImmutableDictionary(attribute => attribute.Name.LocalName, attribute => attribute.Value, StringComparer.OrdinalIgnoreCase)));
+            var snapshotHash = (string?)item.Attribute(XName.Get(NativeInputFile.SnapshotHashAttribute, NativeInputFile.SnapshotNamespace));
+            var metadata = item.Attributes().Where(attribute => !attribute.IsNamespaceDeclaration &&
+                attribute.Name.LocalName != "Path" && attribute.Name.NamespaceName != NativeInputFile.SnapshotNamespace)
+                .ToImmutableDictionary(attribute => attribute.Name.LocalName, attribute => attribute.Value, StringComparer.OrdinalIgnoreCase);
+            items.Add(new ManifestItem(path, metadata, snapshotHash ?? ""));
         }
         return items.ToImmutable();
     }
@@ -90,7 +94,10 @@ internal sealed class CompilationManifest
             throw new InvalidDataException("Missing manifest attribute " + attribute + ".");
 }
 
-internal sealed record ManifestItem(string Path, ImmutableDictionary<string, string> Metadata)
+internal sealed record ManifestItem(string Path, ImmutableDictionary<string, string> Metadata, string SnapshotHash)
 {
     internal string Get(string name) => Metadata.TryGetValue(name, out var value) ? value : string.Empty;
+
+    internal Stream OpenInput() => NativeInputFile.OpenRead(Path, SnapshotHash);
+    internal string ReadInputText() => NativeInputFile.ReadAllText(Path, SnapshotHash);
 }

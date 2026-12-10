@@ -717,6 +717,11 @@ With `sys` mapped to `clr-namespace:System;assembly=mscorlib`,
 `<sys:Boolean>False</sys:Boolean>` passes a Boolean. WPF accepts
 `True` and `False` case-insensitively with surrounding whitespace.
 Bare attributes such as `CommandParameter="True"` pass a string.
+
+The development build checks stock `x:Static` attributes that name public
+enum members. `CommandParameter="{x:Static local:CheckoutState.Returned}"`
+passes a boxed `CheckoutState` value. A WPF enum can use the default
+presentation namespace, as in `{x:Static Visibility.Hidden}`.
 [Command parameter diagnostic](Diagnostics.md#tx0225)
 
 ### Show a typed validation error

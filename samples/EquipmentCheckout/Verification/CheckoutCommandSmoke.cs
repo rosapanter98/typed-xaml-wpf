@@ -41,6 +41,8 @@ public sealed partial class CommandProbeDraft : ObservableObject
     }
 }
 
+public enum CheckoutFilter { All, Returned }
+
 public sealed partial class CommandProbeModel : ObservableObject
 {
     [ObservableProperty]
@@ -48,6 +50,11 @@ public sealed partial class CommandProbeModel : ObservableObject
 
     [ObservableProperty]
     public partial CommandProbeSelection? Selection { get; set; }
+
+    internal CheckoutFilter Filter { get; private set; }
+
+    [RelayCommand]
+    private void SetFilter(CheckoutFilter filter) => Filter = filter;
 
     public ObservableCollection<CommandProbeDraft?> RecentDrafts { get; } = [null];
     public ObservableCollection<CommandProbeSelection?> RecentSelections { get; } = [null];
@@ -217,6 +224,11 @@ internal static class CheckoutCommandSmoke
             ?? throw new InvalidOperationException("The shortcut input requires a presentation source.");
 
         CheckTarget(first, selection);
+        var filterShortcut = FindShortcut(Key.F7);
+        Require(filterShortcut.CommandParameter is CheckoutFilter.Returned && PressShortcut(filterShortcut) &&
+                model.Filter == CheckoutFilter.Returned,
+            "The WPF shortcut must pass the boxed x:Static enum to the generated Toolkit command.");
+
         Require(PressShortcut(shortcut) && first.Submitted is [var submitted] && ReferenceEquals(selection, submitted),
             "The WPF key binding invokes the active draft with the exact selection.");
 

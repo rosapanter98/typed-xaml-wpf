@@ -17,6 +17,7 @@
   <UserControl.InputBindings>
     <KeyBinding Key="F9" Command="{Binding Draft.SubmitCommand}" CommandParameter="{Binding Selection}" />
     <KeyBinding Key="F8" Command="{Binding ShortcutDraft.SubmitCommand, ElementName=ShortcutInput}" CommandParameter="{Binding Selection}" />
+    <KeyBinding Key="F7" Command="{Binding SetFilterCommand}" CommandParameter="{x:Static local:CheckoutFilter.Returned}" />
   </UserControl.InputBindings>
   <StackPanel>
     <local:CheckoutShortcutInput x:Name="ShortcutInput" />

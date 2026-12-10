@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using Microsoft.CodeAnalysis;
@@ -6,6 +7,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Binding;
+using XamlToCSharpGenerator.WPF.Framework;
 
 namespace XamlToCSharpGenerator.WPF.Native;
 
@@ -97,19 +99,32 @@ internal static class WpfNativeCommandParameterValidation
             var raw = parameter!.Value.Trim();
             if (raw.StartsWith("{", StringComparison.Ordinal) && !raw.StartsWith("{}", StringComparison.Ordinal))
             {
-                if (Parser.TryParseMarkupExtension(raw, out var markup) && markup.Arguments.IsEmpty &&
-                    WpfMarkupExtensionSemantics.Classify(markup.Name, context) == XamlMarkupExtensionKind.Null)
+                var kind = Parser.TryParseMarkupExtension(raw, out var markup)
+                    ? WpfMarkupExtensionSemantics.Classify(markup.Name, context)
+                    : XamlMarkupExtensionKind.Unknown;
+                if (kind == XamlMarkupExtensionKind.Null && markup.Arguments.IsEmpty)
                 {
                     ValidateNull();
                     return;
                 }
-                if (capture.ParameterValue is not { } parameterValue) return;
-                // Serial probes can resolve the command and parameter in different compilations.
-                if (!ReferenceEquals(compilation, parameterValue.Compilation) &&
-                    !WpfValidationTargetTypes.TryMap(expected, compilation, parameterValue.Compilation, out expected))
-                    return;
-                compilation = parameterValue.Compilation;
-                actual = parameterValue.Type;
+                if (kind == XamlMarkupExtensionKind.Static && parameter.Value[0] == '{' &&
+                    ResolveStaticEnumType(markup, parameter, context) is { } enumType)
+                {
+                    actual = enumType;
+                    if (!ReferenceEquals(context.Compilation, compilation) &&
+                        !WpfValidationTargetTypes.TryMap(actual, context.Compilation, compilation, out actual))
+                        return;
+                }
+                else
+                {
+                    if (capture.ParameterValue is not { } parameterValue) return;
+                    // Serial probes can resolve the command and parameter in different compilations.
+                    if (!ReferenceEquals(compilation, parameterValue.Compilation) &&
+                        !WpfValidationTargetTypes.TryMap(expected, compilation, parameterValue.Compilation, out expected))
+                        return;
+                    compilation = parameterValue.Compilation;
+                    actual = parameterValue.Type;
+                }
             }
             else
             {
@@ -132,6 +147,41 @@ internal static class WpfNativeCommandParameterValidation
             "CommandParameter of type " + parameterType + " cannot be passed to a command expecting '" +
             expected.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) + "'.",
             context.Document.FilePath, parameterLine, parameterColumn, true));
+    }
+
+    private static INamedTypeSymbol? ResolveStaticEnumType(MarkupExtensionInfo markup,
+        XamlPropertyAssignment parameter, BindingContext context)
+    {
+        if (markup.Arguments.Length != 1) return null;
+        var member = markup.Arguments[0];
+        if ((member.IsNamed && member.Name != "Member") ||
+            !XamlTokenSplitSemantics.TrySplitAtFirstSeparator(
+                XamlQuotedValueSemantics.TrimAndUnquote(member.Value), '.', out var ownerToken, out _) ||
+            !WpfNativeMarkupRewriter.TryResolveTypeQName(ownerToken, context, out var xmlNamespace, out _, out var selected) ||
+            (ownerToken.IndexOf(':') < 0 && xmlNamespace != WpfXmlNamespaces.Presentation) ||
+            selected?.TypeKind != TypeKind.Enum)
+            return null;
+
+        // A failed probe belongs to the usual x:Static/WPF validation.
+        var quiet = new BindingContext(context.Document, context.Compilation, context.XmlnsMap,
+            ImmutableArray.CreateBuilder<DiagnosticInfo>(), context.StrictMode, context.CSharpExpressionsEnabled,
+            context.ImplicitCSharpExpressionsEnabled, xmlNamespaces: context.XmlNamespaces);
+        if (!WpfStaticMemberBinder.TryResolveReference(markup, quiet, parameter.Line, parameter.Column, out var owner, out var name) ||
+            !SymbolEqualityComparer.Default.Equals(owner, selected))
+            return null;
+
+        // Require the authored CLR assembly scope even if the static binder found a known WPF type.
+        if (XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(xmlNamespace, out _, out var assembly) &&
+            (string.IsNullOrEmpty(assembly)
+                ? !SymbolEqualityComparer.Default.Equals(owner.ContainingAssembly, context.Compilation.Assembly)
+                : !string.Equals(owner.ContainingAssembly.Name, assembly, StringComparison.OrdinalIgnoreCase)))
+            return null;
+
+        var members = owner.GetMembers(name);
+        return members.Length == 1 &&
+            members[0] is IFieldSymbol { IsStatic: true, HasConstantValue: true, DeclaredAccessibility: Accessibility.Public } field &&
+            SymbolEqualityComparer.Default.Equals(field.Type, owner) &&
+            context.Compilation.IsSymbolAccessibleWithin(field, context.Compilation.Assembly) ? owner : null;
     }
 
     private static ElementParameter? FindLiteralParameterElement(XamlObjectNode node, INamedTypeSymbol target, BindingContext context)

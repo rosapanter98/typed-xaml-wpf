@@ -22,6 +22,10 @@ public sealed class NativeCommandParameterTests
     [InlineData("CheckoutLong", "{tx:Bind Path=Count, Mode=OneTime}", "'int'", "long")]
     [InlineData("Checkout", "42", "'string'", "int")]
     [InlineData("CheckoutFlag", "True", "'string'", "bool")]
+    [InlineData("Checkout", "{x:Static local:CheckoutState.Returned}", "'NativePrepareFixture.CheckoutState'", "int")]
+    [InlineData("Checkout", "{x:Static Orientation.Horizontal}", "'System.Windows.Controls.Orientation'", "int")]
+    [InlineData("Checkout", "{x:Static Visibility.Hidden}", "'System.Windows.Visibility'", "int")]
+    [InlineData("CheckoutStateCommand", "{x:Static local:OtherState.Returned}", "'NativePrepareFixture.OtherState'", "NativePrepareFixture.CheckoutState")]
     [InlineData("Checkout", "{}{text}", "'string'", "int")]
     [InlineData("Checkout", "{x:Null}", "null", "int")]
     [InlineData("Commands[0]", "42", "'string'", "int")]
@@ -161,6 +165,52 @@ public sealed class NativeCommandParameterTests
     public void Does_not_infer_an_element_contract_for_a_shadowed_Wpf_property()
     {
         Prepare(ParameterElement("Checkout", "<x:Null />", "local:CustomButton")).AssertSuccess(1);
+    }
+
+    [Theory]
+    [InlineData("CheckoutStateCommand", "{x:Static local:CheckoutState.Returned}")]
+    [InlineData("CheckoutStateCommand", "{x:Static Member=local:CheckoutState.Returned}")]
+    [InlineData("CheckoutNullableState", "{x:Static local:CheckoutState.Returned}")]
+    [InlineData("CheckoutObject", "{x:Static local:CheckoutState.Returned}")]
+    [InlineData("CheckoutObject", "{x:Static Visibility.Hidden}")]
+    [InlineData("Checkout", "{x:Static local:CheckoutState.DoesNotExist}")]
+    [InlineData("Checkout", "{x:Static absent:CheckoutState.Returned}")]
+    [InlineData("Checkout", "{x:Static local:CommandParameterValues.CurrentState}")]
+    [InlineData("CheckoutText", " {x:Static local:CheckoutState.Returned}")]
+    [InlineData("CheckoutText", "{}{x:Static local:CheckoutState.Returned}")]
+    public void Preserves_static_enum_markup_or_leaves_it_to_wpf(string command, string parameter)
+    {
+        var fixture = Prepare(Element(command, parameter));
+        fixture.AssertSuccess(1);
+        var button = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml)
+            .Descendants(XName.Get("Button", NativeTestSchema.Presentation)));
+        Assert.Equal(parameter, button.Attribute("CommandParameter")?.Value);
+    }
+
+    [Fact]
+    public void Resolves_the_enum_owner_in_the_button_namespace_scope()
+    {
+        const string markup = """
+            <StackPanel xmlns:state="clr-namespace:NativePrepareFixture">
+              <Border xmlns:state="clr-namespace:OtherCommandTypes">
+                <Button Command="{tx:Bind CheckoutStateCommand}" CommandParameter="{x:Static state:CheckoutState.Returned}" />
+              </Border>
+            </StackPanel>
+            """;
+
+        AssertExplicitMismatch(Prepare(markup), markup,
+            "'OtherCommandTypes.CheckoutState'", "NativePrepareFixture.CheckoutState");
+        Prepare(markup.Replace(" xmlns:state=\"clr-namespace:OtherCommandTypes\"", "", StringComparison.Ordinal))
+            .AssertSuccess(1);
+    }
+
+    [Fact]
+    public void A_shadowed_static_extension_can_supply_a_different_value()
+    {
+        Prepare("""
+            <Button xmlns:x="clr-namespace:OtherCommandTypes"
+                    Command="{tx:Bind Checkout}" CommandParameter="{x:Static local:CheckoutState.Returned}" />
+            """).AssertSuccess(1);
     }
 
     [Fact]
@@ -494,6 +544,8 @@ public sealed class NativeCommandParameterTests
                 public IRelayCommand<bool?> CheckoutNullableFlag => throw new System.NotImplementedException();
                 public IRelayCommand<string> CheckoutText => throw new System.NotImplementedException();
                 public IRelayCommand<object> CheckoutObject => throw new System.NotImplementedException();
+                public IRelayCommand<CheckoutState> CheckoutStateCommand => throw new System.NotImplementedException();
+                public IRelayCommand<CheckoutState?> CheckoutNullableState => throw new System.NotImplementedException();
                 public ICommand UntypedCommand => throw new System.NotImplementedException();
                 public IRelayCommand<CommandModel> CheckoutRow => throw new System.NotImplementedException();
                 public IRelayCommand<int>[] Commands => [Checkout];
@@ -508,6 +560,14 @@ public sealed class NativeCommandParameterTests
                 public int Count => 42;
                 public int? MaybeCount => 42;
                 public object Unknown => 42;
+            }
+
+            public enum CheckoutState { Returned = 1 }
+            public enum OtherState { Returned = 1 }
+
+            public static class CommandParameterValues
+            {
+                public static CheckoutState CurrentState => CheckoutState.Returned;
             }
 
             public class DerivedCommandModel : CommandModel { }
@@ -588,6 +648,16 @@ public sealed class NativeCommandParameterTests
             public class CustomButton : System.Windows.Controls.Button
             {
                 public new string CommandParameter { get; set; } = "";
+            }
+        }
+
+        namespace OtherCommandTypes
+        {
+            public enum CheckoutState { Returned = 1 }
+
+            public sealed class StaticExtension(string member) : System.Windows.Markup.MarkupExtension
+            {
+                public override object ProvideValue(System.IServiceProvider serviceProvider) => member.Length;
             }
         }
         """;

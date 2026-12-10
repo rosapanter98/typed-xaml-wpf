@@ -35,13 +35,10 @@ compiler's error-log slot and an MSBuild import for the scan. A
 project-controlled C# error log or a custom Microsoft Common Targets import
 in the evaluated graph is a conflict.
 
-In the development build of `TypedXaml.Wpf.Tool`, `analyze` also supports
-projects using the active `TypedXaml.Wpf` Native
-package. It reuses the installed analyzer and reports the remaining ordinary
-bindings in the authored XAML. Generated C# such as resource-key classes
-stays available to the build. `migrate` requires a stock WPF project; use the
-[Visual Studio Quick Action](#convert-a-binding-from-visual-studio) to convert a
-binding in an existing Native project.
+In the development build of `TypedXaml.Wpf.Tool`, `analyze` can also scan a
+project that already uses the Native package. It reports ordinary bindings at
+their original XAML locations. Run `migrate` to preview which of those bindings
+the tool can convert in place.
 
 ## Install the tool from a workflow build
 
@@ -86,8 +83,17 @@ target frameworks that include them disagree on the edits or were excluded from
 the build. The check uses projects and frameworks evaluated from the requested
 entry point with the SDK's default build configuration.
 
-Run the migration while the project still builds as stock WPF. After applying,
-reference the 0.2 development package and follow the [development setup](NativeDevelopment.md#try-the-02-development-build).
+For a stock WPF project, apply the edits, then reference `TypedXaml.Wpf` and
+follow the [setup guide](NativeDevelopment.md#try-the-02-development-build).
+
+In a solution already using Native, the development tool converts bindings in
+pages that Native compiles in every project and target framework that includes
+the file. The view must already declare the binding scope and namespace. For
+example, `Text="{Binding Name}"` can become `Text="{tx:Bind Name, Mode=OneWay}"`
+with one edit. Stock pages, opted-out pages, and files that need new scope or
+namespace declarations are skipped. After applying, the tool rebuilds, checks
+that the same targets still compile each edited page, and rolls back on failure.
+
 The tool edits XAML files under the project or solution directory.
 
 ## Convert a binding from Visual Studio

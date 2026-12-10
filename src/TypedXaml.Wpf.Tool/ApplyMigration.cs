@@ -24,9 +24,10 @@ internal static partial class Program
         }
     }
 
-    private static async Task MigrateAsync(string entryPoint, MigrationAnalysis analysis, bool apply, CancellationToken token)
+    private static async Task MigrateAsync(string entryPoint, MigrationAnalysis analysis, bool apply, string scratch, CancellationToken token)
     {
         var root = Path.GetDirectoryName(entryPoint)!;
+        var nativeMigration = analysis.Reports.Any(scan => scan.NativePages is not null);
         var scansByFile = analysis.Reports.SelectMany(scan => scan.Files.Select(file => (file, scan)))
             .ToLookup(item => item.file, item => item.scan, StringComparer.OrdinalIgnoreCase);
         var knownOwners = analysis.KnownSources.ToLookup(source => source.File, StringComparer.OrdinalIgnoreCase);
@@ -48,15 +49,25 @@ internal static partial class Program
             }
 
             var coveringScans = scansByFile[file];
-            if (knownOwners[file].Any(owner => !coveringScans.Any(scan =>
-                string.Equals(scan.Project, owner.Project, StringComparison.OrdinalIgnoreCase) &&
-                (owner.Framework.Length == 0 || scan.Framework == owner.Framework))))
+            if (!HasScannedOwners(knownOwners[file], coveringScans))
             {
                 Console.WriteLine($"Skipping {relative} because an evaluated WPF project or framework that includes it was not scanned.");
                 continue;
             }
+            if (nativeMigration && !coveringScans.All(scan => scan.NativePages?.Contains(file) == true))
+            {
+                Console.WriteLine($"Skipping {relative} because it is not compiled by Native in every consuming project and framework.");
+                continue;
+            }
 
-            var variants = fileFindings.ToLookup(item => item.scan, item => item.finding.Plan!);
+            var variants = fileFindings
+                .Where(item => !nativeMigration || item.finding.Plan!.Edits is [{ OldText.Length: > 0, NewText.Length: > 0 }])
+                .ToLookup(item => item.scan, item => item.finding.Plan!);
+            if (variants.Count == 0)
+            {
+                Console.WriteLine($"Skipping {relative} because its conversions would add a namespace or type scope.");
+                continue;
+            }
             var chosen = MergePlans(variants.First());
             if (coveringScans.Any(scan => !AgreeWith(chosen, variants[scan])))
             {
@@ -77,13 +88,40 @@ internal static partial class Program
                 }
         }
 
-        if (apply)
-            await ApplyMigrationsAsync(migrations, token);
+        if (apply && migrations.Count != 0)
+            await ApplyMigrationsAsync(migrations, token, nativeMigration ? VerifyNativeBuild : null);
         var status = apply ? "Converted" : "Would convert";
         Console.WriteLine($"{status} {bindingCount} binding(s) in {migrations.Count} XAML file(s).");
         if (!apply && migrations.Count > 0)
             Console.WriteLine("Review the source types and use migrate --apply to write these changes.");
+
+        async Task VerifyNativeBuild(Action<PreparedMigration> _, CancellationToken verificationToken)
+        {
+            Console.WriteLine("Building and checking the migrated Native pages.");
+            using var verification = new ToolRun(scratch);
+            var verified = await verification.BuildAndReadAsync(entryPoint, verificationToken);
+            var edited = migrations.Select(migration => migration.File).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var verifiedOwners = verified.KnownSources.ToLookup(owner => owner.File, StringComparer.OrdinalIgnoreCase);
+            var verifiedScans = verified.Reports.SelectMany(scan => scan.Files.Where(edited.Contains).Select(file => (file, scan)))
+                .ToLookup(item => item.file, item => item.scan, StringComparer.OrdinalIgnoreCase);
+            foreach (var file in edited)
+            {
+                var before = scansByFile[file];
+                var after = verifiedScans[file].ToArray();
+                if (!HasScannedOwners(verifiedOwners[file], after) ||
+                    after.Any(scan => scan.NativePages?.Contains(file) != true) ||
+                    !before.Select(OwnerKey).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(after.Select(OwnerKey)))
+                    throw new InvalidDataException($"Native ownership changed for {file}. Reverting the migration edits.");
+            }
+        }
     }
+
+    private static string OwnerKey(ProjectScan scan) => scan.Project + "|" + scan.Framework;
+
+    private static bool HasScannedOwners(IEnumerable<ProjectFile> owners, IEnumerable<ProjectScan> coveringScans) =>
+        owners.All(owner => coveringScans.Any(scan =>
+            string.Equals(scan.Project, owner.Project, StringComparison.OrdinalIgnoreCase) &&
+            (owner.Framework.Length == 0 || scan.Framework == owner.Framework)));
 
     private static string FormatPreview(string text) => text.Trim().Replace("\r", "\\r").Replace("\n", "\\n");
 

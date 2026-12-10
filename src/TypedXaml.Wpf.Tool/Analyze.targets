@@ -13,13 +13,14 @@
     <ItemGroup>
       <_TypedXamlMigrationExistingAnalyzer Include="@(Analyzer->WithMetadataValue('Filename', 'XamlToCSharpGenerator.Generator.WPF'))" />
     </ItemGroup>
+    <PropertyGroup>
+      <_TypedXamlMigrationBackend>Stock</_TypedXamlMigrationBackend>
+    </PropertyGroup>
     <PropertyGroup Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(_TypedXamlPackagedWpf)' == 'true'">
       <_TypedXamlInstalledNative>true</_TypedXamlInstalledNative>
+      <_TypedXamlMigrationBackend>Native</_TypedXamlMigrationBackend>
       <_TypedXamlMigrationNativeAnalyzer>$([MSBuild]::NormalizePath('$(_WxsgPackagedTaskAssembly)', '..\..\..\..\tools\netstandard2.0\XamlToCSharpGenerator.Generator.WPF.dll'))</_TypedXamlMigrationNativeAnalyzer>
     </PropertyGroup>
-    <Error Condition="('$(_TypedXamlInstalledNative)' == 'true' or '@(_TypedXamlMigrationExistingAnalyzer)' != '')
-                      and '$(TypedXamlMigrationAllowNative)' != 'true'"
-           Text="Migration edits require a stock WPF project. Use analyze to report ordinary bindings in a TypedXaml.Wpf Native project." />
     <Error Condition="'@(_TypedXamlMigrationExistingAnalyzer)' != '' and '$(_TypedXamlInstalledNative)' != 'true'"
            Text="This project imports an unsupported Typed XAML analyzer. Analysis requires stock WPF or an active TypedXaml.Wpf Native package." />
     <Error Condition="'$(_TypedXamlInstalledNative)' == 'true' and
@@ -70,6 +71,15 @@
       <AdditionalFiles Include="$(_TypedXamlMigrationRoot)scan-input.txt" />
     </ItemGroup>
     <WriteLinesToFile File="$(_TypedXamlMigrationScanFile).scan"
-                      Lines="$([MSBuild]::Escape($(MSBuildProjectFullPath)));$(TargetFramework);@(_TypedXamlMigrationInput->Distinct()->Count())" />
+                      Lines="$([MSBuild]::Escape($(MSBuildProjectFullPath)));$(TargetFramework);@(_TypedXamlMigrationInput->Distinct()->Count());$(_TypedXamlMigrationBackend)" />
+  </Target>
+
+  <!-- Use the actual successful preparation's originals. A compiled project
+       can still have stock Pages, including per-framework opt-outs. -->
+  <Target Name="_TypedXamlRecordMigrationOwnership" AfterTargets="_WxsgPrepareNativeXamlCSharp"
+          Condition="'$(_TypedXamlMigrationBackend)' == 'Native' and '$(_TypedXamlMigrationScanFile)' != '' and
+                     '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
+    <WriteLinesToFile File="$(_TypedXamlMigrationScanFile).native" Overwrite="true"
+                      Lines="Native;@(_WxsgNativeSelectedPage->'%(FullPath)')" />
   </Target>
 </Project>

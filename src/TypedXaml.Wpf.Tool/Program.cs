@@ -71,10 +71,10 @@ internal static partial class Program
 
             MigrationAnalysis analysis;
             using (var run = new ToolRun(scratch))
-                analysis = await run.BuildAndReadAsync(input, args[0] == "analyze", cancellation.Token);
+                analysis = await run.BuildAndReadAsync(input, cancellation.Token);
             PrintReport(analysis.Reports);
             if (args[0] == "migrate")
-                await MigrateAsync(input, analysis, apply, cancellation.Token);
+                await MigrateAsync(input, analysis, apply, scratch, cancellation.Token);
             return 0;
         }
         catch (OperationCanceledException)
@@ -153,7 +153,7 @@ internal static partial class Program
     private sealed record BindingFinding(BindingState State, string Message, string File, int Line, int Column,
         EditPlan? Plan);
     private sealed record ProjectScan(string Project, string Framework, IReadOnlySet<string> Files,
-        IReadOnlyList<BindingFinding> Findings)
+        IReadOnlyList<BindingFinding> Findings, IReadOnlySet<string>? NativePages)
     {
         public int XamlFiles => Files.Count;
     }
@@ -175,7 +175,7 @@ internal static partial class Program
             Directory.CreateDirectory(workspace);
         }
 
-        public async Task<MigrationAnalysis> BuildAndReadAsync(string project, bool allowNative, CancellationToken token)
+        public async Task<MigrationAnalysis> BuildAndReadAsync(string project, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if (workspace.Contains(',') || workspace.Contains(';'))
@@ -200,8 +200,7 @@ internal static partial class Program
             {
                 "build", project, "--artifacts-path", Path.Combine(workspace, "build"),
                 "--disable-build-servers", "--verbosity", "quiet", "-nr:false",
-                $"-p:CustomAfterMicrosoftCommonTargets={targets}",
-                allowNative ? "-p:TypedXamlMigrationAllowNative=true" : "-p:TypedXamlMigrationAllowNative=false"
+                $"-p:CustomAfterMicrosoftCommonTargets={targets}"
             })
                 start.ArgumentList.Add(argument);
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the .NET SDK.");
@@ -280,8 +279,9 @@ internal static partial class Program
     private static ProjectScan ReadReport(string receipt)
     {
         var context = File.ReadAllLines(receipt);
-        if (context.Length != 3 || !Path.IsPathFullyQualified(context[0]) || string.IsNullOrWhiteSpace(context[1]) ||
-            !int.TryParse(context[2], NumberStyles.None, CultureInfo.InvariantCulture, out var expectedFiles))
+        if (context.Length != 4 || !Path.IsPathFullyQualified(context[0]) || string.IsNullOrWhiteSpace(context[1]) ||
+            !int.TryParse(context[2], NumberStyles.None, CultureInfo.InvariantCulture, out var expectedFiles) ||
+            context[3] is not ("Native" or "Stock"))
             throw new InvalidDataException("A WPF migration scan did not identify its project and target framework.");
         var reportPath = Path.ChangeExtension(receipt, ".sarif");
         if (!File.Exists(reportPath))
@@ -338,7 +338,22 @@ internal static partial class Program
             findings.Any(finding => !xamlFiles!.Contains(finding.File)) ||
             Enum.GetValues<BindingState>().Any(state => ReadCount(coverage.Groups[state.ToString()].Value) != findings.Count(finding => finding.State == state)))
             throw IncompleteReport(context);
-        return new ProjectScan(context[0], context[1], xamlFiles!, findings);
+        var nativePages = context[3] == "Native" ? ReadNativeMigrationPages(receipt, context, xamlFiles!) : null;
+        return new ProjectScan(context[0], context[1], xamlFiles!, findings, nativePages);
+    }
+
+    private static IReadOnlySet<string> ReadNativeMigrationPages(string receipt, string[] context, IReadOnlySet<string> authoredFiles)
+    {
+        var ownership = Path.ChangeExtension(receipt, ".native");
+        if (!File.Exists(ownership)) return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var lines = File.ReadAllLines(ownership);
+        if (lines is not ["Native", ..] || lines.Skip(1).Any(path => !Path.IsPathFullyQualified(path)))
+            throw IncompleteReport(context);
+        var pages = lines.Skip(1).Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (pages.Count != lines.Length - 1 || !pages.IsSubsetOf(authoredFiles))
+            throw IncompleteReport(context);
+        return pages;
     }
 
     private static EditPlan ReadEditPlan(JsonElement result, string[] context)

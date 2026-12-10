@@ -11,8 +11,9 @@
   `tx:ResourceKeys.Class`. Use them in code-behind or in stock WPF `x:Static` markup.
   Native views can reference these classes through an application-defined XAML namespace.
 - SourceGen reports an unresolved `x:TypeArguments` type at its XAML element (`TX0101`).
-- The migration tool's `analyze` command can find ordinary WPF bindings in projects
-  that already use Native typed views.
+- The migration tool finds ordinary bindings in partially migrated Native projects.
+  It can preview and apply single-binding replacements on pages compiled by Native
+  for every owning target, then rebuilds and checks the edited pages.
 
 - Native checks generic command arguments on stock WPF controls when a named
   element or typed ancestor supplies a statically known command or parameter.

@@ -2,17 +2,29 @@ using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using EquipmentCheckout.Data;
+#if CHECKOUT_INCLUDE_VERIFICATION
 using EquipmentCheckout.Verification;
+#endif
 using EquipmentCheckout.Views;
 
 namespace EquipmentCheckout;
 
 internal static class Program
 {
+    private const string VerificationCommand =
+        "dotnet run -p:CheckoutIncludeVerification=true -- --verify artifacts/checkout-check";
+
     [STAThread]
     private static int Main(string[] args)
     {
-#if CHECKOUT_TYPED_XAML_0_1
+#if !CHECKOUT_INCLUDE_VERIFICATION
+        if (args is [var probe, ..] && probe.StartsWith("--verify", StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine("Verification probes require an opt-in build. From the sample directory, run");
+            Console.Error.WriteLine(VerificationCommand);
+            return 2;
+        }
+#elif CHECKOUT_TYPED_XAML_0_1
         if (args is [var probe, ..] && probe.StartsWith("--verify-", StringComparison.Ordinal))
         {
             Console.Error.WriteLine("This probe requires a local TypedXaml.Wpf 0.2 build. See the sample README.");
@@ -92,18 +104,21 @@ internal static class Program
 
 #endif
 
-        const string usage = "EquipmentCheckout [--stock] | --verify <output-folder>. See the sample README for individual probes.";
+        const string usage = "EquipmentCheckout [--stock] | --verify <output-folder> | --help. See the sample README for individual verification probes.";
         string? verificationOutput = null;
         switch (args)
         {
             case []:
             case ["--stock"]:
                 break;
+#if CHECKOUT_INCLUDE_VERIFICATION
             case ["--verify", var output] when !string.IsNullOrWhiteSpace(output) && !output.StartsWith("--", StringComparison.Ordinal):
                 verificationOutput = Path.GetFullPath(output);
                 break;
+#endif
             case ["--help"]:
                 Console.WriteLine(usage);
+                Console.WriteLine(VerificationCommand);
                 return 0;
             default:
                 Console.Error.WriteLine(usage);
@@ -125,6 +140,7 @@ internal static class Program
                     ? CheckoutRepository.ForSqlite(Path.Combine(verificationOutput ?? LocalDataDirectory(), "checkout.sqlite"))
                     : CheckoutRepository.ForMySql(mySql);
                 await repository.InitializeAsync();
+#if CHECKOUT_INCLUDE_VERIFICATION
                 if (verificationOutput is not null)
                 {
                     await AppSmoke.RunAsync(repository, verificationOutput);
@@ -160,6 +176,7 @@ internal static class Program
                     app.Shutdown(0);
                     return;
                 }
+#endif
 
                 var model = new CheckoutViewModel(repository);
                 await model.LoadAsync();

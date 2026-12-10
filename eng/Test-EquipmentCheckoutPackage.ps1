@@ -67,6 +67,7 @@ New-Item -ItemType Directory -Path $runtime | Out-Null
 
 $settings = @{
     CHECKOUT_MYSQL = ''
+    CheckoutIncludeVerification = ''
     TEMP = (Join-Path $OutputRoot 'tmp')
     TMP = (Join-Path $OutputRoot 'tmp')
     DOTNET_CLI_HOME = (Join-Path $OutputRoot 'cli-home')
@@ -208,7 +209,7 @@ try {
     if ($sdk -notmatch '^11\.\d+\.\d+$') { throw "Expected the sample's .NET 11 SDK, found $sdk." }
 
     $restoreSources = if ($Published) { $nugetOrg } else { '' }
-    $common = @("--artifacts-path", $artifacts, '--disable-build-servers', '--verbosity', 'quiet',
+    $common = @('--disable-build-servers', '--verbosity', 'quiet',
         "-p:RestorePackagesPath=$packages", "-p:RestoreSources=$restoreSources",
         '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=', '-p:RestoreAdditionalProjectSources=',
         '-p:NuGetAudit=false', '-p:UseSharedCompilation=false')
@@ -229,6 +230,29 @@ try {
         $expectExtendedProbes = $true
     }
 
+    if ($Published) {
+        $leanArtifacts = Join-Path $OutputRoot 'lean-artifacts'
+        $leanOptions = @('--artifacts-path', $leanArtifacts) + $common
+        Invoke-CheckoutStep 'lean-restore' (@('restore', $project, '--configfile', $config) + $leanOptions)
+        Invoke-CheckoutStep 'lean-items' @('msbuild', $project, "-p:ArtifactsPath=$leanArtifacts", '-p:Configuration=Release',
+            '-getProperty:CheckoutIncludeVerification', '-getItem:Compile,Page')
+        $leanInputs = Get-Content -LiteralPath (Join-Path $OutputRoot 'lean-items.log') -Raw | ConvertFrom-Json
+        $probeRoot = (Join-Path $sample 'Verification') + [IO.Path]::DirectorySeparatorChar
+        $probeItems = @((@($leanInputs.Items.Compile) + @($leanInputs.Items.Page)) |
+            Where-Object { ([string]$_.FullPath).StartsWith($probeRoot, [StringComparison]::OrdinalIgnoreCase) })
+        if ($leanInputs.Properties.CheckoutIncludeVerification -ieq 'true' -or $probeItems.Count) {
+            throw 'The default checkout project must exclude verification source and markup.'
+        }
+
+        Invoke-CheckoutStep 'lean-build' (@('build', $project, '-c', 'Release', '--no-restore') + $leanOptions)
+        $leanObjects = Join-Path $leanArtifacts 'obj/EquipmentCheckout'
+        $leanStock = Get-ChildItem -LiteralPath $leanObjects -Recurse -File -Filter 'StockEditor.baml' | Select-Object -First 1
+        $leanTyped = Get-ChildItem -LiteralPath $leanObjects -Recurse -File -Filter 'EquipmentCheckout_Views_CompiledEditor.native-bindings.g.cs' |
+            Select-Object -First 1
+        if (!$leanStock -or !$leanTyped) { throw 'The default checkout build must compile both editors.' }
+    }
+
+    $common = @('--artifacts-path', $artifacts, '-p:CheckoutIncludeVerification=true') + $common
     Invoke-CheckoutStep 'restore' (@('restore', $project, '--configfile', $config) + $common)
     $assets = Get-Content -LiteralPath (Join-Path $artifacts 'obj/EquipmentCheckout/project.assets.json') -Raw | ConvertFrom-Json
     if ($assets.libraries.PSObject.Properties.Name -notcontains "$packageId/$version") {
@@ -312,6 +336,7 @@ try {
         AddedToolAssemblies = $toolAssemblies.Count
         ToolingRuntimeDependencies = $toolDependencies.Count
     }
+    if ($Published) { $result.LeanDefaultBuild = $true }
     if ($MySqlHome) { $result.MySql = $mySql }
     $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
     Get-Content -LiteralPath (Join-Path $OutputRoot 'result.json')

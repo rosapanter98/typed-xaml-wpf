@@ -23,8 +23,9 @@ Set-Location samples/EquipmentCheckout
 dotnet run
 ~~~
 
-The demo defaults to the published `TypedXaml.Wpf` 0.2.0 package. A plain
-clone and the .NET 11 SDK are enough to run it.
+The sample consumes the published `TypedXaml.Wpf` 0.2.0 package. Checkout and
+its database providers live in the sample project. A normal build compiles the
+dashboard, both editors, and their shared theme.
 
 The app seeds a local SQLite database on first run at
 `%LOCALAPPDATA%\TypedXaml\EquipmentCheckout\checkout.sqlite`.
@@ -47,13 +48,12 @@ $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'
 
 Set-Location samples/EquipmentCheckout
 dotnet restore --packages $packages -p:CheckoutPackageVersion=$version "-p:CheckoutLocalFeed=$feed"
-dotnet build --no-restore -p:CheckoutPackageVersion=$version
+dotnet build --no-restore -p:CheckoutPackageVersion=$version -p:CheckoutIncludeVerification=true
 dotnet run --no-build -- --verify-grid
 ~~~
 
-Building with the local 0.2 package includes `--verify-grid`,
-`--verify-templates`, `--verify-supplier-columns`, and `--verify-async-supplier`.
-`--verify <folder>` also runs the extended binding probes with this build.
+This build includes the individual grid, template, supplier, and async probes.
+Use `--verify <folder>` to run the checkout workflow and extended binding probes together.
 
 ## Use MySQL
 
@@ -86,7 +86,7 @@ to a scratch folder:
 
 ~~~powershell
 $render = Join-Path (Get-Location).Path 'artifacts/renders'
-dotnet run --no-build -- --verify $render
+dotnet run -p:CheckoutIncludeVerification=true -- --verify $render
 ~~~
 
 The test exercises the checkout workflow in both editors and writes `stock.png` and `compiled.png`.
@@ -98,7 +98,7 @@ to test both SQLite and MySQL using the same build. It starts a disposable serve
 while MySQL holds a row lock, and stops the server when the run ends.
 
 To run popup, keyboard-focus, or text-composition probes on a private Windows
-desktop, build the sample with the local 0.2 package and use
+desktop, build the sample with `-p:CheckoutIncludeVerification=true` and use
 [Test-CheckoutPopups.ps1](eng/Test-CheckoutPopups.ps1). These probes use their
 own test data.
 

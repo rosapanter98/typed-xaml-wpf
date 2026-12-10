@@ -9,6 +9,8 @@
     <WxsgReleaseVersion>0.2.0</WxsgReleaseVersion>
     <CheckoutPackageVersion Condition="'$(CheckoutPackageVersion)' == ''">$(WxsgReleaseVersion)</CheckoutPackageVersion>
     <CheckoutUsesPublishedSettings Condition="'$(CheckoutPackageVersion)' == '0.1.0'">true</CheckoutUsesPublishedSettings>
+    <CheckoutIncludeVerification Condition="'$(CheckoutIncludeVerification)' == ''">false</CheckoutIncludeVerification>
+    <DefineConstants Condition="'$(CheckoutIncludeVerification)' == 'true'">$(DefineConstants);CHECKOUT_INCLUDE_VERIFICATION</DefineConstants>
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
     <RunAnalyzersDuringLiveAnalysis>true</RunAnalyzersDuringLiveAnalysis>
     <RestoreAdditionalProjectSources Condition="'$(CheckoutLocalFeed)' != ''">$(RestoreAdditionalProjectSources);$(CheckoutLocalFeed)</RestoreAdditionalProjectSources>
@@ -30,10 +32,13 @@
     <PackageReference Include="MySql.EntityFrameworkCore" Version="10.0.12" />
     <PackageReference Include="TypedXaml.Wpf" Version="$(CheckoutPackageVersion)" PrivateAssets="all" />
   </ItemGroup>
-  <ItemGroup Condition="'$(CheckoutUsesPublishedSettings)' == 'true'">
-    <Page Update="Views\CompiledEditor.xaml" WpfXsgCompile="true" />
+  <ItemGroup Condition="'$(CheckoutIncludeVerification)' != 'true' or '$(CheckoutUsesPublishedSettings)' == 'true'">
     <Page Remove="Verification\**\*.xaml" />
     <Compile Remove="Verification\**\*.cs" />
-    <Compile Include="Verification\AppSmoke.cs;Verification\BusyWriteSmoke.cs;Verification\HeadlessWindow.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutUsesPublishedSettings)' == 'true'">
+    <Page Update="Views\CompiledEditor.xaml" WpfXsgCompile="true" />
+    <Compile Include="Verification\AppSmoke.cs;Verification\BusyWriteSmoke.cs;Verification\HeadlessWindow.cs"
+             Condition="'$(CheckoutIncludeVerification)' == 'true'" />
   </ItemGroup>
 </Project>

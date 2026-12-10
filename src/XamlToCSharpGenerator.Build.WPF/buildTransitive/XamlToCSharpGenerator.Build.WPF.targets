@@ -348,10 +348,11 @@
          modifying upstream source files. This uses the precompiled WxsgNormalizeXamlForBaml
          task to strip x:Shared and remove assembly=$(AssemblyName) from
          "clr-namespace:...;assembly=X" xmlns values. -->
+    <!-- WPF sets _TargetAssemblyProjectName in both temporary compilation modes. -->
     <!-- Legacy VB/F# preprocessing only. C# defers classless BAML through pending markup. -->
     <Target Name="_WxsgPreprocessClasslessXaml"
             BeforeTargets="MarkupCompilePass1"
-            Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgCSharpMode)' != 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+            Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgCSharpMode)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
 
       <!-- Select Page items that do NOT contain x:Class (classless/theme dictionaries). -->
       <ItemGroup>
@@ -679,7 +680,7 @@
 
   <Target Name="_WxsgPrepareXamlFSharp"
           BeforeTargets="MarkupCompilePass1;CoreCompile"
-          Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgFSharpMode)' == 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgFSharpMode)' == 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <ItemGroup>
       <_WxsgFSharpXaml Include="@(Page)">
         <TargetPath>%(Page.RecursiveDir)%(Page.Filename)%(Page.Extension)</TargetPath>
@@ -720,7 +721,7 @@
   <Target Name="_WxsgSuppressMarkupGeneratedVisualBasicCompile"
           AfterTargets="MarkupCompilePass1"
           BeforeTargets="CoreCompile"
-          Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgVisualBasicMode)' == 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgVisualBasicMode)' == 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <ItemGroup>
       <Compile Remove="@(Compile)"
                Condition="'%(Compile.AutoGen)' == 'True' and ($([System.String]::Copy('%(Compile.Identity)').EndsWith('.g.vb')) or $([System.String]::Copy('%(Compile.Identity)').EndsWith('.g.i.vb')))" />
@@ -729,14 +730,14 @@
 
   <Target Name="_WxsgWarnUnsupportedLanguage"
           BeforeTargets="PrepareForBuild"
-          Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgLanguageSupported)' != 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgLanguageSupported)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <Message Importance="High"
              Text="WXSG target language '$(TypedXamlTargetLanguage)' is not currently supported for project language '$(Language)'. The build will fall back to the default WPF markup compiler." />
   </Target>
 
   <Target Name="_WxsgWarnFSharpGeneratorLimitation"
           BeforeTargets="PrepareForBuild"
-          Condition="'$(TypedXamlEnabled)' == 'true' and '$(Language)' == 'F#' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(Language)' == 'F#' and '$(_TargetAssemblyProjectName)' == ''">
     <Message Importance="High"
              Text="WXSG F# mode uses an MSBuild prototype path (generated .g.fs + loose XAML copy). Roslyn source generators are unavailable in F# compilation." />
   </Target>
@@ -763,8 +764,7 @@
   <Target Name="_WxsgRecoverSourceGenBaml" BeforeTargets="CoreCompile;CoreClean"
           DependsOnTargets="_TypedXamlAcquireIntermediateLease"
           Condition="('$(UseWPF)' == 'true' or '$(_PresentationBuildTasksAssembly)' != '') and '$(DesignTimeBuild)' != 'true' and
-                     '$(SkipCompilerExecution)' != 'true' and '$(IsCrossTargetingBuild)' != 'true' and '$(_TargetAssemblyProjectName)' == '' and
-                     !$(MSBuildProjectName.Contains('_wpftmp'))">
+                     '$(SkipCompilerExecution)' != 'true' and '$(IsCrossTargetingBuild)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <XamlToCSharpGenerator.Build.Tasks.WxsgRecoverBamlPublication Condition="Exists('$(IntermediateOutputPath)wxsg/baml-injection.pending')"
         ProjectFile="$(MSBuildProjectFullPath)" IntermediateDirectory="$(IntermediateOutputPath)"
         IntermediateAssembly="@(IntermediateAssembly)" IntermediateSymbols="@(_DebugSymbolsIntermediatePath)" />
@@ -809,7 +809,7 @@
 
   <Target Name="_TypedXamlCheckBamlRewriteSigning" BeforeTargets="CoreCompile"
           Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and
-            '$(SkipCompilerExecution)' != 'true' and '@(_WxsgPendingMarkupPage)' != '' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+            '$(SkipCompilerExecution)' != 'true' and '@(_WxsgPendingMarkupPage)' != '' and '$(_TargetAssemblyProjectName)' == ''">
     <Error Code="TX0312"
            Condition="('$(SignAssembly)' == 'true' or '$(DelaySign)' == 'true' or '$(PublicSign)' == 'true') and
                       ('$(KeyOriginatorFile)' == '' or '$(KeyContainerName)' != '')"
@@ -822,7 +822,7 @@
   <Target Name="_WxsgBamlBypass" AfterTargets="CoreCompile"
           Inputs="$(IntermediateOutputPath)$(TargetFileName);$(IntermediateOutputPath)wxsg/pending-markup.lref;@(_WxsgPendingMarkupPage);@(ReferencePath);$(MSBuildAllProjects)"
           Outputs="$(IntermediateOutputPath)wxsg/baml-injected.stamp"
-          Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(TypedXamlEnabled)' == 'true' and '$(WpfXsgCSharpMode)' == 'true' and '@(_WxsgPendingMarkupPage)' != '' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(TypedXamlEnabled)' == 'true' and '$(WpfXsgCSharpMode)' == 'true' and '@(_WxsgPendingMarkupPage)' != '' and '$(_TargetAssemblyProjectName)' == ''">
     <Copy SourceFiles="$(IntermediateOutputPath)wxsg/pending-markup.lref" DestinationFiles="$(IntermediateOutputPath)$(AssemblyName)_MarkupCompile.lref" SkipUnchangedFiles="true" />
     <ItemGroup>
       <_WxsgPass2References Include="@(ReferencePath);$(IntermediateOutputPath)$(TargetFileName)" />
@@ -844,7 +844,7 @@
   <Target Name="_TypedXamlRejectLegacySettings"
           BeforeTargets="PrepareForBuild;_WxsgPrepareXamlCSharp;_WxsgSelectNativeXaml"
           Condition="('$(UseWPF)' == 'true' or '$(_PresentationBuildTasksAssembly)' != '') and '$(DesignTimeBuild)' != 'true' and
-            '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == '' and !$(MSBuildProjectName.EndsWith('_wpftmp'))">
+            '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <Error Code="TX0302"
            Condition="'$(WpfXsgEnabled)' != '' or '$(WpfXsgBackend)' != '' or '$(WpfXsgDefaultCompile)' != '' or
                       '$(WpfXsgValidateBindings)' != '' or '$(WpfXsgNativeReadyToRun)' != '' or

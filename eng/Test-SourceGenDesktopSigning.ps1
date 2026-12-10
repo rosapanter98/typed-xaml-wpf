@@ -46,7 +46,11 @@ $feed = Join-Path $OutputRoot 'feed'
 foreach ($path in $source, $temp, $packages, $feed) { [void][IO.Directory]::CreateDirectory($path) }
 Copy-Item -LiteralPath $archive -Destination $feed
 $fixture = Join-Path $PSScriptRoot '../tests/SourceGenDesktopSigningSmoke'
-foreach ($file in 'SourceGenDesktopSigningSmoke.csproj','View.xaml','Palette.xaml','Program.cs','xaml-sourcegen.config.json') {
+# An authored project can use WPF's temporary suffix without being a temporary build.
+$projectName = 'SourceGenDesktopSigningSmoke_wpftmp'
+$project = Join-Path $source "$projectName.csproj"
+Copy-Item -LiteralPath (Join-Path $fixture 'SourceGenDesktopSigningSmoke.csproj') -Destination $project
+foreach ($file in 'View.xaml','Palette.xaml','Program.cs','xaml-sourcegen.config.json') {
     Copy-Item -LiteralPath (Join-Path $fixture $file) -Destination $source
 }
 if ($SdkVersion) {
@@ -212,7 +216,6 @@ $environment = @{
 $previous = @{}
 $privateKey = Join-Path $OutputRoot 'fixture private.snk'
 $publicKey = Join-Path $OutputRoot 'fixture public.snk'
-$project = Join-Path $source 'SourceGenDesktopSigningSmoke.csproj'
 Push-Location -LiteralPath $source
 try {
     foreach ($name in $environment.Keys) {
@@ -220,9 +223,12 @@ try {
         [Environment]::SetEnvironmentVariable($name, $environment[$name], 'Process')
     }
     Invoke-Checked 'desktop' $MSBuildPath @($project, '-nologo', "-p:TargetFramework=$TargetFramework",
-        '-getProperty:MSBuildRuntimeType,MSBuildVersion,NETCoreSdkVersion,TargetFramework')
+        '-getProperty:MSBuildRuntimeType,MSBuildVersion,NETCoreSdkVersion,TargetFramework,MSBuildProjectName,_TargetAssemblyProjectName')
     $hostInfo = (Get-Content -LiteralPath (Join-Path $OutputRoot 'desktop.log') -Raw | ConvertFrom-Json).Properties
     if ($hostInfo.MSBuildRuntimeType -cne 'Full') { throw 'MSBuildPath must point to desktop MSBuild.' }
+    if ($hostInfo.MSBuildProjectName -cne $projectName -or $hostInfo._TargetAssemblyProjectName) {
+        throw 'The signing fixture must be an authored project with the WPF temporary suffix.'
+    }
     if ($hostInfo.TargetFramework -cne $TargetFramework) {
         throw "Desktop MSBuild selected $($hostInfo.TargetFramework), expected $TargetFramework."
     }
@@ -283,7 +289,7 @@ try {
         if (!(Select-String -LiteralPath $buildLog -Pattern 'WxsgInjectBaml: assembly rewritten successfully' -Quiet)) {
             throw "$mode build did not exercise the SourceGen BAML rewrite."
         }
-        $assembly = Join-Path $artifacts "bin/SourceGenDesktopSigningSmoke/release/$targetFile"
+        $assembly = Join-Path $artifacts "bin/$projectName/release/$targetFile"
         if ($isFrameworkApp) {
             $runtimeDlls = @(Get-ChildItem -LiteralPath (Split-Path -Parent $assembly) -Recurse -File -Filter '*.dll')
             $addedRuntimeDlls += $runtimeDlls.Count
@@ -292,7 +298,7 @@ try {
             }
         }
         $identity = [Reflection.AssemblyName]::GetAssemblyName($assembly)
-        $beforeRewrite = Join-Path $artifacts 'obj/SourceGenDesktopSigningSmoke/release/before-baml-rewrite.dll'
+        $beforeRewrite = Join-Path $artifacts "obj/$projectName/release/before-baml-rewrite.dll"
         $original = [Reflection.AssemblyName]::GetAssemblyName($beforeRewrite)
         if ($identity.GetPublicKey().Length -eq 0 -or $original.FullName -cne $identity.FullName -or
             [Convert]::ToHexString($original.GetPublicKey()) -cne [Convert]::ToHexString($identity.GetPublicKey())) {
@@ -319,6 +325,12 @@ try {
         if ($mode -eq 'Full') {
             Invoke-Checked 'Full-signature' $StrongNameTool @('-vf', $assembly)
             Test-InterruptedBamlPublication $assembly $beforeRewrite $options
+            $legacySettingsLog = Join-Path $OutputRoot 'legacy-settings.log'
+            & $MSBuildPath @options '-t:_TypedXamlRejectLegacySettings' '-p:WpfXsgEnabled=true' *> $legacySettingsLog
+            if ($LASTEXITCODE -eq 0 -or
+                !(Select-String -LiteralPath $legacySettingsLog -Pattern 'error TX0302: Replace WpfXsg\* project settings' -Quiet)) {
+                throw 'The authored project did not reject legacy settings.'
+            }
         }
         [pscustomobject]@{
             Mode = $mode; Assembly = $identity.FullName; StrongNameSigned = $signed; RuntimeVerified = $runRuntime
@@ -336,6 +348,7 @@ try {
         MSBuildRuntimeType = $hostInfo.MSBuildRuntimeType
         SdkVersion = $hostInfo.NETCoreSdkVersion
         TargetFramework = $hostInfo.TargetFramework
+        ProjectName = $hostInfo.MSBuildProjectName
         CompilerVersion = $compilerVersion
         PackageVersion = $version
         PackageSHA256 = $hash

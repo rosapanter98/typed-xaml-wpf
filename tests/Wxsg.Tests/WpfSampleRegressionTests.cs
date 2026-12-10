@@ -87,6 +87,20 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
     private const string DefaultSampleFramework = "net10.0-windows";
 
     [Fact]
+    public void VisualBasic_classless_dictionaries_resolve_local_and_external_types_and_preserve_resource_lifetimes()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = GetWxsgRepositoryRoot();
+        var project = Path.Combine(root, "samples", "vb-classless-resources", "VbClasslessResources.vbproj");
+        var restore = RunProcess(root, "dotnet", RestoreArguments(project));
+        Assert.True(restore.ExitCode == 0, restore.Output);
+
+        var run = RunProcess(root, "dotnet", $"run --project \"{project}\" -c Debug --no-restore --disable-build-servers");
+        Assert.True(run.ExitCode == 0, run.Output);
+        Assert.Contains("WXSG-SAMPLE-OK", run.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MultiBinding_ItemsSource_Sample_Builds_And_Uses_DependencyProperty_Binding()
     {
         if (!OperatingSystem.IsWindows())

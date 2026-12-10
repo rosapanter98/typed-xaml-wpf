@@ -344,74 +344,24 @@
   -->
 
 
-  <!-- Normalize classless XAML for BAML: remove assembly=$(AssemblyName) from
-       clr-namespace values that reference the current assembly, and strip
-       x:Shared attributes. This helps MarkupCompilePass1 resolve same-assembly
-       types even when XAML files include an explicit assembly= reference. -->
-
-
-    <!-- Preprocess classless Page XAML (themes/resource dictionaries) before
-         MarkupCompilePass1 so the WPF XAML compiler can resolve same-assembly
-         clr-namespace declarations and BAML generation succeeds without
-         modifying upstream source files. This uses the precompiled WxsgNormalizeXamlForBaml
-         task to strip x:Shared and remove assembly=$(AssemblyName) from
-         "clr-namespace:...;assembly=X" xmlns values. -->
-    <!-- WPF sets _TargetAssemblyProjectName in both temporary compilation modes. -->
-    <!-- Legacy VB/F# preprocessing only. C# defers classless BAML through pending markup. -->
-    <Target Name="_WxsgPreprocessClasslessXaml"
-            BeforeTargets="MarkupCompilePass1"
-            Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgCSharpMode)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
-
-      <!-- Select Page items that do NOT contain x:Class (classless/theme dictionaries). -->
-      <ItemGroup>
-        <_WxsgClasslessToProcess Include="@(Page)"
-          Condition="'%(FullPath)' != '' and $([System.IO.File]::Exists('%(FullPath)')) and !$([System.Text.RegularExpressions.Regex]::IsMatch($([System.IO.File]::ReadAllText('%(FullPath)')), 'x:Class\s*='))" />
-      </ItemGroup>
-
-      <!--
-        Only normalize files whose content would actually change: those containing
-        x:Shared (a BAML-only attribute the raw XAML parser rejects) or an explicit
-        assembly=$(AssemblyName) qualifier on a clr-namespace: URI (which MarkupCompile
-        rejects because it conflicts with the implicit local-assembly context).
-
-        Files that need no change are left as their ORIGINAL Page items.  Replacing an
-        unchanged file with an identical copy would still break the MarkupCompile
-        incremental cache (path mismatch) and trigger the stricter MarkupCompilePass2
-        type-resolution path.  Pass2 is more strict than Pass1: it reports MC3050 as
-        a hard error for any unresolvable type, including forward-references to types
-        from sibling assemblies embedded in a classless ResourceDictionary that WPF
-        accepts at runtime via late-bound BAML loading.
-      -->
-      <ItemGroup>
-        <_WxsgClasslessNeedingNorm Include="@(_WxsgClasslessToProcess)"
-          Condition="'%(FullPath)' != '' and (
-            $([System.IO.File]::ReadAllText('%(FullPath)').Contains('x:Shared')) or
-            $([System.IO.File]::ReadAllText('%(FullPath)').Contains('assembly=$(AssemblyName)'))
-          )" />
-        <_WxsgClasslessUnchanged Include="@(_WxsgClasslessToProcess)"
-          Condition="'%(FullPath)' != '' and
-            !$([System.IO.File]::ReadAllText('%(FullPath)').Contains('x:Shared')) and
-            !$([System.IO.File]::ReadAllText('%(FullPath)').Contains('assembly=$(AssemblyName)'))
-          " />
-      </ItemGroup>
-
-      <Message Importance="Low" Text="WXSG: normalizing classless XAML (x:Shared or assembly= present): %(_WxsgClasslessNeedingNorm.Identity)" />
-      <Message Importance="Low" Text="WXSG: skipping classless XAML normalization (no changes needed): %(_WxsgClasslessUnchanged.Identity)" />
-
-      <XamlToCSharpGenerator.Build.Tasks.WxsgNormalizeXamlForBaml Condition="'@(_WxsgClasslessNeedingNorm)' != ''" InputFiles="@(_WxsgClasslessNeedingNorm)"
-                                 OutputDirectory="$(IntermediateOutputPath)wxsg\stripped"
-                                 ProjectDirectory="$(MSBuildProjectDirectory)"
-                                 AssemblyName="$(AssemblyName)">
-        <Output TaskParameter="NormalizedFiles" ItemName="_WxsgStrippedClassless" />
-      </XamlToCSharpGenerator.Build.Tasks.WxsgNormalizeXamlForBaml>
-
-      <!-- Replace only files that actually needed normalization with their processed
-           copies.  Files in _WxsgClasslessUnchanged keep their original Page entry. -->
-      <ItemGroup>
-        <Page Remove="@(_WxsgClasslessNeedingNorm)" />
-        <Page Include="@(_WxsgStrippedClassless)" />
-      </ItemGroup>
-    </Target>
+  <!-- Legacy VB/F# preprocessing only. The C# backend compiles its pending
+       classless BAML from the original Page. Only changed items need replacement
+       here so WPF can keep its normal incremental paths for unchanged markup. -->
+  <Target Name="_WxsgPreprocessClasslessXaml"
+          BeforeTargets="MarkupCompilePass1"
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgCSharpMode)' != 'true' and '$(_TargetAssemblyProjectName)' == '' and '@(Page)' != ''">
+    <XamlToCSharpGenerator.Build.Tasks.WxsgNormalizeXamlForBaml InputFiles="@(Page)"
+                               OutputDirectory="$(IntermediateOutputPath)wxsg\stripped"
+                               ProjectDirectory="$(MSBuildProjectDirectory)"
+                               AssemblyName="$(AssemblyName)">
+      <Output TaskParameter="OriginalFiles" ItemName="_WxsgOriginalClassless" />
+      <Output TaskParameter="NormalizedFiles" ItemName="_WxsgNormalizedClassless" />
+    </XamlToCSharpGenerator.Build.Tasks.WxsgNormalizeXamlForBaml>
+    <ItemGroup>
+      <Page Remove="@(_WxsgOriginalClassless)" />
+      <Page Include="@(_WxsgNormalizedClassless)" />
+    </ItemGroup>
+  </Target>
 
   <UsingTask TaskName="WxsgGenerateFSharpCode"
              TaskFactory="RoslynCodeTaskFactory"

@@ -5,12 +5,9 @@ bindings path that uses standard WPF XAML compilation, start with the [README](.
 
 ## Enable SourceGen
 
-Reference the package in a C# or Visual Basic WPF project. In the 0.2
-development package, select SourceGen with
-`<TypedXamlBackend>SourceGen</TypedXamlBackend>`. See the
-[WPF feature coverage guide](WpfCompatibility.md) for backend differences.
-
-Use these settings with the 0.2 development package.
+In a C# or Visual Basic WPF project, reference `TypedXaml.Wpf` 0.2.0 and
+select the SourceGen backend in the project file.
+[WPF feature coverage](WpfCompatibility.md)
 
 ```xml
 <PropertyGroup>
@@ -36,11 +33,10 @@ classless resources. Set `TypedXamlAutoMergeClasslessResources` to `true` if
 your app relies on the earlier automatic merge. Set
 `TypedXamlAppendPoweredBy` to `true` if you want the earlier window-title suffix.
 
-The preview's SourceGen regression suite runs on Windows with the .NET
-10.0.4xx SDK. A separate MSBuild toolset needs a Roslyn version compatible
-with the packaged analyzer. Classic .NET Framework WPF and older Visual
-Studio toolsets are outside the preview's CI coverage. Projects using
-`packages.config` get the build imports from the package's `build` assets.
+The SourceGen sample suite runs on Windows with the .NET 10.0.4xx SDK.
+The [desktop MSBuild results](NativeDevelopment.md#development-build-compatibility-and-settings)
+include SDK-style .NET Framework 4.8 projects. Classic projects using
+`packages.config` get the package imports from its `build` directory.
 
 SourceGen's deferred BAML rewrite records when publication starts. If the
 build stops during the rewrite, the next ordinary build recompiles the

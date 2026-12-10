@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Native defers a typed resource lookup to WPF when a merged dictionary can
+  replace the entry in code. Known entries in closer dictionaries still receive
+  compile-time type checks.
+- Visual Basic SourceGen preserves `x:Shared="false"` in compiled resource
+  dictionaries. A reference to `App.Themes` now keeps its assembly name when
+  the application itself is named `App`. Normalized pages retain their XML encoding.
+
 - Native row inference follows stock WPF property lookup. If a runtime subtype
   can hide the collection property, declare the row type on the template or grid,
   or use `tx:Bind` to select the declared property.

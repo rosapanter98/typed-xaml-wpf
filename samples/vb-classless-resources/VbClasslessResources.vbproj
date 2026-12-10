@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\..\src\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.props"
+          Condition="'$(WxsgPackageVersion)' == ''" />
+  <PropertyGroup>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Presentation</AssemblyName>
+    <RootNamespace>PaletteSample</RootNamespace>
+    <StartupObject>PaletteSample.Program</StartupObject>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlBackend>SourceGen</TypedXamlBackend>
+    <TypedXamlTargetLanguage>VisualBasic</TypedXamlTargetLanguage>
+    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(WxsgPackageVersion)' != ''">
+    <PackageReference Include="TypedXaml.Wpf" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+  </ItemGroup>
+  <Import Project="..\..\src\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.targets"
+          Condition="'$(WxsgPackageVersion)' == ''" />
+</Project>

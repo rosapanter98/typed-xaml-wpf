@@ -41,41 +41,25 @@ You can start with one page and keep your WPF bindings, converters, and
 
 ## Quickstart
 
-This quickstart uses the published 0.1.0 package. Use Windows with the .NET
-10.0.4xx or .NET 11 SDK. The Native backend was
-tested with `net8.0-windows`, `net9.0-windows`, `net10.0-windows`, and `net11.0-windows`.
-Your app can target .NET 8 while building with the newer SDK. NuGet reports
-no framework assets because the package ships build tooling and analyzers.
-See the [compatibility guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#tested-compatibility)
-for SourceGen and older SDK details.
+Use Windows with the .NET 8, 9, 10, or 11 SDK. The Native backend is the
+default, discovers typed XAML pages automatically from their markup, and adds
+no app runtime DLL. See the
+[compatibility guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#tested-compatibility)
+for tested SDKs, IDE coverage, and SourceGen details.
 
 ### 1. Create a WPF project and install the packages
 
 ```powershell
 dotnet new wpf -n CheckoutDemo
 Set-Location CheckoutDemo
-dotnet add package TypedXaml.Wpf --version 0.1.0
+dotnet add package TypedXaml.Wpf --version 0.2.0
 dotnet add package CommunityToolkit.Mvvm --version 8.4.2
 ```
 
-### 2. Enable Native for one view
+No `.csproj` edits are required—Native mode automatically detects views that
+use `urn:typed-xaml`.
 
-Add these groups inside the existing `<Project>` element of `CheckoutDemo.csproj`.
-This lets WPF compile and load the view and enables Typed XAML on `MainWindow.xaml` only.
-The package defaults to SourceGen when you enable it without selecting a backend.
-
-```xml
-<PropertyGroup>
-  <WpfXsgEnabled>true</WpfXsgEnabled>
-  <WpfXsgBackend>Native</WpfXsgBackend>
-  <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
-</PropertyGroup>
-<ItemGroup>
-  <Page Update="MainWindow.xaml" WpfXsgCompile="true" />
-</ItemGroup>
-```
-
-### 3. Replace the window and run it
+### 2. Replace the window and run it
 
 Replace `MainWindow.xaml` with the following.
 
@@ -84,10 +68,10 @@ Replace `MainWindow.xaml` with the following.
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:CheckoutDemo"
-        xmlns:tx="urn:wxsg"
-        x:DataType="vm:CheckoutViewModel"
+        xmlns:tx="urn:typed-xaml"
+        tx:Scope.DataType="vm:CheckoutViewModel"
         Title="Typed XAML quickstart" Width="340" Height="180">
-    <StackPanel Margin="16">
+    <StackPanel Margin="16" tx:StackPanel.Spacing="8">
         <TextBox Text="{tx:Bind EditorTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         <TextBlock Text='{tx:Expression ItemCount is > 0 ? "Items ready" : "No items"}' />
         <Button Content="Clear" Command="{tx:Bind ClearCommand}" />
@@ -131,7 +115,7 @@ from “Items ready” to “No items”.
 
 To see the compile-time check, close the window, change `EditorTitle` to
 `EditorTtile` in `MainWindow.xaml`, and run `dotnet build`. Expect
-`WXSG0215` on the binding line. Restore the spelling to build again.
+`TX0215` on the binding line. Restore the spelling to build again.
 
 If you are migrating from LeXtudio's `XamlToCSharpGenerator.Generator.WPF`
 package, replace the original reference with `TypedXaml.Wpf`.
@@ -147,13 +131,12 @@ package, replace the original reference with `TypedXaml.Wpf`.
 
 ## Releases and compatibility
 
-The quickstart above targets the published 0.1.0 package. The 0.2 development
-build uses `urn:typed-xaml`, the `TypedXaml*` MSBuild settings, and `TX*`
-diagnostics. It defaults to Native and discovers typed pages from their markup.
-See the [0.2 development guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#try-the-02-development-build)
-for installation and the SDK and IDE test coverage. The
-[0.2 one-view quickstart](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#start-with-one-typed-view)
-shows the new setup with the .NET 8 SDK.
+`0.2.0` uses `urn:typed-xaml`, `TypedXaml*` MSBuild settings, and `TX*`
+diagnostics, defaults to Native, and discovers typed pages from their markup.
+Upgrading from `0.1.0`? Rename `WpfXsg*` properties, `urn:wxsg`, and `WXSG*`
+suppressions (`TX0302` / `TX0229` flag any remaining legacy settings). See the
+[compatibility guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#tested-compatibility)
+for SDK and IDE coverage.
 
 The 0.x series may change these contracts. Starting with 1.0, patch and minor
 releases preserve the documented XAML syntax, MSBuild settings, diagnostic IDs,

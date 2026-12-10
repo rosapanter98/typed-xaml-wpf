@@ -24,6 +24,8 @@ Module Program
         If sharedBrush.Color <> Colors.Blue OrElse Not Object.ReferenceEquals(sharedBrush, external("Shared")) Then
             Throw New InvalidOperationException("The default shared brush must be reused.")
         End If
+        Dim view As New Screens.ClickView()
+        view.VerifyButtonClick()
         Console.WriteLine("WXSG-SAMPLE-OK")
     End Sub
 End Module

@@ -26,12 +26,16 @@ XAML file. For the most accurate line numbers, put each block in a single
 with preprocessor directives, line numbers after the comment can differ from
 the editor. Columns are relative to the emitted C# line. Diagnostics on named
 fields point to the XAML element that declares the field.
-Visual Basic defaults `TypedXamlInferClassFromPath` to `true`.
+For VB views with code-behind, declare `x:Class` explicitly. Path inference is enabled by default, but an inferred VB partial class can report `TX0819` and leave `InitializeComponent` undefined.
 On SDKs 8.0.100 and 10.0.405, a VB view with `x:Class` and code-behind
 built and ran with the 0.2.0 package using WPF's generated `.g.vb`. The VB
 compiler reported `BC42502` while loading the Typed XAML generator.
-For checking resource sharing and pack URI resolution in VB,
-use the [classless BAML sample](../samples/vb-classless-resources).
+In the development build, the generator loads its C# compiler dependency from
+the active VB toolset. For a class-backed page compiled by WPF, WPF supplies
+`InitializeComponent`, named `WithEvents` fields, and XAML event hookups.
+WPF also supplies the application entry point. The [VB sample](../samples/vb-classless-resources)
+checks a named button with both a XAML `Click` handler and a VB `Handles` clause,
+alongside resource sharing and pack URI resolution.
 
 When migrating from LeXtudio WXSG, use explicit merged dictionaries for
 classless resources. Set `TypedXamlAutoMergeClasslessResources` to `true` if

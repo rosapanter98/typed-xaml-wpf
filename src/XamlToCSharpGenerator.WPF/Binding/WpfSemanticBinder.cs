@@ -92,7 +92,10 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         var buildUri = BuildPackUri(document, compilation);
 
         var viewModel = new ResolvedViewModel(
-            Document: document,
+            // The VB emitter leaves a compiled BAML page's lifecycle and connector with WPF.
+            Document: compilation.Language == LanguageNames.VisualBasic &&
+                WpfVisualBasicCodeEmitter.HasBamlOwner(document, compilation, options.RootNamespace)
+                ? document with { Precompile = false } : document,
             BuildUri: buildUri,
             ClassModifier: document.ClassModifier ?? "public",
             CreateSourceInfo: false,

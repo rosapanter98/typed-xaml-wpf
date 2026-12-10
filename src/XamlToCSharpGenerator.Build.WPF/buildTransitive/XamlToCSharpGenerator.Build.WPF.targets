@@ -305,6 +305,26 @@
     </ItemGroup>
   </Target>
 
+  <!-- VB does not normally load the C# Roslyn assembly our analyzer uses.
+       Register the selected compiler's copy with the analyzer loader only. -->
+  <Target Name="_TypedXamlRegisterVisualBasicAnalyzerDependency"
+          BeforeTargets="CoreCompile"
+          Condition="'$(_TypedXamlSourceGenEnabled)' == 'true' and '$(WpfXsgVisualBasicMode)' == 'true'">
+    <PropertyGroup>
+      <_TypedXamlVbCompilerDirectory>$(RoslynTargetsPath)</_TypedXamlVbCompilerDirectory>
+      <!-- SDK targets keep the compiler in bincore, including desktop MSBuild's binfx wrapper. -->
+      <_TypedXamlVbCoreTargetsDirectory Condition="'$(VisualBasicCoreTargetsPath)' != ''">$([System.IO.Path]::GetDirectoryName('$(VisualBasicCoreTargetsPath)'))</_TypedXamlVbCoreTargetsDirectory>
+      <_TypedXamlVbCompilerDirectory Condition="'$(VbcToolPath)' == '' and '$(_TypedXamlVbCoreTargetsDirectory)' != '' and
+          !Exists('$(_TypedXamlVbCompilerDirectory)/vbc.exe') and !Exists('$(_TypedXamlVbCompilerDirectory)/vbc.dll') and
+          Exists('$(_TypedXamlVbCoreTargetsDirectory)/bincore/vbc.dll')">$(_TypedXamlVbCoreTargetsDirectory)/bincore</_TypedXamlVbCompilerDirectory>
+      <_TypedXamlVbCompilerDirectory Condition="'$(VbcToolPath)' != ''">$(VbcToolPath)</_TypedXamlVbCompilerDirectory>
+      <_TypedXamlVbCSharpAssembly Condition="'$(_TypedXamlVbCompilerDirectory)' != ''">$([MSBuild]::NormalizePath('$(_TypedXamlVbCompilerDirectory)', 'Microsoft.CodeAnalysis.CSharp.dll'))</_TypedXamlVbCSharpAssembly>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_TypedXamlVbCSharpAssembly)' != '' and Exists('$(_TypedXamlVbCSharpAssembly)')">
+      <Analyzer Include="$(_TypedXamlVbCSharpAssembly)" Exclude="@(Analyzer)" />
+    </ItemGroup>
+  </Target>
+
   <Target Name="_WxsgPrepareXamlVisualBasic"
           BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun"
       Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgVisualBasicMode)' == 'true'">
@@ -673,16 +693,6 @@
                DesignTime="True"
                Visible="False" />
       <Compile Include="@(_WxsgUserCompile)" />
-    </ItemGroup>
-  </Target>
-
-  <Target Name="_WxsgSuppressMarkupGeneratedVisualBasicCompile"
-          AfterTargets="MarkupCompilePass1"
-          BeforeTargets="CoreCompile"
-          Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgVisualBasicMode)' == 'true' and '$(_TargetAssemblyProjectName)' == ''">
-    <ItemGroup>
-      <Compile Remove="@(Compile)"
-               Condition="'%(Compile.AutoGen)' == 'True' and ($([System.String]::Copy('%(Compile.Identity)').EndsWith('.g.vb')) or $([System.String]::Copy('%(Compile.Identity)').EndsWith('.g.i.vb')))" />
     </ItemGroup>
   </Target>
 

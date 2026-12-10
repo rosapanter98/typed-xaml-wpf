@@ -199,6 +199,10 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
 
         foreach (var child in node.ChildObjects)
         {
+            // The enricher supplies x:Code to the partial class emitter.
+            if (isDocumentRoot && context.Document.IsClassBacked &&
+                child.XmlNamespace == Framework.WpfXmlNamespaces.Xaml && child.XmlTypeName == "Code")
+                continue;
             children.Add(BindObjectNode(child, context));
         }
 

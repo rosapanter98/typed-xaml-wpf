@@ -486,6 +486,25 @@ public sealed class WpfXamlInputFailureTests
     }
 
     [Fact]
+    public void A_class_backed_SourceGen_view_can_call_an_inline_member_and_keep_its_real_content()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <x:Code><![CDATA[public string ReadLabel() => Label.Text;]]></x:Code>
+            <TextBlock x:Name="Label" Text="Ready" />
+            """, dataType: null);
+        var input = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
+        CreateDriver(fixture.Compilation, [input], new OptionsProvider(native: false))
+            .RunGeneratorsAndUpdateCompilation(fixture.Compilation, out var output, out var diagnostics,
+                TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Id == "TX0101" ||
+            diagnostic.Severity == DiagnosticSeverity.Error);
+        using var image = new MemoryStream();
+        Assert.True(output.Emit(image, cancellationToken: TestContext.Current.CancellationToken).Success);
+        Assert.Single(output.GetTypeByMetadataName("NativePrepareFixture.View")!.GetMembers("ReadLabel"));
+    }
+
+    [Fact]
     public void SourceGen_reports_the_retired_namespace_at_the_authored_declaration()
     {
         const string markup = """<TextBlock xmlns:legacy="urn:wxsg" Text="{legacy:Bind Name}" />""";

@@ -22,9 +22,6 @@
     <WpfXsgValidateBindings>true</WpfXsgValidateBindings>
   </PropertyGroup>
   <PropertyGroup Condition="'$(CheckoutUsesPublishedSettings)' != 'true'">
-    <TypedXamlEnabled>true</TypedXamlEnabled>
-    <TypedXamlBackend>Native</TypedXamlBackend>
-    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
     <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
   </PropertyGroup>
   <ItemGroup>
@@ -38,44 +35,5 @@
     <Page Remove="Verification\**\*.xaml" />
     <Compile Remove="Verification\**\*.cs" />
     <Compile Include="Verification\AppSmoke.cs;Verification\BusyWriteSmoke.cs;Verification\HeadlessWindow.cs" />
-  </ItemGroup>
-  <ItemGroup Condition="'$(CheckoutUsesPublishedSettings)' != 'true'">
-    <_CheckoutCompiledPage Include="Views\CompiledEditor.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledProbes.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledGridProbes.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledCheckoutGridView.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledSupplierGrid.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledTemplateProbes.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledCards.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledPopupProbes.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledFocusProbes.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledTriggerProbes.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledStyleBindingProbes.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledStyleTriggerResources.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledDataTemplateTriggerProbe.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledDataTemplateTriggerResources.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledControlTemplateTriggerProbe.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledControlTemplateTriggerResources.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledQuantityRangeProbes.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledDelayedCompositionProbes.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledJournalPage.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledDraftTabs.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledCheckoutTree.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledCheckoutTreeGroups.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledDesignerProbe.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledCommandProbe.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledDraftStatusResources.xaml" />
-    <_CheckoutCompiledPage Include="Verification\AlternateTheme\CompiledDraftStatusResources.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledDraftCollectionView.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledMergedDraftResources.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledAllocationProbe.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledAllocationGrid.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledCaptureProbe.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledDefaultProbe.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledDistanceProbe.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledDistanceTemplates.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledMultiProbe.xaml" />
-    <_CheckoutCompiledPage Include="Verification\CompiledAsyncSupplierProbe.xaml" />
-    <Page Update="@(_CheckoutCompiledPage)" TypedXamlCompile="true" />
   </ItemGroup>
 </Project>

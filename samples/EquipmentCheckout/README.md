@@ -11,9 +11,7 @@ The app opens the Typed XAML editor by default. Use `--stock` to open the stock 
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
-[XamlNamespaces.cs](XamlNamespaces.cs) maps `tx` for the package version used by
-the sample. Selected views share the same binding markup with the published
-0.1.0 package and a local 0.2 development package.
+The sample uses TypedXaml.Wpf 0.2.0 from NuGet. The package discovers typed views from their XAML. You can add a typed view without editing the project file. The stock editor still builds with ordinary WPF. [XamlNamespaces.cs](XamlNamespaces.cs) defines the shared XAML prefixes.
 
 ## Run the demo
 

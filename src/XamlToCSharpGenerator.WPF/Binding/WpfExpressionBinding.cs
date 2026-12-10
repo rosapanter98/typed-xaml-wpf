@@ -38,8 +38,8 @@ internal static class WpfExpressionBinding
             {
                 var literalTargetType = provenTargetType ?? (targetOwner is not null && targetProperty is not null
                     ? WpfBindingLiteral.ResolveTargetType(targetOwner, targetProperty, context) : null);
-                failure = options.Fallback?.Validate("FallbackValue", literalTargetType) ??
-                    options.TargetNullValue?.Validate("TargetNullValue", literalTargetType);
+                failure = options.Fallback?.Validate("FallbackValue", literalTargetType, context.Compilation) ??
+                    options.TargetNullValue?.Validate("TargetNullValue", literalTargetType, context.Compilation);
             }
             if (failure is not null)
             {

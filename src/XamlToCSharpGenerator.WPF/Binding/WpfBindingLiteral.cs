@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using XamlToCSharpGenerator.WPF.Emission;
 
@@ -10,7 +11,7 @@ internal readonly record struct WpfBindingLiteral(string? Value)
 {
     internal string Expression => Value is null ? "null" : CodeGenUtilities.EscapeStringLiteral(Value);
 
-    internal string? Validate(string option, ITypeSymbol? targetType)
+    internal string? Validate(string option, ITypeSymbol? targetType, Compilation compilation)
     {
         if (targetType is null) return null;
 
@@ -44,6 +45,13 @@ internal readonly record struct WpfBindingLiteral(string? Value)
             SpecialType.System_Single => new SingleConverter(),
             SpecialType.System_Double => new DoubleConverter(),
             SpecialType.System_Decimal => new DecimalConverter(),
+            // WPF converts replacements with invariant culture. A date without a year
+            // can change validity between compilation and use (for example, February 29).
+            SpecialType.System_DateTime when Regex.IsMatch(Value.Trim(), @"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z") =>
+                new DateTimeConverter(),
+            _ when targetType.Name == "Guid" && SymbolEqualityComparer.Default.Equals(targetType,
+                compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly.GetTypeByMetadataName("System.Guid")) =>
+                new GuidConverter(),
             _ => null
         };
         if (converter is null) return null;

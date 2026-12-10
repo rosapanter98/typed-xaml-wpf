@@ -412,7 +412,7 @@ internal static class WpfCompiledBinding
                     var kind = WpfMarkupExtensionSemantics.Classify(nested.Name, context);
                     if (kind == XamlMarkupExtensionKind.Null && nested.Arguments.IsEmpty)
                     {
-                        if (isFallbackOption) failure ??= new WpfBindingLiteral(null).Validate(name, fallbackTarget);
+                        if (isFallbackOption) failure ??= new WpfBindingLiteral(null).Validate(name, fallbackTarget, context.Compilation);
                         options.Add(name + " = null");
                         continue;
                     }
@@ -432,7 +432,7 @@ internal static class WpfCompiledBinding
             }
             if (name == "Converter")
             { failure ??= "Converter requires StaticResource, x:Static, or x:Null."; continue; }
-            if (isFallbackOption) failure ??= new WpfBindingLiteral(value).Validate(name, fallbackTarget);
+            if (isFallbackOption) failure ??= new WpfBindingLiteral(value).Validate(name, fallbackTarget, context.Compilation);
             var literal = CodeGenUtilities.EscapeStringLiteral(value);
             var optionExpression = name == "ConverterCulture"
                 ? "global::System.Globalization.CultureInfo.GetCultureInfoByIetfLanguageTag(" + literal + ")"

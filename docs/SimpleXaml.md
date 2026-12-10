@@ -648,8 +648,12 @@ missing receiver produces null, so the binding shows `Unnamed`. WPF applies
 an explicit expression `StringFormat` before it considers `TargetNullValue`.
 
 The compiler checks literal replacements when it can prove the target
-dependency-property type and the conversion uses a known primitive or an
-enum without a custom converter. WPF converts values at runtime and handles custom
+dependency-property type and the conversion uses a known primitive, a
+`Guid`, or an enum without a custom converter. On `DateTime` and nullable
+`DateTime` targets it checks fully specified dates written as `yyyy-MM-dd`.
+For example, `2028-02-29` is valid and `2026-02-29` produces a diagnostic.
+Other date spellings pass through to WPF, including yearless dates whose
+validity can change between build and use. WPF converts values at runtime and handles custom
 converters, dynamic targets, and dependency-property validation rules.
 Runtime traces identify the authored XAML attribute when a generated CLR
 getter or expression evaluator fails. Stock WPF paths use WPF's own binding

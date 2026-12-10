@@ -84,4 +84,107 @@ public sealed class NativeBindingLiteralTests
         Assert.Contains("FallbackValue", error.Message, StringComparison.Ordinal);
         Assert.Contains("'int'", error.Message, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("local:IdentifierBox", "Identifier", "wx:Bind Id, Mode=OneWay", "FallbackValue", "not-a-guid", "TX0215", "Guid")]
+    [InlineData("local:IdentifierBox", "OptionalIdentifier", "wx:Expression Id", "TargetNullValue", "broken", "TX0201", "Guid")]
+    [InlineData("DatePicker", "SelectedDate", "wx:Bind Day, Mode=OneWay", "FallbackValue", "2026-02-29", "TX0215", "DateTime")]
+    [InlineData("Calendar", "DisplayDate", "wx:Expression Day", "TargetNullValue", "2028-02-30", "TX0201", "DateTime")]
+    public void Invalid_identifiers_and_fully_specified_dates_report_the_target(string control, string property,
+        string binding, string option, string literal, string id, string targetType)
+    {
+        var fixture = PrepareLiteral(control, property, binding, option, literal);
+        fixture.AssertFailure(id);
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Equal(2, diagnostic.Line);
+        Assert.Contains(option, diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains(targetType, diagnostic.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("local:IdentifierBox", "Identifier", "wx:Bind Id, Mode=OneWay", "FallbackValue", "F73CFCDE13DC450EB49982BE2B1114C9")]
+    [InlineData("local:IdentifierBox", "OptionalIdentifier", "wx:Expression Id", "TargetNullValue", "f73cfcde-13dc-450e-b499-82be2b1114c9")]
+    [InlineData("DatePicker", "SelectedDate", "wx:Bind Day, Mode=OneWay", "FallbackValue", "2028-02-29")]
+    [InlineData("Calendar", "DisplayDate", "wx:Expression Day", "TargetNullValue", "February 29")]
+    [InlineData("DatePicker", "SelectedDate", "wx:Bind Day, Mode=OneWay", "FallbackValue", "not-a-date")]
+    public void Accepted_and_deferred_replacements_preserve_the_authored_text(string control, string property,
+        string binding, string option, string literal)
+    {
+        var fixture = PrepareLiteral(control, property, binding, option, literal);
+        fixture.AssertSuccess(1);
+        Assert.Contains(option + " = \"" + literal + "\"", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("{x:Null}", "null")]
+    [InlineData("\"\"", "\"\"")]
+    public void Nullable_identifier_preserves_null_and_empty_replacements(string literal, string emitted)
+    {
+        var fixture = PrepareLiteral("local:IdentifierBox", "OptionalIdentifier", "wx:Bind Id, Mode=OneWay",
+            "TargetNullValue", literal);
+        fixture.AssertSuccess(1);
+        Assert.Contains("TargetNullValue = " + emitted, fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Application_type_named_System_Guid_keeps_its_own_conversion()
+    {
+        var fixture = NativeTestSchema.Prepare(
+            """<local:IdentifierBox Identifier="{wx:Bind Id, Mode=OneWay, FallbackValue=application-format}" />""",
+            dataType: "local:LiteralModel", extraSource: LiteralTypes + "\nnamespace System { public struct Guid { } }");
+        fixture.AssertSuccess(1);
+        Assert.Contains("FallbackValue = \"application-format\"", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Referenced_control_named_DatePicker_does_not_borrow_WPF_registration_metadata()
+    {
+        var reference = NativeTestSchema.ControlReference("ExternalDateControls", """
+            namespace System.Windows.Controls
+            {
+                public sealed class DatePicker : FrameworkElement
+                {
+                    public static readonly DependencyProperty SelectedDateProperty =
+                        DependencyProperty.Register(nameof(SelectedDate), typeof(object), typeof(DatePicker));
+
+                    public System.DateTime SelectedDate
+                    {
+                        get => (System.DateTime)GetValue(SelectedDateProperty);
+                        set => SetValue(SelectedDateProperty, value);
+                    }
+                }
+            }
+            """);
+        var fixture = NativeTestSchema.Prepare(
+            """<ext:DatePicker SelectedDate="{wx:Bind Day, Mode=OneWay, FallbackValue=2026-02-29}" />""",
+            dataType: "local:LiteralModel", declarations: """xmlns:ext="clr-namespace:System.Windows.Controls;assembly=ExternalDateControls" """,
+            extraSource: LiteralTypes, reference: reference);
+        fixture.AssertSuccess(1);
+    }
+
+    private static NativeFixture PrepareLiteral(string control, string property, string binding, string option, string literal) =>
+        NativeTestSchema.Prepare($"<{control} {property}='{{{binding}, {option}={literal}}}' />",
+            dataType: "local:LiteralModel", extraSource: LiteralTypes);
+
+    private const string LiteralTypes = """
+        namespace NativePrepareFixture
+        {
+            public sealed class LiteralModel : Model
+            {
+                public System.Guid Id => default;
+                public System.DateTime Day => default;
+            }
+
+            public sealed class IdentifierBox : System.Windows.FrameworkElement
+            {
+                public static readonly System.Windows.DependencyProperty IdentifierProperty =
+                    System.Windows.DependencyProperty.Register(nameof(Identifier), typeof(System.Guid), typeof(IdentifierBox));
+                public System.Guid Identifier { get => (System.Guid)GetValue(IdentifierProperty); set => SetValue(IdentifierProperty, value); }
+
+                public static readonly System.Windows.DependencyProperty OptionalIdentifierProperty =
+                    System.Windows.DependencyProperty.Register(nameof(OptionalIdentifier), typeof(System.Guid?), typeof(IdentifierBox));
+                public System.Guid? OptionalIdentifier { get => (System.Guid?)GetValue(OptionalIdentifierProperty); set => SetValue(OptionalIdentifierProperty, value); }
+            }
+        }
+        """;
 }

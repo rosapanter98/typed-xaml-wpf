@@ -132,7 +132,7 @@ internal static class WpfDependencyPropertyRegistrationResolver
         {
             var owner = field.ContainingType;
             if (!Same(field.Type, dependencyProperty) || field.DeclaredAccessibility != Accessibility.Public ||
-                !IsCanonicalMetadataOwner(owner) ||
+                !IsCanonicalMetadataOwner(field) ||
                 !field.Name.EndsWith("Property", StringComparison.Ordinal) || field.Name.Length == "Property".Length)
                 return Unsupported("Custom or noncanonical metadata registrations cannot be proven from CLR wrapper names.", out registration, out reason);
             var name = field.Name.Substring(0, field.Name.Length - "Property".Length);
@@ -157,10 +157,22 @@ internal static class WpfDependencyPropertyRegistrationResolver
             return true;
         }
 
-        private bool IsCanonicalMetadataOwner(INamedTypeSymbol owner)
+        private bool IsCanonicalMetadataOwner(IFieldSymbol field)
         {
+            var owner = field.ContainingType;
             if (WpfKnownTypeResolver.TryResolve(owner.ContainingNamespace.ToDisplayString(), owner.MetadataName,
                     compilation, out var knownOwner) && Same(owner, knownOwner)) return true;
+            // DatePicker and Calendar also have stock registrations outside the BAML known-type table.
+            if (owner.ContainingNamespace.ToDisplayString() == "System.Windows.Controls" &&
+                owner.MetadataName is "DatePicker" or "Calendar" &&
+                field.Name is "SelectedDateProperty" or "DisplayDateProperty" or "DisplayDateStartProperty" or "DisplayDateEndProperty" &&
+                WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement", compilation, out var frameworkElement) &&
+                frameworkElement is not null)
+            {
+                var controlName = "System.Windows.Controls." + owner.MetadataName;
+                var assembly = frameworkElement.ContainingAssembly;
+                return Same(owner, assembly.GetTypeByMetadataName(controlName) ?? assembly.ResolveForwardedType(controlName));
+            }
             // AutomationProperties is outside the BAML known-type table. Anchor
             // its metadata to WPF's UIElement assembly, without changing QName lookup.
             const string metadataName = "System.Windows.Automation.AutomationProperties";

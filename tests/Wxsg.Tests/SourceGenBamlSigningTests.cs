@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -7,7 +6,6 @@ using System.Reflection.PortableExecutable;
 using System.Resources;
 using System.Security.Cryptography;
 using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -141,31 +139,7 @@ public sealed class SourceGenBamlSigningTests
                     new XAttribute("StrongNameKeyFile", keyPath), new XAttribute("DelaySign", delaySign),
                     new XAttribute("PublicSign", publicSign)))).Save(projectPath);
 
-        var startup = new ProcessStartInfo("dotnet")
-        {
-            WorkingDirectory = directory,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        foreach (var argument in new[] { "msbuild", projectPath, "-nologo", "-nodeReuse:false", "-target:Inject", "-verbosity:normal" })
-            startup.ArgumentList.Add(argument);
-        using var process = Process.Start(startup)!;
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
-        try
-        {
-            await process.WaitForExitAsync(timeout.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync();
-            throw;
-        }
-        return (process.ExitCode, await stdout + await stderr);
+        return await BuildTaskTestHost.Run(projectPath, "Inject");
     }
 
     private static void VerifySignature(PEHeaders headers, byte[] image, byte[] signature, RSA key)

@@ -486,6 +486,15 @@ on the runtime object, where a derived type can hide a property with a different
 collection. Use `{tx:Bind}` when the declared path is the intended source, or
 declare the row type if every runtime collection supplies that type.
 
+A collection can also be the DataContext. In the development build, if the
+declared type is a sealed `CheckoutGroup : ObservableCollection<CheckoutRow>`,
+`<ListBox ItemsSource="{Binding}">` gives its inline item template the
+`CheckoutRow` type. The template can use `{tx:Bind Equipment}` directly.
+This form supports sealed subclasses of `ObservableCollection<T>` and `List<T>`
+with their inherited item access. If a collection subclass reimplements the
+nongeneric enumerator, list indexer, or `ICollection.CopyTo`, declare the
+displayed row type explicitly. Collection change events should describe those rows.
+
 For collections implementing `IListSource`, WPF gets the displayed items from
 `GetList()`. In the development build, a sealed typed `DataTable` that inherits
 the framework list implementation supplies `DataRowView` items. Use ordinary

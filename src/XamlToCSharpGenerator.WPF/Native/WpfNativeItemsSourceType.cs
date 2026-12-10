@@ -69,6 +69,8 @@ internal static class WpfNativeItemsSourceType
             ? ReadAttributePath(attributes[0], context, out usesStockLookup)
             : ReadBindingPath(properties[0], context);
         if (path is null) return null;
+        if (usesStockLookup && (path.Length == 0 || path == "."))
+            return GetItemType(source, context.Compilation, wholeSource: true);
         if (!usesStockLookup && path.IndexOf('[') >= 0)
         {
             // The compiled binding resolves each literal indexer and emits its typed accessor.
@@ -132,7 +134,8 @@ internal static class WpfNativeItemsSourceType
                 sawMode = true;
             }
         }
-        return path is null ? null : XamlQuotedValueSemantics.TrimAndUnquote(path).Trim();
+        if (path is null) return usesStockLookup ? string.Empty : null;
+        return XamlQuotedValueSemantics.TrimAndUnquote(path).Trim();
     }
 
     private static string? ReadBindingPath(XamlPropertyElement property, BindingContext context)
@@ -166,13 +169,13 @@ internal static class WpfNativeItemsSourceType
                 sawMode = true;
             }
         }
-        return path?.Trim();
+        return path?.Trim() ?? string.Empty;
     }
 
     private static bool IsReadMode(string value) =>
         value.Trim() is "Default" or "OneWay" or "OneTime";
 
-    internal static INamedTypeSymbol? GetItemType(ITypeSymbol collection, Compilation compilation)
+    internal static INamedTypeSymbol? GetItemType(ITypeSymbol collection, Compilation compilation, bool wholeSource = false)
     {
         ITypeSymbol? item;
         if (collection is IArrayTypeSymbol { IsSZArray: true } array)
@@ -180,6 +183,13 @@ internal static class WpfNativeItemsSourceType
         else
         {
             if (collection is not INamedTypeSymbol named || named.SpecialType == SpecialType.System_String) return null;
+            var frameworkList = FrameworkListBase(named);
+            // For a whole DataContext, prove both the concrete type and framework-owned storage.
+            // ObservableCollection and List construct their own typed backing lists.
+            if (wholeSource && (!named.IsSealed || frameworkList?.Name is not ("ObservableCollection" or "List")))
+                return null;
+            if (frameworkList is not null && !SymbolEqualityComparer.Default.Equals(frameworkList, named) &&
+                !KeepsFrameworkDisplayMembers(named, frameworkList)) return null;
             // WPF uses the supplied view before choosing an ItemsSource enumerator or list.
             if (named.AllInterfaces.Any(contract => contract.ContainingAssembly.Name == "WindowsBase" &&
                 contract.ToDisplayString() is "System.ComponentModel.ICollectionView" or "System.ComponentModel.ICollectionViewFactory"))
@@ -204,6 +214,37 @@ internal static class WpfNativeItemsSourceType
             IsClosed(model) && compilation.IsSymbolAccessibleWithin(model, compilation.Assembly) ? model : null;
     }
 
+    private static INamedTypeSymbol? FrameworkListBase(INamedTypeSymbol type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (current.Arity != 1 || current.ContainingAssembly.Name is not
+                ("System.ObjectModel" or "System.Collections" or "System.Runtime" or "System.Private.CoreLib" or
+                 "System" or "mscorlib" or "netstandard")) continue;
+            if (current.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.List<T>" or
+                "System.Collections.ObjectModel.ObservableCollection<T>" or "System.Collections.ObjectModel.Collection<T>" or
+                "System.Collections.ObjectModel.ReadOnlyCollection<T>") return current;
+        }
+        return null;
+    }
+
+    private static bool KeepsFrameworkDisplayMembers(INamedTypeSymbol type, INamedTypeSymbol frameworkList)
+    {
+        // WPF can obtain a row by its non-generic IList indexer or IEnumerable enumerator.
+        // A subclass can reimplement either while still advertising the inherited IEnumerable<T>.
+        var enumerator = frameworkList.AllInterfaces.FirstOrDefault(i => i.SpecialType == SpecialType.System_Collections_IEnumerable)?
+            .GetMembers("GetEnumerator").FirstOrDefault();
+        var indexer = frameworkList.AllInterfaces.FirstOrDefault(i => i.ToDisplayString() == "System.Collections.IList")?
+            .GetMembers().OfType<IPropertySymbol>().FirstOrDefault(p => p.IsIndexer);
+        // Synchronized views can build a shadow copy through ICollection.CopyTo.
+        var copy = frameworkList.AllInterfaces.FirstOrDefault(i => i.ToDisplayString() == "System.Collections.ICollection")?
+            .GetMembers("CopyTo").FirstOrDefault();
+        return Inherits(enumerator) && Inherits(indexer) && Inherits(copy);
+
+        bool Inherits(ISymbol? member) => member is not null &&
+            frameworkList.FindImplementationForInterfaceMember(member) is { } inherited &&
+            SymbolEqualityComparer.Default.Equals(inherited, type.FindImplementationForInterfaceMember(member));
+    }
     private static INamedTypeSymbol? GetListSourceItemType(INamedTypeSymbol collection, INamedTypeSymbol listSource)
     {
         // WPF builds its view over IListSource.GetList(), not the generic enumerator.

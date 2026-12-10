@@ -32,6 +32,41 @@ public sealed class NativeItemsSourceInferenceTests
         Assert.Equal("RowOnly", (string?)column.Attribute("SortMemberPath"));
     }
 
+    [Theory]
+    [InlineData("ItemsSource=\"{Binding}\"", "")]
+    [InlineData("ItemsSource=\"{Binding Path=.}\"", "")]
+    [InlineData("ItemsSource=\"{Binding Mode=OneWay}\"", "")]
+    [InlineData("", "<ListBox.ItemsSource><Binding /></ListBox.ItemsSource>")]
+    public void Binding_the_collection_data_context_itself_infers_its_item_template(string attribute, string property)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <ListBox {{attribute}}>
+              {{property}}
+              <ListBox.ItemTemplate><DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate></ListBox.ItemTemplate>
+            </ListBox>
+            """, dataType: "local:ItemGroup", extraSource: Models);
+        fixture.AssertSuccess(1);
+        Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("local:OpenItemGroup", "{Binding}")]
+    [InlineData("local:ItemGroup", "{Binding Converter={StaticResource Other}}")]
+    [InlineData("local:MixedItems", "{Binding}")]
+    [InlineData("local:SplitItems", "{Binding}")]
+    [InlineData("local:SplitIndexer", "{Binding}")]
+    [InlineData("local:SplitEnumerator", "{Binding .}")]
+    [InlineData("local:SplitCopy", "{Binding}")]
+    [InlineData("local:ProviderItemGroup", "{Binding}")]
+    public void A_runtime_shaped_whole_source_does_not_type_the_template(string scope, string items)
+    {
+        NativeTestSchema.Prepare($$"""
+            <ListBox ItemsSource="{{items}}">
+              <ListBox.ItemTemplate><DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate></ListBox.ItemTemplate>
+            </ListBox>
+            """, dataType: scope, extraSource: Models).AssertFailure("TX0215");
+    }
+
     [Fact]
     public void Explicit_grid_and_column_types_override_inference_in_their_respective_scopes()
     {
@@ -1040,6 +1075,24 @@ public sealed class NativeItemsSourceInferenceTests
         Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("{Binding Rows}")]
+    [InlineData("{wx:Bind Rows}")]
+    [InlineData("{wx:Bind Groups[0]}")]
+    public void A_framework_collection_with_a_different_WPF_indexer_requires_a_row_contract(string items)
+    {
+        var markup = $$"""
+            <ListBox ItemsSource="{{items}}"><ListBox.ItemTemplate><DataTemplate>
+              <TextBlock Text="{wx:Bind RowOnly}" />
+            </DataTemplate></ListBox.ItemTemplate></ListBox>
+            """;
+        NativeTestSchema.Prepare(markup, dataType: "local:NamedSplitHost", extraSource: Models).AssertFailure("TX0215");
+        var explicitTemplate = markup.Replace("<DataTemplate>", "<DataTemplate x:DataType='local:AlternateItemsRow'>")
+            .Replace("RowOnly", "AlternateOnly");
+        NativeTestSchema.Prepare(explicitTemplate, dataType: "local:NamedSplitHost", extraSource: Models)
+            .AssertSuccess(items.StartsWith("{wx:", StringComparison.Ordinal) ? 2 : 1);
+    }
+
     private static NativeFixture PrepareTableTemplate(string itemsSource, string text, string declaration = "") =>
         NativeTestSchema.Prepare($$"""
             <ListBox ItemsSource="{{itemsSource}}">
@@ -1210,6 +1263,37 @@ public sealed class NativeItemsSourceInferenceTests
             public sealed class ItemHolder
             {
                 public IEnumerable<ItemsRow> Rows => [];
+            }
+
+            public class OpenItemGroup : ObservableCollection<ItemsRow> { }
+            public sealed class ItemGroup : OpenItemGroup { }
+            public sealed class SplitItems : IEnumerable<ItemsRow>
+            {
+                public IEnumerator<ItemsRow> GetEnumerator() { yield return new ItemsRow(); }
+                IEnumerator IEnumerable.GetEnumerator() { yield return "alternate"; }
+            }
+            public sealed class SplitIndexer : ObservableCollection<ItemsRow>, IList
+            {
+                object? IList.this[int index] { get => new AlternateItemsRow(); set => throw new NotSupportedException(); }
+            }
+            public sealed class SplitCopy : ObservableCollection<ItemsRow>, ICollection
+            {
+                void ICollection.CopyTo(Array target, int index) => target.SetValue("alternate", index);
+            }
+            public sealed class SplitEnumerator : ObservableCollection<ItemsRow>, IEnumerable
+            {
+                IEnumerator IEnumerable.GetEnumerator() { yield return "alternate"; }
+            }
+            public sealed class NamedSplitHost : INotifyPropertyChanged
+            {
+                public SplitIndexer Rows { get; } = new();
+                public SplitIndexer[] Groups { get; } = [];
+                public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+            }
+            public sealed class ProviderItemGroup : System.Windows.Data.DataSourceProvider, IEnumerable<ItemsRow>
+            {
+                public IEnumerator<ItemsRow> GetEnumerator() => throw new NotSupportedException();
+                IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
             }
 
             public sealed class ItemsRow : INotifyPropertyChanged

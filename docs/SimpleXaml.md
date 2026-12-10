@@ -481,8 +481,14 @@ on the template or a change to the parent view model.
 </ComboBox>
 ~~~
 
-The element name must resolve in the binding's WPF namescope. Declare the
-template type explicitly if a converter or fallback can supply other items.
+The element name must resolve in the binding's WPF namescope. For a named
+page root, inference uses its declared code-behind type. For a path such as
+`Catalog.Rows`, a runtime subclass of `Catalog` can hide `Rows` with a
+different collection. If all possible rows share a type, declare it on the
+template, for example `<DataTemplate x:DataType="local:EquipmentItem">`.
+For unrelated row types, use WPF templates selected by `DataType` or an
+ordinary binding. The same choices apply when a converter or fallback can
+supply different items.
 
 Inline `CellTemplate` and `CellEditingTemplate` on a stock `DataGridTemplateColumn`
 pick up the owning grid's row type. Explicit `tx:Grid.RowType`, `x:DataType`,

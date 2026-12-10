@@ -88,6 +88,7 @@ public sealed class NativeItemsSourceInferenceTests
     [Theory]
     [InlineData("RowInfo.Rows", "RowInfo.Rows")]
     [InlineData("RowInfo . @event", "RowInfo.event")]
+    [InlineData("MutableRowInfo.Rows", "MutableRowInfo.Rows")]
     public void Named_items_source_reuses_validated_read_only_path(string path, string stockPath)
     {
         var fixture = PrepareNamedItems($$"""
@@ -101,6 +102,51 @@ public sealed class NativeItemsSourceInferenceTests
         fixture.AssertSuccess(2);
         Assert.Contains($"PropertyPath(\"{stockPath}\", (object[])null)", fixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.Contains("global::NativePrepareFixture.AlternateItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Catalog.Rows")]
+    [InlineData("DescriptorCatalog.Rows")]
+    public void Named_items_source_defers_when_wpf_can_resolve_another_collection(string path)
+    {
+        var fixture = PrepareTemplate("", "RowOnly");
+        fixture.AssertFailure("TX0215");
+        var error = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Equal(4, error.Line);
+        Assert.Contains("This scope requires an explicit, resolvable x:DataType", error.Message, StringComparison.Ordinal);
+
+        var annotated = PrepareTemplate("""x:DataType='local:AlternateItemsRow'""", "AlternateOnly");
+        annotated.AssertSuccess(2);
+        Assert.Contains("global::NativePrepareFixture.AlternateItemsRow", annotated.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains($"PropertyPath(\"{path}\", (object[])null)", annotated.Result.GeneratedSource, StringComparison.Ordinal);
+
+        NativeFixture PrepareTemplate(string declaration, string member) => PrepareNamedItems($$"""
+            <ComboBox ItemsSource="{tx:Bind {{path}}, ElementName=Root}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate {{declaration}}><TextBlock Text="{tx:Bind {{member}}}" /></DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            """);
+    }
+
+    [Theory]
+    [InlineData("Rows", "AlternateOnly", "AlternateItemsRow")]
+    [InlineData("Catalog.Rows", "RowOnly", "ItemsRow")]
+    public void A_direct_named_element_can_supply_a_proven_item_type(string path, string member, string rowType)
+    {
+        var fixture = PrepareNamedItems($$"""
+            <StackPanel>
+              <local:NamedCatalog x:Name="Source" />
+              <ComboBox ItemsSource="{tx:Bind {{path}}, ElementName=Source}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate><TextBlock Text="{tx:Bind {{member}}}" /></DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
+            """);
+
+        fixture.AssertSuccess(2);
+        Assert.Contains("global::NativePrepareFixture." + rowType, fixture.Result.GeneratedSource, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -645,14 +691,45 @@ public sealed class NativeItemsSourceInferenceTests
             {
                 public IEnumerable<AlternateItemsRow> Rows { get; } = [];
                 public NamedRowInfo RowInfo => default;
+                public MutableNamedRowInfo MutableRowInfo => default;
                 public HidingRows Hidden { get; } = new();
                 public IAmbiguousRows Ambiguous => throw new NotImplementedException();
+                public BaseCatalog Catalog { get; } = new DerivedCatalog();
+                public DescriptorCatalog DescriptorCatalog { get; } = new();
+            }
+
+            public class NamedCatalog : System.Windows.FrameworkElement
+            {
+                public IEnumerable<AlternateItemsRow> Rows { get; } = [];
+                public ItemsHost Catalog { get; } = new();
+            }
+
+            public class BaseCatalog : INotifyPropertyChanged
+            {
+                public IEnumerable<ItemsRow> Rows { get; } = [];
+                public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+            }
+
+            public sealed class DerivedCatalog : BaseCatalog
+            {
+                public new IEnumerable<AlternateItemsRow> Rows { get; } = [];
+            }
+
+            public sealed class DescriptorCatalog
+            {
+                public IEnumerable<ItemsRow> Rows { get; } = [];
             }
 
             public readonly struct NamedRowInfo
             {
                 public IEnumerable<AlternateItemsRow> Rows => [];
                 public IEnumerable<AlternateItemsRow> @event => [];
+            }
+
+            public struct MutableNamedRowInfo
+            {
+                public int Revision { get; set; }
+                public IEnumerable<AlternateItemsRow> Rows => [];
             }
 
             public class BaseRows

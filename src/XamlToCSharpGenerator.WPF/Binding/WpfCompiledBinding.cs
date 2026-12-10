@@ -544,7 +544,13 @@ internal static class WpfCompiledBinding
             if (!explicitSource) return names.All(name => name is "Path" or "Mode");
             if (hasIndexers || mode is not ("Default" or "OneWay" or "OneTime")) return false;
             if (targetProperty == "ItemsSource")
-                return markup.NamedArguments.ContainsKey("ElementName") && names.All(name => name is "Path" or "Mode" or "ElementName");
+            {
+                // The view's own x:Class and directly named XAML objects supply
+                // the root contract. Subsequent receivers still need stable lookup.
+                return markup.NamedArguments.ContainsKey("ElementName") &&
+                    names.All(name => name is "Path" or "Mode" or "ElementName") &&
+                    HasStableExplicitSourcePath(steps, pathCompilation, exactRoot: true, allowValueReceivers: true);
+            }
 
             return targetProperty is "Command" or "CommandParameter" && targetObjectType is not null &&
                 names.All(name => name is "Path" or "Mode" or "ElementName" or "RelativeSource") &&
@@ -572,7 +578,8 @@ internal static class WpfCompiledBinding
         return HasUnambiguousPropertyIdentity(receiver, property);
     }
 
-    private static bool HasStableExplicitSourcePath(List<PathStep> steps, Compilation compilation, bool exactRoot)
+    private static bool HasStableExplicitSourcePath(List<PathStep> steps, Compilation compilation, bool exactRoot,
+        bool allowValueReceivers = false)
     {
         var dependencyObject = compilation.GetTypeByMetadataName("System.Windows.DependencyObject");
         for (var index = 0; index < steps.Count; index++)
@@ -580,10 +587,11 @@ internal static class WpfCompiledBinding
             var step = steps[index];
             if (step.Receiver is not INamedTypeSymbol receiver || step.Property is not { } property) return false;
             var isDependencyObject = dependencyObject is not null && TypeMemberFinder.IsSameOrDerivedFrom(receiver, dependencyObject);
+            var isValueReceiver = allowValueReceivers && receiver.IsValueType;
             // WPF uses reflection before arbitrary TypeDescriptor providers for
             // DependencyObject and INPC. A polymorphic hop can still hide a member.
             if ((!receiver.IsSealed && !(index == 0 && exactRoot && isDependencyObject)) ||
-                (!isDependencyObject && !IsReadSource(receiver, requiresNotifications: true, explicitSource: true)) ||
+                (!isDependencyObject && !isValueReceiver && !IsReadSource(receiver, requiresNotifications: true, explicitSource: true)) ||
                 !HasUnambiguousPropertyIdentity(receiver, property) ||
                 isDependencyObject && !WpfExplicitBindingSource.HasProvenDependencyValueType(receiver, property, compilation))
                 return false;

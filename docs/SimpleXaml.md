@@ -807,6 +807,10 @@ Each corner radius must be a number. Thickness also accepts `Auto` and the lengt
 units `px`, `in`, `cm`, and `pt`, ignoring case. WPF applies the target property's rules.
 For example, `Margin` accepts a negative thickness and `Padding` rejects it.
 
+On a `GridLength` target such as `ColumnDefinition.Width`, `FallbackValue=2*`
+supplies two star units. A typo such as `FallbackValue=2**` produces a build
+error. The same check applies to `TargetNullValue`.
+
 Runtime traces identify the authored XAML attribute when a generated CLR
 getter or expression evaluator fails. Stock WPF paths use WPF's own binding
 diagnostics. [Runtime binding traces](Diagnostics.md#runtime-binding-traces)

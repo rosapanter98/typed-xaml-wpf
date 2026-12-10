@@ -86,6 +86,13 @@ public sealed class NativeBindingLiteralTests
     }
 
     [Theory]
+    [InlineData("ColumnDefinition", "Width", "wx:Bind Size", "FallbackValue", "2**", "TX0215", "GridLength")]
+    [InlineData("RowDefinition", "Height", "wx:Expression Size", "TargetNullValue", "2em", "TX0201", "GridLength")]
+    [InlineData("ColumnDefinition", "Width", "wx:Bind Size", "TargetNullValue", "cm", "TX0215", "GridLength")]
+    [InlineData("RowDefinition", "Height", "wx:Bind Size", "FallbackValue", "AutoPX", "TX0215", "GridLength")]
+    [InlineData("ColumnDefinition", "Width", "wx:Bind Size", "FallbackValue", "NaN", "TX0215", "GridLength")]
+    [InlineData("ColumnDefinition", "Width", "wx:Bind Size", "FallbackValue", "Infinity*", "TX0215", "GridLength")]
+    [InlineData("RowDefinition", "Height", "wx:Expression Size", "TargetNullValue", "1e308in", "TX0201", "GridLength")]
     [InlineData("local:IdentifierBox", "Identifier", "wx:Bind Id, Mode=OneWay", "FallbackValue", "not-a-guid", "TX0215", "Guid")]
     [InlineData("local:IdentifierBox", "OptionalIdentifier", "wx:Expression Id", "TargetNullValue", "broken", "TX0201", "Guid")]
     [InlineData("Border", "CornerRadius", "wx:Bind Radii", "FallbackValue", "\"3 4\"", "TX0215", "CornerRadius")]
@@ -113,6 +120,12 @@ public sealed class NativeBindingLiteralTests
     }
 
     [Theory]
+    [InlineData("ColumnDefinition", "Width", "wx:Bind Size", "FallbackValue", "aUtO")]
+    [InlineData("RowDefinition", "Height", "wx:Expression Size", "TargetNullValue", "*")]
+    [InlineData("ColumnDefinition", "Width", "wx:Bind Size", "FallbackValue", "2,5*")]
+    [InlineData("ColumnDefinition", "Width", "wx:Bind Size", "TargetNullValue", "-2 *")]
+    [InlineData("RowDefinition", "Height", "wx:Expression Size", "FallbackValue", "1.5e1 IN")]
+    [InlineData("ColumnDefinition", "Width", "wx:Bind Size", "FallbackValue", "0PX")]
     [InlineData("local:IdentifierBox", "Identifier", "wx:Bind Id, Mode=OneWay", "FallbackValue", "F73CFCDE13DC450EB49982BE2B1114C9")]
     [InlineData("local:IdentifierBox", "OptionalIdentifier", "wx:Expression Id", "TargetNullValue", "f73cfcde-13dc-450e-b499-82be2b1114c9")]
     [InlineData("Border", "CornerRadius", "wx:Bind Radii", "FallbackValue", "1.5e1")]
@@ -161,6 +174,7 @@ public sealed class NativeBindingLiteralTests
     [Theory]
     [InlineData("System", "Guid", "application-format")]
     [InlineData("System", "TimeSpan", "application-format")]
+    [InlineData("System.Windows", "GridLength", "2**")]
     [InlineData("System.Windows", "CornerRadius", "1 2 3")]
     [InlineData("System.Windows", "Thickness", "1 2 3")]
     public void An_application_type_with_a_framework_type_name_keeps_its_own_conversion(
@@ -209,6 +223,7 @@ public sealed class NativeBindingLiteralTests
         {
             public sealed class LiteralModel : Model
             {
+                public System.Windows.GridLength Size => default;
                 public System.Windows.CornerRadius Radii => default;
                 public System.Windows.Thickness Edges => default;
                 public System.Guid Id => default;

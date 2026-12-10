@@ -29,10 +29,12 @@ internal readonly record struct WpfBindingLiteral(string? Value)
                 "System.ComponentModel.TypeConverterAttribute" or "System.ComponentModel.TypeDescriptionProviderAttribute"))
             return WpfBindingEnumLiteral.CanConvert(Value, enumType) ? null : Invalid();
 
-        if (targetType.Name is "Thickness" or "CornerRadius" &&
+        if (targetType.Name is "Thickness" or "CornerRadius" or "GridLength" &&
             WpfKnownTypeResolver.TryResolve("System.Windows", targetType.Name, compilation, out var layoutType) &&
             SymbolEqualityComparer.Default.Equals(targetType, layoutType))
         {
+            if (targetType.Name == "GridLength") return CanConvertGridLength(Value) ? null : Invalid();
+
             var thickness = targetType.Name == "Thickness";
             var components = Regex.Split(Value.Trim(), @"\s*,\s*|\s+");
             var validCount = components.Length is 1 or 4 || (thickness && components.Length == 2);
@@ -88,17 +90,59 @@ internal readonly record struct WpfBindingLiteral(string? Value)
         string Invalid() => option + " cannot be converted to target property type '" + targetType.ToDisplayString() + "'.";
     }
 
+    private static bool CanConvertGridLength(string value)
+    {
+        var number = value.Trim();
+        if (number.Equals("Auto", StringComparison.OrdinalIgnoreCase) || number == "*") return true;
+
+        // GridLengthConverter delegates to XamlGridLengthSerializer.FromString, then
+        // constructs a GridLength. Its value must be finite after scaling to pixels.
+        var factor = 1d;
+        if (number.EndsWith("*", StringComparison.Ordinal))
+            number = number.Substring(0, number.Length - 1);
+        else
+            TryStripPixelUnit(ref number, out factor);
+
+        try
+        {
+            var length = double.Parse(number, CultureInfo.InvariantCulture) * factor;
+            return !double.IsNaN(length) && !double.IsInfinity(length);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+        catch (OverflowException)
+        {
+            // .NET Framework can overflow while parsing a value that rounds to a
+            // finite double on modern .NET. Leave that boundary to the target runtime.
+            return true;
+        }
+    }
+
+    private static bool TryStripPixelUnit(ref string value, out double factor)
+    {
+        factor = 1d;
+        if (value.Length < 2) return false;
+        switch (value.Substring(value.Length - 2).ToLowerInvariant())
+        {
+            case "px": break;
+            case "in": factor = 96d; break;
+            case "cm": factor = 96d / 2.54d; break;
+            case "pt": factor = 96d / 72d; break;
+            default: return false;
+        }
+        value = value.Substring(0, value.Length - 2);
+        return true;
+    }
+
     private static bool CanConvertLayoutComponent(string component, bool thickness)
     {
         if (thickness)
         {
             if (component.Equals("Auto", StringComparison.OrdinalIgnoreCase)) return true;
-            if (component.Length >= 2 && component.Substring(component.Length - 2).ToLowerInvariant() is "px" or "in" or "cm" or "pt")
-            {
-                component = component.Substring(0, component.Length - 2);
-                // Newer WPF versions convert a bare unit to zero.
-                if (component.Length == 0) return true;
-            }
+            // Newer WPF versions convert a bare thickness unit to zero.
+            if (TryStripPixelUnit(ref component, out _) && component.Length == 0) return true;
         }
 
         // WPF converts replacements using invariant double.Parse. The DP validates the

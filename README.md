@@ -146,7 +146,7 @@ require a new major version and migration notes.
 
 ## Performance measurements
 
-The build benchmark used `0.2.0-alpha.82` on one Windows x64 workstation.
+On December 10, 2026, we compared the [development compiler](https://github.com/rosapanter98/typed-xaml-wpf/commit/088cb1a) with stock WPF on one Windows x64 workstation under normal development load.
 Both build variants target `net8.0-windows` with SDK 10.0.405. Each view has
 two one-way bindings and a local control that exercises WPF's second markup
 pass. The table reports median elapsed seconds from three Release runs per case.
@@ -155,22 +155,21 @@ Restore and MSBuild Clean run outside the timer. The edit changes one literal
 
 | Views | Clean, stock / Native | One XAML edit, stock / Native | No-op, stock / Native |
 | ---: | ---: | ---: | ---: |
-| 10 | 2.39 / 4.05 | 2.30 / 3.88 | 0.49 / 0.58 |
-| 100 | 2.81 / 6.13 | 2.80 / 5.09 | 0.51 / 0.66 |
-| 500 | 4.26 / 14.75 | 4.26 / 9.53 | 0.54 / 0.98 |
+| 10 | 2.58 / 4.39 | 2.67 / 4.74 | 0.54 / 0.80 |
+| 100 | 4.20 / 10.79 | 3.75 / 8.08 | 0.77 / 1.32 |
+| 500 | 5.22 / 18.16 | 5.95 / 11.88 | 0.71 / 1.15 |
 
-The detached DataGrid benchmark used `0.2.0-alpha.82`, SDK 10.0.405, and
+The detached DataGrid benchmark used the same package, SDK 10.0.405, and
 .NET 8.0.34. Each grid held 10,000 source rows. All runs had 24 realized rows
 at the final scroll position. The table reports median milliseconds from
 seven measured pairs after three alternating warm-up pairs.
 
 | DataGrid workload | Stock WPF | Typed XAML |
 | --- | ---: | ---: |
-| Scroll to 100 positions and check the bound cell values | 277.67 | 266.92 |
-| Increment 10,000 source values and settle the realized bindings | 0.70 | 0.68 |
+| Scroll to 100 positions and check the bound cell values | 277.87 | 294.41 |
+| Increment 10,000 source values and settle the realized bindings | 0.76 | 0.78 |
 
-Scroll samples ranged from 265.81 to 283.73 ms for stock WPF and 262.91 to
-278.85 ms for Typed XAML. The fixture measures layout, virtualization, and
+Scroll samples ranged from 270.74 to 320.24 ms for stock WPF and 265.93 to 315.01 ms for Typed XAML. The fixture measures layout, virtualization, and
 binding updates together. [Reproduce the benchmarks](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#benchmark-wpf-builds).
 
 Based on [LeXtudio WXSG](https://github.com/lextudio/wxsg) and the

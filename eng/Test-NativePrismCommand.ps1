@@ -2,12 +2,14 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$VerificationRoot,
-    [Parameter(Mandatory)][string]$OutputRoot
+    [Parameter(Mandatory)][string]$OutputRoot,
+    [switch]$CompareCompilerTimings
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Native WPF verification requires Windows.' }
 . (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+. (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
 
 if (-not [IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $OutputRoot)) {
     throw 'Use a fresh absolute OutputRoot.'
@@ -79,10 +81,13 @@ try {
     New-Item -ItemType Directory -Path $settings.TEMP, $settings.DOTNET_CLI_HOME | Out-Null
     foreach ($name in $settings.Keys) { [Environment]::SetEnvironmentVariable($name, $settings[$name], 'Process') }
     $buildArgs = @('build', $project, '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $artifacts,
-        '--disable-build-servers', '--verbosity', 'quiet', "-p:RestoreConfigFile=$config", "-p:RestorePackagesPath=$packages",
+        '--disable-build-servers', "-p:RestoreConfigFile=$config", "-p:RestorePackagesPath=$packages",
         '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=', '-p:RestoreAdditionalProjectSources=',
         '-p:NuGetAudit=false', '-p:UseSharedCompilation=false', "-p:WxsgPackageId=$packageId", "-p:WxsgPackageVersion=$version")
-    & dotnet @buildArgs *> "$OutputRoot/build.log"
+    $reporting = if ($CompareCompilerTimings) {
+        @('-m:1', '-p:ReportAnalyzer=true', '-p:PreferredUILang=en-US', '--verbosity', 'detailed')
+    } else { @('--verbosity', 'quiet') }
+    & dotnet @buildArgs @reporting *> "$OutputRoot/build.log"
     if ($LASTEXITCODE -ne 0 -or
         (Select-String -LiteralPath "$OutputRoot/build.log" -Pattern 'warning (CS9057|CS8032|CS8784|CS8785|AD0001):' -Quiet)) {
         Get-Content -LiteralPath "$OutputRoot/build.log" -Tail 30 | Write-Host
@@ -112,6 +117,37 @@ try {
         throw 'The detached Prism command smoke failed.'
     }
 
+    $timing = if ($CompareCompilerTimings) {
+        $wxsg = Join-Path $artifacts "obj/$fixture/release/wxsg"
+        $publication = Read-WxsgPublication $wxsg
+        $publicationHash = (Get-FileHash -LiteralPath $publication.ManifestPath).Hash
+        $compiler = Join-Path $packages "$cacheId/$cacheVersion/buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll"
+        $candidate = Join-Path $wxsg 'native-staging/prism-timing/candidate'
+        & dotnet $compiler $publication.InputsPath '--timings' '--candidate' $candidate *> "$OutputRoot/native-peer-timing.log"
+        if ($LASTEXITCODE -ne 0) {
+            Get-Content -LiteralPath "$OutputRoot/native-peer-timing.log" -Tail 25 | Write-Host
+            throw 'The Prism peer generator timing replay did not pass.'
+        }
+
+        $afterReplay = Read-WxsgPublication $wxsg
+        if ($afterReplay.ManifestPath -cne $publication.ManifestPath -or
+            (Get-FileHash -LiteralPath $afterReplay.ManifestPath).Hash -cne $publicationHash) {
+            throw 'The timing replay changed the active publication.'
+        }
+        $report = Get-Content -LiteralPath (Join-Path $wxsg 'diagnostics/native-preparation.json') -Raw | ConvertFrom-Json
+        $prismGenerators = @($report.Generators | Where-Object Name -clike 'Prism.SourceGenerators.*')
+        if ($report.Succeeded -ne $true -or
+            $prismGenerators.Name -cnotcontains 'Prism.SourceGenerators.DelegateCommandGenerator') {
+            throw 'The Native timing replay did not report the Prism command generator.'
+        }
+        [pscustomobject]@{
+            DotNetSdk = (& dotnet --version).Trim()
+            NativeGeneratorDriverMilliseconds = $report.GeneratorDriverMilliseconds
+            NativePrismGenerators = $prismGenerators
+            CscPasses = @(Get-CscPeerTimings "$OutputRoot/build.log" @("${fixture}_*_wpftmp.csproj", "$fixture.csproj") $prismGenerators.Name)
+        }
+    }
+
     $view = Join-Path $source 'CommandView.xaml'
     $original = [IO.File]::ReadAllBytes($view)
     $authored = [IO.File]::ReadAllText($view)
@@ -126,7 +162,7 @@ try {
     }
     try {
         [IO.File]::WriteAllText($view, $negative)
-        & dotnet @buildArgs '--no-restore' *> "$OutputRoot/invalid-parameter.log"
+        & dotnet @buildArgs '--no-restore' '--verbosity' 'quiet' *> "$OutputRoot/invalid-parameter.log"
         $code = $LASTEXITCODE
         $errors = @(Select-String -LiteralPath "$OutputRoot/invalid-parameter.log" -Pattern '\berror [A-Z]+\d+:' |
             ForEach-Object { $_.Line.Trim() } | Sort-Object -Unique)
@@ -139,7 +175,7 @@ try {
         [IO.File]::WriteAllBytes($view, $original)
     }
 
-    [pscustomobject]@{
+    $result = [ordered]@{
         Passed = $true
         PackageVersion = $version
         PackageSHA256 = $hash
@@ -150,7 +186,9 @@ try {
         BoxedNullableParameter = $true
         InvalidParameterDiagnostic = 'TX0225'
         RuntimeToolingAssemblies = 0
-    } | ConvertTo-Json | Set-Content -LiteralPath "$OutputRoot/result.json"
+    }
+    if ($CompareCompilerTimings) { $result.Timing = $timing }
+    $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$OutputRoot/result.json"
     Get-Content -LiteralPath "$OutputRoot/result.json"
 } finally {
     Pop-Location

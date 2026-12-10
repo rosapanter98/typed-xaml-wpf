@@ -691,13 +691,19 @@ The analyzer assembly stayed out of the WPF app output.
 
 ~~~powershell
 ./eng/Test-NativeReactiveUiPeer.ps1 -VerificationRoot $verified -OutputRoot $peerRun -CompareCompilerTimings
+./eng/Test-NativePrismCommand.ps1 -VerificationRoot $verified -OutputRoot $prismRun -CompareCompilerTimings
 ~~~
 
-The optional timing report pairs matching generator types from a Native replay
-with the actual temporary and final C# compile reports. The replay preserves
-the active Native publication. The C# reports include Typed XAML's own generator
-and use the inputs for each compile pass. This run used Roslyn 5.12 in the
-Native host and Roslyn 5.9 in the SDK's C# compiler.
+The optional timing reports pair matching generator types from a Native replay
+with the actual temporary and final C# compile reports. Use a separate output
+directory for each run. The ReactiveUI fixture also includes the custom
+configuration generator in its timing report. The Prism fixture measures the
+generator package that provides its `[DelegateCommand]` member.
+
+The Native replay preserves the active publication and sums generator execution
+time if preparation reruns the driver. C# totals include Typed XAML's own
+generator and use the inputs for each compile pass. The timings below used
+Roslyn 5.12 in the Native host and Roslyn 5.9 in Csc.
 
 These medians are in milliseconds across three runs on SDK 10.0.405 with
 TypedXaml.Wpf 0.2.0-alpha.72, ReactiveUI 26.0.1, ReactiveUI.SourceGenerators
@@ -716,6 +722,14 @@ passed in all three runs.
 The full Native generator driver took a median of 559 ms in the replay.
 The managed peer phase took 566 ms, including driver setup and diagnostic
 handling. These measurements cover the generator phases in this fixture.
+
+A separate run with TypedXaml.Wpf 0.2.1-alpha.126 and SDK 10.0.405 measured
+two more generators. These are single observations, in milliseconds.
+
+| Generator | Native replay | Temporary C# pass | Final C# pass |
+| --- | ---: | ---: | ---: |
+| Prism `DelegateCommandGenerator` | 74.4 | 55 | 46 |
+| Fixture generator reading analyzer configuration | 9.4 | 6 | 5 |
 
 ## Run the real-app release gate
 

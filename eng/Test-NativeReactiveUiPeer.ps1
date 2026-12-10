@@ -132,37 +132,6 @@ function Read-CscPeerDiagnostics([string]$Program, [string[]]$Projects) {
     }
 }
 
-function Get-CscPeerTimings([string]$Log, [string[]]$Projects, [string[]]$ExpectedGenerators) {
-    $content = Get-Content -LiteralPath $Log -Raw
-    $task = '(?ms)^Task "Csc"\r?\n(?<Output>(?:(?!^Task "Csc"\r?$).)*?)^Done executing task "Csc"\.\r?\n^Done building target "CoreCompile" in project "(?<Project>[^"]+)"\.'
-    $cscTasks = [regex]::Matches($content, $task)
-    foreach ($project in $Projects) {
-        $reportedTasks = @($cscTasks | Where-Object { $_.Groups['Project'].Value -ceq $project })
-        if ($reportedTasks.Count -ne 1) { throw "Expected one Csc report for $project. See $Log." }
-        $output = $reportedTasks[0].Groups['Output'].Value
-        $headers = [regex]::Matches($output, '(?m)^[ \t]*Total generator execution time: (?<Total>\d+\.\d+) seconds\.\r?$')
-        if ($headers.Count -ne 1) { throw "Expected one generator timing table in the Csc report for $project." }
-        $timing = $headers[0]
-        $table = $output.Substring($timing.Index + $timing.Length)
-        $row = '(?m)^[ \t]*(?<Seconds><?\d+\.\d+)[ \t]+<?\d+[ \t]+(?<Name>[\w.]+)[ \t]*\r?$'
-        $generators = @(foreach ($item in [regex]::Matches($table, $row)) {
-            $name = $item.Groups['Name'].Value
-            if ($name -cin $ExpectedGenerators) {
-                [pscustomobject]@{ Name = $name; ReportedSeconds = $item.Groups['Seconds'].Value }
-            }
-        })
-        if ($generators.Count -ne $ExpectedGenerators.Count -or
-            @($generators.Name | Sort-Object -Unique).Count -ne $ExpectedGenerators.Count) {
-            throw "The Csc report for $project did not contain exactly one row for each observed peer generator."
-        }
-        [pscustomobject]@{
-            Project = $project
-            TotalGeneratorSeconds = $timing.Groups['Total'].Value
-            ComparablePeerGenerators = $generators
-        }
-    }
-}
-
 Push-Location $repo
 try {
     New-Item -ItemType Directory -Path $settings.TEMP, $settings.DOTNET_CLI_HOME | Out-Null
@@ -244,8 +213,9 @@ try {
     $reactive = @($report.Generators | Where-Object Name -clike 'ReactiveUI.*')
     $toolkit = @($report.Generators | Where-Object Name -clike 'CommunityToolkit.Mvvm.SourceGenerators.*')
     $configPeer = 'NativePeerConfigGenerator.PeerConfigGenerator'
+    $configPeerTiming = @($report.Generators | Where-Object Name -ceq $configPeer)
     if ($report.Succeeded -ne $true -or $phase.Count -ne 1 -or
-        $report.Generators.Name -cnotcontains $configPeer -or
+        $configPeerTiming.Count -ne 1 -or
         $reactive.Name -cnotcontains 'ReactiveUI.SourceGenerators.ReactiveGenerator' -or
         $reactive.Name -cnotcontains 'ReactiveUI.SourceGenerators.ReactiveCommandGenerator' -or
         $toolkit.Name -cnotcontains 'CommunityToolkit.Mvvm.SourceGenerators.ObservablePropertyGenerator' -or
@@ -259,7 +229,7 @@ try {
     }
     $csc = @(if ($CompareCompilerTimings) {
         $log = Join-Path $OutputRoot 'build.log'
-        Get-CscPeerTimings $log @("$($temporary[0]).csproj", "$fixtureName.csproj") @($reactive.Name + $toolkit.Name)
+        Get-CscPeerTimings $log @("$($temporary[0]).csproj", "$fixtureName.csproj") @($reactive.Name + $toolkit.Name + $configPeer)
     })
     # Change only the additional file. The next build must update the value seen by the real view.
     $peerInput = Join-Path $source 'PeerLabel.cs.txt'
@@ -287,6 +257,7 @@ try {
         NativePeerReplayMilliseconds = $phase[0].Milliseconds
         NativeGeneratorDriverMilliseconds = $report.GeneratorDriverMilliseconds
         ConfigurationGenerator = $configPeer
+        NativeConfigurationGeneratorMilliseconds = $configPeerTiming[0].Milliseconds
         NativeReactiveUIGenerators = $reactive
         NativeToolkitGenerators = $toolkit
         CscPasses = $csc

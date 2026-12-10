@@ -690,10 +690,43 @@ internal static class Program
             $null = New-Item -ItemType Directory -Path $lateCompile
             Get-ChildItem -LiteralPath $primary -File | Copy-Item -Destination $lateCompile
             $lateProject = Join-Path $lateCompile 'WpfMigrationSmoke.csproj'
+            $optional = Join-Path $lateCompile 'Optional/Views'
+            $null = New-Item -ItemType Directory -Path $optional -Force
+            $optionalPage = Join-Path $optional 'OptionalCard.xaml'
+            @'
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:WpfMigrationSmoke">
+    <DataTemplate x:Key="OptionalCard" x:DataType="local:OptionalCardModel">
+        <TextBlock Text='{= Name + " card"}' />
+    </DataTemplate>
+</ResourceDictionary>
+'@ | Set-Content -LiteralPath $optionalPage
+            @'
+using System.ComponentModel;
+
+namespace WpfMigrationSmoke;
+
+public sealed class OptionalCardModel : INotifyPropertyChanged
+{
+    public string Name => "Optional";
+    public event PropertyChangedEventHandler PropertyChanged { add { } remove { } }
+}
+'@ | Set-Content -LiteralPath (Join-Path $lateCompile 'Optional/OptionalCardModel.cs')
             @'
 <Project>
+  <ItemGroup Condition="'$(TypedXamlSmokeIncludeOptionalView)' != 'true'">
+    <Page Remove="Optional\**\*.xaml" />
+    <Compile Remove="Optional\**\*.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(EnableDefaultCompileItems)' == 'false'">
     <Compile Include="TypedXaml.Ejected.*.cs">
+      <Link>ImportedAdapters/%(Filename)%(Extension)</Link>
+    </Compile>
+  </ItemGroup>
+  <ItemGroup Condition="'$(EnableDefaultCompileItems)' == 'false' and '$(TypedXamlSmokeIncludeOptionalView)' == 'true'">
+    <Compile Include="Optional\OptionalCardModel.cs" />
+    <Compile Include="Optional\**\TypedXaml.Ejected.*.cs">
       <Link>ImportedAdapters/%(Filename)%(Extension)</Link>
     </Compile>
   </ItemGroup>
@@ -777,19 +810,56 @@ internal static class Program
             }
             $stockRuntime = Run-DotNet 'run-ejected' @((Join-Path $stockBin 'WpfMigrationSmoke.dll'))
             if ($stockRuntime -notmatch 'WPF binding, visibility, and expression updated through MVVM Toolkit') { throw $stockRuntime }
-            $lateOutput = Run-DotNet 'eject-late-compile-import' @('typed-xaml','eject',$lateProject,'--apply','--scratch',$scratch)
-            if ($lateOutput -notmatch 'Ejected the project and verified its package-free WPF build' -or
-                (Get-Content -LiteralPath $lateProject -Raw) -match '<Compile Include="TypedXaml\.Ejected\.') {
-                throw "Ejection added a redundant Compile item to a project with a late import. $lateOutput"
+            $previousOptionalView = $env:TypedXamlSmokeIncludeOptionalView
+            try {
+                $env:TypedXamlSmokeIncludeOptionalView = 'true'
+                $lateOutput = Run-DotNet 'eject-late-compile-import' @('typed-xaml','eject',$lateProject,'--apply','--scratch',$scratch)
+            } finally {
+                $env:TypedXamlSmokeIncludeOptionalView = $previousOptionalView
             }
-            $lateInfo = Run-DotNet 'ejected-late-compile-items' @('msbuild',$lateProject,'-nologo','-nr:false','-p:Configuration=Release','-getItem:Compile')
-            $lateItems = ($lateInfo | ConvertFrom-Json).Items.Compile
+            if ($lateOutput -notmatch 'Ejected the project and verified its package-free WPF build' -or
+                (Get-Content -LiteralPath $lateProject -Raw) -match 'PackageReference\s+Include=.TypedXaml\.Wpf|<Compile Include="[^"]*TypedXaml\.Ejected\.') {
+                throw "Ejection kept the package or added a redundant Compile item to a project with a late import. $lateOutput"
+            }
             $lateSources = @(Get-ChildItem -LiteralPath $lateCompile -File -Filter 'TypedXaml.Ejected.*.cs')
-            if ($lateSources.Count -eq 0) { throw 'The late-Compile fixture did not generate any adapters.' }
-            foreach ($source in $lateSources) {
-                $owned = @($lateItems | Where-Object FullPath -EQ $source.FullName)
-                if ($owned.Count -ne 1 -or $owned[0].Link -cne "ImportedAdapters/$($source.Name)") {
-                    throw "Ejection did not preserve the existing Compile item and metadata for $($source.Name)."
+            $optionalSources = @(Get-ChildItem -LiteralPath $optional -File -Filter 'TypedXaml.Ejected.*.cs')
+            if ($lateSources.Count -eq 0 -or $optionalSources.Count -ne 1 -or
+                [IO.File]::ReadAllText($optionalPage) -notmatch ':__WXSG_Binding_.*MultiExtension') {
+                throw 'Ejection did not put the optional dictionary adapter beside its owning XAML.'
+            }
+
+            foreach ($includeOptional in 'true','false') {
+                $optionalSettings = @('-p:Configuration=Release', "-p:TypedXamlSmokeIncludeOptionalView=$includeOptional")
+                $lateInfo = Run-DotNet "ejected-late-items-$includeOptional" (@(
+                    'msbuild',$lateProject,'-nologo','-nr:false','-getItem:Page,Compile') + $optionalSettings)
+                $items = ($lateInfo | ConvertFrom-Json).Items
+                $expectedOptionalCount = [int]($includeOptional -eq 'true')
+                $optionalCompiles = @($items.Compile | Where-Object FullPath -EQ $optionalSources[0].FullName)
+                if (@($items.Page | Where-Object FullPath -EQ $optionalPage).Count -ne $expectedOptionalCount -or
+                    $optionalCompiles.Count -ne $expectedOptionalCount) {
+                    throw "The optional page and adapter have different ownership with TypedXamlSmokeIncludeOptionalView=$includeOptional."
+                }
+                $presentAdapters = @($items.Compile | Where-Object { $_.Filename -like 'TypedXaml.Ejected.*' })
+                if ($presentAdapters.Count -ne ($lateSources.Count + $expectedOptionalCount)) {
+                    throw "Ejection compiled unexpected adapters with TypedXamlSmokeIncludeOptionalView=$includeOptional."
+                }
+                $expectedAdapters = $lateSources
+                if ($expectedOptionalCount) { $expectedAdapters += $optionalSources }
+                foreach ($source in $expectedAdapters) {
+                    $owned = @($presentAdapters | Where-Object FullPath -EQ $source.FullName)
+                    if ($owned.Count -ne 1 -or $owned[0].Link -cne "ImportedAdapters/$($source.Name)") {
+                        throw "Ejection did not preserve the existing Compile item and metadata for $($source.Name)."
+                    }
+                }
+
+                $optionalArtifacts = Join-Path $OutputRoot "ejected-optional-view-$includeOptional"
+                $null = Run-DotNet "build-ejected-optional-$includeOptional" (@(
+                    'build',$lateProject,'--artifacts-path',$optionalArtifacts,'--disable-build-servers',
+                    '-m:1','-nr:false','-p:UseSharedCompilation=false') + $optionalSettings)
+                $optionalAssets = Get-Content -LiteralPath (Join-Path $optionalArtifacts 'obj/WpfMigrationSmoke/project.assets.json') -Raw |
+                    ConvertFrom-Json
+                if ($optionalAssets.libraries.PSObject.Properties.Name -match '^TypedXaml\.Wpf/') {
+                    throw "The ejected optional build restored TypedXaml.Wpf with TypedXamlSmokeIncludeOptionalView=$includeOptional."
                 }
             }
             $ejectionChecked = $true
@@ -804,7 +874,7 @@ internal static class Program
         ToolPackage = $archive; LibraryPackageSHA256 = $libraryHash
         ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; NativeProjectAnalysis = $nativeAnalysisChecked
         NativeProjectMigration = $nativeMigrationChecked; EjectionSharedSiblingProtected = $nativeMigrationChecked
-        PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; GeneratedCompileItemsVerified = $ejectionChecked; ImportedCompileMetadataPreserved = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
+        PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; GeneratedCompileItemsVerified = $ejectionChecked; ImportedCompileMetadataPreserved = $ejectionChecked; EjectionOptionalPageMembershipVerified = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
     if ($consumerDotNet) {
         $result | Add-Member -NotePropertyName ConsumerDotNet -NotePropertyValue $consumerDotNet
     }

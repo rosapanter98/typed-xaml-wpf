@@ -44,8 +44,7 @@ internal static partial class Program
         await graph.CheckEjectionPageOwnersAsync(plan.Values.Where(change => change.Original is not null)
             .Select(change => change.File), token);
 
-        var generatedSources = plan.Values.Where(change => change.Original is null)
-            .Select(change => Path.GetFileName(change.File)).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
+        var pagesByFramework = exports.ToDictionary(export => export.Framework, export => export.Pages, StringComparer.OrdinalIgnoreCase);
         var projectEdit = new PreparedMigration(project, authoredProject.Bytes, authoredProject.Encode(stockProject));
         CheckCurrent(projectEdit);
         var migrations = plan.Values.OrderBy(change => change.File, StringComparer.OrdinalIgnoreCase).Append(projectEdit).ToArray();
@@ -61,9 +60,11 @@ internal static partial class Program
         {
             var stockBuild = Path.Combine(run.Workspace, "stock-build");
             (string Configuration, string Framework, string Artifacts)[] targets = [];
-            if (generatedSources.Length > 0)
+            string? defaultConfiguration = null;
+            if (exports.Any(export => export.Pages.Count > 0))
             {
                 var configurations = await graph.ReadEjectionConfigurationsAsync(stockBuild, verificationToken);
+                defaultConfiguration = configurations[0];
                 targets = configurations.SelectMany((configuration, index) =>
                     frameworks.OrderBy(framework => framework, StringComparer.Ordinal).Select(framework =>
                         (configuration, framework, index == 0 ? stockBuild : Path.Combine(run.Workspace, $"stock-compile-{index}")))).ToArray();
@@ -75,7 +76,7 @@ internal static partial class Program
                 foreach (var target in targets)
                 {
                     var missing = await graph.FindMissingCompileItemsAsync(target.Artifacts, target.Configuration, target.Framework,
-                        generatedSources, verificationToken);
+                        pagesByFramework[target.Framework], target.Configuration == defaultConfiguration, verificationToken);
                     if (missing.Length > 0)
                         required.Add(new EjectedCompileItems(target.Configuration, frameworks.Count == 1 ? null : target.Framework, missing));
                 }
@@ -95,7 +96,7 @@ internal static partial class Program
             foreach (var target in targets)
             {
                 var missing = await graph.FindMissingCompileItemsAsync(target.Artifacts, target.Configuration, target.Framework,
-                    generatedSources, verificationToken);
+                    pagesByFramework[target.Framework], target.Configuration == defaultConfiguration, verificationToken);
                 if (missing.Length > 0)
                     throw new InvalidDataException($"The ejected project's Compile items are missing {string.Join(", ", missing)} " +
                         $"[{target.Configuration}, {target.Framework}].");
@@ -125,16 +126,12 @@ internal static partial class Program
                 CheckCurrent(edit);
                 if (!edit.Updated.AsSpan().SequenceEqual(original.Bytes) && !changes.TryAdd(edit.File, edit))
                     throw new InvalidDataException($"Native export listed {page.OriginalPath} more than once.");
-            }
 
-            foreach (var generated in export.Sources)
-            {
-                token.ThrowIfCancellationRequested();
-                var destination = Path.Combine(root, "TypedXaml.Ejected." + Path.GetFileName(generated));
+                if (page.GeneratedSource is not { } generated || page.AdapterPath is not { } destination) continue;
                 var output = new PreparedMigration(destination, null, ReadSourceDocument(generated).Bytes);
                 CheckCurrent(output);
                 if (!changes.TryAdd(destination, output))
-                    throw new InvalidDataException($"Native export produced multiple sources named {Path.GetFileName(destination)}.");
+                    throw new InvalidDataException($"Native export produced multiple sources at {destination}.");
             }
 
             return changes;

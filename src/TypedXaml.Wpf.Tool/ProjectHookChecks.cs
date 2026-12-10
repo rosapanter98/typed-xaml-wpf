@@ -102,29 +102,41 @@ internal static partial class Program
         }
 
         public async Task<string[]> FindMissingCompileItemsAsync(string artifacts, string configuration, string framework,
-            string[] generated, CancellationToken token)
+            IReadOnlyList<EjectionPage> pages, bool requireExportedPages, CancellationToken token)
         {
             var arguments = new List<string>
             {
                 "msbuild", entryPoint, "-nologo", "-nr:false", $"-p:ArtifactsPath={artifacts}",
-                $"-p:Configuration={configuration}", "-getItem:Compile"
+                $"-p:Configuration={configuration}", "-getItem:Page,ApplicationDefinition,Compile"
             };
             if (crossTargetingProjects.Contains(entryPoint))
                 arguments.Add($"-p:TargetFramework={framework}");
 
             var output = await QuerySdkAsync($"Could not evaluate ejected compile items for {entryPoint} [{configuration}, {framework}].", arguments, token);
             using var result = JsonDocument.Parse(output);
-            var items = result.RootElement.GetProperty("Items").GetProperty("Compile").EnumerateArray()
-                .ToLookup(ReadFullPath, StringComparer.OrdinalIgnoreCase);
+            var items = result.RootElement.GetProperty("Items");
+            var compile = items.GetProperty("Compile").EnumerateArray().ToLookup(ReadFullPath, StringComparer.OrdinalIgnoreCase);
+            var pageItems = new[] { "Page", "ApplicationDefinition" }.SelectMany(kind =>
+                items.GetProperty(kind).EnumerateArray().Select(item => (Path: ReadFullPath(item), Kind: kind)))
+                .ToLookup(item => item.Path, item => item.Kind, StringComparer.OrdinalIgnoreCase);
             var directory = Path.GetDirectoryName(entryPoint)!;
             var missing = new List<string>();
-            foreach (var file in generated)
+            foreach (var page in pages)
             {
-                var count = items[Path.Combine(directory, file)].Count();
+                var owners = pageItems[page.OriginalPath].ToArray();
+                if (owners.Length != 0 && (owners.Length != 1 || owners[0] != page.ItemKind) ||
+                    owners.Length == 0 && requireExportedPages)
+                    throw new InvalidDataException($"The ejected project must include {page.OriginalPath} exactly once as {page.ItemKind} [{configuration}, {framework}].");
+                if (page.AdapterPath is not { } adapter) continue;
+                var count = compile[adapter].Count();
+                var relative = Path.GetRelativePath(directory, adapter);
                 if (count > 1)
-                    throw new InvalidDataException($"The ejected project includes {file} more than once in Compile [{configuration}, {framework}].");
-                if (count == 0) missing.Add(file);
+                    throw new InvalidDataException($"The ejected project includes {relative} more than once in Compile [{configuration}, {framework}].");
+                if (owners.Length == 0 && count != 0)
+                    throw new InvalidDataException($"The ejected project compiles {relative} without its owning {page.ItemKind} [{configuration}, {framework}].");
+                if (owners.Length != 0 && count == 0) missing.Add(relative);
             }
+            missing.Sort(StringComparer.OrdinalIgnoreCase);
             return missing.ToArray();
         }
 

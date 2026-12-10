@@ -192,9 +192,16 @@ keep typed property access, including when a derived type hides a property or a
 runtime type descriptor supplies a different value.
 Expressions and bindings that depend on compiler-specific path or option
 semantics use app-local `Binding` or `MultiBinding` subclasses and converters.
-The tool checks generated C# inputs in Debug, Release, and the SDK's default
-configuration. It keeps items already included by SDK or project globs, and
-adds the missing inputs for projects that list their sources explicitly.
+Each generated C# adapter sits beside the XAML file that uses it. For a folder
+of optional views, use the same condition to include its XAML and C# files.
+The tool checks the project's default, Debug and Release configurations and
+preserves existing Compile items and their metadata. Projects that explicitly
+list their C# files get Compile entries for the adapters their active views need.
+
+Eject with optional views enabled if you intend to keep them. For example, set
+`$env:CheckoutIncludeVerification = 'true'` before ejecting Equipment Checkout
+to include its verification views. After ejection, build the project with any
+custom switches you use. The tool can only export views included in its build.
 The prepared views follow Native lowering. Current Native packages carry Blend
 design-time attributes and designer-only elements into the ejected XAML.
 The export follows Native runtime behavior when a markup compatibility

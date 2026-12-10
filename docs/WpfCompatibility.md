@@ -2,7 +2,7 @@
 
 The Native backend prepares selected XAML before the standard WPF markup build.
 Choose SourceGen explicitly when you need it to generate `InitializeComponent`
-and the C# object graph. The table covers the 0.2 development package.
+and the C# object graph. The table covers TypedXaml.Wpf 0.2.0.
 
 | WPF feature | How Typed XAML uses it |
 | --- | --- |

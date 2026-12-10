@@ -127,7 +127,7 @@ package, replace the original reference with `TypedXaml.Wpf`.
 [SourceGen compatibility](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SourceGen.md) ·
 [Compare WPF binding libraries](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingComparison.md)
 
-[Build the local examples gallery](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#build-and-publish-the-documentation-site) to compare stock WPF with the 0.2 development build.
+Compare stock WPF and Typed XAML side by side in the [examples gallery](https://rosapanter98.github.io/typed-xaml-wpf/).
 
 ## Releases and compatibility
 

@@ -573,6 +573,12 @@ entries. Native checks the string key independently. Use WPF's
 references, package dictionaries, and other cases with unavailable evidence
 defer to WPF. The primary dictionary takes precedence over its merges, and
 the last matching merge wins when the primary dictionary has no match.
+In the development build, a local dictionary can use
+`x:Key="{x:Static local:ThemeKeys.Accent}"` where `local` maps to the project's
+CLR namespace and `Accent` is a public string constant. A lookup such as
+`Background="{tx:Resource Accent}"` checks the winning entry's type when the
+constant's value is `"Accent"`. Keys supplied by a static getter are evaluated
+by WPF at runtime.
 [WPF dictionary precedence](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/systems/xaml-resources-merged-dictionaries#merged-dictionary-behavior)
 
 When a custom dictionary or an object-form markup extension supplies the

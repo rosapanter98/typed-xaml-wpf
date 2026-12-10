@@ -643,11 +643,22 @@ internal sealed partial class WpfNativeResourceLookup
         foreach (var entry in entries)
         {
             if (entry.Key is not { } raw || !IsBefore(entry, before)) continue;
-            if (ReadLiteralKey(raw) is not { } entryKey)
+            var entryKey = ReadLiteralKey(raw);
+            if (entryKey is null)
             {
+                if (!parser.TryParseMarkupExtension(raw, out var markup))
+                {
+                    unknownKey = true;
+                    continue;
+                }
+
                 var scoped = context.WithXmlNamespaces(entry.XmlNamespaces);
-                unknownKey |= !parser.TryParseMarkupExtension(raw, out var markup) || !IsNonStringKey(markup.Name, scoped);
-                continue;
+                entryKey = assemblyName is null ? ReadLocalStaticKey(markup, scoped) : null;
+                if (entryKey is null)
+                {
+                    unknownKey |= !IsNonStringKey(markup.Name, scoped);
+                    continue;
+                }
             }
             if (!string.Equals(entryKey, key, StringComparison.Ordinal)) continue;
             if (found is not null || entry.Condition is not null) return Lookup.Unknown;
@@ -655,6 +666,34 @@ internal sealed partial class WpfNativeResourceLookup
         }
         if (found is not null) return new Lookup(LookupState.Found, found, assemblyName);
         return unknownKey ? Lookup.Unknown : Lookup.Missing;
+    }
+
+    private static string? ReadLocalStaticKey(MarkupExtensionInfo markup, BindingContext context)
+    {
+        if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(markup.Name, ':', out var extensionAlias, out var extension) ||
+            extension != "Static" || !context.XmlNamespaces.TryGetValue(extensionAlias, out var extensionNamespace) ||
+            extensionNamespace != WpfXmlNamespaces.Xaml || markup.Arguments.Length != 1 ||
+            markup.Arguments[0] is { IsNamed: true, Name: not "Member" })
+            return null;
+
+        // Resolve the owner in the dictionary's lexical scope, against its own assembly.
+        // Keep other namespace mappings and runtime members with WPF.
+        var member = XamlQuotedValueSemantics.TrimAndUnquote(markup.Arguments[0].Value);
+        if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(member, '.', out var owner, out var fieldName) ||
+            !XamlTokenSplitSemantics.TrySplitAtFirstSeparator(owner, ':', out var ownerAlias, out var ownerName) ||
+            !context.XmlNamespaces.TryGetValue(ownerAlias, out var ownerNamespace) ||
+            !ownerNamespace.StartsWith("clr-namespace:", StringComparison.Ordinal) ||
+            !XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(ownerNamespace, out var clrNamespace, out var assembly) ||
+            (assembly is not null && !string.Equals(assembly, context.Compilation.Assembly.Name, StringComparison.OrdinalIgnoreCase)) ||
+            context.Compilation.Assembly.GetTypeByMetadataName(clrNamespace + "." + ownerName) is not
+                { DeclaredAccessibility: Accessibility.Public, Arity: 0 } ownerType)
+            return null;
+
+        var members = ownerType.GetMembers(fieldName);
+        return members.Length == 1 && members[0] is
+            IFieldSymbol { DeclaredAccessibility: Accessibility.Public, IsConst: true, ConstantValue: string value }
+            ? value
+            : null;
     }
 
     private static bool IsNonStringKey(string extensionName, BindingContext context)

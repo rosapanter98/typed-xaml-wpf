@@ -1059,8 +1059,44 @@ public sealed class NativeTypedResourceTests
     }
 
     [Theory]
+    [InlineData("{x:Static local:ThemeKeys.Accent}", "Accent", true, false, null)]
+    [InlineData("{x:Static local:ThemeKeys.Accent}", "Accent", false, true, "cannot be assigned")]
+    [InlineData("{x:Static Member=local:ThemeKeys.Other}", "Accent", true, false, "cannot be assigned")]
+    [InlineData("{x:Static Member=local:ThemeKeys.Other}", "MissingAccent", false, false, "was not found")]
+    public void Local_constant_string_keys_follow_wpf_merge_order(
+        string markupKey, string key, bool incompatible, bool overrideIncompatible, string? expectedError)
+    {
+        const string keys = """
+            namespace NativePrepareFixture;
+            public static class ThemeKeys
+            {
+                public const string Accent = "Accent";
+                public const string Other = "Other";
+            }
+            """;
+        var fixture = PrepareWithOverridingTheme(key, markupKey, incompatible, keys, overrideIncompatible);
+        if (expectedError is null)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+            Assert.Contains("{StaticResource ResourceKey=Accent}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains(expectedError, Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
     [InlineData("{local:ComponentResourceKey}")]
     [InlineData("{x:Static local:ThemeKeys.Accent}")]
+    [InlineData("{x:Static local:ThemeKeys.ReadonlyAccent}")]
+    [InlineData("{local:Static local:ThemeKeys.ConstantAccent}")]
+    [InlineData("{x:Static foreign:ThemeKeys.ConstantAccent}")]
+    [InlineData("{x:Static local:ThemeKeys.PrivateAccent}")]
+    [InlineData("{x:Static local:ThemeKeys.MissingAccent}")]
+    [InlineData("{x:Static local:ThemeKeys.NullAccent}")]
     public void Runtime_string_keys_can_still_hide_earlier_merged_string_keys(string markupKey)
     {
         const string controls = """
@@ -1071,9 +1107,19 @@ public sealed class NativeTypedResourceTests
                 public override object ProvideValue(System.IServiceProvider services) => "Accent";
             }
 
+            public sealed class StaticExtension : System.Windows.Markup.MarkupExtension
+            {
+                public StaticExtension(string member) { }
+                public override object ProvideValue(System.IServiceProvider services) => "Accent";
+            }
+
             public static class ThemeKeys
             {
-                public const string Accent = "Accent";
+                public static string Accent => "Accent";
+                public static readonly string ReadonlyAccent = "Accent";
+                public const string ConstantAccent = "Accent";
+                private const string PrivateAccent = "Accent";
+                public const string? NullAccent = null;
             }
             """;
         var fixture = PrepareWithOverridingTheme("Accent", markupKey, incompatible: true, extraSource: controls);
@@ -1102,9 +1148,11 @@ public sealed class NativeTypedResourceTests
     }
 
     private static NativeFixture PrepareWithOverridingTheme(string key, string markupKey, bool incompatible,
-        string extraSource = "")
+        string extraSource = "", bool overrideIncompatible = false)
     {
         var palette = incompatible ? """<Color x:Key="Accent" />""" : """<SolidColorBrush x:Key="Accent" Color="Blue" />""";
+        var overrideType = overrideIncompatible ? "Color" : "SolidColorBrush";
+        var overrideValue = overrideIncompatible ? ">Red</Color>" : """ Color="Red" />""";
         return Prepare($$"""
             <UserControl.Resources>
               <ResourceDictionary>
@@ -1119,12 +1167,13 @@ public sealed class NativeTypedResourceTests
                 App(""),
                 Dictionary("Themes/Palette.xaml", palette),
                 Dictionary("Themes/Override.xaml", $$"""
-                    <SolidColorBrush xmlns:wpf="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    <{{overrideType}} xmlns:wpf="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                                      xmlns:clr="clr-namespace:System.Windows;assembly=PresentationFramework"
                                      xmlns:local="clr-namespace:NativePrepareFixture"
+                                     xmlns:foreign="clr-namespace:NativePrepareFixture;assembly=DifferentAssembly"
                                      xmlns:lookalike="clr-namespace:System.Windows"
                                      xmlns:redirected="urn:resource-test:redirected"
-                                     x:Key="{{markupKey}}" Color="Red" />
+                                     x:Key="{{markupKey}}"{{overrideValue}}
                     """)], [], extraSource);
     }
 

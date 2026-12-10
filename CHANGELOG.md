@@ -18,8 +18,12 @@
 - Native checks for a writable source when a stock checkable menu item,
   selection container, calendar or date picker display date, or progress bar
   uses a two-way binding by default. Use `Mode=OneWay` to display a get-only value.
-- Native checks generic command arguments on stock WPF controls when a named
-  element or typed ancestor supplies a statically known command or parameter.
+- Native checks generic command arguments on stock WPF controls, including
+  keyboard and mouse bindings, when a named element or typed ancestor supplies
+  a statically known command or parameter.
+- Native resolves project-local string constants used as dictionary keys through
+  `x:Static`, including overrides in merged dictionaries. Peer source generators
+  can consume the classes emitted by `tx:ResourceKeys.Class`.
 - Native infers template and grid row types when a direct `tx:Bind` on
   `ItemsSource` reads a typed collection from a named element in the same scope.
 - Native checks `FallbackValue` and `TargetNullValue` literals on GUID targets

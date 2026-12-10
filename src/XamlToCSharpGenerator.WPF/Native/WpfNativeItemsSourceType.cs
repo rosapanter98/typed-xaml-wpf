@@ -33,8 +33,7 @@ internal static class WpfNativeItemsSourceType
         out BindingCapture? bindingCapture)
     {
         bindingCapture = null;
-        if (!context.CompiledBindingsAllowed || context.DataType is null && !context.NativeElementNamesAllowed ||
-            node.Condition is not null || type is null ||
+        if (!context.CompiledBindingsAllowed || node.Condition is not null || type is null ||
             !WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "ItemsControl", context.Compilation, out var itemsControl) ||
             itemsControl is null || !TypeMemberFinder.IsSameOrDerivedFrom(type, itemsControl)) return null;
 
@@ -44,11 +43,24 @@ internal static class WpfNativeItemsSourceType
         var properties = node.PropertyElements.Where(property =>
             IsStockPropertyElement(property, node, type, context, "ItemsSource")).Take(2).ToArray();
         if (attributes.Length + properties.Length != 1) return null;
-        if (attributes.Length == 1 && context.NativeElementNamesAllowed && attributes[0].Condition is null &&
-            WpfCompiledBinding.HasElementName(attributes[0].Value, context))
+        if (attributes.Length == 1 && attributes[0].Condition is null)
         {
-            bindingCapture = new BindingCapture(attributes[0], context.Compilation);
-            return null;
+            var assignment = attributes[0];
+            // WPF can load a class-backed root into a derived instance. An
+            // ordinary inline element is constructed as its authored type.
+            var hasExactSelf = context.NativeBindingArguments is not null && context.Document.IsClassBacked &&
+                node.FactoryMethod is null &&
+                (!ReferenceEquals(node, context.Document.RootObject) ||
+                    context.Document.ClassFullName is { } className &&
+                    context.Compilation.GetTypeByMetadataName(className) is { IsSealed: true });
+            var captureExplicitSource = hasExactSelf
+                ? WpfCompiledBinding.HasExplicitSource(assignment.Value, context)
+                : context.NativeElementNamesAllowed && WpfCompiledBinding.HasElementName(assignment.Value, context);
+            if (captureExplicitSource)
+            {
+                bindingCapture = new BindingCapture(assignment, context.Compilation);
+                return null;
+            }
         }
         if (context.DataType is not { } source) return null;
 

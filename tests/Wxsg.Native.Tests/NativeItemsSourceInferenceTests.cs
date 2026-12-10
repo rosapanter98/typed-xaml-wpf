@@ -227,6 +227,94 @@ public sealed class NativeItemsSourceInferenceTests
     }
 
     [Theory]
+    [InlineData("Self")]
+    [InlineData("Mode=Self")]
+    public void Self_items_source_types_an_inline_template(string relativeSource)
+    {
+        var fixture = NativeTestSchema.Prepare($$$"""
+            <local:SelfItemsListBox ItemsSource="{wx:Bind Rows, RelativeSource={RelativeSource {{{relativeSource}}}}}">
+              <ListBox.ItemTemplate>
+                <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </ListBox.ItemTemplate>
+            </local:SelfItemsListBox>
+            """, dataType: null, extraSource: Models);
+
+        fixture.AssertSuccess(2);
+        Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("RelativeSource = global::System.Windows.Data.RelativeSource.Self",
+            fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Self_items_source_types_direct_data_grid_rows()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <local:CustomGrid ItemsSource="{wx:Bind Rows, RelativeSource={RelativeSource Self}}">
+              <DataGrid.Columns>
+                <DataGridTextColumn Binding="{wx:Bind RowOnly}" />
+              </DataGrid.Columns>
+            </local:CustomGrid>
+            """, dataType: null, extraSource: Models);
+
+        fixture.AssertSuccess(2);
+        Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        var column = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "DataGridTextColumn"));
+        Assert.Equal("RowOnly", (string?)column.Attribute("SortMemberPath"));
+    }
+
+    [Theory]
+    [InlineData("OpenSelfItemsRoot", false)]
+    [InlineData("SealedSelfItemsRoot", true)]
+    public void Self_items_source_only_infers_from_a_sealed_class_backed_root(string className, bool inferRow)
+    {
+        var schema = NativeTestSchema.Prepare("<Border />", extraSource: Models);
+        var input = schema.Input with
+        {
+            Text = $$$"""
+                <ListBox xmlns="{{{NativeTestSchema.Presentation}}}" xmlns:x="{{{NativeTestSchema.Xaml}}}"
+                         xmlns:wx="urn:typed-xaml" x:Class="NativePrepareFixture.{{{className}}}"
+                         ItemsSource="{wx:Bind Rows, RelativeSource={RelativeSource Self}}">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                """
+        };
+        var result = new WpfNativeBindingCompiler().Prepare(input, schema.Compilation, schema.Options,
+            TestContext.Current.CancellationToken);
+        var fixture = schema with { Input = input, Result = result };
+
+        if (inferRow)
+        {
+            fixture.AssertSuccess(2);
+            return;
+        }
+
+        fixture.AssertFailure("TX0215");
+        var error = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Contains("This scope requires an explicit, resolvable x:DataType", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Rows", ", Converter={x:Null}")]
+    [InlineData("Rows", ", FallbackValue={x:Null}")]
+    [InlineData("Catalog.Rows", "")]
+    public void Self_items_source_requires_an_unmodified_stable_path_to_infer_the_row_type(string path, string options)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <local:SelfItemsListBox ItemsSource="{wx:Bind {{path}}, RelativeSource={RelativeSource Self}{{options}}}">
+              <ListBox.ItemTemplate>
+                <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </ListBox.ItemTemplate>
+            </local:SelfItemsListBox>
+            """, dataType: null, extraSource: Models);
+
+        fixture.AssertFailure("TX0215");
+        var error = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Contains("This scope requires an explicit, resolvable x:DataType", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("Root", "<Border x:Name='Root' />")]
     [InlineData("Hidden", "")]
     public void Ambiguous_or_deferred_named_items_source_does_not_infer_a_type(string elementName, string extra)
@@ -887,7 +975,19 @@ public sealed class NativeItemsSourceInferenceTests
                 public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
             }
 
-            public sealed class CustomGrid : System.Windows.Controls.DataGrid { }
+            public class SelfItemsListBox : System.Windows.Controls.ListBox
+            {
+                public ObservableCollection<ItemsRow> Rows { get; } = new();
+                public BaseCatalog Catalog { get; } = new DerivedCatalog();
+            }
+
+            public partial class OpenSelfItemsRoot : SelfItemsListBox { }
+            public sealed partial class SealedSelfItemsRoot : SelfItemsListBox { }
+
+            public sealed class CustomGrid : System.Windows.Controls.DataGrid
+            {
+                public ObservableCollection<ItemsRow> Rows { get; } = new();
+            }
             public sealed class CustomTextColumn : System.Windows.Controls.DataGridTextColumn { }
             public sealed class CustomTemplateColumn : System.Windows.Controls.DataGridTemplateColumn { }
 

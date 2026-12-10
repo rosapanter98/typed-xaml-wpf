@@ -521,6 +521,10 @@ For unrelated row types, use WPF templates selected by `DataType` or an
 ordinary binding. The same choices apply when a converter or fallback can
 supply different items.
 
+A direct `ItemsSource="{tx:Bind Rows, RelativeSource={RelativeSource Self}}"`
+can infer the row type in a class-backed page when the collection path has a
+stable type and the control is an inline object or a sealed `x:Class` root.
+
 Inline `CellTemplate` and `CellEditingTemplate` on a stock `DataGridTemplateColumn`
 pick up the owning grid's row type. Explicit `tx:Grid.RowType`, `x:DataType`,
 and WPF `DataType` declarations take precedence in their respective scopes.

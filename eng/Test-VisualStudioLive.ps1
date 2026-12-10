@@ -322,12 +322,16 @@ try {
     $observerProject = Join-Path $toolSource 'Observer/VisualStudioLiveObserver.csproj'
     Invoke-Logged $msbuild 'build-observer' @($observerProject,'-restore','-t:Build','-m:1','-nr:false','-nologo',
         '-p:Configuration=Release',"-p:ArtifactsPath=$build",'-p:UseArtifactsOutput=true','-p:DeployExtension=false',
-        '-p:UseSharedCompilation=false') | Out-Null
+        "-p:LiveObserverVisualStudio=$VisualStudio",'-p:UseSharedCompilation=false') | Out-Null
     $observer = @(Get-ChildItem -LiteralPath (Join-Path $build 'bin') -File -Recurse -Filter 'VisualStudioLiveObserver.vsix')
-    $tasks = @(Get-ChildItem -LiteralPath (Join-Path $packages 'microsoft.vssdk.buildtools') -File -Recurse -Filter 'Microsoft.VisualStudio.Sdk.BuildTasks.17.0.dll' |
-        Where-Object { $_.Directory.Name -eq 'vssdk' })
-    if ($observer.Count -ne 1 -or $tasks.Count -ne 1) { throw 'The private observer VSIX or expected deployment task DLL was not found uniquely.' }
-    $deploymentTasks = $tasks[0].FullName
+    if ($observer.Count -ne 1) { throw 'The private observer VSIX was not found uniquely.' }
+
+    # Both SDK generations ship this same DLL name. Select the package that matches the IDE host.
+    $deploymentSdk = if ($VisualStudio -eq '2022') { '17.8.2365' } else { '18.5.38461' }
+    $deploymentTasks = Join-Path $packages "microsoft.vssdk.buildtools/$deploymentSdk/tools/vssdk/Microsoft.VisualStudio.Sdk.BuildTasks.17.0.dll"
+    if (!(Test-Path -LiteralPath $deploymentTasks -PathType Leaf)) {
+        throw "Visual Studio $VisualStudio deployment task is missing: $deploymentTasks."
+    }
 
     $hostProject = Join-Path $toolSource 'Host/VisualStudioLiveSmoke.Host.csproj'
     Invoke-Logged 'dotnet' 'build-private-host' @('build',$hostProject,'-c','Release','--disable-build-servers',

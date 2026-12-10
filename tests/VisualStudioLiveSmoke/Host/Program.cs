@@ -262,8 +262,11 @@ internal static partial class Program
             using var worker = Process.GetCurrentProcess();
             RequireOwned(worker.Handle, job);
 
+            string[] profileInitialization = Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_VS_FLOOR") == "1"
+                ? ["/ResetSettings", "General"]
+                : [];
             started = Native.Start(inputs.Devenv, Path.GetDirectoryName(inputs.Solution)!, inputs.Suffix, false, 0,
-                inputs.Solution, "/RootSuffix", inputs.Suffix, "/NoSplash", "/Log", activityLog);
+                [inputs.Solution, "/RootSuffix", inputs.Suffix, .. profileInitialization, "/NoSplash", "/Log", activityLog]);
             RequireOwned(started.Process, job);
             if (!inputs.Designer)
             {
@@ -306,17 +309,20 @@ internal static partial class Program
         }
         finally
         {
+            var ownedWindowTitles = started.ProcessId == 0
+                ? Array.Empty<string>()
+                : Native.WindowTitlesOnCurrentDesktop(started.ProcessId);
             WriteReceipt(inputs.Run, "result.json", new
             {
                 Executable = ideExecutable, ExpectedExecutable = inputs.Devenv,
                 FileVersion = ideExecutable is null ? null : FileVersionInfo.GetVersionInfo(ideExecutable).FileVersion,
                 IdeVersion = ideVersion,
                 IdePid = started.ProcessId, RootSuffix = inputs.Suffix, Desktop = inputs.Suffix, Solution = inputs.Solution, Xaml = inputs.Xaml,
-                OwnedObserver = observedByOwner, Primary = primary, ObservationComplete = observationComplete, Error = error, Trace = trace
+                OwnedObserver = observedByOwner, Primary = primary, ObservationComplete = observationComplete, Error = error, Trace = trace,
+                OwnedWindowTitles = ownedWindowTitles
             });
-            if (started.ProcessId != 0)
-                foreach (var caption in Native.WindowTitlesOnCurrentDesktop(started.ProcessId))
-                    Console.WriteLine($"Owned VS window: {caption}");
+            foreach (var caption in ownedWindowTitles)
+                Console.WriteLine($"Owned VS window: {caption}");
             if (markup is not null)
             {
                 try { RetryCom(() => { markup.Close(vsSaveChanges.vsSaveChangesNo); return true; }); }
@@ -367,24 +373,34 @@ internal static partial class Program
     private static DTE2 WaitForSolution(Process process, Inputs inputs)
     {
         var timer = Stopwatch.StartNew();
+        var foundDte = false;
+        string? lastSolutionPath = null;
+        int? lastProjectCount = null;
         while (!process.HasExited && timer.Elapsed < TimeSpan.FromSeconds(85))
         {
             try
             {
                 if (FindDte(process.Id) is { } dte)
                 {
+                    foundDte = true;
                     var registryRoot = dte.RegistryRoot;
                     if (!registryRoot.EndsWith(inputs.Suffix, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException("The owned IDE did not use its isolated RootSuffix.");
-                    if (string.Equals(dte.Solution.FullName, inputs.Solution, StringComparison.OrdinalIgnoreCase) &&
-                        dte.Solution.Projects.Count > 0)
+                    var solution = dte.Solution;
+                    lastSolutionPath = solution.FullName;
+                    lastProjectCount = string.Equals(lastSolutionPath, inputs.Solution, StringComparison.OrdinalIgnoreCase)
+                        ? solution.Projects.Count
+                        : null;
+                    if (lastProjectCount is > 0)
                         return dte;
                 }
             }
             catch (COMException) { /* The exact owned instance may still be loading. */ }
             Thread.Sleep(250);
         }
-        throw new TimeoutException($"The owned Visual Studio instance did not open the fixture solution; exited={process.HasExited}. See activity.xml.");
+        throw new TimeoutException($"The owned Visual Studio instance did not open the fixture solution; exited={process.HasExited}, " +
+            $"DTE found={foundDte}, last solution={JsonSerializer.Serialize(lastSolutionPath)}, " +
+            $"fixture project count={lastProjectCount?.ToString(CultureInfo.InvariantCulture) ?? "unavailable"}. See activity.xml.");
     }
 
     private static DTE2? FindDte(int pid)

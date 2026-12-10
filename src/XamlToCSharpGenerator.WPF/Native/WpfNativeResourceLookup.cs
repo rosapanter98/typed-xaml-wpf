@@ -314,10 +314,14 @@ internal sealed partial class WpfNativeResourceLookup
         XamlObjectNode? child = null;
         XamlPropertyElement? childProperty = null;
         var trackElementOrder = kind == TargetKind.Property;
+        WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkTemplate", context.Compilation, out var frameworkTemplate);
+        var insideTemplate = false;
         for (var current = node; ; current = parents[current].Parent)
         {
             var type = ResolveType(current);
             var isRequester = ReferenceEquals(current, node);
+            insideTemplate = insideTemplate || (type is not null && frameworkTemplate is not null &&
+                TypeMemberFinder.IsSameOrDerivedFrom(type, frameworkTemplate));
             // A template or other non-element owner can defer construction of its children.
             trackElementOrder = trackElementOrder && current.Condition is null && childProperty?.Condition is null &&
                 type is not null && IsFrameworkElementType(type);
@@ -326,9 +330,17 @@ internal sealed partial class WpfNativeResourceLookup
                     : child is not null ? (child.Line, child.Column)
                     : (assignment.Line, assignment.Column)
                 : null;
-            var result = GetDictionaryKind(type) switch
+            var dictionary = GetDictionaryKind(type);
+            var fromMergedChild = dictionary == DictionaryKind.Stock && childProperty is not null &&
+                IsDictionaryProperty(current, type, childProperty.PropertyName, childProperty.XmlNamespace,
+                    childProperty.XmlNamespaces, "MergedDictionaries", respectExplicitOwner: true);
+            var result = dictionary switch
             {
-                DictionaryKind.Stock => FindInDictionary(document, current, key, child, visited),
+                // Template expansion can choose a resource after the containing
+                // dictionary has finished loading, even when WPF prefetched an earlier sibling.
+                DictionaryKind.Stock when insideTemplate && fromMergedChild => Lookup.Unknown,
+                DictionaryKind.Stock => FindInDictionary(document, current, key, child, visited,
+                    beforePrimaryEntries: fromMergedChild),
                 DictionaryKind.Custom => Lookup.Unknown,
                 _ => FindInOwnerResources(document, current, key, child, childProperty, visited,
                     isRequester && kind == TargetKind.BasedOn ? assignment : null,
@@ -554,49 +566,60 @@ internal sealed partial class WpfNativeResourceLookup
 
     private Lookup FindInDictionary(XamlDocumentModel document, XamlObjectNode dictionary, string key,
         XamlObjectNode? before, HashSet<string> visited, string? assemblyName = null,
-        ImmutableArray<DictionaryMerges> appended = default)
+        bool beforePrimaryEntries = false, DictionaryPart part = DictionaryPart.All)
     {
         if (dictionary.Condition is not null) return Lookup.Unknown;
-        var local = FindEntry(dictionary.ChildObjects, key, before, assemblyName);
-        if (local.State != LookupState.Missing) return local;
+        // While WPF reads a merged child, the containing dictionary's authored
+        // primary entries are still deferred. A Source value may already be loaded.
+        if (!beforePrimaryEntries && part != DictionaryPart.Merges)
+        {
+            var local = FindEntry(dictionary.ChildObjects, key, before, assemblyName);
+            if (local.State != LookupState.Missing) return local;
+        }
 
         if (!TryGetDictionaryLinks(dictionary, out var merges, out var source, allowAppendedMerges: true))
             return Lookup.Unknown;
-        var ownMerges = new DictionaryMerges(document, assemblyName, merges, before);
         if (source is null)
-        {
-            if (!appended.IsDefaultOrEmpty)
-                foreach (var layer in appended)
-                {
-                    var found = FindInMergedDictionaries(layer, key, visited);
-                    if (found.State != LookupState.Missing) return found;
-                }
-            return FindInMergedDictionaries(ownMerges, key, visited);
-        }
+            return part == DictionaryPart.Primary ? Lookup.Missing :
+                FindInMergedDictionaries(document, merges, key, before, visited, assemblyName);
 
         if (!TryResolveDictionary(document, assemblyName, source, out var target, out var targetAssembly))
             return Lookup.Unknown;
-        var identity = DictionaryIdentity(target, targetAssembly);
-        if (!visited.Add(identity)) return Lookup.Unknown;
 
-        // Source loads the primary entries and the initial merge collection.
-        // The wrapper appends its merges to that collection, preserving each
-        // merge's authored URI scope. Check them after the sourced primary.
-        if (!merges.IsEmpty)
-            appended = appended.IsDefault ? ImmutableArray.Create(ownMerges) : appended.Add(ownMerges);
-        var result = FindInDictionary(target, target.RootObject, key, null, visited, targetAssembly, appended);
-        visited.Remove(identity);
-        return result;
+        // A simple Source forwards the whole search. With appended merges, check
+        // the sourced primary first, then the appended merges and the sourced merges.
+        if (part == DictionaryPart.Primary || part == DictionaryPart.All && merges.IsEmpty)
+            return FindInSource(part);
+        if (part == DictionaryPart.All)
+        {
+            var primary = FindInSource(DictionaryPart.Primary);
+            if (primary.State != LookupState.Missing) return primary;
+        }
+
+        // The sourced primary search has finished. An appended sibling can load
+        // that same file again without being in a recursive dictionary cycle.
+        var appended = FindInMergedDictionaries(document, merges, key, before, visited, assemblyName);
+        return appended.State != LookupState.Missing ? appended : FindInSource(DictionaryPart.Merges);
+
+        Lookup FindInSource(DictionaryPart sourcePart)
+        {
+            var identity = DictionaryIdentity(target, targetAssembly);
+            if (!visited.Add(identity)) return Lookup.Unknown;
+            var result = FindInDictionary(target, target.RootObject, key, null, visited, targetAssembly, part: sourcePart);
+            visited.Remove(identity);
+            return result;
+        }
     }
 
-    private Lookup FindInMergedDictionaries(DictionaryMerges scope, string key, HashSet<string> visited)
+    private Lookup FindInMergedDictionaries(XamlDocumentModel document, ImmutableArray<XamlObjectNode> merges, string key,
+        XamlObjectNode? before, HashSet<string> visited, string? assemblyName)
     {
-        for (var i = scope.Items.Length - 1; i >= 0; i--)
+        for (var i = merges.Length - 1; i >= 0; i--)
         {
-            var child = scope.Items[i];
-            if (!IsBefore(child, scope.Before)) continue;
+            var child = merges[i];
+            if (!IsBefore(child, before)) continue;
             if (!IsResourceDictionary(child)) return Lookup.Unknown;
-            var found = FindInDictionary(scope.Document, child, key, null, visited, scope.AssemblyName);
+            var found = FindInDictionary(document, child, key, null, visited, assemblyName);
             if (found.State != LookupState.Missing) return found;
         }
         return Lookup.Missing;
@@ -811,9 +834,9 @@ internal sealed partial class WpfNativeResourceLookup
     }
 
     private bool IsDictionaryProperty(XamlObjectNode node, INamedTypeSymbol? type, string name, string xmlNamespace,
-        ImmutableDictionary<string, string>? namespaces, string member) =>
+        ImmutableDictionary<string, string>? namespaces, string member, bool respectExplicitOwner = false) =>
         WpfNativeMarkupRewriter.IsCanonicalProperty(name, xmlNamespace, node.XmlNamespace, type,
-            context.WithXmlNamespaces(namespaces), "System.Windows", "ResourceDictionary", member);
+            context.WithXmlNamespaces(namespaces), "System.Windows", "ResourceDictionary", member, respectExplicitOwner);
 
     private bool IsResourceDictionary(XamlObjectNode node) => GetDictionaryKind(ResolveType(node)) == DictionaryKind.Stock;
 
@@ -874,8 +897,7 @@ internal sealed partial class WpfNativeResourceLookup
             }
     }
 
-    private readonly record struct DictionaryMerges(XamlDocumentModel Document, string? AssemblyName,
-        ImmutableArray<XamlObjectNode> Items, XamlObjectNode? Before);
+    private enum DictionaryPart { All, Primary, Merges }
 
     private readonly record struct TemplateSetterTarget(INamedTypeSymbol ControlType,
         WpfNativeStyleScope Scope, ImmutableArray<XamlObjectNode> Setters);

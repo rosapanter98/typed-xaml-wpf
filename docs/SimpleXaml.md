@@ -578,14 +578,27 @@ dictionaries can mix literal string keys with WPF `ComponentResourceKey`
 entries. Native checks the string key independently. Use WPF's
 `StaticResource` or `DynamicResource` for the component keys. Localized or ambiguous
 references, package dictionaries, and other cases with unavailable evidence
-defer to WPF. The primary dictionary takes precedence over its merges, and
-the last matching merge wins when the primary dictionary has no match.
+defer to WPF. When a view reads a loaded dictionary, its primary entries
+take precedence over its merges. When there is no primary entry, the last
+matching merge wins.
+
 In the development build, Native also checks a dictionary that sets
 `Source="Base.xaml"` and adds entries to `MergedDictionaries`. A key declared
 directly in `Base.xaml` wins. If the key comes from one of its merges, a
 later merge on the outer dictionary can override it. Each relative URI is
 resolved from the file that declares it.
-In the development build, a local dictionary can use
+
+When a resource inside an inline merged dictionary needs a key during
+loading, it can see its own earlier entries and earlier sibling dictionaries.
+The containing dictionary's inline primary entries are still being loaded.
+A primary entry already loaded through its `Source` is available.
+Deferred template content can resolve the same key later, after more
+resources become available. If a reference inside a template reaches the
+containing dictionary through an inline merge, Native reports `TX0228`
+and leaves that lookup to WPF. Resources verified in a closer scope are
+still checked at build time.
+
+A local dictionary in the development build can also use
 `x:Key="{x:Static local:ThemeKeys.Accent}"` where `local` maps to the project's
 CLR namespace and `Accent` is a public string constant. A lookup such as
 `Background="{tx:Resource Accent}"` checks the winning entry's type when the

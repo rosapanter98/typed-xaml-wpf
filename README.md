@@ -177,7 +177,7 @@ Scroll samples ranged from 270.74 to 320.24 ms for stock WPF and 265.93 to
 315.01 ms for Typed XAML. The scroll test includes layout, virtualization, and
 binding work. The update test times model writes and verifies the last
 visible cell after the grid settles.
-[Reproduce the benchmarks](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#benchmark-wpf-builds).
+[Reproduce the benchmarks](docs/NativeDevelopment.md#benchmark-wpf-builds).
 
 Based on [LeXtudio WXSG](https://github.com/lextudio/wxsg) and the
 [shared XAML compiler](https://github.com/rosapanter98/XamlToCSharpGenerator/tree/typed-xaml-support).

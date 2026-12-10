@@ -44,7 +44,7 @@ You can start with one page and keep your WPF bindings, converters, and
 Use Windows with the .NET 8, 9, 10, or 11 SDK. The Native backend is the
 default, discovers typed XAML pages automatically from their markup, and adds
 no app runtime DLL. See the
-[compatibility guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#tested-compatibility)
+[0.2 compatibility guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#development-build-compatibility-and-settings)
 for tested SDKs, IDE coverage, and SourceGen details.
 
 ### 1. Create a WPF project and install the packages
@@ -136,7 +136,7 @@ package, replace the original reference with `TypedXaml.Wpf`.
 diagnostics, defaults to Native, and discovers typed pages from their markup.
 Upgrading from `0.1.0`? Rename `WpfXsg*` properties, `urn:wxsg`, and `WXSG*`
 suppressions (`TX0302` / `TX0229` flag any remaining legacy settings). See the
-[compatibility guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#tested-compatibility)
+[0.2 compatibility guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#development-build-compatibility-and-settings)
 for SDK and IDE coverage.
 
 The 0.x series may change these contracts. Starting with 1.0, patch and minor

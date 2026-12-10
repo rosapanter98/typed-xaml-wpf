@@ -17,7 +17,14 @@
       <TextBlock x:Name="AppLabel" Text="{tx:Bind Label, Mode=OneTime}" />
       <TextBlock x:Name="AppFriendLabel" Text="{tx:Bind Friend.Label, Mode=OneTime}" />
       <TextBlock x:Name="AppStockFriendLabel" Text="{Binding Friend.Label, Mode=OneTime}" />
-      <Border x:Name="ComponentAccentSurface" Style="{StaticResource ComponentAccentStyle}" />
+      <Border x:Name="ComponentAccentSurface" Style="{StaticResource ComponentAccentStyle}"
+              Padding="{tx:Resource SharedPadding}" CornerRadius="{tx:Resource SharedCorners}">
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="LayoutColumn" Width="{tx:Resource SharedColumnWidth}" />
+          </Grid.ColumnDefinitions>
+        </Grid>
+      </Border>
       <feature:FeatureView x:Name="FeaturePanel" />
     </StackPanel>
   </Border>

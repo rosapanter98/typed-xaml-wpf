@@ -53,7 +53,7 @@ $projectGraph = [ordered]@{
     SharedThemesLib = @{ Framework = 'net8.0-windows'; Reference = ''; DirectPackage = $false }
     IndirectConsumer = @{ Framework = 'net10.0-windows'; Reference = 'FeatureLib'; DirectPackage = $false; TransitivePackage = $true }
 }
-$runtimeCheckCount = 14
+$runtimeCheckCount = 17
 New-Item -ItemType Directory -Path $OutputRoot | Out-Null
 foreach ($file in Get-ChildItem -LiteralPath $fixtureSource -File -Recurse) {
     $relative = [IO.Path]::GetRelativePath($fixtureSource, $file.FullName)
@@ -108,7 +108,8 @@ function Build-Fixture([string]$Project, [string]$Artifacts, [string]$Step, [str
     $text = Get-Content -LiteralPath $log -Raw
     $diagnostic = '(?im)^.*' + [regex]::Escape($Probe + 'Resource.xaml') + '\(\d+,\d+\):\s+error TX0227:'
     $reason = if ($Probe -eq 'Missing') { 'MissingSharedAccent.*was not found' } else { 'SharedAccent.*cannot be assigned.*Thickness' }
-    if ($text -notmatch ($diagnostic + '.*' + $reason) -or $text -match '\bTX0228\b') {
+    if ($text -notmatch ($diagnostic + '.*' + $reason) -or $text -match '\bTX0228\b' -or
+        ($Probe -eq 'Incompatible' -and $text -notmatch ($diagnostic + '.*SharedPadding.*Thickness.*cannot be assigned.*CornerRadius'))) {
         Get-Content -LiteralPath $log -Tail 30 | Write-Host
         throw "$Probe did not fail with the expected authored resource diagnostic."
     }
@@ -268,6 +269,8 @@ function Assert-EditorResourceDiagnostics([string]$Project, [string]$Artifacts) 
         Invoke-EditorResourceReplay $compiler $arguments $assemblyName 'editor-reference-missing' $missing
         [IO.File]::WriteAllText($view, $authored.Replace($background, 'Padding="' + $literal + '"'))
         Invoke-EditorResourceReplay $compiler $arguments $assemblyName 'editor-reference-incompatible' $incompatible
+        [IO.File]::WriteAllText($view, $authored.Replace('{tx:Resource SharedCorners}', '{tx:Resource SharedPadding}'))
+        Invoke-EditorResourceReplay $compiler $arguments $assemblyName 'editor-reference-layout' 'AppView\.xaml\(\d+,\d+\): error TX0227:.*SharedPadding.*Thickness.*CornerRadius'
     }
     finally {
         [IO.File]::WriteAllBytes($view, $original)

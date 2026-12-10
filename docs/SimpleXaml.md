@@ -615,7 +615,12 @@ control, and WPF can let a later setter replace an earlier template.
 Application resources,
 local merged dictionaries and ordinary project-reference pack dictionaries
 can participate in lookup. For stock WPF project references, Native reads the
-compiled BAML in the resolved reference assembly. Local and referenced theme
+compiled BAML in the resolved reference assembly. The development build checks
+layout values such as `Thickness`, `CornerRadius`, and `GridLength` from a shared
+theme. For example, a `Thickness` can supply `Border.Padding`. Using that key for
+`Border.CornerRadius` produces `TX0227` at the assignment.
+
+Local and referenced theme
 dictionaries can mix literal string keys with WPF `ComponentResourceKey`
 entries. Native checks the string key independently. Use WPF's
 `StaticResource` or `DynamicResource` for the component keys. Localized or ambiguous

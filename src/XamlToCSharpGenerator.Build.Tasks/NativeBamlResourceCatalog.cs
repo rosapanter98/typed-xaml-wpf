@@ -266,12 +266,15 @@ internal sealed class NativeBamlResourceCatalog
         {
             -81 => Presentation + "Color",
             -108 when flags == 0 => Presentation + "ControlTemplate",
+            -110 => Presentation + "CornerRadius",
             -120 when flags == 0 => Presentation + "DataTemplate",
+            -255 => Presentation + "GridLength",
             -358 when flags == 0 => Presentation + "LinearGradientBrush",
             -422 when flags == 0 => Xaml + "Null",
             -502 when flags == 0 => Presentation + "RadialGradientBrush",
             -578 => Presentation + "SolidColorBrush",
             -620 when flags == 0 => Presentation + "Style",
+            -651 => Presentation + "Thickness",
             _ => Opaque + "Value"
         } : Opaque + "Value";
         dictionary.Add(new XElement(name, new XAttribute(Xaml + "Key",

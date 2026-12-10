@@ -9,5 +9,5 @@
       </ResourceDictionary.MergedDictionaries>
     </ResourceDictionary>
   </UserControl.Resources>
-  <Border Padding="{tx:Resource SharedAccent}" />
+  <Border Padding="{tx:Resource SharedAccent}" CornerRadius="{tx:Resource SharedPadding}" />
 </UserControl>

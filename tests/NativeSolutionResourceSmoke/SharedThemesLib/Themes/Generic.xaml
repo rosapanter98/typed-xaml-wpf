@@ -3,6 +3,9 @@
                     xmlns:local="clr-namespace:Wxsg.SolutionResources.SharedThemesLib">
   <SolidColorBrush x:Key="SharedAccent" Color="#FF2B6DA8" />
   <SolidColorBrush x:Key="{ComponentResourceKey TypeInTargetAssembly={x:Type local:ThemeMarker}, ResourceId=ComponentAccent}" Color="#FFAA5030" />
+  <Thickness x:Key="SharedPadding">4,8,4,8</Thickness>
+  <CornerRadius x:Key="SharedCorners">3</CornerRadius>
+  <GridLength x:Key="SharedColumnWidth">2*</GridLength>
   <Style x:Key="ComponentAccentStyle" TargetType="Border">
     <Setter Property="Background" Value="{StaticResource {ComponentResourceKey TypeInTargetAssembly={x:Type local:ThemeMarker}, ResourceId=ComponentAccent}}" />
   </Style>

@@ -202,18 +202,19 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
 
         if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_COMPLETION") == "1")
         {
-            await CheckCompletionAsync("StockExtension", "{B}", "Binding");
             // The 17.8 editor offers stock named options after the comma.
             var stockOption = Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_VS_FLOOR") == "1"
                 ? "{Binding StockName, }"
                 : "{Binding StockName, Mo}";
-            await CheckCompletionAsync("StockOption", stockOption, "Mode");
-            await CheckCompletionAsync("TypedExtension", "{tx:B}", "Bind");
-            await CheckCompletionAsync("TypedOption", "{tx:Bind StockName, De}", "Debounce");
-            await CheckCompletionAsync("ExpressionExtension", "{tx:Exp}", "Expression");
-            await CheckCompletionAsync("VisibleExtension", "{tx:Vis}", "Visible", property: "Visibility");
-            await CheckCompletionAsync("VisibleOption", "{tx:Visible true, Anc}", "AncestorType", property: "Visibility");
-            Write(run, "Completion.Passed=True");
+            // Each expected miss restores the editor before returning false. Record the other cases too.
+            var passed = await CheckCompletionAsync("StockExtension", "{B}", "Binding");
+            passed &= await CheckCompletionAsync("StockOption", stockOption, "Mode");
+            passed &= await CheckCompletionAsync("TypedExtension", "{tx:B}", "Bind");
+            passed &= await CheckCompletionAsync("TypedOption", "{tx:Bind StockName, De}", "Debounce");
+            passed &= await CheckCompletionAsync("ExpressionExtension", "{tx:Exp}", "Expression");
+            passed &= await CheckCompletionAsync("VisibleExtension", "{tx:Vis}", "Visible", property: "Visibility");
+            passed &= await CheckCompletionAsync("VisibleOption", "{tx:Visible true, Anc}", "AncestorType", property: "Visibility");
+            Write(run, $"Completion.Passed={passed}");
         }
 
         async Task ObserveCommandParameterAsync(string scenario, string extension, string operand, string actualType, string captureName, string repairWitness)
@@ -331,7 +332,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             Write(run, $"{scenario}.QuickAction.Applied=True; EditorClean=True; OneUndoRestoredBinding=True; DiskIntact=True");
         }
 
-        async Task CheckCompletionAsync(string scenario, string expression, string expectedItem, string property = "Text")
+        async Task<bool> CheckCompletionAsync(string scenario, string expression, string expectedItem, string property = "Text")
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             var completion = completionBroker ?? throw new InvalidOperationException("The editor did not supply ICompletionBroker.");
@@ -372,13 +373,14 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     if (commandResult == VSConstants.S_OK && match is not null)
                     {
                         Write(run, $"Completion.{scenario}=True; Candidate={match}; CommandHRESULT=0x{commandResult:X8}; Markup={expression}");
-                        return;
+                        return true;
                     }
                 }
 
                 var observed = string.Join(", ", candidates.Take(25));
-                throw new InvalidOperationException($"Completion.{scenario} at {expression} did not offer {expectedItem}. " +
-                    $"Command HRESULT=0x{commandResult:X8}; observed {candidates.Length} candidates: {observed}");
+                Write(run, $"Completion.{scenario}=False; Markup={expression}; Expected={expectedItem}; " +
+                    $"CommandHRESULT=0x{commandResult:X8}; observed {candidates.Length} candidates: {observed}");
+                return false;
             }
             finally
             {

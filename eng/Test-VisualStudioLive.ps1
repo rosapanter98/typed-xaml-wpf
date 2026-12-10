@@ -399,17 +399,33 @@ try {
     if ($RequireVisualStudioFloor) {
         $result | Add-Member -NotePropertyName VisualStudioFloor -NotePropertyValue '17.8'
     }
+    $qualificationFailures = [Collections.Generic.List[string]]::new()
     if ($IncludeCompletion) {
         $completionReport = Join-Path $ideOutput 'diagnostics.log'
-        if (!(Select-String -LiteralPath $completionReport -SimpleMatch 'Completion.Passed=True' -Quiet)) {
-            throw "The live XAML completion checks did not pass. See $completionReport."
-        }
+        $completionPassed = (Test-Path -LiteralPath $completionReport -PathType Leaf) -and
+            (Select-String -LiteralPath $completionReport -Pattern ' Completion\.Passed=True$' -CaseSensitive -Quiet)
         $result | Add-Member -NotePropertyName CompletionReport -NotePropertyValue $completionReport
+        $result | Add-Member -NotePropertyName CompletionPassed -NotePropertyValue $completionPassed
+        if (!$completionPassed) {
+            $qualificationFailures.Add("The live XAML completion checks did not pass. See $completionReport.")
+        }
     }
     if ($IncludeDesigner) {
-        $designerReport = Invoke-DesignerQualification $launcher[0].FullName $solution
-        $result | Add-Member -NotePropertyName DesignerReport -NotePropertyValue $designerReport
+        $designerPassed = $false
+        try {
+            Invoke-DesignerQualification $launcher[0].FullName $solution | Out-Null
+            $designerPassed = $true
+        } catch {
+            $qualificationFailures.Add($_.Exception.Message)
+        }
+        $designerReport = Join-Path $OutputRoot 'designer/result.json'
+        if (Test-Path -LiteralPath $designerReport -PathType Leaf) {
+            $result | Add-Member -NotePropertyName DesignerReport -NotePropertyValue $designerReport
+        }
+        $result | Add-Member -NotePropertyName DesignerPassed -NotePropertyValue $designerPassed
     }
+    $result.Passed = $qualificationFailures.Count -eq 0
+    $result | Add-Member -NotePropertyName QualificationFailures -NotePropertyValue $qualificationFailures.ToArray()
 } finally {
     Pop-Location
     foreach ($name in $previous.Keys) {
@@ -422,3 +438,4 @@ try {
     Remove-PrivateProfiles $profiles $instanceProfile $safeToRemoveProfile
 }
 $result | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
+if (!$result.Passed) { throw ($qualificationFailures -join [Environment]::NewLine) }

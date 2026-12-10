@@ -62,12 +62,13 @@ internal sealed partial class WpfNativeResourceLookup
         var requestingDocument = context.Document;
         var isSetterValue = WpfNativeStyleScope.IsSetterProperty(assignment.PropertyName, assignment.XmlNamespace,
             node, nodeType, valueContext, "Value");
+        XamlObjectNode? owningStyle = null;
         TemplateSetterTarget? templateSetter = null;
         var setterValueType = isSetterValue
-            ? GetSetterValueType(node, nodeType, assignment, valueContext, setterScope, out templateSetter)
+            ? GetSetterValueType(node, nodeType, assignment, valueContext, setterScope, out owningStyle, out templateSetter)
             : null;
         var kind = isSetterValue ? TargetKind.Property : GetTargetKind(node, nodeType, assignment, valueContext);
-        var result = FindResource(node, key, requestingDocument, assignment, kind, templateSetter?.Style);
+        var result = FindResource(node, key, requestingDocument, assignment, kind, owningStyle);
         if (result.State == LookupState.Missing)
         {
             Report("Resource key '" + key + "' was not found in the XAML dictionaries in scope.");
@@ -142,8 +143,10 @@ internal sealed partial class WpfNativeResourceLookup
             assignment.XmlNamespace, valueContext, out _, out _, out var targetType, out _, out _) ? targetType : null;
 
     private ITypeSymbol? GetSetterValueType(XamlObjectNode node, INamedTypeSymbol? nodeType, XamlPropertyAssignment assignment,
-        BindingContext valueContext, WpfNativeStyleScope? setterScope, out TemplateSetterTarget? templateSetter)
+        BindingContext valueContext, WpfNativeStyleScope? setterScope, out XamlObjectNode? owningStyle,
+        out TemplateSetterTarget? templateSetter)
     {
+        owningStyle = null;
         templateSetter = null;
         if (parents.Count == 0) IndexParents(context.Document.RootObject);
         var hasParent = parents.TryGetValue(node, out var parent);
@@ -170,14 +173,15 @@ internal sealed partial class WpfNativeResourceLookup
                 styleContext.WithXmlNamespaces(property.XmlNamespaces), "System.Windows", "Style", "Setters", respectExplicitOwner: true)) &&
             node is { Condition: null, FactoryMethod: null } && node.ConstructorArguments.IsDefaultOrEmpty &&
             parent.Parent is { Condition: null, FactoryMethod: null } && parent.Parent.ConstructorArguments.IsDefaultOrEmpty &&
-            (!context.Document.IsClassBacked || !ReferenceEquals(parent.Parent, context.Document.RootObject)) &&
-            identifier is { Name: "TemplateProperty" } && IsWpfType(identifier.ContainingType, "Control", "System.Windows.Controls") &&
-            setterScope.TargetType is { TypeKind: TypeKind.Class } target &&
-            TypeMemberFinder.IsSameOrDerivedFrom(target, identifier.ContainingType))
+            (!context.Document.IsClassBacked || !ReferenceEquals(parent.Parent, context.Document.RootObject)))
         {
             var setters = parent.Property?.ObjectValues ?? parent.Parent.ChildObjects;
-            if (setters.Any(setter => ReferenceEquals(setter, node)))
-                templateSetter = new TemplateSetterTarget(parent.Parent, target, setterScope, setters);
+            if (!setters.Any(setter => ReferenceEquals(setter, node))) return valueType;
+            owningStyle = parent.Parent;
+            if (identifier is { Name: "TemplateProperty" } && IsWpfType(identifier.ContainingType, "Control", "System.Windows.Controls") &&
+                setterScope.TargetType is { TypeKind: TypeKind.Class } target &&
+                TypeMemberFinder.IsSameOrDerivedFrom(target, identifier.ContainingType))
+                templateSetter = new TemplateSetterTarget(target, setterScope, setters);
         }
 
         return valueType;
@@ -355,7 +359,7 @@ internal sealed partial class WpfNativeResourceLookup
     private Lookup FindInOwnerResources(XamlDocumentModel document, XamlObjectNode node, string key,
         XamlObjectNode? child, XamlPropertyElement? childProperty, HashSet<string> visited,
         XamlPropertyAssignment? requestingBasedOn = null, bool deferOwnResources = false,
-        XamlObjectNode? requestingTemplateSetter = null, (int Line, int Column)? requestPosition = null)
+        XamlObjectNode? requestingStyleSetter = null, (int Line, int Column)? requestPosition = null)
     {
         var type = ResolveType(node);
         if (node.PropertyAssignments.Any(value => IsResources(node, type, value.PropertyName,
@@ -384,11 +388,11 @@ internal sealed partial class WpfNativeResourceLookup
         else if (MayHaveConstructedResources())
             return Lookup.Unknown;
         // Direct Style and Template attributes can resolve before the element's Resources are assigned.
-        // The same applies to a Template setter when its owning Style declares its Resources later.
+        // A direct setter can likewise resolve before its owning Style declares its Resources.
         if (local.State != LookupState.Missing)
         {
-            var laterStyleResources = requestingTemplateSetter is not null &&
-                (resources[0].Line, resources[0].Column).CompareTo((requestingTemplateSetter.Line, requestingTemplateSetter.Column)) > 0;
+            var laterStyleResources = requestingStyleSetter is not null &&
+                (resources[0].Line, resources[0].Column).CompareTo((requestingStyleSetter.Line, requestingStyleSetter.Column)) > 0;
             return deferOwnResources || laterStyleResources ? Lookup.Unknown : local;
         }
         var scoped = context.WithXmlNamespaces(node.XmlNamespaces);
@@ -806,7 +810,7 @@ internal sealed partial class WpfNativeResourceLookup
             }
     }
 
-    private readonly record struct TemplateSetterTarget(XamlObjectNode Style, INamedTypeSymbol ControlType,
+    private readonly record struct TemplateSetterTarget(INamedTypeSymbol ControlType,
         WpfNativeStyleScope Scope, ImmutableArray<XamlObjectNode> Setters);
 
     private enum TargetKind { Property, Style, BasedOn, ControlTemplate }

@@ -288,6 +288,32 @@ public sealed class NativeTypedResourceTests
         Assert.Equal(expected, Assert.Single(fixture.Result.Diagnostics).Id);
     }
 
+    [Theory]
+    [InlineData(true, "TX0227")]
+    [InlineData(false, "TX0228")]
+    public void Background_setter_only_trusts_a_style_resource_declared_before_it(bool resourcesFirst, string diagnostic)
+    {
+        const string resources = """<Style.Resources><Color x:Key="Accent">Blue</Color></Style.Resources>""";
+        const string setters = """<Style.Setters><Setter Property="Background" Value="{tx:Resource Accent}" /></Style.Setters>""";
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+                <SolidColorBrush x:Key="Accent" Color="Red" />
+                <Style x:Key="ButtonStyle" TargetType="Button">
+                    {{(resourcesFirst ? resources + setters : setters + resources)}}
+                </Style>
+            </UserControl.Resources>
+            """);
+
+        if (resourcesFirst)
+            fixture.AssertFailure(diagnostic);
+        else
+        {
+            fixture.AssertSuccess(0);
+            Assert.Contains("{StaticResource ResourceKey=Accent}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        }
+        Assert.Equal(diagnostic, Assert.Single(fixture.Result.Diagnostics).Id);
+    }
+
     [Fact]
     public void A_late_same_key_brush_does_not_disprove_the_earlier_control_template()
     {

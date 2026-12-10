@@ -48,6 +48,7 @@ internal static class Program
         #else
                 public string Name { get; set; } = "Quick fix";
         #endif
+                public string StockReference => throw new System.InvalidOperationException();
                 public event PropertyChangedEventHandler PropertyChanged
                 {
                     add { }
@@ -134,6 +135,14 @@ internal static class Program
         Require(typedFix is { SuggestedMember: "Name" } && typedFix.TryApply(typedXaml, out var repaired) &&
             repaired == typedXaml.Replace("Path=Naem", "Path=Name"),
             "The editor did not offer the Native compiler's exact binding correction.");
+        var partialXaml = typedXaml.Replace("Path=Naem", "Path=Stoc");
+        var partialSelection = new TextSpan(partialXaml.IndexOf("Stoc", StringComparison.Ordinal) + "Stoc".Length, 0);
+        var completion = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { typedContext },
+            new[] { projectPath }, path, partialXaml, partialSelection, token).ConfigureAwait(false);
+        Require(completion is { SuggestedMember: "StockReference", IsPrefixCompletion: true } &&
+            completion.TryApply(partialXaml, out var completed) && completed == partialXaml.Replace("Path=Stoc", "Path=StockReference"),
+            "The editor did not complete the property from the authored type scope.");
+
         var renamedTypedContext = typedContext.Solution.WithDocumentText(sourceId,
             SourceText.From(ModelSource.Replace(" Name ", " EquipmentLabel "))).GetProject(projectId)!;
         var staleSuggestion = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { renamedTypedContext },

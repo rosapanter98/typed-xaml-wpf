@@ -462,7 +462,7 @@ internal static class WpfCompiledBinding
                         string.Join(".", repairedPath), mode, repairedSourceRegistration, explicitSource) is null))
                 {
                     corrections.Add(new WpfNativePathCorrection(assignment.Line, assignment.Column, assignment.Value,
-                        fix.SegmentIndex, fix.OldMember, fix.NewMember));
+                        fix.SegmentIndex, fix.OldMember, fix.NewMember, fix.IsPrefixCompletion));
                 }
             }
         }
@@ -786,8 +786,8 @@ internal static class WpfCompiledBinding
                 if (indexedAccess is null && missing.Name.Span == diagnostic.Location.SourceSpan)
                     missingMember = (segmentIndex, missing.Name.Identifier.ValueText);
                 suggestion = SuggestMissingProperty(validation, missing.Name, missing.Access, segmentIndex, mode,
-                    requiresNotifications, explicitSource, allowReadOnlyValues);
-                if (suggestion is { } fix) error += " Did you mean '" + fix.NewMember + "'?";
+                    requiresNotifications, explicitSource, allowReadOnlyValues, context.NativePathCorrections is not null);
+                if (suggestion is { IsPrefixCompletion: false } fix) error += " Did you mean '" + fix.NewMember + "'?";
             }
             return false;
         }
@@ -854,7 +854,7 @@ internal static class WpfCompiledBinding
             !property.ReturnsByRef && !property.ReturnsByRefReadonly &&
             !property.Type.IsRefLikeType && property.Type.TypeKind is not (TypeKind.Pointer or TypeKind.FunctionPointer);
 
-    private readonly record struct MissingPropertySuggestion(int SegmentIndex, string OldMember, string NewMember);
+    private readonly record struct MissingPropertySuggestion(int SegmentIndex, string OldMember, string NewMember, bool IsPrefixCompletion);
 
     private static (IdentifierNameSyntax Name, MemberAccessExpressionSyntax Access)? FindMissingMember(
         WpfBindingValidationContext.Snapshot validation, Diagnostic diagnostic)
@@ -865,7 +865,7 @@ internal static class WpfCompiledBinding
 
     private static MissingPropertySuggestion? SuggestMissingProperty(WpfBindingValidationContext.Snapshot validation,
         IdentifierNameSyntax name, MemberAccessExpressionSyntax member, int segmentIndex, string mode,
-        bool requiresNotifications, bool explicitSource, bool allowReadOnlyValues)
+        bool requiresNotifications, bool explicitSource, bool allowReadOnlyValues, bool allowPrefixCompletion)
     {
         if (validation.Model.GetTypeInfo(member.Expression).Type is not INamedTypeSymbol receiver ||
             !IsReadSource(receiver, requiresNotifications, explicitSource, allowReadOnlyValues)) return null;
@@ -877,11 +877,20 @@ internal static class WpfCompiledBinding
         string? best = null;
         bool tied = false;
         var bestDistance = 2;
+        string? prefixMatch = null;
+        var prefixTied = false;
         foreach (var property in validation.Model.LookupSymbols(name.SpanStart, receiver).OfType<IPropertySymbol>())
         {
             if (!property.CanBeReferencedByName || !IsSupportedPathProperty(property, allowSetterOnly) ||
                 requiresSetter && property.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
                 continue;
+
+            if (allowPrefixCompletion && misspelling.Length >= 2 && property.Name.Length > misspelling.Length &&
+                property.Name.StartsWith(misspelling, StringComparison.OrdinalIgnoreCase))
+            {
+                prefixTied |= prefixMatch is not null && prefixMatch != property.Name;
+                prefixMatch ??= property.Name;
+            }
 
             var distance = string.Equals(misspelling, property.Name, StringComparison.OrdinalIgnoreCase) ? 0 :
                 IsSingleEdit(misspelling, property.Name) ? 1 : 2;
@@ -894,9 +903,12 @@ internal static class WpfCompiledBinding
             else if (distance == bestDistance && best is not null && best != property.Name)
                 tied = true;
         }
-        if (best is null || tied) return null;
+        if (tied) return null;
+        var isPrefixCompletion = best is null;
+        if (isPrefixCompletion && !prefixTied) best = prefixMatch;
+        if (best is null) return null;
         var newMember = SyntaxFacts.GetKeywordKind(best) == SyntaxKind.None ? best : "@" + best;
-        return new MissingPropertySuggestion(segmentIndex, misspelling, newMember);
+        return new MissingPropertySuggestion(segmentIndex, misspelling, newMember, isPrefixCompletion);
     }
 
     private static bool IsSingleEdit(string shorter, string longer)

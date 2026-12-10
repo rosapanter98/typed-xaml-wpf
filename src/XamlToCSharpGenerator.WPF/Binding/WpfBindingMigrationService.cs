@@ -53,7 +53,7 @@ public static class WpfBindingMigrationService
         return fix;
     }
 
-    /// <summary>Finds a compiler-proven repair for one misspelled typed binding path.</summary>
+    /// <summary>Finds a compiler-proven repair or unique member completion for a typed binding path.</summary>
     /// <remarks>Pass the current editor text and the compilation that owns this XAML file.</remarks>
     public static WpfBindingMigrationQuickFix? FindTypoFix(XamlFileInput input, Compilation compilation,
         TextSpan selection, GeneratorOptions? options = null, CancellationToken cancellationToken = default)
@@ -72,10 +72,15 @@ public static class WpfBindingMigrationService
                     candidate.SegmentIndex, candidate.OldMember, candidate.NewMember) is not { } plan ||
                 !ContainsSelection(plan.AttributeSpan, selection))
                 continue;
+            var memberEdit = plan.Edits.Single();
+            if (candidate.IsPrefixCompletion &&
+                (selection.Start < memberEdit.Start || selection.End > memberEdit.Start + memberEdit.OldText.Length))
+                continue;
             if (fix is not null)
                 return null;
 
-            fix = new WpfBindingMigrationQuickFix(plan.AttributeSpan, plan.Edits, input.Text, candidate.NewMember);
+            fix = new WpfBindingMigrationQuickFix(plan.AttributeSpan, plan.Edits, input.Text, candidate.NewMember,
+                candidate.IsPrefixCompletion);
         }
 
         if (fix is null || !fix.TryApply(input.Text, out var updated))
@@ -121,12 +126,13 @@ public static class WpfBindingMigrationService
 public sealed class WpfBindingMigrationQuickFix
 {
     internal WpfBindingMigrationQuickFix(TextSpan attributeSpan, ImmutableArray<WpfBindingMigrationEdit> edits,
-        string sourceSnapshot, string? suggestedMember = null)
+        string sourceSnapshot, string? suggestedMember = null, bool isPrefixCompletion = false)
     {
         AttributeSpan = attributeSpan;
         Edits = edits;
         SourceSnapshot = sourceSnapshot;
         SuggestedMember = suggestedMember;
+        IsPrefixCompletion = isPrefixCompletion;
     }
 
     /// <summary>The full authored attribute from its name through its closing quote.</summary>
@@ -138,8 +144,11 @@ public sealed class WpfBindingMigrationQuickFix
     /// <summary>The complete XAML text used to verify the binding and choose its edits.</summary>
     public string SourceSnapshot { get; }
 
-    /// <summary>The member token proposed for a typo fix, or null for a binding conversion.</summary>
+    /// <summary>The proposed member token, or null for a binding conversion.</summary>
     public string? SuggestedMember { get; }
+
+    /// <summary>Whether the suggested member completes a unique property prefix.</summary>
+    public bool IsPrefixCompletion { get; }
 
     /// <summary>Applies the edits only if the complete current text still matches the analyzed snapshot.</summary>
     public bool TryApply(string currentSource, out string updatedSource)

@@ -34,6 +34,7 @@ public sealed class NativeBindingTypoQuickFixTests
         var fix = Find(fixture, caret);
         Assert.NotNull(fix);
         Assert.Equal(suggestedMember, fix.SuggestedMember);
+        Assert.False(fix.IsPrefixCompletion);
         Assert.Equal(new WpfBindingMigrationEdit(memberStart, originalMember, replacement), Assert.Single(fix.Edits));
         Assert.Contains("Text=", source.Substring(fix.AttributeSpan.Start, fix.AttributeSpan.Length));
         Assert.True(fix.TryApply(source, out var updated));
@@ -143,6 +144,49 @@ public sealed class NativeBindingTypoQuickFixTests
         Assert.Null(Find(fixture, caret));
     }
 
+    [Theory]
+    [InlineData("Stock", "StockNumber")]
+    [InlineData("Cata", null)]
+    [InlineData("Rat", null)]
+    [InlineData("Sec", null)]
+    public void Completes_a_unique_readable_property_using_only_the_authored_scope(string prefix, string? member)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <TextBlock Text="{wx:Bind {{prefix}}}" />
+            """, dataType: null, declarations: """wx:Scope.DataType="local:CompletionModel" """, extraSource: """
+            namespace NativePrepareFixture;
+            public class CompletionModel : Model
+            {
+                public string StockNumber => throw new System.InvalidOperationException();
+                public string CatalogueTitle => "";
+                public string CatalogueNumber => "";
+                public string Bat => "";
+                public string Mat => "";
+                public string RatePerHour => "";
+                private string Secret => "";
+            }
+            """);
+        var source = fixture.Input.Text;
+        var start = source.IndexOf(prefix, source.IndexOf("{wx:Bind ", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        var fix = Find(fixture, new TextSpan(start + prefix.Length, 0));
+
+        if (member is null)
+        {
+            Assert.Null(fix);
+            return;
+        }
+
+        Assert.NotNull(fix);
+        Assert.Equal(member, fix.SuggestedMember);
+        Assert.True(fix.IsPrefixCompletion);
+        Assert.Null(Find(fixture, new TextSpan(start - "{wx:Bind ".Length, 0)));
+        Assert.Equal(new WpfBindingMigrationEdit(start, prefix, member), Assert.Single(fix.Edits));
+        Assert.True(fix.TryApply(source, out var updated));
+        Assert.Equal(source.Remove(start, prefix.Length).Insert(start, member), updated);
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "TX0215");
+        Assert.DoesNotContain("Did you mean", diagnostic.Message);
+    }
     private static WpfBindingMigrationQuickFix? Find(NativeFixture fixture, TextSpan selection) =>
         WpfBindingMigrationService.FindTypoFix(fixture.Input, fixture.Compilation, selection,
             fixture.Options, TestContext.Current.CancellationToken);

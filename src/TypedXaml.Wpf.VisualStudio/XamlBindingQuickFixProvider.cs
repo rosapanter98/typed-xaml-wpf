@@ -169,13 +169,15 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
 
     private static bool SameFix(WpfBindingMigrationQuickFix first, WpfBindingMigrationQuickFix second)
         => first.AttributeSpan.Equals(second.AttributeSpan) && first.Edits.SequenceEqual(second.Edits) &&
+           first.IsPrefixCompletion == second.IsPrefixCompletion &&
            string.Equals(first.SuggestedMember, second.SuggestedMember, StringComparison.Ordinal) &&
            string.Equals(first.SourceSnapshot, second.SourceSnapshot, StringComparison.Ordinal);
 
     private static string GetActionLabel(WpfBindingMigrationQuickFix fix)
     {
         if (fix.SuggestedMember is { } suggested)
-            return "Replace binding property with '" + suggested + "'";
+            return fix.IsPrefixCompletion ? "Complete binding property with '" + suggested + "'" :
+                "Replace binding property with '" + suggested + "'";
 
         return fix.Edits.Any(edit => edit.OldText.Length == 0 &&
             edit.NewText.IndexOf(":Scope.DataType=", StringComparison.Ordinal) >= 0)

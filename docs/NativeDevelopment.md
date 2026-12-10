@@ -225,8 +225,16 @@ scope:DataType="vm:CheckoutViewModel"
 
 Add `scope` to the existing `mc:Ignorable` list if the view already uses one.
 Use one type declaration per object. WPF skips the annotation and Native
-uses it to check binding paths. The development build also uses this annotation to discover the view.
-With NuGet 0.2.0, include `xmlns:tx="urn:typed-xaml"` or explicitly select the page in the project.
+uses it to check binding paths. The development build also uses this
+annotation to discover the view. With NuGet 0.2.0, include
+`xmlns:tx="urn:typed-xaml"` or explicitly select the page in the project.
+
+With the Visual Studio extension installed, place the caret in a partially
+typed path in a Native view and press Ctrl+. For example, `{tx:Bind Equip}`
+offers **Complete binding property with 'EquipmentName'** when the compiler
+can prove a single matching property. The Quick Action uses the existing type
+scope, so it needs no separate `d:DataContext`. Use WPF design data to display
+sample values in the Designer.
 
 | Scenario | Current evidence |
 | --- | --- |

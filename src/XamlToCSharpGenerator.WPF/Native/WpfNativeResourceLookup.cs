@@ -555,7 +555,9 @@ internal sealed partial class WpfNativeResourceLookup
 
             var target = model.GetSymbolInfo(invocation);
             if (target.Symbol is { } symbol)
-                return SymbolEqualityComparer.Default.Equals(symbol.ContainingType, owner) && IsGeneratedMarkupInitializer(symbol);
+                return SymbolEqualityComparer.Default.Equals(symbol.ContainingType, owner) && symbol is IMethodSymbol
+                    { MethodKind: MethodKind.Ordinary, IsStatic: false, Arity: 0, Parameters.IsEmpty: true, ReturnsVoid: true } method &&
+                    IsGeneratedMarkupMethod(method);
 
             // Before WPF generates InitializeComponent, an ordinary self call can be unresolved.
             return target.CandidateSymbols.IsEmpty && owner.GetMembers("InitializeComponent").IsEmpty;
@@ -578,14 +580,13 @@ internal sealed partial class WpfNativeResourceLookup
             SymbolEqualityComparer.Default.Equals(field.ContainingType, owner) &&
             SymbolEqualityComparer.Default.Equals(parameter.ContainingSymbol, constructor) &&
             compilation.ClassifyCommonConversion(parameter.Type, field.Type).IsIdentity;
-
-        static bool IsGeneratedMarkupInitializer(ISymbol member) =>
-            member is IMethodSymbol { MethodKind: MethodKind.Ordinary, IsStatic: false, Arity: 0, Parameters.IsEmpty: true, ReturnsVoid: true } &&
-            member.GetAttributes().Any(attribute =>
-                attribute.AttributeClass?.ToDisplayString() == "System.CodeDom.Compiler.GeneratedCodeAttribute" &&
-                attribute.ConstructorArguments.Length == 2 &&
-                attribute.ConstructorArguments[0].Value is "PresentationBuildTasks" or WpfNativeDesignTimeCompiler.GeneratorName);
     }
+
+    private static bool IsGeneratedMarkupMethod(IMethodSymbol method) =>
+        method.GetAttributes().Any(attribute =>
+            attribute.AttributeClass?.ToDisplayString() == "System.CodeDom.Compiler.GeneratedCodeAttribute" &&
+            attribute.ConstructorArguments.Length == 2 &&
+            attribute.ConstructorArguments[0].Value is "PresentationBuildTasks" or WpfNativeDesignTimeCompiler.GeneratorName);
 
     private Lookup FindInResources(XamlDocumentModel document, XamlPropertyElement resources, string key,
         XamlObjectNode? before, HashSet<string> visited, out bool replaced)
@@ -630,7 +631,8 @@ internal sealed partial class WpfNativeResourceLookup
             return part == DictionaryPart.Primary ? Lookup.Missing :
                 FindInMergedDictionaries(document, merges, key, before, visited, assemblyName);
 
-        if (!TryResolveDictionary(document, assemblyName, source, out var target, out var targetAssembly))
+        if (!TryResolveDictionary(document, assemblyName, source, out var target, out var targetAssembly) ||
+            !HasKnownSourcedEntries(target, targetAssembly))
             return Lookup.Unknown;
 
         // A simple Source forwards the whole search. With appended merges, check
@@ -656,6 +658,23 @@ internal sealed partial class WpfNativeResourceLookup
             visited.Remove(identity);
             return result;
         }
+    }
+
+    private bool HasKnownSourcedEntries(XamlDocumentModel document, string? assemblyName)
+    {
+        if (!document.IsClassBacked) return true;
+        // Source loads the x:Class instance. Its constructor can replace even a primary entry
+        // after InitializeComponent. Referenced catalogs carry XAML without the author's C#.
+        if (assemblyName is not null || !CodeBlockRegistry.Get(document).IsEmpty) return false;
+        var compilation = context.Compilation;
+        var owner = compilation.Assembly.GetTypeByMetadataName(document.ClassFullName!);
+        return owner is not null && !owner.DeclaringSyntaxReferences.IsDefaultOrEmpty &&
+            (GetDictionaryKind(owner.BaseType) == DictionaryKind.Stock || owner.BaseType?.SpecialType == SpecialType.System_Object) &&
+            // EndInit, XAML event handlers and other authored callbacks can also change entries.
+            !owner.GetMembers().Any(member => CanRunTypeInitializationCode(member) || member is IMethodSymbol
+                { IsImplicitlyDeclared: false, MethodKind: not MethodKind.Constructor } method && !IsGeneratedMarkupMethod(method)) &&
+            owner.InstanceConstructors.All(constructor => constructor.IsImplicitlyDeclared ||
+                HasProvenResourceConstruction(compilation, owner, constructor, allowCodeAfterMarkup: false));
     }
 
     private Lookup FindInMergedDictionaries(XamlDocumentModel document, ImmutableArray<XamlObjectNode> merges, string key,

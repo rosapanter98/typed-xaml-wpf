@@ -1103,6 +1103,79 @@ public sealed class NativeTypedResourceTests
         Assert.Equal("TX0228", Assert.Single(fixture.Result.Diagnostics).Id);
     }
 
+    [Theory]
+    [InlineData(false, false, false, "TX0228")]
+    [InlineData(true, false, false, "TX0228")]
+    [InlineData(false, true, false, "TX0227")]
+    [InlineData(false, true, true, null)]
+    public void A_sourced_class_backed_dictionary_can_replace_its_authored_entries(
+        bool referenced, bool initializationOnly, bool authoredBrush, string? diagnostic)
+    {
+        var dictionary = Dictionary("Themes/Colors.xaml", authoredBrush
+            ? """<SolidColorBrush x:Key="Accent" Color="Blue" />"""
+            : """<Color x:Key="Accent">Blue</Color>""");
+        dictionary = dictionary with { Text = dictionary.Text.Replace("<ResourceDictionary ",
+            "<ResourceDictionary x:Class='NativePrepareFixture.Theme' ", StringComparison.Ordinal) };
+        var code = CSharpSyntaxTree.ParseText($$"""
+            namespace NativePrepareFixture;
+            public partial class Theme : System.Windows.ResourceDictionary
+            {
+                public Theme() { InitializeComponent(); {{(initializationOnly ? "" : """this["Accent"] = System.Windows.Media.Brushes.Gold;""")}} }
+            }
+            """);
+        var path = referenced ? "/ThemeLibrary;component/Themes/Colors.xaml" : "../Themes/Colors.xaml";
+        var fixture = Prepare(ResourceFromMergedDictionary(path), "urn:typed-xaml",
+            referenced ? [] : [dictionary], referenced ? [("ThemeLibrary", dictionary)] : [], preMarkupSource: code);
+
+        if (diagnostic == "TX0228") AssertUnverifiedLookup(fixture);
+        else if (diagnostic is not null) fixture.AssertFailure(diagnostic);
+        else
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+    }
+
+    [Fact]
+    public void A_sourced_dictionary_can_replace_a_value_in_its_initialization_callback()
+    {
+        var dictionary = Dictionary("Themes/Colors.xaml", """<Color x:Key="Accent">Red</Color>""");
+        dictionary = dictionary with { Text = dictionary.Text.Replace("<ResourceDictionary ",
+            "<ResourceDictionary x:Class='NativePrepareFixture.Theme' ", StringComparison.Ordinal) };
+        var code = CSharpSyntaxTree.ParseText("""
+            namespace NativePrepareFixture;
+            public partial class Theme : System.Windows.ResourceDictionary, System.ComponentModel.ISupportInitialize
+            {
+                public Theme() => InitializeComponent();
+                void System.ComponentModel.ISupportInitialize.BeginInit() { }
+                void System.ComponentModel.ISupportInitialize.EndInit() => this["Accent"] = System.Windows.Media.Brushes.Gold;
+            }
+            """);
+        AssertUnverifiedLookup(Prepare(ResourceFromMergedDictionary("../Themes/Colors.xaml"), "urn:typed-xaml",
+            [dictionary], [], preMarkupSource: code));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_later_merge_still_overrides_a_sourced_class_backed_dictionary(bool brush)
+    {
+        var dictionary = Dictionary("Themes/Colors.xaml", """<Color x:Key="Accent">Red</Color>""");
+        dictionary = dictionary with { Text = dictionary.Text.Replace("<ResourceDictionary ",
+            "<ResourceDictionary x:Class='Library.Theme' ", StringComparison.Ordinal) };
+        var winner = brush ? """<SolidColorBrush x:Key="Accent" Color="Blue" />""" : """<Color x:Key="Accent">Blue</Color>""";
+        var body = ResourceFromMergedDictionary("/ThemeLibrary;component/Themes/Colors.xaml").Replace(
+            "</ResourceDictionary.MergedDictionaries>", $"<ResourceDictionary>{winner}</ResourceDictionary></ResourceDictionary.MergedDictionaries>",
+            StringComparison.Ordinal);
+        var fixture = Prepare(body, "urn:typed-xaml", [], [("ThemeLibrary", dictionary)]);
+        if (!brush) fixture.AssertFailure("TX0227");
+        else
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+    }
+
     [Fact]
     public void Application_relative_and_local_pack_dictionaries_follow_reverse_merge_order()
     {

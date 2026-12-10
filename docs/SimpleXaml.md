@@ -607,6 +607,12 @@ resolved from the file that declares it.
 Dictionary paths can contain literal spaces or URI-escaped spaces, for example
 `Source="Checkout%20Themes/Status%20Colors.xaml"`.
 
+In the development build, a merged dictionary loaded with `Source` can
+replace its entries in code. For example, its XAML might declare a `Color`
+and its constructor replace it with a `Brush`. When Native cannot establish
+the final entry, `{tx:Resource}` reports `TX0228` and lets WPF load the value.
+A nearer dictionary with a known entry still gets its key and type checked.
+
 When a resource inside an inline merged dictionary needs a key during
 loading, it can see its own earlier entries and earlier sibling dictionaries.
 The containing dictionary's inline primary entries are still being loaded.

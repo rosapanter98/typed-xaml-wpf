@@ -68,6 +68,28 @@ internal static class WpfDataGridRowType
         IsCanonicalProperty(ResolveProperty(property.PropertyName, property.XmlNamespace,
             objectXmlNamespace, gridType, context), "DataGrid", "Columns", context);
 
+    internal static INamedTypeSymbol? InferInlineRowDetailsTemplate(XamlPropertyElement property, XamlObjectNode grid,
+        INamedTypeSymbol? gridType, BindingContext context, INamedTypeSymbol? rowType)
+    {
+        if (rowType is null || grid.FactoryMethod is not null || gridType is null ||
+            !SymbolEqualityComparer.Default.Equals(gridType, FrameworkType("DataGrid", context))) return null;
+
+        if (!IsCanonicalProperty(ResolveProperty(property.PropertyName, property.XmlNamespace, grid.XmlNamespace,
+                gridType, context), "DataGrid", "RowDetailsTemplate", context) ||
+            !WpfNativeTemplateSourceType.IsDirectStockTemplateValue(property, context)) return null;
+
+        // When an item is its own DataGridRow container, details display its Item instead.
+        if (!grid.PropertyAssignments.Any(IsDeclaration))
+        {
+            // A class-backed grid can override container preparation and replace the Item.
+            if (context.Document.IsClassBacked && ReferenceEquals(grid, context.Document.RootObject)) return null;
+            var container = FrameworkType("DataGridRow", context);
+            if (rowType.TypeKind == TypeKind.Interface || IsSameOrDerived(rowType, container) ||
+                IsSameOrDerived(container, rowType)) return null;
+        }
+        return rowType;
+    }
+
     internal static INamedTypeSymbol? InferInlineCellTemplate(XamlPropertyElement property, XamlObjectNode column,
         INamedTypeSymbol? columnType, BindingContext context, INamedTypeSymbol? gridRowType)
     {

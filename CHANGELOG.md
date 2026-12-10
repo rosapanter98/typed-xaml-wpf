@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Inline `DataGrid.RowDetailsTemplate` bindings can use the stock grid's inferred
+  row type. A template with its own declared data type keeps that scope.
+- Native checks public constants passed through `{x:Static}` to typed commands.
+  An incompatible constant now reports `TX0225` at build time.
 - Native defers a typed resource lookup to WPF when a merged dictionary can
   replace the entry in code. Known entries in closer dictionaries still receive
   compile-time type checks.

@@ -544,6 +544,22 @@ key. An inline `ContentTemplate` can also declare its WPF type in a
 `DataTemplate.DataType` property element with
 `<x:Type TypeName="vm:CheckoutRow" />`.
 
+In the development build, an inline `DataGrid.RowDetailsTemplate` on a stock
+`DataGrid` gets the same row type. For example, when `Rows` contains
+`CheckoutRow` objects, the details can bind directly to `Equipment`. If the items can be
+`DataGridRow` containers themselves, or the grid is a custom class-backed
+root, declare the details item type explicitly.
+
+~~~xml
+<DataGrid ItemsSource="{tx:Bind Rows}">
+    <DataGrid.RowDetailsTemplate>
+        <DataTemplate>
+            <TextBlock Text="{tx:Bind Equipment}" />
+        </DataTemplate>
+    </DataGrid.RowDetailsTemplate>
+</DataGrid>
+~~~
+
 A stock ListView also passes the row type to the display binding and inline
 cell template of a stock GridViewColumn under its inline GridView.
 
@@ -740,7 +756,8 @@ With `sys` mapped to `clr-namespace:System;assembly=mscorlib`,
 Bare attributes such as `CommandParameter="True"` pass a string.
 
 The development build checks stock `x:Static` attributes that name public
-enum members. `CommandParameter="{x:Static local:CheckoutState.Returned}"`
+constants and enum members. For example, a `const string` passed to an integer
+command reports `TX0225`. `CommandParameter="{x:Static local:CheckoutState.Returned}"`
 passes a boxed `CheckoutState` value. A WPF enum can use the default
 presentation namespace, as in `{x:Static Visibility.Hidden}`. A resolved `x:Type`
 attribute passes `System.Type`, so `CommandParameter="{x:Type Button}"`

@@ -720,6 +720,108 @@ public sealed class NativeItemsSourceInferenceTests
     }
 
     [Theory]
+    [InlineData(false, "", "RowOnly", "ItemsRow")]
+    [InlineData(true, "", "RowOnly", "ItemsRow")]
+    [InlineData(false, "DataType='{x:Type local:AlternateItemsRow}'", "AlternateOnly", "AlternateItemsRow")]
+    public void Inline_row_details_use_the_grid_row_unless_the_template_declares_a_type(
+        bool classless, string declaration, string member, string expected)
+    {
+        var markup = $$"""
+            <DataGrid ItemsSource="{Binding Rows}">
+              <DataGrid.RowDetailsTemplate>
+                <DataTemplate {{declaration}}>
+                  <StackPanel>
+                    <TextBlock Text="{wx:Bind {{member}}}" />
+                    <TextBlock Text="{Binding MissingDetailsMember}" />
+                  </StackPanel>
+                </DataTemplate>
+              </DataGrid.RowDetailsTemplate>
+            </DataGrid>
+            """;
+        var fixture = classless ? PrepareDictionary(markup) : Prepare(markup);
+        fixture.AssertSuccess(1);
+        Assert.Contains("global::NativePrepareFixture." + expected, fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        var token = TestContext.Current.CancellationToken;
+        var issues = classless
+            ? WpfSemanticBinder.ValidateResourceDictionaryBindingPaths(fixture.ParseOriginal(), fixture.Compilation, token)
+            : WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation, token);
+        var issue = Assert.Single(issues);
+        Assert.Equal("TX0210", issue.Id);
+        Assert.Contains("MissingDetailsMember", issue.Message, StringComparison.Ordinal);
+        Assert.Contains(expected, issue.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("DataGrid", "{Binding Rows, Source={x:Null}}")]
+    [InlineData("local:CustomGrid", "{Binding Rows}")]
+    [InlineData("DataGrid", "{Binding ContainerRows}")]
+    [InlineData("DataGrid", "{Binding ElementRows}")]
+    [InlineData("DataGrid", "{Binding InterfaceRows}")]
+    public void Inline_row_details_require_a_stock_grid_and_proven_row(string grid, string items)
+    {
+        Prepare($$"""
+            <{{grid}} ItemsSource="{{items}}">
+              <DataGrid.RowDetailsTemplate>
+                <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </DataGrid.RowDetailsTemplate>
+            </{{grid}}>
+            """).AssertFailure("TX0215");
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("wx:RowType='local:AlternateItemsRow'", true)]
+    public void Class_backed_grid_root_can_replace_the_details_item(string declaration, bool hasContract)
+    {
+        var schema = NativeTestSchema.Prepare("<Border />", extraSource: Models + """
+            namespace NativePrepareFixture
+            {
+                public partial class DetailsGrid : System.Windows.Controls.DataGrid
+                {
+                    protected override void PrepareContainerForItemOverride(System.Windows.DependencyObject element, object item)
+                    {
+                        base.PrepareContainerForItemOverride(element, item);
+                        ((System.Windows.Controls.DataGridRow)element).Item = new AlternateItemsRow();
+                    }
+                }
+            }
+            """);
+        var input = schema.Input with
+        {
+            Text = $$"""
+                <DataGrid xmlns="{{NativeTestSchema.Presentation}}" xmlns:x="{{NativeTestSchema.Xaml}}"
+                          xmlns:local="clr-namespace:NativePrepareFixture" xmlns:wx="urn:typed-xaml"
+                          x:Class="NativePrepareFixture.DetailsGrid" x:DataType="local:ItemsHost"
+                          ItemsSource="{Binding Rows}" {{declaration}}>
+                  <DataGrid.RowDetailsTemplate>
+                    <DataTemplate><TextBlock Text="{wx:Bind AlternateOnly}" /></DataTemplate>
+                  </DataGrid.RowDetailsTemplate>
+                </DataGrid>
+                """
+        };
+        var result = new WpfNativeBindingCompiler().Prepare(input, schema.Compilation, schema.Options,
+            TestContext.Current.CancellationToken);
+        var fixture = schema with { Input = input, Result = result };
+        if (hasContract) fixture.AssertSuccess(1);
+        else Assert.Contains(fixture.Result.Diagnostics, issue =>
+            issue.Id == "TX0215" && issue.Message.Contains("explicit, resolvable x:DataType", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Explicit_grid_row_contract_can_describe_the_item_held_by_a_row_container()
+    {
+        var fixture = Prepare("""
+            <DataGrid ItemsSource="{Binding ContainerRows}" wx:RowType="local:ItemsRow">
+              <DataGrid.RowDetailsTemplate>
+                <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </DataGrid.RowDetailsTemplate>
+            </DataGrid>
+            """);
+        fixture.AssertSuccess(1);
+        Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(false, "{Binding Rows}", 2)]
     [InlineData(true, "{Binding Rows}", 2)]
     [InlineData(false, "{wx:Bind Rows}", 3)]
@@ -1080,6 +1182,9 @@ public sealed class NativeItemsSourceInferenceTests
             public sealed class ItemsHost : INotifyPropertyChanged
             {
                 public ObservableCollection<ItemsRow> Rows { get; } = new();
+                public System.Windows.Controls.DataGridRow[] ContainerRows => [];
+                public System.Windows.FrameworkElement[] ElementRows => [];
+                public IOrdinaryRows[] InterfaceRows => [];
                 public FactoryRows FactoryRows { get; } = new();
                 public DirectViewRows DirectViewRows { get; } = new();
                 public ObservableCollection<ItemsHost> Groups { get; } = new();

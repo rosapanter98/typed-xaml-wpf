@@ -956,7 +956,8 @@ public sealed class WpfNativeBindingCompiler
             var directItemTemplateSource = itemsSourceType is not null &&
                 WpfNativeItemsSourceType.IsInlineItemTemplate(property, node, scope.Type, valueContext)
                 ? itemsSourceType
-                : WpfDataGridRowType.InferInlineCellTemplate(property, node, scope.Type, valueContext, columnRowType) ??
+                : WpfDataGridRowType.InferInlineRowDetailsTemplate(property, node, scope.Type, valueContext, effectiveRowType) ??
+                    WpfDataGridRowType.InferInlineCellTemplate(property, node, scope.Type, valueContext, columnRowType) ??
                     WpfNativeGridViewRowType.InferInlineCellTemplate(property, node, scope.Type, valueContext, gridViewColumnRowType);
             TriggerBindingScope? directTriggerScope = null;
             if (ownStyleScope is not null && WpfNativeStyleScope.IsStyleProperty(

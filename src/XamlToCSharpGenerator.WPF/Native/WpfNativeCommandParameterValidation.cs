@@ -110,10 +110,15 @@ internal static class WpfNativeCommandParameterValidation
                     return;
                 }
                 if (kind == XamlMarkupExtensionKind.Static && parameter.Value[0] == '{' &&
-                    ResolveStaticEnumType(markup, parameter, context) is { } enumType)
+                    ResolveStaticConstantField(markup, parameter, context) is { } field)
                 {
-                    actual = enumType;
                     markupArgument = markup.Arguments[0].RawValue;
+                    if (field.ConstantValue is null)
+                    {
+                        ValidateNull();
+                        return;
+                    }
+                    actual = field.Type;
                     if (!ReferenceEquals(context.Compilation, compilation) &&
                         !WpfValidationTargetTypes.TryMap(actual, context.Compilation, compilation, out actual))
                         return;
@@ -195,7 +200,7 @@ internal static class WpfNativeCommandParameterValidation
                 TypeResolver.ResolveClrNamespaceType(clrNamespace, name, assembly, context.Compilation));
     }
 
-    private static INamedTypeSymbol? ResolveStaticEnumType(MarkupExtensionInfo markup,
+    private static IFieldSymbol? ResolveStaticConstantField(MarkupExtensionInfo markup,
         XamlPropertyAssignment parameter, BindingContext context)
     {
         if (markup.Arguments.Length != 1) return null;
@@ -205,7 +210,7 @@ internal static class WpfNativeCommandParameterValidation
                 XamlQuotedValueSemantics.TrimAndUnquote(member.Value), '.', out var ownerToken, out _) ||
             !WpfNativeMarkupRewriter.TryResolveTypeQName(ownerToken, context, out var xmlNamespace, out _, out var selected) ||
             (ownerToken.IndexOf(':') < 0 && xmlNamespace != WpfXmlNamespaces.Presentation) ||
-            selected?.TypeKind != TypeKind.Enum)
+            selected is null)
             return null;
 
         // A failed probe belongs to the usual x:Static/WPF validation.
@@ -226,8 +231,8 @@ internal static class WpfNativeCommandParameterValidation
         var members = owner.GetMembers(name);
         return members.Length == 1 &&
             members[0] is IFieldSymbol { IsStatic: true, HasConstantValue: true, DeclaredAccessibility: Accessibility.Public } field &&
-            SymbolEqualityComparer.Default.Equals(field.Type, owner) &&
-            context.Compilation.IsSymbolAccessibleWithin(field, context.Compilation.Assembly) ? owner : null;
+            (owner.TypeKind != TypeKind.Enum || SymbolEqualityComparer.Default.Equals(field.Type, owner)) &&
+            context.Compilation.IsSymbolAccessibleWithin(field, context.Compilation.Assembly) ? field : null;
     }
 
     private static ElementParameter? FindLiteralParameterElement(XamlObjectNode node, INamedTypeSymbol target, BindingContext context)

@@ -19,6 +19,8 @@ public sealed class NativeCommandParameterTests
     [InlineData("{x:Static Returned:CheckoutState.Returned}", "Returned:CheckoutState.Returned")]
     [InlineData("{x:Static Member=&quot;local&#58;CheckoutState.Ret&#x75;rned&quot;}", "local&#58;CheckoutState.Ret&#x75;rned")]
     [InlineData("{x:Static\r\n Member = 'local:CheckoutState.Returned'\r\n}", "local:CheckoutState.Returned")]
+    [InlineData("{x:Static Member=&quot;local:CommandParameterValues.Caption&quot;}", "local:CommandParameterValues.Caption")]
+    [InlineData("{x:Static local:CommandParameterValues.NoSelection}", "local:CommandParameterValues.NoSelection")]
     [InlineData("{x:Type Button}", "Button")]
     [InlineData("{x:Type TypeName=&quot;local&#58;CommandModel&quot;}", "local&#58;CommandModel")]
     [InlineData("42", null)]
@@ -70,6 +72,9 @@ public sealed class NativeCommandParameterTests
     [InlineData("CheckoutRow", "{tx:Bind Slots[0].Name}", "'string'", "NativePrepareFixture.CommandModel")]
     [InlineData("CheckoutRow", "{tx:Bind OtherRows[0]}", "'NativePrepareFixture.AlternateCommandModel'", "NativePrepareFixture.CommandModel")]
     [InlineData("CheckoutLong", "{tx:Bind Path=Count, Mode=OneTime}", "'int'", "long")]
+    [InlineData("Checkout", "{x:Static local:CommandParameterValues.Caption}", "'string'", "int")]
+    [InlineData("CheckoutLong", "{x:Static Member=local:CommandParameterValues.RowId}", "'int'", "long")]
+    [InlineData("Checkout", "{x:Static local:CommandParameterValues.NoSelection}", "null", "int")]
     [InlineData("Checkout", "42", "'string'", "int")]
     [InlineData("CheckoutFlag", "True", "'string'", "bool")]
     [InlineData("Checkout", "{x:Static local:CheckoutState.Returned}", "'NativePrepareFixture.CheckoutState'", "int")]
@@ -111,6 +116,9 @@ public sealed class NativeCommandParameterTests
     [InlineData("Checkout", "{tx:Bind Slots[0].Name, Converter={StaticResource Converter}}", 2)]
     [InlineData("Checkout", "{tx:Bind MaybeCount}", 2)]
     [InlineData("CheckoutNullable", "{x:Null}", 1)]
+    [InlineData("Checkout", "{x:Static local:CommandParameterValues.RowId}", 1)]
+    [InlineData("CheckoutNullable", "{x:Static local:CommandParameterValues.NoSelection}", 1)]
+    [InlineData("Checkout", "{x:Static local:CommandParameterValues.RuntimeText}", 1)]
     [InlineData("CheckoutText", "run", 1)]
     [InlineData("CheckoutText", "{x:Null}", 1)]
     [InlineData("CheckoutObject", "{tx:Bind Count}", 2)]
@@ -670,6 +678,10 @@ public sealed class NativeCommandParameterTests
 
             public static class CommandParameterValues
             {
+                public const string Caption = "checkout";
+                public const int RowId = 42;
+                public const string NoSelection = null;
+                public static readonly string RuntimeText = "checkout";
                 public static CheckoutState CurrentState => CheckoutState.Returned;
             }
 

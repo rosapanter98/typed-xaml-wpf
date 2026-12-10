@@ -273,7 +273,8 @@ internal static partial class WpfBindingPathValidator
                 var directItemTemplateSource = itemsSourceType is not null &&
                     WpfNativeItemsSourceType.IsInlineItemTemplate(property, node, type, valueContext)
                     ? itemsSourceType
-                    : WpfDataGridRowType.InferInlineCellTemplate(property, node, type, valueContext, columnRowType) ??
+                    : WpfDataGridRowType.InferInlineRowDetailsTemplate(property, node, type, valueContext, effectiveRowType) ??
+                        WpfDataGridRowType.InferInlineCellTemplate(property, node, type, valueContext, columnRowType) ??
                         WpfNativeGridViewRowType.InferInlineCellTemplate(property, node, type, valueContext, gridViewColumnRowType);
                 foreach (var value in property.ObjectValues)
                     Walk(value, valueContext, directColumnHint, nestedStyleScope, directItemTemplateSource,

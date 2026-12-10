@@ -269,7 +269,7 @@ internal sealed class NativePublicationStore
         var root = output.DocumentElement!;
         foreach (XmlNode file in root.SelectNodes("File")!.Cast<XmlNode>().ToArray()) root.RemoveChild(file);
         var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var dependencies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var dependencies = new Dictionary<string, (string Kind, string ExpectedDigest)>(StringComparer.OrdinalIgnoreCase);
         var generated = root.SelectNodes("Page | Source")!.Cast<XmlElement>().ToArray();
         foreach (var entry in generated)
         {
@@ -278,9 +278,9 @@ internal sealed class NativePublicationStore
             {
                 var relative = Relative(candidateRoot, source);
                 var bytes = File.ReadAllBytes(source);
-                destination = InstallObject(relative, bytes);
+                destination = InstallObject(relative, bytes, out var digest);
                 installed.Add(source, destination);
-                dependencies.Add(destination, entry.Name == "Page" ? "Prepared" : "Binding");
+                dependencies.Add(destination, (entry.Name == "Page" ? "Prepared" : "Binding", digest));
                 if (installed.Count == 1) checkpoint?.Invoke("after-object");
             }
             entry.SetAttribute("Path", destination);
@@ -293,22 +293,24 @@ internal sealed class NativePublicationStore
         if (!declared.SetEquals(expected))
             throw new InvalidDataException("Native candidate File entries do not match its generated outputs.");
 
-        var context = InstallContext(request);
-        dependencies.Add(context.Item1, "ContextInputs");
-        dependencies.Add(context.Item2, "ContextCarrier");
+        var (inputs, carrier) = InstallContext(request);
+        dependencies.Add(inputs.Path, ("ContextInputs", inputs.Digest));
+        dependencies.Add(carrier.Path, ("ContextCarrier", carrier.Digest));
+        checkpoint?.Invoke("after-context");
         foreach (var attribute in new[] { "ProjectDirectory", "ProjectName", "AssemblyName", "IntermediateDirectory" })
             root.SetAttribute(attribute, request.DocumentElement!.GetAttribute(attribute));
         root.SetAttribute("SchemaVersion", "2");
         root.SetAttribute("InputSignature", signature);
-        root.SetAttribute("ContextManifestPath", context.Item1);
-        root.SetAttribute("ContextSourcePath", context.Item2);
+        root.SetAttribute("ContextManifestPath", inputs.Path);
+        root.SetAttribute("ContextSourcePath", carrier.Path);
         foreach (var dependency in dependencies.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
         {
             var info = new FileInfo(dependency.Key);
             var file = output.CreateElement("File");
             file.SetAttribute("Path", dependency.Key);
-            file.SetAttribute("Kind", dependency.Value);
-            file.SetAttribute("SHA256", HashFile(dependency.Key));
+            file.SetAttribute("Kind", dependency.Value.Kind);
+            // Keep the expected digest so final validation detects a change after installation.
+            file.SetAttribute("SHA256", dependency.Value.ExpectedDigest);
             file.SetAttribute("Length", info.Length.ToString(CultureInfo.InvariantCulture));
             file.SetAttribute("UtcTicks", info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture));
             root.AppendChild(file);
@@ -453,9 +455,9 @@ internal sealed class NativePublicationStore
         catch (DirectoryNotFoundException) { return false; }
     }
 
-    private string InstallObject(string relative, byte[] bytes)
+    private string InstallObject(string relative, byte[] bytes, out string digest)
     {
-        var digest = HashBytes(bytes);
+        digest = HashBytes(bytes);
         var directory = Path.Combine(ContentRoot, "objects", digest.Substring(0, 24));
         var destination = Confined(ContentRoot, Path.Combine(directory, relative));
         CheckPrivatePath(destination);
@@ -470,10 +472,12 @@ internal sealed class NativePublicationStore
         return destination;
     }
 
-    private Tuple<string, string> InstallContext(XmlDocument request)
+    private ((string Path, string Digest) Inputs, (string Path, string Digest) Carrier) InstallContext(XmlDocument request)
     {
         var key = HashBytes(Utf8.GetBytes(request.OuterXml)).Substring(0, 24);
         var folder = Path.Combine(ContentRoot, "contexts", key, "wxsg");
+        var contextBytes = Utf8.GetBytes(SourceContent);
+        var contextDigest = HashBytes(contextBytes);
         while (true)
         {
             var inputs = Path.Combine(folder, NativePublicationStore.ManifestFileName);
@@ -482,19 +486,19 @@ internal sealed class NativePublicationStore
             document.DocumentElement!.SetAttribute("PublicationSchemaVersion", "2");
             document.DocumentElement.SetAttribute("ContextSourcePath", context);
             var inputsBytes = Utf8.GetBytes(document.OuterXml);
-            var contextBytes = Utf8.GetBytes(NativePublicationStore.SourceContent);
+            var inputsDigest = HashBytes(inputsBytes);
             CheckPrivatePath(inputs);
             CheckPrivatePath(context);
             if (File.Exists(inputs) || File.Exists(context))
             {
-                if (File.Exists(inputs) && File.Exists(context) && HashFile(inputs) == HashBytes(inputsBytes) &&
-                    HashFile(context) == HashBytes(contextBytes)) return Tuple.Create(inputs, context);
+                if (File.Exists(inputs) && File.Exists(context) && HashFile(inputs) == inputsDigest &&
+                    HashFile(context) == contextDigest) return ((inputs, inputsDigest), (context, contextDigest));
                 folder = Path.Combine(ContentRoot, "contexts", key + "_" + Guid.NewGuid().ToString("N"), "wxsg");
                 continue;
             }
             WriteNew(inputs, inputsBytes);
             WriteNew(context, contextBytes);
-            return Tuple.Create(inputs, context);
+            return ((inputs, inputsDigest), (context, contextDigest));
         }
     }
 

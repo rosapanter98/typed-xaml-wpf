@@ -419,6 +419,14 @@ try {
     }
     $result.Cases += [pscustomobject]@{ Name='owner-recovery'; Root=$caseRoot; Passed=$true; Process=$ownerRecovery; SourceLinked=$true }
 
+    $caseRoot = Join-Path $OutputRoot 'cases/candidate-tamper'
+    $candidateTamper = Finish-Child (Start-Child 'candidate-tamper' @($worker,'--candidate-tamper',$caseRoot))
+    if ($candidateTamper.ExitCode -ne 0 -or
+        ([IO.File]::ReadAllText($candidateTamper.Stdout)).Trim() -cne 'Source-linked Native publication: modified prepared page and context inputs rejected, previous records intact, retries passed.') {
+        throw 'Changed candidate bytes were not rejected. See candidate-tamper logs.'
+    }
+    $result.Cases += [pscustomobject]@{ Name='candidate-tamper'; Root=$caseRoot; Passed=$true; Process=$candidateTamper; SourceLinked=$true }
+
     foreach ($checkpoint in @('after-object','before-commit','after-commit')) {
         Write-Host "Process termination at $checkpoint"
         $caseRoot = Join-Path $OutputRoot "cases/$checkpoint"

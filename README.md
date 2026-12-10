@@ -146,7 +146,10 @@ require a new major version and migration notes.
 
 ## Performance measurements
 
-On December 10, 2026, we compared the [development compiler](https://github.com/rosapanter98/typed-xaml-wpf/commit/088cb1a) with stock WPF on one Windows x64 workstation under normal development load.
+On December 10, 2026, we compared the local `0.2.1-local.aliases` package with
+stock WPF on one Windows x64 workstation under normal development load.
+[Compiler source snapshot](https://github.com/rosapanter98/typed-xaml-wpf/commit/088cb1a)
+
 Both build variants target `net8.0-windows` with SDK 10.0.405. Each view has
 two one-way bindings and a local control that exercises WPF's second markup
 pass. The table reports median elapsed seconds from three Release runs per case.
@@ -167,10 +170,13 @@ seven measured pairs after three alternating warm-up pairs.
 | DataGrid workload | Stock WPF | Typed XAML |
 | --- | ---: | ---: |
 | Scroll to 100 positions and check the bound cell values | 277.87 | 294.41 |
-| Increment 10,000 source values and settle the realized bindings | 0.76 | 0.78 |
+| Increment 10,000 source values and settle the grid | 0.76 | 0.78 |
 
-Scroll samples ranged from 270.74 to 320.24 ms for stock WPF and 265.93 to 315.01 ms for Typed XAML. The fixture measures layout, virtualization, and
-binding updates together. [Reproduce the benchmarks](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#benchmark-wpf-builds).
+Scroll samples ranged from 270.74 to 320.24 ms for stock WPF and 265.93 to
+315.01 ms for Typed XAML. The scroll test includes layout, virtualization, and
+binding work. The update test times model writes and verifies the last
+visible cell after the grid settles.
+[Reproduce the benchmarks](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#benchmark-wpf-builds).
 
 Based on [LeXtudio WXSG](https://github.com/lextudio/wxsg) and the
 [shared XAML compiler](https://github.com/rosapanter98/XamlToCSharpGenerator/tree/typed-xaml-support).

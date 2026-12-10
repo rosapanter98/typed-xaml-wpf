@@ -526,8 +526,10 @@ the timed interval. The script checks the restored archive against the verified
 package hash before measuring. The output includes raw timings, per-case
 medians, and the SDK and package used for the run.
 
-The [README](../README.md#performance-measurements) records the measured
-build and runtime results.
+The [README](../README.md#performance-measurements) records the measured build
+and runtime results. Both tables use the local `0.2.1-local.aliases` archive
+with SHA-256 `567DB81068D70A9FA62D98D339DFBCCC7178FD141A3095712E2E27C27A3DCFCA`.
+[Compiler source snapshot](https://github.com/rosapanter98/typed-xaml-wpf/commit/088cb1a)
 
 Run [Measure-WpfBindings.ps1](../eng/Measure-WpfBindings.ps1) with the same
 kind of verified package receipt and a fresh output folder. It builds two
@@ -541,9 +543,20 @@ bound value. The update workload increments every row, drains layout and
 binding work, and verifies the final visible value. The detached grids preserve
 keyboard focus and the output records every sample.
 
+Run from the repository root in PowerShell 7 on Windows. For the historical
+compiler, use the linked source snapshot. For another checkout, choose a
+different local package version. Use SDK 10.0.405 and install the .NET 8
+Desktop Runtime for the package smoke tests and DataGrid benchmark. Package
+verification builds the archive and writes the receipt that both benchmarks
+require. A fresh run records its own package hash and timings.
+
 ~~~powershell
-./eng/Measure-WpfBuild.ps1 -VerificationRoot $verified -OutputRoot $buildBenchmark -SdkVersion 10.0.405
-./eng/Measure-WpfBindings.ps1 -VerificationRoot $verified -OutputRoot $runtimeBenchmark -SdkVersion 8.0.428
+git submodule update --init --recursive
+$run = Join-Path ([IO.Path]::GetTempPath()) ("typed-xaml-benchmark-" + [Guid]::NewGuid().ToString("N"))
+$verified = Join-Path $run "verified"
+./eng/Test-Native.ps1 -OutputRoot $verified -PackageVersion "0.2.1-local.aliases"
+./eng/Measure-WpfBuild.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run "build") -SdkVersion 10.0.405
+./eng/Measure-WpfBindings.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run "runtime") -SdkVersion 10.0.405
 ~~~
 
 In the earlier 500-view runs, the Native median for a single XAML edit was

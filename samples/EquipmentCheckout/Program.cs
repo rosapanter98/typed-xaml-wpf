@@ -92,8 +92,25 @@ internal static class Program
 
 #endif
 
+        const string usage = "EquipmentCheckout [--stock] | --verify <output-folder>. See the sample README for individual probes.";
+        string? verificationOutput = null;
+        switch (args)
+        {
+            case []:
+            case ["--stock"]:
+                break;
+            case ["--verify", var output] when !string.IsNullOrWhiteSpace(output) && !output.StartsWith("--", StringComparison.Ordinal):
+                verificationOutput = Path.GetFullPath(output);
+                break;
+            case ["--help"]:
+                Console.WriteLine(usage);
+                return 0;
+            default:
+                Console.Error.WriteLine(usage);
+                return 2;
+        }
+
         string? mySql = Environment.GetEnvironmentVariable("CHECKOUT_MYSQL");
-        var verificationOutput = args is ["--verify", var output] ? Path.GetFullPath(output) : null;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources.MergedDictionaries.Add(new ResourceDictionary
         {
@@ -154,7 +171,7 @@ internal static class Program
                     MinWidth = 900,
                     MinHeight = 610,
                     WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                    Content = new Dashboard(args.Contains("--stock", StringComparer.Ordinal)) { DataContext = model }
+                    Content = new Dashboard(args is ["--stock"]) { DataContext = model }
                 };
                 app.MainWindow = window;
                 app.ShutdownMode = ShutdownMode.OnMainWindowClose;

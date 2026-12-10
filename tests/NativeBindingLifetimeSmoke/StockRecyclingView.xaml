@@ -14,7 +14,7 @@
     </ListView.ItemsPanel>
     <ListView.ItemTemplate>
         <DataTemplate>
-            <TextBlock x:Name="RowLabel" Text="{Binding Caption, Mode=OneWay}" />
+            <TextBlock x:Name="RowLabel" Text="{Binding Caption, Mode=OneWay}" Tag="{Binding Entries.Count, Mode=OneWay}" />
         </DataTemplate>
     </ListView.ItemTemplate>
 </ListView>

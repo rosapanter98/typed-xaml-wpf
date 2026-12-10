@@ -14,7 +14,7 @@
         <DataGridTemplateColumn Header="Template" Width="140">
             <DataGridTemplateColumn.CellTemplate>
                 <DataTemplate>
-                    <TextBlock x:Name="RowLabel" Text="{Binding Caption, Mode=OneWay}" />
+                    <TextBlock x:Name="RowLabel" Text="{Binding Caption, Mode=OneWay}" Tag="{Binding Entries.Count, Mode=OneWay}" />
                 </DataTemplate>
             </DataGridTemplateColumn.CellTemplate>
         </DataGridTemplateColumn>

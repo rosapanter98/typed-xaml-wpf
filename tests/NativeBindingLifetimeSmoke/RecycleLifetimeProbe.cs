@@ -34,8 +34,8 @@ internal static class RecycleLifetimeProbe
             Enumerable.Range(0, RowCount).Select(index => new RecyclingRow($"Row {index}")));
         view.DataContext = new RecyclingModel(rows);
 
-        var retired = ExerciseRecycling(view, rows, typed, mode);
-        RequireCollection(retired, view.Dispatcher, mode);
+        var (retiredRow, retiredEntries) = ExerciseRecycling(view, rows, typed, mode);
+        RequireCollected(view.Dispatcher, mode, retiredRow, retiredEntries);
 
         if (PresentationSource.FromVisual(view) is not null || view.IsKeyboardFocusWithin ||
             !ReferenceEquals(focusBefore, Keyboard.FocusedElement) || view.Items.Count != RowCount - 1)
@@ -48,7 +48,8 @@ internal static class RecycleLifetimeProbe
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference ExerciseRecycling(ItemsControl view, ObservableCollection<RecyclingRow> rows, bool typed, string mode)
+    private static (WeakReference Row, WeakReference Entries) ExerciseRecycling(
+        ItemsControl view, ObservableCollection<RecyclingRow> rows, bool typed, string mode)
     {
         Arrange(view);
         var panel = view is DataGrid
@@ -65,6 +66,11 @@ internal static class RecycleLifetimeProbe
         if (!BindingsDisplay(originalLabels, retired, typed, mode) || retired.PropertyChangedSubscribers == 0)
             throw new InvalidOperationException($"{mode}: the initial template did not observe the original row.");
 
+        var templateLabel = originalLabels[^1];
+        var countBinding = BindingOperations.GetBindingExpressionBase(templateLabel, FrameworkElement.TagProperty);
+        if (countBinding is null || templateLabel.Tag is not 0 || CountSubscribers(retired.Entries, typed) == 0)
+            throw new InvalidOperationException($"{mode}: the initial template did not observe its row's collection.");
+
         var originalBindings = originalLabels.Select(label => label.GetBindingExpression(TextBlock.TextProperty)
             ?? throw new InvalidOperationException($"{mode}: the initial template label had no active binding.")).ToArray();
 
@@ -72,27 +78,40 @@ internal static class RecycleLifetimeProbe
         var labels = FindLabels(view, original);
         if (!originalLabels.SequenceEqual(labels, ReferenceEqualityComparer.Instance) ||
             !originalBindings.SequenceEqual(labels.Select(label => label.GetBindingExpression(TextBlock.TextProperty)),
-                ReferenceEqualityComparer.Instance))
+                ReferenceEqualityComparer.Instance) ||
+            !ReferenceEquals(countBinding, BindingOperations.GetBindingExpressionBase(templateLabel, FrameworkElement.TagProperty)))
             throw new InvalidOperationException($"{mode}: recycling did not reuse the bound cells or their binding expressions.");
         if (!BindingsDisplay(labels, current, typed, mode))
             throw new InvalidOperationException($"{mode}: the recycled template did not bind to the current row.");
 
         retired.Caption = "Retired update";
+        retired.Entries.Add("Retired entry");
         Arrange(view);
+        if (templateLabel.Tag is not 0 || retired.Entries.PropertySubscribers != 0 ||
+            retired.Entries.CollectionSubscribers != 0 ||
+            CountSubscribers(current.Entries, typed) == 0)
+            throw new InvalidOperationException($"{mode}: the recycled template did not detach from the old collection and observe the new one.");
         if (labels.Any(label => label.Text != current.Caption) || retired.PropertyChangedSubscribers != 0)
             throw new InvalidOperationException($"{mode}: the recycled template retained the original row's subscription.");
 
         current.Caption = "Current update";
+        if (typed)
+            current.Entries.AddWithCollectionNotification("Current entry");
+        else
+            current.Entries.Add("Current entry");
         Arrange(view);
-        if (labels.Any(label => label.Text != current.Caption))
-            throw new InvalidOperationException($"{mode}: the recycled template did not observe its current row.");
+        if (labels.Any(label => label.Text != current.Caption) || templateLabel.Tag is not 1)
+            throw new InvalidOperationException($"{mode}: the recycled template did not observe its current row and collection.");
 
         rows.RemoveAt(0);
         Arrange(view);
         if (view.ItemContainerGenerator.ContainerFromItem(retired) is not null)
             throw new InvalidOperationException($"{mode}: the removed row still owns a container.");
-        return new WeakReference(retired);
+        return (new WeakReference(retired), new WeakReference(retired.Entries));
     }
+
+    private static int CountSubscribers(LifetimeEntries entries, bool typed) =>
+        typed ? entries.CollectionSubscribers : entries.PropertySubscribers;
 
     private static RecyclingRow RecycleContainer(ItemsControl view, IScrollInfo panel, FrameworkElement original,
         RecyclingRow retired, string mode)
@@ -160,7 +179,7 @@ internal static class RecycleLifetimeProbe
         }
     }
 
-    private static void RequireCollection(WeakReference retired, Dispatcher dispatcher, string mode)
+    private static void RequireCollected(Dispatcher dispatcher, string mode, params WeakReference[] retired)
     {
         for (int attempt = 0; attempt < 8; attempt++)
         {
@@ -168,10 +187,10 @@ internal static class RecycleLifetimeProbe
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
-            if (!retired.IsAlive)
+            if (retired.All(reference => !reference.IsAlive))
                 return;
         }
-        throw new InvalidOperationException($"{mode}: the live control retained the retired row after collection.");
+        throw new InvalidOperationException($"{mode}: the live control retained the retired row or its collection.");
     }
 }
 
@@ -191,6 +210,8 @@ public sealed class RecyclingRow(string caption) : INotifyPropertyChanged
             propertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Caption)));
         }
     }
+
+    public LifetimeEntries Entries { get; } = new();
 
     internal int PropertyChangedSubscribers => propertyChanged?.GetInvocationList().Length ?? 0;
 

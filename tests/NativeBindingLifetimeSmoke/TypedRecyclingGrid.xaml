@@ -17,7 +17,7 @@
         <DataGridTemplateColumn Header="Template" Width="140">
             <DataGridTemplateColumn.CellTemplate>
                 <DataTemplate x:DataType="local:RecyclingRow">
-                    <TextBlock x:Name="RowLabel" Text="{tx:Bind Caption, Mode=OneWay}" />
+                    <TextBlock x:Name="RowLabel" Text="{tx:Bind Caption, Mode=OneWay}" Tag="{= Entries.Count + 0}" />
                 </DataTemplate>
             </DataGridTemplateColumn.CellTemplate>
         </DataGridTemplateColumn>

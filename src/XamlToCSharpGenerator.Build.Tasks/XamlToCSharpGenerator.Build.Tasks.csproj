@@ -10,6 +10,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\XamlToCSharpGenerator.WPF\Framework\WpfGlobalXmlnsPrefixes.cs" Link="WpfGlobalXmlnsPrefixes.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Microsoft.Build.Framework" Version="17.8.43" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Build.Utilities.Core" Version="17.8.43" PrivateAssets="all" />
   </ItemGroup>

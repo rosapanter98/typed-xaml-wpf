@@ -178,7 +178,8 @@
            Condition="'$(IntermediateOutputPath)' == ''"
            Text="Native WPF design-time compilation requires a nonempty IntermediateOutputPath before isolating its outputs." />
     <XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml Pages="@(Page)" Applications="@(ApplicationDefinition)"
-        DefaultCompile="$(TypedXamlDefaultCompile)" ProjectDirectory="$(MSBuildProjectDirectory)"
+        DefaultCompile="$(TypedXamlDefaultCompile)" GlobalXmlnsPrefixes="$(TypedXamlGlobalXmlnsPrefixes)"
+        ProjectDirectory="$(MSBuildProjectDirectory)"
         IntermediateDirectory="$(IntermediateOutputPath)" AssemblyName="$(AssemblyName)"
         NativeConstruction="true" WriteManifest="false" CollectDesignTimeInputs="true"
         ExistingDesignTimeAdditionalFiles="@(AdditionalFiles)">
@@ -286,7 +287,8 @@
       <_WxsgNativeMarkupIdentityCaptured>true</_WxsgNativeMarkupIdentityCaptured>
     </PropertyGroup>
     <XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml Pages="@(Page)" Applications="@(ApplicationDefinition)"
-        DefaultCompile="$(TypedXamlDefaultCompile)" ProjectDirectory="$(MSBuildProjectDirectory)" IntermediateDirectory="$(IntermediateOutputPath)"
+        DefaultCompile="$(TypedXamlDefaultCompile)" GlobalXmlnsPrefixes="$(TypedXamlGlobalXmlnsPrefixes)"
+        ProjectDirectory="$(MSBuildProjectDirectory)" IntermediateDirectory="$(IntermediateOutputPath)"
         AssemblyName="$(AssemblyName)" NativeConstruction="true"
         ManifestFile="$(IntermediateOutputPath)wxsg/native.selection.inputs" WriteManifest="true">
       <Output TaskParameter="SelectedPages" ItemName="_WxsgNativeSelectedPage" />

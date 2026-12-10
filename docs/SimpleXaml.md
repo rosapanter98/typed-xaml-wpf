@@ -136,6 +136,24 @@ Then the selected view can be written like this.
 mappings when it prepares the selected view. Explicit declarations work
 as well.
 
+On the development branch, you can also define prefixes once in the WPF project file.
+
+```xml
+<PropertyGroup>
+  <TypedXamlGlobalXmlnsPrefixes>tx=urn:typed-xaml;vm=clr-namespace:CheckoutDemo</TypedXamlGlobalXmlnsPrefixes>
+</PropertyGroup>
+```
+
+A view that uses the configured prefix in a scope attribute or a direct binding is discovered automatically.
+
+```xml
+<UserControl x:Class="CheckoutDemo.CompactView" tx:Scope.DataType="vm:CheckoutViewModel">
+    <TextBlock Text="{tx:Bind EditorTitle}" />
+</UserControl>
+```
+
+The stock XAML editor can still need explicit namespace declarations for its own completion and preview.
+
 ## Type templates, styles, and grid columns
 
 Keep an ordinary WPF template and declare the type of the item it displays.

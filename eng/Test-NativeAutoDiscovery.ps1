@@ -581,6 +581,21 @@ function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [stri
     return $publication
 }
 
+function Assert-DesignTimePageSelection([string]$Step, [bool]$Selected) {
+    Run-DotNet $Step @('msbuild', $project, '-nologo', '-v:quiet', '-nr:false', "-p:ArtifactsPath=$artifacts",
+        '-p:UseArtifactsOutput=true', '-p:Configuration=Release', '-p:DesignTimeBuild=true', '-p:SkipCompilerExecution=true',
+        '-t:_WxsgSelectNativeDesignTimeXaml', '-getItem:_WxsgNativeDesignTimePage,Page,AdditionalFiles')
+    $items = (Get-Content -LiteralPath (Join-Path $OutputRoot "$Step.log") -Raw | ConvertFrom-Json).Items
+    $nativeCount = @($items._WxsgNativeDesignTimePage | Where-Object FullPath -eq $view).Count
+    $stockCount = @($items.Page | Where-Object FullPath -eq $view).Count
+    $editorCount = @($items.AdditionalFiles | Where-Object {
+        $_.FullPath -eq $view -and $_.SourceItemGroup -ceq 'WxsgNativePage'
+    }).Count
+    if ($nativeCount -ne [int]$Selected -or $stockCount -ne [int](-not $Selected) -or $editorCount -ne $nativeCount) {
+        throw "Unexpected Native design-time selection of $view in $Step."
+    }
+}
+
 function Test-RuntimeXamlSourceInfo {
     Run-DotNet 'xaml-source-info-build' (@('build', $project, '-c', 'Debug', '--no-restore',
         '--disable-build-servers', '--artifacts-path', $artifacts) + $common)
@@ -805,9 +820,65 @@ try {
         $typedView.Replace(' xmlns:local="clr-namespace:NativeAutoDiscoverySmoke"', '').Replace('local:Model', 'model:Model') |
             Set-Content -LiteralPath $view
         $typed = Build-Phase '01-project-namespace-prefix' $true
-        # The designer-safe scope annotation is the only local Typed XAML signal.
         $scopedProject = $namespaceProject.Replace('model=clr-namespace:NativeAutoDiscoverySmoke</', 'model=clr-namespace:NativeAutoDiscoverySmoke;tx=urn:typed-xaml</')
         [IO.File]::WriteAllText($project, $scopedProject)
+        $projectAliasView = $typedView.Replace('xmlns:tx="urn:typed-xaml"', '').
+            Replace(' xmlns:local="clr-namespace:NativeAutoDiscoverySmoke"', '').Replace('local:Model', 'model:Model')
+        [IO.File]::WriteAllText($view, $projectAliasView)
+        $typed = Build-Phase '01-project-typed-alias' $true
+
+        $scopeOnlyView = $classicView.Replace('x:Class=', 'tx:Scope.DataType="model:Model" x:Class=')
+        [IO.File]::WriteAllText($view, $scopeOnlyView)
+        Assert-DesignTimePageSelection '01-project-alias-scope-design-time' $true
+
+        $caption = '<TextBlock x:Name="Caption" Text="{Binding Name}" />'
+        $stockLookalikes = @'
+<StackPanel>
+    <TextBlock xmlns:tx="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Text="{tx:Binding Name}" />
+    <TextBlock xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+               xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="d"
+               d:Text="{tx:Bind Name}" />
+    <TextBlock xmlns:notes="urn:fixture-notes"
+               xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="notes"
+               notes:Sample="{tx:Bind Name}" />
+    <d:DesignPreview xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+                     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="d">
+      <TextBlock Text="{tx:Bind Name}" />
+    </d:DesignPreview>
+    <notes:Metadata xmlns:notes="urn:fixture-notes"
+                    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="notes">
+      <TextBlock Text="{tx:Bind Name}" />
+    </notes:Metadata>
+    <TextBlock Text="{}{tx:Bind Name}" />
+    <TextBlock Text=" {tx:Bind Name}" />
+    <TextBlock Text="{Binding Source='sample {tx:Bind Name}'}" />
+  </StackPanel>
+'@
+        $stockAliasView = $classicView.Replace($caption, $stockLookalikes)
+        [IO.File]::WriteAllText($view, $stockAliasView)
+        Assert-DesignTimePageSelection '01-project-alias-stock-design-time' $false
+
+        $processContentView = $classicView.Replace($caption, @'
+<notes:Metadata xmlns:notes="urn:fixture-notes"
+                xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                mc:Ignorable="notes" mc:ProcessContent="notes:Metadata">
+    <TextBlock x:DataType="model:Model" Text="{Binding Name}" />
+  </notes:Metadata>
+'@)
+        [IO.File]::WriteAllText($view, $processContentView)
+        Assert-DesignTimePageSelection '01-project-alias-existing-process-content-design-time' $true
+
+        # The local stock alias has ended by the time a following sibling uses the project alias.
+        $directOnlyView = $stockAliasView.Replace('</StackPanel>', '<TextBlock Text="{tx:Bind Name}" /></StackPanel>')
+        [IO.File]::WriteAllText($view, $directOnlyView)
+        Assert-DesignTimePageSelection '01-project-alias-direct-design-time' $true
+
+        [IO.File]::WriteAllText($project, $scopedProject.Replace('</Project>',
+            '<ItemGroup><Page Update="DiscoveredView.xaml" TypedXamlCompile="false" /></ItemGroup></Project>'))
+        Assert-DesignTimePageSelection '01-project-alias-opt-out-design-time' $false
+        [IO.File]::WriteAllText($project, $scopedProject)
+
+        # The designer-safe scope annotation is the only local Typed XAML signal.
         $typedView.Replace('xmlns:tx="urn:typed-xaml"', 'xmlns:compiler="urn:typed-xaml:scope" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="compiler"').
             Replace('tx:Scope.DataType=', 'compiler:DataType=') | Set-Content -LiteralPath $view
         $typed = Build-Phase '01-designer-safe-scope' $true
@@ -1038,6 +1109,7 @@ try {
         VerifiedHostArchitecture = $ExpectedHostArchitecture
         AddedRuntimeDlls = 0
         WpfXamlSourceInfo = $true
+        ProjectAliasesAutoDiscovered = $true
         StockOnlyEditReusedNativePublication = $true
         SingleFileSmoke = $IncludeSingleFile.IsPresent
     }

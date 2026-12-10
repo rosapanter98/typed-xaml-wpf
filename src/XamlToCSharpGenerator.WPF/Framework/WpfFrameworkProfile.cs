@@ -145,7 +145,7 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
             new Lazy<ImmutableDictionary<string, string>>(() => ReadAssemblyPrefixes(key))).Value.ToBuilder();
         var allowImplicitXmlns = true;
 
-        foreach (var entry in ParseGlobalXmlnsPrefixesProperty(options.GlobalXmlnsPrefixes))
+        foreach (var entry in WpfGlobalXmlnsPrefixes.Parse(options.GlobalXmlnsPrefixes))
         {
             globalPrefixes[entry.Key] = entry.Value;
         }
@@ -241,71 +241,6 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
         {
             yield return compilation.Assembly;
         }
-    }
-
-    private static ImmutableDictionary<string, string> ParseGlobalXmlnsPrefixesProperty(string? rawValue)
-    {
-        if (rawValue is null)
-        {
-            return ImmutableDictionary<string, string>.Empty;
-        }
-
-        var trimmedRawValue = rawValue.Trim();
-        if (trimmedRawValue.Length == 0)
-        {
-            return ImmutableDictionary<string, string>.Empty;
-        }
-
-        var map = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
-        var span = trimmedRawValue.AsSpan();
-        var index = 0;
-
-        while (index < span.Length)
-        {
-            while (index < span.Length && IsGlobalPrefixDelimiter(span[index]))
-            {
-                index++;
-            }
-
-            if (index >= span.Length)
-            {
-                break;
-            }
-
-            var entryStart = index;
-            while (index < span.Length && !IsGlobalPrefixDelimiter(span[index]))
-            {
-                index++;
-            }
-
-            var entry = span.Slice(entryStart, index - entryStart).Trim();
-            if (entry.Length == 0)
-            {
-                continue;
-            }
-
-            var separatorIndex = entry.IndexOf('=');
-            if (separatorIndex < 0 || separatorIndex >= entry.Length - 1)
-            {
-                continue;
-            }
-
-            var prefix = entry.Slice(0, separatorIndex).Trim();
-            var xmlNamespace = entry.Slice(separatorIndex + 1).Trim();
-            if (xmlNamespace.Length == 0)
-            {
-                continue;
-            }
-
-            map[prefix.ToString()] = xmlNamespace.ToString();
-        }
-
-        return map.ToImmutable();
-    }
-
-    private static bool IsGlobalPrefixDelimiter(char character)
-    {
-        return character == ';' || character == ',' || character == '\r' || character == '\n';
     }
 
     // -------------------------------------------------------------------------

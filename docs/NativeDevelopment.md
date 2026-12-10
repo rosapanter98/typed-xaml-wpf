@@ -104,7 +104,13 @@ names report [TX0302](Diagnostics.md#tx0302).
 Use `TypedXamlEnabled` and `TypedXamlBackend` for the generator switch.
 For project-wide namespace aliases, set `TypedXamlGlobalXmlnsPrefixes` to
 entries such as `local=clr-namespace:MyApp`. Separate multiple entries with
-semicolons. The aliases apply to Typed XAML compilation.
+semicolons. Native auto-discovery also checks for active use of a project alias
+that maps to Typed XAML, such as a scope attribute or a direct binding markup
+extension in an unprefixed or presentation-qualified property. Local XML
+namespace declarations take precedence. Use `TypedXamlCompile="true"` to opt in
+when the only use is inside a custom attached property or an
+`mc:ProcessContent` wrapper. Add an XAML namespace declaration when the stock
+XAML editor needs to resolve the alias on its own.
 
 Change `xmlns` declarations and assembly `XmlnsPrefix` mappings from
 `urn:wxsg` to `urn:typed-xaml`. You can keep the prefix already used in the view.

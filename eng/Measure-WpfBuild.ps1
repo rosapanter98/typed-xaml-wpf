@@ -132,6 +132,7 @@ $common = @("-p:ArtifactsPath=$artifacts", '-p:UseArtifactsOutput=true', "-p:Res
     "-p:RestoreSources=$feed", "-p:RestoreConfigFile=$config", '-p:RestoreFallbackFolders=',
     '-p:RestoreAdditionalProjectFallbackFolders=', '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false')
 $measurements = [Collections.Generic.List[object]]::new()
+$nativePublications = [Collections.Generic.List[object]]::new()
 $result = [ordered]@{
     Passed = $false
     Failure = $null
@@ -154,6 +155,7 @@ $result = [ordered]@{
     LocalTypePass = $true
     TimerScope = 'Elapsed dotnet build wall-clock time. Restore and Clean excluded. Build servers disabled.'
     Measurements = $measurements
+    NativePublications = $nativePublications
     Summary = @()
 }
 
@@ -188,6 +190,17 @@ function Measure-Build($Fixture, [int]$Count, [int]$Iteration, [string]$State) {
         @('build', $Fixture.Project, '-c', 'Release', '--no-restore', '--disable-build-servers', '--nologo', '-v:quiet') + $common
     ) @{ Views = $Count; Iteration = $Iteration; Mode = $Fixture.Mode; State = $State }
 }
+function Get-NativePublicationStamp([string]$Directory) {
+    $record = Get-ChildItem -LiteralPath $Directory -Filter 'publication_*.xml' -File |
+        Where-Object Name -CMatch '^publication_[0-9A-F]{16}\.xml$' |
+        Sort-Object Name -Descending | Select-Object -First 1
+    if ($null -eq $record) { $record = Get-Item -LiteralPath (Join-Path $Directory 'outputs.xml') }
+    [pscustomobject]@{
+        ManifestPath = $record.FullName
+        Stamp = "$($record.Name)|$($record.Length)|$($record.LastWriteTimeUtc.Ticks)"
+    }
+}
+
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH',
     'NUGET_SCRATCH','DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_GENERATE_ASPNET_CERTIFICATE',
     'DOTNET_CLI_TELEMETRY_OPTOUT','DOTNET_NOLOGO')
@@ -223,6 +236,8 @@ try {
 
     $generated = 0
     $native = $fixtures[1]
+    $intermediate = Join-Path $artifacts "obj/$($native.Name)/release/wxsg"
+    $publicationDirectory = Join-Path $intermediate 'native'
     foreach ($count in $viewCounts) {
         foreach ($fixture in $fixtures) {
             for ($index = $generated + 1; $index -le $count; $index++) {
@@ -249,17 +264,37 @@ public partial class $name : System.Windows.Controls.UserControl
                     @('clean', $fixture.Project, '-c', 'Release', '--nologo', '-v:quiet') + $common
                 ) $null
                 Measure-Build $fixture $count $iteration 'Clean'
+                if ($fixture -eq $native) { $cleanPublication = Get-NativePublicationStamp $publicationDirectory }
                 Write-View $fixture $changedView 'modified'
                 Measure-Build $fixture $count $iteration 'EditOneXaml'
+                if ($fixture -eq $native) { $editedPublication = Get-NativePublicationStamp $publicationDirectory }
                 Measure-Build $fixture $count $iteration 'NoOp'
             }
-            # Inspect publication after timing, so validation IO is outside all three build states.
-            $intermediate = Join-Path $artifacts "obj/$($native.Name)/release/wxsg"
+
+            # Read only manifest metadata between timed builds. Verify the outputs after both fixtures finish.
+            $noOpPublication = Get-NativePublicationStamp $publicationDirectory
             $publication = Read-WxsgPublication $intermediate
+            if ($cleanPublication.Stamp -ceq $editedPublication.Stamp -or
+                $editedPublication.Stamp -cne $noOpPublication.Stamp -or
+                $publication.ManifestPath -cne $noOpPublication.ManifestPath) {
+                throw ("{0} views, repetition {1}: the single edit must publish new outputs and the no-op must retain them." -f $count, $iteration)
+            }
             if ($publication.Document.SelectNodes('/NativeOutputs/Page').Count -ne $count -or
                 $publication.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]").Count -ne $count) {
                 throw "Native publication did not contain $count prepared views and their compiled bindings."
             }
+            $changedPath = Join-Path $native.Directory ('View{0:D4}.xaml' -f $changedView)
+            $prepared = @($publication.Document.SelectNodes('/NativeOutputs/Page') |
+                Where-Object { $_.GetAttribute('OriginalPath') -ieq $changedPath })
+            if ($prepared.Count -ne 1 -or (Read-WxsgPublicationXml ([IO.File]::ReadAllBytes(
+                        $prepared[0].GetAttribute('Path')))).DocumentElement.GetAttribute('Tag') -cne 'modified') {
+                throw "The Native publication did not reflect the edit to $changedPath."
+            }
+            $nativePublications.Add([pscustomobject]@{
+                Views = $count; Iteration = $iteration
+                CleanStamp = $cleanPublication.Stamp; EditStamp = $editedPublication.Stamp
+                NoOpRetained = $true
+            })
         }
     }
     if ((Get-FileHash -LiteralPath $localArchive -Algorithm SHA256).Hash -cne $packageHash) {

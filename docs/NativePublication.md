@@ -99,8 +99,8 @@ and are outside the normal publication.
 
 Set the view's WPF `DataContext` to an `OrdersViewModel` that implements
 `INotifyPropertyChanged` and raises `PropertyChanged` for `Query`, `ItemCount`,
-and `IsBusy`. The editable `Query` property is a string. `x:DataType` supplies
-the type for compilation.
+and `IsBusy`. The editable `Query` property is a string. `tx:Scope.DataType`
+supplies the type for compilation.
 
 ~~~xml
 <UserControl x:Class="MyApp.Views.OrdersView"
@@ -108,7 +108,7 @@ the type for compilation.
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="clr-namespace:MyApp.ViewModels"
              xmlns:tx="urn:typed-xaml"
-             x:DataType="vm:OrdersViewModel">
+             tx:Scope.DataType="vm:OrdersViewModel">
     <StackPanel>
         <TextBox Text="{tx:Bind Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         <TextBlock Text='{tx:Expression ItemCount is > 0 ? "Items ready" : "No items"}' />
@@ -117,83 +117,95 @@ the type for compilation.
 </UserControl>
 ~~~
 
-- `Bind` produces a WPF `Binding`. The usual `DataContext` path uses typed
-  accessors for each property. With `urn:typed-xaml`, omitted `Mode` follows
-  WPF property metadata on supported targets. The example explicitly requests
-  `TwoWay` and requires a public, non-init setter on `Query`. WPF applies
-  `UpdateSourceTrigger` and the other binding options.
-- `Expression` produces a one-way WPF `MultiBinding` with a generated converter.
-  Its child bindings observe the source and each distinct property path used
-  by the expression. The converter evaluates the compiled C# expression when
-  WPF refreshes it.
-- `Visible` uses the same expression path with a Boolean result. `true`
-  produces `Visibility.Visible` and `false` produces `Visibility.Collapsed`.
-  Coalesce a nullable Boolean explicitly, for example `IsBusy ?? false`.
+A Native build on SDK 8.0.100 produced these elements from that view. The
+generated names depend on the project and view. `__wxsg` maps to the view's
+CLR namespace, and `Id` selects the initializer in
+`MyApp_Views_OrdersView.native-bindings.g.cs`.
 
-The checkout sample produces these prepared attributes. The generated type name
-belongs to the view, and the `Id` selects an initializer in that view's factory.
+~~~xml
+<TextBox Text="{__wxsg:__WXSG_Binding_C28CC4D3888424158356BA3AExtension Id=0}" />
+<TextBlock Text='{__wxsg:__WXSG_Binding_C28CC4D3888424158356BA3AMultiExtension Id=1}' />
+<TextBlock Text="Loading" Visibility="{__wxsg:__WXSG_Binding_C28CC4D3888424158356BA3AExtension Id=2}" />
+~~~
 
-| Authored XAML | Prepared XAML attribute |
-| --- | --- |
-| `Text="{tx:Bind EditorTitle}"` | `Text="{__wxsg:__WXSG_Binding_78D840F04486D512ECE3EAA5Extension Id=0}"` |
-| `Text="{tx:Expression 'DueDate?.Day ?? 0'}"` | `Text="{__wxsg:__WXSG_Binding_1A9DDCD1B3E61B4664388547MultiExtension Id=40}"` |
-| `Visibility="{tx:Visible HasSelection}"` | `Visibility="{__wxsg:__WXSG_Binding_78D840F04486D512ECE3EAA5MultiExtension Id=7}"` |
+The C# excerpts below omit the authored location arguments and `#line`
+directives. In the generated file, those directives point to the original
+XAML attribute.
 
-In the generated C# for `CompiledEditor.xaml`, initializer 0 sets the mode and
-assigns a property path with a typed getter. The getter's `#line` points to the
-original `Text` attribute. This excerpt omits the diagnostic location argument.
+**Bind, ID 0** creates a WPF `Binding`. Its path uses a descriptor with
+a typed getter and setter. WPF applies the mode and update trigger.
 
 ~~~csharp
-__wxsgBinding.Mode = global::System.Windows.Data.BindingMode.OneWay;
+__wxsgBinding.Mode = global::System.Windows.Data.BindingMode.TwoWay;
 __wxsgBinding.Path = new global::System.Windows.PropertyPath("(0)",
-    new global::__TypedXamlNativeDescriptors_48DC405A4656ED35CF4CE0BD.__WXSG_ObservedProperty<global::EquipmentCheckout.CheckoutViewModel, string>(
-        "EditorTitle", __source => __source.@EditorTitle));
+    new global::__TypedXamlNativeDescriptors_73AF1CC0EC27642EF8464EA6.__WXSG_WritableProperty<global::MyApp.ViewModels.OrdersViewModel, string>(
+        "Query", __source => __source.@Query, (__source, __value) => __source.@Query = __value));
+__wxsgBinding.UpdateSourceTrigger = global::System.Windows.Data.UpdateSourceTrigger.PropertyChanged;
 ~~~
 
-Native emits one internal descriptor implementation in
-`typed-xaml.binding-support.g.cs` for the consuming assembly. Each binding
-still creates its own descriptor with its own typed getter, optional
-setter, and authored location. Both WPF C# passes consume the same
-support source. The Native publication owns and checksums it alongside
-the view factories.
-
-Initializer 40 in `CompiledProbes.xaml` and initializer 7 in
-`CompiledEditor.xaml` each assign `__WXSG_ExpressionConverter` and register a
-context binding and a property-path binding. The converter bodies include these
-return statements, respectively.
+**Expression, ID 1** creates a one-way `MultiBinding`. Its child bindings
+observe the model and `ItemCount`. When that count changes, WPF calls the
+generated converter, which evaluates
+`__context.@ItemCount is > 0 ? "Items ready" : "No items"`.
 
 ~~~csharp
-return (object)((__context.@DueDate?.Day ?? 0));
-return (object)(((__context.@HasSelection) ? global::System.Windows.Visibility.Visible : global::System.Windows.Visibility.Collapsed));
+__wxsgBinding.Bindings.Add(new global::System.Windows.Data.Binding("."));
+__wxsgBinding.Bindings.Add(new global::System.Windows.Data.Binding
+{
+    Path = new global::System.Windows.PropertyPath("(0)",
+        new global::__TypedXamlNativeDescriptors_73AF1CC0EC27642EF8464EA6.__WXSG_ObservedProperty<global::MyApp.ViewModels.OrdersViewModel, int>(
+            "ItemCount", __source => __source.@ItemCount))
+});
 ~~~
 
-WPF owns the observation and binding lifetime. It follows `DataContext` and
-intermediate object changes and detaches the old source when the path changes.
-Raise notifications for each mutable property the binding reads, including a
+**Visible, ID 2** uses a one-way `Binding` for this simple Boolean
+property. Its descriptor reads `IsBusy`, and WPF's converter maps the
+result to `Visible` or `Collapsed`. A computed test such as
+`IsBusy && ItemCount > 0` uses the expression converter instead.
+Coalesce a nullable Boolean explicitly, for example `IsBusy ?? false`.
+
+~~~csharp
+__wxsgBinding.Converter = new global::System.Windows.Controls.BooleanToVisibilityConverter();
+__wxsgBinding.FallbackValue = "Collapsed";
+~~~
+
+Native shares the internal descriptor implementation across the consuming
+assembly in `typed-xaml.binding-support.g.cs`. Each binding creates its own
+descriptor with its typed getter, optional setter, and authored location.
+Both WPF C# passes use the same support source.
+
+### Binding lifetime and threads
+
+WPF follows `DataContext` and intermediate changes, detaches old observers
+as the path changes, and removes them when the binding is cleared. Raise
+notifications for each mutable property the binding reads, including a
 computed property when its inputs change. Expression observers can also use
 supported WPF dependency properties and public `<Property>Changed` events.
-Clearing the binding detaches it. The generated code adds no independent
-`Loaded` or `Unloaded` subscription. The generated accessors store delegates
-with no captured ViewModel. WPF manages its own weak-event subscriptions.
-For a supported conventional CLR change event, the generated descriptor's
-`AddValueChanged` and `RemoveValueChanged` forward the supplied handler to the
-source event's add and remove accessors, so the remove path matters.
+
+The descriptor holds the getter and setter delegates, which receive the model
+as an argument. WPF uses weak-event observation for `INotifyPropertyChanged`.
+With a conventional CLR change event, the generated `AddValueChanged`
+forwards WPF's handler to the model's add accessor. The event can hold that
+handler strongly until WPF calls `RemoveValueChanged`, which forwards to the
+remove accessor. The generated bindings add no `Loaded` or `Unloaded` handler.
 
 For `Bind`, an unavailable path can use WPF's `FallbackValue`. A valid path
-whose final value is `null` can use `TargetNullValue`. For `Expression` and
-`Visible`, an absent or incompatible source, a null dereference, or an unguarded
-read of an empty nullable value produces `DependencyProperty.UnsetValue`, so
-WPF can use `FallbackValue`. A valid `null` expression result stays distinct
-from an unavailable source. For unformatted string targets, the converter turns a null result into empty
-text by default. An explicit `TargetNullValue` preserves null so WPF can
-apply the replacement after formatting. Use `?.` or `??` to handle null
-inside the expression.
+whose final value is `null` can use `TargetNullValue`. The generated expression
+converter returns `DependencyProperty.UnsetValue` for unavailable sources,
+null dereferences, and unguarded reads of empty nullable values, so WPF can use
+`FallbackValue`. A valid `null` expression result stays distinct from an
+unavailable source. For unformatted string targets, the converter turns a
+null result into empty text by default. An explicit `TargetNullValue`
+preserves null so WPF can apply the replacement after formatting. Use `?.` or
+`??` to handle null inside the expression.
 
-WPF handles target updates on the UI dispatcher through its binding engine.
-The package smoke checks worker-thread property notifications for a compiled
-binding and expression on detached controls. It also checks queued notifications
-after replacing the source or clearing the binding. Keep WPF objects on their
-owning dispatcher and synchronize collection changes in the application.
+WPF handles target updates on the UI dispatcher. The package smoke checks
+worker-thread property notifications for a compiled binding and expression on
+detached controls, including queued notifications after source replacement
+or binding removal. For observable collection counts, the generated helper
+uses WPF's `CollectionChangedEventManager`, holds a weak reference to the
+collection, and increments its change counter atomically. Keep WPF objects
+on their owning dispatcher and synchronize collection mutations in the app.
 
 The candidate package tests run [binding lifetime probes](../tests/NativeBindingLifetimeSmoke)
 against stock WPF and Native on .NET 8. They force collection after closing a

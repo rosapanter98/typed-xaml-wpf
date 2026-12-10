@@ -106,10 +106,15 @@ internal static class WpfNativeCommandParameterValidation
                     : XamlMarkupExtensionKind.Unknown;
                 if (kind == XamlMarkupExtensionKind.Null && markup.Arguments.IsEmpty)
                 {
-                    ValidateNull();
-                    return;
+                    if (parameter.Value[0] == '{')
+                    {
+                        ValidateNull();
+                        return;
+                    }
+                    // Stock WPF treats leading whitespace before x:Null as literal text.
+                    actual = compilation.GetSpecialType(SpecialType.System_String);
                 }
-                if (kind == XamlMarkupExtensionKind.Static && parameter.Value[0] == '{' &&
+                else if (kind == XamlMarkupExtensionKind.Static && parameter.Value[0] == '{' &&
                     ResolveStaticConstantField(markup, parameter, context) is { } field)
                 {
                     markupArgument = markup.Arguments[0].RawValue;

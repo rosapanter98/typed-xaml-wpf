@@ -92,8 +92,9 @@ function Native-Snapshot {
     $xml = $publication.Document
     if ($xml.DocumentElement.Name -cne 'NativeOutputs') { throw 'Invalid native publication manifest.' }
     $pages = @($xml.SelectNodes('/NativeOutputs/Page')); $sources = @($xml.SelectNodes('/NativeOutputs/Source'))
+    $factories = @($xml.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]"))
     $files = @($xml.SelectNodes('/NativeOutputs/File') | ForEach-Object { $_.GetAttribute('Path') } | Sort-Object -Unique)
-    if ($pages.Count -ne 2 -or $sources.Count -lt 1) { throw 'Unexpected selected pages or missing binding factory.' }
+    if ($pages.Count -ne 2 -or $factories.Count -lt 1) { throw 'Unexpected selected pages or missing binding factory.' }
     foreach ($name in @('SelectedView.xaml', 'Resources.xaml')) {
         $matches = @($pages | Where-Object { $_.GetAttribute('OriginalPath') -ieq (Join-Path $source $name) })
         $namespaceOnly = if ($name -eq 'Resources.xaml') { 'true' } else { 'false' }
@@ -134,15 +135,17 @@ function Native-Snapshot {
     [pscustomobject]@{ Version = $publication.Version; InputSignature = $publication.InputSignature
         StatePath = $statePath; StateRelative = [IO.Path]::GetRelativePath($snapshotRoot, $statePath)
         Files = @(Snapshot-Files $owned $snapshotRoot); FileWrites = $writes
-        Factories = @($sources | ForEach-Object { [IO.Path]::GetFileName($_.GetAttribute('Path')) }) }
+        Factories = @($factories | ForEach-Object { [IO.Path]::GetFileName($_.GetAttribute('Path')) }) }
 }
-function Build-Phase([string]$Name, [bool]$ExpectSuccess = $true, [bool]$Restore = $false, [bool]$Diagnostic = $false) {
+function Build-Phase([string]$Name, [bool]$ExpectSuccess = $true, [bool]$Restore = $false, [bool]$Diagnostic = $false,
+    [string[]]$AdditionalArguments = @()) {
     $arguments = @('build', $project, '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $artifacts,
+        '--disable-build-servers',
         "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId", "-p:RestorePackagesPath=$packages", "-p:RestoreConfigFile=$config",
         "-p:RestoreSources=$feed", '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=',
         '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false', '--verbosity', $(if ($Diagnostic) { 'diagnostic' } else { 'minimal' }))
     if (-not $Restore) { $arguments += '--no-restore' }
-    $build = Run-DotNet $Name $arguments $ExpectSuccess
+    $build = Run-DotNet $Name ($arguments + $AdditionalArguments) $ExpectSuccess
     $phase = [ordered]@{ Name = $Name; BuildExitCode = $build.ExitCode; Log = $build.Log
         Sources = @(Snapshot-Files @($names | ForEach-Object { Join-Path $source $_ }) $source)
         Native = Native-Snapshot; SmokeChecks = 0; Diagnostic = $null }
@@ -154,18 +157,75 @@ function Build-Phase([string]$Name, [bool]$ExpectSuccess = $true, [bool]$Restore
     $result.Phases += [pscustomobject]$phase
     return $result.Phases[-1]
 }
-function Require-Diagnostic($Phase, [string]$Code, [int]$Line, [int]$Column) {
-    $matches = [regex]::Matches([IO.File]::ReadAllText($Phase.Log), '(?m)^\s*(?<path>[^\r\n]+?)\((?<line>\d+),(?<column>\d+)\):\s+error\s+(?<code>[A-Z]+\d+):')
+function Restore-Clean-RebuildOwner([string]$Name, [string]$Project, [string]$RetainedRecord, [string[]]$Options) {
+    $projectDirectory = Split-Path -Parent $Project
+    $intermediate = Join-Path $projectDirectory 'obj/Release/net10.0-windows'
+    $storage = Join-Path $intermediate 'wxsg'
+    $marker = Join-Path $storage 'unowned-sibling.txt'
+    $retainedHash = (Get-FileHash -LiteralPath $RetainedRecord).Hash
+
+    $restore = Run-DotNet "$Name-restore" (@('restore', $Project) + $Options)
+    $targets = Join-Path $projectDirectory "obj/$([IO.Path]::GetFileName($Project)).nuget.g.targets"
+    $assets = Get-Content -LiteralPath (Join-Path $projectDirectory 'obj/project.assets.json') -Raw | ConvertFrom-Json
+    if ($assets.project.restore.projectPath -ine $Project -or
+        -not (Select-String -LiteralPath $targets -SimpleMatch "$packageId.targets" -Quiet) -or
+        (Get-FileHash -LiteralPath $RetainedRecord).Hash -cne $retainedHash) {
+        throw "$Name restore must resolve the current project, import the package, and retain the previous publication."
+    }
+    $clean = Run-DotNet "$Name-clean" (@('clean', $Project, '-c', 'Release') + $Options)
+    $privateFiles = @(foreach ($directory in @('native', 'native-content', 'native-staging')) {
+        $path = Join-Path $storage $directory
+        if (Test-Path -LiteralPath $path) { Get-ChildItem -LiteralPath $path -Recurse -File }
+    })
+    $privateSiblings = @('native.selection.inputs', 'resource-membership.hash', 'native.inputs.xml', 'native.context.g.cs') |
+        Where-Object { Test-Path -LiteralPath (Join-Path $storage $_) }
+    if ($privateFiles.Count -ne 0 -or $privateSiblings -or (Test-Path -LiteralPath $RetainedRecord) -or
+        [IO.File]::ReadAllText($marker) -cne 'Unowned sibling.') {
+        throw "$Name Clean must retire the retained Native publication and leave its unowned sibling intact."
+    }
+
+    # The copied SDK file list can leave the old app DLL behind after Clean.
+    $assembly = Join-Path $projectDirectory 'bin/Release/net10.0-windows/NativePackageSmoke.dll'
+    if (Test-Path -LiteralPath $assembly -PathType Leaf) { Remove-Item -LiteralPath $assembly }
+    $build = Run-DotNet "$Name-build" (@('build', $Project, '-c', 'Release', '--no-restore', '--disable-build-servers') + $Options)
+    $publication = Read-WxsgPublication $storage
+    $owner = $publication.Document.DocumentElement
+    $projectName = [IO.Path]::GetFileNameWithoutExtension($Project)
+    if ($owner.GetAttribute('ProjectDirectory') -ine $projectDirectory -or
+        $owner.GetAttribute('ProjectName') -cne $projectName -or
+        $owner.GetAttribute('AssemblyName') -cne 'NativePackageSmoke' -or
+        [IO.File]::ReadAllText($marker) -cne 'Unowned sibling.') {
+        throw "$Name rebuild did not publish under the current project identity or preserve its unowned sibling."
+    }
+    $smoke = Run-DotNet "$Name-smoke" @($assembly)
+    if ([IO.File]::ReadAllText($smoke.Log).Trim() -cne 'Native package smoke: 12 checks passed.') {
+        throw "$Name rebuilt assembly did not pass the WPF runtime smoke."
+    }
+    if (Select-String -LiteralPath $restore.Log, $clean.Log, $build.Log -SimpleMatch 'MSB4018' -Quiet) {
+        throw "$Name reported an unhandled MSBuild task error."
+    }
+    [pscustomobject]@{
+        Name = $Name; Project = $Project; RetainedRecordSHA256 = $retainedHash
+        Publication = $publication.ManifestPath; Assembly = $assembly
+        RestoreLog = $restore.Log; CleanLog = $clean.Log; BuildLog = $build.Log; SmokeLog = $smoke.Log
+        PublicationRetired = $true; UnownedSiblingPreserved = $true; SmokeChecks = 12
+    }
+}
+
+function Require-Diagnostic($Phase, [string]$Code, [int]$Line, [int]$Column, [string]$Severity = 'error') {
+    $matches = [regex]::Matches([IO.File]::ReadAllText($Phase.Log), '(?m)^\s*(?<path>[^\r\n]+?)\((?<line>\d+),(?<column>\d+)\):\s+(?<severity>error|warning)\s+(?<code>[A-Z]+\d+):')
+    $codePattern = '^' + (Get-TypedXamlDiagnosticCodePattern $Code) + '$'
     $found = @($matches | Where-Object {
-        $_.Groups['code'].Value -ceq $Code -and [int]$_.Groups['line'].Value -eq $Line -and
+        $_.Groups['severity'].Value -ceq $Severity -and $_.Groups['code'].Value -cmatch $codePattern -and
+        [int]$_.Groups['line'].Value -eq $Line -and
         [int]$_.Groups['column'].Value -eq $Column -and
         [IO.Path]::GetFullPath($_.Groups['path'].Value.Trim(), $source) -ieq $selected
     })
     if ($found.Count -eq 0) { throw "Missing $Code at original SelectedView.xaml($Line,$Column)." }
-    $Phase.Diagnostic = [pscustomobject]@{ Code = $Code; Path = $selected; Line = $Line; Column = $Column }
+    $Phase.Diagnostic = [pscustomobject]@{ Code = $found[0].Groups['code'].Value; Path = $selected; Line = $Line; Column = $Column }
 }
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
 $previous = @{}
 foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 Push-Location $repo
@@ -182,6 +242,7 @@ try {
     $env:NUGET_HTTP_CACHE_PATH = Join-Path $OutputRoot 'http-cache'
     $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $OutputRoot 'plugin-cache'
     $env:NUGET_SCRATCH = Join-Path $OutputRoot 'nuget-scratch'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME = Join-Path $OutputRoot 'cli-home'
     $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
@@ -222,7 +283,7 @@ try {
         if ($beforeModel.Length -ne $afterModel.Length -or $beforeModel.UtcTicks -ne $afterModel.UtcTicks -or
             $beforeModel.SHA256 -ceq $afterModel.SHA256) { throw 'The C# rename must change only content.' }
         $invalidSource = Build-Phase '02a-bound-member-renamed' -ExpectSuccess $false
-        Require-Diagnostic $invalidSource 'WXSG0215' $caption[0].LineNumber $captionColumn
+        Require-Diagnostic $invalidSource 'TX0215' $caption[0].LineNumber $captionColumn
         Assert-Same $unchanged.Native $invalidSource.Native 'Invalid C# changed the last-good native publication/state.'
     } finally {
         [IO.File]::WriteAllBytes($model, $modelBytes)
@@ -281,7 +342,7 @@ try {
     $column = $lines[$line - 1].IndexOf('Tag="', [StringComparison]::Ordinal) + 1
     [IO.File]::WriteAllText($selected, $bad, [Text.UTF8Encoding]::new($false))
     $invalid = Build-Phase '06-invalid-expression' -ExpectSuccess $false
-    Require-Diagnostic $invalid 'WXSG0201' $line $column
+    Require-Diagnostic $invalid 'TX0201' $line $column
     Assert-Same $changed.Native $invalid.Native 'Invalid expression changed last-good native publication/state.'
     [IO.File]::WriteAllText($selected, $edited, [Text.UTF8Encoding]::new($false))
     (Get-Item -LiteralPath $selected).LastWriteTimeUtc = $sourceTime
@@ -303,7 +364,7 @@ try {
     finally { $parser.Dispose() }
     [IO.File]::WriteAllText($selected, $malformed, [Text.UTF8Encoding]::new($false))
     $xmlFailure = Build-Phase '08-malformed-descendant' -ExpectSuccess $false
-    Require-Diagnostic $xmlFailure 'AXSG0001' $xmlLine $xmlColumn
+    Require-Diagnostic $xmlFailure 'TX0801' $xmlLine $xmlColumn
     Assert-Same $changed.Native $xmlFailure.Native 'Malformed XML changed last-good native publication/state.'
     [IO.File]::WriteAllText($selected, $edited, [Text.UTF8Encoding]::new($false))
     (Get-Item -LiteralPath $selected).LastWriteTimeUtc = $sourceTime
@@ -325,7 +386,7 @@ try {
         throw 'The config probe must preserve file length and timestamp.'
     }
     $invalidConfig = Build-Phase '11-invalid-project-config' -ExpectSuccess $false
-    if (!(Select-String -LiteralPath $invalidConfig.Log -Pattern 'error AXSG0916:.+xaml-sourcegen\.config\.json' -Quiet)) {
+    if (!(Select-String -LiteralPath $invalidConfig.Log -Pattern 'error TX0916:.+xaml-sourcegen\.config\.json' -Quiet)) {
         throw 'The edited project config did not report invalid JSON.'
     }
     Assert-Same $configBaseline.Native $invalidConfig.Native 'Invalid configuration changed the last-good native publication.'
@@ -334,6 +395,63 @@ try {
     [IO.File]::SetLastWriteTimeUtc($projectConfig, $configTime)
     $recoveredConfig = Build-Phase '12-project-config-recovery'
     Assert-Same $configBaseline.Native $recoveredConfig.Native 'Project config recovery did not reuse the last-good native publication.'
+    $warningView = $edited.Replace('x:Name="Caption"', 'x:Name="Caption" Tag="{Binding MissingForReplay}"')
+    $warningLine = @($warningView -split "\n" | Select-String -SimpleMatch 'Tag="{Binding MissingForReplay}"')
+    if ($warningLine.Count -ne 1) { throw 'Expected one ordinary binding for the warning replay check.' }
+    $warningColumn = $warningLine[0].Line.IndexOf('MissingForReplay', [StringComparison]::Ordinal) + 1
+    [IO.File]::WriteAllText($selected, $warningView, [Text.UTF8Encoding]::new($false))
+    $validation = @('-p:TypedXamlValidateBindings=true')
+    $promotedColdWarning = Build-Phase '13a-promoted-cold-warning' -ExpectSuccess $false -AdditionalArguments ($validation + '-warnaserror:TX0210')
+    Require-Diagnostic $promotedColdWarning 'TX0210' $warningLine[0].LineNumber $warningColumn
+    Assert-Same $recoveredConfig.Native $promotedColdWarning.Native 'Promoting a cold warning replaced the last successful publication.'
+    $coldWarning = Build-Phase '13b-cold-warning' -AdditionalArguments $validation
+    Require-Diagnostic $coldWarning 'TX0210' $warningLine[0].LineNumber $warningColumn -Severity 'warning'
+    $cachedWarning = Build-Phase '14-cached-warning' -Diagnostic $true -AdditionalArguments $validation
+    Require-Diagnostic $cachedWarning 'TX0210' $warningLine[0].LineNumber $warningColumn -Severity 'warning'
+    Assert-Same $coldWarning.Native $cachedWarning.Native 'Warning replay changed the publication.'
+    if (-not ([IO.File]::ReadAllText($cachedWarning.Log)).Contains('WXSG native preparation is unchanged; reused 2 prepared pages.')) {
+        throw 'The cached warning must be reported without new preparation.'
+    }
+    $promotedWarning = Build-Phase '15-promoted-cached-warning' -ExpectSuccess $false -AdditionalArguments ($validation + '-warnaserror:TX0210')
+    Require-Diagnostic $promotedWarning 'TX0210' $warningLine[0].LineNumber $warningColumn
+    Assert-Same $cachedWarning.Native $promotedWarning.Native 'Promoting a cached warning changed the publication.'
+
+    # A relocated publication is recognized only at the same project-relative intermediate path.
+    $ownerSource = Join-Path $OutputRoot 'owner-source'
+    $ownerCopy = Join-Path $OutputRoot 'owner-copy'
+    New-Item -ItemType Directory -Path $ownerSource | Out-Null
+    foreach ($name in $names) { Copy-Item -LiteralPath (Join-Path $fixture $name) -Destination $ownerSource }
+    $ownerProject = Join-Path $ownerSource 'NativePackageSmoke.csproj'
+    $ownerOptions = @("-p:WxsgPackageVersion=$version", "-p:WxsgPackageId=$packageId",
+        "-p:RestorePackagesPath=$packages", "-p:RestoreConfigFile=$config", "-p:RestoreSources=$feed",
+        '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=',
+        '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false', '-p:UseSharedCompilation=false', '-nr:false')
+    $null = Run-DotNet 'owner-baseline' (@('build', $ownerProject, '-c', 'Release', '--disable-build-servers') + $ownerOptions)
+    $ownerIntermediate = 'obj/Release/net10.0-windows'
+    $ownerStorage = Join-Path $ownerIntermediate 'wxsg'
+    $donorPublication = Read-WxsgPublication (Join-Path $ownerSource $ownerStorage)
+    [IO.File]::WriteAllText((Join-Path $donorPublication.StorageRoot 'unowned-sibling.txt'), 'Unowned sibling.')
+    $donorFiles = @(Snapshot-Files @(Get-ChildItem -LiteralPath $ownerSource -Recurse -File | ForEach-Object FullName) $ownerSource)
+    Copy-Item -LiteralPath $ownerSource -Destination $ownerCopy -Recurse
+    $copyFileList = Join-Path $ownerCopy "$ownerIntermediate/NativePackageSmoke.csproj.FileListAbsolute.txt"
+    $donorAssembly = Join-Path $ownerSource 'bin/Release/net10.0-windows/NativePackageSmoke.dll'
+    if (-not (Select-String -LiteralPath $copyFileList -SimpleMatch $donorAssembly -Quiet)) {
+        throw 'The copied SDK file list must retain its original absolute output paths.'
+    }
+    $copyProject = Join-Path $ownerCopy 'NativePackageSmoke.csproj'
+    $copyRecord = Join-Path $ownerCopy ([IO.Path]::GetRelativePath($ownerSource, $donorPublication.ManifestPath))
+    if ((Get-FileHash -LiteralPath $copyRecord).Hash -cne (Get-FileHash -LiteralPath $donorPublication.ManifestPath).Hash) {
+        throw 'The copied Native record did not retain its original owner bytes.'
+    }
+    $copyRecovery = Restore-Clean-RebuildOwner 'owner-copy' $copyProject $copyRecord $ownerOptions
+
+    $renamedProject = Join-Path $ownerCopy 'Renamed Wpf Smoke.csproj'
+    Move-Item -LiteralPath $copyProject -Destination $renamedProject
+    $renameRecovery = Restore-Clean-RebuildOwner 'owner-rename' $renamedProject $copyRecovery.Publication $ownerOptions
+    $donorAfter = @(Snapshot-Files @(Get-ChildItem -LiteralPath $ownerSource -Recurse -File | ForEach-Object FullName) $ownerSource)
+    Assert-Same $donorFiles $donorAfter 'The copied and renamed project changed its original project or build output.'
+    $result.OwnerRecovery = [pscustomobject]@{ CopiedProject = $copyRecovery; RenamedProject = $renameRecovery; OriginalUnchanged = $true }
+
     Assert-Same $originals @(Snapshot-Files @($names | ForEach-Object { Join-Path $fixture $_ }) $fixture) 'Maintained fixture sources changed.'
     Assert-Same $protected @(Snapshot-Files @((Join-Path $VerificationRoot 'result.json'), $archive, $cachedArchive, $config) $VerificationRoot) 'Verified package/config inputs changed.'
     $result.ProtectedInputsUnchanged = $true
@@ -347,4 +465,4 @@ try {
     Pop-Location
     foreach ($name in $environmentNames) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
 }
-Write-Host 'Native build loop: 14 phases passed; no performance measurement.'
+Write-Host "Native build loop: $($result.Phases.Count) phases passed."

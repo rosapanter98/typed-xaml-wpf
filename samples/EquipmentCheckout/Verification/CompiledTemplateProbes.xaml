@@ -1,7 +1,7 @@
 <UserControl x:Class="EquipmentCheckout.Verification.CompiledTemplateProbes"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:EquipmentCheckout.Verification"
-             xmlns:tx="urn:wxsg" x:DataType="local:TemplateProbeModel">
+             x:DataType="local:TemplateProbeModel">
   <UserControl.Resources>
     <ResourceDictionary>
       <ResourceDictionary.MergedDictionaries>
@@ -21,7 +21,10 @@
     <Button x:Name="Second" DataContext="{tx:Bind Right}" x:DataType="local:ProbeLeaf" />
     <ContentPresenter x:Name="Presenter" Content="{tx:Bind Left}" x:DataType="local:ProbeLeaf">
       <ContentPresenter.ContentTemplate>
-        <DataTemplate x:DataType="local:ProbeLeaf">
+        <DataTemplate>
+          <DataTemplate.DataType>
+            <x:Type TypeName="local:ProbeLeaf" />
+          </DataTemplate.DataType>
           <TextBox x:Name="DataEditor" Text="{tx:Bind Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         </DataTemplate>
       </ContentPresenter.ContentTemplate>

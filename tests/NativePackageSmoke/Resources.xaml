@@ -4,4 +4,7 @@
   <DataTemplate x:Key="Summary" DataType="{x:Type SmokeModel}" x:DataType="SmokeModel">
     <TextBlock Text="{Binding Name}" Foreground="{StaticResource Accent}" />
   </DataTemplate>
+  <DataTemplate DataType="{x:TypeExtension SmokeModel}">
+    <TextBlock Tag="dictionary template" Text="{wx:Bind Name, Mode=OneWay}" />
+  </DataTemplate>
 </ResourceDictionary>

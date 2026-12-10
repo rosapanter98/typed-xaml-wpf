@@ -1,0 +1,155 @@
+using System;
+using System.Collections.Immutable;
+using System.Linq;
+using System.Threading;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
+using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.Core.Parsing;
+using XamlToCSharpGenerator.WPF.Diagnostics;
+using XamlToCSharpGenerator.WPF.Framework;
+using XamlToCSharpGenerator.WPF.Native;
+
+namespace XamlToCSharpGenerator.WPF.Binding;
+
+/// <summary>Finds editor fixes using the same authored XAML and binding rules as migration analysis.</summary>
+public static class WpfBindingMigrationService
+{
+    /// <summary>Creates the parser used to analyze authored Native WPF XAML for migration.</summary>
+    public static SimpleXamlDocumentParser CreateParser(Compilation compilation, GeneratorOptions options)
+    {
+        var profile = WpfFrameworkProfile.Instance;
+        var settings = profile.BuildParserSettings(compilation, options);
+        return new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
+            settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
+    }
+
+    /// <summary>Finds one eligible binding whose authored attribute contains the caret or selection.</summary>
+    /// <remarks>Pass the current editor text and the compilation that owns this XAML file.</remarks>
+    public static WpfBindingMigrationQuickFix? FindQuickFix(XamlFileInput input, Compilation compilation, TextSpan selection,
+        GeneratorOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!CanFindFix(input, compilation, selection))
+            return null;
+
+        options ??= DefaultOptions(compilation);
+        var (document, diagnostics) = CreateParser(compilation, options).Parse(input);
+        if (document is not { IsValid: true, IsClassBacked: true } || diagnostics.Any(diagnostic => diagnostic.IsError))
+            return null;
+
+        WpfBindingMigrationQuickFix? fix = null;
+        foreach (var finding in WpfSemanticBinder.ClassifyMigrationBindings(document, input.Text, compilation, cancellationToken))
+        {
+            if (finding.AttributeSpan is not { } attribute || !ContainsSelection(attribute, selection))
+                continue;
+            if (fix is not null)
+                return null;
+
+            fix = new WpfBindingMigrationQuickFix(attribute, finding.Edits, input.Text);
+        }
+
+        return fix;
+    }
+
+    /// <summary>Finds a compiler-proven repair for one misspelled typed binding path.</summary>
+    /// <remarks>Pass the current editor text and the compilation that owns this XAML file.</remarks>
+    public static WpfBindingMigrationQuickFix? FindTypoFix(XamlFileInput input, Compilation compilation,
+        TextSpan selection, GeneratorOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!CanFindFix(input, compilation, selection) || WpfBindingMigrationEdits.TryRead(input.Text) is not { } authored ||
+            !authored.HasSelectedBind(selection))
+            return null;
+
+        options ??= DefaultOptions(compilation);
+        WpfBindingMigrationQuickFix? fix = null;
+        foreach (var candidate in WpfNativeBindingCompiler.FindPathCorrections(input, compilation, options, cancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (authored.PlanTypo(candidate.Line, candidate.Column, candidate.OriginalValue,
+                    candidate.SegmentIndex, candidate.OldMember, candidate.NewMember) is not { } plan ||
+                !ContainsSelection(plan.AttributeSpan, selection))
+                continue;
+            if (fix is not null)
+                return null;
+
+            fix = new WpfBindingMigrationQuickFix(plan.AttributeSpan, plan.Edits, input.Text, candidate.NewMember);
+        }
+
+        if (fix is null || !fix.TryApply(input.Text, out var updated))
+            return null;
+
+        var edit = fix.Edits.Single();
+        var updatedAttribute = new TextSpan(fix.AttributeSpan.Start,
+            fix.AttributeSpan.Length + edit.NewText.Length - edit.OldText.Length);
+        var repaired = new WpfNativeBindingCompiler().Prepare(input with { Text = updated }, compilation, options, cancellationToken);
+        if (repaired.Success) return fix;
+
+        var lines = SourceText.From(updated).Lines;
+        foreach (var diagnostic in repaired.Diagnostics)
+        {
+            if ((!diagnostic.IsError && WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id)?.DefaultSeverity != DiagnosticSeverity.Error) ||
+                !string.Equals(diagnostic.FilePath, input.FilePath, StringComparison.OrdinalIgnoreCase) ||
+                diagnostic.Line <= 0 || diagnostic.Line > lines.Count)
+                continue;
+
+            var line = lines[diagnostic.Line - 1];
+            if (diagnostic.Column > 0 && diagnostic.Column <= line.SpanIncludingLineBreak.Length + 1 &&
+                updatedAttribute.Contains(line.Start + diagnostic.Column - 1))
+                return null;
+        }
+
+        // A different broken binding can still stop this page from preparing.
+        return fix;
+    }
+
+    private static bool CanFindFix(XamlFileInput input, Compilation compilation, TextSpan selection) =>
+        compilation.Language == LanguageNames.CSharp && input.SourceItemGroup is ("Page" or "ApplicationDefinition") &&
+        selection.End <= input.Text.Length;
+
+    private static bool ContainsSelection(TextSpan attribute, TextSpan selection) =>
+        selection.IsEmpty ? attribute.Contains(selection.Start) : attribute.Contains(selection);
+
+    private static GeneratorOptions DefaultOptions(Compilation compilation) => GeneratorOptions.From(
+        new AnalyzerOptions(ImmutableArray<AdditionalText>.Empty).AnalyzerConfigOptionsProvider.GlobalOptions,
+        compilation.AssemblyName);
+}
+
+/// <summary>An exact binding rewrite for one authored XAML snapshot.</summary>
+public sealed class WpfBindingMigrationQuickFix
+{
+    internal WpfBindingMigrationQuickFix(TextSpan attributeSpan, ImmutableArray<WpfBindingMigrationEdit> edits,
+        string sourceSnapshot, string? suggestedMember = null)
+    {
+        AttributeSpan = attributeSpan;
+        Edits = edits;
+        SourceSnapshot = sourceSnapshot;
+        SuggestedMember = suggestedMember;
+    }
+
+    /// <summary>The full authored attribute from its name through its closing quote.</summary>
+    public TextSpan AttributeSpan { get; }
+
+    /// <summary>Edits whose offsets refer to the source snapshot.</summary>
+    public ImmutableArray<WpfBindingMigrationEdit> Edits { get; }
+
+    /// <summary>The complete XAML text used to verify the binding and choose its edits.</summary>
+    public string SourceSnapshot { get; }
+
+    /// <summary>The member token proposed for a typo fix, or null for a binding conversion.</summary>
+    public string? SuggestedMember { get; }
+
+    /// <summary>Applies the edits only if the complete current text still matches the analyzed snapshot.</summary>
+    public bool TryApply(string currentSource, out string updatedSource)
+    {
+        updatedSource = currentSource;
+        if (!string.Equals(SourceSnapshot, currentSource, StringComparison.Ordinal))
+            return false;
+
+        updatedSource = SourceText.From(currentSource).WithChanges(Edits.OrderBy(edit => edit.Start)
+            .Select(edit => new TextChange(new TextSpan(edit.Start, edit.OldText.Length), edit.NewText))).ToString();
+        return true;
+    }
+}

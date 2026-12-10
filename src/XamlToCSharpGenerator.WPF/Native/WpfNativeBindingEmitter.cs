@@ -25,13 +25,16 @@ internal static class WpfNativeBindingEmitter
     internal static string ExtensionTypeName(string name, string baseType)
         => name + (baseType == MultiBindingType ? "MultiExtension" : "Extension");
 
-    // Both backends receive a C# object creation from the binding compiler.
-    // Native XAML needs the same initialization applied to the object created by BAML.
+    // Native XAML applies the compiler's binding initialization to the object created by BAML.
     internal static bool TryLower(string valueExpression, CSharpParseOptions? parseOptions, out MarkupBinding binding)
     {
         binding = default;
-        if (SyntaxFactory.ParseExpression(valueExpression, options: parseOptions) is not ObjectCreationExpressionSyntax creation ||
-            creation.ContainsDiagnostics)
+        var syntax = SyntaxFactory.ParseExpression(valueExpression, options: parseOptions);
+        if (syntax.ContainsDiagnostics)
+            return false;
+        if (TryLowerBindingFactory(syntax, out binding))
+            return true;
+        if (syntax is not ObjectCreationExpressionSyntax creation)
             return false;
 
         var type = creation.Type.ToString();
@@ -76,13 +79,40 @@ internal static class WpfNativeBindingEmitter
         return true;
     }
 
+    private static bool TryLowerBindingFactory(ExpressionSyntax syntax, out MarkupBinding binding)
+    {
+        binding = default;
+        if (syntax is not InvocationExpressionSyntax
+            {
+                Expression: MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax owner, Name: var factory }
+            } invocation ||
+            factory.Identifier.ValueText != "Create")
+            return false;
+
+        var helper = owner.Identifier.ValueText;
+        var typeArguments = (helper, factory, invocation.ArgumentList.Arguments.Count) switch
+        {
+            (ValidationBindingEmitter.HelperName, GenericNameSyntax generic, 5)
+                when generic.TypeArgumentList.Arguments.Count == 1 => generic.TypeArgumentList.ToString(),
+            (AsyncBindingEmitter.HelperName, IdentifierNameSyntax, 6) => string.Empty,
+            _ => null
+        };
+        if (typeArguments is null) return false;
+
+        var initialize = helper + ".Initialize" + typeArguments + "(";
+        binding = new MarkupBinding(MultiBindingType, ImmutableArray.Create(
+            initialize + BindingParameter + ", " + invocation.ArgumentList.Arguments + ");"));
+        return true;
+    }
+
     internal static string Emit(
         XamlDocumentModel document,
         string extensionTypeName,
         string factoryMethodName,
         ImmutableArray<ResolvedPropertyAssignment> bindings,
         ImmutableArray<MarkupBinding> markupBindings,
-        string? factoryOwnerName = null)
+        string? factoryOwnerName = null,
+        bool includeLocalDescriptors = true)
     {
         if (bindings.IsDefaultOrEmpty)
         {
@@ -150,14 +180,35 @@ internal static class WpfNativeBindingEmitter
             builder.AppendLine();
         }
 
-        var hasTwoWay = bindings.Any(binding => binding.FrameworkPayload is
-            { FrameworkId: "WPF", BindingKind: WpfCompiledBinding.TwoWayBindingKind });
-        PropertyDescriptorEmitter.EmitHelpers(builder, memberIndent, includeWritable: hasTwoWay);
+        if (includeLocalDescriptors)
+        {
+            var hasTwoWay = bindings.Any(binding => binding.FrameworkPayload is
+                { FrameworkId: "WPF", BindingKind: WpfCompiledBinding.TwoWayBindingKind });
+            PropertyDescriptorEmitter.EmitHelpers(builder, memberIndent, includeWritable: hasTwoWay);
+        }
         if (bindings.Any(binding => binding.FrameworkPayload is not
                 { FrameworkId: "WPF", BindingKind: WpfCompiledBinding.BindingKind or WpfCompiledBinding.TwoWayBindingKind }))
         {
             builder.AppendLine();
             ExpressionBindingEmitter.EmitHelpers(builder, memberIndent);
+        }
+        if (markupBindings.Any(binding => binding.Statements.Any(statement =>
+                statement.IndexOf(CollectionCountSignalEmitter.HelperName + ".For", StringComparison.Ordinal) >= 0)))
+        {
+            builder.AppendLine();
+            CollectionCountSignalEmitter.EmitHelpers(builder, memberIndent);
+        }
+        if (markupBindings.Any(binding => binding.Statements.Any(statement =>
+                statement.StartsWith(ValidationBindingEmitter.HelperName + ".Initialize<", StringComparison.Ordinal))))
+        {
+            builder.AppendLine();
+            ValidationBindingEmitter.EmitHelpers(builder, memberIndent);
+        }
+        if (markupBindings.Any(binding => binding.Statements.Any(statement =>
+                statement.StartsWith(AsyncBindingEmitter.HelperName + ".Initialize(", StringComparison.Ordinal))))
+        {
+            builder.AppendLine();
+            AsyncBindingEmitter.EmitHelpers(builder, memberIndent);
         }
         builder.AppendLine(indent + "}");
         builder.AppendLine();

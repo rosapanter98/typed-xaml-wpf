@@ -11,10 +11,10 @@
     <LangVersion>latest</LangVersion>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
-    <WpfXsgEnabled>true</WpfXsgEnabled>
-    <WpfXsgBackend>Native</WpfXsgBackend>
-    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
-    <WpfXsgValidateBindings>true</WpfXsgValidateBindings>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlBackend>Native</TypedXamlBackend>
+    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
+    <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
     <!-- This repository disables analyzers by default; the package consumer needs them. -->
     <RunAnalyzers>true</RunAnalyzers>
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
@@ -22,7 +22,7 @@
   <ItemGroup>
     <PackageReference Include="$(WxsgPackageId)"
                       Version="$(WxsgPackageVersion)" PrivateAssets="all" />
-    <Page Include="View.xaml" WpfXsgCompile="true" />
+    <Page Include="View.xaml" TypedXamlCompile="true" />
   </ItemGroup>
   <Target Name="RequireWxsgPackageVersion" BeforeTargets="CollectPackageReferences;PrepareForBuild">
     <Error Condition="'$(WxsgPackageVersion)' == ''" Text="Specify WxsgPackageVersion when restoring or building the selection smoke test." />

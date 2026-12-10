@@ -1,0 +1,12 @@
+<Window x:Class="NameDemo.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:NameDemo"
+        xmlns:tx="urn:typed-xaml"
+        tx:Scope.DataType="local:NameEditor">
+    <StackPanel>
+        <TextBox Text="{tx:Bind Name, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock Text="{tx:Expression Code='Name.Length is > 0 ? &quot;Ready&quot; : &quot;Enter a name&quot;'}" />
+        <Button Content="Reset" Command="{tx:Bind ResetNameCommand}" />
+    </StackPanel>
+</Window>

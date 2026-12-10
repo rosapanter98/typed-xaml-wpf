@@ -1,7 +1,4 @@
 using System.Windows.Controls;
-using System.Windows.Markup;
-
-[assembly: XmlnsPrefix("urn:wxsg", "wx")]
 
 namespace EquipmentCheckout.Views;
 

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.VisualStudio.Interop">
+      <HintPath>$(InteropPath)/Microsoft.VisualStudio.Interop.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+  <Target Name="RequireSelectedVisualStudioInterop" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(InteropPath)' == '' or !Exists('$(InteropPath)/Microsoft.VisualStudio.Interop.dll')"
+           Text="Set InteropPath to the selected Visual Studio installation's PublicAssemblies directory." />
+  </Target>
+</Project>

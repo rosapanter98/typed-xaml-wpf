@@ -10,16 +10,16 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
-    <WpfXsgEnabled>true</WpfXsgEnabled>
-    <WpfXsgBackend>Native</WpfXsgBackend>
-    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
-    <WpfXsgValidateBindings>true</WpfXsgValidateBindings>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlBackend>Native</TypedXamlBackend>
+    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
+    <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
     <RunAnalyzers>true</RunAnalyzers>
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="$(WxsgPackageId)" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
-    <Page Include="ColumnView.xaml" WpfXsgCompile="true" />
+    <Page Include="ColumnView.xaml" TypedXamlCompile="true" />
   </ItemGroup>
   <Target Name="RequireWxsgPackageVersion" BeforeTargets="CollectPackageReferences;PrepareForBuild">
     <Error Condition="'$(WxsgPackageVersion)' == ''" Text="Specify WxsgPackageVersion when restoring or building the column build-loop consumer." />

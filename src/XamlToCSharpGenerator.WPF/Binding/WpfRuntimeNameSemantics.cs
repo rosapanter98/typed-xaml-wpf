@@ -66,7 +66,7 @@ internal static class WpfRuntimeNameSemantics
         if (aliasElement is not null && !aliasElement.ObjectValues.IsDefaultOrEmpty)
         {
             AddDiagnostic(context,
-                "Object-valued runtime name property '" + aliasName + "' is not supported in compiled WPF. Use a literal text property element or compile this Page with WpfXsgCompile=false.",
+                "Object-valued runtime name property '" + aliasName + "' is not supported in compiled WPF. Use a literal text property element or compile this Page with TypedXamlCompile=false.",
                 aliasElement.Line, aliasElement.Column);
             return node with { Name = null };
         }
@@ -205,6 +205,6 @@ internal static class WpfRuntimeNameSemantics
     private static void AddDiagnostic(BindingContext context, string message, int line, int column)
     {
         context.Diagnostics.Add(new DiagnosticInfo(
-            "WXSG0217", message, context.Document.FilePath, line, column, true));
+            "TX0217", message, context.Document.FilePath, line, column, true));
     }
 }

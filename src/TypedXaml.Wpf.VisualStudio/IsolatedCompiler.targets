@@ -1,0 +1,8 @@
+<Project>
+  <!-- Preserve namespaces, but give VSIX-private copies distinct CLR identities
+       from NuGet analyzers that may already be loaded by this editor process. -->
+  <PropertyGroup Condition="$([System.String]::Copy('$(MSBuildProjectName)').StartsWith('XamlToCSharpGenerator.'))">
+    <RootNamespace Condition="'$(RootNamespace)' == ''">$(MSBuildProjectName)</RootNamespace>
+    <AssemblyName>$(MSBuildProjectName).VisualStudio</AssemblyName>
+  </PropertyGroup>
+</Project>

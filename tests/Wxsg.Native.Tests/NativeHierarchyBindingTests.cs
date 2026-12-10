@@ -45,7 +45,7 @@ public sealed class NativeHierarchyBindingTests
             """;
         var text = $"""
             <ResourceDictionary xmlns="{NativeTestSchema.Presentation}" xmlns:x="{NativeTestSchema.Xaml}"
-                                xmlns:local="clr-namespace:NativePrepareFixture" xmlns:wx="urn:wxsg">
+                                xmlns:local="clr-namespace:NativePrepareFixture" xmlns:wx="urn:typed-xaml">
               {body}
             </ResourceDictionary>
             """;
@@ -66,7 +66,7 @@ public sealed class NativeHierarchyBindingTests
     public void UnsupportedHierarchyBindingsFailWithoutEmittingCompilerMarkup(string assignment, string reason)
     {
         var fixture = Prepare(Template(assignment));
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, diagnostic =>
             diagnostic.Message.Contains(reason, StringComparison.Ordinal));
     }
@@ -81,7 +81,7 @@ public sealed class NativeHierarchyBindingTests
               </TreeView.ItemTemplate>
             </TreeView>
             """, dataType: "local:TreeGroup");
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, diagnostic =>
             diagnostic.Message.Contains("explicit, resolvable x:DataType", StringComparison.Ordinal));
     }
@@ -90,7 +90,7 @@ public sealed class NativeHierarchyBindingTests
     public void AHiddenItemsSourceDoesNotBecomeACanonicalBindingSink()
     {
         var fixture = Prepare(Template("ItemsSource=\"{wx:Bind Children}\"", "local:HiddenHierarchy"));
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
     }
 
     private static NativeFixture Prepare(string markup, string? dataType = "local:Model")

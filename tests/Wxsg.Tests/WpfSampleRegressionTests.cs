@@ -32,21 +32,15 @@ public sealed class WxsgBuildFixture : IDisposable
             "XamlToCSharpGenerator.Generator.WPF",
             "XamlToCSharpGenerator.Generator.WPF.csproj");
 
-        var (restoreCode, restoreOutput) = RunProcess(
-            repoRoot, "dotnet",
-            $"restore \"{buildTasksProjectPath}\" --nologo -m:1 /nodeReuse:false --disable-build-servers");
-        if (restoreCode != 0)
-            throw new InvalidOperationException($"WXSG restore failed:\n{restoreOutput}");
-
         var (buildTasksCode, buildTasksOutput) = RunProcess(
             repoRoot, "dotnet",
-            $"build \"{buildTasksProjectPath}\" --nologo -c Debug --no-restore -m:1 /nodeReuse:false --disable-build-servers");
+            $"build \"{buildTasksProjectPath}\" --nologo -c Debug -m:1 /nodeReuse:false --disable-build-servers");
         if (buildTasksCode != 0)
             throw new InvalidOperationException($"WXSG task pre-build failed:\n{buildTasksOutput}");
 
         var (buildGeneratorCode, buildGeneratorOutput) = RunProcess(
             repoRoot, "dotnet",
-            $"build \"{generatorProjectPath}\" --nologo -c Debug --no-restore -f netstandard2.0 -m:1 /nodeReuse:false --disable-build-servers");
+            $"build \"{generatorProjectPath}\" --nologo -c Debug -f netstandard2.0 -m:1 /nodeReuse:false --disable-build-servers");
         if (buildGeneratorCode != 0)
             throw new InvalidOperationException($"WXSG generator pre-build failed:\n{buildGeneratorOutput}");
     }

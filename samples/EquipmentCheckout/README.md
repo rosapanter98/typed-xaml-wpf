@@ -1,6 +1,6 @@
 # Equipment Checkout
 
-A .NET 11 WPF app that tracks equipment loans with EF Core and MySQL. Both editors share the same ViewModel, database, and theme.
+A .NET 11 WPF app that tracks equipment loans with EF Core and SQLite. MySQL is optional. Both editors share the same ViewModel, database, and theme.
 
 | Stock WPF | Typed XAML |
 | --- | --- |
@@ -11,38 +11,52 @@ The app opens the Typed XAML editor by default. Use `--stock` to open the stock 
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
-The demo uses the same `tx` prefix as the library README. It maps to
-`urn:wxsg` in [XamlNamespaces.cs](XamlNamespaces.cs), so selected views can omit
-the repeated declaration.
+[XamlNamespaces.cs](XamlNamespaces.cs) maps `tx` for the package version used by
+the sample. Selected views share the same binding markup with the published
+0.1.0 package and a local 0.2 development package.
 
-## Build with the NuGet preview
+## Run the demo
 
-Install the .NET 11 SDK on Windows. From this sample directory:
+Install the .NET 11 SDK on Windows. From the repository root, switch to the
+sample directory so its SDK selection takes effect.
 
 ~~~powershell
-dotnet build
-dotnet run --no-build -- --verify-grid
+Set-Location samples/EquipmentCheckout
+dotnet run
 ~~~
 
-The grid check runs without MySQL.
+The demo restores the published `TypedXaml.Wpf` package from NuGet. A plain
+clone and the .NET 11 SDK are enough to run it.
 
-## Build the package from a clone
+The app seeds a local SQLite database on first run at
+`%LOCALAPPDATA%\TypedXaml\EquipmentCheckout\checkout.sqlite`.
+Run `dotnet run -- --stock` to open the stock editor against the same records.
+
+Windows CI runs the published demo against fresh SQLite. Candidate verification
+also runs the library's extended binding probes. Both check the built app
+for Typed XAML tooling DLLs. [Package smoke script](../../eng/Test-EquipmentCheckoutPackage.ps1)
+
+## Try a local library build
 
 Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The repository builds the library with .NET 10 and the sample uses .NET 11. From the repository root:
 
 ~~~powershell
 git submodule update --init
-dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o artifacts/local-packages
+$version = '0.2.0-dev'
+dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o artifacts/local-packages -p:Version=$version -p:PackageVersion=$version
 $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'
 
 Set-Location samples/EquipmentCheckout
-dotnet restore --packages $packages
-dotnet build --no-restore
+dotnet restore --packages $packages -p:CheckoutPackageVersion=$version
+dotnet build --no-restore -p:CheckoutPackageVersion=$version
+dotnet run --no-build -- --verify-grid
 ~~~
 
-For a database-free comparison, run `dotnet run --no-build -- --verify-grid`. The sample also has `--verify-templates`, `--verify-supplier-columns`, and `--verify-async-supplier`.
+Building with the local 0.2 package includes `--verify-grid`,
+`--verify-templates`, `--verify-supplier-columns`, and `--verify-async-supplier`.
+`--verify <folder>` also runs the extended binding probes with this build.
 
-## Run the app with MySQL
+## Use MySQL
 
 Unpack the Windows ZIP distribution of MySQL 8.4 and point `$mysql` at it. From this sample directory:
 
@@ -62,22 +76,32 @@ The database starts on loopback with generated credentials. The app creates its 
 After closing the app, stop the demo server from the same PowerShell session:
 
 ~~~powershell
-& "$mysql\bin\mysqladmin.exe" "--defaults-file=$db\admin-client.cnf" shutdown
+& "$mysql\bin\mysqladmin.exe" "--defaults-file=$db\admin-client.cnf" --no-login-paths shutdown
 Remove-Item Env:CHECKOUT_MYSQL
 ~~~
 
 ## Compare both editors
 
-With the demo database running, run the [paired WPF and MySQL smoke tests](Verification/AppSmoke.cs):
+Run the [paired WPF smoke tests](Verification/AppSmoke.cs) with an absolute path
+to a scratch folder:
 
 ~~~powershell
 $render = Join-Path (Get-Location).Path 'artifacts/renders'
 dotnet run --no-build -- --verify $render
 ~~~
 
-The test exercises the checkout workflow in both editors and writes `stock.png` and `compiled.png`. The [binding probes](Verification/BindingSmoke.cs) cover typed paths, templates, converters, and validation.
+The test exercises the checkout workflow in both editors and writes `stock.png` and `compiled.png`.
+It creates a separate SQLite database in the output folder. Set `CHECKOUT_MYSQL`
+to use a disposable MySQL database and include the MySQL lock checks. The [binding probes](Verification/BindingSmoke.cs) cover typed paths, templates, converters, and validation.
 
-To run popup, keyboard-focus, or text-composition probes on a private Windows desktop, build the sample and use [Test-CheckoutPopups.ps1](eng/Test-CheckoutPopups.ps1). These probes run without MySQL.
+From the repository root, pass `-MySqlHome $mysql` to the [package smoke script](../../eng/Test-EquipmentCheckoutPackage.ps1)
+to test both SQLite and MySQL using the same build. It starts a disposable server, tests save and remove
+while MySQL holds a row lock, and stops the server when the run ends.
+
+To run popup, keyboard-focus, or text-composition probes on a private Windows
+desktop, build the sample with the local 0.2 package and use
+[Test-CheckoutPopups.ps1](eng/Test-CheckoutPopups.ps1). These probes use their
+own test data.
 
 ~~~powershell
 $appDll = (Resolve-Path bin/Debug/net11.0-windows/EquipmentCheckout.dll).Path

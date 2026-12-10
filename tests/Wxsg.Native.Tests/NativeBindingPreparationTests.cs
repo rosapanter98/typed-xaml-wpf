@@ -10,7 +10,7 @@ public class NativeBindingPreparationTests
 {
     private static readonly XNamespace Presentation = NativeTestSchema.Presentation;
     private static readonly XNamespace Xaml = NativeTestSchema.Xaml;
-    private static readonly XNamespace Wxsg = "urn:wxsg";
+    private static readonly XNamespace TypedXaml = "urn:typed-xaml";
 
     [Theory]
     [InlineData("{!Flag}")]
@@ -136,7 +136,7 @@ public class NativeBindingPreparationTests
     [InlineData("<local:HiddenCombo TextBinding='{wx:Bind PickupRoute, Mode=TwoWay}' />")]
     public void ComboColumn_RejectsReadOnlySourcesAndNoncanonicalSinks(string column)
         => NativeTestSchema.Prepare("<DataGrid wx:RowType='local:SupplierRow'><DataGrid.Columns>" +
-            column + "</DataGrid.Columns></DataGrid>", extraSource: SupplierColumnModel).AssertFailure("WXSG0215");
+            column + "</DataGrid.Columns></DataGrid>", extraSource: SupplierColumnModel).AssertFailure("TX0215");
 
     [Theory]
     [InlineData("MultiBinding", false)]
@@ -170,7 +170,7 @@ public class NativeBindingPreparationTests
     [InlineData("<DataGrid wx:RowType='local:WritableRow'><DataGrid.Columns><DataGridTextColumn><DataGridTextColumn.Binding><PriorityBinding><PriorityBinding.FallbackValue><MultiBinding><wx:Bind Path='Quantity' /></MultiBinding></PriorityBinding.FallbackValue></PriorityBinding></DataGridTextColumn.Binding></DataGridTextColumn></DataGrid.Columns></DataGrid>")]
     [InlineData("<DataGrid wx:RowType='local:WritableRow'><DataGrid.Columns><DataGridTextColumn><DataGridTextColumn.Binding><MultiBinding><PriorityBinding><wx:Bind Path='Quantity' /></PriorityBinding></MultiBinding></DataGridTextColumn.Binding></DataGridTextColumn></DataGrid.Columns></DataGrid>")]
     public void TextColumnCollection_RequiresTheDirectTypedColumnBinding(string body)
-        => NativeTestSchema.Prepare(body, extraSource: WritableTextColumnRow).AssertFailure("WXSG0215");
+        => NativeTestSchema.Prepare(body, extraSource: WritableTextColumnRow).AssertFailure("TX0215");
 
     [Theory]
     [InlineData("MultiBinding", "TwoWay", false)]
@@ -244,7 +244,7 @@ public class NativeBindingPreparationTests
     [InlineData("<PriorityBinding><wx:Bind Path='Name' IsAsync='maybe' /></PriorityBinding>")]
     [InlineData("<PriorityBinding><wx:Bind Path='Name' wx:IsAsync='True' /></PriorityBinding>")]
     public void IsAsync_RejectsInvalidValuesAndQualifiedChildAttributes(string body)
-        => NativeTestSchema.Prepare(body).AssertFailure("WXSG0215");
+        => NativeTestSchema.Prepare(body).AssertFailure("TX0215");
 
     [Theory]
     [InlineData("MultiBinding", false)]
@@ -305,7 +305,7 @@ public class NativeBindingPreparationTests
             {
                 public sealed class PriorityBinding : System.Windows.Data.PriorityBinding { }
             }
-            """).AssertFailure("WXSG0215");
+            """).AssertFailure("TX0215");
     }
 
     [Fact]
@@ -337,7 +337,7 @@ public class NativeBindingPreparationTests
     public void NonSharedFreezableResource_LeavesOtherDeferredBindingsOutsideTheScope(string resource)
     {
         var fixture = NativeTestSchema.Prepare("<UserControl.Resources>" + resource + "</UserControl.Resources>");
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
     }
 
     [Fact]
@@ -386,7 +386,7 @@ public class NativeBindingPreparationTests
         """)]
     public void ExplicitElementResourceDictionary_DoesNotOpenNestedDictionaries(string body)
     {
-        NativeTestSchema.Prepare(body).AssertFailure("WXSG0215");
+        NativeTestSchema.Prepare(body).AssertFailure("TX0215");
     }
 
     [Theory]
@@ -434,7 +434,7 @@ public class NativeBindingPreparationTests
     [InlineData("<CollectionViewSource x:Key='Drafts' x:DataType='local:Model' IsLiveFilteringRequested='{wx:Bind Flag, Mode=TwoWay}' />")]
     [InlineData("<CollectionViewSource x:Key='Drafts' x:DataType='local:Model' Source='{wx:Bind Name, Mode=TwoWay}' />")]
     public void CollectionViewSourceResource_LeavesOtherDeferredAttributesOutsideTheScope(string resource)
-        => NativeTestSchema.Prepare("<UserControl.Resources>" + resource + "</UserControl.Resources>").AssertFailure("WXSG0215");
+        => NativeTestSchema.Prepare("<UserControl.Resources>" + resource + "</UserControl.Resources>").AssertFailure("TX0215");
 
     [Theory]
     [InlineData("'allocation, draft'", "\"allocation, draft\"")]
@@ -452,7 +452,7 @@ public class NativeBindingPreparationTests
     [InlineData("BindingGroupName={StaticResource AllocationName}")]
     [InlineData("BindingGroupName=first, BindingGroupName=second")]
     public void BindingGroupName_RejectsNestedResourceLookupAndDuplicateOptions(string options)
-        => NativeTestSchema.Prepare("<TextBlock Text=\"{wx:Bind Name, " + options + "}\" />").AssertFailure("WXSG0215");
+        => NativeTestSchema.Prepare("<TextBlock Text=\"{wx:Bind Name, " + options + "}\" />").AssertFailure("TX0215");
 
     [Theory]
     [InlineData("en-US", "global::System.Globalization.CultureInfo.GetCultureInfoByIetfLanguageTag(\"en-US\")")]
@@ -469,7 +469,7 @@ public class NativeBindingPreparationTests
     [Fact]
     public void ConverterCulture_RejectsUnsupportedNestedResourceLookup()
         => NativeTestSchema.Prepare("<TextBlock Text=\"{wx:Bind Name, ConverterCulture={StaticResource Culture}}\" />")
-            .AssertFailure("WXSG0215");
+            .AssertFailure("TX0215");
 
     [Fact]
     public void ResourceConverter_PreservesNativeResourceScopeAndLiteralParameters()
@@ -536,7 +536,7 @@ public class NativeBindingPreparationTests
     [InlineData("Converter={StaticResource ResourceKey=}")]
     [InlineData("ConverterParameter={DynamicResource Units}")]
     public void ResourceConverter_RejectsUnsupportedConverterForms(string options)
-        => NativeTestSchema.Prepare("<TextBlock Text=\"{wx:Bind Name, " + options + "}\" />").AssertFailure("WXSG0215");
+        => NativeTestSchema.Prepare("<TextBlock Text=\"{wx:Bind Name, " + options + "}\" />").AssertFailure("TX0215");
 
     [Fact]
     public void OrdinaryBindings_PreserveAuthoredOptionsWithoutGeneratingFactories()
@@ -576,9 +576,9 @@ public class NativeBindingPreparationTests
     }
 
     [Theory]
-    [InlineData(null, "Name", "WXSG0215")]
-    [InlineData("local:Missing", "Name", "WXSG0200")]
-    [InlineData("local:Model", "Missing", "WXSG0215")]
+    [InlineData(null, "Name", "TX0215")]
+    [InlineData("local:Missing", "Name", "TX0200")]
+    [InlineData("local:Model", "Missing", "TX0215")]
     public void InvalidCompiledTypeOrPath_FailsClosedWithAnOwningDiagnostic(string? type, string path, string diagnostic)
     {
         var fixture = NativeTestSchema.Prepare("<TextBlock Text=\"{wx:Bind " + path + "}\" />", dataType: type);
@@ -593,15 +593,16 @@ public class NativeBindingPreparationTests
     {
         var fixture = NativeTestSchema.Prepare("<DataGrid wx:RowType=\"local:RowModel\"><DataGrid.Columns><DataGridTextColumn Binding=\"{Binding " + path + "}\" /></DataGrid.Columns></DataGrid>");
         fixture.AssertSuccess(0);
-        Assert.Empty(XDocument.Parse(fixture.Result.PreparedXaml).Descendants().Attributes(Wxsg + "RowType"));
+        Assert.Empty(XDocument.Parse(fixture.Result.PreparedXaml).Descendants().Attributes(TypedXaml + "RowType"));
         var diagnostics = WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation, TestContext.Current.CancellationToken);
         if (!invalid) Assert.Empty(diagnostics);
         else
         {
-            var error = Assert.Single(diagnostics);
-            Assert.Equal("WXSG0210", error.Id);
-            Assert.Contains("NativePrepareFixture.RowModel", error.Message, StringComparison.Ordinal);
-            Assert.Contains("Missing", error.Message, StringComparison.Ordinal);
+            var warning = Assert.Single(diagnostics);
+            Assert.Equal("TX0210", warning.Id);
+            Assert.False(warning.IsError);
+            Assert.Contains("NativePrepareFixture.RowModel", warning.Message, StringComparison.Ordinal);
+            Assert.Contains("Missing", warning.Message, StringComparison.Ordinal);
         }
     }
 
@@ -609,8 +610,9 @@ public class NativeBindingPreparationTests
     public void RowType_OnAnUnrelatedOwnerFailsAtTheAuthoredAttribute()
     {
         var fixture = NativeTestSchema.Prepare("<Border wx:RowType=\"local:RowModel\" />");
-        fixture.AssertFailure("WXSG0218");
+        fixture.AssertFailure("TX0218");
         var error = Assert.Single(fixture.Result.Diagnostics);
+        Assert.Contains("tx:Grid.RowType", error.Message, StringComparison.Ordinal);
         var lines = fixture.Input.Text.Split('\n');
         var line = Array.FindIndex(lines, value => value.Contains("wx:RowType=", StringComparison.Ordinal));
         Assert.Equal(line + 1, error.Line);
@@ -623,7 +625,7 @@ public class NativeBindingPreparationTests
     public void QualifiedBaseEnumTarget_UsesItsRegisteredTypePastTheDerivedStringProperty(string expression, bool valid)
     {
         var fixture = NativeTestSchema.Prepare("<local:EnumDerived local:EnumBase.Value=\"{" + expression + "}\" />");
-        if (!valid) fixture.AssertFailure("WXSG0201");
+        if (!valid) fixture.AssertFailure("TX0201");
         else
         {
             fixture.AssertSuccess(1);
@@ -644,7 +646,7 @@ public class NativeBindingPreparationTests
         if (typedChild) fixture.AssertSuccess(2);
         else
         {
-            fixture.AssertFailure("WXSG0215");
+            fixture.AssertFailure("TX0215");
             Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Message.Contains("x:DataType", StringComparison.Ordinal));
         }
     }
@@ -661,7 +663,7 @@ public class NativeBindingPreparationTests
         var declarations = "xmlns:c=\"clr-namespace:NativeFallbackControls" + (reference is null ? "" : ";assembly=" + library) + "\" ";
         var fixture = NativeTestSchema.Prepare("<c:OwnedControl Value=\"" + value + "\" />", declarations: declarations,
             extraSource: reference is null ? NativeTestSchema.ControlSource(helper: true) : "", reference: reference);
-        Assert.DoesNotContain(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "WXSG0223");
+        Assert.DoesNotContain(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "TX0223");
         fixture.AssertSuccess(1);
     }
 }

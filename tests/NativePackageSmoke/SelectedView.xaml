@@ -53,7 +53,7 @@
     <Style x:Key="CompiledBusyRead" TargetType="Border" x:DataType="SmokeModel">
       <Setter Property="Tag" Value="idle" />
       <Style.Triggers>
-        <DataTrigger Binding="{wx:Bind IsBusy}" Value="True">
+        <DataTrigger Binding="{wx:Bind IsBusy, Mode=OneWay}" Value="True">
           <Setter Property="Tag" Value="busy" />
         </DataTrigger>
       </Style.Triggers>
@@ -62,16 +62,16 @@
       <Setter Property="Tag" Value="off" />
       <Setter Property="ToolTip" Value="off" /><Setter Property="Width" Value="10" /><Setter Property="Height" Value="10" />
       <Style.Triggers>
-        <DataTrigger Binding="{wx:Bind IsBusy}" Value="True">
+        <DataTrigger Binding="{wx:Bind IsBusy, Mode=OneWay}" Value="True">
           <Setter Property="Tag" Value="bool" />
         </DataTrigger>
-        <DataTrigger Binding="{wx:Bind Text}" Value="ready">
+        <DataTrigger Binding="{wx:Bind Text, Mode=OneWay}" Value="ready">
           <Setter Property="ToolTip" Value="string" />
         </DataTrigger>
-        <DataTrigger Binding="{wx:Bind State}" Value="{x:Static TriggerReadState.Active}">
+        <DataTrigger Binding="{wx:Bind State, Mode=OneWay}" Value="{x:Static TriggerReadState.Active}">
           <Setter Property="Width" Value="20" />
         </DataTrigger>
-        <DataTrigger Binding="{wx:Bind Missing}" Value="{x:Null}">
+        <DataTrigger Binding="{wx:Bind Missing, Mode=OneWay}" Value="{x:Null}">
           <Setter Property="Height" Value="30" />
         </DataTrigger>
       </Style.Triggers>
@@ -79,7 +79,7 @@
     <Style x:Key="CompiledActionRead" TargetType="Border" x:DataType="SmokeModel">
       <Setter Property="Tag" Value="idle" />
       <Style.Triggers>
-        <DataTrigger Binding="{wx:Bind IsBusy}" Value="True">
+        <DataTrigger Binding="{wx:Bind IsBusy, Mode=OneWay}" Value="True">
           <Setter Property="Tag" Value="busy" />
           <DataTrigger.EnterActions>
             <BeginStoryboard><Storyboard><TriggerReadAnimation Token="compiled-enter-1" Storyboard.TargetProperty="Opacity" Duration="0:0:0" FillBehavior="Stop" /></Storyboard></BeginStoryboard>
@@ -201,7 +201,7 @@
     </Style>
     <Style x:Key="EnumSourceNotEqual" TargetType="Border" x:DataType="EnumExpressionModel">
       <Setter Property="Tag" Value="idle" />
-      <Style.Triggers><DataTrigger Binding="{= State != Wxsg.NativePackageSmoke.Models.TriggerReadState.Active}" Value="False"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+      <Style.Triggers><DataTrigger Binding="{= Active != State}" Value="False"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
     </Style>
     <Style x:Key="EnumRawCompiled" TargetType="Border" x:DataType="EnumExpressionModel">
       <Setter Property="Tag" Value="idle" />
@@ -237,7 +237,7 @@
     </Style>
     <Style x:Key="EnumNullableCompiled" TargetType="Border" x:DataType="EnumExpressionModel">
       <Setter Property="Tag" Value="idle" />
-      <Style.Triggers><DataTrigger Binding="{= OptionalState == Wxsg.NativePackageSmoke.Models.TriggerReadState.Active}" Value="True"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
+      <Style.Triggers><DataTrigger Binding="{= OptionalState == Active}" Value="True"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
     </Style>
     <Style x:Key="EnumNullNative" TargetType="Border" x:DataType="EnumExpressionModel">
       <Setter Property="Tag" Value="idle" />
@@ -247,16 +247,59 @@
       <Setter Property="Tag" Value="idle" />
       <Style.Triggers><DataTrigger Binding="{= OptionalState == null}" Value="True"><Setter Property="Tag" Value="match" /></DataTrigger></Style.Triggers>
     </Style>
+    <DataTemplate x:Key="TypedHorizontalSpacing" xmlns:tx="urn:typed-xaml">
+      <StackPanel Orientation="Horizontal" FlowDirection="RightToLeft" tx:Spacing="8">
+        <StackPanel.Children>
+          <Border x:Name="Leading" Width="20" Height="10" Visibility="Collapsed" />
+          <Border x:Name="First" Width="20" Height="10" Margin="1" />
+          <Border x:Name="Collapsed" Width="20" Height="10" Visibility="Collapsed" Margin="4" />
+          <Border x:Name="Hidden" Width="20" Height="10" Visibility="Hidden" Margin="2,3" />
+          <Border x:Name="Last" Width="20" Height="10" Margin="-1,2,3,4" />
+        </StackPanel.Children>
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate x:Key="StockHorizontalSpacing">
+      <StackPanel Orientation="Horizontal" FlowDirection="RightToLeft">
+        <Border x:Name="Leading" Width="20" Height="10" Visibility="Collapsed" />
+        <Border x:Name="First" Width="20" Height="10" Margin="1" />
+        <Border x:Name="Collapsed" Width="20" Height="10" Visibility="Collapsed" Margin="4" />
+        <Border x:Name="Hidden" Width="20" Height="10" Visibility="Hidden" Margin="10,3,2,3" />
+        <Border x:Name="Last" Width="20" Height="10" Margin="7,2,3,4" />
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate x:Key="TypedVerticalSpacing" xmlns:tx="urn:typed-xaml" xmlns:p="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+      <StackPanel tx:StackPanel.Spacing="6.5">
+        <StackPanel.Resources>
+          <Style TargetType="Border"><Setter Property="Margin" Value="2" /></Style>
+        </StackPanel.Resources>
+        <Border x:Name="First" Width="20" Height="10" />
+        <Border x:Name="Second" Width="20" Height="10" Margin="1,2,3,4" />
+        <p:Border xmlns="urn:unused-spacing-default" x:Name="Last" Width="20" Height="10" />
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate x:Key="StockVerticalSpacing">
+      <StackPanel>
+        <StackPanel.Resources>
+          <Style TargetType="Border"><Setter Property="Margin" Value="2" /></Style>
+        </StackPanel.Resources>
+        <Border x:Name="First" Width="20" Height="10" />
+        <Border x:Name="Second" Width="20" Height="10" Margin="1,8.5,3,4" />
+        <Border x:Name="Last" Width="20" Height="10" Margin="0,6.5,0,0" />
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate DataType="{x:Type SmokeModel}">
+      <TextBlock Tag="selected template" Text="{wx:Bind Name, Mode=OneWay}" />
+    </DataTemplate>
   </UserControl.Resources>
   <StackPanel>
-    <MappedText x:Name="Caption" Text="{wx:Bind Name, FallbackValue=unavailable}" />
+    <MappedText x:Name="Caption" Text="{wx:Bind Name, Mode=OneWay, FallbackValue=unavailable}" />
     <Border x:Name="Ready" Tag="{= !IsBusy &amp;&amp; Count > 0 &amp;&amp; Name != string.Empty}" />
     <DataGrid x:Name="ReactiveColumns" wx:RowType="SmokeModel"
               Width="440" Height="110" Language="en-US" AutoGenerateColumns="False" CanUserAddRows="False"
               EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling">
       <DataGrid.Columns>
-        <DataGridTextColumn Header="Name" Binding="{wx:Bind Name, FallbackValue=unavailable}" />
-        <DataGridTextColumn Header="Count" SortMemberPath="Name" Binding="{wx:Bind Count, StringFormat='{}{0:D2}'}" />
+        <DataGridTextColumn Header="Name" Binding="{wx:Bind Name, Mode=OneWay, FallbackValue=unavailable}" />
+        <DataGridTextColumn Header="Count" SortMemberPath="Name" Binding="{wx:Bind Count, Mode=OneWay, StringFormat='{}{0:D2}'}" />
       </DataGrid.Columns>
     </DataGrid>
     <DataGrid x:Name="SnapshotColumns" Width="440" Height="110" Language="en-US" IsReadOnly="True"
@@ -267,7 +310,23 @@
                             Binding="{wx:Bind Value, Mode=OneTime, StringFormat='{}{0:F1}', TargetNullValue='(null)', FallbackValue=missing}" />
       </DataGrid.Columns>
     </DataGrid>
+    <Grid x:Name="CompactLayout" RowDefinitions="Auto,*,24" ColumnDefinitions="2*,120,*"
+          xmlns:tx="urn:typed-xaml" xmlns:p="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+      <p:Border x:Name="CompactLayoutChild" xmlns="urn:unused-layout-default" tx:Grid="1,1,2,2" />
+      <Border x:Name="StockLayoutChild" Grid.Row="2" Grid.Column="0" />
+    </Grid>
+    <StackPanel xmlns:tx="urn:typed-xaml">
+      <TextBox x:Name="MetadataDefaultEditor" Text="{tx:Bind Name, UpdateSourceTrigger=PropertyChanged}" />
+      <TextBlock x:Name="MetadataDefaultDisplay" Text="{tx:Bind Name}" />
+      <TextBox x:Name="MetadataExplicitOneWay" Text="{tx:Bind Name, Mode=OneWay}" />
+    </StackPanel>
     <Border x:Name="NativeTriggerRead" Style="{StaticResource NativeBusyRead}" />
     <Border x:Name="CompiledTriggerRead" Style="{StaticResource CompiledBusyRead}" />
+    <Border x:Name="RuntimeDiagnosticProbe"
+            Tag="{wx:Expression 'ReadDiagnosticValue ? DiagnosticValue : 7', FallbackValue=unavailable}" />
+    <TextBlock x:Name="RuntimeFormattingProbe"
+               Text="{wx:Expression FormattedDiagnosticValue, FallbackValue=unavailable}" />
+    <TextBlock x:Name="RuntimeFormatArgsProbe"
+               Text="{wx:Expression 'string.Format(DiagnosticFormatTemplate, DiagnosticFormatArgs)', FallbackValue=unavailable}" />
   </StackPanel>
 </UserControl>

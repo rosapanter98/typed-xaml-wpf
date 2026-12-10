@@ -153,7 +153,7 @@ internal static class WpfResourceKeySemantics
 
     private static bool Error(BindingContext context, int line, int column, string message, out string expression)
     {
-        context.Diagnostics.Add(new DiagnosticInfo("WXSG0213", message, context.Document.FilePath, line, column, true));
+        context.Diagnostics.Add(new DiagnosticInfo("TX0213", message, context.Document.FilePath, line, column, true));
         expression = "default(object)";
         return true;
     }

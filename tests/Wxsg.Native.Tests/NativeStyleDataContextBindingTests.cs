@@ -69,7 +69,7 @@ public sealed class NativeStyleDataContextBindingTests
         const string value = "{Binding Nmae}";
         var fixture = Prepare(classless, Style("DataContext", "Child", value));
         var error = Assert.Single(Validate(fixture, classless));
-        Assert.Equal("WXSG0210", error.Id);
+        Assert.Equal("TX0210", error.Id);
         Assert.Contains("StyleDataContextFixture.ChildModel", error.Message, StringComparison.Ordinal);
         AssertLocation(fixture, error, "Value", value);
     }
@@ -91,7 +91,7 @@ public sealed class NativeStyleDataContextBindingTests
             + "<TextBlock Text=\"{Binding " + path + "}\" /></DataTemplate></Style.Resources>";
         var fixture = Prepare(true, Style("DataContext", "Child", "{Binding Name}", resources: resources));
         var error = Assert.Single(Validate(fixture, true));
-        Assert.Equal("WXSG0210", error.Id);
+        Assert.Equal("TX0210", error.Id);
         Assert.Contains("StyleDataContextFixture.NestedModel", error.Message, StringComparison.Ordinal);
         AssertLocation(fixture, error, "Text", "{Binding " + path + "}");
     }
@@ -102,7 +102,7 @@ public sealed class NativeStyleDataContextBindingTests
         const string value = "{Binding Child}";
         var fixture = Prepare(true, Style("DataContext", "Child", "{Binding Name}", target: "vm:HiddenBorder"));
         var error = Assert.Single(Validate(fixture, true));
-        Assert.Equal("WXSG0210", error.Id);
+        Assert.Equal("TX0210", error.Id);
         Assert.Contains("StyleDataContextFixture.ChildModel", error.Message, StringComparison.Ordinal);
         AssertLocation(fixture, error, "Value", value);
     }
@@ -154,7 +154,7 @@ public sealed class NativeStyleDataContextBindingTests
             </Style>
             """);
         var error = Assert.Single(Validate(fixture, true));
-        Assert.Equal("WXSG0210", error.Id);
+        Assert.Equal("TX0210", error.Id);
         Assert.Contains("StyleDataContextFixture.ChildModel", error.Message, StringComparison.Ordinal);
         AssertLocation(fixture, error, "Value", typo);
     }
@@ -172,7 +172,7 @@ public sealed class NativeStyleDataContextBindingTests
         var fixture = Prepare(!objectStatic,
             "<Style x:Key=\"S\" x:DataType=\"vm:ChildModel\" TargetType=\"Border\">" + setter + "</Style>");
         var error = Assert.Single(Validate(fixture, !objectStatic));
-        Assert.Equal("WXSG0210", error.Id);
+        Assert.Equal("TX0210", error.Id);
         Assert.Contains("StyleDataContextFixture.ChildModel", error.Message, StringComparison.Ordinal);
         AssertLocation(fixture, error, objectStatic ? "Path" : "Value", objectStatic ? "Nmae" : value);
     }
@@ -196,7 +196,7 @@ public sealed class NativeStyleDataContextBindingTests
             </Style>
             """);
         var error = Assert.Single(Validate(fixture, true));
-        Assert.Equal("WXSG0210", error.Id);
+        Assert.Equal("TX0210", error.Id);
         Assert.Contains("StyleDataContextFixture.ChildModel", error.Message, StringComparison.Ordinal);
         AssertLocation(fixture, error, "Value", value);
     }
@@ -213,7 +213,7 @@ public sealed class NativeStyleDataContextBindingTests
         var invalid = Prepare(false, "<Style x:Key=\"S\" x:DataType=\"vm:ChildModel\" TargetType=\"Border\">"
             + resource + "<Setter Property=\"Tag\" Value=\"" + typo + "\" /></Style>");
         var error = Assert.Single(Validate(invalid, false));
-        Assert.Equal("WXSG0210", error.Id);
+        Assert.Equal("TX0210", error.Id);
         Assert.Contains("StyleDataContextFixture.ChildModel", error.Message, StringComparison.Ordinal);
         AssertLocation(invalid, error, "Value", typo);
     }
@@ -228,7 +228,7 @@ public sealed class NativeStyleDataContextBindingTests
         var fixture = Prepare(classless, "<Style x:Key=\"Automation\" x:DataType=\"vm:ChildModel\" TargetType=\"MenuItem\">\n"
             + "<Setter Property=\"AutomationProperties.Name\" Value=\"" + value + "\" />\n</Style>");
         var error = Assert.Single(Validate(fixture, classless));
-        Assert.Equal("WXSG0210", error.Id);
+        Assert.Equal("TX0210", error.Id);
         Assert.Contains(path, error.Message, StringComparison.Ordinal);
         AssertLocation(fixture, error, "Value", value);
     }
@@ -290,7 +290,7 @@ public sealed class NativeStyleDataContextBindingTests
         Assert.NotNull(owner);
         Assert.Contains(owner.GetMembers("NameProperty"), member => member is Microsoft.CodeAnalysis.IFieldSymbol field && field.IsStatic && field.IsReadOnly);
         var error = Assert.Single(Validate(fixture, true));
-        Assert.Equal("WXSG0210", error.Id);
+        Assert.Equal("TX0210", error.Id);
         AssertLocation(fixture, error, "Value", typo);
     }
 
@@ -310,7 +310,7 @@ public sealed class NativeStyleDataContextBindingTests
             + "<Setter Property=\"{x:Static vm:AutomationAlias.NameProperty}\" Value=\"" + value + "\" />\n</Style>",
             extraSource: aliasSource);
         var error = Assert.Single(Validate(fixture, true));
-        Assert.Equal("WXSG0210", error.Id);
+        Assert.Equal("TX0210", error.Id);
         AssertLocation(fixture, error, "Value", value);
     }
 
@@ -321,9 +321,9 @@ public sealed class NativeStyleDataContextBindingTests
 
     private static DiagnosticInfo AssertExpressionFailure(NativeFixture fixture, string value)
     {
-        fixture.AssertFailure("WXSG0201");
+        fixture.AssertFailure("TX0201");
         var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
-        Assert.Equal("WXSG0201", error.Id);
+        Assert.Equal("TX0201", error.Id);
         AssertLocation(fixture, error, "Value", value);
         return error;
     }
@@ -349,7 +349,7 @@ public sealed class NativeStyleDataContextBindingTests
             dataType: "vm:ParentModel", declarations: "xmlns:vm=\"clr-namespace:StyleDataContextFixture\" " + declarations, extraSource: Models + extraSource, reference: reference);
         if (!classless) return schema;
         var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
-             + "\" xmlns:vm=\"clr-namespace:StyleDataContextFixture\" xmlns:wx=\"urn:wxsg\" " + declarations + ">\n" + style + "\n</ResourceDictionary>";
+             + "\" xmlns:vm=\"clr-namespace:StyleDataContextFixture\" xmlns:wx=\"urn:typed-xaml\" " + declarations + ">\n" + style + "\n</ResourceDictionary>";
         var input = new XamlFileInput("E:/TestSpace/wxsg/style-data-context/Styles.xaml", "Resources/Styles.xaml", "Page", text);
         return new(schema.Compilation, input, schema.Options, new WpfNativeBindingCompiler().PrepareResourceDictionary(
             input, schema.Compilation, schema.Options, TestContext.Current.CancellationToken));

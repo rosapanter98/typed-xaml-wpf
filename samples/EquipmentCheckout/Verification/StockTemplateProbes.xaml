@@ -22,6 +22,9 @@
     <ContentPresenter x:Name="Presenter" Content="{Binding Left}">
       <ContentPresenter.ContentTemplate>
         <DataTemplate>
+          <DataTemplate.DataType>
+            <x:Type TypeName="local:ProbeLeaf" />
+          </DataTemplate.DataType>
           <TextBox x:Name="DataEditor" Text="{Binding Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         </DataTemplate>
       </ContentPresenter.ContentTemplate>

@@ -139,7 +139,8 @@ public sealed class NativeSnapshotReadContractTests
         {
             "{wx:Bind Notice.Title, Mode=OneTime, TargetNullValue='null leaf', FallbackValue=unavailable}",
             "{wx:Expression Notice.Title, FallbackValue=unavailable}",
-            "{wx:Expression Notice?.Title, FallbackValue=unavailable}"
+            "{wx:Expression Notice?.Title, FallbackValue=unavailable}",
+            "{wx:Expression Notice?.Title, FallbackValue=unavailable, TargetNullValue='null leaf'}"
         };
         var factories = syntaxes.Select(syntax => Factory(NativeTestSchema.Prepare("<TextBlock Text=\"" + syntax + "\" />",
             dataType: "local:SnapshotRoot", extraSource: Models))).ToArray();
@@ -154,14 +155,14 @@ public sealed class NativeSnapshotReadContractTests
                 for (var index = 0; index < targets.Length; index++)
                     BindingOperations.SetBinding(targets[index], TextBlock.TextProperty, factories[index].Binding);
                 Pump();
-                Assert.Equal(new[] { "null leaf", "", "" }, targets.Select(target => target.Text));
+                Assert.Equal(new[] { "null leaf", "", "", "null leaf" }, targets.Select(target => target.Text));
                 for (var index = 0; index < targets.Length; index++)
                 {
                     var missing = Root(factories[index].Assembly, "unused"); Set(missing, "Notice", null);
                     targets[index].DataContext = missing;
                 }
                 Pump();
-                Assert.Equal(new[] { "unavailable", "unavailable", "" }, targets.Select(target => target.Text));
+                Assert.Equal(new[] { "unavailable", "unavailable", "", "null leaf" }, targets.Select(target => target.Text));
                 for (var index = 0; index < targets.Length; index++) targets[index].DataContext = null;
                 Pump();
                 Assert.All(targets, target => Assert.Equal("unavailable", target.Text));
@@ -186,7 +187,7 @@ public sealed class NativeSnapshotReadContractTests
 
     private static void AssertReceiverFailure(NativeFixture fixture)
     {
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
         Assert.Contains("INotifyPropertyChanged", error.Message, StringComparison.Ordinal);
         var owner = (IXmlLineInfo)XDocument.Parse(fixture.Input.Text, LoadOptions.SetLineInfo).Descendants().Single(node => node.Name.LocalName == "Border").Attribute("Tag")!;

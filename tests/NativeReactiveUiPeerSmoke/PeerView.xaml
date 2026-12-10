@@ -1,0 +1,19 @@
+<UserControl x:Class="NativeReactiveUiPeerSmoke.PeerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:local="clr-namespace:NativeReactiveUiPeerSmoke"
+             x:DataType="local:PeerModel">
+  <StackPanel>
+    <local:ProbeLabel x:Name="TitleLabel" Text="{tx:Bind Title, Mode=OneWay}" />
+    <Button x:Name="SaveButton" Content="Save" Command="{tx:Bind SaveCommand, Mode=OneWay}" />
+    <Button x:Name="SetQuantityButton" Content="Set quantity" Command="{tx:Bind SetQuantityCommand, Mode=OneWay}"
+            CommandParameter="{tx:Bind RequestedQuantity, Mode=OneWay}" />
+    <Button x:Name="SetDefaultQuantityButton" Content="Set default quantity" Command="{tx:Bind SetQuantityCommand, Mode=OneWay}"
+            CommandParameter="{x:Null}" />
+    <StackPanel DataContext="{Binding Toolkit}" x:DataType="local:ToolkitModel">
+      <TextBlock x:Name="ToolkitLabel" Text="{tx:Bind Message, Mode=OneWay}" />
+      <Button x:Name="ToolkitApplyButton" Content="Apply" Command="{tx:Bind ApplyCommand, Mode=OneWay}" />
+    </StackPanel>
+  </StackPanel>
+</UserControl>

@@ -13,7 +13,6 @@ namespace NativeCliCancellationProbe;
 
 internal static class Program
 {
-    private const string TaskRoot = @"E:\TestSpace\wxsg\";
     private const string CompilerName = "XamlToCSharpGenerator.Native.WPF.Compiler.dll";
     private const uint WaitTimeout = 258;
     private static int receivedBreaks;
@@ -32,14 +31,20 @@ internal static class Program
         try
         {
             Require(OperatingSystem.IsWindows(), "This probe requires Windows.");
-            Require(args.Length == 7, "Pass dotnetExe cliDll manifest gateSignal resultJson stdout stderr.");
+            Require(args.Length == 8, "Pass dotnetExe cliDll manifest gateSignal resultJson stdout stderr outputRoot.");
+            Require(Path.IsPathFullyQualified(args[7]), "The task root must be fully qualified.");
+            string taskRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(args[7]));
+            Require(Directory.Exists(taskRoot) && Path.GetDirectoryName(taskRoot) is not null,
+                "The task root must be an existing directory beneath a volume root.");
+            NoReparse(taskRoot);
+            taskRoot += Path.DirectorySeparatorChar;
             string dotnet = ExistingFile(args[0]), compiler = ExistingFile(args[1]);
             Require(Path.GetFileName(dotnet).Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase), "Pass the actual dotnet.exe, not a shell.");
             Require(Path.GetFileName(compiler).Equals(CompilerName, StringComparison.OrdinalIgnoreCase), "Pass the installed Native CLI assembly.");
-            string manifest = TaskFile(args[2], mustExist: true);
-            string signalPath = TaskFile(args[3], mustExist: false);
-            resultPath = TaskFile(args[4], mustExist: false);
-            string stdout = TaskFile(args[5], mustExist: false), stderr = TaskFile(args[6], mustExist: false);
+            string manifest = TaskFile(args[2], taskRoot, mustExist: true);
+            string signalPath = TaskFile(args[3], taskRoot, mustExist: false);
+            resultPath = TaskFile(args[4], taskRoot, mustExist: false);
+            string stdout = TaskFile(args[5], taskRoot, mustExist: false), stderr = TaskFile(args[6], taskRoot, mustExist: false);
             var document = XDocument.Load(manifest);
             var root = document.Root ?? throw new InvalidDataException("Manifest root is missing.");
             Require(root.Name == "NativeCompilation", "Expected a NativeCompilation manifest.");
@@ -47,12 +52,12 @@ internal static class Program
             string Resolve(string path) => Path.GetFullPath(Path.IsPathFullyQualified(path) ? path : Path.Combine(projectDirectory, path));
             string request = TaskFile(root.Element("AdditionalFiles")!.Elements("Item")
                 .Select(item => Resolve(item.Attribute("Path")!.Value))
-                .Single(path => Path.GetFileName(path).Equals("wxsg-interruption.request", StringComparison.Ordinal)), mustExist: true);
+                .Single(path => Path.GetFileName(path).Equals("wxsg-interruption.request", StringComparison.Ordinal)), taskRoot, mustExist: true);
             var requestLines = File.ReadAllText(request).Replace("\r", "").TrimEnd('\n').Split('\n');
             Require(requestLines.Length == 3 && !string.IsNullOrWhiteSpace(requestLines[0]), "Expected phase, signal and release in the test request.");
             string requestRoot = Path.GetDirectoryName(request)! + Path.DirectorySeparatorChar;
-            Require(SamePath(signalPath, TaskFile(requestLines[1], mustExist: false)), "Signal argument differs from the actual test request.");
-            string release = TaskFile(requestLines[2], mustExist: false);
+            Require(SamePath(signalPath, TaskFile(requestLines[1], taskRoot, mustExist: false)), "Signal argument differs from the actual test request.");
+            string release = TaskFile(requestLines[2], taskRoot, mustExist: false);
             Require(signalPath.StartsWith(requestRoot, StringComparison.OrdinalIgnoreCase) && release.StartsWith(requestRoot, StringComparison.OrdinalIgnoreCase), "Gate paths must belong to the request directory.");
             Require(!File.Exists(signalPath + ".writing"), "A prior signal write already exists.");
             Require(new[] { manifest, request, signalPath, release, resultPath, stdout, stderr }.Distinct(StringComparer.OrdinalIgnoreCase).Count() == 7, "Inputs and owned output files must be distinct.");
@@ -150,9 +155,13 @@ internal static class Program
             Require(Volatile.Read(ref receivedBreaks) > 0, "Helper did not consume the broadcast control signal.");
             Require(!Native.IsWindowVisible(Native.GetConsoleWindow()), "Isolated console became visible after cancellation.");
             Require(!File.Exists(release), "Cancellation must not create or rely on a release file.");
-            string diagnosticPrefix = manifest + "(1,1): error WXSG0306:";
+            string diagnosticPrefix = manifest + "(1,1): error TX0306:";
+            string legacyDiagnosticPrefix = manifest + "(1,1): error WXSG0306:";
             result.CancellationDiagnostic = (File.ReadAllText(stdout) + "\n" + File.ReadAllText(stderr)).Split('\n')
-                .FirstOrDefault(line => line.StartsWith(diagnosticPrefix, StringComparison.OrdinalIgnoreCase) && line.Contains("cancel", StringComparison.OrdinalIgnoreCase))?.Trim();
+                .FirstOrDefault(line =>
+                    (line.StartsWith(diagnosticPrefix, StringComparison.OrdinalIgnoreCase) ||
+                     line.StartsWith(legacyDiagnosticPrefix, StringComparison.OrdinalIgnoreCase)) &&
+                    line.Contains("cancel", StringComparison.OrdinalIgnoreCase))?.Trim();
             Require(result.CancellationDiagnostic is not null, "Expected a cancellation diagnostic owned by the actual manifest.");
             Require(Hash(compiler) == result.CompilerSHA256, "Installed compiler changed during the test.");
             result.Passed = true;
@@ -191,11 +200,11 @@ internal static class Program
         Require(Path.IsPathFullyQualified(path), "Paths must be fully qualified.");
         var full = Path.GetFullPath(path); Require(File.Exists(full), "Required file missing: " + full); return full;
     }
-    private static string TaskFile(string path, bool mustExist)
+    private static string TaskFile(string path, string taskRoot, bool mustExist)
     {
         Require(Path.IsPathFullyQualified(path), "Task paths must be fully qualified.");
         var full = Path.GetFullPath(path);
-        Require(full.StartsWith(TaskRoot, StringComparison.OrdinalIgnoreCase), "Task files must stay under the owned E test space.");
+        Require(full.StartsWith(taskRoot, StringComparison.OrdinalIgnoreCase), "Task files must stay beneath the probe output directory.");
         NoReparse(full);
         Require(Directory.Exists(Path.GetDirectoryName(full)), "Task output parent must already exist.");
         Require(mustExist ? File.Exists(full) : !File.Exists(full) && !Directory.Exists(full), "Task file existence does not match its role: " + full);

@@ -21,7 +21,15 @@ public class VisibilityExpressionSourceGenTests
     {
         var result = Generate("<StackPanel><TextBox x:Name=\"Editor\" />" +
             "<Border Visibility=\"{wx:Visible Element.IsEnabled, ElementName=Editor}\" /></StackPanel>");
-        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Id == "WXSG0201" &&
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Id == "TX0201" &&
+            diagnostic.Severity == DiagnosticSeverity.Error && diagnostic.GetMessage().Contains("Native", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Ancestor_visibility_requires_native_preparation()
+    {
+        var result = Generate("<Border Visibility=\"{wx:Visible Flag, AncestorType=DataGrid, x:DataType=local:Model}\" />");
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Id == "TX0201" &&
             diagnostic.Severity == DiagnosticSeverity.Error && diagnostic.GetMessage().Contains("Native", StringComparison.Ordinal));
     }
 
@@ -40,6 +48,21 @@ public class VisibilityExpressionSourceGenTests
         Assert.Contains("global::System.Windows.Visibility.Visible", generated, StringComparison.Ordinal);
         Assert.Contains("global::System.Windows.Visibility.Collapsed", generated, StringComparison.Ordinal);
         Assert.Contains("private sealed class __WXSG_ExpressionConverter", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Boolean_helpers_generate_compilable_bindings_in_SourceGen()
+    {
+        var result = Generate("""
+            <StackPanel>
+              <Button IsEnabled="{wx:Not Flag}" />
+              <Border Visibility="{wx:Visible 'Name is not null', Hidden=True}" />
+            </StackPanel>
+            """);
+        var generated = AssertEmits(result);
+        Assert.Equal(2, generated.Split("new global::System.Windows.Data.MultiBinding", StringSplitOptions.None).Length - 1);
+        Assert.Contains("!(__context.@Flag)", generated, StringComparison.Ordinal);
+        Assert.Contains("global::System.Windows.Visibility.Hidden", generated, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -68,13 +91,24 @@ public class VisibilityExpressionSourceGenTests
         var result = Generate("<" + element + " " + property + "=\"{wx:Visible " + expression + "}\" />");
         var errors = result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToArray();
 
-        Assert.Contains(errors, diagnostic => diagnostic.Id == "WXSG0201");
-        Assert.All(errors.Where(diagnostic => diagnostic.Id == "WXSG0201"), diagnostic =>
+        Assert.Contains(errors, diagnostic => diagnostic.Id == "TX0201");
+        Assert.All(errors.Where(diagnostic => diagnostic.Id == "TX0201"), diagnostic =>
         {
             var span = diagnostic.Location.GetLineSpan();
             Assert.Equal(NativeTestSchema.FilePath, span.Path);
             Assert.True(span.StartLinePosition.Line > 0);
         });
+    }
+
+    [Fact]
+    public void Property_patterns_emit_a_visibility_binding_in_SourceGen()
+    {
+        var result = Generate("""
+            <Border Visibility="{wx:Visible 'Child is { Name: not null }'}" />
+            """);
+
+        var generated = AssertEmits(result);
+        Assert.Contains("new global::System.Windows.Data.MultiBinding", generated, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -92,7 +126,7 @@ public class VisibilityExpressionSourceGenTests
     {
         var result = Generate("<Border Tag=\"{= " + code + "}\" />");
         var diagnostic = Assert.Single(result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
-        Assert.Equal("WXSG0201", diagnostic.Id);
+        Assert.Equal("TX0201", diagnostic.Id);
         Assert.Contains(reason, diagnostic.GetMessage(), StringComparison.Ordinal);
         var span = diagnostic.Location.GetLineSpan();
         Assert.Equal(NativeTestSchema.FilePath, span.Path);
@@ -140,8 +174,8 @@ public class VisibilityExpressionSourceGenTests
     {
         private static readonly AnalyzerConfigOptions Global = new Options(new Dictionary<string, string>
         {
-            ["build_property.XamlSourceGenEnabled"] = "true",
-            ["build_property.XamlSourceGenBackend"] = "SourceGen"
+            ["build_property.TypedXamlEnabled"] = "true",
+            ["build_property.TypedXamlBackend"] = "SourceGen"
         });
         private static readonly AnalyzerConfigOptions File = new Options(new Dictionary<string, string>
         {

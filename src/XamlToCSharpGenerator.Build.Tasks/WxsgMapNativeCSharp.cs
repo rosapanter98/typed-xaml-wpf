@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -22,6 +21,7 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
     public string ReadyToRunCompilerAssembly { get; set; } = "";
     public string DotNetHostPath { get; set; } = "";
     public string ReadyToRun { get; set; } = "";
+    public int TimeoutSeconds { get; set; } = 30;
     public string LangVersion { get; set; } = "";
     public string DefineConstants { get; set; } = "";
     public bool Enabled { get; set; } = true;
@@ -35,7 +35,6 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
     [Output] public ITaskItem[] WrittenFiles { get; set; } = Array.Empty<ITaskItem>();
 
     private readonly object gate = new();
-    private Process? process;
     private bool cancelled;
 
     public override bool Execute()
@@ -45,6 +44,8 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
         var temporaryFiles = new List<string>();
         try
         {
+            if (TimeoutSeconds <= 0)
+                throw new ArgumentOutOfRangeException(nameof(TimeoutSeconds), "TypedXamlNativeMappingTimeoutSeconds must be a positive number of seconds.");
             ProjectDirectory = Path.GetFullPath(ProjectDirectory);
             IntermediateDirectory = FullPath(IntermediateDirectory);
             var launch = NativeCompilerLaunch.Resolve(
@@ -56,18 +57,28 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
             ResolvedDotNetHost = launch.Executable;
             var files = GeneratedCodeFiles.Select(item => FullPath(item.ItemSpec))
                 .Where(path => path.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase) && File.Exists(path))
-                .Distinct(StringComparer.OrdinalIgnoreCase).Select(SourceFile.Read).ToArray();
+                .Distinct(StringComparer.OrdinalIgnoreCase).Select(path => SourceFile.Read(path)).ToArray();
             if (files.Length == 0) { MappingSkipped = true; return true; }
 
+            var plans = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var candidates = new List<(SourceFile File, string Pristine, string? PriorIdentity)>();
+            foreach (var file in files)
+            {
+                var pristine = NativeCSharpLineEdits.Restore(file.Text, out var priorIdentity);
+                if (Enabled && HasHookupShape(pristine))
+                    candidates.Add((file, pristine, priorIdentity));
+                else if (pristine != file.Text)
+                    plans.Add(file.Path, pristine);
+            }
+
             store = new NativePublicationStore(IntermediateDirectory);
-            var publication = Enabled ? store.ReadCurrent() : null;
-            var pages = CapturePages(publication);
-            var canMap = Enabled && pages.DocumentElement!.ChildNodes.Cast<XmlElement>()
-                .Any(page => page.GetAttribute("CSharpEventProof").Length != 0);
-            var eligibleNames = new HashSet<string>(pages.DocumentElement!.ChildNodes.Cast<XmlElement>()
-                .Where(page => page.GetAttribute("CSharpEventProof").Length != 0)
-                .Select(page => Path.GetFileNameWithoutExtension(page.GetAttribute("PreparedPath")) + ".g.cs"),
+            var publication = candidates.Count != 0 ? store.ReadCurrent() : null;
+            var generatedNames = new HashSet<string>(candidates.Select(candidate => Path.GetFileName(candidate.File.Path)),
                 StringComparer.OrdinalIgnoreCase);
+            var pages = CapturePages(publication, generatedNames);
+            var eligibleNames = new HashSet<string>(pages.DocumentElement!.ChildNodes.Cast<XmlElement>()
+                .Select(page => GeneratedFileName(page.GetAttribute("PreparedPath"))), StringComparer.OrdinalIgnoreCase);
+            var canMap = eligibleNames.Count != 0;
             var toolPath = launch.CompilerAssembly;
             var context = HashText("native-csharp-lines-v1\n" + LangVersion + "\n" + DefineConstants + "\n"
                 + GetType().Assembly.ManifestModule.ModuleVersionId + "\n"
@@ -85,23 +96,15 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
             var sources = request.CreateElement("Sources");
             root.AppendChild(sources);
             var pending = new Dictionary<string, SourceFile>(StringComparer.OrdinalIgnoreCase);
-            var plans = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var file in files)
+            foreach (var (file, pristine, priorIdentity) in candidates)
             {
-                var pristine = NativeCSharpLineEdits.Restore(file.Text, out var priorIdentity);
+                if (!eligibleNames.Contains(Path.GetFileName(file.Path)))
+                {
+                    if (pristine != file.Text) plans.Add(file.Path, pristine);
+                    continue;
+                }
                 var identity = NativeCSharpLineEdits.ComputeIdentity(context, pristine);
-                if (!canMap || !eligibleNames.Contains(Path.GetFileName(file.Path)))
-                {
-                    if (pristine != file.Text) plans.Add(file.Path, pristine);
-                    continue;
-                }
                 if (priorIdentity == identity) continue;
-                if (pristine.IndexOf("IComponentConnector.Connect(", StringComparison.Ordinal) < 0
-                    || pristine.IndexOf("RoutedEventHandler(this.", StringComparison.Ordinal) < 0)
-                {
-                    if (pristine != file.Text) plans.Add(file.Path, pristine);
-                    continue;
-                }
                 var source = request.CreateElement("Source");
                 source.SetAttribute("Path", file.Path);
                 source.SetAttribute("SHA256", file.SHA256);
@@ -110,49 +113,38 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
                 sources.AppendChild(source);
                 pending.Add(file.Path, file);
             }
+            var mappingFailed = false;
             if (pending.Count != 0)
             {
-                if (!File.Exists(toolPath)) throw new IOException("The packaged Native compiler is missing.");
-                staging = store.NewStagingDirectory();
-                var input = Path.Combine(staging, "csharp-lines.inputs.xml");
-                var output = Path.Combine(staging, "csharp-lines.outputs.xml");
-                store.CheckPrivatePath(input);
-                store.CheckPrivatePath(output);
-                request.Save(input);
-                if (!RunHelper(launch, input, output)) return false;
-                if (!File.Exists(output) || new FileInfo(output).Length > 64L * 1024 * 1024)
-                    throw new InvalidDataException("The Native C# line-map response is missing or too large.");
-                var response = LoadXml(output);
-                var responseRoot = response.DocumentElement;
-                if (responseRoot?.Name != "NativeCSharpLines" || responseRoot.GetAttribute("Version") != "1"
-                    || responseRoot.GetAttribute("RequestSHA256") != HashFile(input))
-                    throw new InvalidDataException("The Native C# line-map response does not match its request.");
-                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (XmlElement source in responseRoot.SelectNodes("Source")!)
+                try
                 {
-                    var path = source.GetAttribute("Path");
-                    if (!pending.TryGetValue(path, out var file) || !seen.Add(path)
-                        || source.GetAttribute("SHA256") != file.SHA256)
-                        throw new InvalidDataException("Unexpected generated C# response source.");
-                    var after = Decode(source.GetAttribute("Text"));
-                    var pristine = NativeCSharpLineEdits.Restore(file.Text, out _);
-                    var identity = NativeCSharpLineEdits.ComputeIdentity(context, pristine);
-                    var restored = NativeCSharpLineEdits.Restore(after, out var returnedIdentity);
-                    if (source.GetAttribute("Identity") != identity || restored != pristine
-                        || (returnedIdentity != null && returnedIdentity != identity))
-                        throw new InvalidDataException("Native line mapping changed generated C# outside its current reversible directive slots.");
-                    if (!int.TryParse(source.GetAttribute("MappedHookups"), NumberStyles.None,
-                        CultureInfo.InvariantCulture, out var count) || count < 0)
-                        throw new InvalidDataException("Invalid Native C# hookup count.");
-                    MappedHookups += count;
-                    if (after != file.Text) plans.Add(path, after);
+                    if (!File.Exists(toolPath)) throw new IOException("The packaged Native compiler is missing.");
+                    staging = store.NewStagingDirectory();
+                    var input = Path.Combine(staging, "csharp-lines.inputs.xml");
+                    var output = Path.Combine(staging, "csharp-lines.outputs.xml");
+                    store.CheckPrivatePath(input);
+                    store.CheckPrivatePath(output);
+                    request.Save(input);
+                    RunHelper(launch, input, output);
+                    ReadMappings(input, output, context, pending, plans);
                 }
-                if (seen.Count != pending.Count) throw new InvalidDataException("Incomplete Native C# line-map response.");
+                catch (Exception error) when (error is TimeoutException or IOException or UnauthorizedAccessException or
+                    XmlException or FormatException or DecoderFallbackException or InvalidDataException or System.ComponentModel.Win32Exception)
+                {
+                    mappingFailed = true;
+                    Log.LogWarning(null, "TX0311", null, null, 0, 0, 0, 0,
+                        "Native generated C# mapping was skipped for the affected files. {0}", error.Message);
+                    foreach (var file in pending.Values)
+                    {
+                        var pristine = NativeCSharpLineEdits.Restore(file.Text, out _);
+                        if (pristine != file.Text) plans.Add(file.Path, pristine);
+                    }
+                }
             }
 
             // Current source/prepared snapshots must still match before any generated file is replaced.
             foreach (XmlElement page in pages.DocumentElement!.ChildNodes)
-                if (HashFile(page.GetAttribute("OriginalPath")) != page.GetAttribute("OriginalByteSHA256")
+                if (Hash(NativeInputFile.ReadAllBytes(page.GetAttribute("OriginalPath"))) != page.GetAttribute("OriginalByteSHA256")
                     || HashFile(page.GetAttribute("PreparedPath")) != page.GetAttribute("PreparedByteSHA256"))
                     throw new IOException("Native XAML changed during generated C# line mapping.");
             if (publication != null && store.ReadCurrent()?.RecordPath != publication.RecordPath)
@@ -178,20 +170,24 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
             }
             MappedFiles = plans.Count;
             WrittenFiles = plans.Keys.Select(path => (ITaskItem)new TaskItem(path)).ToArray();
-            MappingSkipped = !HelperInvoked && plans.Count == 0;
-            Log.LogMessage(MessageImportance.Low, !canMap
+            MappingSkipped = mappingFailed || !HelperInvoked && plans.Count == 0;
+            Log.LogMessage(MessageImportance.Low, !canMap || mappingFailed
                 ? "WXSG native C# line maps restored {0} generated files."
                 : MappingSkipped
                     ? "WXSG native C# line maps are unchanged; reused {0} generated files (no helper)."
                     : "WXSG native C# line maps updated {0} generated files.",
-                MappingSkipped ? files.Length : plans.Count);
+                MappingSkipped && !mappingFailed ? files.Length : plans.Count);
             return true;
         }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException
-                   or ArgumentException or InvalidOperationException or FormatException
+                   or ArgumentException or InvalidDataException or InvalidOperationException or FormatException
                    or System.ComponentModel.Win32Exception or System.Security.SecurityException)
         {
-            Log.LogError(null, "WXSG0311", null, null, 0, 0, 0, 0,
+            Log.LogError(null, "TX0311", null, null, 0, 0, 0, 0,
                 "Cannot maintain Native generated C# diagnostic mappings: {0}", error.Message);
             return false;
         }
@@ -206,13 +202,20 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
             if (store != null && staging != null)
             {
                 try { store.RemoveStagingDirectory(staging); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
                 { Log.LogMessage(MessageImportance.Low, "Native C# mapping staging cleanup: {0}", error.Message); }
             }
         }
     }
 
-    private XmlDocument CapturePages(NativePublication? publication)
+    private static bool HasHookupShape(string text) =>
+        text.IndexOf("IComponentConnector.Connect(", StringComparison.Ordinal) >= 0 &&
+        text.IndexOf("RoutedEventHandler(this.", StringComparison.Ordinal) >= 0;
+
+    private static string GeneratedFileName(string preparedPath) =>
+        Path.GetFileNameWithoutExtension(preparedPath) + ".g.cs";
+
+    private static XmlDocument CapturePages(NativePublication? publication, HashSet<string> generatedNames)
     {
         var document = new XmlDocument { XmlResolver = null };
         document.AppendChild(document.CreateElement("Pages"));
@@ -220,8 +223,12 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
         foreach (XmlElement original in publication.Document.SelectNodes("/NativeOutputs/Page")!
                      .Cast<XmlElement>().OrderBy(page => page.GetAttribute("OriginalPath"), StringComparer.OrdinalIgnoreCase))
         {
-            var source = SourceFile.Read(original.GetAttribute("OriginalPath"));
-            var prepared = SourceFile.Read(original.GetAttribute("Path"));
+            var preparedPath = original.GetAttribute("Path");
+            if (original.GetAttribute("CSharpEventProof").Length == 0 ||
+                !generatedNames.Contains(GeneratedFileName(preparedPath))) continue;
+
+            var source = SourceFile.Read(original.GetAttribute("OriginalPath"), isAuthored: true);
+            var prepared = SourceFile.Read(preparedPath);
             var page = document.CreateElement("Page");
             foreach (var name in new[] { "OriginalPath", "SourceMap", "CSharpEventProof" })
                 page.SetAttribute(name, original.GetAttribute(name));
@@ -235,60 +242,70 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
         return document;
     }
 
-    private bool RunHelper(NativeCompilerLaunch launch, string input, string output)
+    private void ReadMappings(string input, string output, string context,
+        Dictionary<string, SourceFile> pending, Dictionary<string, string> plans)
     {
-        var start = new ProcessStartInfo(launch.Executable, Quote(launch.CompilerAssembly) + " --map-csharp-lines " + Quote(input) + " " + Quote(output))
+        if (!File.Exists(output) || new FileInfo(output).Length > 64L * 1024 * 1024)
+            throw new InvalidDataException("The Native C# line-map response is missing or too large.");
+        var response = LoadXml(output);
+        var root = response.DocumentElement;
+        if (root?.Name != "NativeCSharpLines" || root.GetAttribute("Version") != "1"
+            || root.GetAttribute("RequestSHA256") != HashFile(input))
+            throw new InvalidDataException("The Native C# line-map response does not match its request.");
+
+        var mapped = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var hookups = 0;
+        foreach (XmlElement source in root.SelectNodes("Source")!)
         {
-            WorkingDirectory = ProjectDirectory, UseShellExecute = false,
-            RedirectStandardOutput = true, RedirectStandardError = true,
-            CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
-        };
-        using var running = new Process { StartInfo = start };
-        var details = new StringBuilder();
-        DataReceivedEventHandler capture = (_, args) =>
-        {
-            if (args.Data != null) lock (details) { if (details.Length < 8192) details.AppendLine(args.Data); }
-        };
-        running.OutputDataReceived += capture;
-        running.ErrorDataReceived += capture;
-        try
-        {
-            lock (gate)
-            {
-                if (cancelled) return false;
-                HelperInvoked = true;
-                process = running;
-                running.Start();
-            }
-            running.BeginOutputReadLine();
-            running.BeginErrorReadLine();
-            if (!running.WaitForExit(30000))
-            {
-                try { running.Kill(); } catch (InvalidOperationException) { }
-                running.WaitForExit();
-                throw new IOException("Native generated C# mapping timed out.");
-            }
-            running.WaitForExit(); // Drain redirected callbacks.
-            lock (gate) { if (cancelled) return false; }
-            if (running.ExitCode != 0)
-                throw new IOException("Native generated C# mapping failed: " + details.ToString());
-            return true;
+            var path = source.GetAttribute("Path");
+            if (!pending.TryGetValue(path, out var file) || mapped.ContainsKey(path) ||
+                source.GetAttribute("SHA256") != file.SHA256)
+                throw new InvalidDataException("Unexpected generated C# response source.");
+            var after = Decode(source.GetAttribute("Text"));
+            var pristine = NativeCSharpLineEdits.Restore(file.Text, out _);
+            var identity = NativeCSharpLineEdits.ComputeIdentity(context, pristine);
+            var restored = NativeCSharpLineEdits.Restore(after, out var returnedIdentity);
+            if (source.GetAttribute("Identity") != identity || restored != pristine ||
+                (returnedIdentity != null && returnedIdentity != identity))
+                throw new InvalidDataException("Native line mapping changed generated C# outside its current reversible directive slots.");
+            if (!int.TryParse(source.GetAttribute("MappedHookups"), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out var count) || count < 0)
+                throw new InvalidDataException("Invalid Native C# hookup count.");
+            hookups += count;
+            mapped.Add(path, after);
         }
-        finally { lock (gate) process = null; }
+        if (mapped.Count != pending.Count) throw new InvalidDataException("Incomplete Native C# line-map response.");
+        foreach (var pair in mapped)
+            if (pair.Value != pending[pair.Key].Text) plans.Add(pair.Key, pair.Value);
+        MappedHookups = hookups;
+    }
+
+    private void RunHelper(NativeCompilerLaunch launch, string input, string output)
+    {
+        var details = new StringBuilder();
+        HelperInvoked = true;
+        var exitCode = launch.Run(ProjectDirectory, TimeoutSeconds, ThrowIfCancelled, line =>
+        {
+            var remaining = 8192 - details.Length;
+            if (remaining > 0) details.AppendLine(line.Substring(0, Math.Min(line.Length, remaining)));
+        }, "--map-csharp-lines", input, output);
+        if (exitCode != 0)
+            throw new IOException("Native generated C# mapping failed with exit code " +
+                exitCode.ToString(CultureInfo.InvariantCulture) + ". " + details.ToString().Trim());
+    }
+
+    private void ThrowIfCancelled()
+    {
+        lock (gate)
+            if (cancelled) throw new OperationCanceledException("Native generated C# mapping was canceled.");
     }
 
     public void Cancel()
     {
-        lock (gate)
-        {
-            cancelled = true;
-            try { if (process is { HasExited: false }) process.Kill(); }
-            catch (InvalidOperationException) { }
-        }
+        lock (gate) cancelled = true;
     }
 
     private string FullPath(string path) => Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(ProjectDirectory, path));
-    private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"") + "\"";
     private static string Encode(string text) => Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
     private static string Decode(string text) => new UTF8Encoding(false, true).GetString(Convert.FromBase64String(text));
     private static string HashText(string text) => Hash(Encoding.UTF8.GetBytes(text));
@@ -316,9 +333,9 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
         internal string Text { get; }
         private readonly Encoding encoding;
         private readonly byte[] preamble;
-        internal static SourceFile Read(string path)
+        internal static SourceFile Read(string path, bool isAuthored = false)
         {
-            var bytes = File.ReadAllBytes(path);
+            var bytes = isAuthored ? NativeInputFile.ReadAllBytes(path) : File.ReadAllBytes(path);
             using var reader = new StreamReader(new MemoryStream(bytes), new UTF8Encoding(false, true), true);
             var text = reader.ReadToEnd();
             var encoding = reader.CurrentEncoding;

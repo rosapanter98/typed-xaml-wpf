@@ -161,8 +161,8 @@ internal static class WpfScalarPropertyTextBinder
         HasNonWhitespaceXmlText(property.RawTextContent);
 
     private static void Report(BindingContext context, XamlObjectNode source, string message) =>
-        context.Diagnostics.Add(new DiagnosticInfo("WXSG0220", message, context.Document.FilePath, source.Line, source.Column, true));
+        context.Diagnostics.Add(new DiagnosticInfo("TX0220", message, context.Document.FilePath, source.Line, source.Column, true));
 
     private static void Report(BindingContext context, XamlPropertyElement property, string message) =>
-        context.Diagnostics.Add(new DiagnosticInfo("WXSG0220", message, context.Document.FilePath, property.Line, property.Column, true));
+        context.Diagnostics.Add(new DiagnosticInfo("TX0220", message, context.Document.FilePath, property.Line, property.Column, true));
 }

@@ -1,0 +1,12 @@
+<UserControl x:Class="HotReloadProbe.ProbeView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:HotReloadProbe"
+             xmlns:tx="urn:typed-xaml"
+             x:DataType="local:Model">
+  <StackPanel>
+    <TextBlock x:Name="Stock" Text="{Binding Caption}" />
+    <TextBlock x:Name="Typed" Text="{tx:Bind Caption}" />
+    <TextBlock x:Name="Expression" Text='{tx:Expression Caption + "!"}' />
+  </StackPanel>
+</UserControl>

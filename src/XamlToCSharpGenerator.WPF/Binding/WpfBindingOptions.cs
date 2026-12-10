@@ -121,6 +121,6 @@ internal static class WpfBindingOptions
     }
 
     private static void Report(BindingContext context, int line, int column, string message) =>
-        context.Diagnostics.Add(new DiagnosticInfo("WXSG0202", message,
+        context.Diagnostics.Add(new DiagnosticInfo("TX0202", message,
             context.Document.FilePath, line, column, true));
 }

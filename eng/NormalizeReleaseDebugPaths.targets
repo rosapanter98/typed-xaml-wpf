@@ -1,0 +1,14 @@
+<Project>
+  <!-- The SDK maps repository sources. Also map generated sources and PDBs
+       under the external artifacts directory used to build the NuGet package. -->
+  <Target Name="TypedXamlNormalizeReleaseDebugPaths"
+          BeforeTargets="CoreCompile"
+          DependsOnTargets="_SetPathMapFromSourceRoots"
+          Condition="'$(DeterministicSourcePaths)' == 'true' and '$(ArtifactsPath)' != ''">
+    <PropertyGroup>
+      <_TypedXamlArtifactsDirectory>$([MSBuild]::EnsureTrailingSlash('$(ArtifactsPath)'))</_TypedXamlArtifactsDirectory>
+      <_TypedXamlArtifactsMapKey>$(_TypedXamlArtifactsDirectory.Replace(',', ',,').Replace('=', '=='))</_TypedXamlArtifactsMapKey>
+      <PathMap>$(_TypedXamlArtifactsMapKey)=/_typedxaml_artifacts/,$(PathMap)</PathMap>
+    </PropertyGroup>
+  </Target>
+</Project>

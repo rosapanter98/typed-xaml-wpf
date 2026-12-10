@@ -1,6 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                    xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:tx="urn:wxsg">
+                    xmlns:local="clr-namespace:EquipmentCheckout.Verification">
   <DataTemplate x:Key="DistanceTemplate">
     <DataTemplate.Resources>
       <local:DistanceConverter x:Key="Distance" Factor="10" />

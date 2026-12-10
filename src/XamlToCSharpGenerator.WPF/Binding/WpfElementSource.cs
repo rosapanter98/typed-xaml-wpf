@@ -13,41 +13,97 @@ internal static class WpfElementSource
     internal static bool IsUsed(XamlObjectNode node, BindingContext context)
     {
         context = context.WithXmlNamespaces(node.XmlNamespaces);
-        if (node.PropertyAssignments.Any(p => p.Value.IndexOf("ElementName", StringComparison.Ordinal) >= 0 &&
-                (WpfExpressionOptions.Parse(p.Value, context)?.ElementName is not null ||
-                 WpfCompiledBinding.HasElementName(p.Value, context)))) return true;
+        if (node.PropertyAssignments.Any(property => NeedsElementScope(property.Value, context))) return true;
         return node.ChildObjects.Any(child => IsUsed(child, context)) ||
             node.PropertyElements.Any(p => p.ObjectValues.Any(child => IsUsed(child, context.WithXmlNamespaces(p.XmlNamespaces))));
     }
 
+    private static bool NeedsElementScope(string value, BindingContext context)
+    {
+        if (context.CSharpExpressionsEnabled)
+        {
+            var raw = value.Trim();
+            if (raw.Length > 2 && raw[0] == '{' && raw[raw.Length - 1] == '}')
+            {
+                var start = 1;
+                while (char.IsWhiteSpace(raw[start])) start++;
+                if (raw[start] == '=' || WpfExpressionOptions.IsMarker(raw, context)) return true;
+            }
+        }
+
+        return value.IndexOf("ElementName", StringComparison.Ordinal) >= 0 &&
+            (WpfExpressionOptions.Parse(value, context)?.ElementName is not null ||
+             WpfCompiledBinding.HasElementName(value, context));
+    }
+
     internal static INamedTypeSymbol? Resolve(string name, BindingContext context, out string? error)
     {
-        error = null;
         if (!context.NativeElementNamesAllowed)
         {
             error = "ElementName requires a class-backed Native page scope or its direct inline Style; use Binding in deferred or independent namescopes.";
             return null;
         }
-        var candidates = new List<(INamedTypeSymbol? Type, bool Conditional)>();
-        Walk(context.Document.RootObject, context, false);
-        if (candidates.Count != 1 || candidates[0].Type is null || candidates[0].Conditional)
+
+        if (TryResolveDirect(name, context, out var type, out error)) return type;
+        error = InvalidName(name);
+        return null;
+    }
+
+    internal static bool TryResolveDirect(string name, BindingContext context, out INamedTypeSymbol? type, out string? error)
+    {
+        type = null;
+        error = null;
+        if (context.NativeElementNames is not { } scope || !scope.TryGetType(name, out type)) return false;
+        if (type is null) error = InvalidName(name);
+        return true;
+    }
+
+    private static string InvalidName(string name) =>
+        "ElementName '" + name + "' must identify one unconditional named object in this page's lexical namescope.";
+
+    internal sealed class PageScope
+    {
+        private readonly Lazy<Dictionary<string, INamedTypeSymbol?>> names;
+
+        internal PageScope(BindingContext context) =>
+            names = new Lazy<Dictionary<string, INamedTypeSymbol?>>(() => BuildNameIndex(context));
+
+        internal bool TryGetType(string name, out INamedTypeSymbol? type) => names.Value.TryGetValue(name, out type);
+
+        private static Dictionary<string, INamedTypeSymbol?> BuildNameIndex(BindingContext context)
         {
-            error = "ElementName '" + name + "' must identify one unconditional named object in this page's lexical namescope.";
-            return null;
+            var result = new Dictionary<string, INamedTypeSymbol?>(StringComparer.Ordinal);
+            VisitPageScope(context, (node, type, nodeContext, conditional) =>
+            {
+                // Runtime-name metadata distinguishes Name aliases from ordinary CLR data.
+                if (WpfRuntimeNameSemantics.Resolve(node, type, nodeContext).Name is { } name)
+                    result[name] = result.ContainsKey(name) || conditional || node.FactoryMethod is not null ||
+                        node.PropertyAssignments.Any(property => property.Condition is not null)
+                        ? null : WpfSemanticBinder.ResolveMemberReceiverType(node, type, nodeContext);
+
+                return true;
+            });
+            return result;
         }
-        return candidates[0].Type;
+    }
+
+    internal static void VisitPageScope(BindingContext context,
+        Func<XamlObjectNode, INamedTypeSymbol?, BindingContext, bool, bool> visit)
+    {
+        Walk(context.Document.RootObject, context, false);
 
         void Walk(XamlObjectNode node, BindingContext inherited, bool conditional)
         {
             var scoped = inherited.WithXmlNamespaces(node.XmlNamespaces);
             var type = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, scoped);
             if (IsBoundary(node, type, scoped) || WpfCompiledBinding.IsDeferredScope(type, scoped)) return;
-            // Preserve x:Name versus metadata-proven runtime-name aliases; ordinary CLR Name is data.
-            var named = WpfRuntimeNameSemantics.Resolve(node, type, scoped);
+            var receiver = WpfSemanticBinder.ResolveMemberReceiverType(node, type, scoped);
+            if (!SymbolEqualityComparer.Default.Equals(receiver, type) &&
+                (type is null || receiver is null || !TypeMemberFinder.IsSameOrDerivedFrom(receiver, type) ||
+                 IsBoundary(node, receiver, scoped))) return;
+
             conditional |= node.Condition is not null;
-            if (named.Name == name)
-                candidates.Add((WpfSemanticBinder.ResolveMemberReceiverType(node, type, scoped),
-                    conditional || node.PropertyAssignments.Any(p => p.Condition is not null)));
+            if (!visit(node, type, scoped, conditional)) return;
             foreach (var child in node.ChildObjects) Walk(child, scoped, conditional);
             foreach (var property in node.PropertyElements)
             {

@@ -1,0 +1,43 @@
+<Project>
+  <!-- Keep the SDK's default custom hook in addition to this temporary import. -->
+  <Import Project="$(MSBuildExtensionsPath)\v$(MSBuildToolsVersion)\Custom.After.Microsoft.Common.targets"
+          Condition="Exists('$(MSBuildExtensionsPath)\v$(MSBuildToolsVersion)\Custom.After.Microsoft.Common.targets')" />
+
+  <PropertyGroup>
+    <_TypedXamlEjectRoot>$(MSBuildThisFileDirectory)</_TypedXamlEjectRoot>
+    <_TypedXamlEjectCapture Condition="'$(MSBuildProjectFullPath)' == '$(TypedXamlEjectProject)' and
+        '$(MSBuildProjectExtension)' == '.csproj' and '$(IsCrossTargetingBuild)' != 'true' and
+        '$(DesignTimeBuild)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">true</_TypedXamlEjectCapture>
+  </PropertyGroup>
+
+  <!-- Native preparation reads the opt-in from the generated editorconfig. -->
+  <PropertyGroup Condition="'$(_TypedXamlEjectCapture)' == 'true'">
+    <TypedXamlStockEjection>true</TypedXamlStockEjection>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(_TypedXamlEjectCapture)' == 'true'">
+    <CompilerVisibleProperty Include="TypedXamlStockEjection" />
+  </ItemGroup>
+
+  <Target Name="_TypedXamlCheckEjectBackend" BeforeTargets="PrepareForBuild"
+          Condition="'$(_TypedXamlEjectCapture)' == 'true'">
+    <Error Condition="'$(UseWPF)' != 'true' or '$(TypedXamlEnabled)' != 'true' or '$(TypedXamlBackend)' != 'Native' or '$(WpfXsgCSharpMode)' != 'true'"
+           Text="Ejection requires a C# WPF project built with the TypedXaml.Wpf Native backend." />
+  </Target>
+
+  <Target Name="_TypedXamlRecordEjectPublication" AfterTargets="_WxsgPrepareNativeXamlCSharp"
+          Condition="'$(_TypedXamlEjectCapture)' == 'true' and '$(TypedXamlEnabled)' == 'true' and
+                     '$(TypedXamlBackend)' == 'Native' and '$(SkipCompilerExecution)' != 'true'">
+    <Error Condition="'$(TargetFramework)' == '' or '$(IntermediateOutputPath)' == ''"
+           Text="Ejection could not identify the Native target framework and intermediate directory." />
+    <PropertyGroup>
+      <_TypedXamlEjectIntermediate>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))</_TypedXamlEjectIntermediate>
+      <_TypedXamlEjectReceipt>$(_TypedXamlEjectRoot)eject-reports\$([System.Guid]::NewGuid().ToString('N')).eject</_TypedXamlEjectReceipt>
+    </PropertyGroup>
+    <PropertyGroup>
+      <_TypedXamlEjectPageCount>@(_WxsgNativePrepared->Count())</_TypedXamlEjectPageCount>
+      <_TypedXamlEjectSourceCount>@(_WxsgNativeBindingCode->Count())</_TypedXamlEjectSourceCount>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_TypedXamlEjectReceipt)" Overwrite="true"
+                      Lines="Project|$([MSBuild]::Escape($(MSBuildProjectFullPath)))|$(TargetFramework)|$([MSBuild]::Escape($(_TypedXamlEjectIntermediate)))|$(_TypedXamlEjectPageCount)|$(_TypedXamlEjectSourceCount)" />
+  </Target>
+</Project>

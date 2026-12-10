@@ -7,11 +7,10 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
-    <WpfXsgEnabled>true</WpfXsgEnabled>
-    <WpfXsgEmitGeneratedFiles>true</WpfXsgEmitGeneratedFiles>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlEmitGeneratedFiles>true</TypedXamlEmitGeneratedFiles>
     <WpfXsgCSharpMode>true</WpfXsgCSharpMode>
     <WpfXsgLanguageSupported>true</WpfXsgLanguageSupported>
-    <XamlSourceGenEnabled>true</XamlSourceGenEnabled>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
   </PropertyGroup>

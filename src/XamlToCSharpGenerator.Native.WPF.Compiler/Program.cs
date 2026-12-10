@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Security.Cryptography;
 using System.Xml.Linq;
@@ -20,19 +21,23 @@ namespace XamlToCSharpGenerator.Native.WPF.Compiler;
 
 internal static class Program
 {
-    private const string HostErrorCode = "WXSG0306";
+    private const string HostErrorCode = "TX0306";
 
     private static int Main(string[] args)
     {
         var manifestPath = "WXSG native compiler";
         NativePreparationTimings? timings = null;
+        FileStream? standaloneLease = null;
         var succeeded = false;
         try
         {
-            if (args.Length == 3 && args[0] == "--map-csharp-lines")
+            if (args.Length != 0 && args[0] == "--map-csharp-lines")
             {
+                if (args.Length != 3)
+                    throw new ArgumentException("--map-csharp-lines requires an input and output path.");
+                manifestPath = Path.GetFullPath(args[1]);
                 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-                return NativeCSharpLineMapping.Run(args[1], args[2]);
+                return NativeCSharpLineMapping.Run(manifestPath, Path.GetFullPath(args[2]));
             }
             const string usage = "Pass one native compilation XML manifest, optionally followed by --timings, --sequential-validation and --candidate <absoluteDirectory>.";
             if (args.Length == 0 || args[0].StartsWith("--", StringComparison.Ordinal))
@@ -41,6 +46,7 @@ internal static class Program
             var includeTimings = false;
             var sequentialValidation = false;
             string? candidateOutputDirectory = null;
+            string? cancellationEventName = null;
             for (var index = 1; index < args.Length; index++)
             {
                 switch (args[index])
@@ -56,53 +62,122 @@ internal static class Program
                             throw new ArgumentException("--candidate requires an absolute output directory.");
                         candidateOutputDirectory = args[index];
                         break;
+                    case "--cancel-event" when cancellationEventName is null:
+                        if (++index == args.Length)
+                            throw new ArgumentException("--cancel-event requires a Native preparation event name.");
+                        cancellationEventName = args[index];
+                        break;
                     default:
                         throw new ArgumentException(usage);
                 }
             }
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
             using var cancellation = new CancellationTokenSource();
+            using var cancellationSignal = OpenCancellationSignal(cancellationEventName, candidateOutputDirectory);
             var publicationGate = new object();
+            var finished = false;
+            RegisteredWaitHandle? cancellationWait = null;
             ConsoleCancelEventHandler cancel = (_, e) =>
             {
-                lock (publicationGate) { e.Cancel = true; cancellation.Cancel(); }
+                e.Cancel = true;
+                RequestCancellation();
             };
             Console.CancelKeyPress += cancel;
             try
             {
+                if (cancellationSignal is not null)
+                {
+                    if (cancellationSignal.WaitOne(0)) RequestCancellation();
+                    else cancellationWait = ThreadPool.RegisterWaitForSingleObject(cancellationSignal,
+                        (_, _) => RequestCancellation(), null, Timeout.Infinite, executeOnlyOnce: true);
+                }
                 if (includeTimings) timings = new NativePreparationTimings();
-                succeeded = Run(manifestPath, cancellation.Token, timings, candidateOutputDirectory, publicationGate, !sequentialValidation);
+                cancellation.Token.ThrowIfCancellationRequested();
+                timings?.BeginPhase("read-manifest");
+                var manifest = CompilationManifest.Read(manifestPath);
+                if (Report(manifest.Arguments.Errors, manifestPath)) return 1;
+                cancellation.Token.ThrowIfCancellationRequested();
+
+                // A candidate request already has its caller's lease. A standalone
+                // publisher must hold its own through staging cleanup and timings.
+                if (candidateOutputDirectory is not null)
+                {
+                    succeeded = Prepare(manifest, manifestPath, cancellation.Token, timings, candidateOutputDirectory, !sequentialValidation);
+                }
+                else
+                {
+                    timings?.BeginPhase("prepare-publication");
+                    var request = NativeCliPublication.ReadRequest(manifestPath, manifest);
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    standaloneLease = NativePublicationStore.OpenBuildLease(manifest.IntermediateDirectory, sharedRead: true);
+                    var publication = new NativeCliPublication(request, manifest);
+                    succeeded = Publish(publication, manifest, manifestPath, cancellation.Token, timings, publicationGate, !sequentialValidation);
+                }
                 return succeeded ? 0 : 1;
             }
-            finally { Console.CancelKeyPress -= cancel; }
+            finally
+            {
+                lock (publicationGate) finished = true;
+                cancellationWait?.Unregister(null);
+                Console.CancelKeyPress -= cancel;
+            }
+
+            void RequestCancellation()
+            {
+                lock (publicationGate)
+                {
+                    if (finished || cancellation.IsCancellationRequested) return;
+                    try { cancellation.Cancel(); }
+                    catch (AggregateException error)
+                    {
+                        Write(manifestPath, 1, 1, "warning", HostErrorCode,
+                            "A Native cancellation callback failed: " + error.GetBaseException().Message);
+                    }
+                }
+            }
         }
-        catch (Exception exception)
+        catch (NativeBuildLeaseContentionException exception)
+        {
+            Write(manifestPath, 1, 1, "error", NativePublicationStore.BuildLeaseDiagnosticCode, exception.Message);
+            return 1;
+        }
+        catch (OperationCanceledException exception)
         {
             Write(manifestPath, 1, 1, "error", HostErrorCode, exception.Message);
             return 1;
         }
+        catch (Exception exception)
+        {
+            Write(manifestPath, 1, 1, "error", HostErrorCode, exception.ToString());
+            return 1;
+        }
         finally
         {
-            timings?.TryWrite(succeeded);
+            using (standaloneLease)
+                timings?.TryWrite(succeeded);
         }
     }
 
-    private static bool Run(string manifestPath, CancellationToken cancellationToken, NativePreparationTimings? timings,
-        string? candidateOutputDirectory = null, object? publicationGate = null, bool useBatchedValidation = true)
+    private static EventWaitHandle? OpenCancellationSignal(string? name, string? candidate)
     {
-        timings?.BeginPhase("read-manifest");
-        var manifest = CompilationManifest.Read(manifestPath);
-        if (Report(manifest.Arguments.Errors, manifestPath)) return false;
-        if (candidateOutputDirectory is not null)
-            return Prepare(manifest, manifestPath, cancellationToken, timings, candidateOutputDirectory, useBatchedValidation);
+        const string prefix = @"Local\TypedXaml.NativeCancel.";
+        if (name is null) return null;
+        if (candidate is null || !name.StartsWith(prefix, StringComparison.Ordinal) ||
+            !Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _))
+            throw new ArgumentException("--cancel-event is only supported for Native preparation with a valid local event name.");
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Native preparation cancellation events require Windows.");
+        return EventWaitHandle.OpenExisting(name);
+    }
 
-        timings?.BeginPhase("prepare-publication");
-        var publication = new NativeCliPublication(manifestPath, manifest);
+    private static bool Publish(NativeCliPublication publication, CompilationManifest manifest, string manifestPath,
+        CancellationToken cancellationToken, NativePreparationTimings? timings, object publicationGate, bool useBatchedValidation)
+    {
         try
         {
             if (!Prepare(manifest, manifestPath, cancellationToken, timings, publication.CandidateDirectory, useBatchedValidation)) return false;
             timings?.BeginPhase("commit-publication");
-            publication.Publish(cancellationToken, publicationGate ?? new object());
+            publication.Publish(cancellationToken, publicationGate);
             return true;
         }
         finally
@@ -142,13 +217,26 @@ internal static class Program
         Compilation compilation = CSharpCompilation.Create(manifest.AssemblyName, trees, references, manifest.Arguments.CompilationOptions.WithSyntaxTreeOptionsProvider(optionsProvider.SyntaxTreeOptions));
         timings?.BeginPhase("read-pre-generation-options");
         var reportedConfigurationIssues = new HashSet<XamlSourceGenConfigurationIssue>();
+        var profile = WpfFrameworkProfile.Instance;
         var generatorOptions = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, optionsProvider, additionalFiles,
-            out var configurationIssues, cancellationToken);
+            profile, out var configurationIssues, cancellationToken);
         if (ReportConfigurationIssues(configurationIssues, reportedConfigurationIssues, manifestPath)) return false;
         timings?.BeginPhase("parse-xaml-and-augment-compilation");
-        var inputs = manifest.Pages.Select(page => (Page: page, Input: new XamlFileInput(page.Path, page.Get("TargetPath"),
-            page.Get("SourceItemGroup"), File.ReadAllText(page.Path)))).ToArray();
-        var profile = WpfFrameworkProfile.Instance;
+        // The context and selected items can carry different metadata for the same file.
+        // Parse each item in its own role against the same snapshot of the authored text.
+        var pageText = new Dictionary<string, string>(StringComparer.Ordinal);
+        XamlFileInput ReadPage(ManifestItem page, bool selected)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!pageText.TryGetValue(page.Path, out var text))
+            {
+                text = NativeInputFile.ReadAllText(page.Path);
+                if (selected) pageText.Add(page.Path, text);
+            }
+            return new XamlFileInput(page.Path, page.Get("TargetPath"), page.Get("SourceItemGroup"), text);
+        }
+
+        var inputs = manifest.Pages.Select(page => (Page: page, Input: ReadPage(page, selected: true))).ToArray();
         var parserSettings = profile.BuildParserSettings(compilation, generatorOptions);
         var parser = new SimpleXamlDocumentParser(parserSettings.GlobalXmlnsPrefixes, parserSettings.AllowImplicitDefaultXmlns,
             parserSettings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
@@ -158,19 +246,26 @@ internal static class Program
         // only selected inputs below are lowered, validated, or published.
         var documents = manifest.ContextPages.Concat(manifest.Pages)
             .DistinctBy(page => page.Path, StringComparer.OrdinalIgnoreCase)
-            .Select(page => parser.Parse(new XamlFileInput(page.Path, page.Get("TargetPath"),
-                page.Get("SourceItemGroup"), File.ReadAllText(page.Path))).Document)
+            .Select(page => parser.Parse(ReadPage(page, selected: false)).Document)
             .OfType<XamlDocumentModel>().ToImmutableArray();
         compilation = profile.PrepareCompilation(compilation, documents, cancellationToken);
 
         timings?.BeginPhase("discover-peer-generators");
+        optionsProvider.GlobalOptions.TryGetValue("build_property.TypedXamlNativeSkipPeerAssemblies", out var skipPeerAssemblies);
+        var skippedPeers = skipPeerAssemblies?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A resource-only audit reads WPF dictionary declarations and does not
+        // need generated model members.
+        var peerCandidates = inputs.Length != 0 ? manifest.Analyzers : ImmutableArray<ManifestItem>.Empty;
         var loader = new PeerAnalyzerAssemblyLoader();
-        foreach (var analyzer in manifest.Analyzers) loader.AddDependencyLocation(analyzer.Path);
+        // Skipped assemblies can still be dependencies of generators that run.
+        foreach (var analyzer in peerCandidates) loader.AddDependencyLocation(analyzer.Path);
         var generators = ImmutableArray.CreateBuilder<ISourceGenerator>();
         var seen = new HashSet<Type>();
-        foreach (var item in manifest.Analyzers.DistinctBy(item => item.Path, StringComparer.OrdinalIgnoreCase))
+        foreach (var item in peerCandidates.DistinctBy(item => item.Path, StringComparer.OrdinalIgnoreCase))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (skippedPeers?.Contains(Path.GetFileName(item.Path)) == true) continue;
             var reference = new AnalyzerFileReference(item.Path, loader);
             reference.AnalyzerLoadFailed += (_, failure) =>
             {
@@ -207,9 +302,9 @@ internal static class Program
         }
         timings?.BeginPhase("read-post-generation-options");
         generatorOptions = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, optionsProvider, additionalFiles,
-            out configurationIssues, cancellationToken);
+            profile, out configurationIssues, cancellationToken);
         if (ReportConfigurationIssues(configurationIssues, reportedConfigurationIssues, manifestPath)) return false;
-        var validateBindings = optionsProvider.GlobalOptions.TryGetValue("build_property.WpfXsgValidateBindings", out var validationText) &&
+        var validateBindings = optionsProvider.GlobalOptions.TryGetValue("build_property.TypedXamlValidateBindings", out var validationText) &&
             bool.TryParse(validationText, out var validationEnabled) && validationEnabled;
         SimpleXamlDocumentParser? validationParser = null;
         if (validateBindings)
@@ -221,20 +316,71 @@ internal static class Program
         }
         timings?.BeginPhase("prepare-and-validate-bindings");
         var preparations = new List<(ManifestItem Page, WpfNativeBindingCompilation Result, bool NamespaceOnly)>();
-        var compiler = new WpfNativeBindingCompiler(useBatchedValidation);
-        foreach (var input in inputs)
+        var referencedResources = ImmutableArray.CreateBuilder<WpfNativeReferencedResourceDictionary>();
+        foreach (var page in manifest.ReferencedResourcePages)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var namespaceOnly = ParseBoolean(input.Page.Get("NamespaceOnly"), "NamespaceOnly");
-            WpfNativeBindingCompilation result;
-            using (timings?.MeasureBindingStep("native-preparation"))
-                result = namespaceOnly
-                    ? compiler.PrepareResourceDictionary(input.Input, compilation, generatorOptions, cancellationToken)
-                    : compiler.Prepare(input.Input, compilation, generatorOptions, cancellationToken);
+            string assemblyName = page.Get("AssemblyName");
+            var authors = compilation.SourceModule.ReferencedAssemblySymbols.Where(assembly =>
+                string.Equals(assembly.Identity.Name, assemblyName, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (authors.Length != 1 || !string.Equals(authors[0].Identity.GetDisplayName(), page.Get("AssemblyIdentity"),
+                    StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (TryReadReferencedResource(page) is { } source &&
+                parser.Parse(new XamlFileInput(page.Path, page.Get("TargetPath"), "Page", source)).Document is { IsValid: true } dictionary)
+                referencedResources.Add(new WpfNativeReferencedResourceDictionary(assemblyName, dictionary));
+        }
+        var preferStockBindings = optionsProvider.GlobalOptions.TryGetValue("build_property.TypedXamlStockEjection", out var ejectionText) &&
+            bool.TryParse(ejectionText, out var ejectionEnabled) && ejectionEnabled;
+        var resources = referencedResources.ToImmutable();
+        var descriptorOwner = preferStockBindings ? null : GetSharedDescriptorOwner(compilation);
+        var compiler = descriptorOwner is null
+            ? new WpfNativeBindingCompiler(useBatchedValidation, documents, resources, preferStockBindings)
+            : new WpfNativeBindingCompiler(useBatchedValidation, documents, resources, descriptorOwner);
+        if (manifest.ValidateResourceKeys)
+        {
+            foreach (var diagnostic in compiler.ValidateResourceKeys(compilation, cancellationToken))
+            {
+                var error = diagnostic.IsError;
+                if (!error && WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id) is { } descriptor)
+                {
+                    var warning = Diagnostic.Create(descriptor, Location.None, diagnostic.Message);
+                    var effective = CompilationWithAnalyzers.GetEffectiveDiagnostics([warning], compilation).SingleOrDefault();
+                    if (effective is null) continue;
+                    error = effective.Severity == DiagnosticSeverity.Error;
+                }
+                Write(diagnostic.FilePath, diagnostic.Line, diagnostic.Column, error ? "error" : "warning",
+                    diagnostic.Id, diagnostic.Message);
+                failed |= error;
+            }
+            if (failed) return false;
+        }
+        var maxWorkers = Math.Min(4, Environment.ProcessorCount);
+        var preparedPages = maxWorkers > 1 && inputs.Length >= 3
+            ? new (WpfNativeBindingCompilation? Result, bool NamespaceOnly, ExceptionDispatchInfo? Error)[inputs.Length]
+            : null;
+        if (preparedPages is not null)
+        {
+            Parallel.For(0, inputs.Length, new ParallelOptions
+            {
+                CancellationToken = cancellationToken,
+                MaxDegreeOfParallelism = maxWorkers
+            }, index => preparedPages[index] = PreparePage(inputs[index]));
+        }
+
+        // Report diagnostics and stage outputs in manifest order on the calling thread.
+        for (var index = 0; index < inputs.Length; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var input = inputs[index];
+            var (prepared, namespaceOnly, preparationError) = preparedPages is null ? PreparePage(input) : preparedPages[index];
+            preparationError?.Throw();
+            var result = prepared!;
             foreach (var diagnostic in result.Diagnostics)
             {
                 var error = diagnostic.IsError || WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id)?.DefaultSeverity == DiagnosticSeverity.Error;
-                Write(diagnostic.FilePath, diagnostic.Line, diagnostic.Column, error ? "error" : "warning", diagnostic.Id, diagnostic.Message);
+                Write(diagnostic.FilePath, diagnostic.Line, diagnostic.Column, error ? "error" : "warning",
+                    WpfDiagnosticCatalog.MapDiagnosticId(diagnostic.Id), diagnostic.Message);
             }
             if (result.Success && validationParser is not null)
             {
@@ -243,15 +389,15 @@ internal static class Program
                     validationDocument = validationParser.Parse(input.Input).Document;
                 if (validationDocument is { IsValid: true })
                 {
-                    ImmutableArray<DiagnosticInfo> validationDiagnostics;
+                    ImmutableArray<(DiagnosticInfo Diagnostic, TextSpan? Span)> validationDiagnostics;
                     using (timings?.MeasureBindingStep("validate-ordinary-paths"))
-                        validationDiagnostics = namespaceOnly
-                            ? WpfSemanticBinder.ValidateResourceDictionaryBindingPaths(validationDocument, compilation, cancellationToken)
-                            : WpfSemanticBinder.ValidateNativeBindingPaths(validationDocument, compilation, cancellationToken);
-                    foreach (var diagnostic in validationDiagnostics)
+                        validationDiagnostics = WpfSemanticBinder.ValidateNativeBindingPaths(validationDocument, compilation,
+                            input.Input.Text, namespaceOnly, cancellationToken);
+                    foreach (var (diagnostic, _) in validationDiagnostics)
                     {
                         var error = diagnostic.IsError || WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id)?.DefaultSeverity == DiagnosticSeverity.Error;
-                        Write(diagnostic.FilePath, diagnostic.Line, diagnostic.Column, error ? "error" : "warning", diagnostic.Id, diagnostic.Message);
+                        Write(diagnostic.FilePath, diagnostic.Line, diagnostic.Column, error ? "error" : "warning",
+                            WpfDiagnosticCatalog.MapDiagnosticId(diagnostic.Id), diagnostic.Message);
                         failed |= error;
                     }
                 }
@@ -261,14 +407,75 @@ internal static class Program
         }
         if (failed) return false;
 
+        (WpfNativeBindingCompilation? Result, bool NamespaceOnly, ExceptionDispatchInfo? Error)
+            PreparePage((ManifestItem Page, XamlFileInput Input) input)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var namespaceOnly = ParseBoolean(input.Page.Get("NamespaceOnly"), "NamespaceOnly");
+                using var measurement = timings?.MeasureBindingStep("native-preparation");
+                var result = namespaceOnly
+                    ? compiler.PrepareResourceDictionary(input.Input, compilation, generatorOptions, cancellationToken)
+                    : compiler.Prepare(input.Input, compilation, generatorOptions, cancellationToken);
+                return (result, namespaceOnly, null);
+            }
+            catch (Exception exception)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return (null, false, ExceptionDispatchInfo.Capture(exception));
+            }
+        }
+
+        timings?.BeginPhase("prove-event-mappings");
+        var rootNamespace = optionsProvider.GlobalOptions.TryGetValue("build_property.RootNamespace", out var configuredRoot)
+            ? configuredRoot : manifest.AssemblyName;
+        var eventProofs = new (string Proof, ExceptionDispatchInfo? Error)[preparations.Count];
+        void ProveEvents(int index)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (_, result, namespaceOnly) = preparations[index];
+            if (namespaceOnly)
+            {
+                eventProofs[index] = (string.Empty, null);
+                return;
+            }
+
+            try
+            {
+                var className = (string?)XDocument.Parse(result.PreparedXaml).Root?.Attribute(
+                    XName.Get("Class", "http://schemas.microsoft.com/winfx/2006/xaml")) ?? "";
+                eventProofs[index] = (NativeCSharpEventProof.Create(compilation, className, rootNamespace,
+                    cancellationToken, result.EventReceivers), null);
+            }
+            catch (Exception exception)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                eventProofs[index] = (string.Empty, ExceptionDispatchInfo.Capture(exception));
+            }
+        }
+
+        // Each proof uses an independent fork of the same immutable compilation.
+        // Replay failures and write the candidate in manifest order on the caller.
+        if (maxWorkers > 1 && preparations.Count >= 3)
+            Parallel.For(0, preparations.Count, new ParallelOptions
+            {
+                CancellationToken = cancellationToken,
+                MaxDegreeOfParallelism = maxWorkers
+            }, ProveEvents);
+        else
+            for (var index = 0; index < preparations.Count; index++) ProveEvents(index);
+
         timings?.BeginPhase("publish-outputs");
         // Write only private candidate outputs after all pages passed. Peer-generated
         // trees remain in-memory; normal temporary/final Csc still owns their output.
         var outputManifestPath = Confined(outputRoot, "outputs.xml");
         var output = new XElement("NativeOutputs");
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (page, result, namespaceOnly) in preparations)
+        var descriptorUsage = WpfNativeDescriptorUsage.None;
+        for (var index = 0; index < preparations.Count; index++)
         {
+            var (page, result, namespaceOnly) = preparations[index];
             var physicalTarget = page.Get("PhysicalTargetPath");
             if (physicalTarget.Length == 0) physicalTarget = page.Get("TargetPath");
             // WPF flattens out-of-project generated filenames. A distinct storage
@@ -278,22 +485,24 @@ internal static class Program
                 page.Get("TargetPath") + "|" + result.HintName))).Substring(0, 24);
             var preparedPath = Confined(outputRoot, Path.Combine("prepared", "view_" + storageId + ".xaml"));
             if (!files.TryAdd(preparedPath, result.PreparedXaml)) throw new InvalidDataException("Duplicate native page output: " + physicalTarget);
+            eventProofs[index].Error?.Throw();
             output.Add(new XElement("Page", new XAttribute("OriginalPath", page.Path), new XAttribute("Path", preparedPath),
                 new XAttribute("TargetPath", page.Get("TargetPath")), new XAttribute("PhysicalTargetPath", physicalTarget),
                 new XAttribute("SourceItemGroup", page.Get("SourceItemGroup")),
                 new XAttribute("NamespaceOnly", namespaceOnly ? "true" : "false"),
                 new XAttribute("SourceMap", result.SourceMap),
-                new XAttribute("CSharpEventProof", namespaceOnly ? "" : NativeCSharpEventProof.Create(
-                    compilation,
-                    (string?)XDocument.Parse(result.PreparedXaml).Root?.Attribute(
-                        XName.Get("Class", "http://schemas.microsoft.com/winfx/2006/xaml")) ?? "",
-                    optionsProvider.GlobalOptions.TryGetValue("build_property.RootNamespace", out var rootNamespace)
-                        ? rootNamespace : manifest.AssemblyName,
-                    cancellationToken, result.EventReceivers))));
+                new XAttribute("CSharpEventProof", eventProofs[index].Proof)));
             if (result.GeneratedSource.Length == 0) continue;
+            descriptorUsage |= result.DescriptorUsage;
             var sourcePath = Confined(outputRoot, Path.Combine("bindings", Relative(result.HintName)));
             if (!files.TryAdd(sourcePath, result.GeneratedSource)) throw new InvalidDataException("Duplicate binding source output: " + result.HintName);
             output.Add(new XElement("Source", new XAttribute("Path", sourcePath)));
+        }
+        if (descriptorOwner is not null && descriptorUsage != WpfNativeDescriptorUsage.None)
+        {
+            var supportPath = Confined(outputRoot, Path.Combine("bindings", "typed-xaml.binding-support.g.cs"));
+            files.Add(supportPath, WpfNativeBindingCompiler.EmitSharedDescriptors(descriptorOwner, descriptorUsage));
+            output.Add(new XElement("Source", new XAttribute("Path", supportPath), new XAttribute("Kind", "BindingSupport")));
         }
         foreach (var path in files.Keys) output.Add(new XElement("File", new XAttribute("Path", path)));
         output.Add(new XElement("File", new XAttribute("Path", outputManifestPath)));
@@ -305,9 +514,20 @@ internal static class Program
         return true;
     }
 
+    private static string GetSharedDescriptorOwner(Compilation compilation)
+    {
+        var digest = Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes(compilation.AssemblyName ?? string.Empty))).Substring(0, 24);
+        var stem = "__TypedXamlNativeDescriptors_" + digest;
+        var name = stem;
+        for (var suffix = 1; compilation.GlobalNamespace.GetMembers(name).Any(); suffix++)
+            name = stem + "_" + suffix.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return "global::" + name;
+    }
+
     private static SourceText ReadSource(string path, CompilationManifest manifest)
     {
-        using var stream = File.OpenRead(path);
+        using var stream = NativeInputFile.OpenRead(path);
         return SourceText.From(stream, manifest.Arguments.Encoding, manifest.Arguments.ChecksumAlgorithm, throwIfBinaryDetected: true);
     }
 
@@ -329,7 +549,8 @@ internal static class Program
                 _ => "info"
             };
             var sourceName = string.IsNullOrWhiteSpace(issue.SourceName) ? "Configuration" : issue.SourceName;
-            Write(manifestPath, 1, 1, severity, issue.Code, "[" + sourceName + "] " + issue.Message);
+            Write(manifestPath, 1, 1, severity, WpfDiagnosticCatalog.MapDiagnosticId(issue.Code),
+                "[" + sourceName + "] " + WpfDiagnosticCatalog.MapConfigurationMessage(issue));
         }
         return failed;
     }
@@ -367,6 +588,25 @@ internal static class Program
         var path = Path.GetFullPath(Path.Combine(root, relative));
         if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Native output escaped its owned directory.");
         return path;
+    }
+
+    private static string? TryReadReferencedResource(ManifestItem page)
+    {
+        var encoded = page.Get("CatalogContent");
+        if (encoded.Length == 0) return null;
+        try
+        {
+            var content = Convert.FromBase64String(encoded);
+            var digest = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(content));
+            if (!string.Equals(digest, page.Get("CatalogDigest"), StringComparison.Ordinal)) return null;
+            using var stream = new MemoryStream(content, writable: false);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
     }
 
     private static void WriteIfChanged(string path, string content)

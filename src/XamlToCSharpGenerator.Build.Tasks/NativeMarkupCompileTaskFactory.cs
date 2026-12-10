@@ -68,7 +68,7 @@ public sealed class NativeMarkupCompileTaskFactory : ITaskFactory
         }
         catch (Exception exception)
         {
-            taskFactoryLoggingHost.LogErrorEvent(new BuildErrorEventArgs(null, "WXSG0310", null, 0, 0, 0, 0,
+            taskFactoryLoggingHost.LogErrorEvent(new BuildErrorEventArgs(null, "TX0310", null, 0, 0, 0, 0,
                 "Cannot initialize the stock WPF task adapter: " + exception.Message, null, FactoryName));
             return false;
         }

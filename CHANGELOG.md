@@ -1,0 +1,136 @@
+# Changelog
+
+## Unreleased
+
+- The Native backend automatically detects eligible typed XAML in C# WPF
+  projects that reference the package. Use `urn:typed-xaml` in new views,
+  `TypedXaml*` settings in project files, and `TX*` diagnostic IDs. Rename the
+  old project properties and page metadata when upgrading. `TX0302` points
+  out legacy settings during build, and conditional code uses
+  `TYPED_XAML_ENABLED`. Compiled views using the old `urn:wxsg` namespace
+  report `TX0229`. Declare `Mode=OneWay` where a migrated binding should retain
+  its 0.1 direction.
+  Shared compiler diagnostics now use the [Typed XAML diagnostic IDs](docs/Diagnostics.md#shared-compiler-diagnostics).
+- The build-tool package uses the .NET 8 SDK analyzer baseline and adds no
+  app runtime DLL. Native publication can recover after a project or assembly
+  rename and after moving or copying a project with its intermediate files.
+- Native infers item types for supported templates and DataGrid columns,
+  checks command parameters and resource keys and types, and expands compact
+  Grid definitions and StackPanel spacing to stock WPF markup.
+- Ignorable foreign property elements stay out of `ItemsSource` and
+  `ItemTemplate` inference.
+- Native preserves WPF resource lookup when a control or view supplies a key
+  in its constructor. Inline resource entries keep earlier keys. An explicit
+  dictionary replaces them when WPF assigns it.
+- Native infers inline item template and stock DataGrid column binding scopes
+  inside typed templates in a `ResourceDictionary`. Stock template columns
+  pass the owning grid's row type to inline display and edit templates.
+- A stock ListView infers the row type for display bindings and inline cell
+  templates in its stock GridView, including inside a typed dictionary template.
+  Visual Studio offers typo repairs for supported GridView display bindings.
+- Native checks direct typed and literal parameters for Prism
+  `DelegateCommand<T>` and ReactiveUI `ReactiveCommand<TParam, TResult>`
+  alongside CommunityToolkit relay commands. Both the command and parameter
+  paths can include indexers.
+  Native also checks stock property elements containing `x:Null`, a literal
+  `System.String`, or a literal `System.Int32`.
+- Format failures during expression conversion to text and null argument
+  arrays passed to `string.Format` report `TX0401` and use the configured
+  WPF fallback.
+- Native respects a dictionary assigned directly to `Resources` in property
+  syntax. For custom dictionaries and markup-extension replacements, WPF
+  resolves the resource at runtime.
+- Native checks string-keyed resources in local and referenced WPF theme
+  dictionaries that also contain `ComponentResourceKey` entries.
+- Native checks known WPF style target types when `tx:Resource` assigns a
+  control style or a base style. It checks known control template targets when
+  assigning the stock `Control.Template` property or setting it through a
+  direct setter in a stock style.
+- Native reports a read-only data-context path at build time for built-in controls with
+  known TwoWay defaults, including `Calendar.SelectedDate`, `Expander.IsExpanded`,
+  `TreeViewItem.IsSelected`, and `ScrollBar.Value`. Explicit `Mode=OneWay` still
+  works with a get-only source.
+- The WPF dispatcher no longer retains a `tx:Async` binding converter after
+  its view is collected.
+- Native replays preparation warnings on cached builds and applies the current
+  MSBuild warning policy. Reference assembly content changes invalidate the cache.
+- Native checks more ordinary WPF binding paths, including named elements,
+  selectors, and explicitly typed ancestor data contexts. It supports shorthand
+  for self and templated-parent sources and typed visibility from a WPF ancestor.
+  When Native can verify a missing member in an ordinary binding path, TX0210
+  points to that member in build output and the editor.
+  The design-time schema recognizes both relative-source forms and the
+  `DataType` option on ancestor visibility.
+- Native accepts `tx:Scope.DataType` as an editor-resolvable source type hint,
+  using the same namespace as `tx:Bind`. The ignorable
+  `urn:typed-xaml:scope` syntax remains available.
+- The design-time schema loads typed children in WPF binding collections and
+  preserves style defaults when a setter's target property is still being resolved.
+- The editor analyzer checks typed resources against the project's application
+  resources, linked XAML dictionaries, and supported compiled project-reference
+  dictionaries.
+- A stock-only edit reuses the empty Native publication when the forwarded build context stays the same.
+- Native shares the generated property descriptor implementation within each consuming assembly.
+- The WPF compiler reads assembly namespace prefixes once per Roslyn compilation.
+- Native prepares independent pages concurrently and preserves their diagnostic
+  order. Projects can exclude peer generators from Native preparation.
+- Direct SourceGen preparation reserves the intermediate directory before writing
+  selection or WPF cache files. Standalone Native runs share the same lease file
+  with MSBuild so Clean cannot remove their active staging.
+- Native expressions can read uniquely named controls directly alongside model
+  properties and subscribe to changes through ordinary WPF namescope resolution.
+- Reactive collection `Count` expressions follow collection notifications and
+  ordinary WPF property notifications, including through read-only interfaces.
+- Typed expressions observe properties read by nested and dotted patterns in
+  `is` expressions and switch arms.
+- Typed expressions infer an enum constant in equality comparisons against a
+  direct enum or nullable enum property. Existing model members take precedence.
+- The migration tool analyzes ordinary bindings, converts verified bindings,
+  and can eject supported projects into a package-free WPF build. An optional
+  Visual Studio extension offers migration and compiler-backed typo fixes.
+  Migration carries design-derived type hints into `tx:Scope.DataType`.
+  Ejection retains Blend designer attributes and designer-only controls in class-backed
+  views, honoring nested markup compatibility scopes to preserve runtime behavior.
+- Visual Studio Error List entries link to the documentation for each Typed
+  XAML diagnostic.
+- Visual Studio Quick Actions use the editor caret for default line requests
+  and compare the owning C# targets even when the IDE adds a XAML editor project.
+- Native infers typed bindings from WPF template DataType values written as
+  markup extensions or as a stock x:Type or x:TypeExtension object in
+  `DataTemplate.DataType`. Row type diagnostics use `tx:Grid.RowType`.
+- Native checks the resource visible at the point of a `tx:Resource` reference
+  when an ordinary element declares its `Resources` later in the same XAML.
+- Native binding collection children preserve literal WPF options such as
+  StringFormat and FallbackValue, including XML quotes and escaped braces.
+- The Native analyzer reports diagnostics for individual XAML documents when
+  Roslyn requests file-scoped analysis. Typo checks reuse the project's resource
+  snapshot and the current C# compilation. Live Native diagnostics point to the
+  missing member in a compiled binding when its authored span can be verified.
+- The Visual Studio extension shows Native diagnostics in the XAML editor and
+  Error List as you edit XAML and C#. Target-specific findings identify the
+  reporting frameworks, and identical findings share one entry.
+- Native Debug BAML preserves the authored element locations when generated
+  attributes such as StackPanel margins fit without moving another element.
+
+## [0.1.0] · 2026-12-01
+
+- First stable release of `TypedXaml.Wpf`, with both Native and SourceGen.
+- Native preparation invalidates its cache when build configuration content
+  changes.
+- The Equipment Checkout sample puts stock WPF and Typed XAML editors side by
+  side using a shared ViewModel.
+
+## [0.1.0-preview.2] · 2026-11-30
+
+- Added typed `ElementName` and `RelativeSource` sources and indexed paths to
+  Native compiled bindings.
+- Added a complete one-view installation and binding quickstart.
+
+## [0.1.0-preview.1] · 2026-11-30
+
+- First preview of `TypedXaml.Wpf` with Native compiled bindings, inline C#
+  expressions, visibility helpers, and the SourceGen backend.
+
+[0.1.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.1.0
+[0.1.0-preview.2]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.1.0-preview.2
+[0.1.0-preview.1]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.1.0-preview.1

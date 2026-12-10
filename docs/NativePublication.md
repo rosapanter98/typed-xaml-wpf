@@ -44,6 +44,177 @@ Content addressing changes a physical path only when generated contents change.
 The carrier's empty contents are constant; its containing context identity binds
 it to its adjacent inputs manifest. Unchanged request metadata reuses that pair.
 
+When the selection is empty and there is no resource-key audit to run, the
+MSBuild task keys the empty publication to its parent context manifest.
+WPF uses that context to restore settings and additional files for its
+temporary C# compile. Ordinary source-content edits keep the same validated
+publication and WPF compiles the edited inputs. Changing the forwarded
+settings or deselecting the last typed page updates the publication.
+
+### Inspect the output of a normal build
+
+Open the publication under the consuming project's `IntermediateOutputPath`.
+For example, a Debug `net8.0-windows` build normally uses
+`obj/Debug/net8.0-windows/wxsg/`. In the newest complete publication, find
+the `Page` whose `OriginalPath` names your XAML file. Its `Path` points to
+the prepared `native-content/objects/<identity>/prepared/view_<id>.xaml`.
+The `Source` paths point to the generated C# under
+`native-content/objects/<identity>/bindings/`. A view such as
+`MyApp.Views.OrdersView` produces `MyApp_Views_OrdersView.native-bindings.g.cs`
+when it owns compiled bindings. A selected page can have prepared XAML without
+a `Source` entry. Classless resource dictionaries with bindings use a generated
+owner name.
+
+The repository includes a reader that validates the commit and its dependencies.
+From the repository root, point it at the consumer's `wxsg` directory.
+
+~~~powershell
+. ./eng/NativePublication.Helpers.ps1
+$publication = Read-WxsgPublication 'C:\src\OrdersApp\obj\Debug\net8.0-windows\wxsg'
+$publication.Document.SelectNodes('/NativeOutputs/Page') | ForEach-Object {
+    [pscustomobject]@{ Original = $_.GetAttribute('OriginalPath'); Prepared = $_.GetAttribute('Path') }
+}
+$publication.Document.SelectNodes('/NativeOutputs/Source') | ForEach-Object {
+    $_.GetAttribute('Path')
+}
+~~~
+
+Each rewritten marker names a generated markup type and passes an `Id`. Find
+the matching `case` in the generated initializer to see its binding options and
+typed accessors or expression converter. WPF compiles the prepared XAML into BAML
+and generates its usual component initialization and event hookups. The temporary
+compilation uses the `native.context.g.cs` path to locate the adjacent
+`native.inputs.xml`. The carrier itself contains an auto-generated comment.
+
+SourceGen supplies its generated C# to Roslyn. Set `EmitCompilerGeneratedFiles`
+to `true` to write that output to disk. For an enabled Typed XAML project,
+`TypedXamlEmitGeneratedFiles=true` enables the same Roslyn setting and defaults
+`CompilerGeneratedFilesOutputPath` to `$(IntermediateOutputPath)generated`
+when no path is configured. This setting controls Roslyn output. A normal
+Native build writes its prepared XAML and binding C# through publication
+regardless of that setting. Native design-time declarations support IntelliSense
+and are outside the normal publication.
+
+### Read a generated binding
+
+Set the view's WPF `DataContext` to an `OrdersViewModel` that implements
+`INotifyPropertyChanged` and raises `PropertyChanged` for `Query`, `ItemCount`,
+and `IsBusy`. The editable `Query` property is a string. `x:DataType` supplies
+the type for compilation.
+
+~~~xml
+<UserControl x:Class="MyApp.Views.OrdersView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MyApp.ViewModels"
+             xmlns:tx="urn:typed-xaml"
+             x:DataType="vm:OrdersViewModel">
+    <StackPanel>
+        <TextBox Text="{tx:Bind Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock Text='{tx:Expression ItemCount is > 0 ? "Items ready" : "No items"}' />
+        <TextBlock Text="Loading" Visibility="{tx:Visible IsBusy, FallbackValue=Collapsed}" />
+    </StackPanel>
+</UserControl>
+~~~
+
+- `Bind` produces a WPF `Binding`. The usual `DataContext` path uses typed
+  accessors for each property. With `urn:typed-xaml`, omitted `Mode` follows
+  WPF property metadata on supported targets. The example explicitly requests
+  `TwoWay` and requires a public, non-init setter on `Query`. WPF applies
+  `UpdateSourceTrigger` and the other binding options.
+- `Expression` produces a one-way WPF `MultiBinding` with a generated converter.
+  Its child bindings observe the source and each distinct property path used
+  by the expression. The converter evaluates the compiled C# expression when
+  WPF refreshes it.
+- `Visible` uses the same expression path with a Boolean result. `true`
+  produces `Visibility.Visible` and `false` produces `Visibility.Collapsed`.
+  Coalesce a nullable Boolean explicitly, for example `IsBusy ?? false`.
+
+The checkout sample produces these prepared attributes. The generated type name
+belongs to the view, and the `Id` selects an initializer in that view's factory.
+
+| Authored XAML | Prepared XAML attribute |
+| --- | --- |
+| `Text="{tx:Bind EditorTitle}"` | `Text="{__wxsg:__WXSG_Binding_78D840F04486D512ECE3EAA5Extension Id=0}"` |
+| `Text="{tx:Expression 'DueDate?.Day ?? 0'}"` | `Text="{__wxsg:__WXSG_Binding_1A9DDCD1B3E61B4664388547MultiExtension Id=40}"` |
+| `Visibility="{tx:Visible HasSelection}"` | `Visibility="{__wxsg:__WXSG_Binding_78D840F04486D512ECE3EAA5MultiExtension Id=7}"` |
+
+In the generated C# for `CompiledEditor.xaml`, initializer 0 sets the mode and
+assigns a property path with a typed getter. The getter's `#line` points to the
+original `Text` attribute. This excerpt omits the diagnostic location argument.
+
+~~~csharp
+__wxsgBinding.Mode = global::System.Windows.Data.BindingMode.OneWay;
+__wxsgBinding.Path = new global::System.Windows.PropertyPath("(0)",
+    new global::__TypedXamlNativeDescriptors_48DC405A4656ED35CF4CE0BD.__WXSG_ObservedProperty<global::EquipmentCheckout.CheckoutViewModel, string>(
+        "EditorTitle", __source => __source.@EditorTitle));
+~~~
+
+Native emits one internal descriptor implementation in
+`typed-xaml.binding-support.g.cs` for the consuming assembly. Each binding
+still creates its own descriptor with its own typed getter, optional
+setter, and authored location. Both WPF C# passes consume the same
+support source. The Native publication owns and checksums it alongside
+the view factories.
+
+Initializer 40 in `CompiledProbes.xaml` and initializer 7 in
+`CompiledEditor.xaml` each assign `__WXSG_ExpressionConverter` and register a
+context binding and a property-path binding. The converter bodies include these
+return statements, respectively.
+
+~~~csharp
+return (object)((__context.@DueDate?.Day ?? 0));
+return (object)(((__context.@HasSelection) ? global::System.Windows.Visibility.Visible : global::System.Windows.Visibility.Collapsed));
+~~~
+
+WPF owns the observation and binding lifetime. It follows `DataContext` and
+intermediate object changes and detaches the old source when the path changes.
+Raise notifications for each mutable property the binding reads, including a
+computed property when its inputs change. Expression observers can also use
+supported WPF dependency properties and public `<Property>Changed` events.
+Clearing the binding detaches it. The generated code adds no independent
+`Loaded` or `Unloaded` subscription. The generated accessors store delegates
+with no captured ViewModel. WPF manages its own weak-event subscriptions.
+For a supported conventional CLR change event, the generated descriptor's
+`AddValueChanged` and `RemoveValueChanged` forward the supplied handler to the
+source event's add and remove accessors, so the remove path matters.
+
+For `Bind`, an unavailable path can use WPF's `FallbackValue`. A valid path
+whose final value is `null` can use `TargetNullValue`. For `Expression` and
+`Visible`, an absent or incompatible source, a null dereference, or an unguarded
+read of an empty nullable value produces `DependencyProperty.UnsetValue`, so
+WPF can use `FallbackValue`. A valid `null` expression result stays distinct
+from an unavailable source. For unformatted string targets, the converter turns a null result into empty
+text by default. An explicit `TargetNullValue` preserves null so WPF can
+apply the replacement after formatting. Use `?.` or `??` to handle null
+inside the expression.
+
+WPF handles target updates on the UI dispatcher through its binding engine.
+The package smoke checks worker-thread property notifications for a compiled
+binding and expression on detached controls. It also checks queued notifications
+after replacing the source or clearing the binding. Keep WPF objects on their
+owning dispatcher and synchronize collection changes in the application.
+
+The candidate package tests run [binding lifetime probes](../tests/NativeBindingLifetimeSmoke)
+against stock WPF and Native on .NET 8. They force collection after closing a
+hidden Window and after removing a UserControl while their models remain
+alive. After swapping `DataContext`, the old property and collection-view
+handler counts return to baseline and the replacement still updates the view.
+Virtualized ListView and DataGrid probes verify that WPF reuses the retired
+item's row container. The DataGrid exercises both a text column and a cell
+template. The retired row loses its property-change subscriptions and is
+collected while the control and source collection stay alive.
+
+The async probe checks background task completion through a live binding.
+It then keeps a different task pending and verifies that an abandoned view,
+its bound element, the binding converter, and a marker from the observation
+context can all be collected while the model still owns that task.
+
+Expressions use readable property chains, supported operators, and composite
+formatting with `string.Format`. Other calls, assignments, and indexing report
+TX0201. Explicit binding sources, styles, templates, and DataGrid columns have
+their own supported forms. [Binding and expression examples](SimpleXaml.md)
+
 ## Commit boundary
 
 1. Compute the canonical request fingerprint. A true reuse hit writes nothing.
@@ -59,6 +230,10 @@ Zero selected pages use the same publisher and context pair without invoking the
 compiler host. Legacy files remain intact until a new-format publication succeeds
 and the SDK retires their previous FileWrites.
 
+The publication stores preparation warnings with their authored locations.
+Reuse reports those warnings under the current MSBuild command-line warning
+policy. Promotion to an error stops the task before it returns prepared items.
+
 Cancellation observed before commit leaves the old publication authoritative.
 Termination after commit may leave the complete new publication even when the
 build never returned success. A missing acknowledgement cannot imply no commit.
@@ -67,7 +242,13 @@ build never returned success. A missing acknowledgement cannot imply no commit.
 
 The CLI canonicalizes declared paths and the context placeholder and hashes request
 bytes, all declared inputs, known tool/analyzer payloads and explicit configuration.
-It always prepares. After preparation it compares the complete descriptor against
+Standalone publication holds a shared intermediate-directory lease throughout
+preparation and commit. The packaged MSBuild targets hold an exclusive lease on
+the same file. Either host rejects a conflicting lease with TX0315 before
+changing publication state. Explicit CLI candidate exports use their caller's
+lease when invoked by the packaged targets.
+
+Each valid request prepares. It compares the complete descriptor against
 the validated current descriptor, including generated bytes, input signature,
 ownership and context. An identical request/output keeps the prior record and every
 dependency path/timestamp; a changed generator result is not discarded solely
@@ -80,6 +261,12 @@ accepts omitted ownership fields; only default export requires explicit ownershi
 
 This fingerprint is distinct from the task's tested incrementality contract and
 does not claim to capture arbitrary generator environment or undeclared file reads.
+
+Native can read selected authored XAML and project configuration while an editor
+holds a compatible write handle. Build inputs still need to contain complete,
+valid text when read. Generated C# mapping rechecks the original and prepared
+bytes before installing line edits. WPF still owns disk access to unselected
+pages during its markup pass.
 
 ## Ownership and cleanup
 
@@ -97,6 +284,18 @@ Retirement validates the actual project identity and fixed private deletion root
 before deleting anything. It keeps an ownership witness until other private data
 and the four known sibling housekeeping files are retired. Unknown siblings are
 untouched. Malformed/no-proof first-publication leftovers are not blindly swept.
+
+Changing the assembly name or renaming the project file invalidates cached
+outputs. After a project file rename, run `dotnet restore` before `dotnet clean`
+so MSBuild imports the package cleanup targets under the new file name.
+A project copy with its own project-relative intermediate directory
+can recover ownership and publish fresh paths when the latest intact descriptor
+uses the same project file name and both intermediate paths avoid reparse
+points. Copied outputs still need that intact record for retirement. Projects
+sharing a live intermediate directory are rejected. If an interrupted build
+leaves an empty lock file, a later build can
+reclaim it. Closing the exclusive handle removes the file, including after
+recovery, so earlier package versions can acquire the same lock.
 
 The caller's intermediate pivot may be a junction. Existing reparse points in the
 compiler's private subtree are rejected before reads, creation, installation or
@@ -131,29 +330,85 @@ Package-backed retirement component tests are separate from the WPF target hooks
 Selection tests exercise those hooks. Source-linked worker termination is not a
 claim that a complete MSBuild/WPF process was killed at each same boundary.
 
+The installed [build-loop runner](../eng/Test-NativeBuildLoop.ps1) copies a WPF
+project with its SDK intermediates, then also renames the copy's project file.
+Each case restores the current project, runs Clean against the retained Native
+publication, and rebuilds and launches the detached view. The runner verifies
+that Clean retires the private outputs and preserves the donor and an unowned file.
+
 The installed host-interruption runner pauses a test-only peer generator in the
 actual Native compiler, verifies its live identity and ancestry, then kills either
 that compiler child or its owning isolated build tree. Both cases preserve the
 complete prior publication; retry and unchanged reuse pass the detached BAML/runtime
 smoke. Child failure exercises task cleanup, while whole-tree termination leaves a
-private request stage and recovery tolerates it. These are pre-publication host
-boundaries, not commit-boundary kills or graceful scheduler cancellation.
+private request stage and recovery tolerates it.
+
+The same installed runner's `Boundary` mode pauses the owning MSBuild process
+at targets immediately before and after Native preparation. The first kill
+retains the previous publication. The second leaves a complete new record
+and the previously built WPF assembly. The retry consumes that record without
+republishing, updates SDK FileWrites, retires the old generation, and loads
+the edited resource from BAML in a detached view. An unchanged build retains
+the recovered publication. The source-linked worker covers the record rename
+itself. Both Windows verification workflows run the installed boundary check.
 
 The same installed runner's Cancel mode qualifies actual scheduler cancellation
 during peer generation: a test logger sharing the host engine assembly requests
 cancellation only after process/input approval. Engine and matching task lifecycle
 events, bounded native/build exit, no runner kill/release, retained publication and
 stage cleanup are required. Retry/reuse pass the detached smoke. Exact Cancel
-callback entry is inferred from the SDK/task implementation and runtime evidence,
-not directly instrumented. The task forcibly terminates its own compiler child;
-cooperative compiler cancellation and peer-created descendants are not qualified.
+callback entry is inferred from the SDK/task implementation and runtime evidence.
+In both cases the peer generator records that its Roslyn token was signaled.
+The cooperative case requires a matching managed process-exit receipt and exit
+code 1 from the retained compiler process handle. In the fallback case the peer
+stays paused after acknowledging cancellation. The runner requires process exit
+with no managed-exit receipt or release signal. The build task gives the compiler
+up to two seconds to exit, then closes the Windows job to stop any remaining
+processes. The runner records the fallback child's exit code for diagnosis.
+
+Timeout mode leaves the installed compiler paused in the test peer generator
+until the build task's configured deadline. It requires TX0306 from the owning
+task, worker exit, private stage cleanup, and unchanged publication and inputs.
+Retry publishes the edited view, and a no-op rebuild reuses that publication.
+Both Windows verification workflows run this check.
+
+The standalone CLI cancellation runner sends Ctrl+Break during peer generation
+and checks the peer cancellation and managed-exit receipts. It also verifies that
+the prior publication and inputs remain intact, private staging is removed, and
+a retry can publish and subsequently reuse the changed result. Both Windows
+verification workflows run this check alongside standalone concurrency.
+Each report must match the verified package version and hash and confirm
+that its protected inputs remained unchanged.
 
 The retained legacy91 failure receipt is not a passing release gate. Its native/**
 snapshot omits sibling inputs/context and cannot serve unchanged as acceptance for
 the new format.
 
-This protocol assumes one project/build owns an intermediate directory. Concurrent
-builds, racing Clean/disable, standalone CLI cancellation, full CLI/publication-boundary
-host termination, power-loss durability, damaged storage and other hosts require
-separate qualification. Physical-path cache cost
-and overall build performance remain unmeasured.
+The packaged multitarget gate overlaps .NET 8 and .NET 10 WPF inner builds with
+separate SDK intermediate directories. It checks exact BAML membership at runtime,
+unchanged publication reuse, and sibling output integrity when a target is
+cleaned and rebuilt. With a Native Build paused after preparation, the gate
+checks rejection of same-directory Build, Clean, Rebuild, disable, and direct
+SourceGen editor-config calls. With Clean paused after obtaining its lease, it
+checks that competing builds preserve the selection manifests, WPF cache, and
+publication until Clean resumes, including rejection of a standalone CLI that
+targets the same directory. The installed CLI concurrency gate also pauses two
+standalone preparations, verifies that Clean leaves their staging and the prior
+publication intact, then lets both CLI processes finish. The packaged ReactiveUI
+gate exercises generated properties and commands through WPF's temporary-project
+build and the final application.
+
+Package-backed WPF Build, Clean, and Rebuild reserve the evaluated
+`IntermediateOutputPath` through the end of the MSBuild invocation. The
+exclusive handle remains open while stock WPF and Csc consume the publication.
+Competing operations and projects pointing at another project's Native
+publication fail with TX0315 before modifying the selection or WPF build cache.
+The empty `typed-xaml.build.lock` file stays in place between runs. The
+operating system releases the handle if the build host exits.
+
+Keep separate intermediate directories per project and target framework.
+NuGet restore, design-time builds, and projects that do not import the
+package remain outside the build lease. Host termination at the commit
+boundary, power-loss durability, and damaged storage require separate
+qualification. See [Native development](NativeDevelopment.md#benchmark-wpf-builds)
+for the measured build scenarios.

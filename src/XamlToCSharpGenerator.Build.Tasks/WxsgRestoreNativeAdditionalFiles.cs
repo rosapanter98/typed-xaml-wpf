@@ -7,7 +7,7 @@ using Microsoft.Build.Utilities;
 
 namespace XamlToCSharpGenerator.Build.Tasks;
 
-/// <summary>Restores the parent's AdditionalFiles before WPF's temporary Csc config snapshot.</summary>
+/// <summary>Restores parent compiler settings before WPF builds its temporary assembly.</summary>
 public sealed class WxsgRestoreNativeAdditionalFiles : Microsoft.Build.Utilities.Task
 {
     [Required] public ITaskItem[] ForwardedSources { get; set; } = Array.Empty<ITaskItem>();
@@ -15,6 +15,8 @@ public sealed class WxsgRestoreNativeAdditionalFiles : Microsoft.Build.Utilities
     [Required] public string ParentProjectName { get; set; } = string.Empty;
     [Required] public string AssemblyName { get; set; } = string.Empty;
     [Output] public ITaskItem[] AdditionalFiles { get; set; } = Array.Empty<ITaskItem>();
+    [Output] public string DefineConstants { get; set; } = string.Empty;
+    [Output] public string LangVersion { get; set; } = string.Empty;
 
     public override bool Execute()
     {
@@ -60,9 +62,16 @@ public sealed class WxsgRestoreNativeAdditionalFiles : Microsoft.Build.Utilities
                 !SamePath(root.GetAttribute("ProjectDirectory"), project) ||
                 !SamePath(root.GetAttribute("IntermediateDirectory"), intermediate) ||
                 !SamePath(root.GetAttribute("ContextSourcePath"), contextPath) ||
-                root.GetAttribute("ProjectName") != ParentProjectName ||
-                root.GetAttribute("AssemblyName") != AssemblyName)
+                root.GetAttribute("ProjectName") != ParentProjectName)
                 throw new InvalidOperationException("Native temporary compilation inputs do not match the current parent project.");
+
+            var parentAssemblyName = root.GetAttribute("AssemblyName");
+            if (parentAssemblyName != AssemblyName)
+                throw new InvalidOperationException(
+                    $"WPF's temporary project evaluated AssemblyName as '{AssemblyName}', but the forwarded parent assembly is '{parentAssemblyName}'. " +
+                    "Keep AssemblyName stable in both projects. If an import derives it from MSBuildProjectName, " +
+                    "have that assignment run only when '$(_TargetAssemblyProjectName)' is empty.");
+
             var files = new List<ITaskItem>();
             foreach (XmlElement entry in xml.SelectNodes("/NativeCompilation/AdditionalFiles/Item")!)
             {
@@ -75,11 +84,13 @@ public sealed class WxsgRestoreNativeAdditionalFiles : Microsoft.Build.Utilities
                 files.Add(item);
             }
             AdditionalFiles = files.ToArray();
+            DefineConstants = root.GetAttribute("DefineConstants");
+            LangVersion = root.GetAttribute("LangVersion");
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException or ArgumentException or InvalidOperationException)
         {
-            Log.LogError(null, "WXSG0306", null, manifestPath, 0, 0, 0, 0, error.Message);
+            Log.LogError(null, "TX0306", null, manifestPath, 0, 0, 0, 0, error.Message);
             return false;
         }
     }

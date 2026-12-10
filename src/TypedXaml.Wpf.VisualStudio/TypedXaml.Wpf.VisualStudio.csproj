@@ -1,0 +1,69 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\..\XamlToCSharpGenerator.Consumer.props" />
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <Version Condition="'$(Version)' == '' and '$(PackageVersion)' != ''">$(PackageVersion)</Version>
+    <Version Condition="'$(Version)' == ''">$(WxsgReleaseVersion)</Version>
+    <VSSDKBuildToolsAutoSetup>true</VSSDKBuildToolsAutoSetup>
+    <VsixDeployOnDebug>false</VsixDeployOnDebug>
+    <DeployExtension>false</DeployExtension>
+    <GeneratePkgDefFile>false</GeneratePkgDefFile>
+    <IncludeAssemblyInVSIXContainer>true</IncludeAssemblyInVSIXContainer>
+    <CopyBuildOutputToOutputDirectory>true</CopyBuildOutputToOutputDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System.ComponentModel.Composition" />
+    <InternalsVisibleTo Include="VisualStudioQuickFixSmoke" />
+    <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.8.37222" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.VisualStudio.LanguageServices" Version="$(MicrosoftCodeAnalysisVersion)" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="18.5.38461" PrivateAssets="all" />
+    <!-- The shared compiler supports JSON configuration in desktop hosts. -->
+    <PackageReference Include="System.Text.Json" Version="$(XamlToCSharpGeneratorJsonVersion)" PrivateAssets="all" ForceIncludeInVSIX="true" />
+    <PackageReference Include="System.Text.Encodings.Web" Version="8.0.0" PrivateAssets="all" ForceIncludeInVSIX="true" />
+    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="8.0.0" PrivateAssets="all" ForceIncludeInVSIX="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\..\LICENSE" Link="LICENSE" TargetPath="LICENSE" IncludeInVSIX="true" />
+    <Content Include="..\..\external\XamlToCSharpGenerator\LICENSE" Link="notices\LICENSE" IncludeInVSIX="true" />
+  </ItemGroup>
+  <Target Name="GetVsixVersion" Outputs="$(_TypedXamlVsixVersion)">
+    <!-- Keep the SemVer core and reserve 10,000 revisions per prerelease stage.
+         A bare stage uses the first revision, followed by numbered prereleases. -->
+    <PropertyGroup>
+      <_VsixSemVer>$(PackageVersion.ToLowerInvariant())</_VsixSemVer>
+      <_VsixSemVerPattern>\A((?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4}))(?:-(alpha|beta|preview|rc)(?:\.(0|[1-9][0-9]{0,3}))?)?(?:\+[0-9a-z-]+(?:\.[0-9a-z-]+)*)?\z</_VsixSemVerPattern>
+    </PropertyGroup>
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(_VsixSemVer)', '$(_VsixSemVerPattern)'))"
+           Text="Cannot use package version '$(PackageVersion)' as a VSIX version. Use Major.Minor.Patch, optionally followed by alpha, beta, preview, or rc and a numeric prerelease counter." />
+    <PropertyGroup>
+      <_VsixVersionCore>$([System.Text.RegularExpressions.Regex]::Replace('$(_VsixSemVer)', '$(_VsixSemVerPattern)', '$1'))</_VsixVersionCore>
+      <_VsixStage>$([System.Text.RegularExpressions.Regex]::Replace('$(_VsixSemVer)', '$(_VsixSemVerPattern)', '$2'))</_VsixStage>
+      <_VsixCounter>$([System.Text.RegularExpressions.Regex]::Replace('$(_VsixSemVer)', '$(_VsixSemVerPattern)', '$3'))</_VsixCounter>
+      <_VsixRevision Condition="'$(_VsixStage)' == 'alpha'">0</_VsixRevision>
+      <_VsixRevision Condition="'$(_VsixStage)' == 'beta'">10000</_VsixRevision>
+      <_VsixRevision Condition="'$(_VsixStage)' == 'preview'">20000</_VsixRevision>
+      <_VsixRevision Condition="'$(_VsixStage)' == 'rc'">30000</_VsixRevision>
+      <_VsixRevision Condition="'$(_VsixStage)' == ''">40000</_VsixRevision>
+    </PropertyGroup>
+    <Error Condition="'$(_VsixCounter)' == '9999'"
+           Text="VSIX prerelease counters must be between 0 and 9998." />
+    <PropertyGroup Condition="'$(_VsixCounter)' != ''">
+      <_VsixRevision>$([MSBuild]::Add($(_VsixRevision), $([MSBuild]::Add($(_VsixCounter), 1))))</_VsixRevision>
+    </PropertyGroup>
+    <Error Condition="$([System.Version]::Parse('$(_VsixVersionCore)').Major) &gt; 65534 or
+                      $([System.Version]::Parse('$(_VsixVersionCore)').Minor) &gt; 65534 or
+                      $([System.Version]::Parse('$(_VsixVersionCore)').Build) &gt; 65534"
+           Text="The VSIX major, minor, and patch components must each be at most 65534." />
+    <PropertyGroup>
+      <_TypedXamlVsixVersion>$(_VsixVersionCore).$(_VsixRevision)</_TypedXamlVsixVersion>
+    </PropertyGroup>
+  </Target>
+
+  <Import Project="IsolatedCompilerReferences.props" />
+</Project>

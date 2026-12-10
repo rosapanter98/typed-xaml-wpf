@@ -1,0 +1,113 @@
+name: Verify live Visual Studio XAML
+
+on:
+  workflow_call:
+    inputs:
+      artifact-id:
+        required: true
+        type: string
+      package-sha256:
+        required: true
+        type: string
+      vsix-sha256:
+        required: true
+        type: string
+      visual-studio:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  live-editor:
+    name: Live Visual Studio ${{ inputs.visual-studio }} XAML editor and Designer
+    runs-on: ${{ inputs.visual-studio == '2022' && 'windows-2022' || 'windows-2025' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        id: fixture-sdk
+        with:
+          dotnet-version: ${{ inputs.visual-studio == '2022' && '10.0.1xx' || '10.0.4xx' }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ inputs.artifact-id }}
+          path: ${{ runner.temp }}/typed-xaml-live-inputs
+
+      - name: Run live diagnostics, completion, Quick Actions, and Designer
+        shell: pwsh
+        env:
+          VISUAL_STUDIO: ${{ inputs.visual-studio }}
+          FIXTURE_SDK_VERSION: ${{ steps.fixture-sdk.outputs.dotnet-version }}
+          PACKAGE_HASH: ${{ inputs.package-sha256 }}
+          VSIX_HASH: ${{ inputs.vsix-sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:RUNNER_TEMP 'typed-xaml-live-inputs'
+          $output = Join-Path $env:RUNNER_TEMP 'typed-xaml-live-editor'
+          $package = Get-Content -LiteralPath (Join-Path $bundle 'package/result.json') -Raw | ConvertFrom-Json
+          $vsix = Get-Content -LiteralPath (Join-Path $bundle 'vsix/result.json') -Raw | ConvertFrom-Json
+          if ($package.PackageSHA256 -cne $env:PACKAGE_HASH -or $vsix.VsixSHA256 -cne $env:VSIX_HASH) {
+              throw 'The editor artifacts do not match the verified producer archives.'
+          }
+
+          $sdkBand = switch ($env:VISUAL_STUDIO) {
+              '2022' { '1' }
+              '2026' { '4' }
+              default { throw "Unsupported Visual Studio generation '$env:VISUAL_STUDIO'." }
+          }
+          if ($env:FIXTURE_SDK_VERSION -notmatch "^10\.0\.${sdkBand}[0-9]{2}$") {
+              throw "The Visual Studio $env:VISUAL_STUDIO fixture requires an installed .NET 10.0.${sdkBand}xx SDK."
+          }
+
+          $parameters = @{
+              PackageVerificationRoot = Join-Path $bundle 'package'
+              VsixVerificationRoot = Join-Path $bundle 'vsix'
+              VisualStudio = $env:VISUAL_STUDIO
+              OutputRoot = $output
+              IncludeCompletion = $true
+              IncludeDesigner = $true
+              FixtureSdkVersion = $env:FIXTURE_SDK_VERSION
+          }
+          & ./eng/Test-VisualStudioLive.ps1 @parameters
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          $designer = Get-Content -LiteralPath (Join-Path $output 'designer/result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true -or $result.VisualStudio -cne $env:VISUAL_STUDIO -or
+              $result.PackageSHA256 -cne $env:PACKAGE_HASH -or $result.VsixSHA256 -cne $env:VSIX_HASH -or
+              $result.FixtureDesktopMSBuildRuntimeType -cne 'Full' -or
+              $result.FixtureDesktopSdk -cne $env:FIXTURE_SDK_VERSION -or
+              $result.FixtureSdk -cne $env:FIXTURE_SDK_VERSION -or
+              !(Test-Path -LiteralPath $result.CompletionReport -PathType Leaf) -or
+              $designer.Passed -ne $true -or $designer.VisualStudio -cne $env:VISUAL_STUDIO -or
+              $designer.InstanceVersion -cne $result.InstanceVersion -or $designer.PackageSHA256 -cne $env:PACKAGE_HASH) {
+              throw 'The live editor and Designer did not verify the producer archives.'
+          }
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Visual Studio $($result.InstanceVersion) passed XAML editor and Designer tests on SDK $($result.FixtureDesktopSdk) with TypedXaml.Wpf $($result.PackageVersion) and VSIX $($result.VsixVersion)."
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: typed-xaml-live-vs${{ inputs.visual-studio }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/typed-xaml-live-editor/result.json
+            ${{ runner.temp }}/typed-xaml-live-editor/*.log
+            ${{ runner.temp }}/typed-xaml-live-editor/ide/*.json
+            ${{ runner.temp }}/typed-xaml-live-editor/ide/*.log
+            ${{ runner.temp }}/typed-xaml-live-editor/ide/*.png
+            ${{ runner.temp }}/typed-xaml-live-editor/ide/*.xml
+            ${{ runner.temp }}/typed-xaml-live-editor/designer/**/*.json
+            ${{ runner.temp }}/typed-xaml-live-editor/designer/**/*.jsonl
+            ${{ runner.temp }}/typed-xaml-live-editor/designer/**/*.log
+            ${{ runner.temp }}/typed-xaml-live-editor/designer/**/*.xml
+            ${{ runner.temp }}/typed-xaml-live-editor/designer/**/*.png
+            !${{ runner.temp }}/typed-xaml-live-editor/designer/**/tmp/**
+          if-no-files-found: ignore

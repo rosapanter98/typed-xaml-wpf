@@ -1,0 +1,25 @@
+<DataGrid x:Class="Wxsg.NativeBindingLifetimeSmoke.TypedRecyclingGrid"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:local="clr-namespace:Wxsg.NativeBindingLifetimeSmoke"
+          xmlns:tx="urn:typed-xaml"
+          x:DataType="local:RecyclingModel"
+          ItemsSource="{Binding Rows}"
+          AutoGenerateColumns="False"
+          IsReadOnly="True"
+          EnableRowVirtualization="True"
+          ScrollViewer.CanContentScroll="True"
+          VirtualizingPanel.VirtualizationMode="Recycling"
+          VirtualizingPanel.ScrollUnit="Item"
+          VirtualizingPanel.CacheLength="0">
+    <DataGrid.Columns>
+        <DataGridTextColumn Header="Caption" Width="140" Binding="{tx:Bind Caption, Mode=OneWay}" />
+        <DataGridTemplateColumn Header="Template" Width="140">
+            <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate x:DataType="local:RecyclingRow">
+                    <TextBlock x:Name="RowLabel" Text="{tx:Bind Caption, Mode=OneWay}" />
+                </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
+    </DataGrid.Columns>
+</DataGrid>

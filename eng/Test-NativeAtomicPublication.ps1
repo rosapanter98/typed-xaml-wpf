@@ -80,7 +80,8 @@ function Publication-Snapshot([string[]]$ExpectedPages) {
     $pub = Read-WxsgPublication $folders[0].FullName
     if ($pub.Version -ne 2) { throw 'This acceptance requires the committed v2 publication protocol.' }
     $pages = @($pub.Document.SelectNodes('/NativeOutputs/Page'))
-    $factories = @($pub.Document.SelectNodes('/NativeOutputs/Source'))
+    $sources = @($pub.Document.SelectNodes('/NativeOutputs/Source'))
+    $factories = @($pub.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]"))
     Assert-Same @($ExpectedPages | Sort-Object) @($pages | ForEach-Object { $_.GetAttribute('TargetPath') } | Sort-Object) 'Unexpected current prepared pages.'
     if ($factories.Count -ne 1) { throw 'Expected one current binding factory.' }
     foreach ($page in $pages) {
@@ -88,7 +89,7 @@ function Publication-Snapshot([string[]]$ExpectedPages) {
         if ($page.GetAttribute('OriginalPath') -ine (Join-Path $source $name) -or $page.GetAttribute('PhysicalTargetPath') -cne $name -or
             $page.GetAttribute('SourceItemGroup') -cne 'Page' -or $page.GetAttribute('NamespaceOnly') -cne $namespaceOnly) { throw 'Publication page identity changed.' }
     }
-    $declared = @(@($pages | ForEach-Object { $_.GetAttribute('Path') }) + @($factories | ForEach-Object { $_.GetAttribute('Path') }) + @($pub.ContextPath,$pub.InputsPath) | Sort-Object -Unique)
+    $declared = @(@($pages | ForEach-Object { $_.GetAttribute('Path') }) + @($sources | ForEach-Object { $_.GetAttribute('Path') }) + @($pub.ContextPath,$pub.InputsPath) | Sort-Object -Unique)
     Assert-Same $declared @($pub.DependencyFiles | Sort-Object) 'Current File coverage must equal Page/Source paths and the context pair.'
     $roots = @($pub.Root,(Join-Path $pub.StorageRoot 'native-content'))
     $disk = @($roots | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File } | ForEach-Object FullName | Sort-Object -Unique)
@@ -142,7 +143,7 @@ function Publication-Deltas($Before,$After) {
 }
 function Save-Receipt { $result | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json') }
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
 $previous = @{}
 foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 Push-Location $repo
@@ -159,6 +160,7 @@ try {
     $env:NUGET_HTTP_CACHE_PATH = Join-Path $OutputRoot 'http-cache'
     $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $OutputRoot 'plugin-cache'
     $env:NUGET_SCRATCH = Join-Path $OutputRoot 'nuget-scratch'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME = Join-Path $OutputRoot 'cli-home'
     $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
@@ -173,7 +175,7 @@ try {
     if ([regex]::Matches($original,[regex]::Escape('Count > 0')).Count -ne 1) { throw 'Expected one expression to edit.' }
     [IO.File]::WriteAllText($selected,$original.Replace('Count > 0','Count >=1'),[Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Join-Path $source 'Extra.xaml'),'<ResourceDictionary><SolidColorBrush x:Key="PublicationAccent" Color="#FF8844CC" /></ResourceDictionary>',[Text.UTF8Encoding]::new($false))
-    $xml = Read-Xml $project; $page = $xml.CreateElement('Page'); $page.SetAttribute('Include','Extra.xaml'); $page.SetAttribute('WpfXsgCompile','true')
+    $xml = Read-Xml $project; $page = $xml.CreateElement('Page'); $page.SetAttribute('Include','Extra.xaml'); $page.SetAttribute('TypedXamlCompile','true')
     [void]$xml.SelectSingleNode('/Project/ItemGroup[Page]').AppendChild($page); $xml.Save($project)
 
     $ordinal = 0UL

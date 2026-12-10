@@ -1,7 +1,7 @@
 <UserControl x:Class="EquipmentCheckout.Verification.StockCaptureProbe"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:tx="urn:wxsg">
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification">
   <StackPanel>
     <TextBox x:Name="DispatchNote" Text="{Binding Notes.Remark, Mode=OneWayToSource, UpdateSourceTrigger=Explicit, ValidatesOnExceptions=True}" />
     <TextBox x:Name="Scanner" Text="{Binding Notes.Scanner, Mode=OneWayToSource, UpdateSourceTrigger=PropertyChanged}" />

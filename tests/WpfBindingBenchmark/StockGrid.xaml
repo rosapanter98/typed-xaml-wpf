@@ -1,0 +1,15 @@
+<DataGrid x:Class="WpfBindingBenchmark.StockGrid"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          ItemsSource="{Binding Rows}"
+          AutoGenerateColumns="False"
+          EnableRowVirtualization="True"
+          VirtualizingPanel.VirtualizationMode="Recycling"
+          VirtualizingPanel.ScrollUnit="Item"
+          ScrollViewer.CanContentScroll="True"
+          IsReadOnly="True">
+    <DataGrid.Columns>
+        <DataGridTextColumn Header="ID" Width="90" Binding="{Binding Id, Mode=OneWay}" />
+        <DataGridTextColumn Header="Value" Width="160" Binding="{Binding Value, Mode=OneWay}" />
+    </DataGrid.Columns>
+</DataGrid>

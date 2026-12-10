@@ -1,0 +1,28 @@
+<Project>
+  <Import Project="XamlToCSharpGenerator.Build.WPF.targets" />
+  <ItemGroup Condition="'$(UseWPF)' == 'true' and ('$(MSBuildProjectExtension)' == '.csproj' or '$(MSBuildProjectExtension)' == '.vbproj')">
+    <Analyzer Include="$(MSBuildThisFileDirectory)..\tools\netstandard2.0\*.dll" />
+  </ItemGroup>
+
+  <!-- Resolve the schema through RAR, without contributing a normal compiler or runtime reference. -->
+  <Target Name="_TypedXamlAddDesignTimeSchemaReference" BeforeTargets="ResolveAssemblyReferences"
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(UseWPF)' == 'true' and
+            '$(MSBuildProjectExtension)' == '.csproj' and '$(DesignTimeBuild)' == 'true' and
+            '$(SkipCompilerExecution)' == 'true' and '$(BuildingProject)' != 'true' and
+            '$(IsCrossTargetingBuild)' != 'true' and '$(_TargetAssemblyProjectName)' == '' and
+            '$(TargetFramework)' != ''">
+    <PropertyGroup>
+      <_TypedXamlSchemaFramework Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework' and
+          $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net48'))">net48</_TypedXamlSchemaFramework>
+      <_TypedXamlSchemaFramework Condition="'$(TargetFrameworkIdentifier)' == '.NETCoreApp' and
+          $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0-windows'))">net8.0-windows</_TypedXamlSchemaFramework>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_TypedXamlSchemaFramework)' != ''">
+      <Reference Include="TypedXaml.Wpf.DesignTime">
+        <HintPath>$(MSBuildThisFileDirectory)..\tools\design-time\$(_TypedXamlSchemaFramework)\TypedXaml.Wpf.DesignTime.dll</HintPath>
+        <Private>false</Private>
+        <Visible>false</Visible>
+      </Reference>
+    </ItemGroup>
+  </Target>
+</Project>

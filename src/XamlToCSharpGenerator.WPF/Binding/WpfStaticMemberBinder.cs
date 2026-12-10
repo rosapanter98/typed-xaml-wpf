@@ -257,7 +257,7 @@ internal static class WpfStaticMemberBinder
 
     private static void ReportError(XamlObjectNode node, BindingContext context, string message,
         XamlPropertyAssignment? assignment) =>
-        context.Diagnostics.Add(new DiagnosticInfo("WXSG0216", "x:Static: " + message, context.Document.FilePath,
+        context.Diagnostics.Add(new DiagnosticInfo("TX0216", "x:Static: " + message, context.Document.FilePath,
             assignment?.Line ?? node.Line, assignment?.Column ?? node.Column, true));
 
     private static ResolvedObjectNode Value(XamlObjectNode node, BindingContext context, string type, string expression) => new(

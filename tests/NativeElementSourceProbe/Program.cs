@@ -25,11 +25,14 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length != 1) throw new ArgumentException("Pass a fresh result JSON filepath under E:\\TestSpace\\wxsg.");
+        if (args.Length != 1 || !Path.IsPathFullyQualified(args[0]))
+            throw new ArgumentException("Pass an absolute path for a fresh result JSON file.");
         string output = Path.GetFullPath(args[0]);
-        if (!output.StartsWith(@"E:\TestSpace\wxsg\", StringComparison.OrdinalIgnoreCase)
-            || !output.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || File.Exists(output))
-            throw new ArgumentException("A fresh task-owned E result filepath is required.");
+        if (!Path.GetExtension(output).Equals(".json", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The result file must have a .json extension.");
+        string bindingErrors = Path.ChangeExtension(output, ".binding-errors.log");
+        if (Path.Exists(output) || Path.Exists(bindingErrors))
+            throw new ArgumentException("The result and its binding error log must not already exist.");
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         focus = Keyboard.FocusedElement;
         foreground = GetForegroundWindow();
@@ -179,8 +182,10 @@ internal static class Program
                 (assembly.GetName().Name ?? "").StartsWith("XamlToCSharpGenerator", StringComparison.Ordinal)), "Compiler runtime leaked.");
         });
         PresentationTraceSources.DataBindingSource.Listeners.Remove(listener);
-        File.WriteAllText(Path.ChangeExtension(output, ".binding-errors.log"), log.ToString());
-        File.WriteAllText(output, JsonSerializer.Serialize(new
+        using (var errors = new StreamWriter(new FileStream(bindingErrors, FileMode.CreateNew, FileAccess.Write)))
+            errors.Write(log.ToString());
+        using var result = new FileStream(output, FileMode.CreateNew, FileAccess.Write);
+        JsonSerializer.Serialize(result, new
         {
             Passed = failures == 0, Checks, States, LoadedEvents = loaded,
             ApplicationCreated = Application.Current is not null,
@@ -188,7 +193,7 @@ internal static class Program
             ForegroundUnchanged = foreground == GetForegroundWindow(),
             ShadowStyleAccessCount = ShadowStyleTextBlock.AccessCount,
             Scope = "Detached synthetic class-backed Native and unselected stock UserControls, forward page ElementName observations. No Application/Window/layout/focus/input/commands or external state."
-        }, new JsonSerializerOptions { WriteIndented = true }));
+        }, new JsonSerializerOptions { WriteIndented = true });
         Console.WriteLine($"Native element source probe: {Checks.Count - failures}/{Checks.Count} checks passed.");
         return failures == 0 ? 0 : 1;
     }

@@ -38,7 +38,9 @@ foreach ($path in @($archive, $packages, $config, $feed)) {
 }
 $packageHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 if ($packageHash -cne [string]$verified.PackageSHA256) { throw 'The verified package archive hash changed.' }
-$cachedArchive = Join-Path $packages "$packageId/$($version.ToLowerInvariant())/$packageId.$($version.ToLowerInvariant()).nupkg"
+$cacheId = $packageId.ToLowerInvariant()
+$cacheVersion = $version.ToLowerInvariant()
+$cachedArchive = Join-Path $packages "$cacheId/$cacheVersion/$cacheId.$cacheVersion.nupkg"
 if (-not (Test-Path -LiteralPath $cachedArchive) -or
     (Get-FileHash -LiteralPath $cachedArchive -Algorithm SHA256).Hash -cne $packageHash) {
     throw 'The verified cache must already contain the exact package; no download fallback is allowed.'
@@ -84,7 +86,7 @@ function Invoke-Cli([string]$Name,[string]$Manifest = $requestPath,[string]$Cand
 }
 function Require-Success($Phase) { if ($Phase.ExitCode -ne 0) { throw "$($Phase.Name) failed; see $($Phase.Log)." } }
 function Require-Error($Phase,[string]$Code) {
-    $errors = @([regex]::Matches([IO.File]::ReadAllText($Phase.Log),'(?m)^.*:\s+error\s+' + [regex]::Escape($Code) + ':\s*[^\r\n]*') | ForEach-Object Value | Sort-Object -Unique)
+    $errors = @([regex]::Matches([IO.File]::ReadAllText($Phase.Log),'(?m)^.*:\s+error\s+' + (Get-TypedXamlDiagnosticCodePattern $Code) + ':\s*[^\r\n]*') | ForEach-Object Value | Sort-Object -Unique)
     if ($Phase.ExitCode -eq 0 -or -not $errors.Count) { throw "$($Phase.Name) must fail with $Code; see $($Phase.Log)." }
     return $errors
 }
@@ -97,6 +99,7 @@ function Logical-Outputs([xml]$Document,[string]$DependencyRoot) {
         if (-not $keys.Add($key)) { throw 'Duplicate logical output identity.' }
         $identity = [ordered]@{}
         if ($node.Name -eq 'Page') { foreach ($attribute in @('OriginalPath','TargetPath','PhysicalTargetPath','SourceItemGroup','NamespaceOnly')) { $identity[$attribute] = $node.GetAttribute($attribute) } }
+        else { $identity['Kind'] = $node.GetAttribute('Kind') }
         $entries += [pscustomobject]@{ Key = $key; Identity = $identity; Length = (Get-Item -LiteralPath $path).Length; SHA256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
     }
     return @($entries | Sort-Object Key)
@@ -106,7 +109,9 @@ function Current-Publication {
     if ($pub.Version -ne 2) { throw 'Default CLI must publish the committed v2 format.' }
     $wanted = @($request.SelectNodes('/NativeCompilation/Pages/Item'))
     $pages = @($pub.Document.SelectNodes('/NativeOutputs/Page')); $sources = @($pub.Document.SelectNodes('/NativeOutputs/Source'))
-    if ($pages.Count -ne $wanted.Count -or $sources.Count -ne 1) { throw 'Unexpected current CLI page/factory membership.' }
+    if ($pages.Count -ne $wanted.Count) { throw 'Unexpected current CLI page membership.' }
+    $sourceNames = @($sources | ForEach-Object { [IO.Path]::GetFileName($_.GetAttribute('Path')) } | Sort-Object)
+    Assert-Same $expectedSourceNames $sourceNames 'CLI generated source membership differs from the verified SDK build.'
     foreach ($item in $wanted) {
         $matches = @($pages | Where-Object { $_.GetAttribute('OriginalPath') -ceq $item.GetAttribute('Path') })
         if ($matches.Count -ne 1) { throw 'Published original page identity changed.' }
@@ -165,7 +170,7 @@ function Candidate-JunctionControl([string]$Name,[string]$Descendant) {
         [IO.Path]::GetFullPath([string]@($actual.Target)[0]) -ine $target) { throw 'Junction creation is unsupported or did not create the requested redirect.' }
     $sentinels = @(Snapshot-Files @(Get-ChildItem -LiteralPath $target -Recurse -File | ForEach-Object FullName) $target)
     $before = @(Candidate-Files $candidate $junction); $current = Current-Publication
-    $phase = Invoke-Cli $Name $requestPath $candidate; $errors = Require-Error $phase 'WXSG0306'
+    $phase = Invoke-Cli $Name $requestPath $candidate; $errors = Require-Error $phase 'TX0306'
     $after = @(Candidate-Files $candidate $junction)
     $sentinelsAfter = @(Snapshot-Files @(Get-ChildItem -LiteralPath $target -Recurse -File | ForEach-Object FullName) $target)
     $info = [IO.DirectoryInfo]::new($junction); $info.Refresh()
@@ -190,7 +195,7 @@ function Zero-Publication([string]$Root,[xml]$ExpectedRequest) {
 }
 
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
 $previous = @{}
 foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 Push-Location $repo
@@ -208,6 +213,7 @@ try {
     $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $OutputRoot 'plugin-cache'
     $env:NUGET_SCRATCH = Join-Path $OutputRoot 'nuget-scratch'
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME = Join-Path $OutputRoot 'cli-home'
     $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
@@ -232,6 +238,8 @@ try {
     $folders = @(Get-ChildItem -LiteralPath (Join-Path $VerificationRoot 'smoke/obj/NativePackageSmoke') -Filter wxsg -Recurse -Directory | Where-Object { $_.Parent.Parent.Name -eq 'NativePackageSmoke' })
     if ($folders.Count -ne 1) { throw 'Expected one verified smoke publication.' }
     $template = Read-WxsgPublication $folders[0].FullName
+    $expectedSourceNames = @($template.Document.SelectNodes('/NativeOutputs/Source') |
+        ForEach-Object { [IO.Path]::GetFileName($_.GetAttribute('Path')) } | Sort-Object)
     $request = Read-Xml $template.InputsPath; $originalProject = [IO.Path]::GetFullPath($request.DocumentElement.GetAttribute('ProjectDirectory'))
     if ($request.DocumentElement.GetAttribute('AssemblyName') -cne 'NativePackageSmoke') { throw 'Unexpected request template assembly.' }
     $borrowed = @($template.OwnedFiles) + @($toolProof.Path)
@@ -253,7 +261,15 @@ try {
     $result.RequestProvenance = [pscustomobject]@{ Template = $template.InputsPath; VerifiedSourceRoot = $verified.SourceRoot; OriginalProjectDirectory = $originalProject
         CurrentSourceRoot = $source; CapturedSdkDependencies = $true; Rewritten = @('FixtureItemPaths','ProjectDirectory','IntermediateDirectory','ContextSourcePath','ProjectName','PublicationSchemaVersion') }
 
-    $phase = Invoke-Cli '01-baseline'; Require-Success $phase
+    $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    $xamlWriter = [IO.File]::Open((Join-Path $source 'SelectedView.xaml'), 'Open', 'Write', $sharing)
+    try {
+        $modelWriter = [IO.File]::Open((Join-Path $source 'SmokeModel.cs'), 'Open', 'Write', $sharing)
+        try { $phase = Invoke-Cli '01-baseline'; Require-Success $phase }
+        finally { $modelWriter.Dispose() }
+    }
+    finally { $xamlWriter.Dispose() }
+    $result.SharedWriterBaseline = @('SelectedView.xaml', 'SmokeModel.cs')
     $baseline = Current-Publication; $phase.Evidence = $baseline
     $phase = Invoke-Cli '02-identical-rerun'; Require-Success $phase; $same = Current-Publication; $phase.Evidence = $same
     Assert-Same $baseline $same 'Identical one-argument CLI rerun changed current record/owned bytes or timestamps.'
@@ -277,17 +293,22 @@ try {
     }
     Write-Request
     $phase = Invoke-Cli '04-valid-change'; Require-Success $phase; $changed = Current-Publication; $phase.Evidence = $changed
-    $factoryChanges = @($changed.Logical | Where-Object { $candidate = $_; $previous = @($baseline.Logical | Where-Object Key -ceq $candidate.Key); $candidate.Key.StartsWith('Source:') -and $previous.Count -eq 1 -and $candidate.SHA256 -cne $previous[0].SHA256 })
+    $factoryChanges = @($changed.Logical | Where-Object {
+        $candidate = $_
+        $previous = @($baseline.Logical | Where-Object Key -ceq $candidate.Key)
+        $candidate.Key.StartsWith('Source:') -and $candidate.Identity.Kind -cne 'BindingSupport' -and
+            $previous.Count -eq 1 -and $candidate.SHA256 -cne $previous[0].SHA256
+    })
     if ($changed.ManifestPath -ceq $baseline.ManifestPath -or $changed.InputSignature -ceq $baseline.InputSignature -or $changed.Pages -ne 3 -or -not $factoryChanges.Count) { throw 'Valid source/membership changes did not publish a new signature, record and factory.' }
     Candidate-Comparison '05-changed-candidate' $changed
 
     $goodTime = (Get-Item -LiteralPath $selected).LastWriteTimeUtc
     $bad = $edited.Replace('!IsBusy','!NoSuchBusy'); [IO.File]::WriteAllText($selected,$bad,[Text.UTF8Encoding]::new($false))
-    $phase = Invoke-Cli '06-invalid-expression'; $errors = Require-Error $phase 'WXSG0201'; $retained = Current-Publication
+    $phase = Invoke-Cli '06-invalid-expression'; $errors = Require-Error $phase 'TX0201'; $retained = Current-Publication
     $lines = $bad -split "`n"; $row = @(0..($lines.Length - 1) | Where-Object { $lines[$_].Contains('!NoSuchBusy') })
     if ($row.Count -ne 1) { throw 'Expected one invalid expression attribute.' }
     $line = $row[0] + 1; $column = $lines[$row[0]].IndexOf('Tag="',[StringComparison]::Ordinal) + 1
-    $owner = [regex]::Escape($selected) + '\(' + $line + ',' + $column + '\):\s+error WXSG0201:'
+    $owner = [regex]::Escape($selected) + '\(' + $line + ',' + $column + '\):\s+error ' + (Get-TypedXamlDiagnosticCodePattern 'TX0201') + ':'
     $phase.Evidence = [pscustomobject]@{ Errors = $errors; Before = $changed; After = $retained; OriginalPath = $selected; Line = $line; Column = $column }; Save-Receipt
     if (-not [regex]::IsMatch([IO.File]::ReadAllText($phase.Log),$owner)) { throw 'Expression error lost the copied original XAML attribute coordinates.' }
     Assert-Same $changed $retained 'Invalid expression changed the authoritative publication.'
@@ -302,7 +323,7 @@ try {
     if (-not $blocker.StartsWith($retained.Root + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $blocker)) { throw 'Invalid task-owned blocker.' }
     [void][IO.Directory]::CreateDirectory($blocker)
     try {
-        $phase = Invoke-Cli '07-blocked-commit'; $errors = Require-Error $phase 'WXSG0306'; $after = Current-Publication
+        $phase = Invoke-Cli '07-blocked-commit'; $errors = Require-Error $phase 'TX0306'; $after = Current-Publication
         $ioEvidence = @($errors | Where-Object { $_.IndexOf($blocker,[StringComparison]::OrdinalIgnoreCase) -ge 0 -or $_ -match '(?i)IOException|UnauthorizedAccess|access.*denied|already exists|being used by another process|cannot (?:create|access).*file' })
         $unreferenced = @(Snapshot-Files @(Get-ChildItem -LiteralPath (Join-Path $wxsg 'native-content') -Recurse -File | Where-Object { [IO.Path]::GetRelativePath($wxsg,$_.FullName) -notin $after.Dependencies.Path } | ForEach-Object FullName) $wxsg)
         $phase.Evidence = [pscustomobject]@{ Blocker = $blocker; Errors = $errors; IoEvidence = $ioEvidence; Before = $retained; After = $after; UnreferencedContent = $unreferenced }; Save-Receipt
@@ -320,7 +341,7 @@ try {
 
     $withoutName = [xml]$request.OuterXml; $withoutName.DocumentElement.RemoveAttribute('ProjectName')
     $withoutNamePath = Join-Path $OutputRoot 'request-no-project-name.xml'; [IO.File]::WriteAllText($withoutNamePath,$withoutName.OuterXml,[Text.UTF8Encoding]::new($false))
-    $before = @(Private-Files); $phase = Invoke-Cli '10-missing-project-name' $withoutNamePath; $errors = Require-Error $phase 'WXSG0306'; $after = @(Private-Files)
+    $before = @(Private-Files); $phase = Invoke-Cli '10-missing-project-name' $withoutNamePath; $errors = Require-Error $phase 'TX0306'; $after = @(Private-Files)
     $phase.Evidence = [pscustomobject]@{ Errors = $errors; Before = $before; After = $after }; Save-Receipt
     if (-not ($errors -match 'ProjectName')) { throw 'Missing ProjectName was not the reported rejection.' }
     Assert-Same $before $after 'Missing ProjectName wrote private publication files.'
@@ -328,7 +349,7 @@ try {
     Candidate-Comparison '11-candidate-no-project-name' $retried $withoutNamePath
 
     $outside = Join-Path $OutputRoot 'rejected-candidate'; $before = @(Private-Files)
-    $phase = Invoke-Cli '12-candidate-outside-staging' $requestPath $outside; $errors = Require-Error $phase 'WXSG0306'; $after = @(Private-Files)
+    $phase = Invoke-Cli '12-candidate-outside-staging' $requestPath $outside; $errors = Require-Error $phase 'TX0306'; $after = @(Private-Files)
     $phase.Evidence = [pscustomobject]@{ Target = $outside; Errors = $errors; Before = $before; After = $after }; Save-Receipt
     if ((Test-Path -LiteralPath $outside) -or -not ($errors -match 'candidate.*(?:beneath|staging)|native-staging')) { throw 'Outside-staging candidate was not rejected at its ownership boundary.' }
     Assert-Same $before $after 'Rejected outside candidate changed private publication files.'

@@ -11,3 +11,10 @@ function Get-WxsgVerifiedPackageId($Receipt) {
     }
     return $packageId
 }
+function Get-WpfBenchmarkMedian([double[]]$Values) {
+    if ($Values.Count -eq 0) { throw 'The benchmark group has no measurements.' }
+    $sorted = @($Values | Sort-Object)
+    $middle = [int][Math]::Floor($sorted.Count / 2)
+    if ($sorted.Count % 2) { return $sorted[$middle] }
+    return ($sorted[$middle - 1] + $sorted[$middle]) / 2
+}

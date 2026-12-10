@@ -103,6 +103,38 @@ public sealed class NativeCSharpLineMapperTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ServicingSdk16_WithProvenHook_MapsAndRestoresExactText(bool sdkHelper)
+    {
+        var fixture = Fixture();
+        if (sdkHelper) fixture = WithSdkCreateDelegate(fixture);
+        fixture = fixture with { Code = fixture.Code.Replace("10.0.15.0", "10.0.16.0", StringComparison.Ordinal) };
+
+        var mapped = Map(fixture);
+
+        Assert.Equal(1, mapped.MappedHookups);
+        Assert.Equal(Tokens(fixture.Code), Tokens(mapped.Text));
+        Assert.Equal(fixture.Code, NativeCSharpLineEdits.Restore(mapped.Text, out var identity));
+        Assert.Equal(Identity(fixture), identity);
+    }
+
+    [Fact]
+    public void MixedSdkStamps_KeepExactStockTextWithoutACache()
+    {
+        var fixture = WithSdkCreateDelegate(Fixture());
+        const string original = "10.0.15.0";
+        var lastStamp = fixture.Code.LastIndexOf(original, StringComparison.Ordinal);
+        Assert.True(lastStamp >= 0);
+        fixture = fixture with { Code = fixture.Code.Remove(lastStamp, original.Length).Insert(lastStamp, "10.0.16.0") };
+
+        var mapped = Map(fixture);
+
+        Assert.Equal(0, mapped.MappedHookups);
+        Assert.Equal(fixture.Code, mapped.Text);
+    }
+
+    [Theory]
     [InlineData("missing-page")]
     [InlineData("imports")]
     public void SdkCreateDelegate_WithoutMatchingContext_CachesOnlyAReversibleComment(string change)
@@ -425,10 +457,11 @@ public sealed class NativeCSharpLineMapperTests
     private static Data Fixture(string ending = "\r\n", string handler = "MissingHandler", bool rootEvent = false,
         bool extraAttributeLine = false, bool duplicateTarget = false, string originalChange = "")
     {
-        const string originalPath = "E:\\TestSpace\\wxsg\\native-csharp-lines-unit\\Views\\View.xaml";
-        const string intermediate = "E:\\TestSpace\\wxsg\\native-csharp-lines-unit\\obj";
+        var fixtureRoot = Path.GetFullPath("native-csharp-lines-unit");
+        var originalPath = Path.Combine(fixtureRoot, "Views", "View.xaml");
+        var intermediate = Path.Combine(fixtureRoot, "obj");
         const string basename = "view_BBBBBBBBBBBBBBBBBBBBBBBB";
-        var preparedPath = intermediate + "\\wxsg\\native-content\\objects\\AAAAAAAAAAAAAAAAAAAAAAAA\\prepared\\" + basename + ".xaml";
+        var preparedPath = Path.Combine(intermediate, "wxsg", "native-content", "objects", "AAAAAAAAAAAAAAAAAAAAAAAA", "prepared", basename + ".xaml");
         var original = "<UserControl xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" x:Class=\"Probe.View\""
             + (rootEvent ? " Loaded=\"" + handler + "\"" : "") + ">\n    <Button x:Name=\"Action\"\n"
             + (extraAttributeLine ? "\n" : "") + "        Click=\"" + handler + "\" />\n"
@@ -464,7 +497,7 @@ public sealed class NativeCSharpLineMapperTests
             }));
         var page = new NativeCSharpMappingPage(originalPath, original, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(original))),
             preparedPath, prepared, NativeXamlSourceMap.Create(originalPath, original, prepared, document), proof);
-        return new Data(page, intermediate + "\\" + basename + ".g.cs", code, statement, checksum, digest);
+        return new Data(page, Path.Combine(intermediate, basename + ".g.cs"), code, statement, checksum, digest);
     }
 
     private static (int Line, int Column) Point(string text, int offset)

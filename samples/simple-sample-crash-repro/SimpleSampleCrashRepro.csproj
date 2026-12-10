@@ -7,8 +7,8 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
-    <WpfXsgEnabled>true</WpfXsgEnabled>
-    <WpfXsgAutoMergeClasslessResources>true</WpfXsgAutoMergeClasslessResources>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlAutoMergeClasslessResources>true</TypedXamlAutoMergeClasslessResources>
     <WpfXsgCSharpMode>true</WpfXsgCSharpMode>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>

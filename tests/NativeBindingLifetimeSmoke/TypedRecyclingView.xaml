@@ -1,0 +1,22 @@
+<ListView x:Class="Wxsg.NativeBindingLifetimeSmoke.TypedRecyclingView"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:local="clr-namespace:Wxsg.NativeBindingLifetimeSmoke"
+          xmlns:tx="urn:typed-xaml"
+          ItemsSource="{Binding Rows}"
+          ScrollViewer.CanContentScroll="True"
+          VirtualizingPanel.IsVirtualizing="True"
+          VirtualizingPanel.VirtualizationMode="Recycling"
+          VirtualizingPanel.ScrollUnit="Item"
+          VirtualizingPanel.CacheLength="0">
+    <ListView.ItemsPanel>
+        <ItemsPanelTemplate>
+            <VirtualizingStackPanel />
+        </ItemsPanelTemplate>
+    </ListView.ItemsPanel>
+    <ListView.ItemTemplate>
+        <DataTemplate x:DataType="local:RecyclingRow">
+            <TextBlock x:Name="RowLabel" Text="{tx:Bind Caption, Mode=OneWay}" />
+        </DataTemplate>
+    </ListView.ItemTemplate>
+</ListView>

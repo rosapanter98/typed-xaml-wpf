@@ -106,7 +106,7 @@ public sealed class NativePresenterContextTests
     {
         const string value = "{wx:Expression ParentOnly}";
         var fixture = Prepare(Style(value: value), true);
-        fixture.AssertFailure("WXSG0201");
+        fixture.AssertFailure("TX0201");
         var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
         Assert.Contains("x:DataType", error.Message, StringComparison.Ordinal);
         AssertLocation(fixture, error, "Value", value);
@@ -167,7 +167,7 @@ public sealed class NativePresenterContextTests
             declarations: "xmlns:vm=\"clr-namespace:PresenterContextFixture\"", extraSource: Models);
         if (!classless) return schema;
         var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
-            + "\" xmlns:vm=\"clr-namespace:PresenterContextFixture\" xmlns:wx=\"urn:wxsg\">\n" + body + "\n</ResourceDictionary>";
+            + "\" xmlns:vm=\"clr-namespace:PresenterContextFixture\" xmlns:wx=\"urn:typed-xaml\">\n" + body + "\n</ResourceDictionary>";
         var input = new XamlFileInput("E:/TestSpace/wxsg/presenter-context/Styles.xaml", "Resources/Styles.xaml", "Page", text);
         return new(schema.Compilation, input, schema.Options, new WpfNativeBindingCompiler().PrepareResourceDictionary(
             input, schema.Compilation, schema.Options, TestContext.Current.CancellationToken));
@@ -184,7 +184,7 @@ public sealed class NativePresenterContextTests
     private static void AssertPathError(NativeFixture fixture, bool classless, string model, string attribute, string value)
     {
         var error = Assert.Single(Validate(fixture, classless));
-        Assert.Equal("WXSG0210", error.Id);
+        Assert.Equal("TX0210", error.Id);
         Assert.Contains("PresenterContextFixture." + model, error.Message, StringComparison.Ordinal);
         AssertLocation(fixture, error, attribute, value);
     }

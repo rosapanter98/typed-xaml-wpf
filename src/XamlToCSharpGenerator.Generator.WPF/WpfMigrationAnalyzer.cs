@@ -1,0 +1,153 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
+using XamlToCSharpGenerator.Compiler;
+using XamlToCSharpGenerator.Core.Configuration;
+using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.WPF.Binding;
+using XamlToCSharpGenerator.WPF.Framework;
+
+namespace XamlToCSharpGenerator.Generator.WPF;
+
+/// <summary>Reports ordinary WPF binding migration findings during a requested project build.</summary>
+[DiagnosticAnalyzer(LanguageNames.CSharp)]
+public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
+{
+    private static readonly DiagnosticDescriptor Coverage = Create(
+        "TX0700", "XAML migration scan completed", "Analyzed {0} XAML file(s) in {1} ({2}). Valid={3} Broken={4} Convertible={5} Unverified={6}.");
+    private static readonly DiagnosticDescriptor Valid = Create("TX0701", "Valid WPF binding", "{0}");
+    private static readonly DiagnosticDescriptor Broken = Create("TX0702", "Broken WPF binding", "{0}");
+    private static readonly DiagnosticDescriptor Convertible = Create("TX0703", "WPF binding conversion candidate", "{0}");
+    private static readonly DiagnosticDescriptor Unverified = Create("TX0704", "Unverified WPF binding", "{0}");
+    private static readonly DiagnosticDescriptor Incomplete = Create(
+        "TX0705", "XAML migration scan could not complete", "{0}", DiagnosticSeverity.Error);
+
+    /// <inheritdoc />
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
+        ImmutableArray.Create(Coverage, Valid, Broken, Convertible, Unverified, Incomplete);
+
+    /// <inheritdoc />
+    public override void Initialize(AnalysisContext context)
+    {
+        context.EnableConcurrentExecution();
+        context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.Analyze | GeneratedCodeAnalysisFlags.ReportDiagnostics);
+        context.RegisterCompilationAction(static analysis => Analyze(analysis));
+    }
+
+    private static void Analyze(CompilationAnalysisContext context)
+    {
+        var provider = context.Options.AnalyzerConfigOptionsProvider;
+        if (!WpfNativeDesignTimeSupport.IsTrue(provider.GlobalOptions, "TypedXamlAnalyzeMigration")) return;
+        var path = "";
+        try
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+            if (!provider.GlobalOptions.TryGetValue("build_property.TypedXamlMigrationProject", out var project) ||
+                string.IsNullOrWhiteSpace(project) ||
+                !provider.GlobalOptions.TryGetValue("build_property.TargetFramework", out var framework) ||
+                string.IsNullOrWhiteSpace(framework))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(Incomplete, Location.None,
+                    "The migration scan requires a project path and target framework."));
+                return;
+            }
+
+            var options = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(context.Compilation, provider,
+                context.Options.AdditionalFiles, WpfFrameworkProfile.Instance, out var configurationIssues, context.CancellationToken);
+            var configurationError = configurationIssues.FirstOrDefault(issue => issue.Severity == XamlSourceGenConfigurationIssueSeverity.Error);
+            if (configurationError is not null)
+            {
+                context.ReportDiagnostic(Diagnostic.Create(Incomplete, Location.None, configurationError.Message));
+                return;
+            }
+            var parser = WpfBindingMigrationService.CreateParser(context.Compilation, options);
+            var scanned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var counts = new Dictionary<WpfBindingMigrationKind, int>();
+
+            foreach (var file in context.Options.AdditionalFiles.OrderBy(file => file.Path, StringComparer.Ordinal))
+            {
+                context.CancellationToken.ThrowIfCancellationRequested();
+                if (!provider.GetOptions(file).TryGetValue("build_metadata.AdditionalFiles.TypedXamlMigrationItem", out var group) ||
+                    group is not ("Page" or "ApplicationDefinition") || !scanned.Add(file.Path)) continue;
+                path = file.Path;
+                var text = file.GetText(context.CancellationToken);
+                if (text is null)
+                {
+                    ReportIncomplete(context, path, "The compiler did not supply the authored XAML text.");
+                    return;
+                }
+
+                var authored = text.ToString();
+                var (document, _) = parser.Parse(new XamlFileInput(path, Path.GetFileName(path), group, authored));
+                if (document is not { IsValid: true })
+                {
+                    ReportIncomplete(context, path, "The migration scan could not read the XAML document.");
+                    return;
+                }
+
+                string? sourceHash = null;
+                foreach (var finding in WpfSemanticBinder.ClassifyMigrationBindings(document, authored,
+                             context.Compilation, context.CancellationToken))
+                {
+                    var descriptor = finding.Kind switch
+                    {
+                        WpfBindingMigrationKind.Valid => Valid,
+                        WpfBindingMigrationKind.Broken => Broken,
+                        WpfBindingMigrationKind.Convertible => Convertible,
+                        WpfBindingMigrationKind.Unverified => Unverified,
+                        _ => throw new InvalidOperationException("Unknown binding migration finding.")
+                    };
+                    var location = WpfNativeDesignTimeSupport.GetLocation(path, text, finding.Line, finding.Column);
+                    var message = finding.Path.Length == 0 ? finding.Message : finding.Path + ": " + finding.Message;
+                    var properties = finding.Kind == WpfBindingMigrationKind.Convertible && !finding.Edits.IsDefaultOrEmpty
+                        ? ImmutableDictionary<string, string?>.Empty
+                            .Add("TypedXamlEdits", JsonSerializer.Serialize(finding.Edits))
+                            .Add("TypedXamlSourceHash", sourceHash ??= HashAuthoredText(authored))
+                        : null;
+                    context.ReportDiagnostic(Diagnostic.Create(descriptor, location, properties, message));
+                    counts.TryGetValue(finding.Kind, out var count);
+                    counts[finding.Kind] = count + 1;
+                }
+            }
+
+            var coverageProperties = ImmutableDictionary<string, string?>.Empty
+                .Add("TypedXamlFiles", JsonSerializer.Serialize(scanned.OrderBy(file => file, StringComparer.Ordinal).ToArray()));
+            context.ReportDiagnostic(Diagnostic.Create(Coverage, Location.None, coverageProperties, scanned.Count, project, framework,
+                Count(WpfBindingMigrationKind.Valid), Count(WpfBindingMigrationKind.Broken),
+                Count(WpfBindingMigrationKind.Convertible), Count(WpfBindingMigrationKind.Unverified)));
+
+            string Count(WpfBindingMigrationKind kind) =>
+                (counts.TryGetValue(kind, out var count) ? count : 0).ToString(CultureInfo.InvariantCulture);
+        }
+        catch (Exception error) when (WpfCompilerCallback.IsRecoverable(error))
+        {
+            ReportIncomplete(context, path, error.GetType().Name + ": " + error.Message);
+        }
+    }
+
+    private static string HashAuthoredText(string text)
+    {
+        using var hash = SHA256.Create();
+        return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "");
+    }
+
+    private static DiagnosticDescriptor Create(string id, string title, string message,
+        DiagnosticSeverity severity = DiagnosticSeverity.Info) =>
+        new(id, title, message, "Typed XAML Migration", severity, isEnabledByDefault: true,
+            customTags: new[] { WellKnownDiagnosticTags.NotConfigurable });
+
+    private static void ReportIncomplete(CompilationAnalysisContext context, string path, string message)
+    {
+        context.CancellationToken.ThrowIfCancellationRequested();
+        var location = path.Length == 0 ? Location.None : Location.Create(path, default, default);
+        context.ReportDiagnostic(Diagnostic.Create(Incomplete, location, message));
+    }
+}

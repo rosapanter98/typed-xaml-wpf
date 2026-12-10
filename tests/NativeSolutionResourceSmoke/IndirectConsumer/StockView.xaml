@@ -1,0 +1,4 @@
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:feature="clr-namespace:Wxsg.SolutionResources.App;assembly=Wxsg.SolutionResources.FeatureLib">
+  <feature:FeatureView />
+</UserControl>

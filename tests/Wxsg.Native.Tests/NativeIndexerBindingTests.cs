@@ -48,8 +48,8 @@ public sealed class NativeIndexerBindingTests
     [InlineData("Bins[&quot;row, west]&quot;].Name", "(0).(1).(2)")]
     [InlineData("Codes[1], Mode=TwoWay", "(0).(1).(2)")]
     [InlineData("Nested[0][1]", "(0).(1).(2).(3)")]
-    [InlineData("Overloaded[0]", "(0).(1).(2)")]
-    [InlineData("Overloaded[&quot;overflow&quot;]", "(0).(1).(2)")]
+    [InlineData("Overloaded[0], Mode=OneWay", "(0).(1).(2)")]
+    [InlineData("Overloaded[&quot;overflow&quot;], Mode=OneWay", "(0).(1).(2)")]
     public void Uses_compiled_property_and_indexer_steps(string binding, string format)
     {
         var fixture = Prepare(binding);
@@ -93,17 +93,24 @@ public sealed class NativeIndexerBindingTests
     public void Reports_unsupported_keys_and_paths_in_the_original_xaml(string binding, string message)
     {
         var fixture = Prepare(binding);
-        fixture.AssertFailure("WXSG0215");
-        Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "WXSG0215" &&
+        fixture.AssertFailure("TX0215");
+        Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "TX0215" &&
             diagnostic.FilePath == fixture.Input.FilePath && diagnostic.Message.Contains(message, StringComparison.Ordinal));
     }
 
     [Fact]
-    public void Default_mode_does_not_generate_a_writer_for_an_init_only_indexer()
+    public void An_init_only_indexer_can_be_read_but_cannot_write_to_a_stock_editable_default()
     {
-        var fixture = Prepare("InitOnly[0], Mode=Default");
-        fixture.AssertSuccess(1);
-        Assert.DoesNotContain("new __WXSG_WritableProperty", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        var editable = Prepare("InitOnly[0], Mode=Default");
+        editable.AssertFailure("TX0215");
+        Assert.Contains(editable.Result.Diagnostics, diagnostic => diagnostic.Id == "TX0215" &&
+            diagnostic.Message.Contains("public, non-init setter", StringComparison.Ordinal) &&
+            diagnostic.Message.Contains("Use Mode=OneWay to display the value", StringComparison.Ordinal));
+
+        var display = Prepare("InitOnly[0], Mode=OneWay");
+        display.AssertSuccess(1);
+        Assert.Contains("__source[0]", display.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("new __WXSG_WritableProperty", display.Result.GeneratedSource, StringComparison.Ordinal);
     }
 
     [Fact]

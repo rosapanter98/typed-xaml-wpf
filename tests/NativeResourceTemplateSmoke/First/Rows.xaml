@@ -1,7 +1,7 @@
 <ResourceDictionary>
   <SolidColorBrush x:Key="Accent" Color="#FF336699" />
   <DataTemplate x:Key="Summary" DataType="{x:Type local:Model}" x:DataType="local:Model">
-    <TextBlock x:Name="Caption" Text="{wx:Bind Name, FallbackValue=unavailable, TargetNullValue=none}"
+    <TextBlock x:Name="Caption" Text="{wx:Bind Name, Mode=OneWay, FallbackValue=unavailable, TargetNullValue=none}"
                Foreground="{StaticResource Accent}" />
   </DataTemplate>
 </ResourceDictionary>

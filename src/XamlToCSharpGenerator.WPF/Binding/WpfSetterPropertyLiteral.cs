@@ -54,7 +54,7 @@ internal static class WpfSetterPropertyLiteral
                 ?? context.Compilation.Assembly;
             if (!context.Compilation.IsSymbolAccessibleWithin(field, caller) || !CanEmitType(field.ContainingType, context.Compilation))
             {
-                context.Diagnostics.Add(new DiagnosticInfo("WXSG0201",
+                context.Diagnostics.Add(new DiagnosticInfo("TX0201",
                     "Cannot emit Setter.Property '" + token + "' without changing its selected dependency-property owner.",
                     context.Document.FilePath, line, column, true));
                 expression = "default(global::System.Windows.DependencyProperty)";
@@ -83,7 +83,7 @@ internal static class WpfSetterPropertyLiteral
             XmlConvert.VerifyNCName(member);
         }
         catch (XmlException) { return false; }
-        context.Diagnostics.Add(new DiagnosticInfo("WXSG0201",
+        context.Diagnostics.Add(new DiagnosticInfo("TX0201",
             "Cannot resolve Setter.Property owner '" + ownerToken + "' in its XAML namespace.",
             context.Document.FilePath, line, column, true));
         expression = "default(global::System.Windows.DependencyProperty)";

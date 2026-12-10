@@ -29,6 +29,9 @@ internal static class NativeCSharpLineEdits
     internal static string Restore(string text, out string? identity)
     {
         identity = null;
+        if (text.IndexOf(AnyLineMarker, StringComparison.Ordinal) < 0 &&
+            text.IndexOf(AnyStampMarker, StringComparison.Ordinal) < 0) return text;
+
         var lines = Split(text);
         var replacements = new Dictionary<int, string>();
         var stamp = -1;

@@ -1,0 +1,155 @@
+using System;
+using System.Linq;
+using Microsoft.CodeAnalysis;
+using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.Core.Parsing;
+using XamlToCSharpGenerator.MiniLanguageParsing.Bindings;
+using XamlToCSharpGenerator.WPF.Binding;
+
+namespace XamlToCSharpGenerator.WPF.Native;
+
+/// <summary>Proves the item type of a direct DataContext ItemsSource path.</summary>
+internal static class WpfNativeItemsSourceType
+{
+    private static readonly MarkupExpressionParser Parser = new();
+
+    internal static INamedTypeSymbol? Infer(XamlObjectNode node, INamedTypeSymbol? type, BindingContext context)
+    {
+        if (!context.CompiledBindingsAllowed || context.DataType is not { } source ||
+            node.Condition is not null || type is null ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "ItemsControl", context.Compilation, out var itemsControl) ||
+            itemsControl is null || !TypeMemberFinder.IsSameOrDerivedFrom(type, itemsControl)) return null;
+
+        var attributes = node.PropertyAssignments.Where(attribute => WpfNativeMarkupRewriter.IsCanonicalProperty(
+            attribute.PropertyName, attribute.XmlNamespace, node.XmlNamespace, type, context,
+            "System.Windows.Controls", "ItemsControl", "ItemsSource")).Take(2).ToArray();
+        var properties = node.PropertyElements.Where(property =>
+            IsStockPropertyElement(property, node, type, context, "ItemsSource")).Take(2).ToArray();
+        if (attributes.Length + properties.Length != 1) return null;
+
+        var path = attributes.Length == 1
+            ? ReadAttributePath(attributes[0], context)
+            : ReadBindingPath(properties[0], context);
+        if (path is null) return null;
+        if (!CompiledBindingPathParser.TryParse(path, out var segments, out var notCount, out _) ||
+            notCount != 0 || segments.IsEmpty ||
+            segments.Any(segment => !segment.Indexers.IsEmpty || segment.CastTypeToken is not null ||
+                segment.IsMethodCall || segment.AcceptsNull || segment.IsAttachedProperty || segment.StreamCount != 0) ||
+            path != string.Join(".", segments.Select(segment => segment.MemberName))) return null;
+
+        ITypeSymbol result = source;
+        foreach (var segment in segments)
+        {
+            if (result is not INamedTypeSymbol receiver || WpfBindingPathValidator.IsRuntimeShaped(receiver)) return null;
+            var property = TypeMemberFinder.FindProperty(receiver, segment.MemberName);
+            if (property is not { IsStatic: false, IsIndexer: false, GetMethod.DeclaredAccessibility: Accessibility.Public })
+                return null;
+            result = property.Type;
+        }
+        return GetItemType(result, context.Compilation);
+    }
+
+    internal static bool IsInlineItemTemplate(XamlPropertyElement property, XamlObjectNode owner,
+        INamedTypeSymbol? ownerType, BindingContext context) =>
+        property.Condition is null && property.ObjectValues.Length == 1 &&
+        IsStockPropertyElement(property, owner, ownerType, context, "ItemTemplate");
+
+    private static bool IsStockPropertyElement(XamlPropertyElement property, XamlObjectNode owner,
+        INamedTypeSymbol? ownerType, BindingContext context, string member) =>
+        property.XmlNamespace.Length != 0 &&
+        WpfNativeMarkupRewriter.IsCanonicalProperty(property.PropertyName, property.XmlNamespace, owner.XmlNamespace,
+            ownerType, context.WithXmlNamespaces(property.XmlNamespaces), "System.Windows.Controls", "ItemsControl", member,
+            respectExplicitOwner: true);
+
+    private static string? ReadAttributePath(XamlPropertyAssignment assignment, BindingContext context)
+    {
+        if (assignment.Condition is not null || !Parser.TryParseMarkupExtension(assignment.Value, out var markup) ||
+            (WpfMarkupExtensionSemantics.Classify(markup.Name, context) != XamlMarkupExtensionKind.Binding &&
+             !WpfCompiledBinding.IsDirectMarker(assignment.Value, context))) return null;
+
+        string? path = null;
+        var sawMode = false;
+        foreach (var argument in markup.Arguments)
+        {
+            if (!argument.IsNamed || argument.Name == "Path")
+            {
+                if (path is not null) return null;
+                path = argument.Value;
+            }
+            else
+            {
+                if (argument.Name != "Mode" || sawMode ||
+                    !IsReadMode(XamlQuotedValueSemantics.TrimAndUnquote(argument.Value))) return null;
+                sawMode = true;
+            }
+        }
+        return path is null ? null : XamlQuotedValueSemantics.TrimAndUnquote(path).Trim();
+    }
+
+    private static string? ReadBindingPath(XamlPropertyElement property, BindingContext context)
+    {
+        if (property.Condition is not null || property.ObjectValues.Length != 1 || !property.Attributes.IsDefaultOrEmpty ||
+            !string.IsNullOrWhiteSpace(property.TextContent)) return null;
+        var binding = property.ObjectValues[0];
+        if (binding.Condition is not null || binding.Name is not null || binding.Key is not null ||
+            binding.FactoryMethod is not null || !binding.TypeArguments.IsDefaultOrEmpty ||
+            !binding.ChildObjects.IsDefaultOrEmpty || !binding.ConstructorArguments.IsDefaultOrEmpty ||
+            !binding.PropertyElements.IsDefaultOrEmpty || !string.IsNullOrWhiteSpace(binding.TextContent) ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows.Data", "Binding", context.Compilation, out var stockBinding) ||
+            stockBinding is null || !SymbolEqualityComparer.Default.Equals(stockBinding, TypeResolver.ResolveTypeSymbol(
+                binding.XmlNamespace, binding.XmlTypeName, binding.TypeArguments, context.WithXmlNamespaces(binding.XmlNamespaces))))
+            return null;
+
+        string? path = null;
+        var sawMode = false;
+        foreach (var assignment in binding.PropertyAssignments)
+        {
+            if (assignment.Condition is not null || assignment.XmlNamespace.Length != 0 || assignment.IsAttached)
+                return null;
+            if (assignment.PropertyName == "Path")
+            {
+                if (path is not null || assignment.Value.TrimStart().StartsWith("{", StringComparison.Ordinal)) return null;
+                path = assignment.Value;
+            }
+            else
+            {
+                if (assignment.PropertyName != "Mode" || sawMode || !IsReadMode(assignment.Value)) return null;
+                sawMode = true;
+            }
+        }
+        return path?.Trim();
+    }
+
+    private static bool IsReadMode(string value) =>
+        value.Trim() is "Default" or "OneWay" or "OneTime";
+
+    internal static INamedTypeSymbol? GetItemType(ITypeSymbol collection, Compilation compilation)
+    {
+        ITypeSymbol? item;
+        if (collection is IArrayTypeSymbol { IsSZArray: true } array)
+            item = array.ElementType;
+        else
+        {
+            if (collection is not INamedTypeSymbol named || named.SpecialType == SpecialType.System_String) return null;
+            var enumerable = compilation.GetSpecialType(SpecialType.System_Collections_Generic_IEnumerable_T);
+            item = null;
+            foreach (var candidate in named.AllInterfaces.Prepend(named))
+            {
+                if (!SymbolEqualityComparer.Default.Equals(candidate.OriginalDefinition, enumerable)) continue;
+                var element = candidate.TypeArguments[0];
+                if (item is not null && !SymbolEqualityComparer.Default.Equals(item, element)) return null;
+                item = element;
+            }
+        }
+        return item is INamedTypeSymbol model && model.SpecialType != SpecialType.System_Object &&
+            IsClosed(model) && compilation.IsSymbolAccessibleWithin(model, compilation.Assembly) ? model : null;
+    }
+
+    private static bool IsClosed(ITypeSymbol type) => type switch
+    {
+        INamedTypeSymbol named => named.TypeKind != TypeKind.Error && !named.IsUnboundGenericType &&
+            named.TypeArguments.All(IsClosed) && (named.ContainingType is null || IsClosed(named.ContainingType)),
+        IArrayTypeSymbol array => IsClosed(array.ElementType),
+        _ => false
+    };
+}

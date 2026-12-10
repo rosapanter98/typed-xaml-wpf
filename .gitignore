@@ -16,3 +16,4 @@ nuget.exe
 *.user
 validation/
 LOCAL.md
+/docs/site/node_modules/

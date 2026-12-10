@@ -21,7 +21,7 @@ public sealed class NativeCSharpSourceParserTests
     [InlineData(32)]
     public void Parsing_preserves_source_identity_text_encoding_and_diagnostics(int count)
     {
-        var paths = Enumerable.Range(0, count).Select(i => $"E:/TestSpace/wxsg/parser/File{i}.cs").ToArray();
+        var paths = Enumerable.Range(0, count).Select(i => $"Fixtures/Parser/File{i}.cs").ToArray();
         var options = new CSharpParseOptions(LanguageVersion.CSharp9, preprocessorSymbols: new[] { "TEST" });
         SourceText Read(string path) => SourceText.From(
             "#if TEST\nnamespace Sample;\nclass Example { string Text = \"æ\"; }\n#else\ninvalid } syntax\n#endif\n",
@@ -44,7 +44,7 @@ public sealed class NativeCSharpSourceParserTests
     [Fact]
     public void Reads_remain_ordered_and_duplicate_paths_keep_the_first_spelling()
     {
-        var unique = Enumerable.Range(0, 8).Select(i => $"E:/TestSpace/wxsg/parser/File{i}.cs").ToArray();
+        var unique = Enumerable.Range(0, 8).Select(i => $"Fixtures/Parser/File{i}.cs").ToArray();
         var paths = unique.Take(4).Concat(new[] { unique[0].ToUpperInvariant() }).Concat(unique.Skip(4));
         var reads = new List<string>();
         var actual = NativeCSharpSourceParser.Parse(paths, path =>
@@ -61,7 +61,7 @@ public sealed class NativeCSharpSourceParserTests
     {
         using var cancellation = new CancellationTokenSource();
         int reads = 0;
-        var paths = Enumerable.Range(0, 8).Select(i => $"E:/TestSpace/wxsg/parser/File{i}.cs");
+        var paths = Enumerable.Range(0, 8).Select(i => $"Fixtures/Parser/File{i}.cs");
         Assert.Throws<OperationCanceledException>(() => NativeCSharpSourceParser.Parse(paths, path =>
         {
             if (++reads == 2) cancellation.Cancel();

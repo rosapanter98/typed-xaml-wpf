@@ -10,9 +10,9 @@
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <GenerateTemporaryTargetAssemblyDebuggingInformation>true</GenerateTemporaryTargetAssemblyDebuggingInformation>
-    <WpfXsgEnabled>true</WpfXsgEnabled>
-    <WpfXsgBackend>Native</WpfXsgBackend>
-    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlBackend>Native</TypedXamlBackend>
+    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
     <RunAnalyzers>true</RunAnalyzers>
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
     <DiagnosticCase Condition="'$(DiagnosticCase)' == ''">Valid</DiagnosticCase>
@@ -20,11 +20,11 @@
   <ItemGroup>
     <PackageReference Include="$(WxsgPackageId)" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
     <Compile Remove="View.xaml.cs" Condition="'$(DiagnosticCase)' == 'Builtin'" />
-    <Page Include="View.xaml" WpfXsgCompile="true" Condition="'$(DiagnosticCase)' != 'Builtin' and '$(DiagnosticCase)' != 'Linked'" />
-    <Page Include="$(DiagnosticLinkedFile)" Link="Views/LinkedView.xaml" TargetPath="Views/LinkedView.xaml" WpfXsgCompile="true" Condition="'$(DiagnosticCase)' == 'Linked'" />
-    <Page Include="Styles.xaml" WpfXsgCompile="true" Condition="'$(DiagnosticCase)' != 'Builtin'" />
-    <Page Include="Builtin.xaml" WpfXsgCompile="true" />
-    <Page Include="Ordinary.xaml" WpfXsgCompile="false" Condition="'$(DiagnosticCase)' == 'Ordinary'" />
+    <Page Include="View.xaml" TypedXamlCompile="true" Condition="'$(DiagnosticCase)' != 'Builtin' and '$(DiagnosticCase)' != 'Linked'" />
+    <Page Include="$(DiagnosticLinkedFile)" Link="Views/LinkedView.xaml" TargetPath="Views/LinkedView.xaml" TypedXamlCompile="true" Condition="'$(DiagnosticCase)' == 'Linked'" />
+    <Page Include="Styles.xaml" TypedXamlCompile="true" Condition="'$(DiagnosticCase)' != 'Builtin'" />
+    <Page Include="Builtin.xaml" TypedXamlCompile="true" />
+    <Page Include="Ordinary.xaml" TypedXamlCompile="false" Condition="'$(DiagnosticCase)' == 'Ordinary'" />
   </ItemGroup>
   <Target Name="RequireDiagnosticInputs" BeforeTargets="CollectPackageReferences;PrepareForBuild">
     <Error Condition="'$(WxsgPackageVersion)' == ''" Text="Specify WxsgPackageVersion for the diagnostic package fixture." />

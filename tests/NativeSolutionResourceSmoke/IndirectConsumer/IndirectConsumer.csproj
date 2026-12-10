@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Wxsg.SolutionResources.IndirectConsumer</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../FeatureLib/FeatureLib.csproj" />
+    <Page Include="StockView.xaml" />
+  </ItemGroup>
+</Project>

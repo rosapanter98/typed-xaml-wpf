@@ -13,9 +13,19 @@ internal sealed class NativeCliPublication : IDisposable
     private readonly string signature;
     private bool disposed;
 
-    internal NativeCliPublication(string manifestPath, CompilationManifest manifest)
+    internal NativeCliPublication(XmlDocument request, CompilationManifest manifest)
     {
-        request = LoadXml(Path.GetFullPath(manifestPath));
+        this.request = request;
+        signature = Fingerprint(request, manifest.ProjectDirectory);
+        store = new NativePublicationStore(manifest.IntermediateDirectory);
+        store.ValidateOwner(request);
+        StagingDirectory = store.NewStagingDirectory();
+        CandidateDirectory = Path.Combine(StagingDirectory, "candidate");
+    }
+
+    internal static XmlDocument ReadRequest(string manifestPath, CompilationManifest manifest)
+    {
+        var request = LoadXml(Path.GetFullPath(manifestPath));
         var root = request.DocumentElement;
         if (root is null || root.Name != "NativeCompilation" || root.NamespaceURI.Length != 0)
             throw new InvalidDataException("Expected a NativeCompilation manifest.");
@@ -40,11 +50,7 @@ internal sealed class NativeCliPublication : IDisposable
         if (!string.IsNullOrWhiteSpace(ruleSet))
             root.SetAttribute("RuleSet", Resolve(manifest.ProjectDirectory, ruleSet));
 
-        signature = Fingerprint(request, manifest.ProjectDirectory);
-        store = new NativePublicationStore(manifest.IntermediateDirectory);
-        store.ValidateOwner(request);
-        StagingDirectory = store.NewStagingDirectory();
-        CandidateDirectory = Path.Combine(StagingDirectory, "candidate");
+        return request;
     }
 
     internal string StagingDirectory { get; }
@@ -93,7 +99,13 @@ internal sealed class NativeCliPublication : IDisposable
         AddToolDirectory(toolDirectory);
         foreach (XmlElement analyzer in canonicalRequest.SelectNodes("/NativeCompilation/Analyzers/Item")!)
             AddToolDirectory(Path.GetDirectoryName(analyzer.GetAttribute("Path"))!);
-        paths.Add(Path.Combine(projectDirectory, "xaml-sourcegen.config.json"));
+        var projectConfig = Path.Combine(projectDirectory, "xaml-sourcegen.config.json");
+        paths.Add(projectConfig);
+        var textInputs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { projectConfig };
+        foreach (XmlElement item in canonicalRequest.SelectNodes(
+                     "/NativeCompilation/Sources/Item | /NativeCompilation/Pages/Item | /NativeCompilation/ContextPages/Item | " +
+                     "/NativeCompilation/AdditionalFiles/Item | /NativeCompilation/AnalyzerConfigs/Item")!)
+            textInputs.Add(item.GetAttribute("Path"));
         var ruleSet = canonicalRequest.DocumentElement!.GetAttribute("RuleSet");
         if (!string.IsNullOrWhiteSpace(ruleSet)) paths.Add(ruleSet);
 
@@ -107,7 +119,7 @@ internal sealed class NativeCliPublication : IDisposable
             var exists = File.Exists(path);
             writer.Write(exists);
             if (!exists) continue;
-            using var stream = File.OpenRead(path);
+            using var stream = textInputs.Contains(path) ? NativeInputFile.OpenRead(path) : File.OpenRead(path);
             writer.Write(SHA256.HashData(stream));
         }
         writer.Flush();

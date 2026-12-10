@@ -1,0 +1,37 @@
+<Project>
+  <UsingTask TaskName="GetInstallationDirectoryForInstance" AssemblyFile="$(DeploymentTasks)" />
+  <UsingTask TaskName="GetExtensionsPath" AssemblyFile="$(DeploymentTasks)" Architecture="x86" />
+  <UsingTask TaskName="GetDeploymentPathFromVsixManifest" AssemblyFile="$(DeploymentTasks)" Architecture="x86" />
+  <UsingTask TaskName="EnableExtension" AssemblyFile="$(DeploymentTasks)" Architecture="x86" />
+
+  <Target Name="Resolve">
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(RootSuffix)', '\ATypedXamlLive[0-9a-f]{10}\z'))"
+           Text="A test-only Visual Studio root suffix is required." />
+    <GetInstallationDirectoryForInstance InstanceId="$(InstanceId)">
+      <Output TaskParameter="InstallationDirectory" PropertyName="DevenvRoot" />
+    </GetInstallationDirectoryForInstance>
+    <Error Condition="'$(DevenvRoot)' != '$(ExpectedIdeDirectory)' and '$(DevenvRoot)' != '$(ExpectedIdeDirectory)\'"
+           Text="Unexpected Visual Studio IDE directory '$(DevenvRoot)'." />
+    <GetExtensionsPath DevenvInstallationDirectory="$(DevenvRoot)" RootSuffix="$(RootSuffix)">
+      <Output TaskParameter="LocalExtensionsPath" PropertyName="LocalExtensions" />
+    </GetExtensionsPath>
+    <Error Condition="'$(LocalExtensions)' != '$(ExpectedExtensions)' and '$(LocalExtensions)' != '$(ExpectedExtensions)\'"
+           Text="Unexpected private extensions path '$(LocalExtensions)'." />
+    <GetDeploymentPathFromVsixManifest ExtensionsPath="$(LocalExtensions)" VsixManifest="$(Manifest)"
+                                        DevenvInstallationDirectory="$(DevenvRoot)" RootSuffix="$(RootSuffix)">
+      <Output TaskParameter="DeploymentPath" PropertyName="Deployment" />
+      <Output TaskParameter="VsixID" PropertyName="VsixId" />
+      <Output TaskParameter="VsixVersion" PropertyName="VsixVersion" />
+    </GetDeploymentPathFromVsixManifest>
+    <Error Condition="'$(VsixId)' != '$(ExpectedVsixId)' or '$(VsixVersion)' != '$(ExpectedVsixVersion)'"
+           Text="Unexpected extension identity or version." />
+    <Error Condition="'$(Deployment)' == '' or !$([System.IO.Path]::GetFullPath('$(Deployment)').StartsWith('$(ExpectedExtensions)\', StringComparison.OrdinalIgnoreCase))"
+           Text="Unexpected private deployment path '$(Deployment)'." />
+    <Message Text="DEPLOYMENT=$(Deployment)" Importance="High" />
+  </Target>
+
+  <Target Name="Enable" DependsOnTargets="Resolve">
+    <EnableExtension VsixIdentifier="$(VsixId)" VsixVersion="$(VsixVersion)"
+                     DevenvInstallationDirectory="$(DevenvRoot)" RootSuffix="$(RootSuffix)" FailIfNotInstalled="true" />
+  </Target>
+</Project>

@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net8.0-windows</TargetFramework>
+    <LangVersion Condition="'$(TargetFramework)' == 'net48'">latest</LangVersion>
+    <DisableWinExeOutputInference Condition="'$(TargetFramework)' == 'net48'">true</DisableWinExeOutputInference>
+    <UseWPF>true</UseWPF>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DebugType>portable</DebugType>
+    <SignAssembly>true</SignAssembly>
+    <AssemblyOriginatorKeyFile>$(FixtureSigningKey)</AssemblyOriginatorKeyFile>
+    <TypedXamlBackend>SourceGen</TypedXamlBackend>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
+    <TypedXamlGlobalXmlnsPrefixes>fixture=clr-namespace:SourceGenDesktopSigningSmoke</TypedXamlGlobalXmlnsPrefixes>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="$(WxsgPackageId)" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+    <AdditionalFiles Include="xaml-sourcegen.config.json" />
+    <Page Update="View.xaml" TypedXamlCompile="true" />
+    <Page Update="Palette.xaml" TypedXamlCompile="false" />
+  </ItemGroup>
+  <Target Name="CaptureCompilerIdentity" BeforeTargets="_WxsgBamlBypass">
+    <Copy SourceFiles="$(IntermediateOutputPath)$(TargetFileName)"
+          DestinationFiles="$(IntermediateOutputPath)before-baml-rewrite.dll" />
+    <ItemGroup>
+      <FileWrites Include="$(IntermediateOutputPath)before-baml-rewrite.dll" />
+    </ItemGroup>
+  </Target>
+  <Target Name="StageSourceGenRecordAfterLease" AfterTargets="_TypedXamlAcquireIntermediateLease"
+          Condition="'$(FixtureLateRecoveryRecord)' != ''">
+    <Error Condition="Exists('$(IntermediateOutputPath)wxsg/baml-injection.pending')"
+           Text="The recovery record must be absent when this probe enters the lease." />
+    <Copy SourceFiles="$(FixtureLateRecoveryRecord)"
+          DestinationFiles="$(IntermediateOutputPath)wxsg/baml-injection.pending" />
+    <Message Importance="high" Text="Staged the SourceGen recovery record after acquiring the lease." />
+  </Target>
+</Project>

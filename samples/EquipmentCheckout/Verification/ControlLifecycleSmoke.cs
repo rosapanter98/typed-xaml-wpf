@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
@@ -175,6 +176,9 @@ internal static class ControlLifecycleSmoke
         var first = AppSmoke.Named<TextBlock>(view, "StyledOriginal");
         var second = AppSmoke.Named<TextBlock>(view, "StyledReplacement");
         Require(ReferenceEquals(first.Style, second.Style), "Both controls share one derived style instance.");
+        Require(ReferenceEquals(first.Style, view.Resources["StrongStatusText"]) &&
+                ReferenceEquals(first.Style?.BasedOn, view.Resources["StatusText"]) && first.FontWeight == FontWeights.SemiBold,
+            "The resource lookup must preserve the derived style, its base style and its setter.");
         Require(first.Text == "initial" && second.Text == "initial", "The base style reads the inherited context.");
 
         second.DataContext = new ProbeModel { Leaf = new ProbeLeaf { Query = "other checkout" } };

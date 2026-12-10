@@ -82,7 +82,7 @@ internal static class WpfTypeObjectBinder
 
     private static ResolvedObjectNode Error(XamlObjectNode node, BindingContext context, string message, int line, int column)
     {
-        context.Diagnostics.Add(new DiagnosticInfo("WXSG0202", "x:Type: " + message,
+        context.Diagnostics.Add(new DiagnosticInfo("TX0202", "x:Type: " + message,
             context.Document.FilePath, line, column, true));
         // Keep the provided-value type even on failure, avoiding secondary object-to-Type C# errors.
         return Value(node, context, "default(global::System.Type)");

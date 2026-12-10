@@ -1,6 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                    xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:tx="urn:wxsg">
+                    xmlns:local="clr-namespace:EquipmentCheckout.Verification">
   <DataTemplate x:Key="CheckoutCard" x:DataType="local:ProbeLeaf">
     <TextBlock x:Name="CardText" Text="{tx:Bind Query, FallbackValue=missing}" />
   </DataTemplate>
@@ -108,5 +108,46 @@
     <Border Padding="2">
       <TextBox x:Name="SelectedDraftEditor" Text="{tx:Bind Query, Mode=TwoWay, UpdateSourceTrigger=Explicit}" />
     </Border>
+  </DataTemplate>
+  <DataTemplate x:Key="NestedCheckoutCards" x:DataType="local:TemplateProbeModel">
+    <StackPanel>
+      <ItemsControl x:Name="DraftRows" ItemsSource="{tx:Bind Rows}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate>
+            <TextBox x:Name="DraftEditor" Text="{tx:Bind Query, UpdateSourceTrigger=PropertyChanged}" />
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+      <DataGrid x:Name="DraftGrid" Height="120" ItemsSource="{tx:Bind Rows}"
+                AutoGenerateColumns="False" CanUserAddRows="False">
+        <DataGrid.Columns>
+          <DataGridTextColumn Header="Draft" Binding="{tx:Bind Query, UpdateSourceTrigger=PropertyChanged}" />
+          <DataGridTemplateColumn Header="Inline template">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate>
+                <TextBlock x:Name="TemplateDraftDisplay" Text="{tx:Bind Query}" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+            <DataGridTemplateColumn.CellEditingTemplate>
+              <DataTemplate>
+                <TextBox x:Name="TemplateDraftEditor" Text="{tx:Bind Query, UpdateSourceTrigger=PropertyChanged}" />
+              </DataTemplate>
+            </DataGridTemplateColumn.CellEditingTemplate>
+          </DataGridTemplateColumn>
+        </DataGrid.Columns>
+      </DataGrid>
+      <ListView x:Name="DraftGridView" Height="80" ItemsSource="{tx:Bind Rows}">
+        <ListView.View>
+          <GridView>
+            <GridViewColumn Header="Draft" Width="150" DisplayMemberBinding="{tx:Bind Query}" />
+            <GridViewColumn Header="Inline template" Width="150">
+              <GridViewColumn.CellTemplate>
+                <DataTemplate><TextBlock x:Name="GridViewDraft" Text="{tx:Bind Query}" /></DataTemplate>
+              </GridViewColumn.CellTemplate>
+            </GridViewColumn>
+          </GridView>
+        </ListView.View>
+      </ListView>
+    </StackPanel>
   </DataTemplate>
 </ResourceDictionary>

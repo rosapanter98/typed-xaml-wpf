@@ -35,7 +35,7 @@ public sealed class PresenterContextSourceGenTests
     {
         var result = Generate("{wx:Expression MissingParent}");
         var error = Assert.Single(result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
-        Assert.Equal("WXSG0201", error.Id);
+        Assert.Equal("TX0201", error.Id);
         Assert.Contains("ParentModel", error.GetMessage(), StringComparison.Ordinal);
         Assert.Contains("MissingParent", error.GetMessage(), StringComparison.Ordinal);
         var span = error.Location.GetLineSpan();
@@ -76,8 +76,8 @@ public sealed class PresenterContextSourceGenTests
     {
         private static readonly AnalyzerConfigOptions Global = new Options(new Dictionary<string, string>
         {
-            ["build_property.XamlSourceGenEnabled"] = "true",
-            ["build_property.XamlSourceGenBackend"] = "SourceGen"
+            ["build_property.TypedXamlEnabled"] = "true",
+            ["build_property.TypedXamlBackend"] = "SourceGen"
         });
         private static readonly AnalyzerConfigOptions File = new Options(new Dictionary<string, string>
         {

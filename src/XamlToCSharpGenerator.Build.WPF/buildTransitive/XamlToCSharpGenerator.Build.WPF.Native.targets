@@ -1,5 +1,7 @@
 <Project>
   <PropertyGroup>
+    <TypedXamlNativeTimeoutSeconds Condition="'$(TypedXamlNativeTimeoutSeconds)' == ''">300</TypedXamlNativeTimeoutSeconds>
+    <TypedXamlNativeMappingTimeoutSeconds Condition="'$(TypedXamlNativeMappingTimeoutSeconds)' == ''">30</TypedXamlNativeMappingTimeoutSeconds>
     <_WxsgNativeCompilerAssemblyOverride Condition="'$(_WxsgNativeCompilerAssembly)' != ''">true</_WxsgNativeCompilerAssemblyOverride>
     <_WxsgSharedNativeReadyToRunCompiler>$(MSBuildThisFileDirectory)..\buildTransitive\native\win-x64\net8.0\XamlToCSharpGenerator.Native.WPF.Compiler.dll</_WxsgSharedNativeReadyToRunCompiler>
     <_WxsgPackagedNativeReadyToRunCompiler>$(MSBuildThisFileDirectory)native\win-x64\net8.0\XamlToCSharpGenerator.Native.WPF.Compiler.dll</_WxsgPackagedNativeReadyToRunCompiler>
@@ -13,19 +15,41 @@
     <_WxsgNativeReadyToRunCompilerAssembly Condition="'$(_WxsgNativeCompilerAssemblyOverride)' != 'true' and '$(_WxsgNativeCompilerAssembly)' == '$(_WxsgPackagedNativeCompiler)' and Exists('$(_WxsgPackagedNativeCompiler)')">$(_WxsgPackagedNativeReadyToRunCompiler)</_WxsgNativeReadyToRunCompilerAssembly>
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgBackend)' == 'Native'">
+  <ItemGroup Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native'">
     <CompilerVisibleProperty Include="MSBuildProjectDirectory" />
     <CompilerVisibleProperty Include="IntermediateOutputPath" />
     <CompilerVisibleProperty Include="BaseIntermediateOutputPath" />
-    <CompilerVisibleProperty Include="WpfXsgBackend" />
-    <CompilerVisibleProperty Include="WpfXsgEnabled" />
+    <CompilerVisibleProperty Include="TypedXamlBackend" />
+    <CompilerVisibleProperty Include="TypedXamlNativeSkipPeerAssemblies" />
+    <CompilerVisibleProperty Include="TypedXamlEnabled" />
     <CompilerVisibleProperty Include="DesignTimeBuild" />
     <CompilerVisibleProperty Include="SkipCompilerExecution" />
   </ItemGroup>
 
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgAcquireIntermediateLease" AssemblyFile="$(_WxsgPackagedTaskAssembly)"
+             Condition="Exists('$(_WxsgPackagedTaskAssembly)')" />
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgAcquireIntermediateLease" AssemblyFile="$(_WxsgSourceTaskAssembly)"
+             Condition="!Exists('$(_WxsgPackagedTaskAssembly)')" />
+
+  <!-- A WPF build can still mutate these files when Typed XAML is disabled or uses SourceGen.
+       SourceGen preparation can run before the SDK hook when that target is requested directly.
+       The temporary WPF project is part of its parent's operation and reuses that lease. -->
+  <Target Name="_TypedXamlAcquireIntermediateLease"
+          BeforeTargets="PrepareForBuild;BeforeClean;CoreClean;GenerateMSBuildEditorConfigFileShouldRun;MarkupCompilePass1;CoreCompile;IncrementalClean;_WxsgPrepareXamlCSharp;_WxsgPrepareXamlFSharp"
+          Condition="('$(UseWPF)' == 'true' or '$(_PresentationBuildTasksAssembly)' != '') and '$(IsCrossTargetingBuild)' != 'true' and '$(DesignTimeBuild)' != 'true' and '$(_TargetAssemblyProjectName)' == '' and
+                     (Exists('$(_WxsgPackagedTaskAssembly)') or Exists('$(_WxsgSourceTaskAssembly)'))">
+    <XamlToCSharpGenerator.Build.Tasks.WxsgAcquireIntermediateLease
+        ProjectFile="$(MSBuildProjectFullPath)" IntermediateDirectory="$(IntermediateOutputPath)" />
+  </Target>
+
   <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgPrepareNativeXaml" AssemblyFile="$(_WxsgPackagedTaskAssembly)"
              Condition="Exists('$(_WxsgPackagedTaskAssembly)')" />
   <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgPrepareNativeXaml" AssemblyFile="$(_WxsgSourceTaskAssembly)"
+             Condition="!Exists('$(_WxsgPackagedTaskAssembly)') and Exists('$(_WxsgSourceTaskAssembly)')" />
+
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgCollectEditorResourceCatalog" AssemblyFile="$(_WxsgPackagedTaskAssembly)"
+             Condition="Exists('$(_WxsgPackagedTaskAssembly)')" />
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgCollectEditorResourceCatalog" AssemblyFile="$(_WxsgSourceTaskAssembly)"
              Condition="!Exists('$(_WxsgPackagedTaskAssembly)') and Exists('$(_WxsgSourceTaskAssembly)')" />
 
   <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgRestoreNativeAdditionalFiles" AssemblyFile="$(_WxsgPackagedTaskAssembly)"
@@ -42,6 +66,7 @@
              Condition="Exists('$(_WxsgPackagedTaskAssembly)')" />
   <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgMapNativeCSharp" AssemblyFile="$(_WxsgSourceTaskAssembly)"
              Condition="!Exists('$(_WxsgPackagedTaskAssembly)') and Exists('$(_WxsgSourceTaskAssembly)')" />
+  <!-- WPF sets _TargetAssemblyProjectName during temporary project evaluation. -->
   <!-- Compose the real SDK markup tasks. The factory reflects their public
        parameter contract and changes only proven structured diagnostic locations.
        UsingTask evaluation follows the complete property/import pass, so the SDK
@@ -53,7 +78,7 @@
   <UsingTask TaskName="Microsoft.Build.Tasks.Windows.MarkupCompilePass1"
              TaskFactory="XamlToCSharpGenerator.Build.Tasks.NativeMarkupCompileTaskFactory"
              AssemblyFile="$(_WxsgDiagnosticTaskAssembly)" Override="true"
-             Condition="'$(MSBuildRuntimeType)' == 'Core' and '$(_WxsgDiagnosticTaskAssembly)' != '' and '$(WpfXsgEnabled)' == 'true' and '$(WpfXsgBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(WpfXsgMapDiagnostics)' != 'false' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+             Condition="'$(MSBuildRuntimeType)' == 'Core' and '$(_WxsgDiagnosticTaskAssembly)' != '' and '$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(TypedXamlMapDiagnostics)' != 'false' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <Task>
       <StockTask AssemblyFile="$(_PresentationBuildTasksAssembly)" TypeName="Microsoft.Build.Tasks.Windows.MarkupCompilePass1" />
     </Task>
@@ -61,7 +86,7 @@
   <UsingTask TaskName="Microsoft.Build.Tasks.Windows.MarkupCompilePass2"
              TaskFactory="XamlToCSharpGenerator.Build.Tasks.NativeMarkupCompileTaskFactory"
              AssemblyFile="$(_WxsgDiagnosticTaskAssembly)" Override="true"
-             Condition="'$(MSBuildRuntimeType)' == 'Core' and '$(_WxsgDiagnosticTaskAssembly)' != '' and '$(WpfXsgEnabled)' == 'true' and '$(WpfXsgBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(WpfXsgMapDiagnostics)' != 'false' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+             Condition="'$(MSBuildRuntimeType)' == 'Core' and '$(_WxsgDiagnosticTaskAssembly)' != '' and '$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(TypedXamlMapDiagnostics)' != 'false' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <Task>
       <StockTask AssemblyFile="$(_PresentationBuildTasksAssembly)" TypeName="Microsoft.Build.Tasks.Windows.MarkupCompilePass2" />
     </Task>
@@ -69,11 +94,12 @@
 
   <!-- The SDK has added _GeneratedCodeFiles to Compile when this hook runs.
        Only proven diagnostic directives change; stock Csc owns both temp/final compilation. -->
-  <Target Name="_WxsgMapNativeCSharp" AfterTargets="MarkupCompilePass1"
-          Condition="'$(MSBuildRuntimeType)' == 'Core' and '$(WpfXsgBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+  <Target Name="_WxsgMapNativeCSharp"
+          DependsOnTargets="_TypedXamlAcquireIntermediateLease" AfterTargets="MarkupCompilePass1"
+          Condition="'$(MSBuildRuntimeType)' == 'Core' and '$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <PropertyGroup>
       <_WxsgCSharpLineMappingEnabled>false</_WxsgCSharpLineMappingEnabled>
-      <_WxsgCSharpLineMappingEnabled Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgMapDiagnostics)' != 'false'">true</_WxsgCSharpLineMappingEnabled>
+      <_WxsgCSharpLineMappingEnabled Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlMapDiagnostics)' != 'false'">true</_WxsgCSharpLineMappingEnabled>
     </PropertyGroup>
     <ItemGroup>
       <_WxsgNativeCSharpMappedFiles Remove="@(_WxsgNativeCSharpMappedFiles)" />
@@ -81,8 +107,9 @@
     <XamlToCSharpGenerator.Build.Tasks.WxsgMapNativeCSharp
         GeneratedCodeFiles="@(_GeneratedCodeFiles)" ProjectDirectory="$(MSBuildProjectDirectory)"
         IntermediateDirectory="$(IntermediateOutputPath)" CompilerAssembly="$(_WxsgNativeCompilerAssembly)"
-        ReadyToRunCompilerAssembly="$(_WxsgNativeReadyToRunCompilerAssembly)" ReadyToRun="$(WpfXsgNativeReadyToRun)" DotNetHostPath="$(DotNetHostPath)"
-        LangVersion="$(LangVersion)" DefineConstants="$(DefineConstants)" Enabled="$(_WxsgCSharpLineMappingEnabled)">
+        ReadyToRunCompilerAssembly="$(_WxsgNativeReadyToRunCompilerAssembly)" ReadyToRun="$(TypedXamlNativeReadyToRun)" DotNetHostPath="$(DotNetHostPath)"
+        LangVersion="$(LangVersion)" DefineConstants="$(DefineConstants)" Enabled="$(_WxsgCSharpLineMappingEnabled)"
+        TimeoutSeconds="$(TypedXamlNativeMappingTimeoutSeconds)">
       <Output TaskParameter="MappingSkipped" PropertyName="_WxsgCSharpLineMappingSkipped" />
       <Output TaskParameter="UsedReadyToRun" PropertyName="_WxsgNativeCSharpUsedReadyToRun" />
       <Output TaskParameter="ResolvedCompilerAssembly" PropertyName="_WxsgNativeCSharpResolvedCompilerAssembly" />
@@ -96,28 +123,37 @@
       <FileWrites Include="@(_WxsgNativeCSharpMappedFiles)" />
     </ItemGroup>
   </Target>
-  <Target Name="_WxsgRetireDisabledNativePublication" BeforeTargets="PrepareForBuild"
-          Condition="'$(WpfXsgEnabled)' != 'true' and '$(WpfXsgBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+  <Target Name="_WxsgRetireDisabledNativePublication"
+          DependsOnTargets="_TypedXamlAcquireIntermediateLease" BeforeTargets="PrepareForBuild"
+          Condition="'$(TypedXamlEnabled)' != 'true' and '$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <XamlToCSharpGenerator.Build.Tasks.WxsgRetireNativePublication
         ProjectDirectory="$(MSBuildProjectDirectory)" ProjectName="$(MSBuildProjectName)"
         AssemblyName="$(AssemblyName)" IntermediateDirectory="$(IntermediateOutputPath)" />
   </Target>
 
-  <Target Name="_WxsgRetireNativePublicationOnClean" BeforeTargets="CoreClean"
-          Condition="'$(WpfXsgBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+  <Target Name="_WxsgRetireNativePublicationOnClean"
+          DependsOnTargets="_TypedXamlAcquireIntermediateLease" BeforeTargets="CoreClean"
+          Condition="'$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <XamlToCSharpGenerator.Build.Tasks.WxsgRetireNativePublication
         ProjectDirectory="$(MSBuildProjectDirectory)" ProjectName="$(MSBuildProjectName)"
         AssemblyName="$(AssemblyName)" IntermediateDirectory="$(IntermediateOutputPath)" />
   </Target>
 
   <Target Name="_WxsgRestoreNativeTemporaryInputs" BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun"
-          Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgBackend)' == 'Native' and '$(_TargetAssemblyProjectName)' != '' and '$(DesignTimeBuild)' != 'true'">
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(_TargetAssemblyProjectName)' != '' and '$(DesignTimeBuild)' != 'true'">
     <XamlToCSharpGenerator.Build.Tasks.WxsgRestoreNativeAdditionalFiles
         ForwardedSources="@(Compile)"
         ProjectDirectory="$(MSBuildProjectDirectory)"
         ParentProjectName="$(_TargetAssemblyProjectName)" AssemblyName="$(AssemblyName)">
       <Output TaskParameter="AdditionalFiles" ItemName="_WxsgNativeTemporaryAdditional" />
+      <Output TaskParameter="DefineConstants" PropertyName="_WxsgNativeParentDefines" />
+      <Output TaskParameter="LangVersion" PropertyName="_WxsgNativeParentLangVersion" />
     </XamlToCSharpGenerator.Build.Tasks.WxsgRestoreNativeAdditionalFiles>
+    <PropertyGroup>
+      <!-- The temporary Csc compiles the same model and generated helpers as the parent. -->
+      <DefineConstants Condition="'$(_WxsgNativeParentDefines)' != ''">$(_WxsgNativeParentDefines)</DefineConstants>
+      <LangVersion Condition="'$(_WxsgNativeParentLangVersion)' != ''">$(_WxsgNativeParentLangVersion)</LangVersion>
+    </PropertyGroup>
     <ItemGroup>
       <AdditionalFiles Remove="@(AdditionalFiles)" />
       <AdditionalFiles Include="@(_WxsgNativeTemporaryAdditional)" />
@@ -125,10 +161,10 @@
   </Target>
 
   <Target Name="_WxsgValidateBackend" BeforeTargets="PrepareForBuild"
-          Condition="'$(WpfXsgEnabled)' == 'true'">
-    <Error Code="WXSG0304" Condition="'$(WpfXsgBackend)' != 'SourceGen' and '$(WpfXsgBackend)' != 'Native'"
-           Text="WpfXsgBackend requires SourceGen or Native." />
-    <Error Code="WXSG0304" Condition="'$(WpfXsgBackend)' == 'Native' and '$(WpfXsgCSharpMode)' != 'true'"
+          Condition="'$(TypedXamlEnabled)' == 'true'">
+    <Error Code="TX0304" Condition="'$(TypedXamlBackend)' != 'SourceGen' and '$(TypedXamlBackend)' != 'Native'"
+           Text="TypedXamlBackend requires SourceGen or Native." />
+    <Error Code="TX0304" Condition="'$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' != 'true'"
            Text="The experimental native preparation backend currently supports C# only." />
   </Target>
 
@@ -137,32 +173,46 @@
        selection writes no manifests or prepared/runtime sources. -->
   <Target Name="_WxsgSelectNativeDesignTimeXaml"
           BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun;MarkupCompilePass1"
-          Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' == 'true' and '$(SkipCompilerExecution)' == 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
-    <Error Code="WXSG0307"
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' == 'true' and '$(SkipCompilerExecution)' == 'true' and '$(_TargetAssemblyProjectName)' == ''">
+    <Error Code="TX0307"
            Condition="'$(IntermediateOutputPath)' == ''"
            Text="Native WPF design-time compilation requires a nonempty IntermediateOutputPath before isolating its outputs." />
-    <!-- The SDK otherwise writes design-time flags over the normal build's editorconfig. -->
+    <XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml Pages="@(Page)" Applications="@(ApplicationDefinition)"
+        DefaultCompile="$(TypedXamlDefaultCompile)" ProjectDirectory="$(MSBuildProjectDirectory)"
+        IntermediateDirectory="$(IntermediateOutputPath)" AssemblyName="$(AssemblyName)"
+        NativeConstruction="true" WriteManifest="false" CollectDesignTimeInputs="true"
+        ExistingDesignTimeAdditionalFiles="@(AdditionalFiles)">
+      <Output TaskParameter="SelectedPages" ItemName="_WxsgNativeDesignTimePage" />
+      <Output TaskParameter="SelectedResourceDictionaries" ItemName="_WxsgNativeDesignTimeResourceDictionary" />
+      <Output TaskParameter="SelectedApplications" ItemName="_WxsgNativeDesignTimeApplication" />
+      <Output TaskParameter="DesignTimeAdditionalFiles" ItemName="_WxsgNativeDesignTimeAdditionalFile" />
+      <Output TaskParameter="DesignTimeResourceContext" ItemName="_TypedXamlResourceContext" />
+    </XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml>
     <PropertyGroup>
+      <TypedXamlDesignTimeTargetFramework>$(TargetFramework)</TypedXamlDesignTimeTargetFramework>
+      <TypedXamlDesignTimeTargetFrameworks>$([System.String]::Copy('$(TargetFrameworks)').Replace(';', ','))</TypedXamlDesignTimeTargetFrameworks>
+    </PropertyGroup>
+    <ItemGroup>
+      <CompilerVisibleProperty Include="TypedXamlDesignTimeTargetFramework;TypedXamlDesignTimeTargetFrameworks" />
+      <_WxsgNativeDesignTimeOriginal Include="@(_WxsgNativeDesignTimePage);@(_WxsgNativeDesignTimeApplication);@(_WxsgNativeDesignTimeResourceDictionary)" />
+      <CompilerVisibleItemMetadata Include="_TypedXamlResourceContext" MetadataName="TargetPath" Condition="'@(_TypedXamlResourceContext)' != ''" />
+    </ItemGroup>
+    <!-- The SDK otherwise writes design-time flags over the normal build's editorconfig. -->
+    <PropertyGroup Condition="'@(_WxsgNativeDesignTimeOriginal)' != '' or '@(_WxsgNativeDesignTimeAdditionalFile)' != ''">
       <_WxsgNativeDesignTimeOriginalIntermediateOutputPath>$(IntermediateOutputPath)</_WxsgNativeDesignTimeOriginalIntermediateOutputPath>
       <_WxsgNativeDesignTimeOutputRoot>$([MSBuild]::EnsureTrailingSlash('$(IntermediateOutputPath)'))wxsg/design-time/</_WxsgNativeDesignTimeOutputRoot>
       <_WxsgNativeDesignTimeEditorConfigFile>$(_WxsgNativeDesignTimeOutputRoot)$(MSBuildProjectName).GeneratedMSBuildEditorConfig.editorconfig</_WxsgNativeDesignTimeEditorConfigFile>
       <GeneratedMSBuildEditorConfigFile>$(_WxsgNativeDesignTimeEditorConfigFile)</GeneratedMSBuildEditorConfigFile>
     </PropertyGroup>
-    <Error Code="WXSG0307"
-           Condition="'$(GeneratedMSBuildEditorConfigFile)' != '$(_WxsgNativeDesignTimeEditorConfigFile)'"
+    <Error Code="TX0307"
+           Condition="('@(_WxsgNativeDesignTimeOriginal)' != '' or '@(_WxsgNativeDesignTimeAdditionalFile)' != '') and '$(GeneratedMSBuildEditorConfigFile)' != '$(_WxsgNativeDesignTimeEditorConfigFile)'"
            Text="Native WPF design-time compilation must isolate its generated editorconfig. Remove the read-only GeneratedMSBuildEditorConfigFile override." />
-    <MakeDir Directories="$(_WxsgNativeDesignTimeOutputRoot)" />
-    <XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml Pages="@(Page)" Applications="@(ApplicationDefinition)"
-        DefaultCompile="$(WpfXsgDefaultCompile)" ProjectDirectory="$(MSBuildProjectDirectory)"
-        IntermediateDirectory="$(IntermediateOutputPath)" AssemblyName="$(AssemblyName)"
-        NativeConstruction="true" WriteManifest="false">
-      <Output TaskParameter="SelectedPages" ItemName="_WxsgNativeDesignTimePage" />
-      <Output TaskParameter="SelectedResourceDictionaries" ItemName="_WxsgNativeDesignTimeResourceDictionary" />
-      <Output TaskParameter="SelectedApplications" ItemName="_WxsgNativeDesignTimeApplication" />
-    </XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml>
+    <MakeDir Condition="'@(_WxsgNativeDesignTimeOriginal)' != '' or '@(_WxsgNativeDesignTimeAdditionalFile)' != ''"
+             Directories="$(_WxsgNativeDesignTimeOutputRoot)" />
     <ItemGroup>
-      <_WxsgNativeDesignTimeOriginal Include="@(_WxsgNativeDesignTimePage);@(_WxsgNativeDesignTimeApplication);@(_WxsgNativeDesignTimeResourceDictionary)" />
-      <AdditionalFiles Remove="@(_WxsgNativeDesignTimeOriginal)" />
+      <!-- Editor context resources stay in the stock markup build. -->
+      <AdditionalFiles Include="@(_WxsgNativeDesignTimeAdditionalFile)" />
+      <AdditionalFiles Remove="@(_WxsgNativeDesignTimeOriginal)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
       <AdditionalFiles Include="@(_WxsgNativeDesignTimePage)">
         <SourceItemGroup>WxsgNativePage</SourceItemGroup>
         <TargetPath>%(_WxsgNativeDesignTimePage.TargetPath)</TargetPath>
@@ -179,6 +229,21 @@
       <ApplicationDefinition Remove="@(_WxsgNativeDesignTimeApplication)" />
     </ItemGroup>
   </Target>
+  <!-- Use the resolved implementation paths from the normal design-time Compile target.
+       Markup-only and standalone editorconfig requests need no reference resolution. -->
+  <Target Name="_TypedXamlCollectEditorResourceCatalog" BeforeTargets="GenerateMSBuildEditorConfigFileCore"
+          Condition="'$(DesignTimeBuild)' == 'true' and '$(SkipCompilerExecution)' == 'true' and
+                     '@(_WxsgNativeDesignTimeOriginal)' != '' and '@(ReferencePath->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference'))' != ''">
+    <XamlToCSharpGenerator.Build.Tasks.WxsgCollectEditorResourceCatalog
+        ProjectReferences="@(ReferencePath->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference'))"
+        ResolvedAssemblies="@(ReferencePath)" Satellites="@(ReferenceSatellitePaths);@(ReferenceCopyLocalPaths)">
+      <Output TaskParameter="Catalog" PropertyName="_TypedXamlDesignTimeResourceCatalog" />
+    </XamlToCSharpGenerator.Build.Tasks.WxsgCollectEditorResourceCatalog>
+    <ItemGroup Condition="'$(_TypedXamlDesignTimeResourceCatalog)' != ''">
+      <CompilerVisibleProperty Include="_TypedXamlDesignTimeResourceCatalog" />
+    </ItemGroup>
+  </Target>
+
   <!-- Retain the SDK target/task and its real VS HostObject registration. Only
        stock markup's output/cache directory changes; references and Csc keep the
        original intermediate directory. SDK ContinueOnError still permits restore;
@@ -186,25 +251,25 @@
   <Target Name="_WxsgScopeNativeDesignTimeMarkupOutput"
           BeforeTargets="MarkupCompilePass1"
           DependsOnTargets="_WxsgSelectNativeDesignTimeXaml"
-          Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' == 'true' and '$(SkipCompilerExecution)' == 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
-    <Error Code="WXSG0307"
-           Condition="'$(_WxsgNativeDesignTimeOriginalIntermediateOutputPath)' == '' or '$(_WxsgNativeDesignTimeOutputRoot)' == ''"
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' == 'true' and '$(SkipCompilerExecution)' == 'true' and '$(_TargetAssemblyProjectName)' == ''">
+    <Error Code="TX0307"
+           Condition="'@(_WxsgNativeDesignTimeOriginal)' != '' and ('$(_WxsgNativeDesignTimeOriginalIntermediateOutputPath)' == '' or '$(_WxsgNativeDesignTimeOutputRoot)' == '')"
            Text="Native WPF design-time markup requires the captured original intermediate path and design-time output root. Ensure matching native targets are imported together." />
-    <PropertyGroup>
+    <PropertyGroup Condition="'@(_WxsgNativeDesignTimeOriginal)' != ''">
       <_WxsgNativeDesignTimeMarkupOutputPath>$(_WxsgNativeDesignTimeOutputRoot)markup/</_WxsgNativeDesignTimeMarkupOutputPath>
       <IntermediateOutputPath>$(_WxsgNativeDesignTimeMarkupOutputPath)</IntermediateOutputPath>
       <_WxsgNativeDesignTimeMarkupOutputScoped>true</_WxsgNativeDesignTimeMarkupOutputScoped>
     </PropertyGroup>
-    <Error Code="WXSG0307"
-           Condition="'$(IntermediateOutputPath)' != '$(_WxsgNativeDesignTimeMarkupOutputPath)'"
+    <Error Code="TX0307"
+           Condition="'@(_WxsgNativeDesignTimeOriginal)' != '' and '$(IntermediateOutputPath)' != '$(_WxsgNativeDesignTimeMarkupOutputPath)'"
            Text="Native WPF design-time markup must isolate its cache and generated files. Remove the read-only IntermediateOutputPath override." />
-    <MakeDir Directories="$(_WxsgNativeDesignTimeMarkupOutputPath)" />
+    <MakeDir Condition="'@(_WxsgNativeDesignTimeOriginal)' != ''" Directories="$(_WxsgNativeDesignTimeMarkupOutputPath)" />
   </Target>
 
   <Target Name="_WxsgRestoreNativeDesignTimeMarkupOutput"
           AfterTargets="MarkupCompilePass1;DesignTimeMarkupCompilation"
-          Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' == 'true' and '$(SkipCompilerExecution)' == 'true' and '$(_WxsgNativeDesignTimeMarkupOutputScoped)' == 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
-    <Error Code="WXSG0307"
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' == 'true' and '$(SkipCompilerExecution)' == 'true' and '$(_WxsgNativeDesignTimeMarkupOutputScoped)' == 'true' and '$(_TargetAssemblyProjectName)' == ''">
+    <Error Code="TX0307"
            Condition="'$(_WxsgNativeDesignTimeOriginalIntermediateOutputPath)' == ''"
            Text="Native WPF design-time markup cannot restore an empty original intermediate path. Ensure matching native targets are imported together." />
     <PropertyGroup>
@@ -212,7 +277,8 @@
       <_WxsgNativeDesignTimeMarkupOutputScoped>false</_WxsgNativeDesignTimeMarkupOutputScoped>
     </PropertyGroup>
   </Target>
-  <Target Name="_WxsgSelectNativeXaml" BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun;MarkupCompilePass1" Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+  <Target Name="_WxsgSelectNativeXaml"
+          DependsOnTargets="_TypedXamlAcquireIntermediateLease" BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun;MarkupCompilePass1" Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <!-- Empty is meaningful: normal WPF may generate an unversioned component URI.
          Materializing C# assembly attributes early must not change that identity. -->
     <PropertyGroup Condition="'$(_WxsgNativeMarkupIdentityCaptured)' != 'true'">
@@ -220,13 +286,14 @@
       <_WxsgNativeMarkupIdentityCaptured>true</_WxsgNativeMarkupIdentityCaptured>
     </PropertyGroup>
     <XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml Pages="@(Page)" Applications="@(ApplicationDefinition)"
-        DefaultCompile="$(WpfXsgDefaultCompile)" ProjectDirectory="$(MSBuildProjectDirectory)" IntermediateDirectory="$(IntermediateOutputPath)"
+        DefaultCompile="$(TypedXamlDefaultCompile)" ProjectDirectory="$(MSBuildProjectDirectory)" IntermediateDirectory="$(IntermediateOutputPath)"
         AssemblyName="$(AssemblyName)" NativeConstruction="true"
         ManifestFile="$(IntermediateOutputPath)wxsg/native.selection.inputs" WriteManifest="true">
       <Output TaskParameter="SelectedPages" ItemName="_WxsgNativeSelectedPage" />
       <Output TaskParameter="SelectedResourceDictionaries" ItemName="_WxsgNativeSelectedResourceDictionary" />
       <Output TaskParameter="SelectedApplications" ItemName="_WxsgNativeSelectedApplication" />
       <Output TaskParameter="NativePages" ItemName="_WxsgNativeContextPage" />
+      <Output TaskParameter="ClasslessPages" ItemName="_WxsgNativeContextPage" />
       <Output TaskParameter="NativeApplications" ItemName="_WxsgNativeContextApplication" />
       <Output TaskParameter="SelectionChanged" PropertyName="_WxsgNativeSelectionChanged" />
     </XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml>
@@ -255,14 +322,17 @@
   <Target Name="_WxsgPrepareNativeXamlCSharp"
           BeforeTargets="MarkupCompilePass1"
           DependsOnTargets="_WxsgSelectNativeXaml;_WxsgEnsureLangVersion9;ResolveReferences;FindReferenceAssembliesForReferences;GenerateGlobalUsings;GenerateAssemblyInfo;GenerateTargetFrameworkMonikerAttribute;GenerateMSBuildEditorConfigFile"
-          Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <XamlToCSharpGenerator.Build.Tasks.WxsgPrepareNativeXaml
 
         Pages="@(_WxsgNativeOriginal)" ContextPages="@(_WxsgNativeCompilationContext)" Sources="@(Compile)" References="@(ReferencePathWithRefAssemblies)"
+        ResourceProjectReferences="@(ReferencePath->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference'))"
+        ResourceAssemblyCandidates="@(ReferencePath)" ResourceSatelliteReferences="@(ReferenceSatellitePaths);@(ReferenceCopyLocalPaths)"
         Analyzers="@(Analyzer)" AdditionalFiles="@(AdditionalFiles)" AnalyzerConfigs="@(EditorConfigFiles)"
         CompilerAssembly="$(_WxsgNativeCompilerAssembly)" ProjectDirectory="$(MSBuildProjectDirectory)"
-        ReadyToRunCompilerAssembly="$(_WxsgNativeReadyToRunCompilerAssembly)" ReadyToRun="$(WpfXsgNativeReadyToRun)" DotNetHostPath="$(DotNetHostPath)"
+        ReadyToRunCompilerAssembly="$(_WxsgNativeReadyToRunCompilerAssembly)" ReadyToRun="$(TypedXamlNativeReadyToRun)" DotNetHostPath="$(DotNetHostPath)"
         IntermediateDirectory="$(IntermediateOutputPath)" AssemblyName="$(AssemblyName)" ProjectName="$(MSBuildProjectName)"
+        TimeoutSeconds="$(TypedXamlNativeTimeoutSeconds)" ValidateResourceKeys="$(TypedXamlValidateResourceKeys)"
         LangVersion="$(LangVersion)" DefineConstants="$(DefineConstants)" Nullable="$(Nullable)"
         AllowUnsafeBlocks="$(AllowUnsafeBlocks)" CheckForOverflowUnderflow="$(CheckForOverflowUnderflow)"
         PlatformTarget="$(PlatformTarget)" OutputType="$(OutputType)"
@@ -290,7 +360,7 @@
     </ItemGroup>
   </Target>
   <Target Name="_WxsgRecordNativeAssemblyInfoVersion" AfterTargets="GenerateAssemblyInfo"
-          Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgBackend)' == 'Native' and '$(_WxsgNativeMarkupIdentityCaptured)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(_WxsgNativeMarkupIdentityCaptured)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <PropertyGroup>
       <_WxsgNativeComputedAssemblyVersion>$(AssemblyVersion)</_WxsgNativeComputedAssemblyVersion>
       <_WxsgNativeAssemblyInfoVersionRecorded>true</_WxsgNativeAssemblyInfoVersionRecorded>
@@ -301,7 +371,7 @@
        Restore SDK-computed properties for later compilation/packing, preserving authored versions. -->
   <Target Name="_WxsgUseOriginalNativeMarkupVersion" BeforeTargets="MarkupCompilePass1"
           DependsOnTargets="_WxsgPrepareNativeXamlCSharp"
-          Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <PropertyGroup Condition="'$(_WxsgNativeAssemblyInfoVersionRecorded)' == 'true' and '$(AssemblyVersion)' == '$(_WxsgNativeComputedAssemblyVersion)' and '$(AssemblyVersion)' != '$(_WxsgNativeMarkupAssemblyVersion)'">
       <_WxsgNativeVersionAfterPass1>$(AssemblyVersion)</_WxsgNativeVersionAfterPass1>
       <AssemblyVersion>$(_WxsgNativeMarkupAssemblyVersion)</AssemblyVersion>
@@ -310,7 +380,7 @@
   </Target>
 
   <Target Name="_WxsgRestoreNativeAssemblyInfoVersion" AfterTargets="MarkupCompilePass1"
-          Condition="'$(WpfXsgEnabled)' == 'true' and '$(WpfXsgBackend)' == 'Native' and '$(_WxsgNativeMarkupVersionApplied)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and !$(MSBuildProjectName.Contains('_wpftmp'))">
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(_WxsgNativeMarkupVersionApplied)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <PropertyGroup>
       <AssemblyVersion Condition="'$(AssemblyVersion)' == '$(_WxsgNativeMarkupAssemblyVersion)'">$(_WxsgNativeVersionAfterPass1)</AssemblyVersion>
       <_WxsgNativeMarkupVersionApplied>false</_WxsgNativeMarkupVersionApplied>

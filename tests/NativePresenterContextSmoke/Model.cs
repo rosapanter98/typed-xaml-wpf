@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Windows.Markup;
 
 [assembly: XmlnsPrefix("clr-namespace:Wxsg.NativePresenterContextSmoke", "local")]
-[assembly: XmlnsPrefix("urn:wxsg", "wx")]
+[assembly: XmlnsPrefix("urn:typed-xaml", "wx")]
 [assembly: XmlnsDefinition("http://schemas.microsoft.com/winfx/2006/xaml/presentation", "Wxsg.NativePresenterContextSmoke")]
 
 namespace Wxsg.NativePresenterContextSmoke;

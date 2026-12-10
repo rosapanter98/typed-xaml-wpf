@@ -1,0 +1,309 @@
+# Typed XAML diagnostics
+
+Typed XAML 0.1 used the WXSG prefix for its own diagnostics. Use the same
+four-digit suffix with `TX` in 0.2. Diagnostics produced by stock WPF, Roslyn,
+and other analyzers keep their original IDs.
+
+## Shared compiler diagnostics
+
+Typed XAML reports diagnostics from its shared compiler under the `TX` prefix.
+Use the new IDs in Roslyn severity settings and suppressions.
+
+| Previous IDs | Typed XAML IDs | Area |
+| --- | --- | --- |
+| AXSG0001–AXSG0004 | TX0801–TX0804 | XML and XAML directives |
+| AXSG0100–AXSG0120 | TX0810–TX0830 | Type, member, binding, and conditional resolution |
+| AXSG0200–AXSG0201 | TX0840–TX0841 | Code emission and compiler input reads |
+| AXSG0300–AXSG0306 | TX0850–TX0856 | Styles and control themes |
+| AXSG0400–AXSG0404 | TX0860–TX0864 | Include resolution |
+| AXSG0500–AXSG0506 | TX0870–TX0876 | Template checks |
+| AXSG0600–AXSG0601 | TX0880–TX0881 | Routed events and generated URI registration |
+| AXSG0700–AXSG0701 | TX0890–TX0891 | Hot Reload fallback and duplicate generated sources |
+| AXSG0800–AXSG0801 | TX0894–TX0895 | Compiler metrics |
+| AXSG0900–AXSG0933 | TX0900–TX0933 | Project configuration and transform rules |
+| AXSG9000 | TX0999 | Internal compiler error |
+
+For example, `TX0801` reports malformed XML at the authored XAML location.
+`TX0841` reports an unreadable compiler input. `TX0916` identifies invalid
+configuration JSON.
+
+## XAML types and members
+
+### TX0001
+
+Use x:Code only in a file with a class-backed root. Move code for classless markup to a C# type.
+
+### TX0101
+
+Typed XAML could not resolve a XAML type. Check the element name, namespace mapping, and assembly reference.
+
+### TX0102
+
+The XAML type has no matching property or event. Check the member name and its owner, particularly for attached members.
+
+### TX0103
+
+The event handler could not be used. Check its name and signature against the event delegate and ensure it is available on the code-behind class.
+
+### TX0200
+
+A declared data or row type could not be resolved. Check the CLR type name and namespace mapping. See [namespace declarations](SimpleXaml.md#share-namespace-declarations).
+
+### TX0204
+
+Typed XAML could not resolve a type used as a value. Check the type name and its namespace mapping.
+
+### TX0205
+
+A markup extension name matched more than one candidate. Use an explicit namespace prefix and an unambiguous extension type name.
+
+### TX0216
+
+An x:Static reference could not be resolved or used. Check the qualified type and accessible static field, property, or enum member.
+
+### TX0217
+
+A runtime name could not be used. Check the reported name, its syntax, and other names in the same XAML namescope.
+
+## Bindings and expressions
+
+### TX0201
+
+Typed XAML could not compile a reactive expression. Check the syntax, source members, and supported operations. See [display expressions](SimpleXaml.md#put-small-display-expressions-in-xaml).
+
+### TX0202
+
+A binding or related markup extension has invalid options or arguments. Check the argument names and values shown in the diagnostic.
+
+### TX0210
+
+An ordinary `Binding` path does not match its declared source type. TX0210 is a warning from the optional `TypedXamlValidateBindings` check. In Native builds and editor analysis, simple markup paths highlight the missing member when its location can be verified. WPF still compiles the page and resolves the binding at runtime. Correct the property path or its declared source type. See [build-time binding checks](SimpleXaml.md#check-the-same-binding-at-build-time).
+
+### TX0211
+
+Typed binding-path validation requires a C# project with build analyzers enabled. Enable build analyzers or disable TypedXamlValidateBindings.
+
+### TX0215
+
+A compiled binding could not be generated. Check the path, source type, binding mode, and target property in the diagnostic. See [compiled bindings](SimpleXaml.md#check-the-same-binding-at-build-time).
+
+For a supported attribute path with a unique compiler-verified replacement,
+the optional [Visual Studio Quick Actions extension](Migration.md#convert-a-binding-from-visual-studio) can correct the misspelled property.
+
+## Values, resources, and templates
+
+### TX0212
+
+A property TypeConverter could not convert a literal. Check that the value uses a format the converter accepts.
+
+### TX0213
+
+A WPF resource key could not be used. Check the key's syntax or type and the resource declaration identified in the message.
+
+### TX0214
+
+The generated template cannot apply the specified property element. Check whether the element belongs to the template body or a template property supported by the selected backend.
+
+### TX0218
+
+Native preparation rejected the XAML construct or could not preserve its ownership. The diagnostic identifies the unsupported target, directive, or markup shape.
+
+### TX0219
+
+The first member of a simple `ElementName` or `RelativeSource Self` path
+could not be found on the known WPF element. Check its spelling and the
+binding source. This advisory is part of `TypedXamlValidateBindings`.
+
+### TX0220
+
+Typed XAML could not assign inline text to this target. Use a scalar property element when the text belongs to a specific property.
+
+### TX0221
+
+The property cannot receive the scalar object value as written. Check that the property is writable and that the supplied type is assignable.
+
+### TX0222
+
+The property or event cannot be accessed as written. Check the member's accessibility and owner.
+
+### TX0223
+
+The dependency-property assignment cannot be generated. Check the dependency property, its target, and whether the supplied value can be applied.
+
+### TX0224
+
+A stock WPF target such as `TextBox.Text` binds TwoWay by default, but the
+ordinary binding has a read-only source. Use `Mode=OneWay` for display or
+provide a public setter for editing. This advisory is part of
+`TypedXamlValidateBindings`.
+
+### TX0225
+
+The authored `CommandParameter` has a type the bound generic command cannot
+accept. Compare the parameter's binding or value with the argument type on
+the CommunityToolkit relay interface, Prism `DelegateCommand<T>`, or ReactiveUI
+`ReactiveCommand<TParam, TResult>`. For an object-valued WPF command parameter,
+an untyped XAML literal is a string.
+
+### TX0226
+
+Native could not lower StackPanel spacing. Use one `tx:Spacing` or
+`tx:StackPanel.Spacing` attribute with a finite nonnegative length on a WPF
+StackPanel. For a positive gap, use a literal orientation and supported numeric
+margins on children that receive the gap. Use stock WPF margins for dynamic
+values or layouts that depend on runtime state.
+
+### TX0227
+
+Native `{tx:Resource Key}` requires one literal string key. Check the nearest XAML resources, merged dictionaries, and application resources for the exact spelling. If the key exists, use a resource whose value can be assigned to the target property. Use WPF's `StaticResource` for nested markup or keys supplied by another extension.
+
+For a directly applied WPF style, the style's `TargetType` must accept the
+control. For `Style.BasedOn`, the base style must accept the derived style's
+target type. When assigning the stock `Control.Template` property, a
+`ControlTemplate` with a known explicit target must accept the receiving
+control. For a direct `Template` setter in a stock style, the style and
+template target types must have a compatible control type in common.
+Native reports these mismatches when the targets and lookup can be resolved.
+
+### TX0228
+
+Native preparation could not verify a resource key or its value type. It checks supported string keys, value types, and literal merges from the BAML packaged in a resolved project reference. Edits to the source take effect after that reference is rebuilt. Unrecognized BAML layouts and runtime-provided value types remain unverified. It defers dictionaries with unavailable build evidence, including packaged dependencies, custom `ResourceDictionary` instances, and resources supplied by a markup extension or application code. The prepared markup uses WPF's `StaticResource`; verify that WPF can resolve and assign the resource in the running application.
+
+### TX0229
+
+The compiled view declares or uses the 0.1 Typed XAML namespace. Change its
+`xmlns` declaration or assembly `XmlnsPrefix` mapping to `urn:typed-xaml`.
+Use an explicit `Mode=OneWay` where the old default direction matters.
+
+### TX0230
+
+A selector's `DisplayMemberPath` or `SelectedValuePath` contains a member
+that could not be read on the known item type of its `ItemsSource`. Check
+the property names along that path. This advisory is part of
+`TypedXamlValidateBindings`.
+
+### TX0231
+
+Two available dictionaries contribute distinct declarations of the same literal
+string key to one merge. The message identifies both declarations. Check that
+the higher-priority declaration is the intended override.
+
+### TX0232
+
+A stock resource dictionary contains two explicit declarations of the same
+literal string key. Rename or remove one declaration. String keys are
+case-sensitive.
+
+## Build configuration and Native preparation
+
+### TX0300
+
+XAML selection failed. Check the reported project option or item metadata, XML, and Link or TargetPath value.
+
+### TX0301
+
+An explicit selection requires a supported class-backed XAML item. Set x:Class where appropriate or remove the item selection. Native supports classless ResourceDictionary pages.
+
+### TX0302
+
+The build found a retired project property or item setting. Use
+`TypedXamlEnabled` and `TypedXamlBackend` for backend configuration.
+Replace legacy parser properties with their `TypedXaml*` names. Use
+`TypedXamlCompile` on `Page` and `ApplicationDefinition` items.
+
+### TX0303
+
+A stock WPF Application StartupUri points at a view selected for SourceGen. Select the Application as well or construct the view by type.
+
+### TX0304
+
+The backend or build configuration cannot support the requested compilation. Verify the selected backend, project language, and the Native compiler installation if the message reports a missing host.
+
+### TX0305
+
+WPF did not produce the BAML expected by SourceGen. Check preceding markup errors and the item's build action.
+
+### TX0306
+
+The Native host or its output management failed. Check the message for manifest ownership, compiler loading, cancellation, or cleanup details. See [Native publication](NativePublication.md).
+
+### TX0307
+
+Native design-time output could not be isolated or restored. Check whether a global override makes IntermediateOutputPath or GeneratedMSBuildEditorConfigFile read-only.
+
+### TX0310
+
+Typed XAML could not initialize the stock WPF markup task adapter. Check the WPF SDK toolchain and the inner error.
+
+### TX0311
+
+Typed XAML could not update or restore C# diagnostic locations for generated WPF code. Inspect the inner error and the generated files under the intermediate output directory.
+
+### TX0312
+
+SourceGen could not preserve signing when it rewrote deferred WPF markup. For full signing, set `AssemblyOriginatorKeyFile` to the same RSA `.snk` private key used by the compiler. Delay-signed and public-signed projects can use a public key file. Use the Native backend for a key container, signing certificate, or enhanced strong name with a separate signature key.
+
+### TX0313
+
+The editor could not read a selected XAML document. Check that the file still exists and can be read. Typed XAML continues checking the other documents.
+
+### TX0314
+
+A Typed XAML compiler callback failed unexpectedly. The message identifies the stage and exception. When a file is shown, check that file and include the diagnostic details if reporting a compiler issue. Typed XAML continues processing other files when possible.
+
+### TX0315
+
+Typed XAML could not reserve the intermediate output directory. Wait for the
+other build or Clean to finish, or configure a separate
+`IntermediateOutputPath` for each project and target framework. If the
+diagnostic identifies another project’s publication, use the original project
+to clean its outputs or give this project a fresh intermediate directory.
+
+### TX0316
+
+SourceGen found an unfinished BAML rewrite and could not verify or clear the
+intermediate outputs for this project. Check the reported path and close any
+build that holds it open. If the directory belongs to another project, select
+a separate `IntermediateOutputPath` for this project. If the directory
+belongs to this project and its recovery record is damaged, remove its
+intermediate outputs before building again.
+
+## Runtime binding traces
+
+Generated CLR accessors and expression evaluators use WPF's data binding trace
+source. Build with the `TRACE` compilation symbol and enable the desired trace
+level. The message includes the authored XAML file, line, and column.
+
+When Typed XAML emits a stock WPF path, WPF reports runtime failures for that
+path. This includes simple typed `ElementName` and `RelativeSource` paths and
+the source path for ancestor visibility.
+
+### TX0401
+
+A reactive expression could not read a required source or produce a target value.
+Missing sources such as an unset DataContext are logged at Verbose. An
+incompatible source, a null dereference, an unchecked nullable read, or a
+supported indexing, cast, arithmetic, or formatting exception produces a Warning.
+Formatting includes the expression converter's conversion to text.
+WPF receives `DependencyProperty.UnsetValue` and uses the configured
+`FallbackValue` or its property default. An expression that evaluates to
+`null` still follows WPF's null and formatting rules.
+Cancellation and unexpected exceptions propagate.
+
+### TX0402
+
+A generated CLR getter received an incompatible source type or failed while
+reading its value. This includes the getters WPF uses to watch for changes
+to a reactive expression's inputs. The Warning names the member and failure
+type. WPF handles
+the original getter exception, including async reads and fallback. Cancellation
+and unexpected getter exceptions also reach WPF, and setters use WPF's validation
+rules.
+
+### TX0403
+
+A `tx:Async` result binding saw a faulted task or failed to convert a completed
+result. The warning includes the XAML location, and WPF uses the configured
+`FallbackValue` or the target property's default. The application still owns
+observing and handling the faulted task. A status binding can display
+`Faulted` as a task state.

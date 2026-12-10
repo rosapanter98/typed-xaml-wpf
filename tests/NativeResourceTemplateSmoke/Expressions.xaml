@@ -5,7 +5,7 @@
       <ProgressBar x:Name="Progress" Value="{wx:Expression 'Count + 1', FallbackValue=0}" />
       <TextBlock x:Name="Caption"
                  Text="{wx:Expression 'Name ?? &quot;Unnamed&quot;', FallbackValue='no model'}"
-                 Tag="{wx:Bind Name}" />
+                 Tag="{wx:Bind Name, Mode=OneWay}" />
     </StackPanel>
   </DataTemplate>
   <DataTemplate x:Key="OtherExpressions" DataType="{x:Type local:OtherModel}" x:DataType="local:OtherModel">

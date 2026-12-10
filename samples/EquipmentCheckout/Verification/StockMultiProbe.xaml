@@ -1,7 +1,7 @@
 <UserControl x:Class="EquipmentCheckout.Verification.StockMultiProbe"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:tx="urn:wxsg">
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification">
   <UserControl.Resources>
     <local:CheckoutSummaryConverter x:Key="SummaryConverter" />
   </UserControl.Resources>

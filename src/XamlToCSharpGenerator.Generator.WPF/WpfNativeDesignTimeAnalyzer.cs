@@ -1,10 +1,15 @@
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Compiler;
 using XamlToCSharpGenerator.Core.Configuration;
-using XamlToCSharpGenerator.Core.Diagnostics;
+using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Diagnostics;
@@ -19,59 +24,197 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
 {
     /// <inheritdoc />
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
-        DiagnosticCatalog.GetKnownDescriptors().AddRange(WpfDiagnosticCatalog.GetKnownDescriptors());
+        WpfDiagnosticCatalog.GetMappedSharedDescriptors().AddRange(WpfDiagnosticCatalog.GetKnownDescriptors());
 
     /// <inheritdoc />
     public override void Initialize(AnalysisContext context)
     {
         context.EnableConcurrentExecution();
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.Analyze | GeneratedCodeAnalysisFlags.ReportDiagnostics);
-        context.RegisterCompilationAction(Analyze);
+        context.RegisterCompilationStartAction(static compilation => RegisterXamlAnalysis(compilation));
     }
 
-    private static void Analyze(CompilationAnalysisContext context)
+    private static void RegisterXamlAnalysis(CompilationStartAnalysisContext context)
     {
-        var provider = context.Options.AnalyzerConfigOptionsProvider;
-        if (!WpfNativeDesignTimeSupport.IsEnabled(provider.GlobalOptions)) return;
-        var options = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(context.Compilation, provider,
-            context.Options.AdditionalFiles, out var issues, context.CancellationToken);
-        if (issues.Any(issue => issue.Severity == XamlSourceGenConfigurationIssueSeverity.Error)) return;
-        var declarations = new WpfNativeDesignTimeCompiler();
-        var bindings = new WpfNativeBindingCompiler();
-        var validatePaths = WpfNativeDesignTimeSupport.IsTrue(provider.GlobalOptions, "WpfXsgValidateBindings");
+        var snapshotGate = new object();
+        var initialized = false;
+        AnalysisSnapshot? snapshot = null;
+        Diagnostic? setupFailure = null;
+
+        context.RegisterAdditionalFileAction(analysis =>
+        {
+            var file = analysis.AdditionalFile;
+            if (!file.Path.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase)) return;
+            var prepared = GetSnapshot(analysis);
+            if (prepared is null || !prepared.Files.TryGetValue(file, out var fileSnapshot)) return;
+
+            if (fileSnapshot.Failure is { } failure)
+                analysis.ReportDiagnostic(failure);
+            else if (fileSnapshot.Input is { } input)
+                WpfCompilerCallback.Run("analyzing Native design-time XAML", analysis.CancellationToken,
+                    analysis.ReportDiagnostic, () => AnalyzeInput(analysis, prepared, input), file.Path);
+        });
+        context.RegisterCompilationEndAction(analysis =>
+        {
+            if (setupFailure is { } failure)
+                analysis.ReportDiagnostic(failure);
+        });
+
+        AnalysisSnapshot? GetSnapshot(AdditionalFileAnalysisContext analysis)
+        {
+            var cancellationToken = analysis.CancellationToken;
+            lock (snapshotGate)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (initialized) return snapshot;
+
+                AnalysisSnapshot? prepared = null;
+                Diagnostic? failure = null;
+                WpfCompilerCallback.Run("setting up Native design-time analysis", cancellationToken,
+                    diagnostic => failure = diagnostic,
+                    () => prepared = PrepareSnapshot(analysis.Compilation, analysis.Options, cancellationToken));
+                cancellationToken.ThrowIfCancellationRequested();
+                snapshot = prepared;
+                setupFailure = failure;
+                initialized = true;
+                return snapshot;
+            }
+        }
+    }
+
+    private static AnalysisSnapshot? PrepareSnapshot(Compilation compilation, AnalyzerOptions analyzerOptions,
+        CancellationToken cancellationToken)
+    {
+        var provider = analyzerOptions.AnalyzerConfigOptionsProvider;
+        if (!WpfNativeDesignTimeSupport.IsEnabled(provider.GlobalOptions)) return null;
+        var options = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, provider,
+            analyzerOptions.AdditionalFiles, WpfFrameworkProfile.Instance, out var issues, cancellationToken);
+        if (issues.Any(issue => issue.Severity == XamlSourceGenConfigurationIssueSeverity.Error)) return null;
+
+        var validatePaths = WpfNativeDesignTimeSupport.IsTrue(provider.GlobalOptions, "TypedXamlValidateBindings");
         var profile = WpfFrameworkProfile.Instance;
-        var settings = profile.BuildParserSettings(context.Compilation, options);
+        var settings = profile.BuildParserSettings(compilation, options);
         var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
             settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
-        foreach (var input in WpfNativeDesignTimeSupport.GetInputs(context.Options.AdditionalFiles, provider, context.CancellationToken))
+        var files = new ConditionalWeakTable<AdditionalText, FileSnapshot>();
+        var documents = new Dictionary<string, XamlDocumentModel>(StringComparer.OrdinalIgnoreCase);
+        foreach (var input in WpfNativeDesignTimeSupport.GetInputs(analyzerOptions.AdditionalFiles, provider,
+                     cancellationToken, (file, diagnostic) => files.GetValue(file, _ => new FileSnapshot(null, diagnostic)),
+                     includeResourceContext: true))
         {
-            if (input.NamespaceOnly)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!input.ContextOnly)
+                files.GetValue(input.File, _ => new FileSnapshot(input, null));
+            try
             {
-                var dictionary = bindings.PrepareResourceDictionary(input.Input, context.Compilation, options, context.CancellationToken);
-                foreach (var diagnostic in dictionary.Diagnostics)
-                    context.ReportDiagnostic(WpfNativeDesignTimeSupport.CreateDiagnostic(diagnostic, input.File.Path, input.Text));
-                if (dictionary.Success && validatePaths)
-                {
-                    var dictionaryParsed = parser.Parse(input.Input);
-                    if (dictionaryParsed.Document is { IsValid: true } dictionaryDocument)
-                        foreach (var diagnostic in WpfSemanticBinder.ValidateResourceDictionaryBindingPaths(
-                                     dictionaryDocument, context.Compilation, context.CancellationToken))
-                            context.ReportDiagnostic(WpfNativeDesignTimeSupport.CreateDiagnostic(diagnostic, input.File.Path, input.Text));
-                }
-                continue;
+                if (parser.Parse(input.Input).Document is { } document)
+                    documents.Add(input.Input.FilePath, document);
             }
-            var declaration = declarations.Prepare(input.Input, context.Compilation, options, context.CancellationToken);
-            foreach (var diagnostic in declaration.Diagnostics)
-                context.ReportDiagnostic(WpfNativeDesignTimeSupport.CreateDiagnostic(diagnostic, input.File.Path, input.Text));
-            if (!declaration.Success) continue;
-            var result = bindings.Prepare(input.Input, context.Compilation, options, context.CancellationToken);
-            foreach (var diagnostic in result.Diagnostics.Except(declaration.Diagnostics))
-                context.ReportDiagnostic(WpfNativeDesignTimeSupport.CreateDiagnostic(diagnostic, input.File.Path, input.Text));
-            if (!validatePaths || !result.Success) continue;
-            var parsed = parser.Parse(input.Input);
-            if (parsed.Document is not { IsValid: true, IsClassBacked: true } document) continue;
-            foreach (var diagnostic in WpfSemanticBinder.ValidateNativeBindingPaths(document, context.Compilation, context.CancellationToken))
-                context.ReportDiagnostic(WpfNativeDesignTimeSupport.CreateDiagnostic(diagnostic, input.File.Path, input.Text));
+            catch (Exception error) when (WpfCompilerCallback.IsRecoverable(error))
+            {
+                // Selected inputs report their own parse errors when prepared below.
+                cancellationToken.ThrowIfCancellationRequested();
+            }
         }
+
+        var referenced = ReadReferencedResources(compilation, parser, provider.GlobalOptions, cancellationToken);
+        var bindings = new WpfNativeBindingCompiler(useBatchedValidation: true, documents.Values.ToImmutableArray(), referenced);
+        return new AnalysisSnapshot(files, documents, bindings, options, validatePaths);
+    }
+
+    private static void AnalyzeInput(AdditionalFileAnalysisContext context, AnalysisSnapshot prepared,
+        WpfNativeDesignTimeSupport.DesignTimeInput snapshot)
+    {
+        var (input, text) = (snapshot.Input, snapshot.Text);
+        if (snapshot.NamespaceOnly)
+        {
+            var dictionary = prepared.Bindings.PrepareForEditor(input, context.Compilation, prepared.Options,
+                namespaceOnly: true, cancellationToken: context.CancellationToken);
+            foreach (var diagnostic in dictionary.Diagnostics)
+                ReportBindingDiagnostic(dictionary, diagnostic);
+            if (dictionary.Success && prepared.ValidatePaths &&
+                prepared.Documents.TryGetValue(input.FilePath, out var parsedDictionary) && parsedDictionary.IsValid)
+            {
+                ReportOrdinaryBindingDiagnostics(parsedDictionary, resourceDictionary: true);
+            }
+            return;
+        }
+
+        var declaration = new WpfNativeDesignTimeCompiler().Prepare(input, context.Compilation, prepared.Options, context.CancellationToken);
+        foreach (var diagnostic in declaration.Diagnostics)
+            context.ReportDiagnostic(WpfNativeDesignTimeSupport.CreateDiagnostic(diagnostic, input.FilePath, text));
+        if (!declaration.Success) return;
+        var result = prepared.Bindings.PrepareForEditor(input, context.Compilation, prepared.Options,
+            namespaceOnly: false, cancellationToken: context.CancellationToken);
+        foreach (var diagnostic in result.Diagnostics.Except(declaration.Diagnostics))
+            ReportBindingDiagnostic(result, diagnostic);
+        if (!prepared.ValidatePaths || !result.Success) return;
+        if (!prepared.Documents.TryGetValue(input.FilePath, out var document) || !document.IsValid || !document.IsClassBacked) return;
+        ReportOrdinaryBindingDiagnostics(document, resourceDictionary: false);
+
+        void ReportOrdinaryBindingDiagnostics(XamlDocumentModel parsed, bool resourceDictionary)
+        {
+            foreach (var (diagnostic, span) in WpfSemanticBinder.ValidateNativeBindingPaths(
+                         parsed, context.Compilation, input.Text, resourceDictionary, context.CancellationToken))
+                context.ReportDiagnostic(WpfNativeDesignTimeSupport.CreateDiagnostic(diagnostic, input.FilePath, text, span));
+        }
+
+        void ReportBindingDiagnostic(WpfNativeBindingCompilation compilation, DiagnosticInfo diagnostic)
+        {
+            TextSpan? span = compilation.DiagnosticSpans.TryGetValue(diagnostic, out var authored) ? authored : null;
+            context.ReportDiagnostic(WpfNativeDesignTimeSupport.CreateDiagnostic(diagnostic, input.FilePath, text, span));
+        }
+    }
+
+    private sealed class FileSnapshot(WpfNativeDesignTimeSupport.DesignTimeInput? input, Diagnostic? failure)
+    {
+        public WpfNativeDesignTimeSupport.DesignTimeInput? Input { get; } = input;
+        public Diagnostic? Failure { get; } = failure;
+    }
+
+    private sealed class AnalysisSnapshot(ConditionalWeakTable<AdditionalText, FileSnapshot> files,
+        IReadOnlyDictionary<string, XamlDocumentModel> documents, WpfNativeBindingCompiler bindings,
+        GeneratorOptions options, bool validatePaths)
+    {
+        public ConditionalWeakTable<AdditionalText, FileSnapshot> Files { get; } = files;
+        public IReadOnlyDictionary<string, XamlDocumentModel> Documents { get; } = documents;
+        public WpfNativeBindingCompiler Bindings { get; } = bindings;
+        public GeneratorOptions Options { get; } = options;
+        public bool ValidatePaths { get; } = validatePaths;
+    }
+
+    private static ImmutableArray<WpfNativeReferencedResourceDictionary> ReadReferencedResources(
+        Compilation compilation, SimpleXamlDocumentParser parser, AnalyzerConfigOptions options,
+        CancellationToken cancellationToken)
+    {
+        if (!options.TryGetValue("build_property._TypedXamlDesignTimeResourceCatalog", out var snapshot) ||
+            string.IsNullOrWhiteSpace(snapshot))
+            return ImmutableArray<WpfNativeReferencedResourceDictionary>.Empty;
+
+        var identities = compilation.SourceModule.ReferencedAssemblySymbols
+            .GroupBy(assembly => assembly.Identity.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() == 1)
+            .ToDictionary(group => group.Single().Identity.GetDisplayName(), group => group.Key, StringComparer.OrdinalIgnoreCase);
+        var dictionaries = ImmutableArray.CreateBuilder<WpfNativeReferencedResourceDictionary>();
+        foreach (var entry in snapshot.Split(','))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var fields = entry.Split(':');
+            if (fields.Length != 4) continue;
+            try
+            {
+                string Decode(string field) => Encoding.UTF8.GetString(Convert.FromBase64String(field));
+                if (!identities.TryGetValue(Decode(fields[2]), out var assemblyName)) continue;
+                var input = new XamlFileInput(Decode(fields[0]), Decode(fields[1]), "Page", Decode(fields[3]));
+                if (parser.Parse(input).Document is { IsValid: true } dictionary)
+                    dictionaries.Add(new WpfNativeReferencedResourceDictionary(assemblyName, dictionary));
+            }
+            catch (Exception error) when (WpfCompilerCallback.IsRecoverable(error))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                // Unavailable reference metadata falls back to WPF resource resolution.
+            }
+        }
+        return dictionaries.ToImmutable();
     }
 }

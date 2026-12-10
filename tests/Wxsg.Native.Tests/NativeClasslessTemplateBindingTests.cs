@@ -168,7 +168,7 @@ public sealed class NativeClasslessTemplateBindingTests
             </DataTemplate>
             """, extraSource: WritableRowSource);
 
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Message.Contains(
             "Mode=TwoWay requires", StringComparison.Ordinal));
     }
@@ -188,7 +188,7 @@ public sealed class NativeClasslessTemplateBindingTests
             </DataTemplate>
             """, extraSource: WritableRowSource);
 
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Message.Contains(
             "Mode=OneWayToSource requires", StringComparison.Ordinal));
     }
@@ -234,7 +234,7 @@ public sealed class NativeClasslessTemplateBindingTests
         Assert.False(fixture.Result.Success);
         Assert.Empty(fixture.Result.PreparedXaml);
         Assert.Empty(fixture.Result.GeneratedSource);
-        var diagnostic = Assert.Single(fixture.Result.Diagnostics.Where(d => d.Id == "WXSG0215"));
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics.Where(d => d.Id == "TX0215"));
         Assert.Contains("Missing", diagnostic.Message, StringComparison.Ordinal);
         Assert.Equal(fixture.Input.FilePath, diagnostic.FilePath);
         var lines = fixture.Input.Text.Split('\n');
@@ -260,6 +260,21 @@ public sealed class NativeClasslessTemplateBindingTests
     }
 
     [Theory]
+    [InlineData("DataTemplate", "")]
+    [InlineData("ControlTemplate", " TargetType=\"ContentControl\"")]
+    public void Relative_source_shorthand_preserves_templated_parent_in_classless_dictionaries(string template, string options)
+    {
+        var header = $"<{template} x:Key=\"T\"{options}>";
+        const string element = "<TextBlock DataContext=\"{Binding Content}\" Text=\"";
+        var close = "\" /></" + template + ">";
+        var native = Prepare(header + element + "{Binding DataContext.Name, RelativeSource={RelativeSource TemplatedParent}}" + close);
+        var shorthand = Prepare(header + element + "{wx:TemplatedParent DataContext.Name}" + close);
+        native.AssertSuccess(0);
+        shorthand.AssertSuccess(0);
+        Assert.Equal(native.Result.PreparedXaml, shorthand.Result.PreparedXaml);
+    }
+
+    [Theory]
     [InlineData("x:DataType", "")]
     [InlineData("wxc:DataType", ", Mode=OneTime")]
     public void Non_shared_freezable_entry_uses_the_consumer_type_and_native_sharing(string annotation, string options)
@@ -280,15 +295,15 @@ public sealed class NativeClasslessTemplateBindingTests
     }
 
     [Theory]
-    [InlineData("<SolidColorBrush x:Key='Status' x:Shared='False' Color='{wx:Bind Name}' />", "WXSG0218")]
-    [InlineData("<SolidColorBrush x:Key='Status' x:Shared='True' x:DataType='local:Model' Color='{wx:Bind Name}' />", "WXSG0218")]
-    [InlineData("<TextBlock x:Key='Status' x:Shared='False' x:DataType='local:Model' Text='{wx:Bind Name}' />", "WXSG0218")]
-    [InlineData("<SolidColorBrush x:Key='Status' x:Shared='False' x:DataType='local:Missing' Color='{wx:Bind Name}' />", "WXSG0200")]
-    [InlineData("<SolidColorBrush x:Key='Status' x:Shared='False' x:DataType='local:Model' Color='{wx:Bind Missing}' />", "WXSG0215")]
-    [InlineData("<SolidColorBrush x:Key='Status' x:Shared='False' x:DataType='local:Model' Color='{wx:Bind Name, Mode=TwoWay}' />", "WXSG0215")]
-    [InlineData("<LinearGradientBrush x:Key='Status' x:Shared='False' x:DataType='local:Model'><GradientStop Color='{wx:Bind Name}' /></LinearGradientBrush>", "WXSG0218")]
-    [InlineData("<ResourceDictionary.MergedDictionaries><ResourceDictionary><SolidColorBrush x:Key='Status' x:Shared='False' x:DataType='local:Model' Color='{wx:Bind Name}' /></ResourceDictionary></ResourceDictionary.MergedDictionaries>", "WXSG0218")]
-    [InlineData("<SolidColorBrush x:Key='Status' x:Shared='False' x:DataType='' Color='{wx:Bind Name}' />", "WXSG0200")]
+    [InlineData("<SolidColorBrush x:Key='Status' x:Shared='False' Color='{wx:Bind Name}' />", "TX0218")]
+    [InlineData("<SolidColorBrush x:Key='Status' x:Shared='True' x:DataType='local:Model' Color='{wx:Bind Name}' />", "TX0218")]
+    [InlineData("<TextBlock x:Key='Status' x:Shared='False' x:DataType='local:Model' Text='{wx:Bind Name}' />", "TX0218")]
+    [InlineData("<SolidColorBrush x:Key='Status' x:Shared='False' x:DataType='local:Missing' Color='{wx:Bind Name}' />", "TX0200")]
+    [InlineData("<SolidColorBrush x:Key='Status' x:Shared='False' x:DataType='local:Model' Color='{wx:Bind Missing}' />", "TX0215")]
+    [InlineData("<SolidColorBrush x:Key='Status' x:Shared='False' x:DataType='local:Model' Color='{wx:Bind Name, Mode=TwoWay}' />", "TX0215")]
+    [InlineData("<LinearGradientBrush x:Key='Status' x:Shared='False' x:DataType='local:Model'><GradientStop Color='{wx:Bind Name}' /></LinearGradientBrush>", "TX0218")]
+    [InlineData("<ResourceDictionary.MergedDictionaries><ResourceDictionary><SolidColorBrush x:Key='Status' x:Shared='False' x:DataType='local:Model' Color='{wx:Bind Name}' /></ResourceDictionary></ResourceDictionary.MergedDictionaries>", "TX0218")]
+    [InlineData("<SolidColorBrush x:Key='Status' x:Shared='False' x:DataType='' Color='{wx:Bind Name}' />", "TX0200")]
     public void Freezable_support_does_not_open_other_deferred_scopes(string body, string diagnostic)
     {
         var fixture = Prepare(body);
@@ -331,12 +346,12 @@ public sealed class NativeClasslessTemplateBindingTests
     }
 
     [Theory]
-    [InlineData("<CollectionViewSource x:Key='Drafts' Source='{wx:Bind Name}' />", "WXSG0218")]
-    [InlineData("<CollectionViewSource x:Key='Drafts' x:DataType='' Source='{wx:Bind Name}' />", "WXSG0200")]
-    [InlineData("<CollectionViewSource x:Key='Drafts' x:Shared='False' x:DataType='local:Model' Source='{wx:Bind Name}' />", "WXSG0218")]
-    [InlineData("<CollectionViewSource x:Key='Drafts' x:DataType='local:Model' CollectionViewType='{wx:Bind Child}' />", "WXSG0218")]
-    [InlineData("<CollectionViewSource x:Key='Drafts' x:DataType='local:Model' IsLiveSortingRequested='{wx:Bind Flag, Mode=TwoWay}' />", "WXSG0215")]
-    [InlineData("<ResourceDictionary.MergedDictionaries><ResourceDictionary><CollectionViewSource x:Key='Drafts' x:DataType='local:Model' Source='{wx:Bind Name}' /></ResourceDictionary></ResourceDictionary.MergedDictionaries>", "WXSG0218")]
+    [InlineData("<CollectionViewSource x:Key='Drafts' Source='{wx:Bind Name}' />", "TX0218")]
+    [InlineData("<CollectionViewSource x:Key='Drafts' x:DataType='' Source='{wx:Bind Name}' />", "TX0200")]
+    [InlineData("<CollectionViewSource x:Key='Drafts' x:Shared='False' x:DataType='local:Model' Source='{wx:Bind Name}' />", "TX0218")]
+    [InlineData("<CollectionViewSource x:Key='Drafts' x:DataType='local:Model' CollectionViewType='{wx:Bind Child}' />", "TX0218")]
+    [InlineData("<CollectionViewSource x:Key='Drafts' x:DataType='local:Model' IsLiveSortingRequested='{wx:Bind Flag, Mode=TwoWay}' />", "TX0215")]
+    [InlineData("<ResourceDictionary.MergedDictionaries><ResourceDictionary><CollectionViewSource x:Key='Drafts' x:DataType='local:Model' Source='{wx:Bind Name}' /></ResourceDictionary></ResourceDictionary.MergedDictionaries>", "TX0218")]
     public void Shared_collection_view_entry_leaves_other_deferred_shapes_outside_the_scope(string body, string diagnostic)
         => Prepare(body).AssertFailure(diagnostic);
 
@@ -347,7 +362,7 @@ public sealed class NativeClasslessTemplateBindingTests
     {
         var schema = NativeTestSchema.Prepare("<TextBlock />", extraSource: extraSource);
         var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
-            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:wxsg\" xmlns:wxc=\"urn:wxsg:scope\">\n" + body + "\n</ResourceDictionary>";
+            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:typed-xaml\" xmlns:wxc=\"urn:typed-xaml:scope\">\n" + body + "\n</ResourceDictionary>";
         var input = new XamlFileInput("E:/TestSpace/wxsg/classless/" + target, target, "Page", text);
         var result = new WpfNativeBindingCompiler().PrepareResourceDictionary(input, schema.Compilation,
             schema.Options, TestContext.Current.CancellationToken);

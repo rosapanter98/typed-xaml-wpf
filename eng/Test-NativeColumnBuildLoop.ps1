@@ -93,8 +93,10 @@ function Native-Snapshot {
     $xml = $publication.Document
     if ($xml.DocumentElement.Name -cne 'NativeOutputs') { throw 'Invalid native publication manifest.' }
     $pages = @($xml.SelectNodes('/NativeOutputs/Page')); $sources = @($xml.SelectNodes('/NativeOutputs/Source'))
+    $factories = @($xml.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]"))
     $files = @($xml.SelectNodes('/NativeOutputs/File') | ForEach-Object { $_.GetAttribute('Path') } | Sort-Object -Unique)
-    if ($pages.Count -ne 1 -or $sources.Count -gt 1) { throw 'Expected one selected column page and at most one binding factory.' }
+    if ($pages.Count -ne 1 -or $factories.Count -gt 1) { throw 'Expected one selected column page and at most one binding factory.' }
+    if ($factories.Count -eq 0 -and $sources.Count -ne 0) { throw 'A publication without a column factory must not retain binding support.' }
     foreach ($name in @('ColumnView.xaml')) {
         $matches = @($pages | Where-Object { $_.GetAttribute('OriginalPath') -ieq (Join-Path $source $name) })
         $namespaceOnly = if ($name -eq 'Resources.xaml') { 'true' } else { 'false' }
@@ -136,8 +138,8 @@ function Native-Snapshot {
         StatePath = $statePath; StateRelative = [IO.Path]::GetRelativePath($snapshotRoot, $statePath)
         Files = @(Snapshot-Files $owned $snapshotRoot); FileWrites = $writes
         PreparedPath = $pages[0].GetAttribute('Path'); PreparedSHA256 = (Get-FileHash -LiteralPath $pages[0].GetAttribute('Path') -Algorithm SHA256).Hash
-        FactoryPaths = @($sources | ForEach-Object { $_.GetAttribute('Path') })
-        Factories = @($sources | ForEach-Object { [IO.Path]::GetFileName($_.GetAttribute('Path')) }) }
+        FactoryPaths = @($factories | ForEach-Object { $_.GetAttribute('Path') })
+        Factories = @($factories | ForEach-Object { [IO.Path]::GetFileName($_.GetAttribute('Path')) }) }
 }
 function Build-Phase([string]$Name, [string]$Mode, [string]$Sort, [int]$FactoryCount,
     [bool]$ExpectSuccess = $true, [bool]$Restore = $false) {
@@ -164,16 +166,17 @@ function Build-Phase([string]$Name, [string]$Mode, [string]$Sort, [int]$FactoryC
 }
 function Require-Diagnostic($Phase, [string]$Code, [int]$Line, [int]$Column) {
     $matches = [regex]::Matches([IO.File]::ReadAllText($Phase.Log), '(?m)^\s*(?<path>[^\r\n]+?)\((?<line>\d+),(?<column>\d+)\):\s+error\s+(?<code>[A-Z]+\d+):')
+    $codePattern = '^' + (Get-TypedXamlDiagnosticCodePattern $Code) + '$'
     $found = @($matches | Where-Object {
-        $_.Groups['code'].Value -ceq $Code -and [int]$_.Groups['line'].Value -eq $Line -and
+        $_.Groups['code'].Value -cmatch $codePattern -and [int]$_.Groups['line'].Value -eq $Line -and
         [int]$_.Groups['column'].Value -eq $Column -and
         [IO.Path]::GetFullPath($_.Groups['path'].Value.Trim(), $source) -ieq $selected
     })
     if ($found.Count -eq 0) { throw "Missing $Code at original ColumnView.xaml($Line,$Column)." }
-    $Phase.Diagnostic = [pscustomobject]@{ Code = $Code; Path = $selected; Line = $Line; Column = $Column }
+    $Phase.Diagnostic = [pscustomobject]@{ Code = $found[0].Groups['code'].Value; Path = $selected; Line = $Line; Column = $Column }
 }
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT','DOTNET_GENERATE_ASPNET_CERTIFICATE')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT','DOTNET_GENERATE_ASPNET_CERTIFICATE')
 $previous = @{}
 foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 $originals = @(Snapshot-Files @($names | ForEach-Object { Join-Path $fixture $_ }) $fixture)
@@ -192,6 +195,7 @@ try {
     $env:TEMP = Join-Path $OutputRoot 'tmp'; $env:TMP = $env:TEMP
     $env:NUGET_PACKAGES = $packages; $env:NUGET_HTTP_CACHE_PATH = Join-Path $OutputRoot 'http-cache'
     $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $OutputRoot 'plugin-cache'; $env:NUGET_SCRATCH = Join-Path $OutputRoot 'nuget-scratch'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME = Join-Path $OutputRoot 'cli-home'; $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'; $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
     $project = Join-Path $source 'NativeColumnBuildLoop.csproj'; $selected = Join-Path $source 'ColumnView.xaml'
@@ -223,7 +227,7 @@ try {
     $lines = $invalidText -split "`n"; $line = @($lines | Where-Object { $_.Contains('wx:Bind Nope,') })
     if ($line.Count -ne 1) { throw 'Expected one typo attribute.' }
     $lineNumber = [Array]::IndexOf($lines, $line[0]) + 1; $column = $line[0].IndexOf('Binding=', [StringComparison]::Ordinal) + 1
-    Require-Diagnostic $invalid 'WXSG0215' $lineNumber $column
+    Require-Diagnostic $invalid 'TX0215' $lineNumber $column
     Assert-Same $baseline.Native $invalid.Native 'A failed column edit changed last-good publication/state.'
     Set-Xaml $original
     $recovered = Build-Phase '04-member-recovery' 'typed' 'Name' 1

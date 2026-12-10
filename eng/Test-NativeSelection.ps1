@@ -90,16 +90,19 @@ function Native-Snapshot([bool]$Typed) {
     $privateRoots = @($native, (Join-Path $publication.StorageRoot 'native-content'))
     $xml = $publication.Document
     if ($xml.DocumentElement.Name -cne 'NativeOutputs') { throw 'Invalid native publication manifest.' }
-    $pages = @($xml.SelectNodes('/NativeOutputs/Page')); $factories = @($xml.SelectNodes('/NativeOutputs/Source'))
+    $pages = @($xml.SelectNodes('/NativeOutputs/Page')); $sources = @($xml.SelectNodes('/NativeOutputs/Source'))
+    $factories = @($xml.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]"))
     $files = @($xml.SelectNodes('/NativeOutputs/File') | ForEach-Object { $_.GetAttribute('Path') } | Sort-Object -Unique)
-    if ($pages.Count -ne [int]$Typed -or $factories.Count -ne [int]$Typed) { throw 'Unexpected prepared-page/factory membership.' }
-    $declared = @()
+    if ($pages.Count -ne [int]$Typed -or $factories.Count -ne [int]$Typed -or (!$Typed -and $sources.Count -ne 0)) {
+        throw 'Unexpected prepared-page/factory membership.'
+    }
+    $declared = @($sources | ForEach-Object { $_.GetAttribute('Path') })
     if ($Typed) {
         $page = $pages[0]
         if ($page.GetAttribute('OriginalPath') -ine $view -or $page.GetAttribute('TargetPath') -cne 'View.xaml' -or
             $page.GetAttribute('PhysicalTargetPath') -cne 'View.xaml' -or $page.GetAttribute('SourceItemGroup') -cne 'Page' -or
             $page.GetAttribute('NamespaceOnly') -cne 'false') { throw 'Selected view ownership changed.' }
-        $declared += @($page.GetAttribute('Path'),$factories[0].GetAttribute('Path'))
+        $declared += $page.GetAttribute('Path')
     }
     if ($publication.Version -eq 2) { $declared += @($publication.ContextPath,$publication.InputsPath) }
     elseif ($Typed) { $declared += $manifest }
@@ -132,7 +135,7 @@ function Native-Snapshot([bool]$Typed) {
     }
     $projectXml = Read-Xml $project; $items = @($projectXml.SelectNodes('/Project/ItemGroup/Page'))
     if ($items.Count -ne 1 -or $items[0].GetAttribute('Include') -cne 'View.xaml' -or
-        $items[0].GetAttribute('WpfXsgCompile') -ine $Typed.ToString()) { throw 'Copied project selection metadata changed.' }
+        $items[0].GetAttribute('TypedXamlCompile') -ine $Typed.ToString()) { throw 'Copied project selection metadata changed.' }
     $owned = @($publication.OwnedFiles | Sort-Object -Unique)
     $disk = @($privateRoots | Where-Object { Test-Path -LiteralPath $_ -PathType Container } |
         ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File } | ForEach-Object FullName | Sort-Object -Unique)
@@ -158,14 +161,14 @@ function Disabled-Snapshot {
     $writes = @([IO.File]::ReadAllLines($listPath) | Where-Object { $_.StartsWith($wxsg + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) } | Sort-Object -Unique)
     $xml = Read-Xml $project
     $pages = @($xml.SelectNodes('/Project/ItemGroup/Page'))
-    if ($pages.Count -ne 1 -or $pages[0].GetAttribute('WpfXsgCompile') -ine 'true') { throw 'Global disable must override explicit page selection.' }
+    if ($pages.Count -ne 1 -or $pages[0].GetAttribute('TypedXamlCompile') -ine 'true') { throw 'Global disable must override explicit page selection.' }
     [pscustomobject]@{ Pages = 0; Factories = 0; StateFiles = 0; InputSignature = $null; InputSources = @()
         Files = @(); DiskFiles = @(Snapshot-Files $disk $wxsg); StaleFiles = @(Snapshot-Files $disk $wxsg)
         FileWrites = $writes; ExpectedFileWrites = @() }
 }
 function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [bool]$Reuse = $false, [bool]$Enabled = $true) {
     $xml = Read-Xml $project
-    $properties = @($xml.SelectNodes('/Project/PropertyGroup/WpfXsgEnabled'))
+    $properties = @($xml.SelectNodes('/Project/PropertyGroup/TypedXamlEnabled'))
     if ($properties.Count -ne 1 -or $properties[0].InnerText -ine $Enabled.ToString()) { throw 'Copied project enable setting changed.' }
     $arguments = @('build', $project, '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $artifacts,
         "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId", "-p:RestorePackagesPath=$packages", "-p:RestoreConfigFile=$config",
@@ -198,17 +201,17 @@ function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [bool
 function Set-Selection([bool]$Typed) {
     $xml = Read-Xml $project; $pages = @($xml.SelectNodes('/Project/ItemGroup/Page'))
     if ($pages.Count -ne 1 -or $pages[0].GetAttribute('Include') -cne 'View.xaml') { throw 'Expected only View.xaml.' }
-    $pages[0].SetAttribute('WpfXsgCompile', $Typed.ToString().ToLowerInvariant()); $xml.Save($project)
+    $pages[0].SetAttribute('TypedXamlCompile', $Typed.ToString().ToLowerInvariant()); $xml.Save($project)
 }
 function Set-Enabled([bool]$Enabled) {
     $xml = Read-Xml $project
-    $properties = @($xml.SelectNodes('/Project/PropertyGroup/WpfXsgEnabled'))
+    $properties = @($xml.SelectNodes('/Project/PropertyGroup/TypedXamlEnabled'))
     if ($properties.Count -ne 1) { throw 'Expected one global WXSG enable setting.' }
     $properties[0].InnerText = $Enabled.ToString().ToLowerInvariant()
     $xml.Save($project)
 }
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
 $previous = @{}
 foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 Push-Location $repo
@@ -225,6 +228,7 @@ try {
     $env:NUGET_HTTP_CACHE_PATH = Join-Path $OutputRoot 'http-cache'
     $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $OutputRoot 'plugin-cache'
     $env:NUGET_SCRATCH = Join-Path $OutputRoot 'nuget-scratch'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME = Join-Path $OutputRoot 'cli-home'
     $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'

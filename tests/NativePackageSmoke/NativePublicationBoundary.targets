@@ -1,0 +1,55 @@
+<Project>
+  <UsingTask TaskName="WaitForNativePublicationBoundary" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Phase ParameterType="System.String" Required="true" />
+      <SignalPath ParameterType="System.String" Required="true" />
+      <Nonce ParameterType="System.String" Required="true" />
+      <ProjectPath ParameterType="System.String" Required="true" />
+      <IntermediateDirectory ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Diagnostics" />
+      <Using Namespace="System.Globalization" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Threading" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var project = Path.GetFullPath(ProjectPath);
+        var intermediate = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(project), IntermediateDirectory));
+        var signal = Path.GetFullPath(SignalPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(signal));
+        var pending = signal + ".pending";
+        using (var process = Process.GetCurrentProcess())
+        {
+            File.WriteAllLines(pending, new[] {
+                Phase, Nonce, project, intermediate,
+                process.Id.ToString(CultureInfo.InvariantCulture),
+                process.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture)
+            }, new UTF8Encoding(false));
+        }
+        File.Move(pending, signal);
+
+        Thread.Sleep(90000);
+        Log.LogError("Native publication boundary {0} timed out waiting for intentional termination.", Phase);
+        return false;
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="HoldBeforeNativePublicationBoundary" BeforeTargets="_WxsgPrepareNativeXamlCSharp"
+          Condition="'$(TypedXamlBoundaryPhase)' == 'Before' and '$(_TargetAssemblyProjectName)' == ''">
+    <WaitForNativePublicationBoundary Phase="Before" SignalPath="$(TypedXamlBoundarySignal)"
+        Nonce="$(TypedXamlBoundaryNonce)" ProjectPath="$(MSBuildProjectFullPath)"
+        IntermediateDirectory="$(IntermediateOutputPath)" />
+  </Target>
+
+  <Target Name="HoldAfterNativePublicationBoundary" AfterTargets="_WxsgPrepareNativeXamlCSharp"
+          Condition="'$(TypedXamlBoundaryPhase)' == 'After' and '$(_TargetAssemblyProjectName)' == ''">
+    <Error Condition="'$(_WxsgNativePreparationSkipped)' != 'false'"
+           Text="The post-prepare boundary requires an actual Native preparation." />
+    <WaitForNativePublicationBoundary Phase="After" SignalPath="$(TypedXamlBoundarySignal)"
+        Nonce="$(TypedXamlBoundaryNonce)" ProjectPath="$(MSBuildProjectFullPath)"
+        IntermediateDirectory="$(IntermediateOutputPath)" />
+  </Target>
+</Project>

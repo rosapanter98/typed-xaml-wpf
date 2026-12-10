@@ -1,0 +1,327 @@
+using System;
+using System.IO;
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using XamlToCSharpGenerator.WPF.Native;
+using Xunit;
+
+namespace Wxsg.Native.Tests;
+
+public sealed class NativeCommandParameterTests
+{
+    private static readonly Lazy<MetadataReference> Toolkit = new(() => CreateCommandReference("CommunityToolkit.Mvvm"));
+    private static readonly Lazy<MetadataReference> ReactiveUi = new(() => CreateCommandReference("ReactiveUI", ReactiveContracts));
+
+    [Theory]
+    [InlineData("Checkout", "{tx:Bind Selected.Name}", "'string'", "int")]
+    [InlineData("Checkout", "{tx:Bind Slots[0].Name}", "'string'", "int")]
+    [InlineData("Checkout", "{tx:Bind 'Bins[\"current\"].Name'}", "'string'", "int")]
+    [InlineData("CheckoutRow", "{tx:Bind Slots[0].Name}", "'string'", "NativePrepareFixture.CommandModel")]
+    [InlineData("CheckoutRow", "{tx:Bind OtherRows[0]}", "'NativePrepareFixture.AlternateCommandModel'", "NativePrepareFixture.CommandModel")]
+    [InlineData("CheckoutLong", "{tx:Bind Path=Count, Mode=OneTime}", "'int'", "long")]
+    [InlineData("Checkout", "42", "'string'", "int")]
+    [InlineData("Checkout", "{}{text}", "'string'", "int")]
+    [InlineData("Checkout", "{x:Null}", "null", "int")]
+    [InlineData("Commands[0]", "42", "'string'", "int")]
+    [InlineData("Commands[0]", "{x:Null}", "null", "int")]
+    [InlineData("'CommandsByName[\"current\"]'", "{tx:Bind Slots[0].Name}", "'string'", "int")]
+    public void Reports_definite_mismatch_on_the_parameter_attribute(
+        string command, string parameter, string actual, string expected)
+    {
+        var markup = Element(command, parameter);
+        var fixture = Prepare(markup);
+
+        fixture.AssertFailure("TX0225");
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Equal(NativeTestSchema.FilePath, diagnostic.FilePath);
+        Assert.Equal(2, diagnostic.Line);
+        Assert.Equal(markup.IndexOf("CommandParameter", StringComparison.Ordinal) + 1, diagnostic.Column);
+        Assert.Contains(actual, diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains("expecting '" + expected + "'", diagnostic.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Checkout", "{tx:Bind Selected.Count}", 2)]
+    [InlineData("Checkout", "{tx:Bind Slots[0].Count}", 2)]
+    [InlineData("Checkout", "{tx:Bind 'Bins[\"current\"].Count'}", 2)]
+    [InlineData("CheckoutRow", "{tx:Bind Slots[0]}", 2)]
+    [InlineData("CheckoutRow", "{tx:Bind DerivedRows[0]}", 2)]
+    [InlineData("Checkout", "{tx:Bind Slots[0].Name, FallbackValue=Unavailable}", 2)]
+    [InlineData("Checkout", "{tx:Bind Slots[0].Name, Converter={StaticResource Converter}}", 2)]
+    [InlineData("Checkout", "{tx:Bind MaybeCount}", 2)]
+    [InlineData("CheckoutNullable", "{x:Null}", 1)]
+    [InlineData("CheckoutText", "run", 1)]
+    [InlineData("CheckoutText", "{x:Null}", 1)]
+    [InlineData("CheckoutObject", "{tx:Bind Count}", 2)]
+    [InlineData("Checkout", "{tx:Bind Unknown}", 2)]
+    [InlineData("Checkout", "{Binding Name}", 1)]
+    [InlineData("Checkout", "{tx:Bind Name, Converter={StaticResource Converter}}", 2)]
+    [InlineData("Checkout", "{StaticResource Parameter}", 1)]
+    [InlineData("UntypedCommand", "42", 1)]
+    [InlineData("AmbiguousCommand", "42", 1)]
+    [InlineData("Commands[0]", "{tx:Bind Slots[0].Count}", 2)]
+    [InlineData("Commands[0], FallbackValue=Unavailable", "42", 1)]
+    [InlineData("Commands[0], Converter={StaticResource Converter}", "42", 1)]
+    public void Accepts_compatible_or_runtime_dependent_parameters(string command, string parameter, int bindings)
+    {
+        Prepare(Element(command, parameter)).AssertSuccess(bindings);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Indexed_command_compares_app_types_from_both_binding_snapshots(bool useBatchedValidation)
+    {
+        var compatible = PreparePair("DerivedRows[0]");
+        compatible.AssertSuccess(2);
+
+        var incompatible = PreparePair("OtherRows[0]");
+        incompatible.AssertFailure("TX0225");
+        var issue = Assert.Single(incompatible.Result.Diagnostics, item => item.IsError);
+        Assert.Contains("AlternateCommandModel", issue.Message, StringComparison.Ordinal);
+        Assert.Contains("expecting 'NativePrepareFixture.CommandModel'", issue.Message, StringComparison.Ordinal);
+
+        NativeFixture PreparePair(string path)
+        {
+            // Put the parameter first to exercise independent binding proof for both attributes.
+            var fixture = Prepare($$"""
+                <Button CommandParameter="{tx:Bind {{path}}}" Command="{tx:Bind RowCommands[0]}" />
+                """);
+            return useBatchedValidation ? fixture : fixture with
+            {
+                Result = new WpfNativeBindingCompiler(useBatchedValidation: false).Prepare(fixture.Input,
+                    fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken)
+            };
+        }
+    }
+
+    [Theory]
+    [InlineData("Checkout", "<x:Null />", "null", "int")]
+    [InlineData("Checkout", "<sys:String>42</sys:String>", "'string'", "int")]
+    [InlineData("CheckoutLong", "<sys:Int32>42</sys:Int32>", "'int'", "long")]
+    public void Reports_definite_mismatch_on_the_parameter_property_element(
+        string command, string parameter, string actual, string expected)
+    {
+        var markup = ParameterElement(command, parameter);
+        var fixture = Prepare(markup);
+
+        fixture.AssertFailure("TX0225");
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Equal(NativeTestSchema.FilePath, diagnostic.FilePath);
+        Assert.Equal(3, diagnostic.Line);
+        Assert.Equal(markup.Split('\n')[1].IndexOf("Button.CommandParameter", StringComparison.Ordinal) + 1, diagnostic.Column);
+        Assert.Contains(actual, diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains("expecting '" + expected + "'", diagnostic.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("CheckoutNullable", "<x:Null />", "Null", "")]
+    [InlineData("Checkout", "<sys:Int32>42</sys:Int32>", "Int32", "42")]
+    [InlineData("CheckoutText", "<sys:String>42</sys:String>", "String", "42")]
+    [InlineData("Checkout", "<Binding Path='Name' />", "Binding", "")]
+    [InlineData("Checkout", "<local:Null />", "Null", "")]
+    [InlineData("CheckoutLong", "<sys:Int32>Invalid</sys:Int32>", "Int32", "Invalid")]
+    public void Preserves_compatible_or_unproven_parameter_property_elements(
+        string command, string parameter, string expectedName, string expectedText)
+    {
+        var fixture = Prepare(ParameterElement(command, parameter));
+        fixture.AssertSuccess(1);
+
+        var prepared = XDocument.Parse(fixture.Result.PreparedXaml);
+        var wrapper = Assert.Single(prepared.Descendants(XName.Get("Button.CommandParameter", NativeTestSchema.Presentation)));
+        var child = Assert.Single(wrapper.Elements());
+        Assert.Equal(expectedName, child.Name.LocalName);
+        Assert.Equal(expectedText, child.Value);
+    }
+
+    [Theory]
+    [InlineData("xmlns=''")]
+    [InlineData("xmlns='clr-namespace:NativePrepareFixture.Missing'")]
+    public void Does_not_infer_an_element_contract_for_an_unresolved_property_owner(string declaration)
+    {
+        var fixture = Prepare($$"""
+            <Button Command="{tx:Bind Checkout}">
+              <Button.CommandParameter {{declaration}}><x:Null /></Button.CommandParameter>
+            </Button>
+            """);
+
+        Assert.DoesNotContain(fixture.Result.Diagnostics, item => item.Id == "TX0225");
+    }
+
+    [Fact]
+    public void Does_not_infer_an_element_contract_for_a_shadowed_Wpf_property()
+    {
+        Prepare(ParameterElement("Checkout", "<x:Null />", "local:CustomButton")).AssertSuccess(1);
+    }
+
+    [Fact]
+    public void An_explicit_command_source_defers_parameter_validation()
+    {
+        Prepare(Element("DirectCommand, RelativeSource={RelativeSource Self}", "42", "local:SelfCommandButton")).AssertSuccess(1);
+    }
+
+    [Fact]
+    public void Does_not_infer_a_literal_contract_for_a_shadowed_Wpf_property()
+    {
+        Prepare(Element("Checkout", "42", element: "local:CustomButton")).AssertSuccess(1);
+    }
+
+    [Fact]
+    public void Does_not_infer_a_contract_from_an_unrelated_same_named_interface()
+    {
+        Prepare(Element("Checkout", "42"), CreateCommandReference("OtherCommandLibrary")).AssertSuccess(1);
+    }
+
+    [Theory]
+    [InlineData("42")]
+    [InlineData("{tx:Bind TextValue}")]
+    public void Reports_a_non_null_reactive_command_parameter_type_mismatch(string parameter)
+    {
+        var fixture = PrepareReactive(Element("ApplyQuantity", parameter));
+
+        fixture.AssertFailure("TX0225");
+        var issue = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Contains("'string'", issue.Message, StringComparison.Ordinal);
+        Assert.Contains("expecting 'int'", issue.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("{x:Null}", 1)]
+    [InlineData("{tx:Bind Quantity}", 2)]
+    public void Accepts_the_reactive_command_parameter_or_its_null_default(string parameter, int bindings)
+    {
+        PrepareReactive(Element("ApplyQuantity", parameter)).AssertSuccess(bindings);
+    }
+
+    [Fact]
+    public void Does_not_infer_a_contract_from_an_unrelated_same_named_reactive_command()
+    {
+        PrepareReactive(Element("ApplyQuantity", "42"),
+            CreateCommandReference("OtherCommandLibrary", ReactiveContracts)).AssertSuccess(1);
+    }
+
+    [Theory]
+    [InlineData("Checkout", "{tx:Bind Slots[0].DoesNotExist}")]
+    [InlineData("'Commands[\"wrong\"]'", "42")]
+    public void Lets_the_existing_path_error_own_an_invalid_binding(string command, string parameter)
+    {
+        var fixture = Prepare(Element(command, parameter));
+        fixture.AssertFailure("TX0215");
+        Assert.DoesNotContain(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "TX0225");
+    }
+
+    private static string Element(string command, string parameter, string element = "Button") =>
+        $"<{element} Command=\"{{tx:Bind {System.Security.SecurityElement.Escape(command)}}}\" CommandParameter=\"{System.Security.SecurityElement.Escape(parameter)}\" />";
+
+    private static string ParameterElement(string command, string parameter, string element = "Button") => $$"""
+        <{{element}} Command="{tx:Bind {{command}}}">
+          <{{element}}.CommandParameter>{{parameter}}</{{element}}.CommandParameter>
+        </{{element}}>
+        """;
+
+    private static NativeFixture Prepare(string body, MetadataReference? reference = null) =>
+        NativeTestSchema.Prepare(body, dataType: "local:CommandModel",
+            declarations: "xmlns:tx=\"urn:typed-xaml\" xmlns:sys=\"clr-namespace:System;assembly=mscorlib\"",
+            extraSource: Models, reference: reference ?? Toolkit.Value);
+
+    private static NativeFixture PrepareReactive(string body, MetadataReference? reference = null) =>
+        NativeTestSchema.Prepare(body, dataType: "local:ReactiveModel", declarations: "xmlns:tx=\"urn:typed-xaml\"",
+            extraSource: ReactiveModels, reference: reference ?? ReactiveUi.Value);
+
+    private static MetadataReference CreateCommandReference(string assemblyName, string contracts = ToolkitContracts)
+    {
+        var baseline = NativeTestSchema.Prepare("<Border />").Compilation;
+        var compilation = CSharpCompilation.Create(assemblyName, [CSharpSyntaxTree.ParseText(contracts)],
+            baseline.References, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var image = new MemoryStream();
+        var result = compilation.Emit(image, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        return MetadataReference.CreateFromImage(image.ToArray());
+    }
+
+    private const string ToolkitContracts = """
+        using System.Windows.Input;
+        namespace CommunityToolkit.Mvvm.Input
+        {
+            public interface IRelayCommand<in T> : ICommand { void Execute(T parameter); }
+            public interface IAsyncRelayCommand<in T> : IRelayCommand<T> { }
+        }
+        """;
+
+    private const string ReactiveContracts = """
+        namespace ReactiveUI
+        {
+            public abstract class ReactiveCommand<TParam, TResult> : System.Windows.Input.ICommand
+            {
+                public abstract event System.EventHandler CanExecuteChanged;
+                public abstract bool CanExecute(object parameter);
+                public abstract void Execute(object parameter);
+            }
+        }
+        """;
+
+    private const string ReactiveModels = """
+        namespace NativePrepareFixture
+        {
+            public class ReactiveModel : Model
+            {
+                public ReactiveUI.ReactiveCommand<int, string> ApplyQuantity => throw new System.NotImplementedException();
+                public int Quantity => 7;
+                public string TextValue => "7";
+            }
+        }
+        """;
+
+    private const string Models = """
+        using CommunityToolkit.Mvvm.Input;
+        using System.Collections.Generic;
+        using System.Windows.Input;
+
+        namespace NativePrepareFixture
+        {
+            public interface IAmbiguousCommand : IRelayCommand<int>, IRelayCommand<long> { }
+
+            public class CommandModel : Model
+            {
+                public IRelayCommand<int> Checkout => throw new System.NotImplementedException();
+                public IAsyncRelayCommand<long> CheckoutLong => throw new System.NotImplementedException();
+                public IRelayCommand<int?> CheckoutNullable => throw new System.NotImplementedException();
+                public IRelayCommand<string> CheckoutText => throw new System.NotImplementedException();
+                public IRelayCommand<object> CheckoutObject => throw new System.NotImplementedException();
+                public ICommand UntypedCommand => throw new System.NotImplementedException();
+                public IRelayCommand<CommandModel> CheckoutRow => throw new System.NotImplementedException();
+                public IRelayCommand<int>[] Commands => [Checkout];
+                public IRelayCommand<CommandModel>[] RowCommands => [CheckoutRow];
+                public Dictionary<string, IRelayCommand<int>> CommandsByName => new() { ["current"] = Checkout };
+                public CommandModel[] Slots => [this];
+                public DerivedCommandModel[] DerivedRows => [];
+                public AlternateCommandModel[] OtherRows => [];
+                public Dictionary<string, CommandModel> Bins => new() { ["current"] = this };
+                public IAmbiguousCommand AmbiguousCommand => throw new System.NotImplementedException();
+                public CommandModel Selected => this;
+                public int Count => 42;
+                public int? MaybeCount => 42;
+                public object Unknown => 42;
+            }
+
+            public class DerivedCommandModel : CommandModel { }
+            public sealed class AlternateCommandModel { }
+
+            public class SelfCommandButton : System.Windows.Controls.Button
+            {
+                public IRelayCommand<int> DirectCommand => throw new System.NotImplementedException();
+            }
+
+            public sealed class Null : System.Windows.Markup.MarkupExtension
+            {
+                public override object ProvideValue(System.IServiceProvider serviceProvider) => 42;
+            }
+
+            public class CustomButton : System.Windows.Controls.Button
+            {
+                public new string CommandParameter { get; set; } = "";
+            }
+        }
+        """;
+}

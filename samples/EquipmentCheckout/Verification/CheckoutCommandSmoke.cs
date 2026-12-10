@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -47,6 +48,9 @@ public sealed partial class CommandProbeModel : ObservableObject
 
     [ObservableProperty]
     public partial CommandProbeSelection? Selection { get; set; }
+
+    public ObservableCollection<CommandProbeDraft?> RecentDrafts { get; } = [null];
+    public ObservableCollection<CommandProbeSelection?> RecentSelections { get; } = [null];
 }
 
 public partial class StockCommandProbe : UserControl
@@ -93,9 +97,17 @@ internal static class CheckoutCommandSmoke
     {
         var old = new CommandProbeDraft();
         var initial = new CommandProbeSelection(14, 3);
-        var model = new CommandProbeModel { Draft = old, Selection = initial };
+        var model = new CommandProbeModel();
+        model.RecentDrafts[0] = old;
+        model.RecentSelections[0] = initial;
         view.DataContext = model;
         using var window = new HeadlessWindow(view, 320, 160);
+        var accent = AppSmoke.Named<Border>(view, "StringAccent");
+        var componentKey = new ComponentResourceKey(typeof(CheckoutActionHost), "CheckoutTestAccent");
+        Require(accent.Background is SolidColorBrush literal && literal.Color == Colors.SeaGreen &&
+                accent.TryFindResource(componentKey) is SolidColorBrush component && component.Color == Colors.OrangeRed,
+            "The component key must coexist with the earlier literal accent under WPF merge precedence.");
+        Console.WriteLine($"{variant}: string and component accent keys resolved independently.");
         var submit = AppSmoke.Named<Button>(view, "SubmitDraft");
         var invoke = (IInvokeProvider)new ButtonAutomationPeer(submit).GetPattern(PatternInterface.Invoke);
 
@@ -109,19 +121,19 @@ internal static class CheckoutCommandSmoke
             "The actual WPF button invokes the generated Toolkit command with the original parameter.");
 
         var invalid = new CommandProbeSelection(14, 0);
-        model.Selection = invalid;
+        model.RecentSelections[0] = invalid;
         Refresh();
         CheckTarget(old, invalid, enabled: false);
         CheckDisabled();
-        model.Selection = null;
+        model.RecentSelections[0] = null;
         Refresh();
         CheckTarget(old, null, enabled: false);
         CheckDisabled();
 
         var replacement = new CommandProbeDraft();
         var current = new CommandProbeSelection(31, 2);
-        model.Draft = replacement;
-        model.Selection = current;
+        model.RecentDrafts[0] = replacement;
+        model.RecentSelections[0] = current;
         Refresh();
         CheckTarget(replacement, current, enabled: false);
         old.CanSubmitDraft = false;
@@ -144,16 +156,16 @@ internal static class CheckoutCommandSmoke
         Require(replacement.Submitted.Count == 1 && ReferenceEquals(replacement.Submitted[0], current) &&
             old.Submitted.Count == 1, "The button reaches the replacement, with no write to the retired draft.");
 
-        model.Draft = null;
+        model.RecentDrafts[0] = null;
         Refresh();
         Require(submit.Command is null, "Removing the draft detaches its command from the button.");
-        model.Draft = replacement;
+        model.RecentDrafts[0] = replacement;
         Refresh();
         CheckTarget(replacement, current, enabled: true);
         Click();
         Require(replacement.Submitted.Count == 2 && ReferenceEquals(replacement.Submitted[1], current),
             "The button binds to the same command correctly after detaching and reattaching.");
-        Console.WriteLine($"{variant}: generated command identity, exact parameters, can-execute notifications, and queued click passed.");
+        Console.WriteLine($"{variant}: indexed command identity and parameters, can-execute notifications, and queued click passed.");
 
         void CheckTarget(CommandProbeDraft draft, CommandProbeSelection? selection, bool enabled)
         {
@@ -163,8 +175,8 @@ internal static class CheckoutCommandSmoke
                 ReferenceEquals(submit.CommandParameter, selection) && submit.IsEnabled == enabled &&
                 command is { Status: BindingStatus.Active } && parameter is { Status: BindingStatus.Active },
                 "The button must use the active command and parameter to determine whether it is enabled.");
-            Require(command?.ParentBinding.Path.PathParameters.Count == (compiled ? 2 : 0) &&
-                parameter?.ParentBinding.Path.PathParameters.Count == (compiled ? 1 : 0),
+            Require((command!.ParentBinding.Path.PathParameters.Count > 0) == compiled &&
+                (parameter!.ParentBinding.Path.PathParameters.Count > 0) == compiled,
                 "The expected stock or typed path owns each native WPF binding expression.");
         }
 
@@ -195,6 +207,8 @@ internal static class CheckoutCommandSmoke
         using var window = new HeadlessWindow(view, 320, 160);
         var target = AppSmoke.Named<TextBox>(view, "ShortcutInput");
         var shortcut = (KeyBinding)view.InputBindings[0];
+        if (shortcut.Gesture is not KeyGesture { Key: Key.F9, Modifiers: ModifierKeys.None } authoredGesture)
+            throw new InvalidOperationException("The checkout shortcut must be an unmodified F9 gesture.");
         var source = PresentationSource.FromVisual(target)
             ?? throw new InvalidOperationException("The shortcut input requires a presentation source.");
 
@@ -204,14 +218,13 @@ internal static class CheckoutCommandSmoke
 
         model.Selection = new CommandProbeSelection(17, 0);
         Refresh();
-        PressShortcut();
-        Require(first.Submitted.Count == 1,
-            "A shortcut with an invalid selection must leave the draft untouched.");
+        Require(PressShortcut() && first.Submitted.Count == 1,
+            "WPF must match the shortcut and refuse to submit an invalid selection.");
         first.CanSubmitDraft = false;
         model.Selection = selection;
         Refresh();
-        PressShortcut();
-        Require(first.Submitted.Count == 1, "The shortcut respects CanExecute after it changes.");
+        Require(PressShortcut() && first.Submitted.Count == 1,
+            "WPF must match the shortcut and respect CanExecute after it changes.");
 
         var replacement = new CommandProbeDraft { CanSubmitDraft = true };
         var current = new CommandProbeSelection(22, 3);
@@ -260,10 +273,27 @@ internal static class CheckoutCommandSmoke
             {
                 RoutedEvent = Keyboard.KeyDownEvent
             };
-            target.RaiseEvent(keyDown);
+            // KeyGesture.Matches reads the host keyboard modifiers even for a synthetic
+            // event. Use an event-specific matcher and keep WPF's command routing.
+            shortcut.Gesture = new ShortcutProbeGesture(authoredGesture, keyDown);
+            try
+            {
+                target.RaiseEvent(keyDown);
+            }
+            finally
+            {
+                shortcut.Gesture = authoredGesture;
+            }
             Refresh();
             return keyDown.Handled;
         }
+    }
+
+    private sealed class ShortcutProbeGesture(KeyGesture authored, KeyEventArgs expected)
+        : KeyGesture(authored.Key, authored.Modifiers)
+    {
+        public override bool Matches(object targetElement, InputEventArgs inputEventArgs) =>
+            ReferenceEquals(inputEventArgs, expected);
     }
 
     private static void ExerciseDraftBrushes(UserControl view, string variant, bool compiled, string namePrefix = "")

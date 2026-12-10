@@ -32,13 +32,29 @@ internal sealed class NativeXamlSourceMap
 
     internal string OriginalPath { get; }
 
+    internal static (string PreparedText, string SourceMap) SerializeWithSourceMap(
+        string originalPath, string originalText, XDocument finalDocument)
+    {
+        var originalLines = new LineIndex(originalText);
+        var original = LexicalDocument.Read(originalText, originalLines);
+        var preparedText = TryPreserveAuthoredLayout(originalText, finalDocument, out var projected, original, originalLines) ??
+            finalDocument.ToString(SaveOptions.DisableFormatting);
+        return (preparedText, Create(originalPath, originalText, preparedText, finalDocument, original, originalLines, projected));
+    }
+
     internal static string Create(string originalPath, string originalText, string preparedText, XDocument finalDocument)
     {
-        var original = LexicalDocument.Read(originalText);
-        var prepared = LexicalDocument.Read(preparedText);
         var originalLines = new LineIndex(originalText);
+        var original = LexicalDocument.Read(originalText, originalLines);
+        return Create(originalPath, originalText, preparedText, finalDocument, original, originalLines, serialized: null);
+    }
+
+    private static string Create(string originalPath, string originalText, string preparedText, XDocument finalDocument,
+        LexicalDocument original, LineIndex originalLines, XDocument? serialized)
+    {
         var preparedLines = new LineIndex(preparedText);
-        var serialized = XDocument.Parse(preparedText, LoadOptions.SetLineInfo | LoadOptions.PreserveWhitespace);
+        var prepared = LexicalDocument.Read(preparedText, preparedLines);
+        serialized ??= XDocument.Parse(preparedText, LoadOptions.SetLineInfo | LoadOptions.PreserveWhitespace);
         var finalElements = finalDocument.Root?.DescendantsAndSelf().ToArray() ?? Array.Empty<XElement>();
         var serializedElements = serialized.Root?.DescendantsAndSelf().ToArray() ?? Array.Empty<XElement>();
         if (finalElements.Length != serializedElements.Length || finalElements.Length != prepared.Elements.Count)
@@ -88,8 +104,13 @@ internal sealed class NativeXamlSourceMap
     }
 
     /// <summary>Preserves proven authored element coordinates in Native lexical rewrites.</summary>
-    internal static string? TryPreserveAuthoredLayout(string originalText, XDocument finalDocument)
+    internal static string? TryPreserveAuthoredLayout(string originalText, XDocument finalDocument) =>
+        TryPreserveAuthoredLayout(originalText, finalDocument, out _);
+
+    private static string? TryPreserveAuthoredLayout(string originalText, XDocument finalDocument, out XDocument? projectedDocument,
+        LexicalDocument? original = null, LineIndex? lines = null)
     {
+        projectedDocument = null;
         if (finalDocument.Root is not { } root ||
             finalDocument.Declaration?.Encoding is { Length: > 0 } encoding &&
             !encoding.Equals("utf-8", StringComparison.OrdinalIgnoreCase))
@@ -97,8 +118,8 @@ internal sealed class NativeXamlSourceMap
 
         try
         {
-            var original = LexicalDocument.Read(originalText);
-            var lines = new LineIndex(originalText);
+            lines ??= new LineIndex(originalText);
+            original ??= LexicalDocument.Read(originalText, lines);
             var elements = root.DescendantsAndSelf().ToArray();
             if (elements.Length != original.Elements.Count)
                 return null;
@@ -136,7 +157,7 @@ internal sealed class NativeXamlSourceMap
                 {
                     if (!TryOffset(attribute, lines, out var startOfAttribute))
                     {
-                        if (!attribute.IsNamespaceDeclaration && (!renamed || attribute.Name.Namespace != XNamespace.None))
+                        if (!attribute.IsNamespaceDeclaration && attribute.Name.Namespace != XNamespace.None)
                             return null;
                         addedAttributes.Add(attribute);
                         continue;
@@ -200,6 +221,7 @@ internal sealed class NativeXamlSourceMap
                     return null;
             }
 
+            projectedDocument = parsed;
             return text;
         }
         catch (Exception error) when (error is XmlException or IOException or ArgumentException)
@@ -252,12 +274,15 @@ internal sealed class NativeXamlSourceMap
         }
     }
 
+    internal bool MatchesSnapshots(string originalText, string preparedText) =>
+        originalText.Length == originalLength && preparedText.Length == preparedLength &&
+        Hash(originalText) == originalHash && Hash(preparedText) == preparedHash;
+
     internal bool TryMap(string originalText, string preparedText, int preparedLine, int preparedColumn,
         out int originalLine, out int originalColumn)
     {
         originalLine = originalColumn = 0;
-        if (originalText.Length != originalLength || preparedText.Length != preparedLength ||
-            Hash(originalText) != originalHash || Hash(preparedText) != preparedHash ||
+        if (!MatchesSnapshots(originalText, preparedText) ||
             !new LineIndex(preparedText).TryOffset(preparedLine, preparedColumn, out var offset)) return false;
         foreach (var span in spans)
         {
@@ -277,8 +302,7 @@ internal sealed class NativeXamlSourceMap
         out int originalLine, out int originalColumn)
     {
         originalLine = originalColumn = 0;
-        if (originalText.Length != originalLength || preparedText.Length != preparedLength ||
-            Hash(originalText) != originalHash || Hash(preparedText) != preparedHash ||
+        if (!MatchesSnapshots(originalText, preparedText) ||
             !new LineIndex(preparedText).TryOffset(preparedLine, preparedColumn, out var offset)) return false;
         try
         {
@@ -590,10 +614,10 @@ internal sealed class NativeXamlSourceMap
         internal Dictionary<int, AttributeToken> AttributesByStart { get; } = new();
         internal Dictionary<int, TextToken> TextByStart { get; } = new();
 
-        internal static LexicalDocument Read(string text)
+        internal static LexicalDocument Read(string text, LineIndex? lines = null)
         {
             var result = new LexicalDocument();
-            var lines = new LineIndex(text);
+            lines ??= new LineIndex(text);
             var stack = new Stack<ElementToken>();
             // Namespace processing is deliberately disabled: the authored text may
             // receive its namespaces through the compiler's XmlParserContext.

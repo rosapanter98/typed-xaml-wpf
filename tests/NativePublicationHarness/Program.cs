@@ -16,6 +16,8 @@ internal static class Program
         {
             if (args.Length == 2 && args[0] == "--lease-cancellation")
                 return CheckLeaseCancellation(args[1]);
+            if (args.Length == 2 && args[0] == "--owner-recovery")
+                return CheckOwnerRecovery(args[1]);
             var (root, value, pause, readCurrent) = ParseArguments(args);
             var store = new NativePublicationStore(Path.Combine(root, "intermediate"), phase =>
             {
@@ -79,28 +81,90 @@ internal static class Program
         }
         if (!cancelled || callbacks != 3)
             throw new InvalidDataException("Lease contention did not observe cancellation while retrying.");
-        using (contender.AcquireMutation()) { }
-        if (Directory.EnumerateFiles(owner.WxsgRoot).Any())
-            throw new InvalidDataException("A released/cancelled mutation lease left an artifact.");
         var occupied = Path.Combine(owner.WxsgRoot, "native.mutation.lock");
+        if (File.Exists(occupied))
+            throw new InvalidDataException("A completed lease should leave its path available to an older compiler.");
+        File.WriteAllBytes(occupied, []);
+        using (contender.AcquireMutation()) { }
+        using (new FileStream(occupied, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
         File.WriteAllText(occupied, "Unrelated reserved-path fixture.", Utf8);
         var existing = File.ReadAllBytes(occupied);
         var ticks = File.GetLastWriteTimeUtc(occupied).Ticks;
-        callbacks = 0;
-        cancelled = false;
+        var rejectedOccupied = false;
         try
         {
-            using var unexpected = contender.AcquireMutation(() =>
-            {
-                if (++callbacks == 3) throw new OperationCanceledException();
-            });
-            throw new InvalidDataException("An occupied lease path was opened as an owned lease.");
+            using var unexpected = contender.AcquireMutation();
         }
-        catch (OperationCanceledException) { cancelled = true; }
-        if (!cancelled || !existing.SequenceEqual(File.ReadAllBytes(occupied)) || ticks != File.GetLastWriteTimeUtc(occupied).Ticks)
+        catch (InvalidDataException) { rejectedOccupied = true; }
+        if (!rejectedOccupied || !existing.SequenceEqual(File.ReadAllBytes(occupied)) || ticks != File.GetLastWriteTimeUtc(occupied).Ticks)
             throw new InvalidDataException("Content at an occupied lease path changed.");
-        Console.WriteLine("Source-linked Native mutation lease: cancellation, reacquisition and occupied-path preservation passed.");
+        Console.WriteLine("Source-linked Native mutation lease: cancellation, stale-file recovery and occupied-path preservation passed.");
         return 0;
+    }
+
+    private static int CheckOwnerRecovery(string root)
+    {
+        if (!Path.IsPathFullyQualified(root) || Directory.Exists(root))
+            throw new ArgumentException("Owner recovery requires a fresh absolute root.");
+        var original = Path.Combine(root, "Project");
+        var relocated = Path.Combine(root, "Project Copy");
+        Directory.CreateDirectory(original);
+        Directory.CreateDirectory(relocated);
+        var originalProject = Path.Combine(original, "NativePublicationHarness.csproj");
+        File.WriteAllText(originalProject, "<Project />");
+        var store = new NativePublicationStore(Path.Combine(original, "obj"));
+        Publish(store, original, "NativePublicationHarness", "Original", "old");
+        Publish(store, original, "NativePublicationHarness", "NewAssembly", "new");
+
+        var unrelated = CreateRequest(original, store, "old");
+        unrelated.DocumentElement!.SetAttribute("ProjectName", "SecondProject");
+        var rejected = false;
+        try { store.ValidateOwner(unrelated); }
+        catch (InvalidDataException) { rejected = true; }
+        if (!rejected) throw new InvalidDataException("Another project in the same directory was allowed to use active storage.");
+
+        File.Move(originalProject, Path.Combine(original, "Renamed.csproj"));
+        Publish(store, original, "Renamed", "NewAssembly", "old");
+        var copiedStore = new NativePublicationStore(Path.Combine(relocated, "obj"));
+        foreach (var record in store.RecordPaths())
+        {
+            Directory.CreateDirectory(copiedStore.Root);
+            File.Copy(record, Path.Combine(copiedStore.Root, Path.GetFileName(record)));
+        }
+
+        var firstCopy = copiedStore.RecordPaths().First();
+        var originalOwner = copiedStore.ReadDescriptor(firstCopy, allowRelocated: true)?.Document.DocumentElement
+            ?? throw new InvalidDataException("The copied descriptor did not preserve its original owner.");
+        if (NativePublicationStore.OwnsStorage(originalOwner, relocated, "UnrelatedProject", copiedStore.IntermediateDirectory))
+            throw new InvalidDataException("An unrelated project in a matching relative layout was allowed to use copied storage.");
+
+        var copiedRecord = copiedStore.RecordPaths().First();
+        if (copiedStore.ReadDescriptor(copiedRecord, allowRelocated: true) is null || copiedStore.ReadCurrent() is not null)
+            throw new InvalidDataException("Copied records should establish ownership without becoming reusable outputs.");
+        Publish(copiedStore, relocated, "Renamed", "NewAssembly", "new");
+        if (store.ReadCurrent()?.InputSignature != InputSignature("old") ||
+            copiedStore.ReadCurrent()?.InputSignature != InputSignature("new"))
+            throw new InvalidDataException("The two project copies did not publish independently.");
+
+        Console.WriteLine("Source-linked Native publication owner: assembly rename, project rename, relocation and conflicting owner passed.");
+        return 0;
+
+        static void Publish(NativePublicationStore target, string project, string projectName, string assemblyName, string value)
+        {
+            var request = CreateRequest(project, target, value);
+            request.DocumentElement!.SetAttribute("ProjectName", projectName);
+            request.DocumentElement.SetAttribute("AssemblyName", assemblyName);
+            var staging = target.NewStagingDirectory();
+            try
+            {
+                var candidateRoot = Path.Combine(staging, "candidate");
+                var candidate = CreateCandidate(project, candidateRoot, value);
+                using var mutation = target.AcquireMutation();
+                target.ValidateOwner(request);
+                target.Commit(target.Prepare(request, InputSignature(value), candidate, candidateRoot, staging));
+            }
+            finally { target.RemoveStagingDirectory(staging); }
+        }
     }
 
     private static (string Root, string Value, string? Pause, bool ReadCurrent) ParseArguments(string[] args)

@@ -1,6 +1,12 @@
 #requires -Version 7.0
 # Independent verifier for the package's on-disk publication format; no store API is used.
 
+function Get-TypedXamlDiagnosticCodePattern([string]$Code) {
+    # These helpers also run against previously released packages.
+    if ($Code -cmatch '^TX[0-9]{4}$') { return '(?:TX|WXSG)' + $Code.Substring(2) }
+    return [regex]::Escape($Code)
+}
+
 function Read-WxsgPublicationXml([byte[]]$Bytes) {
     $settings = [Xml.XmlReaderSettings]::new()
     $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
@@ -75,7 +81,7 @@ function Read-WxsgCommittedPublication([string]$Path, [string]$WxsgRoot, [string
     [void]$state.AppendChild($stateRoot)
     foreach ($node in $root.ChildNodes) {
         if ($node -isnot [Xml.XmlElement]) { continue }
-        if ($node.NamespaceURI -ne '' -or $node.Name -cnotin @('Page','Source','File')) { throw [IO.InvalidDataException]::new('Unknown publication entry.') }
+        if ($node.NamespaceURI -ne '' -or $node.Name -cnotin @('Page','Source','File','Warning')) { throw [IO.InvalidDataException]::new('Unknown publication entry.') }
         if ($node.Name -cne 'File') { continue }
         $file = Resolve-WxsgPublicationDependency $node.GetAttribute('Path') $content
         if ($dependencies.ContainsKey($file)) { throw [IO.InvalidDataException]::new('Duplicate publication dependency.') }

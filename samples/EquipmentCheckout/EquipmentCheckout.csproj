@@ -5,54 +5,78 @@
     <OutputType>Exe</OutputType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- An explicit -p:WxsgReleaseVersion still works for older sample scripts. -->
+    <WxsgReleaseVersion>0.1.0</WxsgReleaseVersion>
+    <CheckoutPackageVersion Condition="'$(CheckoutPackageVersion)' == ''">$(WxsgReleaseVersion)</CheckoutPackageVersion>
+    <CheckoutUsesPublishedSettings Condition="'$(CheckoutPackageVersion)' == '0.1.0'">true</CheckoutUsesPublishedSettings>
+    <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
+    <RunAnalyzersDuringLiveAnalysis>true</RunAnalyzersDuringLiveAnalysis>
+    <CheckoutLocalFeed>$(MSBuildThisFileDirectory)..\..\artifacts\local-packages</CheckoutLocalFeed>
+    <RestoreAdditionalProjectSources Condition="'$(CheckoutUsesPublishedSettings)' != 'true' and Exists('$(CheckoutLocalFeed)')">$(RestoreAdditionalProjectSources);$(CheckoutLocalFeed)</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+  <!-- The shared sample still runs with the published 0.1.0 package. -->
+  <PropertyGroup Condition="'$(CheckoutUsesPublishedSettings)' == 'true'">
+    <DefineConstants>$(DefineConstants);CHECKOUT_TYPED_XAML_0_1</DefineConstants>
     <WpfXsgEnabled>true</WpfXsgEnabled>
     <WpfXsgBackend>Native</WpfXsgBackend>
     <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
     <WpfXsgValidateBindings>true</WpfXsgValidateBindings>
-    <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
-    <RunAnalyzersDuringLiveAnalysis>true</RunAnalyzersDuringLiveAnalysis>
-    <CheckoutLocalFeed>$(MSBuildThisFileDirectory)..\..\artifacts\local-packages</CheckoutLocalFeed>
-    <RestoreAdditionalProjectSources Condition="Exists('$(CheckoutLocalFeed)')">$(RestoreAdditionalProjectSources);$(CheckoutLocalFeed)</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutUsesPublishedSettings)' != 'true'">
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlBackend>Native</TypedXamlBackend>
+    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
+    <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.12" />
     <PackageReference Include="MySql.EntityFrameworkCore" Version="10.0.12" />
-    <PackageReference Include="TypedXaml.Wpf" Version="$(WxsgReleaseVersion)" PrivateAssets="all" />
+    <PackageReference Include="TypedXaml.Wpf" Version="$(CheckoutPackageVersion)" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutUsesPublishedSettings)' == 'true'">
     <Page Update="Views\CompiledEditor.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledProbes.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledGridProbes.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledCheckoutGridView.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledSupplierGrid.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledTemplateProbes.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledCards.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledPopupProbes.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledFocusProbes.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledTriggerProbes.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledStyleBindingProbes.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledStyleTriggerResources.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledDataTemplateTriggerProbe.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledDataTemplateTriggerResources.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledControlTemplateTriggerProbe.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledControlTemplateTriggerResources.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledQuantityRangeProbes.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledDelayedCompositionProbes.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledJournalPage.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledDraftTabs.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledCheckoutTree.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledCheckoutTreeGroups.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledDesignerProbe.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledCommandProbe.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledDraftStatusResources.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\AlternateTheme\CompiledDraftStatusResources.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledDraftCollectionView.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledMergedDraftResources.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledAllocationProbe.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledAllocationGrid.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledCaptureProbe.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledDefaultProbe.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledDistanceProbe.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledDistanceTemplates.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledMultiProbe.xaml" WpfXsgCompile="true" />
-    <Page Update="Verification\CompiledAsyncSupplierProbe.xaml" WpfXsgCompile="true" />
+    <Page Remove="Verification\**\*.xaml" />
+    <Compile Remove="Verification\**\*.cs" />
+    <Compile Include="Verification\AppSmoke.cs;Verification\BusyWriteSmoke.cs;Verification\HeadlessWindow.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutUsesPublishedSettings)' != 'true'">
+    <_CheckoutCompiledPage Include="Views\CompiledEditor.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledProbes.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledGridProbes.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledCheckoutGridView.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledSupplierGrid.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledTemplateProbes.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledCards.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledPopupProbes.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledFocusProbes.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledTriggerProbes.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledStyleBindingProbes.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledStyleTriggerResources.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledDataTemplateTriggerProbe.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledDataTemplateTriggerResources.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledControlTemplateTriggerProbe.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledControlTemplateTriggerResources.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledQuantityRangeProbes.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledDelayedCompositionProbes.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledJournalPage.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledDraftTabs.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledCheckoutTree.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledCheckoutTreeGroups.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledDesignerProbe.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledCommandProbe.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledDraftStatusResources.xaml" />
+    <_CheckoutCompiledPage Include="Verification\AlternateTheme\CompiledDraftStatusResources.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledDraftCollectionView.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledMergedDraftResources.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledAllocationProbe.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledAllocationGrid.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledCaptureProbe.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledDefaultProbe.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledDistanceProbe.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledDistanceTemplates.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledMultiProbe.xaml" />
+    <_CheckoutCompiledPage Include="Verification\CompiledAsyncSupplierProbe.xaml" />
+    <Page Update="@(_CheckoutCompiledPage)" TypedXamlCompile="true" />
   </ItemGroup>
 </Project>

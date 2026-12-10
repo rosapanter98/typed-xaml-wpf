@@ -95,7 +95,7 @@ function Native-Snapshot([string[]]$Selected) {
     $sources = @($xml.SelectNodes('/NativeOutputs/Source'))
     $files = @($xml.SelectNodes('/NativeOutputs/File') | ForEach-Object { $_.GetAttribute('Path') } | Sort-Object -Unique)
     Assert-Same @($Selected | Sort-Object) @($pages | ForEach-Object { $_.GetAttribute('TargetPath') } | Sort-Object) 'Selected native membership changed.'
-    if ($sources.Count -ne 1) { throw 'Expected only the selected view binding factory.' }
+    if ($xml.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]").Count -ne 1) { throw 'Expected only the selected view binding factory.' }
     foreach ($page in $pages) {
         $name = $page.GetAttribute('TargetPath')
         $namespaceOnly = if ($name -eq 'SelectedView.xaml') { 'false' } else { 'true' }
@@ -129,7 +129,7 @@ function Native-Snapshot([string[]]$Selected) {
     $allPages = @($projectXml.SelectNodes('/Project/ItemGroup/Page'))
     $allNames = @(@('SelectedView.xaml','NativeView.xaml','Resources.xaml') + @($Selected | Where-Object { $_.StartsWith('Extras/') }) | Sort-Object)
     Assert-Same $allNames @($allPages | ForEach-Object { $_.GetAttribute('Include') } | Sort-Object) 'Copied project retains incorrect Page items.'
-    Assert-Same @($Selected | Sort-Object) @($allPages | Where-Object { $_.GetAttribute('WpfXsgCompile') -eq 'true' } | ForEach-Object { $_.GetAttribute('Include') } | Sort-Object) 'Copied project selection metadata changed.'
+    Assert-Same @($Selected | Sort-Object) @($allPages | Where-Object { $_.GetAttribute('TypedXamlCompile') -eq 'true' } | ForEach-Object { $_.GetAttribute('Include') } | Sort-Object) 'Copied project selection metadata changed.'
     # Unselected classless dictionaries stay stock WPF pages, outside compiler context.
     $contextNames = @(@($Selected) + @('NativeView.xaml') | Sort-Object -Unique)
     Assert-Same @($contextNames | ForEach-Object { Join-Path $source $_ } | Sort-Object) @($inputs.SelectNodes('/NativeCompilation/ContextPages/Item') | ForEach-Object { $_.GetAttribute('Path') } | Sort-Object) 'Native context pages retain incorrect membership.'
@@ -177,7 +177,7 @@ function Set-Page([string]$OldName, [string]$NewName, [string]$Compile = 'true')
     $xml = Read-Xml $project
     $matches = @($xml.SelectNodes('/Project/ItemGroup/Page') | Where-Object { $_.GetAttribute('Include') -ceq $OldName })
     if ($matches.Count -ne 1) { throw "Expected one Page $OldName." }
-    if ($NewName) { $matches[0].SetAttribute('Include', $NewName); $matches[0].SetAttribute('WpfXsgCompile', $Compile) }
+    if ($NewName) { $matches[0].SetAttribute('Include', $NewName); $matches[0].SetAttribute('TypedXamlCompile', $Compile) }
     else { [void]$matches[0].ParentNode.RemoveChild($matches[0]) }
     $xml.Save($project)
 }
@@ -192,7 +192,7 @@ function Set-Extra([string]$Name) {
     $xml.Save($nativePath)
 }
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
 $previous = @{}
 foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 Push-Location $repo
@@ -209,6 +209,7 @@ try {
     $env:NUGET_HTTP_CACHE_PATH = Join-Path $OutputRoot 'http-cache'
     $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $OutputRoot 'plugin-cache'
     $env:NUGET_SCRATCH = Join-Path $OutputRoot 'nuget-scratch'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME = Join-Path $OutputRoot 'cli-home'
     $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
@@ -228,7 +229,7 @@ try {
     $additional = Join-Path $source 'Extras/Additional.xaml'
     [IO.File]::WriteAllText($additional, '<ResourceDictionary><SolidColorBrush x:Key="ExtraBrush" Color="#FF8844CC" /></ResourceDictionary>', [Text.UTF8Encoding]::new($false))
     $xml = Read-Xml $project
-    $page = $xml.CreateElement('Page'); $page.SetAttribute('Include', 'Extras/Additional.xaml'); $page.SetAttribute('WpfXsgCompile', 'true')
+    $page = $xml.CreateElement('Page'); $page.SetAttribute('Include', 'Extras/Additional.xaml'); $page.SetAttribute('TypedXamlCompile', 'true')
     [void]$xml.SelectSingleNode('/Project/ItemGroup[Page]').AppendChild($page); $xml.Save($project)
     Set-Extra 'Extras/Additional.xaml'
     $null = Build-Phase '02-add' @('SelectedView.xaml','Resources.xaml','Extras/Additional.xaml') 'extras/additional.baml'

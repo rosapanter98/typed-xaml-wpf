@@ -41,11 +41,8 @@ Use the following as a baseline for samples:
   <OutputType>Exe</OutputType>
   <TargetFramework>net10.0-windows</TargetFramework>
   <UseWPF>true</UseWPF>
-  <WpfXsgEnabled>true</WpfXsgEnabled>
-  <WpfXsgCSharpMode>true</WpfXsgCSharpMode>
-  <WpfXsgEmitGeneratedFiles>true</WpfXsgEmitGeneratedFiles>
-  <WpfXsgLanguageSupported>true</WpfXsgLanguageSupported>
-  <XamlSourceGenEnabled>true</XamlSourceGenEnabled>
+  <TypedXamlEnabled>true</TypedXamlEnabled>
+  <TypedXamlEmitGeneratedFiles>true</TypedXamlEmitGeneratedFiles>
   <CompilerGeneratedFilesOutputPath>$(IntermediateOutputPath)generated\</CompilerGeneratedFilesOutputPath>
   <LangVersion>latest</LangVersion>
   <Nullable>enable</Nullable>

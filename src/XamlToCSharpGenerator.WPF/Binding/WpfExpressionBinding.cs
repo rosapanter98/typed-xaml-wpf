@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -9,6 +11,7 @@ using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.ExpressionSemantics;
 using XamlToCSharpGenerator.MiniLanguageParsing.Bindings;
+using XamlToCSharpGenerator.WPF.Emission;
 
 namespace XamlToCSharpGenerator.WPF.Binding;
 
@@ -18,7 +21,8 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 /// </summary>
 internal static class WpfExpressionBinding
 {
-    public static bool TryBind(XamlPropertyAssignment assignment, ITypeSymbol targetType, BindingContext context, out string expression)
+    public static bool TryBind(XamlPropertyAssignment assignment, ITypeSymbol targetType, BindingContext context, out string expression,
+        INamedTypeSymbol? targetOwner = null, string? targetProperty = null, ITypeSymbol? provenTargetType = null)
     {
         expression = string.Empty;
         var options = WpfExpressionOptions.Parse(assignment.Value, context);
@@ -30,6 +34,13 @@ internal static class WpfExpressionBinding
                 !context.Document.IsClassBacked && context.NativeTemplateFactoryOwner is null
                 ? "Explicit expressions require a C# binding factory."
                 : !context.CSharpExpressionsEnabled ? "Reactive expressions are disabled for this project." : options.Error;
+            if (failure is null && (options.Fallback is not null || options.TargetNullValue is not null))
+            {
+                var literalTargetType = provenTargetType ?? (targetOwner is not null && targetProperty is not null
+                    ? WpfBindingLiteral.ResolveTargetType(targetOwner, targetProperty, context) : null);
+                failure = options.Fallback?.Validate("FallbackValue", literalTargetType) ??
+                    options.TargetNullValue?.Validate("TargetNullValue", literalTargetType);
+            }
             if (failure is not null)
             {
                 Report(context, assignment, failure);
@@ -47,7 +58,31 @@ internal static class WpfExpressionBinding
             return true;
         }
         var parseOptions = context.Compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
+        if (options is { ObservesTask: true })
+        {
+            var failure = WpfAsyncBinding.Bind(options, targetType, context, assignment, out expression);
+            if (failure is not null) Report(context, assignment, failure);
+            return true;
+        }
+
         var syntax = SyntaxFactory.ParseExpression(code, options: parseOptions);
+        if (options is not null && (options.ReadsValidationError ||
+            options.VisibilityWhenFalse is not null && syntax is InvocationExpressionSyntax { Expression: IdentifierNameSyntax name } &&
+            name.Identifier.ValueText == "HasError"))
+        {
+            var failure = BindValidationError(options, targetType, context, assignment, syntax, out expression);
+            if (failure is not null) Report(context, assignment, failure);
+            return true;
+        }
+
+        var classBackedNative = context.Document.IsClassBacked && context.NativeBindingArguments is not null;
+        if (options is { AncestorType: not null } or { AncestorDataType: not null })
+        {
+            var failure = BindAncestorVisibility(options, targetType, context, assignment, classBackedNative, out expression);
+            if (failure is not null) Report(context, assignment, failure);
+            return true;
+        }
+
         if (context.DataType is null)
         {
             // Keep legacy untyped view expressions on their existing path. A new DataContext
@@ -89,7 +124,9 @@ internal static class WpfExpressionBinding
                 return true;
             }
         }
-        var rewriter = new PropertyRewriter(context.DataType, targetType, context, elementType);
+        var rewriter = new PropertyRewriter(context.DataType, targetType, context,
+            elementType is null ? null : new ElementInput(options!.ElementName!, elementType, "__element"),
+            explicitExpression && context.NativeElementNamesAllowed);
         var rewritten = rewriter.Visit(syntax)!;
         if (rewriter.Error is not null)
         {
@@ -97,7 +134,7 @@ internal static class WpfExpressionBinding
             expression = "new global::System.Windows.Data.Binding()";
             return true;
         }
-        if (!rewriter.HasModelProperty && !rewriter.HasElementReference)
+        if (!rewriter.HasModelProperty && rewriter.Elements.Count == 0)
         {
             if (options is null) return false;
             Report(context, assignment, "An explicit expression must read at least one ViewModel property.");
@@ -105,14 +142,15 @@ internal static class WpfExpressionBinding
             return true;
         }
 
-        if (elementType is not null && !rewriter.HasElementReference)
+        if (elementType is not null && !rewriter.UsesExplicitElement)
         {
             Report(context, assignment, "ElementName requires an Element operand in the expression.");
             expression = "new global::System.Windows.Data.Binding()";
             return true;
         }
 
-        if (options?.IsVisibility == true)
+        var visibilityWhenFalse = options?.VisibilityWhenFalse;
+        if (visibilityWhenFalse is not null)
         {
             if (!SymbolEqualityComparer.Default.Equals(targetType, CanonicalVisibility(context.Compilation)))
             {
@@ -121,13 +159,17 @@ internal static class WpfExpressionBinding
                 return true;
             }
             rewritten = SyntaxFactory.ParseExpression("(" + rewritten + ") ? " +
-                "global::System.Windows.Visibility.Visible : global::System.Windows.Visibility.Collapsed");
+                "global::System.Windows.Visibility.Visible : global::System.Windows.Visibility." + visibilityWhenFalse);
         }
+        else if (options?.NegatesBoolean == true)
+            rewritten = SyntaxFactory.PrefixUnaryExpression(SyntaxKind.LogicalNotExpression,
+                SyntaxFactory.ParenthesizedExpression((ExpressionSyntax)rewritten));
 
         // Ask Roslyn to validate operators and operand types before emitting a binding.
         var modelName = context.DataType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var validationParameters = "object[] __values, " + modelName + " __context" +
-            (elementType is null ? "" : ", " + elementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + " __element");
+            string.Concat(rewriter.Elements.Select(element =>
+                ", " + element.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + " " + element.Variable));
         var validation = WpfBindingValidationContext.GetSnapshot(context, "__WXSG_ValidateExpression",
             validationParameters, "(object)(" + rewritten + ")");
         var validationTree = validation.Tree;
@@ -145,7 +187,7 @@ internal static class WpfExpressionBinding
         var resultSyntax = ((CastExpressionSyntax)validationTree.GetRoot().DescendantNodes()
             .OfType<ArrowExpressionClauseSyntax>().Single().Expression).Expression;
         var resultType = semanticModel.GetTypeInfo(resultSyntax).Type;
-        if (options?.IsVisibility == true)
+        if (visibilityWhenFalse is not null)
         {
             var conditional = resultSyntax.DescendantNodesAndSelf().OfType<ConditionalExpressionSyntax>().First();
             if (semanticModel.GetTypeInfo(conditional.Condition).Type?.SpecialType != SpecialType.System_Boolean)
@@ -157,11 +199,21 @@ internal static class WpfExpressionBinding
             var canonical = CanonicalVisibility(validationCompilation);
             var whenTrue = semanticModel.GetSymbolInfo(conditional.WhenTrue).Symbol as IFieldSymbol;
             var whenFalse = semanticModel.GetSymbolInfo(conditional.WhenFalse).Symbol as IFieldSymbol;
-            if (canonical is null || whenTrue?.Name != "Visible" || whenFalse?.Name != "Collapsed" ||
+            if (canonical is null || whenTrue?.Name != "Visible" || whenFalse?.Name != visibilityWhenFalse ||
                 !SymbolEqualityComparer.Default.Equals(whenTrue.ContainingType, canonical) ||
                 !SymbolEqualityComparer.Default.Equals(whenFalse.ContainingType, canonical))
             {
                 Report(context, assignment, "Cannot bind Visible to the canonical WPF Visibility values in its generated factory.");
+                expression = "new global::System.Windows.Data.Binding()";
+                return true;
+            }
+        }
+        else if (options?.NegatesBoolean == true)
+        {
+            var negation = resultSyntax.DescendantNodesAndSelf().OfType<PrefixUnaryExpressionSyntax>().First();
+            if (semanticModel.GetTypeInfo(negation.Operand).Type?.SpecialType != SpecialType.System_Boolean)
+            {
+                Report(context, assignment, "Not requires a Boolean expression; coalesce nullable Boolean values explicitly.");
                 expression = "new global::System.Windows.Data.Binding()";
                 return true;
             }
@@ -215,15 +267,15 @@ internal static class WpfExpressionBinding
         }
 
         // A same-name enum could otherwise pass the ordinary enum-leaf rule
-        // (especially for string targets). Prove each rewritten font access still
+        // (especially for string targets). Prove each rewritten static value still
         // binds to the canonical property before collecting observation paths.
-        if (rewriter.HasFontValues && resultSyntax.DescendantNodesAndSelf().OfType<MemberAccessExpressionSyntax>()
+        if (rewriter.HasKnownValues && resultSyntax.DescendantNodesAndSelf().OfType<MemberAccessExpressionSyntax>()
             .Any(member => member.Expression.ToString().StartsWith("global::", StringComparison.Ordinal) &&
-                WpfExpressionFontValues.ProviderName(member.Expression.ToString()) is { } provider &&
-                rewriter.UsesFontValueProvider(provider) &&
-                !WpfExpressionFontValues.IsValue(semanticModel.GetSymbolInfo(member).Symbol, validationCompilation)))
+                WpfExpressionKnownValues.ProviderName(member.Expression.ToString()) is { } provider &&
+                rewriter.UsesKnownValueProvider(provider) &&
+                !WpfExpressionKnownValues.IsValue(semanticModel.GetSymbolInfo(member).Symbol, validationCompilation)))
         {
-            Report(context, assignment, "Cannot bind font values to their predefined WPF members; a provider is shadowed or unavailable through global qualification.");
+            Report(context, assignment, "Cannot resolve a predefined WPF value; a provider is shadowed or unavailable through global qualification.");
             expression = "new global::System.Windows.Data.Binding()";
             return true;
         }
@@ -235,49 +287,214 @@ internal static class WpfExpressionBinding
             return true;
         }
 
-        if (!WpfExpressionPaths.TryCollect(resultSyntax, semanticModel, out var observedPaths, out var pathError))
+        var elementNames = rewriter.Elements.Count == 0 ? null :
+            rewriter.Elements.ToDictionary(element => element.Variable, element => element.Name, StringComparer.Ordinal);
+        if (!WpfExpressionPaths.TryCollect(resultSyntax, semanticModel, rewriter.IsLocalizedFormat,
+                out var observedPaths, out var pathError, elementNames))
         {
             Report(context, assignment, pathError!);
             expression = "new global::System.Windows.Data.Binding()";
             return true;
         }
-        var evaluated = WpfExpressionPaths.RewriteNullableReads(resultSyntax, semanticModel).ToString();
-        var evaluate = "__values[0] is " + modelName + " __context ? (object)(" + evaluated +
-            ") : global::System.Windows.DependencyProperty.UnsetValue";
-        if (convertResult)
-            evaluate = "{ if (__values[0] is " + modelName + " __context) { " +
-                targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + " __result = " + evaluated +
-                "; return (object)__result; } return global::System.Windows.DependencyProperty.UnsetValue; }";
-        var roots = "new global::System.Windows.Data.Binding(\".\")";
-        if (elementType is not null)
+        var authored = new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column);
+        if (classBackedNative &&
+            options is { VisibilityWhenFalse: "Collapsed", ElementName: null, StringFormatExpression: null } &&
+            syntax is IdentifierNameSyntax &&
+            observedPaths.Count == 1 && observedPaths[0] is { Root: "__context", Properties.Count: 1 } observedPath &&
+            CanUseSingleVisibilityBinding(context.DataType, context.Compilation))
         {
-            var rootBindings = new List<string>();
-            var guards = new List<string>();
-            if (rewriter.HasModelProperty)
-            {
-                guards.Add("__values[0] is " + modelName + " __context");
-                rootBindings.Add(roots);
-            }
-            guards.Add("__values[" + rootBindings.Count + "] is " +
-                elementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + " __element");
-            rootBindings.Add("new global::System.Windows.Data.Binding { ElementName = " +
-                XamlToCSharpGenerator.WPF.Emission.CodeGenUtilities.EscapeStringLiteral(options!.ElementName!) + " }");
-            var condition = string.Join(" && ", guards);
-            evaluate = condition + " ? (object)(" + evaluated + ") : global::System.Windows.DependencyProperty.UnsetValue";
-            if (convertResult)
-                evaluate = "{ if (" + condition + ") { " + targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) +
-                    " __result = " + evaluated + "; return (object)__result; } return global::System.Windows.DependencyProperty.UnsetValue; }";
-            roots = string.Join(", ", rootBindings);
+            var descriptor = WpfCompiledBinding.EmitObservedProperty(context.DataType, observedPath.Properties[0],
+                writable: false, authored, context);
+            expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode.OneWay, " +
+                "Path = new global::System.Windows.PropertyPath(\"(0)\", " + descriptor + "), " +
+                "Converter = new global::System.Windows.Controls.BooleanToVisibilityConverter()" +
+                VisibilityFallback(options) + " }";
+            return true;
         }
-        var observers = string.Join(", ", observedPaths.Select(path => WpfExpressionPaths.EmitBinding(path, options?.ElementName)));
+
+        var evaluate = new StringBuilder().AppendLine("{");
+        var rootBindings = new List<string>();
+        if (rewriter.HasModelProperty)
+            AddRoot("new global::System.Windows.Data.Binding(\".\")", modelName, "__context", "DataContext");
+        foreach (var element in rewriter.Elements)
+            AddRoot("new global::System.Windows.Data.Binding { ElementName = " +
+                CodeGenUtilities.EscapeStringLiteral(element.Name) + " }",
+                element.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), element.Variable,
+                "ElementName '" + element.Name + "'");
+
+        var evaluated = WpfExpressionPaths.RewriteReads(resultSyntax, semanticModel).ToString();
+        evaluate.AppendLine(authored.LineDirective);
+        if (convertResult)
+            evaluate.Append(targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                .Append(" __result = ").Append(evaluated).AppendLine("; return (object)__result;");
+        else
+            evaluate.Append("return (object)(").Append(evaluated).AppendLine(");");
+        evaluate.AppendLine("#line default").Append('}');
+        var observerBindings = new List<string>();
+        foreach (var path in observedPaths)
+        {
+            var element = rewriter.Elements.FirstOrDefault(candidate => candidate.Variable == path.Root);
+            observerBindings.Add(WpfExpressionPaths.EmitBinding(path, element?.Name, authored, context));
+            if (WpfExpressionPaths.EmitCollectionCountBinding(path, element?.Type ?? context.DataType,
+                    element?.Name, authored, context) is { } collectionBinding)
+                observerBindings.Add(collectionBinding);
+        }
+        var observers = string.Join(", ", observerBindings);
         expression = "new global::System.Windows.Data.MultiBinding { Mode = global::System.Windows.Data.BindingMode.OneWay, " +
-            (options?.FallbackExpression is { } fallback ? "FallbackValue = " + fallback + ", " : string.Empty) +
+            (options?.Fallback is { } fallback ? "FallbackValue = " + fallback.Expression + ", " : string.Empty) +
+            (options?.TargetNullValue is { } targetNull ? "TargetNullValue = " + targetNull.Expression + ", " : string.Empty) +
             (options?.StringFormatExpression is { } format ? "StringFormat = " + format + ", " : string.Empty) +
-            "Converter = new __WXSG_ExpressionConverter(__values => " + evaluate + ", true" +
-            (options?.HasNonEmptyStringFormat == true ? ", true" : "") + "), " +
-            "Bindings = { " + roots + (observers.Length == 0 ? "" : ", " + observers) + " } }";
+            "Converter = new __WXSG_ExpressionConverter(__values => " + evaluate + ", " + authored.TraceLiteral +
+            ", " + rootBindings.Count.ToString(CultureInfo.InvariantCulture) +
+            (options?.HasNonEmptyStringFormat == true ? ", preserveResult: true" : "") +
+            (options?.TargetNullValue is not null ? ", preserveNull: true" : "") + "), " +
+            "Bindings = { " + string.Join(", ", rootBindings) + (observers.Length == 0 ? "" : ", " + observers) + " } }";
         return true;
+
+        void AddRoot(string binding, string type, string variable, string sourceName)
+        {
+            var value = "__values[" + rootBindings.Count.ToString(CultureInfo.InvariantCulture) + "]";
+            rootBindings.Add(binding);
+            evaluate.Append("if (!(").Append(value).Append(" is ").Append(type).Append(' ').Append(variable)
+                .Append(")) return __WXSG_ExpressionConverter.InvalidSource(").Append(value)
+                .Append(", ").Append(CodeGenUtilities.EscapeStringLiteral(sourceName))
+                .Append(", ").Append(CodeGenUtilities.EscapeStringLiteral(type))
+                .Append(", ").Append(authored.TraceLiteral).AppendLine(");");
+        }
     }
+
+    private static bool CanUseSingleVisibilityBinding(INamedTypeSymbol source, Compilation compilation) =>
+        source is { IsSealed: true, TypeKind: TypeKind.Class } &&
+        WpfCompiledBinding.IsReadSource(source, requiresNotifications: true, explicitSource: false) &&
+        !source.AllInterfaces.Any(type => type.ToDisplayString() == "System.ComponentModel.INotifyDataErrorInfo") &&
+        HasStockVisibilityConverter(compilation);
+
+    private static bool HasStockVisibilityConverter(Compilation compilation)
+    {
+        const string name = "System.Windows.Controls.BooleanToVisibilityConverter";
+        return WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement", compilation, out var element) &&
+            element?.ContainingAssembly.GetTypeByMetadataName(name) is { } converter &&
+            SymbolEqualityComparer.Default.Equals(converter, compilation.GetTypeByMetadataName(name));
+    }
+
+    private static string? BindValidationError(WpfExpressionOptions options, ITypeSymbol targetType,
+        BindingContext context, XamlPropertyAssignment assignment, ExpressionSyntax syntax, out string expression)
+    {
+        expression = "new global::System.Windows.Data.Binding()";
+        var visibility = !options.ReadsValidationError;
+        if (options.ElementName is not null || options.AncestorType is not null || options.AncestorDataType is not null ||
+            options.StringFormatExpression is not null)
+            return "Validation expressions use the current DataContext and cannot use ElementName, ancestor options or StringFormat.";
+        if (visibility && !SymbolEqualityComparer.Default.Equals(targetType, CanonicalVisibility(context.Compilation)))
+            return "Visible requires a canonical WPF Visibility target.";
+        if (!visibility && targetType.SpecialType is not (SpecialType.System_String or SpecialType.System_Object))
+            return "Error requires a text or object target.";
+
+        IdentifierNameSyntax? propertyName;
+        if (!visibility)
+            propertyName = syntax as IdentifierNameSyntax;
+        else if (syntax is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } invocation &&
+                 invocation.ArgumentList.Arguments[0] is { NameColon: null } argument &&
+                 argument.RefKindKeyword.IsKind(SyntaxKind.None))
+            propertyName = argument.Expression as IdentifierNameSyntax;
+        else
+            propertyName = null;
+        if (syntax.ContainsDiagnostics || propertyName is null)
+            return visibility ? "HasError requires one property name on the current DataContext." :
+                "Error requires one property name on the current DataContext.";
+
+        if (context.DataType is not { } model)
+            return context.MissingTypeReason == MissingDataTypeReason.InvalidDeclaration
+                ? null : "Validation expressions require a declared x:DataType for the current DataContext.";
+        if (ResolveValidationContract(context.Compilation) is not { } contract)
+            return "Validation expressions require the canonical WPF INotifyDataErrorInfo contract.";
+        if (!model.IsReferenceType || (!SymbolEqualityComparer.Default.Equals(model, contract) &&
+            !model.AllInterfaces.Any(candidate => SymbolEqualityComparer.Default.Equals(candidate, contract))))
+            return "The DataContext type '" + model.ToDisplayString() + "' must implement INotifyDataErrorInfo.";
+        var name = propertyName.Identifier.ValueText;
+        if (TypeMemberFinder.FindProperty(model, name) is not
+            { IsStatic: false, IsIndexer: false, GetMethod.DeclaredAccessibility: Accessibility.Public })
+            return "'" + name + "' is not a public readable instance property on '" + model.ToDisplayString() + "'.";
+
+        var authored = new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column);
+        var fallback = options.Fallback?.Expression ?? "global::System.Windows.DependencyProperty.UnsetValue";
+        expression = "__WXSG_ValidationBinding.Create<" + model.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) +
+            ">(" + CodeGenUtilities.EscapeStringLiteral(name) + ", " + (visibility ? "true" : "false") + ", " +
+            (options.VisibilityWhenFalse == "Hidden" ? "true" : "false") + ", " + fallback + ", " + authored.TraceLiteral + ")";
+        return null;
+    }
+
+    private static ITypeSymbol? ResolveValidationContract(Compilation compilation)
+    {
+        const string managerName = "System.ComponentModel.ErrorsChangedEventManager";
+        const string contractName = "System.ComponentModel.INotifyDataErrorInfo";
+        if (!WpfKnownTypeResolver.TryResolve("System.Windows", "DependencyObject", compilation, out var dependencyObject) ||
+            dependencyObject?.ContainingAssembly.GetTypeByMetadataName(managerName) is not { } manager ||
+            !SymbolEqualityComparer.Default.Equals(manager, compilation.GetTypeByMetadataName(managerName)))
+            return null;
+        var contract = manager.GetMembers("AddHandler").OfType<IMethodSymbol>()
+            .FirstOrDefault(method => method.IsStatic && method.Parameters.Length == 2)?.Parameters[0].Type;
+        return SymbolEqualityComparer.Default.Equals(contract, compilation.GetTypeByMetadataName(contractName)) ? contract : null;
+    }
+
+    private static string? BindAncestorVisibility(WpfExpressionOptions options, ITypeSymbol targetType,
+        BindingContext context, XamlPropertyAssignment assignment, bool classBackedNative, out string expression)
+    {
+        expression = "new global::System.Windows.Data.Binding()";
+        if (!classBackedNative)
+            return "Ancestor visibility requires a class-backed Native XAML view.";
+        if (!SymbolEqualityComparer.Default.Equals(targetType, CanonicalVisibility(context.Compilation)))
+            return "AncestorType and an ancestor context type require tx:Visible on a canonical WPF Visibility target.";
+        if (options.AncestorType is not { } ancestorToken || options.AncestorDataType is not { } dataTypeToken)
+            return "Ancestor visibility requires both AncestorType and the ancestor context type (DataType or x:DataType).";
+        if (options.ElementName is not null || options.StringFormatExpression is not null)
+            return "Ancestor visibility cannot use ElementName or StringFormat.";
+        if (TypeResolver.ResolveTypeToken(ancestorToken, context) is not INamedTypeSymbol { TypeKind: TypeKind.Class, IsGenericType: false } ancestor ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement", context.Compilation, out var frameworkElement) ||
+            frameworkElement is null || !TypeMemberFinder.IsSameOrDerivedFrom(ancestor, frameworkElement) ||
+            !SymbolEqualityComparer.Default.Equals(ancestor, context.Compilation.GetTypeByMetadataName(ancestor.ToDisplayString())))
+            return "AncestorType '" + ancestorToken + "' must name an unambiguous WPF FrameworkElement type.";
+        if (TypeResolver.ResolveTypeToken(dataTypeToken, context) is not INamedTypeSymbol { TypeKind: not TypeKind.Error } dataType)
+            return "Cannot resolve the ancestor context type '" + dataTypeToken + "'.";
+        if (!WpfBindingPathValidator.TryParseSimplePath(options.Code, out var segments))
+            return "Ancestor visibility requires a simple Boolean property path on the ancestor's DataContext.";
+
+        ITypeSymbol source = dataType;
+        foreach (var segment in segments)
+        {
+            var property = TypeMemberFinder.FindProperty(source as INamedTypeSymbol, segment.MemberName);
+            if (property is not { IsStatic: false, IsIndexer: false, GetMethod.DeclaredAccessibility: Accessibility.Public })
+                return "'" + segment.MemberName + "' is not a public readable instance property on '" + source.ToDisplayString() + "'.";
+            source = property.Type;
+        }
+
+        if (source.SpecialType != SpecialType.System_Boolean)
+            return "Ancestor visibility requires a non-nullable Boolean property.";
+
+        // Keep source lookup, property-change subscriptions and source replacement in WPF.
+        var path = CodeGenUtilities.EscapeStringLiteral("DataContext." + string.Join(".", segments.Select(segment => segment.MemberName)));
+        var ancestorName = ancestor.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var binding = "new global::System.Windows.Data.Binding(" + path + ") { Mode = global::System.Windows.Data.BindingMode.OneWay, " +
+            "RelativeSource = new global::System.Windows.Data.RelativeSource(global::System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(" +
+            ancestorName + "), 1)";
+        if (options.VisibilityWhenFalse == "Collapsed" && HasStockVisibilityConverter(context.Compilation))
+        {
+            expression = binding + ", Converter = new global::System.Windows.Controls.BooleanToVisibilityConverter()" +
+                VisibilityFallback(options) + " }";
+            return null;
+        }
+
+        var authored = new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column);
+        expression = "new global::System.Windows.Data.MultiBinding { Mode = global::System.Windows.Data.BindingMode.OneWay" +
+            VisibilityFallback(options) + ", Converter = new __WXSG_ExpressionConverter(__values => __values[0] is bool __flag ? " +
+            "(object)(__flag ? global::System.Windows.Visibility.Visible : global::System.Windows.Visibility." +
+            options.VisibilityWhenFalse + ") : global::System.Windows.DependencyProperty.UnsetValue, " + authored.TraceLiteral +
+            ", 1), Bindings = { " + binding + " } } }";
+        return null;
+    }
+
+    private static string VisibilityFallback(WpfExpressionOptions options) =>
+        options.Fallback is { } fallback ? ", FallbackValue = " + fallback.Expression : "";
 
     private static ITypeSymbol? CanonicalVisibility(Compilation compilation) =>
         WpfKnownTypeResolver.TryResolve("System.Windows", "UIElement", compilation, out var owner) && owner is not null
@@ -288,7 +505,7 @@ internal static class WpfExpressionBinding
         => Report(context, assignment.Line, assignment.Column, message);
 
     internal static void Report(BindingContext context, int line, int column, string message)
-        => context.Diagnostics.Add(new DiagnosticInfo("WXSG0201", "Reactive expression: " + message,
+        => context.Diagnostics.Add(new DiagnosticInfo("TX0201", "Reactive expression: " + message,
             context.Document.FilePath, line, column, true));
 
     internal static bool IsCandidate(XamlPropertyAssignment assignment, BindingContext context) =>
@@ -321,27 +538,35 @@ internal static class WpfExpressionBinding
         return true;
     }
 
+    private sealed record ElementInput(string Name, INamedTypeSymbol Type, string Variable);
+
     private sealed class PropertyRewriter : CSharpSyntaxRewriter
     {
         private readonly INamedTypeSymbol dataType;
         private readonly ITypeSymbol targetType;
         private readonly BindingContext context;
         private readonly Compilation compilation;
-        private readonly INamedTypeSymbol? elementType;
-        private HashSet<string>? fontValueProviders;
+        private readonly ElementInput? explicitElement;
+        private readonly bool allowDirectElements;
+        private List<ElementInput>? elements;
+        private HashSet<string>? knownValueProviders;
         private Dictionary<string, IFieldSymbol>? enumConstants;
-        public PropertyRewriter(INamedTypeSymbol dataType, ITypeSymbol targetType, BindingContext context, INamedTypeSymbol? elementType)
+        private Dictionary<string, IPropertySymbol>? localizedFormats;
+        public PropertyRewriter(INamedTypeSymbol dataType, ITypeSymbol targetType, BindingContext context,
+            ElementInput? explicitElement, bool allowDirectElements)
         {
             this.dataType = dataType;
             this.targetType = targetType;
             this.context = context;
             compilation = context.Compilation;
-            this.elementType = elementType;
+            this.explicitElement = explicitElement;
+            this.allowDirectElements = allowDirectElements;
         }
         public bool HasModelProperty { get; private set; }
-        public bool HasElementReference { get; private set; }
-        public bool HasFontValues => fontValueProviders is not null;
-        public bool UsesFontValueProvider(string provider) => fontValueProviders?.Contains(provider) == true;
+        public bool UsesExplicitElement { get; private set; }
+        public IReadOnlyList<ElementInput> Elements => elements is null ? Array.Empty<ElementInput>() : elements;
+        public bool HasKnownValues => knownValueProviders is not null;
+        public bool UsesKnownValueProvider(string provider) => knownValueProviders?.Contains(provider) == true;
         public string? Error { get; private set; }
 
         public override SyntaxNode? Visit(SyntaxNode? node)
@@ -360,20 +585,110 @@ internal static class WpfExpressionBinding
                 return SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,
                     SyntaxFactory.Literal(string.Empty)).WithTriviaFrom(empty);
             if (node is MemberAccessExpressionSyntax member &&
-                (TryRewriteTargetEnum(member, out var constant) || TryRewriteFontValue(member, out constant) ||
+                (TryRewriteTargetEnum(member, out var constant) || TryRewriteKnownValue(member, out constant) ||
                  TryRewriteEnum(member, out constant)))
                 return constant;
+            if (node is InvocationExpressionSyntax invocation && IsFormatCall(invocation))
+                return invocation.WithArgumentList((ArgumentListSyntax)Visit(invocation.ArgumentList)!);
+
             if (node is InvocationExpressionSyntax or
                 AssignmentExpressionSyntax or AnonymousFunctionExpressionSyntax or AwaitExpressionSyntax or
                 ObjectCreationExpressionSyntax or AnonymousObjectCreationExpressionSyntax or ThisExpressionSyntax or
                 PostfixUnaryExpressionSyntax || node is PrefixUnaryExpressionSyntax prefix &&
                 (prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression)))
             {
-                Error ??= "Expressions support one-way operators, enum constants, predefined font values, interpolation and readable property chains; " +
-                    "calls, object creation, mutations, and two-way expressions are not supported.";
+                Error ??= "Expressions support one-way operators, enum constants, predefined WPF values, interpolation, string.Format and readable property chains; " +
+                    "other calls, object creation, mutations, and two-way expressions are not supported.";
                 return node;
             }
             return base.Visit(node);
+        }
+
+        public override SyntaxNode VisitBinaryExpression(BinaryExpressionSyntax node)
+        {
+            if (node.IsKind(SyntaxKind.EqualsExpression) || node.IsKind(SyntaxKind.NotEqualsExpression))
+            {
+                if (InferEnumConstant(node.Left, node.Right) is { } right)
+                    return node.WithLeft((ExpressionSyntax)Visit(node.Left)!).WithRight(right);
+                if (InferEnumConstant(node.Right, node.Left) is { } left)
+                    return node.WithLeft(left).WithRight((ExpressionSyntax)Visit(node.Right)!);
+            }
+
+            return base.VisitBinaryExpression(node)!;
+        }
+
+        private ExpressionSyntax? InferEnumConstant(ExpressionSyntax operand, ExpressionSyntax candidate)
+        {
+            if (candidate is not IdentifierNameSyntax name || IsModelRoot(name))
+                return null;
+
+            while (operand is ParenthesizedExpressionSyntax enclosing) operand = enclosing.Expression;
+            if (operand is not IdentifierNameSyntax source ||
+                FindReadableModelProperty(source.Identifier.ValueText) is not { Type: var type })
+                return null;
+
+            if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+                type = nullable.TypeArguments[0];
+            if (type.TypeKind != TypeKind.Enum)
+                return null;
+
+            var members = type.GetMembers(name.Identifier.ValueText);
+            return members.Length == 1 && members[0] is IFieldSymbol { IsConst: true, HasConstantValue: true } field
+                ? EnumConstant(field, name)
+                : null;
+        }
+
+        private static bool IsFormatCall(InvocationExpressionSyntax invocation) =>
+            invocation.Expression is MemberAccessExpressionSyntax
+                { Expression: PredefinedTypeSyntax type, Name: IdentifierNameSyntax name } &&
+            type.Keyword.IsKind(SyntaxKind.StringKeyword) && name.Identifier.ValueText == "Format";
+
+        public override SyntaxNode VisitArgument(ArgumentSyntax node)
+        {
+            if (node.NameColon is not { Name.Identifier.ValueText: var prefix } ||
+                prefix is "format" or "provider" or "args" or "arg0" or "arg1" or "arg2" ||
+                !context.XmlNamespaces.ContainsKey(prefix) ||
+                node.Parent?.Parent is not InvocationExpressionSyntax invocation || !IsFormatCall(invocation) ||
+                node.Expression is not MemberAccessExpressionSyntax
+                    { Expression: IdentifierNameSyntax owner, Name: IdentifierNameSyntax member } access)
+                return base.VisitArgument(node)!;
+
+            var reference = prefix + ":" + owner.Identifier.ValueText;
+            if (TypeResolver.ResolveTypeToken(reference, context) is not INamedTypeSymbol type ||
+                TypeMemberFinder.FindProperty(type, member.Identifier.ValueText) is not
+                    { IsStatic: true, IsIndexer: false, IsAbstract: false, GetMethod: { } getter,
+                      Type.SpecialType: SpecialType.System_String } property ||
+                !compilation.IsSymbolAccessibleWithin(getter, compilation.Assembly))
+            {
+                Error ??= "'" + reference + "." + member.Identifier.ValueText +
+                    "' must be an accessible static string property for the format string.";
+                return node;
+            }
+
+            var qualified = property.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) +
+                ".@" + property.Name;
+            localizedFormats ??= new Dictionary<string, IPropertySymbol>(StringComparer.Ordinal);
+            if (localizedFormats.TryGetValue(qualified, out var previous) &&
+                !SymbolEqualityComparer.Default.Equals(previous, property))
+            {
+                Error ??= "Localized format properties with different identities cannot share a generated qualified name.";
+                return node;
+            }
+            localizedFormats[qualified] = property;
+            return node.WithNameColon(null).WithExpression(SyntaxFactory.ParseExpression(qualified).WithTriviaFrom(access));
+        }
+
+        public bool IsLocalizedFormat(MemberAccessExpressionSyntax access, SemanticModel model)
+        {
+            if (localizedFormats is null || !localizedFormats.TryGetValue(access.ToString(), out var original) ||
+                access.Parent is not ArgumentSyntax argument ||
+                !WpfExpressionPaths.IsFormatArgument(argument, model) ||
+                model.GetSymbolInfo(access).Symbol is not IPropertySymbol actual ||
+                !WpfValidationTargetTypes.TryMap(original.ContainingType, compilation, model.Compilation, out var owner))
+                return false;
+
+            return actual.IsStatic && actual.Type.SpecialType == SpecialType.System_String &&
+                actual.Name == original.Name && SymbolEqualityComparer.Default.Equals(actual.ContainingType, owner);
         }
 
         private bool TryRewriteTargetEnum(MemberAccessExpressionSyntax member, out ExpressionSyntax constant)
@@ -391,6 +706,7 @@ internal static class WpfExpressionBinding
                 .FirstOrDefault(candidate => candidate.IsConst && candidate.HasConstantValue);
             if (field is null)
             {
+                if (IsDirectElementQualifier(member.Expression)) return false;
                 Error ??= "'" + name + "' is not an enum member of " + targetType.Name + ".";
                 return true;
             }
@@ -422,7 +738,7 @@ internal static class WpfExpressionBinding
             return true;
         }
 
-        private ExpressionSyntax EnumConstant(IFieldSymbol field, MemberAccessExpressionSyntax member)
+        private ExpressionSyntax EnumConstant(IFieldSymbol field, ExpressionSyntax member)
         {
             var name = field.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ".@" + field.Name;
             enumConstants ??= new Dictionary<string, IFieldSymbol>(StringComparer.Ordinal);
@@ -460,53 +776,86 @@ internal static class WpfExpressionBinding
                 AliasQualifiedNameSyntax alias when alias.Alias.Identifier.ValueText != "global" => alias.Alias.Identifier.ValueText,
                 _ => null
             };
-            return root is not null && (elementType is not null && root == "Element" ||
+            return root is not null && (explicitElement is not null && root == "Element" ||
                 TypeMemberFinder.EnumerateInstanceMemberLookupTypes(dataType)
                     .Any(type => !type.GetMembers(root).IsDefaultOrEmpty));
         }
 
-        private bool TryRewriteFontValue(MemberAccessExpressionSyntax member, out ExpressionSyntax value)
+        private bool IsDirectElementQualifier(ExpressionSyntax expression) =>
+            allowDirectElements && expression is IdentifierNameSyntax identifier &&
+            WpfElementSource.TryResolveDirect(identifier.Identifier.ValueText, context, out _, out _);
+
+        private bool TryRewriteKnownValue(MemberAccessExpressionSyntax member, out ExpressionSyntax value)
         {
             value = member;
             if (member.Name is not IdentifierNameSyntax || IsModelRoot(member.Expression)) return false;
             var qualifier = member.Expression.ToString();
-            var provider = WpfExpressionFontValues.ProviderName(qualifier);
+            var provider = WpfExpressionKnownValues.ProviderName(qualifier);
             if (provider is null) return false;
+            // The new Brush shorthand must preserve valid application enum operands.
+            if (qualifier == "Brushes" && TryRewriteEnum(member, out value)) return true;
             var name = member.Name.Identifier.ValueText;
-            var property = WpfExpressionFontValues.ResolveMember(compilation, provider, name);
+            var property = WpfExpressionKnownValues.ResolveMember(compilation, provider, name);
             if (property is null)
             {
+                if (IsDirectElementQualifier(member.Expression)) return false;
                 Error ??= "'" + name + "' is not a predefined WPF " + provider + " value.";
                 return true;
             }
-            (fontValueProviders ??= new HashSet<string>(StringComparer.Ordinal)).Add(provider);
+            (knownValueProviders ??= new HashSet<string>(StringComparer.Ordinal)).Add(provider);
             value = SyntaxFactory.ParseExpression(property.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) +
                 ".@" + property.Name).WithTriviaFrom(member);
             return true;
         }
 
-        // Roslyn visits a tuple argument's label and its value separately.
-        // Only the value can read the model or contribute dependencies.
+        // Labels and explicit pattern types are resolved by Roslyn within the pattern scope.
         public override SyntaxNode VisitNameColon(NameColonSyntax node) => node;
+
+        public override SyntaxNode VisitSubpattern(SubpatternSyntax node) =>
+            node.WithPattern((PatternSyntax)Visit(node.Pattern)!);
+
+        public override SyntaxNode VisitRecursivePattern(RecursivePatternSyntax node) =>
+            node.WithPropertyPatternClause((PropertyPatternClauseSyntax?)Visit(node.PropertyPatternClause));
+
+        private IPropertySymbol? FindReadableModelProperty(string name) =>
+            TypeMemberFinder.FindProperty(dataType, name) is
+                { IsStatic: false, IsIndexer: false, GetMethod.DeclaredAccessibility: Accessibility.Public } property
+                ? property : null;
+
+        private SyntaxNode ReadElement(IdentifierNameSyntax node, ElementInput input)
+        {
+            elements ??= new List<ElementInput>();
+            var existing = elements.FirstOrDefault(element => element.Name == input.Name);
+            if (existing is null) elements.Add(input);
+            return SyntaxFactory.IdentifierName((existing ?? input).Variable).WithTriviaFrom(node);
+        }
 
         public override SyntaxNode VisitIdentifierName(IdentifierNameSyntax node)
         {
             if (node.Parent is MemberAccessExpressionSyntax member && member.Name == node ||
                 node.Parent is MemberBindingExpressionSyntax) return node;
-            if (elementType is not null && node.Identifier.ValueText == "Element")
+            var name = node.Identifier.ValueText;
+            if (explicitElement is not null && name == "Element")
             {
-                HasElementReference = true;
-                return SyntaxFactory.IdentifierName("__element").WithTriviaFrom(node);
+                UsesExplicitElement = true;
+                return ReadElement(node, explicitElement);
             }
-            var property = TypeMemberFinder.FindProperty(dataType, node.Identifier.ValueText);
-            if (property is null || property.IsStatic || property.IsIndexer ||
-                property.GetMethod?.DeclaredAccessibility != Accessibility.Public)
+            if (FindReadableModelProperty(name) is { } property)
             {
-                Error ??= "'" + node.Identifier.ValueText + "' is not a public readable property on " + dataType.Name + ".";
+                HasModelProperty = true;
+                return SyntaxFactory.ParseExpression("__context.@" + property.Name).WithTriviaFrom(node);
+            }
+            if (allowDirectElements && !IsModelRoot(node) &&
+                WpfElementSource.TryResolveDirect(name, context, out var type, out var error))
+            {
+                if (type is not null)
+                    return ReadElement(node, new ElementInput(name, type,
+                        "__element" + Elements.Count.ToString(CultureInfo.InvariantCulture)));
+                Error ??= error;
                 return node;
             }
-            HasModelProperty = true;
-            return SyntaxFactory.ParseExpression("__context.@" + property.Name).WithTriviaFrom(node);
+            Error ??= "'" + name + "' is not a public readable property on " + dataType.Name + ".";
+            return node;
         }
     }
 }

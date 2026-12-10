@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
+using Microsoft.CodeAnalysis.CSharp;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Binding;
 
@@ -73,15 +74,8 @@ internal static class CodeGenUtilities
         return CSharpKeywords.Contains(identifier) ? "@" + identifier : identifier;
     }
 
-    internal static string EscapeStringLiteral(string value)
-    {
-        return "\"" + value
-            .Replace("\\", "\\\\")
-            .Replace("\"", "\\\"")
-            .Replace("\r", "\\r")
-            .Replace("\n", "\\n")
-            .Replace("\t", "\\t") + "\"";
-    }
+    internal static string EscapeStringLiteral(string value) =>
+        SymbolDisplay.FormatLiteral(value, quote: true);
 
     internal static string BuildStringArrayExpression(string[] items)
     {
@@ -108,8 +102,14 @@ internal static class CodeGenUtilities
             return false;
         }
 
-        var inner = trimmed.Substring(1, trimmed.Length - 2);
-        literal = inner.Replace("\\\"", "\"").Replace("\\\\", "\\");
+        var token = SyntaxFactory.ParseToken(trimmed);
+        if (token.RawKind != (int)SyntaxKind.StringLiteralToken || token.ContainsDiagnostics ||
+            token.Span.Length != trimmed.Length)
+        {
+            return false;
+        }
+
+        literal = token.ValueText;
         return true;
     }
 
@@ -628,7 +628,7 @@ internal static class CodeGenUtilities
         if (normalizedType == "float" || normalizedType == "System.Single")
         {
             return float.TryParse(literalValue, NumberStyles.Float, CultureInfo.InvariantCulture, out var floatValue)
-                ? floatValue.ToString("R", CultureInfo.InvariantCulture) + "f"
+                ? BuildSingleLiteralExpression(floatValue)
                 : ConvertViaTypeConverter(normalizedType, valueExpression);
         }
 
@@ -670,19 +670,16 @@ internal static class CodeGenUtilities
         // runtime using the owning object's assembly when possible.
         if (normalizedType is "System.Windows.Media.ImageSource" or "Windows.Media.ImageSource" or "ImageSource")
         {
-            // Unquote the original token to inspect the raw path.
-            var __unq = XamlQuotedValueSemantics.TrimAndUnquote(valueExpression);
-
             // If the token looks like a relative project/resource path (contains
             // slashes but no scheme or component token), emit a BitmapImage using
             // a pack:// URI built from the runtime assembly name of the scope.
-            if (!string.IsNullOrWhiteSpace(__unq) &&
-                (__unq.Contains('/') || __unq.Contains('\\')) &&
-                __unq.IndexOf(':') < 0 &&
-                __unq.IndexOf(";component/", StringComparison.OrdinalIgnoreCase) < 0 &&
-                !__unq.StartsWith("pack://", StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(literalValue) &&
+                (literalValue.Contains('/') || literalValue.Contains('\\')) &&
+                literalValue.IndexOf(':') < 0 &&
+                literalValue.IndexOf(";component/", StringComparison.OrdinalIgnoreCase) < 0 &&
+                !literalValue.StartsWith("pack://", StringComparison.OrdinalIgnoreCase))
             {
-                var normalizedPath = __unq.Replace('\\', '/').TrimStart('/');
+                var normalizedPath = literalValue.Replace('\\', '/').TrimStart('/');
                 // XAML image paths may be expressed relative to the .xaml file (for example
                 // "../Resources/foo.png"). WPF pack URIs address project resources from the
                 // assembly root; collapse leading relative navigation segments.
@@ -756,6 +753,14 @@ internal static class CodeGenUtilities
         }
 
         return value.ToString("R", CultureInfo.InvariantCulture) + "D";
+    }
+
+    private static string BuildSingleLiteralExpression(float value)
+    {
+        if (float.IsNaN(value)) return "global::System.Single.NaN";
+        if (float.IsPositiveInfinity(value)) return "global::System.Single.PositiveInfinity";
+        if (float.IsNegativeInfinity(value)) return "global::System.Single.NegativeInfinity";
+        return value.ToString("R", CultureInfo.InvariantCulture) + "f";
     }
 
     internal static Type? ResolveRuntimeType(string metadataName)

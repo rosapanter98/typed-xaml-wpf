@@ -1,22 +1,63 @@
+using Microsoft.CodeAnalysis;
+using XamlToCSharpGenerator.WPF.Native;
+
 namespace XamlToCSharpGenerator.WPF.Emission;
 
 internal static class PropertyDescriptorEmitter
 {
+    internal sealed class SharedScope(string owner)
+    {
+        internal string Owner { get; } = owner;
+        internal WpfNativeDescriptorUsage Usage { get; private set; }
+
+        internal void Record(bool writable) =>
+            Usage |= writable ? WpfNativeDescriptorUsage.Writable : WpfNativeDescriptorUsage.ReadOnly;
+    }
+
+    internal static string EmitAccessor(ITypeSymbol receiver, ITypeSymbol valueType, string name,
+        string read, string? write = null, WpfAuthoredLocation? location = null, IEventSymbol? changeEvent = null,
+        SharedScope? shared = null) =>
+        EmitAccessor(receiver.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            valueType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), name, read, write, location, changeEvent, shared);
+
+    internal static string EmitAccessor(string receiver, string valueType, string name,
+        string read, string? write = null, WpfAuthoredLocation? location = null, IEventSymbol? changeEvent = null,
+        SharedScope? shared = null)
+    {
+        var writable = write is not null;
+        shared?.Record(writable);
+        return "new " + (shared is null ? "" : shared.Owner + ".") +
+            (writable ? "__WXSG_WritableProperty<" : "__WXSG_ObservedProperty<") +
+            receiver + ", " + valueType + ">(" +
+            name + ", " + Map(read) +
+            (changeEvent is null ? "" : ", (__source, __handler) => __source.@" + changeEvent.Name + " += __handler" +
+                ", (__source, __handler) => __source.@" + changeEvent.Name + " -= __handler") +
+            (write is not null ? ", " + Map("(__source, __value) => " + write) : "") +
+            (location is { } authored ? ", location: " + authored.TraceLiteral : "") + ")";
+
+        string Map(string lambda) => location is { } authored
+            ? "\n" + authored.LineDirective + "\n" + lambda + "\n#line default\n"
+            : lambda;
+    }
+
     public static void EmitHelpers(GraphEmitter emitter)
         => EmitHelpers(emitter.Builder, emitter.MemberIndent);
 
-    public static void EmitHelpers(System.Text.StringBuilder builder, string indent, bool includeWritable = false)
+    public static void EmitHelpers(System.Text.StringBuilder builder, string indent, bool includeWritable = false,
+        bool shared = false)
     {
+        var visibility = shared ? "internal " : "private ";
         foreach (var line in new[]
         {
-            (includeWritable ? "private class " : "private sealed class ") +
+            visibility + (includeWritable ? "class " : "sealed class ") +
                 "__WXSG_ObservedProperty<TSource, TValue> : global::System.ComponentModel.PropertyDescriptor",
             "{",
             "    private readonly global::System.Func<TSource, TValue> read;",
+            "    private readonly string location;",
             "    private readonly global::System.Action<TSource, global::System.EventHandler> addChanged, removeChanged;",
             "    public __WXSG_ObservedProperty(string name, global::System.Func<TSource, TValue> read,",
-            "        global::System.Action<TSource, global::System.EventHandler> addChanged = null, global::System.Action<TSource, global::System.EventHandler> removeChanged = null) : base(name, null)",
-            "    { this.read = read; this.addChanged = addChanged; this.removeChanged = removeChanged; }",
+            "        global::System.Action<TSource, global::System.EventHandler> addChanged = null, global::System.Action<TSource, global::System.EventHandler> removeChanged = null, string location = null) : base(name, null)",
+            "    { this.read = read; this.addChanged = addChanged; this.removeChanged = removeChanged; this.location = location; }",
             "    public override bool Equals(object other) => global::System.Object.ReferenceEquals(this, other);",
             "    public override int GetHashCode() => global::System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);",
             "    public override bool SupportsChangeEvents => addChanged != null;",
@@ -27,7 +68,30 @@ internal static class PropertyDescriptorEmitter
             "    public override global::System.Type ComponentType => typeof(TSource);",
             "    public override global::System.Type PropertyType => typeof(TValue);",
             "    public override bool IsReadOnly => true;",
-            "    public override object GetValue(object component) => component is TSource source ? (object)read(source) : global::System.Windows.DependencyProperty.UnsetValue;",
+            "    public override object GetValue(object component)",
+            "    {",
+            "        if (component is not TSource source)",
+            "        {",
+            "            if (location != null && component != null) ReportFailure(\"Expected source type '\" + typeof(TSource).FullName + \"'.\");",
+            "            return global::System.Windows.DependencyProperty.UnsetValue;",
+            "        }",
+            "        try { return (object)read(source); }",
+            "        catch (global::System.Exception error) when (location != null && error is (global::System.NullReferenceException or",
+            "            global::System.ArgumentOutOfRangeException or global::System.IndexOutOfRangeException or",
+            "            global::System.Collections.Generic.KeyNotFoundException or global::System.InvalidOperationException or",
+            "            global::System.ArithmeticException))",
+            "        {",
+            "            ReportFailure(\"Getter failed with \" + error.GetType().Name + \".\");",
+            // WPF owns getter failures, including failed async requests and fallback.
+            "            throw;",
+            "        }",
+            "    }",
+            "    private void ReportFailure(string reason)",
+            "    {",
+            "        global::System.Diagnostics.PresentationTraceSources.DataBindingSource.TraceEvent(",
+            "            global::System.Diagnostics.TraceEventType.Warning, 402,",
+            "            \"TX0402 Compiled binding at \" + location + \" (\" + Name + \"): \" + reason);",
+            "    }",
             "    public override bool CanResetValue(object component) => false;",
             "    public override bool ShouldSerializeValue(object component) => false;",
             "    public override void ResetValue(object component) => throw new global::System.NotSupportedException();",
@@ -39,11 +103,11 @@ internal static class PropertyDescriptorEmitter
         builder.AppendLine();
         foreach (var line in new[]
         {
-            "private sealed class __WXSG_WritableProperty<TSource, TValue> : __WXSG_ObservedProperty<TSource, TValue>",
+            visibility + "sealed class __WXSG_WritableProperty<TSource, TValue> : __WXSG_ObservedProperty<TSource, TValue>",
             "{",
             "    private readonly global::System.Action<TSource, TValue> write;",
             "    public __WXSG_WritableProperty(string name, global::System.Func<TSource, TValue> read,",
-            "        global::System.Action<TSource, TValue> write) : base(name, read) => this.write = write;",
+            "        global::System.Action<TSource, TValue> write, string location = null) : base(name, read, location: location) => this.write = write;",
             "    public override bool IsReadOnly => false;",
             "    public override void SetValue(object component, object value) => write((TSource)component, (TValue)value);",
             "}",

@@ -39,7 +39,7 @@ public sealed class OneTimeBindingSourceGenTests
     {
         var result = Generate("DynamicRoot", "<TextBlock Text=\"{wx:Bind Name, Mode=OneTime}\" />");
         var error = Assert.Single(result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
-        Assert.Equal("WXSG0215", error.Id);
+        Assert.Equal("TX0215", error.Id);
         var span = error.Location.GetLineSpan();
         Assert.Equal(NativeTestSchema.FilePath, span.Path);
         var lines = result.InputText.Split('\n');
@@ -48,11 +48,21 @@ public sealed class OneTimeBindingSourceGenTests
         Assert.Equal(lines[line].IndexOf("Text=", StringComparison.Ordinal), span.StartLinePosition.Character);
     }
 
+    [Fact]
+    public void SourceGen_reports_Native_debounce_at_the_authored_binding()
+    {
+        var result = Generate("PlainRoot", """<TextBlock Text="{wx:Bind Child.Name, Mode=OneTime, Debounce=250}" />""");
+        var error = Assert.Single(result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+        Assert.Equal("TX0215", error.Id);
+        Assert.Contains("Debounce", error.GetMessage(), StringComparison.Ordinal);
+        Assert.Equal(NativeTestSchema.FilePath, error.Location.GetLineSpan().Path);
+    }
+
     private static Generation Generate(string model, string body)
     {
         // Declared getters throw and must never run during generation or compilation.
         var fixture = NativeTestSchema.Prepare(body, dataType: "local:" + model,
-            declarations: "xmlns:e=\"urn:wxsg\"", extraSource: NativeOneTimeBindingTests.Models);
+            declarations: "xmlns:e=\"urn:typed-xaml\"", extraSource: NativeOneTimeBindingTests.Models);
         var parseOptions = (CSharpParseOptions)fixture.Compilation.SyntaxTrees.First().Options;
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
             generators: [new WpfXamlSourceGenerator().AsSourceGenerator()],
@@ -78,8 +88,8 @@ public sealed class OneTimeBindingSourceGenTests
     {
         private static readonly AnalyzerConfigOptions Global = new Options(new Dictionary<string, string>
         {
-            ["build_property.XamlSourceGenEnabled"] = "true",
-            ["build_property.XamlSourceGenBackend"] = "SourceGen"
+            ["build_property.TypedXamlEnabled"] = "true",
+            ["build_property.TypedXamlBackend"] = "SourceGen"
         });
         private static readonly AnalyzerConfigOptions File = new Options(new Dictionary<string, string>
         {

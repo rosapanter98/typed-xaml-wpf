@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Emission;
+using XamlToCSharpGenerator.WPF.Framework;
 
 namespace XamlToCSharpGenerator.WPF.Binding;
 
@@ -10,42 +11,61 @@ internal sealed class WpfExpressionOptions
 {
     private static readonly MarkupExpressionParser Parser = new();
 
-    private WpfExpressionOptions(string code, string? fallback, string? stringFormat, bool hasNonEmptyStringFormat,
-        string? error, bool isVisibility, string? elementName = null)
+    private WpfExpressionOptions(string code, WpfBindingLiteral? fallback, WpfBindingLiteral? targetNullValue,
+        string? stringFormat, bool hasNonEmptyStringFormat,
+        string? error, string? visibilityWhenFalse = null, bool negatesBoolean = false, string? elementName = null,
+        string? ancestorType = null, string? ancestorDataType = null, bool readsValidationError = false,
+        bool observesTask = false, bool readsTaskStatus = false)
     {
         Code = code;
-        FallbackExpression = fallback;
+        Fallback = fallback;
+        TargetNullValue = targetNullValue;
         StringFormatExpression = stringFormat;
         HasNonEmptyStringFormat = hasNonEmptyStringFormat;
         Error = error;
-        IsVisibility = isVisibility;
+        VisibilityWhenFalse = visibilityWhenFalse;
+        NegatesBoolean = negatesBoolean;
         ElementName = elementName;
+        AncestorType = ancestorType;
+        AncestorDataType = ancestorDataType;
+        ReadsValidationError = readsValidationError;
+        ObservesTask = observesTask;
+        ReadsTaskStatus = readsTaskStatus;
     }
 
     internal string Code { get; }
-    internal string? FallbackExpression { get; }
+    internal WpfBindingLiteral? Fallback { get; }
+    internal WpfBindingLiteral? TargetNullValue { get; }
     internal string? StringFormatExpression { get; }
     internal bool HasNonEmptyStringFormat { get; }
     internal string? Error { get; }
-    internal bool IsVisibility { get; }
+    internal string? VisibilityWhenFalse { get; }
+    internal bool NegatesBoolean { get; }
     internal string? ElementName { get; }
+    internal string? AncestorType { get; }
+    internal string? AncestorDataType { get; }
+    internal bool ReadsValidationError { get; }
+    internal bool ObservesTask { get; }
+    internal bool ReadsTaskStatus { get; }
 
     internal static bool IsMarker(string value, BindingContext context) => TryGetMarker(value, context, out _);
 
-    private static bool TryGetMarker(string value, BindingContext context, out bool isVisibility)
+    private static bool TryGetMarker(string value, BindingContext context, out string marker)
     {
-        isVisibility = false;
+        marker = string.Empty;
         var raw = value.Trim();
         // An owned head remains compiler syntax when its argument list is malformed.
         if (raw.Length < 2 || raw[0] != '{' || raw[raw.Length - 1] != '}' ||
             raw.StartsWith("{}", StringComparison.Ordinal) ||
             !XamlMarkupArgumentSemantics.TryParseHead(raw.Substring(1, raw.Length - 2), out var name, out _) ||
             !XamlTokenSplitSemantics.TrySplitAtFirstSeparator(name, ':', out var prefix, out var local) ||
-            local is not ("Expression" or "Visible") || !context.XmlNamespaces.TryGetValue(prefix, out var uri) || uri != WpfCompiledBinding.XmlNamespace)
+            !IsExpressionName(local) || !context.XmlNamespaces.TryGetValue(prefix, out var uri) || !WpfXmlNamespaces.IsTypedXaml(uri))
             return false;
-        isVisibility = local == "Visible";
+        marker = local;
         return true;
     }
+
+    internal static bool IsExpressionName(string name) => name is "Expression" or "Visible" or "Not" or "Error" or "Async";
 
     internal static bool ContainsMarker(string value, BindingContext context)
     {
@@ -65,45 +85,67 @@ internal sealed class WpfExpressionOptions
 
     internal static WpfExpressionOptions? Parse(string value, BindingContext context)
     {
-        if (!TryGetMarker(value, context, out var isVisibility)) return null;
+        if (!TryGetMarker(value, context, out var marker)) return null;
         if (!Parser.TryParseMarkupExtension(value.Trim(), out var markup)) return Failure("Invalid expression markup arguments.");
         string? code = null;
-        string? fallback = null;
+        WpfBindingLiteral? fallback = null;
+        WpfBindingLiteral? targetNullValue = null;
         string? stringFormat = null;
         string? elementName = null;
+        string? ancestorType = null;
+        string? ancestorDataType = null;
+        var visibilityWhenFalse = marker == "Visible" ? "Collapsed" : null;
         var hasNonEmptyStringFormat = false;
+        var readsValidationError = marker == "Error";
+        var observesTask = marker == "Async";
+        var readsTaskStatus = false;
+        var expressionArgument = readsValidationError || observesTask ? "Path" : "Code";
+        var duplicateExpressionMessage = marker switch
+        {
+            "Async" => "Specify one task property path, positionally or with Path.",
+            "Error" => "Specify one property name, positionally or with Path.",
+            _ => "Specify one expression, positionally or with Code, not both."
+        };
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var argument in markup.Arguments)
         {
             if (!argument.IsNamed)
             {
-                if (code is not null) return Failure("Specify one expression, positionally or with Code, not both.");
+                if (code is not null) return Failure(duplicateExpressionMessage);
                 code = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value).Trim();
                 continue;
             }
             if (!names.Add(argument.Name!)) return Failure("Repeated option '" + argument.Name + "' is not supported.");
-            if (argument.Name == "Code")
+            if (argument.Name == expressionArgument)
             {
-                if (code is not null) return Failure("Specify one expression, positionally or with Code, not both.");
+                if (code is not null) return Failure(duplicateExpressionMessage);
                 code = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value).Trim();
             }
-            else if (argument.Name == "FallbackValue")
+            else if (argument.Name is "FallbackValue" or "TargetNullValue")
             {
-                var literal = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value);
-                var raw = (argument.RawValue ?? argument.Value).Trim();
-                if (XamlQuotedValueSemantics.UnquoteWrapped(raw).StartsWith("{}", StringComparison.Ordinal)) literal = literal.Substring(2);
+                if (argument.Name == "TargetNullValue" && marker is not ("Expression" or "Async"))
+                    return Failure("TargetNullValue requires an Expression or Async result that can produce null.");
+                string? literal = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value);
+                var raw = XamlQuotedValueSemantics.UnquoteWrapped((argument.RawValue ?? argument.Value).Trim());
+                if (raw.StartsWith("{}", StringComparison.Ordinal)) literal = literal.Substring(2);
                 else if (raw.StartsWith("{", StringComparison.Ordinal))
                 {
-                    if (Parser.TryParseMarkupExtension(raw, out var nested) &&
-                        WpfMarkupExtensionSemantics.Classify(nested.Name, context) == XamlMarkupExtensionKind.Null &&
-                        nested.Arguments.IsEmpty)
-                    { fallback = "null"; continue; }
-                    return Failure("FallbackValue accepts literal text or x:Null; nested extensions are not supported.");
+                    if (!Parser.TryParseMarkupExtension(raw, out var nested) ||
+                        WpfMarkupExtensionSemantics.Classify(nested.Name, context) != XamlMarkupExtensionKind.Null ||
+                        !nested.Arguments.IsEmpty)
+                        return Failure(argument.Name + " accepts literal text or x:Null.");
+                    literal = null;
                 }
-                // BindingBase owns conversion of literal fallback text against the actual target DP.
-                fallback = CodeGenUtilities.EscapeStringLiteral(literal);
+                // WPF still converts the authored replacement against the actual DP.
+                if (argument.Name == "FallbackValue") fallback = new WpfBindingLiteral(literal);
+                else targetNullValue = new WpfBindingLiteral(literal);
             }
-            else if (argument.Name == "StringFormat")
+            else if (observesTask && argument.Name == "Status")
+            {
+                if (!bool.TryParse(XamlQuotedValueSemantics.TrimAndUnquote(argument.Value), out readsTaskStatus))
+                    return Failure("Async option 'Status' requires a Boolean literal.");
+            }
+            else if (!readsValidationError && !observesTask && argument.Name == "StringFormat")
             {
                 var raw = (argument.RawValue ?? argument.Value).Trim();
                 var quoted = XamlQuotedValueSemantics.IsWrapped(raw);
@@ -122,7 +164,7 @@ internal sealed class WpfExpressionOptions
                 stringFormat = CodeGenUtilities.EscapeStringLiteral(literal);
                 hasNonEmptyStringFormat = literal.Length != 0;
             }
-            else if (argument.Name == "ElementName")
+            else if (!readsValidationError && !observesTask && argument.Name == "ElementName")
             {
                 var literal = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value).Trim();
                 if (literal.Length == 0 || literal.IndexOfAny(new[] { '{', '}' }) >= 0 ||
@@ -131,11 +173,42 @@ internal sealed class WpfExpressionOptions
                     return Failure("ElementName requires one literal XAML name.");
                 elementName = literal;
             }
-            else return Failure("Only canonical Code, FallbackValue, StringFormat and ElementName options are supported.");
+            else if (visibilityWhenFalse is not null &&
+                (argument.Name is "AncestorType" or "DataType" || WpfBindingPathValidator.IsDataTypeOption(argument, context)))
+            {
+                var typeToken = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value).Trim();
+                if (typeToken.Length == 0 || typeToken.IndexOfAny(new[] { '{', '}' }) >= 0)
+                    return Failure(argument.Name + " requires a literal type name.");
+                if (argument.Name == "AncestorType")
+                    ancestorType = typeToken;
+                else
+                {
+                    if (ancestorDataType is not null) return Failure("Specify the ancestor context type once, with DataType or x:DataType.");
+                    ancestorDataType = typeToken;
+                }
+            }
+            else if (argument.Name == "Hidden" && visibilityWhenFalse is not null)
+            {
+                if (!bool.TryParse(XamlQuotedValueSemantics.TrimAndUnquote(argument.Value), out var hidden))
+                    return Failure("Visible option 'Hidden' requires a Boolean literal.");
+                visibilityWhenFalse = hidden ? "Hidden" : "Collapsed";
+            }
+            else return Failure(marker switch
+            {
+                "Async" => "Async supports Path, Status, FallbackValue, and TargetNullValue.",
+                "Error" => "Error supports Path and FallbackValue.",
+                "Visible" => "Visible supports Code, FallbackValue, StringFormat, ElementName, Hidden, and AncestorType with DataType or x:DataType.",
+                "Expression" => "Only canonical Code, FallbackValue, TargetNullValue, StringFormat and ElementName options are supported.",
+                _ => "Only canonical Code, FallbackValue, StringFormat and ElementName options are supported."
+            });
         }
-        return string.IsNullOrWhiteSpace(code) ? Failure("Specify one nonempty expression, positionally or with Code.") :
-            new WpfExpressionOptions(code!, fallback, stringFormat, hasNonEmptyStringFormat, null, isVisibility, elementName);
+        return string.IsNullOrWhiteSpace(code) ? Failure(observesTask || readsValidationError
+            ? duplicateExpressionMessage
+            : "Specify one nonempty expression, positionally or with Code.") :
+            new WpfExpressionOptions(code!, fallback, targetNullValue, stringFormat, hasNonEmptyStringFormat,
+                null, visibilityWhenFalse, marker == "Not", elementName, ancestorType, ancestorDataType,
+                readsValidationError, observesTask, readsTaskStatus);
 
-        WpfExpressionOptions Failure(string message) => new(string.Empty, null, null, false, message, isVisibility);
+        WpfExpressionOptions Failure(string message) => new(string.Empty, null, null, null, false, message);
     }
 }

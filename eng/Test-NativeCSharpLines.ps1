@@ -136,12 +136,15 @@ function Capture-Generated([string]$Name) {
         CommentStamps=$commentStamps.Count;AuthoredChecksumPragmas=$authoredChecksums.Count
         PhysicalLines=[IO.File]::ReadAllLines($current).Length;Code=@(CSharp-Code $current)}
 }
-function Build-Route([string]$Name,[bool]$Map,[bool]$Rebuild=$false,[bool]$SkipAuthoredChecksum=$false) {
+function Build-Route([string]$Name,[bool]$Map,[bool]$Rebuild=$false,[bool]$SkipAuthoredChecksum=$false,[string]$TimeoutCompiler) {
     $eventsPath=Join-Path $OutputRoot ($Name+'.events.json');$statusPath=Join-Path $OutputRoot ($Name+'.status.txt')
     $target=if($Rebuild){'-t:Rebuild'}else{'-t:Build'}
     $args=@('build',$project,$target,'-c','Release','-f','net10.0-windows','--artifacts-path',$artifacts,'--no-restore','--disable-build-servers','-m:1','-nr:false','-p:UseSharedCompilation=false',
-        "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:WpfXsgMapDiagnostics=$($Map.ToString().ToLowerInvariant())",'-p:ErrorEndLocation=true',"-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false',
+        "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:TypedXamlMapDiagnostics=$($Map.ToString().ToLowerInvariant())",'-p:ErrorEndLocation=true',"-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false',
         "-p:CustomAfterMicrosoftCommonTargets=$statusShim","-p:NativeLineMapStatusPath=$statusPath","-logger:Wxsg.NativeDiagnosticLogger.DiagnosticLogger,$loggerDll;$eventsPath",'--verbosity','diagnostic')
+    if($TimeoutCompiler){
+        $args+=@("-p:NativeLineMapTimeoutCompiler=$TimeoutCompiler","-p:TypedXamlNativeMappingTimeoutSeconds=$mappingTimeoutSeconds")
+    }
     $build=Invoke-DotNet $Name $args
     $row=[pscustomobject]@{Name=$Name;MapEnabled=$Map;Rebuild=$Rebuild;SkipAuthoredChecksum=$SkipAuthoredChecksum;Build=$build;EventsPath=$eventsPath;StatusPath=$statusPath;Events=$null;Properties=$null;TaskMessages=@()
         Generated=$null;Pages=@();Baml=@();Checksum=$null;Passed=$false;Checks=$null}
@@ -209,18 +212,36 @@ function Check-ErrorPair([string]$Name,[string]$Code,[string]$Handler,[bool]$Who
     Assert-Same $stock.Pages $mapped.Pages 'Stock/mapped negative routes changed prepared input identity.'
     $stock.Passed=$true;$mapped.Passed=$true;$phase.Checks=[pscustomobject]@{Expected=$expected;Code=$Code;RealCsc=$true;MetadataExact=$true;CodeExact=$true;StockGeneratedSpanExact=$true;AuthoredSpanExact=$true};$phase.Passed=$true;Save-Receipt
 }
-$environmentNames=@('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH','DOTNET_CLI_HOME','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT','DOTNET_GENERATE_ASPNET_CERTIFICATE')
+$environmentNames=@('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH','DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT','DOTNET_GENERATE_ASPNET_CERTIFICATE')
 $previous=@{};foreach($name in $environmentNames){$previous[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
 Push-Location $repo
 try{
     foreach($name in @('tmp','http-cache','plugin-cache','nuget-scratch','cli-home')){[void][IO.Directory]::CreateDirectory((Join-Path $OutputRoot $name))}
     $env:TEMP=Join-Path $OutputRoot 'tmp';$env:TMP=$env:TEMP;$env:NUGET_PACKAGES=$packages;$env:NUGET_HTTP_CACHE_PATH=Join-Path $OutputRoot 'http-cache';$env:NUGET_PLUGINS_CACHE_PATH=Join-Path $OutputRoot 'plugin-cache';$env:NUGET_SCRATCH=Join-Path $OutputRoot 'nuget-scratch'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME=Join-Path $OutputRoot 'cli-home';$env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1';$env:DOTNET_CLI_TELEMETRY_OPTOUT='1';$env:DOTNET_GENERATE_ASPNET_CERTIFICATE='false'
     $loggerFixture=Join-Path $repo 'tests/NativeDiagnosticLogger'
+    $timeoutFixture=Join-Path $repo 'tests/NativeMappingTimeoutProbe'
+    $mappingTimeoutSeconds=5
     $statusShim=Join-Path $OutputRoot 'NativeLineMapStatus.targets'
-    $shimText='<Project><Target Name="CaptureNativeCSharpLineStatus" AfterTargets="_WxsgMapNativeCSharp" Condition="''$(MSBuildProjectName)'' == ''NativeDiagnosticSmoke'' and ''$(NativeLineMapStatusPath)'' != ''''"><WriteLinesToFile File="$(NativeLineMapStatusPath)" Lines="$(_WxsgCSharpLineHelperInvoked);$(_WxsgCSharpLineMappingSkipped)" Overwrite="true" Encoding="UTF-8" /></Target></Project>'
+    $shimText=@'
+<Project>
+  <!-- Swap only the optional mapping compiler. Native preparation has already completed. -->
+  <Target Name="UseMappingTimeoutProbe" BeforeTargets="_WxsgMapNativeCSharp"
+          Condition="'$(MSBuildProjectName)' == 'NativeDiagnosticSmoke' and '$(NativeLineMapTimeoutCompiler)' != ''">
+    <PropertyGroup>
+      <_WxsgNativeCompilerAssembly>$(NativeLineMapTimeoutCompiler)</_WxsgNativeCompilerAssembly>
+      <_WxsgNativeReadyToRunCompilerAssembly />
+    </PropertyGroup>
+  </Target>
+  <Target Name="CaptureNativeCSharpLineStatus" AfterTargets="_WxsgMapNativeCSharp"
+          Condition="'$(MSBuildProjectName)' == 'NativeDiagnosticSmoke' and '$(NativeLineMapStatusPath)' != ''">
+    <WriteLinesToFile File="$(NativeLineMapStatusPath)" Lines="$(_WxsgCSharpLineHelperInvoked);$(_WxsgCSharpLineMappingSkipped)" Overwrite="true" Encoding="UTF-8" />
+  </Target>
+</Project>
+'@
     [IO.File]::WriteAllText($statusShim,$shimText,[Text.UTF8Encoding]::new($false));$result.StatusShim=$statusShim
-    $protectedPaths=@($PSCommandPath,(Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1'),(Join-Path $VerificationRoot 'result.json'),$archive,$cachedArchive,$config,$statusShim)+@($names|ForEach-Object{Join-Path $fixture $_})+@(Get-ChildItem -LiteralPath $loggerFixture -File|ForEach-Object FullName)
+    $protectedPaths=@($PSCommandPath,(Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1'),(Join-Path $VerificationRoot 'result.json'),$archive,$cachedArchive,$config,$statusShim)+@($names|ForEach-Object{Join-Path $fixture $_})+@(Get-ChildItem -LiteralPath $loggerFixture,$timeoutFixture -File|ForEach-Object FullName)
     $zip=[IO.Compression.ZipFile]::OpenRead($archive);$payload=@();$containerMetadata=@()
     try{foreach($entry in $zip.Entries|Where-Object{$_.Name -ne ''}){
         # NuGet omits these OPC container records from its extracted package cache.
@@ -243,8 +264,17 @@ try{
     if($loggerBuild.ExitCode -ne 0){throw 'Copied structured logger did not build.'}
     $loggerDll=Join-Path $loggerArtifacts 'bin/NativeDiagnosticLogger/release/Wxsg.NativeDiagnosticLogger.dll'
     $result.Logger=[pscustomobject]@{Path=$loggerDll;SHA256=(Get-FileHash -LiteralPath $loggerDll).Hash;Build=$loggerBuild}
+    $timeoutSource=Join-Path $OutputRoot 'timeout source'
+    [void][IO.Directory]::CreateDirectory($timeoutSource)
+    Get-ChildItem -LiteralPath $timeoutFixture -File|ForEach-Object{Copy-Item -LiteralPath $_.FullName -Destination $timeoutSource}
+    $timeoutProject=Join-Path $timeoutSource 'NativeMappingTimeoutProbe.csproj'
+    $timeoutArtifacts=Join-Path $OutputRoot 'timeout artifacts'
+    $timeoutBuild=Invoke-DotNet 'timeout-probe-build' @('build',$timeoutProject,'-c','Release','-f','net10.0','--artifacts-path',$timeoutArtifacts,'--disable-build-servers','-m:1','-nr:false','-p:UseSharedCompilation=false',"-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:NuGetAudit=false','--verbosity','minimal')
+    if($timeoutBuild.ExitCode -ne 0){throw 'Copied mapping timeout probe did not build.'}
+    $timeoutCompiler=Join-Path $timeoutArtifacts 'bin/NativeMappingTimeoutProbe/release/NativeMappingTimeoutProbe.dll'
+    $timeoutMarker=Join-Path ([IO.Path]::GetDirectoryName($timeoutCompiler)) 'mapping-helper.started'
     $project=Join-Path $source 'NativeDiagnosticSmoke.csproj';$view=Join-Path $source 'View.xaml';$codebehind=Join-Path $source 'View.xaml.cs'
-    $validXaml="<UserControl`n    x:Class=`"NativeDiagnosticSmoke.View`">`n    <!-- The real event attribute is the authored diagnostic owner. -->`n    <Button`n        x:Name=`"Action`"`n        Click=`"OnAction`" />`n</UserControl>`n"
+    $validXaml="<UserControl`n    x:Class=`"NativeDiagnosticSmoke.View`" xmlns:d=`"http://schemas.microsoft.com/expression/blend/2008`">`n    <d:TextBlock Text=`"design anchor`" />`n    <!-- The real event attribute is the authored diagnostic owner. -->`n    <Button`n        x:Name=`"Action`"`n        Click=`"OnAction`" />`n</UserControl>`n"
     $validCode="using System.Windows;`nusing System.Windows.Controls;`nnamespace NativeDiagnosticSmoke;`npublic partial class View : UserControl`n{`n    public View() => InitializeComponent();`n    private void OnAction(object sender, RoutedEventArgs args) { }`n}`n"
     [IO.File]::WriteAllText($view,$validXaml,[Text.UTF8Encoding]::new($true));[IO.File]::WriteAllText($codebehind,$validCode,[Text.UTF8Encoding]::new($false))
     $result.InitialSources=@(Snapshot-Files @($view,$codebehind))
@@ -255,10 +285,46 @@ try{
     if($stock.Generated.PhysicalLines -ne $mapped.Generated.PhysicalLines){throw 'Mapping changed generated C# physical line count.'};    Assert-Same $stock.Generated.Code $mapped.Generated.Code 'Mapping changed generated C# code.';Assert-Same $stock.Baml $mapped.Baml 'Mapping changed compiled BAML.';Assert-Same $stock.Pages $mapped.Pages 'Mapping changed prepared Page identity.'
     $phase.Checks=[pscustomobject]@{CodeExact=$true;BamlExact=$true;PreparedIdentityExact=$true;RawAuthoredPdbChecksum=$mapped.Checksum};$phase.Passed=$true;$result.FixtureBamlCompiled=$true;Save-Receipt
     $reuse=Build-Route '03-unchanged' $true;$phase=Add-Phase '03-unchanged' $reuse;Assert-Success $reuse $true 'reuse';Assert-Same $mapped.Generated.Files $reuse.Generated.Files 'Unchanged mapping rewrote SDK-generated source bytes or timestamps.';$phase.Passed=$true;Save-Receipt
+    $timedOut=Build-Route '03a-timeout' $true -SkipAuthoredChecksum $true -TimeoutCompiler $timeoutCompiler
+    $phase=Add-Phase '03a-timeout' $timedOut
+    $warnings=@($timedOut.Events.Diagnostics|Where-Object Code -eq 'TX0311')
+    if($timedOut.Build.ExitCode -ne 0 -or @($timedOut.Events.Diagnostics|Where-Object Severity -eq 'Error').Count -ne 0 -or
+       $warnings.Count -ne 1 -or $warnings[0].Severity -cne 'Warning' -or $warnings[0].Task -notmatch '(?:^|\.)WxsgMapNativeCSharp$' -or
+       $warnings[0].Message -notmatch "did not finish within $mappingTimeoutSeconds seconds" -or
+       $timedOut.Properties._WxsgCSharpLineHelperInvoked -ne 'true' -or $timedOut.Properties._WxsgCSharpLineMappingSkipped -ne 'true'){
+        throw 'A real mapping timeout must warn once and leave the project build successful.'
+    }
+    $started=[IO.File]::ReadAllText($timeoutMarker)
+    if($started -cne (Get-FileHash -LiteralPath $reuse.Generated.SnapshotPath).Hash){
+        throw 'The helper did not receive the previously mapped generated C# file.'
+    }
+    if($timedOut.Generated.LineMarkers -ne 0 -or $timedOut.Generated.Stamps -ne 0 -or
+       (Get-FileHash -LiteralPath $timedOut.Generated.SnapshotPath).Hash -cne (Get-FileHash -LiteralPath $stock.Generated.SnapshotPath).Hash -or
+       $null -ne (Read-AuthoredChecksum $true)){
+        throw 'A timed-out helper must restore pristine stock-generated C# and use stock diagnostic locations.'
+    }
+    Assert-Same $stock.Baml $timedOut.Baml 'A mapping timeout changed compiled BAML.'
+    Assert-Same $reuse.Pages $timedOut.Pages 'A mapping timeout changed prepared Page identity.'
+    $timedOut.Passed=$true
+    $phase.Checks=[pscustomobject]@{Warning=$warnings[0].Code;TimeoutSeconds=$mappingTimeoutSeconds;PriorMappedInputSHA256=$started;StockSourceExact=$true;AuthoredChecksumAbsent=$true}
+    $phase.Passed=$true;Save-Receipt
+
+    $recovered=Build-Route '03b-timeout-recovery' $true
+    $phase=Add-Phase '03b-timeout-recovery' $recovered;Assert-Success $recovered $true 'map'
+    if(@($recovered.Events.Diagnostics|Where-Object Code -eq 'TX0311').Count -ne 0 -or
+       (Get-FileHash -LiteralPath $recovered.Generated.SnapshotPath).Hash -cne $started){
+        throw 'A retry after a mapping timeout did not restore the original authored line map.'
+    }
+    Assert-Same $stock.Baml $recovered.Baml 'Recovering line mapping changed compiled BAML.'
+    Assert-Same $reuse.Pages $recovered.Pages 'Recovering line mapping changed prepared Page identity.'
+    $phase.Checks=[pscustomobject]@{OriginalMapRecovered=$true;RawAuthoredPdbChecksum=$recovered.Checksum}
+    $phase.Passed=$true;Save-Receipt
+
     $disabled=Build-Route '04-disabled' $false;$phase=Add-Phase '04-disabled' $disabled;Assert-Success $disabled $false 'restore'
     if((Get-FileHash -LiteralPath $disabled.Generated.SnapshotPath).Hash -cne (Get-FileHash -LiteralPath $stock.Generated.SnapshotPath).Hash){throw 'Disabling mapping did not restore byte-exact pristine SDK directives.'};$phase.Passed=$true;Save-Receipt
     $enabled=Build-Route '05-reenabled' $true;$phase=Add-Phase '05-reenabled' $enabled;Assert-Success $enabled $true 'map';Assert-Same $mapped.Generated.Code $enabled.Generated.Code 'Re-enabling changed code.';$phase.Passed=$true;Save-Receipt
-    $oldSpan=Event-Span 'OnAction';$movedXaml=$validXaml.Replace("        Click=","`n        Click=")
+    # Preparation preserves ordinary layout. Insert the newline in a design element that is stripped.
+    $oldSpan=Event-Span 'OnAction';$movedXaml=$validXaml.Replace('design anchor',"design`nanchor")
     [IO.File]::WriteAllText($view,$movedXaml,[Text.UTF8Encoding]::new($true));$movedSpan=Event-Span 'OnAction'
     if($movedSpan.Line -ne $oldSpan.Line+1 -or $movedSpan.RawSHA256 -ceq $oldSpan.RawSHA256){throw 'Authored-only location probe did not change line and raw bytes.'}
     $moved=Build-Route '06-authored-line-moved' $true;$phase=Add-Phase '06-authored-line-moved' $moved;Assert-Success $moved $true 'map'
@@ -306,7 +372,7 @@ try{
     Check-ErrorPair '17-unnamed-button-missing-handler' 'CS1061' 'MissingButtonHandler' $false 2
     [IO.File]::WriteAllText($view,$multiXaml,[Text.UTF8Encoding]::new($true));[IO.File]::WriteAllText($codebehind,$multiCode.Replace('private void OnMenu(object sender, RoutedEventArgs args)','private void OnMenu(object sender)'),[Text.UTF8Encoding]::new($false))
     Check-ErrorPair '18-unnamed-menu-wrong-signature' 'CS0123' 'OnMenu' $true 2
-    if($result.Phases.Count -ne 18){throw 'Expected exactly eighteen lifecycle/error/cache-only/unnamed phases.'}
+    if($result.Phases.Count -ne 20){throw 'Expected exactly twenty lifecycle/timeout/error/cache-only/unnamed phases.'}
     $result.Passed=@($result.Phases|Where-Object{-not $_.Passed}).Count -eq 0
 }catch{$result.Failure=$_.Exception.Message;throw}
 finally{
@@ -314,4 +380,4 @@ finally{
     finally{try{Save-Receipt}finally{Pop-Location;foreach($name in $environmentNames){[Environment]::SetEnvironmentVariable($name,$previous[$name],'Process')}}}
 }
 if(-not $result.Passed){throw 'Native C# line-map gate failed; inspect result.json and per-build events.'}
-Write-Host 'Native C# lines: 18 phases passed; BAML/Csc/PDB only, no runtime/presentation.'
+Write-Host 'Native C# lines: 20 phases passed; BAML/Csc/PDB only, no runtime/presentation.'

@@ -5,12 +5,17 @@ param(
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$')]
     [string]$PackageVersion,
     [string]$ExistingPackage,
+    [switch]$PackOnly,
     [switch]$IncludeNonUiRoots,
     [switch]$IncludePresenters,
-    [switch]$IncludeElementSources
+    [switch]$IncludeElementSources,
+    [switch]$IncludeSingleFile
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Native WPF verification requires Windows.' }
+if ($PackOnly -and ($ExistingPackage -or $IncludeNonUiRoots -or $IncludePresenters -or $IncludeElementSources -or $IncludeSingleFile)) {
+    throw 'PackOnly cannot be combined with ExistingPackage or test switches.'
+}
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if (-not (Test-Path -LiteralPath (Join-Path $repo 'external/XamlToCSharpGenerator/src/XamlToCSharpGenerator.Core/XamlToCSharpGenerator.Core.csproj'))) {
     throw 'Initialize external/XamlToCSharpGenerator at the committed gitlink first. See docs/NativeDevelopment.md.'
@@ -30,8 +35,12 @@ if ($ExistingPackage) {
         try { [xml]$spec = $reader.ReadToEnd() } finally { $reader.Dispose() }
         $packageId = [string]$spec.package.metadata.id
         $archiveVersion = [string]$spec.package.metadata.version
-        if ($packageId -notin ($metadata.SelectSingleNode('/Project/PropertyGroup/WxsgPackageId').InnerText), 'Wxsg.Wpf', 'XamlToCSharpGenerator.Generator.WPF') {
-            throw 'Expected a WXSG package.'
+        $currentId = $metadata.SelectSingleNode('/Project/PropertyGroup/WxsgPackageId').InnerText
+        if ($packageId -ine $currentId -or !$zip.GetEntry('tools/design-time/net8.0-windows/TypedXaml.Wpf.DesignTime.dll')) {
+            throw 'Expected a current Typed XAML package with the design-time schema. Use the matching release tag''s smoke test for earlier packages.'
+        }
+        if ($archiveVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
+            throw 'The archive manifest has an invalid package version.'
         }
         if ($PackageVersion -and $PackageVersion -ine $archiveVersion) {
             throw 'The requested version does not match the package manifest.'
@@ -50,8 +59,62 @@ New-Item -ItemType Directory -Path $feed,$packages,$temp,$cliHome | Out-Null
 $archive = Join-Path $feed "$packageId.$PackageVersion.nupkg"
 $repoConfig = Join-Path $repo 'NuGet.Config'
 $common = @("-p:WxsgPackageId=$packageId", "-p:RestorePackagesPath=$packages",
+    '-p:UseSharedCompilation=false', '-nr:false',
     '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=',
     '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false', '--verbosity', 'quiet')
+function Test-PortableCompilerArchive([string]$Path) {
+    $root = 'buildTransitive/native/'
+    $portable = $root + 'net8.0/'
+    $compiler = 'XamlToCSharpGenerator.Native.WPF.Compiler'
+    $nonPortableFlags = [Reflection.PortableExecutable.CorFlags]::Requires32Bit -bor
+        [Reflection.PortableExecutable.CorFlags]::Prefers32Bit -bor
+        [Reflection.PortableExecutable.CorFlags]::NativeEntryPoint
+    $zip = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        foreach ($name in @("$compiler.dll", "$compiler.runtimeconfig.json", "$compiler.deps.json")) {
+            $entry = $zip.GetEntry($portable + $name)
+            if ($null -eq $entry -or $entry.Length -eq 0) { throw "Missing compiler payload file: $portable$name" }
+        }
+        $files = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $anyCpuDlls = 0
+        foreach ($entry in $zip.Entries) {
+            if (!$entry.Name) { continue }
+            $entryPath = $entry.FullName.Replace('\', '/')
+            if ($entryPath -match '^(lib|runtimes)/' -and $entry.Name -ne '_._') {
+                throw "The tooling package contains an application runtime asset: $entryPath"
+            }
+            if (!$entryPath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if (!$entryPath.StartsWith($portable, [StringComparison]::Ordinal) -or
+                $entryPath -match '\.(exe|so|dylib)$' -or !$files.Add($entryPath)) {
+                throw "Unexpected compiler payload file: $entryPath"
+            }
+            if ($entry.Name -notlike '*.dll') { continue }
+
+            $inputStream = $entry.Open()
+            $image = [IO.MemoryStream]::new()
+            try {
+                $inputStream.CopyTo($image)
+                $image.Position = 0
+                $pe = [Reflection.PortableExecutable.PEReader]::new($image, [Reflection.PortableExecutable.PEStreamOptions]::LeaveOpen)
+                try {
+                    $headers = $pe.PEHeaders
+                    $cor = $headers.CorHeader
+                    if ($headers.CoffHeader.Machine -ne [Reflection.PortableExecutable.Machine]::I386 -or
+                        $null -eq $cor -or ($cor.Flags -band [Reflection.PortableExecutable.CorFlags]::ILOnly) -eq 0 -or
+                        ($cor.Flags -band $nonPortableFlags) -ne 0 -or
+                        $cor.ManagedNativeHeaderDirectory.RelativeVirtualAddress -ne 0 -or $cor.ManagedNativeHeaderDirectory.Size -ne 0) {
+                        throw "Compiler payload DLL is not AnyCPU IL: $entryPath"
+                    }
+                    $anyCpuDlls++
+                } finally { $pe.Dispose() }
+            } finally {
+                $image.Dispose()
+                $inputStream.Dispose()
+            }
+        }
+        [pscustomobject]@{ Path = $portable; Files = $files.Count; AnyCpuDlls = $anyCpuDlls }
+    } finally { $zip.Dispose() }
+}
 function Run-DotNet([string]$Step, [string[]]$Arguments) {
     Write-Host $Step
     $log = Join-Path $OutputRoot ($Step + '.log')
@@ -69,13 +132,14 @@ function Add-Source([xml]$Document, [string]$Key, [string]$Value) {
     [void]$Document.configuration.packageSources.AppendChild($node)
 }
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_GENERATE_ASPNET_CERTIFICATE')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_GENERATE_ASPNET_CERTIFICATE')
 $previous = @{}
 foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 Push-Location $repo
 try {
     # Isolate SDK first-run state without generating a development certificate.
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME = $cliHome
     $env:TEMP = $temp
     $env:TMP = $temp
@@ -88,12 +152,29 @@ try {
     if ($ExistingPackage) {
         Copy-Item -LiteralPath $ExistingPackage -Destination $archive
     } else {
+        $normalizeDebugPaths = Join-Path $PSScriptRoot 'NormalizeReleaseDebugPaths.targets'
         Run-DotNet 'pack' (@('pack', 'src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj',
+            "-p:CustomAfterMicrosoftCommonTargets=$normalizeDebugPaths",
             '-c', 'Release', '--artifacts-path', (Join-Path $OutputRoot 'pack'), '-o', $feed,
             "-p:Version=$PackageVersion", "-p:PackageVersion=$PackageVersion", "-p:RestoreConfigFile=$repoConfig") + $common)
     }
     if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'The requested local package was not produced.' }
     $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+    $portableCompilerPayload = Test-PortableCompilerArchive $archive
+    if ($PackOnly) {
+        $symbols = Join-Path $feed "$packageId.$PackageVersion.snupkg"
+        if (-not (Test-Path -LiteralPath $symbols -PathType Leaf)) { throw 'The requested local symbol archive was not produced.' }
+        $receipt = Join-Path $OutputRoot 'result.json'
+        [pscustomobject]@{
+            Passed = $true; PackedOnly = $true; PackageId = $packageId; PackageVersion = $PackageVersion
+            PackagePath = $archive; PackageSHA256 = $archiveHash
+            SymbolsPath = $symbols; SymbolsSHA256 = (Get-FileHash -LiteralPath $symbols -Algorithm SHA256).Hash
+            SdkVersion = (Get-Content -LiteralPath (Join-Path $OutputRoot 'sdk.log') -Raw).Trim()
+            PortableCompilerPayload = $portableCompilerPayload
+        } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $receipt
+        Get-Content -LiteralPath $receipt
+        return
+    }
 
     $testArtifacts = Join-Path $OutputRoot 'tests'
     Run-DotNet 'build-native-tests' (@('build', 'tests/Wxsg.Native.Tests/Wxsg.Native.Tests.csproj',
@@ -123,8 +204,68 @@ try {
     Run-DotNet 'build-package-smoke' (@('build', 'tests/NativePackageSmoke/NativePackageSmoke.csproj',
         '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $smokeArtifacts,
         "-p:WxsgPackageVersion=$PackageVersion", "-p:RestoreConfigFile=$consumerConfig") + $common)
+    . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
+    $packaged = Read-WxsgPublication (Join-Path $smokeArtifacts 'obj/NativePackageSmoke/release/wxsg')
+    $bindingSupport = @($packaged.Document.SelectNodes("/NativeOutputs/Source[@Kind='BindingSupport']"))
+    if ($packaged.Version -ne 2 -or $bindingSupport.Count -ne 1 -or
+        $packaged.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]").Count -lt 1) {
+        throw 'The installed package must publish view factories and exactly one shared binding support source.'
+    }
+    $supportPath = $bindingSupport[0].GetAttribute('Path')
+    if ([IO.Path]::GetFileName($supportPath) -cne 'typed-xaml.binding-support.g.cs' -or
+        @($packaged.Document.SelectNodes('/NativeOutputs/File') | Where-Object { $_.GetAttribute('Path') -ceq $supportPath }).Count -ne 1) {
+        throw 'The shared binding support source must have its expected name and exactly one File ownership entry.'
+    }
     $smokeDll = Join-Path $smokeArtifacts 'bin/NativePackageSmoke/release/NativePackageSmoke.dll'
     Run-DotNet 'package-smoke' @($smokeDll)
+    $diagnosticView = Join-Path $repo 'tests/NativePackageSmoke/SelectedView.xaml'
+    Run-DotNet 'package-runtime-diagnostics' @($smokeDll, '--runtime-diagnostics', $diagnosticView)
+    $runtimeDiagnosticResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-runtime-diagnostics.log') -Raw).Trim()
+    if ($runtimeDiagnosticResult -cne 'Native runtime diagnostics: 14 checks passed.') {
+        throw 'The detached runtime diagnostics checks did not pass.'
+    }
+    $singleFileResult = $null
+    if ($IncludeSingleFile) {
+        $bundle = Join-Path $OutputRoot 'single-file'
+        Run-DotNet 'publish-single-file' (@('publish', 'tests/NativePackageSmoke/NativePackageSmoke.csproj',
+            '-c', 'Release', '-f', 'net10.0-windows', '-r', 'win-x64', '--self-contained', 'false',
+            '--artifacts-path', (Join-Path $OutputRoot 'single-file-build'), '-o', $bundle,
+            '-p:PublishSingleFile=true', '-p:UseAppHost=true', '-p:DebugType=embedded',
+            "-p:WxsgPackageVersion=$PackageVersion", "-p:RestoreConfigFile=$consumerConfig") + $common)
+        $executable = Join-Path $bundle 'NativePackageSmoke.exe'
+        $bundleFiles = @(Get-ChildItem -LiteralPath $bundle -File -Recurse)
+        if ($bundleFiles.Count -ne 1 -or $bundleFiles[0].FullName -ine $executable) {
+            throw 'The WPF single-file publish did not produce only the application executable.'
+        }
+        $log = Join-Path $OutputRoot 'single-file-smoke.log'
+        & $executable *> $log
+        $singleFileExitCode = $LASTEXITCODE
+        $singleFileResult = (Get-Content -LiteralPath $log -Raw).Trim()
+        if ($singleFileExitCode -ne 0 -or $singleFileResult -cne 'Native package smoke: 12 checks passed.') {
+            Get-Content -LiteralPath $log -Tail 35 | Write-Host
+            throw 'The bundled WPF consumer did not pass its detached smoke test.'
+        }
+    }
+    Run-DotNet 'package-compact-grid' @($smokeDll, '--compact-grid')
+    $compactGridResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-compact-grid.log') -Raw).Trim()
+    if ($compactGridResult -cne 'Native compact Grid: 3 checks passed.') {
+        throw 'The detached compact Grid checks did not pass.'
+    }
+    Run-DotNet 'package-stack-panel-spacing' @($smokeDll, '--stack-panel-spacing')
+    $spacingResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-stack-panel-spacing.log') -Raw).Trim()
+    if ($spacingResult -cne 'Native StackPanel spacing: 10 checks passed.') {
+        throw 'The detached StackPanel spacing checks did not pass.'
+    }
+    Run-DotNet 'package-template-type' @($smokeDll, '--template-type')
+    $templateTypeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-template-type.log') -Raw).Trim()
+    if ($templateTypeResult -cne 'Native template type inference: 6 checks passed.') {
+        throw 'The detached DataTemplate type inference checks did not pass.'
+    }
+    Run-DotNet 'package-binding-default' @($smokeDll, '--binding-default')
+    $bindingDefaultResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-binding-default.log') -Raw).Trim()
+    if ($bindingDefaultResult -cne 'Native binding metadata defaults: 4 checks passed.') {
+        throw 'The detached binding mode metadata checks did not pass.'
+    }
     Run-DotNet 'package-background-notifications' @($smokeDll, '--background-notifications')
     $backgroundResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-background-notifications.log') -Raw).Trim()
     if ($backgroundResult -cne 'Native background notifications: 6 checks passed.') {
@@ -150,6 +291,23 @@ try {
     if ($enumExpressionResult -cne 'Native enum expressions: 8 checks passed.') {
         throw 'The detached native enum-expression checks did not pass.'
     }
+    $lifetimeArtifacts = Join-Path $OutputRoot 'binding-lifetime'
+    Run-DotNet 'build-binding-lifetime' (@('build', 'tests/NativeBindingLifetimeSmoke/NativeBindingLifetimeSmoke.csproj',
+        '-c', 'Release', '-f', 'net8.0-windows', '--artifacts-path', $lifetimeArtifacts,
+        "-p:WxsgPackageVersion=$PackageVersion", "-p:RestoreConfigFile=$consumerConfig") + $common)
+    $lifetimeDll = Join-Path $lifetimeArtifacts 'bin/NativeBindingLifetimeSmoke/release/NativeBindingLifetimeSmoke.dll'
+    Run-DotNet 'binding-lifetime-views' @($lifetimeDll, 'views')
+    Run-DotNet 'binding-lifetime-recycling' @($lifetimeDll, 'recycling')
+    Run-DotNet 'binding-lifetime-async' @($lifetimeDll, 'async')
+    $viewLifetimeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'binding-lifetime-views.log') -Tail 1).Trim()
+    $recyclingLifetimeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'binding-lifetime-recycling.log') -Tail 1).Trim()
+    $asyncLifetimeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'binding-lifetime-async.log') -Tail 1).Trim()
+    if ($viewLifetimeResult -cne 'WPF view binding lifetime checks passed.' -or
+        $recyclingLifetimeResult -cne 'WPF recycled row binding lifetime checks passed.' -or
+        $asyncLifetimeResult -cne 'WPF async binding lifetime checks passed.') {
+        throw 'The stock and Native binding lifetime checks did not pass.'
+    }
+
     $assetsPath = Join-Path $smokeArtifacts 'obj/NativePackageSmoke/project.assets.json'
     $assets = Get-Content -LiteralPath $assetsPath -Raw | ConvertFrom-Json
     if ($assets.libraries.PSObject.Properties.Name -notcontains "$packageId/$PackageVersion") {
@@ -164,7 +322,6 @@ try {
     }
     $nonUiRootResult = $null
     if ($IncludeNonUiRoots) {
-        . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
         $rootRuns = [Collections.Generic.List[object]]::new()
         foreach ($variant in @('stock', 'native')) {
             $rootArtifacts = Join-Path $OutputRoot "non-ui-root-$variant"
@@ -203,7 +360,6 @@ try {
     }
     $presenterResult = $null
     if ($IncludePresenters) {
-        . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
         $presenterRuns = [Collections.Generic.List[object]]::new()
         foreach ($variant in @('stock', 'native')) {
             $presenterArtifacts = Join-Path $OutputRoot "presenter-$variant"
@@ -221,7 +377,7 @@ try {
             if ($variant -eq 'native') {
                 $publication = Read-WxsgPublication (Join-Path $presenterArtifacts 'obj/NativePresenterContextSmoke/release/wxsg')
                 $pages = $publication.Document.SelectNodes('/NativeOutputs/Page').Count
-                $factories = $publication.Document.SelectNodes('/NativeOutputs/Source').Count
+                $factories = $publication.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]").Count
                 if ($pages -ne 2 -or $factories -ne 2 -or
                     $publication.Document.SelectNodes('/NativeOutputs/Page[@NamespaceOnly="true"]').Count -ne 1) {
                     throw 'The Native presenter fixture must prepare one classed host and one classless dictionary with two factories.'
@@ -261,10 +417,9 @@ try {
         if ($elementPackages.Count -ne 1 -or $elementPackages[0] -cne "$packageId/$PackageVersion") {
             throw 'The named-source fixture resolved an unexpected compiler package.'
         }
-        . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
         $elementPublication = Read-WxsgPublication (Join-Path $elementArtifacts 'obj/NativeElementSourceProbe/release/wxsg')
         if ($elementPublication.Document.SelectNodes('/NativeOutputs/Page').Count -ne 1 -or
-            $elementPublication.Document.SelectNodes('/NativeOutputs/Source').Count -ne 1) {
+            $elementPublication.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]").Count -ne 1) {
             throw 'The named-source fixture must prepare only its Native view with one factory.'
         }
         $elementJson = Join-Path $OutputRoot 'element-sources.json'
@@ -291,8 +446,6 @@ try {
                 throw "Native compiler folder publish is missing runtime file: $name"
             }
         }
-        . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
-        $packaged = Read-WxsgPublication (Join-Path $smokeArtifacts 'obj/NativePackageSmoke/release/wxsg')
         $request = Read-WxsgPublicationXml ([IO.File]::ReadAllBytes($packaged.InputsPath))
         $publishCheck = Join-Path $OutputRoot 'compiler-publish-check'
         New-Item -ItemType Directory -Path $publishCheck | Out-Null
@@ -304,7 +457,7 @@ try {
         $output = Read-WxsgPublicationXml ([IO.File]::ReadAllBytes((Join-Path $candidate 'outputs.xml')))
         $expected = @($packaged.Document.SelectNodes('/NativeOutputs/Page | /NativeOutputs/Source'))
         $actual = @($output.SelectNodes('/NativeOutputs/Page | /NativeOutputs/Source'))
-        if ($output.SelectNodes('/NativeOutputs/Page').Count -lt 1 -or $output.SelectNodes('/NativeOutputs/Source').Count -lt 1) {
+        if ($output.SelectNodes('/NativeOutputs/Page').Count -lt 1 -or $output.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]").Count -lt 1) {
             throw 'The folder-published compiler smoke must prepare a page and a binding factory.'
         }
         $entries = [Collections.Generic.Dictionary[string, Xml.XmlElement]]::new([StringComparer]::Ordinal)
@@ -321,27 +474,35 @@ try {
                 (Get-FileHash -LiteralPath $match.GetAttribute('Path') -Algorithm SHA256).Hash) {
                 throw "Folder-published compiler output bytes differ: $key"
             }
-            if ($entry.Name -eq 'Page') {
-                $beforeAttributes = @($entry.Attributes | Where-Object Name -ne 'Path' | Sort-Object Name | ForEach-Object { $_.Name + '=' + $_.Value })
-                $afterAttributes = @($match.Attributes | Where-Object Name -ne 'Path' | Sort-Object Name | ForEach-Object { $_.Name + '=' + $_.Value })
-                if (($beforeAttributes | ConvertTo-Json -Compress) -cne ($afterAttributes | ConvertTo-Json -Compress)) {
-                    throw "Folder-published compiler Page attributes differ: $key"
-                }
+            $beforeAttributes = @($entry.Attributes | Where-Object Name -ne 'Path' | Sort-Object Name | ForEach-Object { $_.Name + '=' + $_.Value })
+            $afterAttributes = @($match.Attributes | Where-Object Name -ne 'Path' | Sort-Object Name | ForEach-Object { $_.Name + '=' + $_.Value })
+            if (($beforeAttributes | ConvertTo-Json -Compress) -cne ($afterAttributes | ConvertTo-Json -Compress)) {
+                throw "Folder-published compiler output attributes differ: $key"
             }
         }
-        $compilerFolderPublish = [pscustomobject]@{ Passed=$true; Directory=$compilerPublish; PreparedPages=$output.SelectNodes('/NativeOutputs/Page').Count; BindingSources=$output.SelectNodes('/NativeOutputs/Source').Count }
+        $compilerFolderPublish = [pscustomobject]@{ Passed=$true; Directory=$compilerPublish; PreparedPages=$output.SelectNodes('/NativeOutputs/Page').Count; BindingSources=$output.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]").Count }
     }
     [pscustomobject]@{
         Passed = $true; PackageId = $packageId; PackageVersion = $PackageVersion; PackagePath = $archive
+        ProjectSettingsContract = 'TypedXaml'
+        PackageSizeBytes = (Get-Item -LiteralPath $archive).Length
         PackageSHA256 = $archiveHash; NativeTests = $testCount; NativePassed = $passedCount; NativeSkipped = $skippedCount
         SmokeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-smoke.log') -Raw).Trim()
+        StackPanelSpacingResult = $spacingResult
         BackgroundNotificationResult = $backgroundResult
         ColumnReadResult = $columnReadResult
         DataTriggerReadResult = $dataTriggerReadResult
         DataTriggerExpressionResult = $dataTriggerExpressionResult
         EnumExpressionResult = $enumExpressionResult
+        RuntimeDiagnosticResult = $runtimeDiagnosticResult
+        ViewLifetimeResult = $viewLifetimeResult
+        RecyclingLifetimeResult = $recyclingLifetimeResult
+        AsyncLifetimeResult = $asyncLifetimeResult
         IsolatedPackages = $packages; IsolatedCliHome = $cliHome
+        PortableCompilerPayload = $portableCompilerPayload
         CompilerFolderPublish = $compilerFolderPublish
+        BindingSupportFileOwned = $true
+        SingleFileResult = $singleFileResult
         NonUiRootResult = $nonUiRootResult
         PresenterResult = $presenterResult
         ElementSourceResult = $elementSourceResult

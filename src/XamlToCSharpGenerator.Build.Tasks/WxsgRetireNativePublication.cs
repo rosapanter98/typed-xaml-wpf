@@ -40,17 +40,9 @@ public sealed class WxsgRetireNativePublication : Microsoft.Build.Utilities.Task
             var legacyInputs = Path.Combine(store.WxsgRoot, NativePublicationStore.ManifestFileName);
             if (!hasFiles && Attributes(legacyInputs) is null) return true;
 
-            string? recordWitness = null;
+            var recordWitness = store.FindOwnerRecord(project, ProjectName);
             string? inputWitness = null;
             string? contextWitness = null;
-            foreach (var path in store.RecordPaths())
-            {
-                var publication = store.ReadDescriptor(path);
-                if (publication is null) continue;
-                if (!OwnsRoot(publication.Document.DocumentElement, "NativeOutputs", project, intermediate, path))
-                    throw new InvalidDataException("A complete Native publication descriptor has no valid project identity: " + path);
-                recordWitness ??= path;
-            }
             if (recordWitness is null)
             {
                 // A failed first publication can have a request but no committed record.
@@ -125,9 +117,9 @@ public sealed class WxsgRetireNativePublication : Microsoft.Build.Utilities.Task
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException or
-            ArgumentException or InvalidOperationException or NotSupportedException or SecurityException)
+            ArgumentException or InvalidDataException or InvalidOperationException or NotSupportedException or SecurityException)
         {
-            Log.LogError(null, "WXSG0306", null, null, 0, 0, 0, 0, error.Message);
+            Log.LogError(null, "TX0306", null, null, 0, 0, 0, 0, error.Message);
             return false;
         }
     }
@@ -160,9 +152,7 @@ public sealed class WxsgRetireNativePublication : Microsoft.Build.Utilities.Task
             !FullyQualified(root.GetAttribute("IntermediateDirectory")) ||
             root.GetAttribute("ProjectName").Length == 0 || root.GetAttribute("AssemblyName").Length == 0)
             return false;
-        if (!SamePath(root.GetAttribute("ProjectDirectory"), project) ||
-            !SamePath(root.GetAttribute("IntermediateDirectory"), intermediate) ||
-            root.GetAttribute("ProjectName") != ProjectName || root.GetAttribute("AssemblyName") != AssemblyName)
+        if (!NativePublicationStore.OwnsStorage(root, project, ProjectName, intermediate))
             throw new InvalidDataException("Native ownership metadata belongs to a different project: " + path);
         return true;
     }

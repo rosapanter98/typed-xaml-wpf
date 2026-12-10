@@ -7,11 +7,10 @@
     <OutputType>Library</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
-    <WpfXsgEnabled>true</WpfXsgEnabled>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
     <WpfXsgCSharpMode>true</WpfXsgCSharpMode>
-    <WpfXsgEmitGeneratedFiles>true</WpfXsgEmitGeneratedFiles>
+    <TypedXamlEmitGeneratedFiles>true</TypedXamlEmitGeneratedFiles>
     <WpfXsgLanguageSupported>true</WpfXsgLanguageSupported>
-    <XamlSourceGenEnabled>true</XamlSourceGenEnabled>
     <AssemblyName>AttachedPropertySample</AssemblyName>
     <RootNamespace>XamlToCSharpGenerator.Samples.AttachedPropertySample</RootNamespace>
     <LangVersion>latest</LangVersion>

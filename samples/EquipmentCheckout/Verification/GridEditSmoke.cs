@@ -176,6 +176,7 @@ internal static class GridEditSmoke
                 ExerciseDirectSourceOnlyColumn(grid, rows, compiled: !useStock);
                 Console.WriteLine($"{variant}: native source-only columns preserved display values and captured into the current row.");
                 Console.WriteLine($"{variant}: editable DataGridTextColumn PriorityBinding matched native data-error handling and passed source promotion, delayed commit, cancellation, and recycling.");
+                await GridTemplateLifetimeSmoke.RunAsync(compiled: !useStock);
             }
             catch (Exception error)
             {

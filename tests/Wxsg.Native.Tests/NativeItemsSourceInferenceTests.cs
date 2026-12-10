@@ -1,0 +1,535 @@
+using System;
+using System.Linq;
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis.CSharp;
+using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.WPF.Binding;
+using XamlToCSharpGenerator.WPF.Native;
+using Xunit;
+
+namespace Wxsg.Native.Tests;
+
+public sealed class NativeItemsSourceInferenceTests
+{
+    private static readonly XNamespace Wpf = NativeTestSchema.Presentation;
+
+    [Theory]
+    [InlineData("{Binding Rows}")]
+    [InlineData("{Binding Path=Child.Rows, Mode=OneWay}")]
+    [InlineData("{Binding ArrayRows}")]
+    [InlineData("{wx:Bind Rows, Mode=OneTime}")]
+    public void DataGrid_rows_infer_the_collection_item_type(string items)
+    {
+        var fixture = PrepareGrid(items, """<DataGridTextColumn Binding="{wx:Bind RowOnly}" />""");
+        fixture.AssertSuccess(items.StartsWith("{wx:", StringComparison.Ordinal) ? 2 : 1);
+        Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        var column = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "DataGridTextColumn"));
+        Assert.Equal("RowOnly", (string?)column.Attribute("SortMemberPath"));
+    }
+
+    [Fact]
+    public void Explicit_grid_and_column_types_override_inference_in_their_respective_scopes()
+    {
+        var fixture = Prepare("""
+            <DataGrid ItemsSource="{Binding Rows}" wx:RowType="local:AlternateItemsRow">
+              <DataGrid.Columns>
+                <DataGridTextColumn Binding="{wx:Bind AlternateOnly}" />
+                <DataGridTextColumn x:DataType="local:ItemsRow" Binding="{wx:Bind RowOnly}" />
+              </DataGrid.Columns>
+            </DataGrid>
+            """);
+        fixture.AssertSuccess(2);
+        Assert.Contains("global::NativePrepareFixture.AlternateItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("DataType='{x:Type local:AlternateItemsRow}'")]
+    [InlineData("x:DataType='local:AlternateItemsRow'")]
+    public void Inline_item_template_uses_inference_unless_it_authors_a_type(string declaration)
+    {
+        var member = declaration.Length == 0 ? "RowOnly" : "AlternateOnly";
+        var fixture = Prepare($$"""
+            <ListBox ItemsSource="{Binding Rows}">
+              <ListBox.ItemTemplate>
+                <DataTemplate {{declaration}}>
+                  <TextBlock Text="{wx:Bind {{member}}}" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            """);
+        fixture.AssertSuccess(1);
+        var template = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "DataTemplate"));
+        Assert.Equal(declaration.StartsWith("DataType", StringComparison.Ordinal) ? "{x:Type local:AlternateItemsRow}" : null,
+            (string?)template.Attribute("DataType"));
+        Assert.Contains("global::NativePrepareFixture." + (declaration.Length == 0 ? "ItemsRow" : "AlternateItemsRow"),
+            fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_ignorable_foreign_items_source_does_not_conflict_with_the_stock_source()
+    {
+        var fixture = Prepare("""
+            <ListBox ItemsSource="{Binding Rows}">
+              <fake:ListBox.ItemsSource><Binding Path="UntypedRows" /></fake:ListBox.ItemsSource>
+              <ListBox.ItemTemplate>
+                <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            """, IgnorableOwnerDeclaration);
+
+        fixture.AssertSuccess(1);
+        Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        var foreign = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml)
+            .Descendants(XName.Get("ListBox.ItemsSource", "urn:ignored-owner")));
+        Assert.Equal("UntypedRows", (string?)foreign.Element(Wpf + "Binding")?.Attribute("Path"));
+    }
+
+    [Fact]
+    public void An_ignorable_foreign_item_template_does_not_receive_the_stock_item_type()
+    {
+        var fixture = Prepare("""
+            <ListBox xmlns:p="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+              <p:ItemsControl.ItemsSource>
+                <Binding Path="Rows" />
+              </p:ItemsControl.ItemsSource>
+              <fake:ListBox.ItemTemplate>
+                <DataTemplate><TextBlock Text="{Binding ForeignOnly}" /></DataTemplate>
+              </fake:ListBox.ItemTemplate>
+              <ListBox.ItemTemplate>
+                <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            """, IgnorableOwnerDeclaration);
+
+        fixture.AssertSuccess(1);
+        var foreign = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml)
+            .Descendants(XName.Get("ListBox.ItemTemplate", "urn:ignored-owner")));
+        Assert.Equal("{Binding ForeignOnly}", (string?)Assert.Single(foreign.Descendants(Wpf + "TextBlock")).Attribute("Text"));
+        Assert.Empty(WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation,
+            TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void A_plain_Binding_object_on_ItemsSource_supplies_an_inline_template()
+    {
+        var fixture = Prepare("""
+            <ItemsControl>
+              <ItemsControl.ItemsSource>
+                <Binding Path="Rows" Mode="OneTime" />
+              </ItemsControl.ItemsSource>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """);
+        fixture.AssertSuccess(1);
+        var binding = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "Binding"));
+        Assert.Equal("Rows", (string?)binding.Attribute("Path"));
+    }
+
+    [Theory]
+    [InlineData("{Binding MixedRows}")]
+    [InlineData("{Binding UntypedRows}")]
+    [InlineData("{Binding ObjectRows}")]
+    [InlineData("{Binding StringValue}")]
+    [InlineData("{Binding Rows, Source={StaticResource Other}}")]
+    [InlineData("{Binding Rows, ElementName=Other}")]
+    [InlineData("{Binding Rows, Converter={StaticResource Other}}")]
+    [InlineData("{Binding Rows, FallbackValue={StaticResource Other}}")]
+    [InlineData("{Binding Rows[0]}")]
+    public void Unsupported_or_nondeterministic_sources_do_not_infer_a_row_type(string items)
+    {
+        var fixture = PrepareGrid(items, """<DataGridTextColumn Binding="{Binding RowOnly}" />""");
+        fixture.AssertSuccess(0);
+        var grid = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "DataGrid"));
+        Assert.Equal(items, (string?)grid.Attribute("ItemsSource"));
+        PrepareGrid(items, """<DataGridTextColumn Binding="{wx:Bind RowOnly}" />""").AssertFailure("TX0215");
+    }
+
+    [Theory]
+    [InlineData("DataType='ordinary-key'")]
+    [InlineData("x:DataType=''")]
+    public void Explicit_untyped_template_markup_does_not_fall_back_to_the_collection(string declaration)
+    {
+        Prepare($$"""
+            <ListBox ItemsSource="{Binding Rows}">
+              <ListBox.ItemTemplate>
+                <DataTemplate {{declaration}}><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            """).AssertFailure("TX0215");
+    }
+
+    [Fact]
+    public void Item_context_does_not_follow_a_template_resource_reference()
+    {
+        Prepare("""
+            <StackPanel>
+              <StackPanel.Resources>
+                <DataTemplate x:Key="Shared"><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </StackPanel.Resources>
+              <ListBox ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource Shared}" />
+            </StackPanel>
+            """).AssertFailure("TX0215");
+    }
+
+    [Fact]
+    public void Native_path_validation_checks_inferred_rows_and_templates()
+    {
+        var fixture = Prepare("""
+            <StackPanel>
+              <DataGrid ItemsSource="{Binding Rows}">
+                <DataGrid.Columns>
+                  <DataGridTextColumn Binding="{Binding UnknownColumnPath}" />
+                </DataGrid.Columns>
+              </DataGrid>
+              <ListBox ItemsSource="{Binding Rows}">
+                <ListBox.ItemTemplate>
+                  <DataTemplate><TextBlock Text="{Binding UnknownTemplatePath}" /></DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(0);
+        var document = fixture.ParseOriginal();
+        var diagnostics = WpfSemanticBinder.ValidateNativeBindingPaths(document, fixture.Compilation,
+            TestContext.Current.CancellationToken);
+        Assert.Equal(2, diagnostics.Length);
+        Assert.All(diagnostics, issue =>
+        {
+            Assert.Equal("TX0210", issue.Id);
+            Assert.Contains("ItemsRow", issue.Message, StringComparison.Ordinal);
+        });
+        Assert.Contains(diagnostics, issue => issue.Message.Contains("UnknownColumnPath", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, issue => issue.Message.Contains("UnknownTemplatePath", StringComparison.Ordinal));
+        Assert.Empty(WpfSemanticBinder.ValidateBindingPaths(document, fixture.Compilation, TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("{Binding Rows}", 1)]
+    [InlineData("{wx:Bind Rows}", 2)]
+    public void Classless_typed_template_infers_the_inline_item_template(string items, int bindings)
+    {
+        var fixture = PrepareDictionary($$"""
+            <ListBox ItemsSource="{{items}}">
+                <ListBox.ItemTemplate>
+                    <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            """);
+
+        fixture.AssertSuccess(bindings);
+        Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        NativeFixture.AssertCompiles(fixture.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource)));
+    }
+
+    [Fact]
+    public void Classless_native_path_validation_checks_an_inferred_item_template()
+    {
+        var fixture = PrepareDictionary("""
+            <ListBox ItemsSource="{Binding Rows}">
+                <ListBox.ItemTemplate>
+                    <DataTemplate><TextBlock Text="{Binding UnknownTemplatePath}" /></DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            """);
+
+        fixture.AssertSuccess(0);
+        var issue = Assert.Single(WpfSemanticBinder.ValidateResourceDictionaryBindingPaths(
+            fixture.ParseOriginal(), fixture.Compilation, TestContext.Current.CancellationToken));
+        Assert.Equal("TX0210", issue.Id);
+        Assert.Contains("UnknownTemplatePath", issue.Message, StringComparison.Ordinal);
+        Assert.Contains("ItemsRow", issue.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("", "{Binding Rows}", "TX0218")]
+    [InlineData("x:DataType='local:ItemsHost'", "{Binding Source={x:Null}, Path=Rows}", "TX0215")]
+    public void Classless_item_template_requires_an_items_source_with_a_proven_type(string scope, string items, string diagnostic)
+    {
+        PrepareDictionary($$"""
+            <ListBox ItemsSource="{{items}}">
+                <ListBox.ItemTemplate>
+                    <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            """, scope).AssertFailure(diagnostic);
+    }
+
+    [Theory]
+    [InlineData("DataGridTextColumn", "Binding", "RowOnly", false)]
+    [InlineData("DataGridTextColumn", "Binding", "EditableName", true)]
+    [InlineData("DataGridCheckBoxColumn", "Binding", "Approved", true)]
+    [InlineData("DataGridHyperlinkColumn", "Binding", "EditableName", true)]
+    [InlineData("DataGridComboBoxColumn", "SelectedItemBinding", "EditableName", true)]
+    public void Classless_data_grid_infers_primary_stock_column_bindings(
+        string column, string binding, string member, bool editable)
+    {
+        var mode = editable ? "" : ", Mode=OneWay";
+        var fixture = PrepareDictionary(DictionaryGrid("{Binding Rows}", $$"""
+            <{{column}} {{binding}}="{wx:Bind {{member}}{{mode}}}" />
+            """));
+
+        fixture.AssertSuccess(1);
+        var prepared = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + column));
+        Assert.Equal(member, (string?)prepared.Attribute("SortMemberPath"));
+        Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("BindingMode." + (editable ? "Default" : "OneWay"), fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        if (editable)
+            Assert.Contains("(__source, __value) => __source.@" + member + " = __value",
+                fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Classless_stock_column_path_validation_uses_the_inferred_row_type()
+    {
+        var fixture = PrepareDictionary(DictionaryGrid("{Binding Rows}",
+            """<DataGridTextColumn Binding="{Binding UnknownColumnPath}" />"""));
+        fixture.AssertSuccess(0);
+        var issue = Assert.Single(WpfSemanticBinder.ValidateResourceDictionaryBindingPaths(
+            fixture.ParseOriginal(), fixture.Compilation, TestContext.Current.CancellationToken));
+        Assert.Equal("TX0210", issue.Id);
+        Assert.Contains("UnknownColumnPath", issue.Message, StringComparison.Ordinal);
+        Assert.Contains("ItemsRow", issue.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("DataGrid", "DataGridTextColumn", "Binding", "{Binding Source={x:Null}, Path=Rows}", "x:DataType='local:ItemsHost'")]
+    [InlineData("DataGrid", "DataGridTextColumn", "Binding", "{Binding Rows}", "")]
+    [InlineData("local:CustomGrid", "DataGridTextColumn", "Binding", "{Binding Rows}", "x:DataType='local:ItemsHost'")]
+    [InlineData("DataGrid", "local:CustomTextColumn", "Binding", "{Binding Rows}", "x:DataType='local:ItemsHost'")]
+    [InlineData("DataGrid", "DataGridTextColumn", "ClipboardContentBinding", "{Binding Rows}", "x:DataType='local:ItemsHost'")]
+    public void Classless_columns_require_a_proven_canonical_primary_binding(
+        string grid, string column, string binding, string items, string scope)
+    {
+        PrepareDictionary(DictionaryGrid(items, $$"""<{{column}} {{binding}}="{wx:Bind RowOnly}" />""", grid: grid),
+            scope).AssertFailure("TX0218");
+    }
+
+    [Fact]
+    public void Classless_data_grid_still_rejects_an_explicit_row_type()
+    {
+        PrepareDictionary(DictionaryGrid("{Binding Rows}", """<DataGridTextColumn Binding="{wx:Bind RowOnly}" />""",
+            """wx:RowType='local:ItemsRow'""")).AssertFailure("TX0218");
+    }
+
+    [Theory]
+    [InlineData("Rows")]
+    [InlineData("RowOnly, RelativeSource=Self")]
+    public void Classless_inferred_column_checks_the_row_and_rejects_runtime_source_options(string path)
+    {
+        PrepareDictionary(DictionaryGrid("{Binding Rows}", $$"""<DataGridTextColumn Binding="{wx:Bind {{path}}}" />"""))
+            .AssertFailure("TX0215");
+    }
+
+    [Theory]
+    [InlineData(false, "{Binding Rows}", 2)]
+    [InlineData(true, "{Binding Rows}", 2)]
+    [InlineData(false, "{wx:Bind Rows}", 3)]
+    [InlineData(true, "{wx:Bind Rows}", 3)]
+    public void Inline_data_grid_cell_templates_infer_display_and_editor_scope(bool classless, string items, int bindings)
+    {
+        var markup = DictionaryGrid(items, """
+            <DataGridTemplateColumn>
+              <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </DataGridTemplateColumn.CellTemplate>
+              <DataGridTemplateColumn.CellEditingTemplate>
+                <DataTemplate><TextBox Text="{wx:Bind EditableName, UpdateSourceTrigger=PropertyChanged}" /></DataTemplate>
+              </DataGridTemplateColumn.CellEditingTemplate>
+            </DataGridTemplateColumn>
+            """);
+
+        var fixture = classless ? PrepareDictionary(markup) : Prepare(markup);
+        fixture.AssertSuccess(bindings);
+        Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("(__source, __value) => __source.@EditableName = __value",
+            fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, "x:DataType='local:AlternateItemsRow'")]
+    [InlineData(false, "DataType='{x:Type local:AlternateItemsRow}'")]
+    [InlineData(true, "x:DataType='local:AlternateItemsRow'")]
+    [InlineData(true, "DataType='{x:Type local:AlternateItemsRow}'")]
+    public void An_explicit_cell_template_type_wins_over_the_inferred_row(bool classless, string declaration)
+    {
+        var markup = DictionaryGrid("{Binding Rows}", $$"""
+            <DataGridTemplateColumn>
+              <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate {{declaration}}><TextBlock Text="{wx:Bind AlternateOnly}" /></DataTemplate>
+              </DataGridTemplateColumn.CellTemplate>
+            </DataGridTemplateColumn>
+            """);
+
+        var fixture = classless ? PrepareDictionary(markup) : Prepare(markup);
+        fixture.AssertSuccess(1);
+        Assert.Contains("global::NativePrepareFixture.AlternateItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_explicit_grid_row_type_supplies_inline_cell_templates()
+    {
+        var fixture = Prepare(DictionaryGrid("{Binding UntypedRows}", """
+            <DataGridTemplateColumn>
+              <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate><TextBlock Text="{wx:Bind AlternateOnly}" /></DataTemplate>
+              </DataGridTemplateColumn.CellTemplate>
+            </DataGridTemplateColumn>
+            """, """wx:RowType='local:AlternateItemsRow'"""));
+
+        fixture.AssertSuccess(1);
+        Assert.Contains("global::NativePrepareFixture.AlternateItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Native_path_validation_checks_inline_cell_template_bindings(bool classless)
+    {
+        var markup = DictionaryGrid("{Binding Rows}", """
+            <DataGridTemplateColumn>
+              <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate><TextBlock Text="{Binding UnknownDisplayPath}" /></DataTemplate>
+              </DataGridTemplateColumn.CellTemplate>
+              <DataGridTemplateColumn.CellEditingTemplate>
+                <DataTemplate><TextBox Text="{Binding UnknownEditPath}" /></DataTemplate>
+              </DataGridTemplateColumn.CellEditingTemplate>
+            </DataGridTemplateColumn>
+            """);
+        var fixture = classless ? PrepareDictionary(markup) : Prepare(markup);
+        fixture.AssertSuccess(0);
+
+        var document = fixture.ParseOriginal();
+        var token = TestContext.Current.CancellationToken;
+        var diagnostics = classless
+            ? WpfSemanticBinder.ValidateResourceDictionaryBindingPaths(document, fixture.Compilation, token)
+            : WpfSemanticBinder.ValidateNativeBindingPaths(document, fixture.Compilation, token);
+        Assert.Equal(2, diagnostics.Length);
+        Assert.All(diagnostics, issue =>
+        {
+            Assert.Equal("TX0210", issue.Id);
+            Assert.Contains("ItemsRow", issue.Message, StringComparison.Ordinal);
+        });
+        Assert.Contains(diagnostics, issue => issue.Message.Contains("UnknownDisplayPath", StringComparison.Ordinal));
+        Assert.Contains(diagnostics, issue => issue.Message.Contains("UnknownEditPath", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("local:CustomTemplateColumn", "", "{Binding Rows}")]
+    [InlineData("DataGridTemplateColumn", "x:Key='Shared'", "{Binding Rows}")]
+    [InlineData("DataGridTemplateColumn", "", "{Binding Source={x:Null}, Path=Rows}")]
+    public void Cell_template_inference_requires_an_owned_stock_column_and_a_proven_row(
+        string column, string templateAttributes, string items)
+    {
+        Prepare(DictionaryGrid(items, $$"""
+            <{{column}}>
+              <DataGridTemplateColumn.CellTemplate>
+                <DataTemplate {{templateAttributes}}><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </DataGridTemplateColumn.CellTemplate>
+            </{{column}}>
+            """)).AssertFailure("TX0215");
+    }
+
+    [Fact]
+    public void Cell_template_inference_does_not_follow_a_resource_reference()
+    {
+        Prepare("""
+            <DataGrid ItemsSource="{Binding Rows}">
+              <DataGrid.Resources>
+                <DataTemplate x:Key="Shared"><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </DataGrid.Resources>
+              <DataGrid.Columns>
+                <DataGridTemplateColumn CellTemplate="{StaticResource Shared}" />
+              </DataGrid.Columns>
+            </DataGrid>
+            """).AssertFailure("TX0215");
+    }
+
+    private static string DictionaryGrid(string items, string columns, string attributes = "", string grid = "DataGrid") => $$"""
+        <{{grid}} ItemsSource="{{items}}" AutoGenerateColumns="False" {{attributes}}>
+            <DataGrid.Columns>{{columns}}</DataGrid.Columns>
+        </{{grid}}>
+        """;
+
+    private static NativeFixture PrepareDictionary(string body, string scope = "x:DataType='local:ItemsHost'")
+    {
+        var schema = NativeTestSchema.Prepare("<TextBlock />", extraSource: Models);
+        const string target = "Resources/Items.xaml";
+        var input = new XamlFileInput("E:/TestSpace/typed-xaml-wpf/classless/" + target, target, "Page", $$"""
+            <ResourceDictionary xmlns="{{NativeTestSchema.Presentation}}" xmlns:x="{{NativeTestSchema.Xaml}}"
+                                xmlns:local="clr-namespace:NativePrepareFixture" xmlns:wx="urn:typed-xaml">
+                <DataTemplate x:Key="T" {{scope}}>{{body}}</DataTemplate>
+            </ResourceDictionary>
+            """);
+        var result = new WpfNativeBindingCompiler().PrepareResourceDictionary(input, schema.Compilation,
+            schema.Options, TestContext.Current.CancellationToken);
+        return new NativeFixture(schema.Compilation, input, schema.Options, result);
+    }
+
+    private static NativeFixture PrepareGrid(string items, string columns) =>
+        Prepare("<DataGrid ItemsSource=\"" + items + "\"><DataGrid.Columns>" + columns + "</DataGrid.Columns></DataGrid>");
+
+    private static NativeFixture Prepare(string markup, string declarations = "") =>
+        NativeTestSchema.Prepare(markup, dataType: "local:ItemsHost", declarations: declarations, extraSource: Models);
+
+    private const string IgnorableOwnerDeclaration = """
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:fake="urn:ignored-owner" mc:Ignorable="fake"
+        """;
+
+    private const string Models = """
+        using System;
+        using System.Collections;
+        using System.Collections.Generic;
+        using System.Collections.ObjectModel;
+        using System.ComponentModel;
+
+        namespace NativePrepareFixture
+        {
+            public sealed class ItemsHost : INotifyPropertyChanged
+            {
+                public ObservableCollection<ItemsRow> Rows { get; } = new();
+                public ItemsRow[] ArrayRows => [];
+                public ItemHolder Child { get; } = new();
+                public IEnumerable UntypedRows => Rows;
+                public IEnumerable<object> ObjectRows => Rows;
+                public MixedItems MixedRows { get; } = new();
+                public string StringValue => "";
+                public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+            }
+
+            public sealed class ItemHolder
+            {
+                public IEnumerable<ItemsRow> Rows => [];
+            }
+
+            public sealed class ItemsRow : INotifyPropertyChanged
+            {
+                public string RowOnly => "row";
+                public string EditableName { get; set; } = "";
+                public bool Approved { get; set; }
+                public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+            }
+
+            public sealed class AlternateItemsRow : INotifyPropertyChanged
+            {
+                public string AlternateOnly => "alternate";
+                public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+            }
+
+            public sealed class CustomGrid : System.Windows.Controls.DataGrid { }
+            public sealed class CustomTextColumn : System.Windows.Controls.DataGridTextColumn { }
+            public sealed class CustomTemplateColumn : System.Windows.Controls.DataGridTemplateColumn { }
+
+            public sealed class MixedItems : IEnumerable<ItemsRow>, IEnumerable<AlternateItemsRow>
+            {
+                IEnumerator<ItemsRow> IEnumerable<ItemsRow>.GetEnumerator() => throw new NotSupportedException();
+                IEnumerator<AlternateItemsRow> IEnumerable<AlternateItemsRow>.GetEnumerator() => throw new NotSupportedException();
+                IEnumerator IEnumerable.GetEnumerator() => throw new NotSupportedException();
+            }
+        }
+        """;
+}

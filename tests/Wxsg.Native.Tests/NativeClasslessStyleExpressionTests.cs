@@ -51,12 +51,12 @@ public sealed class NativeClasslessStyleExpressionTests
     }
 
     [Theory]
-    [InlineData("<Style x:Key=\"S\" x:DataType=\"local:StyleModel\"><Setter Property=\"Visibility\" Value=\"{wx:Visible Flag}\" /></Style>", "WXSG0218", "{wx:Visible Flag}")]
-    [InlineData("<Style x:Key=\"S\" x:DataType=\"local:StyleModel\" TargetType=\"{Binding Target}\"><Setter Property=\"Visibility\" Value=\"{wx:Visible Flag}\" /></Style>", "WXSG0218", "{wx:Visible Flag}")]
-    [InlineData("<Style x:Key=\"S\" x:DataType=\"local:StyleModel\" TargetType=\"TextBlock\"><Setter Value=\"{wx:Visible Flag}\" /></Style>", "WXSG0218", "{wx:Visible Flag}")]
-    [InlineData("<Style x:Key=\"S\" x:DataType=\"local:StyleModel\" TargetType=\"TextBlock\"><Setter Property=\"Missing\" Value=\"{wx:Visible Flag}\" /></Style>", "WXSG0218", "{wx:Visible Flag}")]
-    [InlineData("<Style x:Key=\"S\" x:DataType=\"local:StyleModel\" TargetType=\"TextBlock\"><Setter Property=\"Visibility\" TargetName=\"Named\" Value=\"{wx:Visible Flag}\" /></Style>", "WXSG0218", "{wx:Visible Flag}")]
-    [InlineData("<Style x:Key=\"S\" x:DataType=\"local:StyleModel\" TargetType=\"TextBlock\"><Setter Property=\"Visibility\" Value=\"{wx:Expression Count}\" /></Style>", "WXSG0201", "{wx:Expression Count}")]
+    [InlineData("<Style x:Key=\"S\" x:DataType=\"local:StyleModel\"><Setter Property=\"Visibility\" Value=\"{wx:Visible Flag}\" /></Style>", "TX0218", "{wx:Visible Flag}")]
+    [InlineData("<Style x:Key=\"S\" x:DataType=\"local:StyleModel\" TargetType=\"{Binding Target}\"><Setter Property=\"Visibility\" Value=\"{wx:Visible Flag}\" /></Style>", "TX0218", "{wx:Visible Flag}")]
+    [InlineData("<Style x:Key=\"S\" x:DataType=\"local:StyleModel\" TargetType=\"TextBlock\"><Setter Value=\"{wx:Visible Flag}\" /></Style>", "TX0218", "{wx:Visible Flag}")]
+    [InlineData("<Style x:Key=\"S\" x:DataType=\"local:StyleModel\" TargetType=\"TextBlock\"><Setter Property=\"Missing\" Value=\"{wx:Visible Flag}\" /></Style>", "TX0218", "{wx:Visible Flag}")]
+    [InlineData("<Style x:Key=\"S\" x:DataType=\"local:StyleModel\" TargetType=\"TextBlock\"><Setter Property=\"Visibility\" TargetName=\"Named\" Value=\"{wx:Visible Flag}\" /></Style>", "TX0218", "{wx:Visible Flag}")]
+    [InlineData("<Style x:Key=\"S\" x:DataType=\"local:StyleModel\" TargetType=\"TextBlock\"><Setter Property=\"Visibility\" Value=\"{wx:Expression Count}\" /></Style>", "TX0201", "{wx:Expression Count}")]
     public void Unsupported_setter_contracts_fail_at_the_original_value_without_outputs(string body, string id, string value)
     {
         AssertFailure(Prepare(body), id, "Value", value);
@@ -71,7 +71,7 @@ public sealed class NativeClasslessStyleExpressionTests
     public void Untyped_nested_scopes_do_not_inherit_direct_setter_admission(string content, string attribute, string value)
     {
         AssertFailure(Prepare("<Style x:Key=\"Outer\" x:DataType=\"local:StyleModel\" TargetType=\"TextBlock\">"
-            + content + "</Style>"), "WXSG0218", attribute, value);
+            + content + "</Style>"), "TX0218", attribute, value);
     }
 
     [Fact]
@@ -115,7 +115,7 @@ public sealed class NativeClasslessStyleExpressionTests
         fixture.AssertSuccess(0);
         var error = Assert.Single(WpfSemanticBinder.ValidateResourceDictionaryBindingPaths(fixture.ParseOriginal(),
             fixture.Compilation, TestContext.Current.CancellationToken));
-        Assert.Equal("WXSG0210", error.Id);
+        Assert.Equal("TX0210", error.Id);
         Assert.Contains("NativePrepareFixture.StyleModel", error.Message, StringComparison.Ordinal);
         AssertLocation(fixture, error.FilePath, error.Line, error.Column, "Value", value);
     }
@@ -148,7 +148,7 @@ public sealed class NativeClasslessStyleExpressionTests
     {
         var schema = NativeTestSchema.Prepare("<TextBlock />", extraSource: ModelSource);
         var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
-            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:wxsg\">\n" + body + "\n</ResourceDictionary>";
+            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:typed-xaml\">\n" + body + "\n</ResourceDictionary>";
         var input = new XamlFileInput("E:/TestSpace/wxsg/classless-style/Styles.xaml", "Resources/Styles.xaml", "Page", text);
         return new(schema.Compilation, input, schema.Options, new WpfNativeBindingCompiler().PrepareResourceDictionary(
             input, schema.Compilation, schema.Options, TestContext.Current.CancellationToken));

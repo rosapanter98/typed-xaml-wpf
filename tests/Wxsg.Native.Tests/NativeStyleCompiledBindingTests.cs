@@ -81,11 +81,11 @@ public sealed class NativeStyleCompiledBindingTests
     }
 
     [Theory]
-    [InlineData("", "Text", "", "WXSG0218")]
-    [InlineData("{Binding Target}", "Text", "", "WXSG0218")]
-    [InlineData("TextBlock", "Text", " TargetName=\"Named\"", "WXSG0218")]
-    [InlineData("TextBlock", "MissingProperty", "", "WXSG0218")]
-    [InlineData("TextBlock", "ActualWidth", "", "WXSG0215")]
+    [InlineData("", "Text", "", "TX0218")]
+    [InlineData("{Binding Target}", "Text", "", "TX0218")]
+    [InlineData("TextBlock", "Text", " TargetName=\"Named\"", "TX0218")]
+    [InlineData("TextBlock", "MissingProperty", "", "TX0218")]
+    [InlineData("TextBlock", "ActualWidth", "", "TX0215")]
     public void Unproven_or_unwritable_setter_targets_fail_at_the_original_value(
         string target, string property, string extra, string id)
     {
@@ -98,7 +98,7 @@ public sealed class NativeStyleCompiledBindingTests
     {
         const string value = "{wx:Bind Text}";
         AssertFailure(Prepare(Style(Setter("Text", value), model: null),
-            classless: false, rootModel: null), "WXSG0215", value);
+            classless: false, rootModel: null), "TX0215", value);
     }
 
     [Fact]
@@ -106,7 +106,7 @@ public sealed class NativeStyleCompiledBindingTests
     {
         const string value = "{wx:Bind Name}";
         AssertFailure(Prepare(Style(Setter("Text", value), model: null),
-            classless: false, rootModel: "local:Model"), "WXSG0215", value);
+            classless: false, rootModel: "local:Model"), "TX0215", value);
     }
 
     [Fact]
@@ -125,7 +125,7 @@ public sealed class NativeStyleCompiledBindingTests
             }
             """;
         AssertFailure(Prepare(Style(Setter("Value", value), target: "local:ReadOnlyStyleTarget"),
-            extraSource: source), "WXSG0218", value);
+            extraSource: source), "TX0218", value);
     }
     [Fact]
     public void Style_setters_retain_the_existing_readonly_bind_option_contract()
@@ -133,7 +133,7 @@ public sealed class NativeStyleCompiledBindingTests
         foreach (var option in new[] { "Mode=TwoWay", "Source=Other" })
         {
             var value = "{wx:Bind Name, " + option + "}";
-            AssertFailure(Prepare(Style(Setter("Text", value))), "WXSG0215", value);
+            AssertFailure(Prepare(Style(Setter("Text", value))), "TX0215", value);
         }
     }
 
@@ -149,7 +149,7 @@ public sealed class NativeStyleCompiledBindingTests
             "<Style.Resources>" + Style(Setter("Text", value), model: null, key: "Inner") + "</Style.Resources>"
         };
         foreach (var content in contents)
-            AssertFailure(Prepare(Style(content)), "WXSG0218", value);
+            AssertFailure(Prepare(Style(content)), "TX0218", value);
     }
 
     [Theory]
@@ -161,7 +161,7 @@ public sealed class NativeStyleCompiledBindingTests
         const string parentValue = "{wx:Bind Child}";
         var unknown = Prepare(Style(Setter(property, parentValue) + Setter("Tag", "{wx:Bind Name}"),
             target: target, model: "local:ChildModel"));
-        AssertFailure(unknown, "WXSG0215", parentValue);
+        AssertFailure(unknown, "TX0215", parentValue);
 
         var typed = Prepare(Style(
             Setter(property, parentValue, " x:DataType=\"local:ParentModel\"") + Setter("Tag", "{wx:Bind Name}"),
@@ -184,10 +184,10 @@ public sealed class NativeStyleCompiledBindingTests
         string? rootModel = "local:Model", string extraSource = "")
     {
         var schema = NativeTestSchema.Prepare(classless ? "<TextBlock />" : "<UserControl.Resources>"
-            + body + "</UserControl.Resources>", dataType: rootModel, declarations: "xmlns:e=\"urn:wxsg\"", extraSource: extraSource);
+            + body + "</UserControl.Resources>", dataType: rootModel, declarations: "xmlns:e=\"urn:typed-xaml\"", extraSource: extraSource);
         if (!classless) return schema;
         var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
-            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:wxsg\" xmlns:e=\"urn:wxsg\">\n"
+            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:typed-xaml\" xmlns:e=\"urn:typed-xaml\">\n"
             + body + "\n</ResourceDictionary>";
         var input = new XamlFileInput("E:/TestSpace/wxsg/native-style-compiled/Styles.xaml", "Resources/Styles.xaml", "Page", text);
         return new(schema.Compilation, input, schema.Options, new WpfNativeBindingCompiler().PrepareResourceDictionary(

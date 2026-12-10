@@ -3,11 +3,13 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Abstractions;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Emission;
 using XamlToCSharpGenerator.WPF.Models;
+using XamlToCSharpGenerator.WPF.Native;
 
 namespace XamlToCSharpGenerator.WPF.Binding;
 
@@ -40,8 +42,8 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
 
         var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
         foreach (var declaration in NativeRowTypeDeclarations(document.RootObject))
-            diagnostics.Add(new DiagnosticInfo("WXSG0218",
-                "wx:RowType is supported only by class-backed Native WPF preparation.",
+            diagnostics.Add(new DiagnosticInfo("TX0218",
+                "tx:Grid.RowType is supported only by class-backed Native WPF preparation.",
                 document.FilePath, declaration.Line, declaration.Column, true));
         if (diagnostics.Count != 0 || document.ClassFullName is null)
             return (null, diagnostics.ToImmutable());
@@ -186,7 +188,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
 
         WpfScalarPropertyTextBinder.ValidateDeclarations(node, nodeType, context, propertyElementAssignments);
         if (WpfScalarPropertyTextBinder.HasUnsupportedPreservedInlineText(node, nodeType, context))
-            context.Diagnostics.Add(new DiagnosticInfo("WXSG0220", "Use a scalar property element for preserved inline text.",
+            context.Diagnostics.Add(new DiagnosticInfo("TX0220", "Use a scalar property element for preserved inline text.",
                 context.Document.FilePath, node.Line, node.Column, true));
 
         var children = ImmutableArray.CreateBuilder<ResolvedObjectNode>();
@@ -289,7 +291,8 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
     }
 
     internal static (INamedTypeSymbol? Type, BindingContext Context, BindingContext InheritedContext) ResolveObjectScope(
-        XamlObjectNode node, BindingContext context)
+        XamlObjectNode node, BindingContext context, bool inferNativeDataTemplate = false,
+        INamedTypeSymbol? nativeItemsSourceType = null)
     {
         context = context.WithXmlNamespaces(node.XmlNamespaces);
         var nodeType = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, context);
@@ -306,7 +309,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         {
             var dataType = TypeResolver.ResolveTypeToken(node.DataType!, context) as INamedTypeSymbol;
             if (dataType is null)
-                context.Diagnostics.Add(new DiagnosticInfo("WXSG0200", "Cannot resolve x:DataType '" + node.DataType + "'.",
+                context.Diagnostics.Add(new DiagnosticInfo("TX0200", "Cannot resolve x:DataType '" + node.DataType + "'.",
                     context.Document.FilePath, node.Line, node.Column, true));
             context = context.WithDataType(dataType, dataType is null
                 ? MissingDataTypeReason.InvalidDeclaration : MissingDataTypeReason.None);
@@ -314,6 +317,11 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
                 context.Compilation.GetTypeByMetadataName("System.Windows.DataTemplate") is { } itemTemplate &&
                 TypeMemberFinder.IsSameOrDerivedFrom(nodeType, itemTemplate))
                 context = context.WithCompiledBindings();
+        }
+        else if (inferNativeDataTemplate &&
+            WpfNativeTemplateSourceType.Infer(node, nodeType, context, nativeItemsSourceType) is { } templateSource)
+        {
+            context = context.WithDataType(templateSource).WithCompiledBindings();
         }
         else if (IsFrameworkTemplate(nodeType, context) ||
             WpfBindingSourceContext.IsContentPresenter(nodeType, context.Compilation) ||
@@ -337,10 +345,23 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
     public static ImmutableArray<DiagnosticInfo> ValidateNativeBindingPaths(XamlDocumentModel document, Compilation compilation,
         System.Threading.CancellationToken cancellationToken = default)
         => WpfBindingPathValidator.ValidateNativeDocument(document, compilation, cancellationToken);
-    /// <summary>Validate native paths in explicitly typed templates/styles of a successfully prepared classless ResourceDictionary.</summary>
+    /// <summary>Validate native paths in typed templates and styles of a successfully prepared classless ResourceDictionary.</summary>
     public static ImmutableArray<DiagnosticInfo> ValidateResourceDictionaryBindingPaths(XamlDocumentModel document, Compilation compilation,
         System.Threading.CancellationToken cancellationToken = default)
         => WpfBindingPathValidator.ValidateResourceDictionary(document, compilation, cancellationToken);
+
+    /// <summary>Validate ordinary Native paths and report proven authored missing-member spans.</summary>
+    /// <remarks>The authored text must match the parsed document. Unproven spans retain the diagnostic's original location.</remarks>
+    public static ImmutableArray<(DiagnosticInfo Diagnostic, TextSpan? Span)> ValidateNativeBindingPaths(
+        XamlDocumentModel document, Compilation compilation, string authoredXaml, bool resourceDictionary,
+        System.Threading.CancellationToken cancellationToken = default)
+        => WpfBindingPathValidator.ValidateNativeDocument(document, compilation, authoredXaml, resourceDictionary, cancellationToken);
+
+    /// <summary>Inspect ordinary binding paths and conversion candidates against the authored source declarations.</summary>
+    /// <remarks>The authored text must match the parsed document. Design hints apply only to this report.</remarks>
+    public static ImmutableArray<WpfBindingMigrationFinding> ClassifyMigrationBindings(XamlDocumentModel document,
+        string authoredXaml, Compilation compilation, System.Threading.CancellationToken cancellationToken = default)
+        => WpfBindingPathValidator.ClassifyMigrationBindings(document, authoredXaml, compilation, cancellationToken);
 
     private static bool IsFrameworkTemplate(INamedTypeSymbol? type, BindingContext context) =>
         type is not null &&
@@ -761,7 +782,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         {
             if (ownerQualified)
             {
-                context.Diagnostics.Add(new DiagnosticInfo("WXSG0223", "Dependency-property attribute '" + source.PropertyName +
+                context.Diagnostics.Add(new DiagnosticInfo("TX0223", "Dependency-property attribute '" + source.PropertyName +
                     "': " + reason, context.Document.FilePath, source.Line, source.Column, true));
                 return;
             }
@@ -781,7 +802,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
                 !context.Compilation.IsSymbolAccessibleWithin(property, caller, property.ContainingType) ||
                 !context.Compilation.IsSymbolAccessibleWithin(setter, caller, property.ContainingType))
             {
-                context.Diagnostics.Add(new DiagnosticInfo("WXSG0222", "Attribute '" + source.PropertyName +
+                context.Diagnostics.Add(new DiagnosticInfo("TX0222", "Attribute '" + source.PropertyName +
                     "' requires an accessible setter through '" + ToDisplayName(property.ContainingType) + "'.",
                     context.Document.FilePath, source.Line, source.Column, true));
                 return;
@@ -813,7 +834,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
             new ResolvedFrameworkPropertyPayload("WPF", null, fieldName, ProvidedMarkupArguments: arguments);
     }
 
-    private static string? FindDependencyPropertyFieldName(INamedTypeSymbol ownerType, string propertyName)
+    internal static string? FindDependencyPropertyFieldName(INamedTypeSymbol ownerType, string propertyName)
     {
         foreach (var lookupType in TypeMemberFinder.EnumerateInstanceMemberLookupTypes(ownerType))
         {
@@ -840,13 +861,16 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         ITypeSymbol? expressionTargetType = null,
         ResolvedFrameworkPropertyPayload? resolvedTargetPayload = null,
         ITypeSymbol? effectivePropertyType = null,
-        bool allowNativeWrites = false)
+        bool allowNativeWrites = false,
+        ITypeSymbol? registeredStyleTargetType = null,
+        Action<WpfCompiledBinding.BoundValueType>? captureValueType = null)
     {
         var bindingOwner = resolvedTargetPayload?.PropertyOwnerTypeName is { } boundOwner
             ? context.Compilation.GetTypeByMetadataName(boundOwner.Replace("global::", string.Empty)) ?? propertyOwner : propertyOwner;
         var compiled = WpfCompiledBinding.TryBind(assignment, bindingOwner, propertyName, attached, targetObjectType,
-            context, out var binding, out var bindingKind, allowTwoWay: allowNativeWrites);
-        if (!compiled && !WpfExpressionBinding.TryBind(assignment, expressionTargetType ?? effectivePropertyType ?? propertyType, context, out binding)) return false;
+            context, out var binding, out var bindingKind, allowTwoWay: allowNativeWrites, captureValueType: captureValueType);
+        if (!compiled && !WpfExpressionBinding.TryBind(assignment, expressionTargetType ?? effectivePropertyType ?? propertyType,
+                context, out binding, bindingOwner, propertyName, registeredStyleTargetType ?? effectivePropertyType)) return false;
         var ownerName = propertyOwner.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var propertyFieldName = FindDependencyPropertyFieldName(propertyOwner, propertyName);
         assignments.Add(new ResolvedPropertyAssignment(
@@ -1059,7 +1083,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
     private static ResolvedPropertyElementAssignment ReportOrdinaryDependencyTarget(
         XamlPropertyElement source, ResolvedPropertyElementAssignment resolved, BindingContext context, string reason)
     {
-        context.Diagnostics.Add(new DiagnosticInfo("WXSG0223", "Dependency-property element '" + source.PropertyName +
+        context.Diagnostics.Add(new DiagnosticInfo("TX0223", "Dependency-property element '" + source.PropertyName +
             "': " + reason, context.Document.FilePath, source.Line, source.Column, true));
         return resolved;
     }
@@ -1086,7 +1110,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
             !context.Compilation.IsSymbolAccessibleWithin(property, caller, property.ContainingType) ||
             !context.Compilation.IsSymbolAccessibleWithin(accessor, caller, property.ContainingType))
         {
-            context.Diagnostics.Add(new DiagnosticInfo("WXSG0222", "Property element '" + source.PropertyName +
+            context.Diagnostics.Add(new DiagnosticInfo("TX0222", "Property element '" + source.PropertyName +
                 "' requires access through '" + ToDisplayName(property.ContainingType) + "', but its " +
                 (readsCollection ? "getter" : "setter") + " is not accessible for a direct CLR access.",
                 context.Document.FilePath, source.Line, source.Column, true));
@@ -1210,7 +1234,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
     private static ResolvedPropertyElementAssignment ReportScalarObjectTarget(
         XamlPropertyElement source, ResolvedPropertyElementAssignment resolved, BindingContext context, string message)
     {
-        context.Diagnostics.Add(new DiagnosticInfo("WXSG0221", "Scalar object target '" + source.PropertyName + "': " + message,
+        context.Diagnostics.Add(new DiagnosticInfo("TX0221", "Scalar object target '" + source.PropertyName + "': " + message,
             context.Document.FilePath, source.Line, source.Column, true));
         return resolved;
     }
@@ -1258,7 +1282,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
             var supportedScalar = property.IsScalarText && (property.ScalarValue is null ||
                 !string.IsNullOrWhiteSpace(property.GetFrameworkPropertyFieldName("WPF")));
             if (isFactoryNode && !supportedScalar)
-                context.Diagnostics.Add(new DiagnosticInfo("WXSG0214", "The template factory cannot emit property element '" +
+                context.Diagnostics.Add(new DiagnosticInfo("TX0214", "The template factory cannot emit property element '" +
                     node.TypeName.Replace("global::", string.Empty) + "." + property.PropertyName + "'.",
                     context.Document.FilePath, property.Line, property.Column, true));
             foreach (var value in property.ObjectValues)
@@ -1307,7 +1331,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
             var resolution = WpfMarkupExtensionSemantics.ResolveCustom(markup.Name, context);
             if (resolution.Error is not null)
             {
-                context.Diagnostics.Add(new DiagnosticInfo("WXSG0205", resolution.Error,
+                context.Diagnostics.Add(new DiagnosticInfo("TX0205", resolution.Error,
                     context.Document.FilePath, line, column, true));
                 return "default(object)";
             }

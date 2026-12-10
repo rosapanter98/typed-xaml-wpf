@@ -128,12 +128,12 @@ public sealed class NativeElementScopeIdentityTests
 
     private static void AssertOwnedFailure(NativeFixture fixture)
     {
-        fixture.AssertFailure("WXSG0201");
+        fixture.AssertFailure("TX0201");
         var raw = Value.Replace("&amp;", "&");
         var attribute = Assert.Single(XDocument.Parse(fixture.Input.Text, LoadOptions.SetLineInfo).Descendants()
             .Attributes().Where(candidate => candidate.Value == raw));
         var location = (IXmlLineInfo)attribute;
-        var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.Id == "WXSG0201"
+        var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.Id == "TX0201"
             && diagnostic.Line == location.LineNumber && diagnostic.Column == location.LinePosition));
         Assert.True(error.IsError);
         Assert.Equal(fixture.Input.FilePath, error.FilePath);

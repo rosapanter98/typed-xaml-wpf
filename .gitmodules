@@ -1,3 +1,4 @@
 [submodule "external/XamlToCSharpGenerator"]
 	path = external/XamlToCSharpGenerator
 	url = https://github.com/rosapanter98/XamlToCSharpGenerator.git
+	branch = typed-xaml-support

@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
+using CSharpSymbolDisplay = Microsoft.CodeAnalysis.CSharp.SymbolDisplay;
 using XamlToCSharpGenerator.Compiler;
 using XamlToCSharpGenerator.WPF.Framework;
 
@@ -33,9 +35,6 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
     private const string ClasslessPageGroup = "ClasslessPage";
     private const string SourceItemGroupMetadataKey = "build_metadata.AdditionalFiles.SourceItemGroup";
     private const string TargetPathMetadataKey = "build_metadata.AdditionalFiles.TargetPath";
-    private const string ClasslessGenerationLogFileName = "wxsg_theme_loader.log";
-    private const string DefaultClasslessDiagnosticsAssembly = "ICSharpCode.AvalonEdit.AddIn";
-
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         XamlSourceGeneratorCompilerHost.Initialize(context, WpfFrameworkProfile.Instance);
@@ -48,162 +47,69 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
 
     private static void InitializeClasslessThemeLoader(IncrementalGeneratorInitializationContext context)
     {
-        // Collect TargetPath metadata for all AdditionalFiles with SourceItemGroup=ClasslessPage.
-        // These are classless XAML ResourceDictionaries (no x:Class) that WXSG cannot generate
-        // InitializeComponent for, but which need to be loaded at runtime for WPF to find
-        // control templates (e.g. DockingManager's template in generic.xaml).
-        var classlessPaths = context.AdditionalTextsProvider
-            .Combine(context.AnalyzerConfigOptionsProvider)
-            .Select(static (pair, _) =>
-            {
-                var text = pair.Left;
-                var optionsProvider = pair.Right;
-
-                if (!text.Path.EndsWith(".xaml", System.StringComparison.OrdinalIgnoreCase))
-                    return null;
-
-                var options = optionsProvider.GetOptions(text);
-                options.TryGetValue(SourceItemGroupMetadataKey, out var sourceItemGroup);
-                if (!string.Equals(sourceItemGroup, ClasslessPageGroup, System.StringComparison.OrdinalIgnoreCase))
-                    return null;
-
-                options.TryGetValue(TargetPathMetadataKey, out var targetPath);
-                if (string.IsNullOrWhiteSpace(targetPath))
-                    targetPath = System.IO.Path.GetFileName(text.Path);
-
-                // Normalize path separators to forward slashes for pack:// URIs.
-                return targetPath!.Replace('\\', '/');
-            })
-            .Where(static p => p is not null)
-            .Select(static (p, _) => p!);
-
-        // Also collect the content of the ApplicationDefinition XAML (App.xaml) so that
-        // at generator time we can determine which resource directories the application is
-        // already managing via its own MergedDictionaries declarations.
-        var appXamlContents = context.AdditionalTextsProvider
-            .Combine(context.AnalyzerConfigOptionsProvider)
-            .Select(static (pair, ct) =>
-            {
-                var text = pair.Left;
-                var optionsProvider = pair.Right;
-
-                if (!text.Path.EndsWith(".xaml", System.StringComparison.OrdinalIgnoreCase))
-                    return null;
-
-                var options = optionsProvider.GetOptions(text);
-                options.TryGetValue(SourceItemGroupMetadataKey, out var sourceItemGroup);
-                if (!string.Equals(sourceItemGroup, AppDefinitionGroup, System.StringComparison.OrdinalIgnoreCase))
-                    return null;
-
-                return text.GetText(ct)?.ToString();
-            })
-            .Where(static c => c is not null)
-            .Select(static (c, _) => c!);
-
-        var classlessSnapshot = classlessPaths.Collect();
-        var appXamlSnapshot = appXamlContents.Collect();
-
-        var assemblyName = context.CompilationProvider
-            .Select(static (c, _) => c.AssemblyName ?? string.Empty);
-
         // Classless dictionaries retain native BAML/explicit Source semantics by default.
         // Auto-merging every library dictionary can activate mutually exclusive palettes.
-        var autoMerge = context.AnalyzerConfigOptionsProvider.Select(static (options, _) =>
-            options.GlobalOptions.TryGetValue("build_property.WpfXsgAutoMergeClasslessResources", out var value) &&
-            string.Equals(value, "true", System.StringComparison.OrdinalIgnoreCase));
-        var combined = classlessSnapshot.Combine(appXamlSnapshot).Combine(assemblyName).Combine(autoMerge);
+        var themeInputs = context.AdditionalTextsProvider
+            .Combine(context.AnalyzerConfigOptionsProvider)
+            .Select(static (pair, token) => ReadThemeInput(pair.Left, pair.Right, token));
+        context.RegisterSourceOutput(themeInputs.Where(static input => input.Failure is not null),
+            static (production, input) => production.ReportDiagnostic(input.Failure!));
 
-        context.RegisterSourceOutput(combined, static (spc, pair) =>
+        var classlessPaths = themeInputs.Where(static input => input.TargetPath is not null)
+            .Select(static (input, _) => input.TargetPath!).Collect();
+        var appXamls = themeInputs.Where(static input => input.AppXaml is not null)
+            .Select(static (input, _) => input.AppXaml!).Collect();
+        var assemblyName = context.CompilationProvider.Select(static (c, _) => c.AssemblyName ?? string.Empty);
+
+        var combined = classlessPaths.Combine(appXamls).Combine(assemblyName);
+        context.RegisterSourceOutput(combined, static (production, inputs) =>
         {
-            if (!pair.Right) return;
-            var inputs = pair.Left;
-            var paths = inputs.Left.Left;
-            var appXamls = inputs.Left.Right;
             var asmName = inputs.Right;
-
-            if (string.IsNullOrEmpty(asmName))
-                return;
-
-            var shouldTrace = ShouldTraceClasslessGeneration(asmName);
-            if (shouldTrace)
-            {
-                TraceClasslessGeneration(asmName,
-                    $"[gen] begin: classlessCount={paths.Length}, appXamlCount={appXamls.Length}");
-
-                if (!paths.IsDefaultOrEmpty)
+            var (paths, appXaml) = inputs.Left;
+            if (string.IsNullOrEmpty(asmName) || (paths.IsDefaultOrEmpty && appXaml.IsDefaultOrEmpty)) return;
+            WpfCompilerCallback.Run("generating the classless theme loader", production.CancellationToken,
+                production.ReportDiagnostic, () =>
                 {
-                    foreach (var p in paths)
-                        TraceClasslessGeneration(asmName, $"[gen] classless path: {p}");
-                }
-            }
-
-            // Assemblies with no App.xaml but WITH classless pages still need __WxsgThemeLoader
-            // to merge those pages into Application.Resources at runtime. This enables libraries
-            // to provide their own themes/generic.xaml without requiring a host app to load them.
-            if (paths.IsDefaultOrEmpty && appXamls.IsDefaultOrEmpty)
-            {
-                if (shouldTrace)
-                    TraceClasslessGeneration(asmName, "[gen] skip: no classless paths and no App.xaml");
-                return;
-            }
-
-            // Determine which component-relative directories are already declared in the
-            // application's own MergedDictionaries (App.xaml). ClasslessPages whose directory
-            // is managed by the app are theme variants selected at runtime — auto-merging all
-            // of them would leave stale variants in Application.Resources after a theme switch.
-            var appManagedDirs = ExtractAppManagedDirectories(appXamls, asmName);
-            if (shouldTrace)
-            {
-                TraceClasslessGeneration(asmName,
-                    $"[gen] app-managed dirs count={appManagedDirs.Count}");
-                foreach (var dir in appManagedDirs)
-                    TraceClasslessGeneration(asmName, $"[gen] app-managed dir: {dir}");
-            }
-
-            // Emit ModuleInitializerAttribute polyfill so [ModuleInitializer] compiles on
-            // .NET Framework 4.x targets where System.Runtime.CompilerServices does not yet
-            // include the attribute. On .NET 5+ the real attribute is already in the BCL and
-            // the polyfill is skipped by the #if guard.
-            spc.AddSource("__WxsgModuleInitializerPolyfill.wpf.g.cs", BuildPolyfillSource());
-
-            // Emit a helper that loads classless XAML with same-assembly clr-namespace
-            // mappings restored. This lets loose ResourceDictionaries behave more like the
-            // original BAML path, without forcing explicit ;assembly=... xmlns edits.
-            spc.AddSource("__WxsgClasslessXamlLoader.wpf.g.cs", BuildClasslessXamlLoaderSource(asmName));
-
-            // Emit the actual theme loader.
-            spc.AddSource("__WxsgThemeLoader.wpf.g.cs", BuildThemeLoaderSource(asmName, paths, appManagedDirs));
-            if (shouldTrace)
-                TraceClasslessGeneration(asmName, "[gen] emitted: __WxsgModuleInitializerPolyfill, __WxsgClasslessXamlLoader, __WxsgThemeLoader");
+                    // Skip theme variants in directories that the application already manages.
+                    var appManagedDirs = ExtractAppManagedDirectories(appXaml, asmName);
+                    var loader = BuildClasslessXamlLoaderSource(asmName);
+                    var themes = BuildThemeLoaderSource(asmName, paths, appManagedDirs);
+                    production.AddSource("__WxsgModuleInitializerPolyfill.wpf.g.cs", BuildPolyfillSource());
+                    production.AddSource("__WxsgClasslessXamlLoader.wpf.g.cs", loader);
+                    production.AddSource("__WxsgThemeLoader.wpf.g.cs", themes);
+                });
         });
     }
 
-    private static bool ShouldTraceClasslessGeneration(string assemblyName)
+    private static (string? TargetPath, string? AppXaml, Diagnostic? Failure) ReadThemeInput(AdditionalText text,
+        AnalyzerConfigOptionsProvider provider, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(assemblyName))
-            return false;
-
-        if (System.Environment.GetEnvironmentVariable("WXSG_DEBUG") is null)
-            return false;
-
-        var configuredAssembly = System.Environment.GetEnvironmentVariable("WXSG_DEBUG_THEME_ASSEMBLY");
-        if (string.IsNullOrWhiteSpace(configuredAssembly))
-            configuredAssembly = DefaultClasslessDiagnosticsAssembly;
-
-        return string.Equals(assemblyName, configuredAssembly, System.StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static void TraceClasslessGeneration(string assemblyName, string message)
-    {
+        string? path = null;
         try
         {
-            var logPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), ClasslessGenerationLogFileName);
-            var line = $"{System.DateTime.UtcNow:O} [{assemblyName}] {message}{System.Environment.NewLine}";
-            System.IO.File.AppendAllText(logPath, line);
+            if (!provider.GlobalOptions.TryGetValue("build_property.TypedXamlAutoMergeClasslessResources", out var enabled) ||
+                !string.Equals(enabled, "true", StringComparison.OrdinalIgnoreCase)) return default;
+            path = text.Path;
+            if (!path.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase)) return default;
+            var metadata = provider.GetOptions(text);
+            metadata.TryGetValue(SourceItemGroupMetadataKey, out var group);
+            if (string.Equals(group, ClasslessPageGroup, StringComparison.OrdinalIgnoreCase))
+            {
+                metadata.TryGetValue(TargetPathMetadataKey, out var targetPath);
+                if (string.IsNullOrWhiteSpace(targetPath)) targetPath = Path.GetFileName(path);
+                return (targetPath!.Replace('\\', '/'), null, null);
+            }
+            if (string.Equals(group, AppDefinitionGroup, StringComparison.OrdinalIgnoreCase))
+            {
+                Diagnostic? failure = null;
+                var source = WpfNativeDesignTimeSupport.ReadXamlText(text, cancellationToken, diagnostic => failure = diagnostic);
+                return (null, source?.ToString(), failure);
+            }
+            return default;
         }
-        catch
+        catch (Exception error) when (WpfCompilerCallback.IsRecoverable(error))
         {
-            // Keep source generation resilient even when diagnostics logging fails.
+            return (null, null, WpfCompilerCallback.CreateFailure("collecting classless theme inputs", error, cancellationToken, path));
         }
     }
 
@@ -277,43 +183,21 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
     private static void InitializePoweredByAttribution(IncrementalGeneratorInitializationContext context)
     {
         // Attribution is opt-in; ordinary WPF window titles are preserved by default.
-        var appendPoweredBy = context.AnalyzerConfigOptionsProvider
-            .Select(static (opts, _) =>
-            {
-                opts.GlobalOptions.TryGetValue("build_property.WpfXsgAppendPoweredBy", out var v);
-                var result = string.Equals(v, "true", System.StringComparison.OrdinalIgnoreCase);
-                if (System.Environment.GetEnvironmentVariable("WXSG_DEBUG") != null)
+        var assemblyName = context.CompilationProvider.Select(static (c, _) => c.AssemblyName ?? string.Empty);
+        var combined = assemblyName.Combine(context.AnalyzerConfigOptionsProvider);
+        context.RegisterSourceOutput(combined, static (production, inputs) =>
+            WpfCompilerCallback.Run("generating the attribution initializer", production.CancellationToken,
+                production.ReportDiagnostic, () =>
                 {
-                    var log = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "wxsg_poweredby_gen.log");
-                    System.IO.File.AppendAllText(log, $"[gen] WpfXsgAppendPoweredBy raw='{v}' result={result}\n");
-                }
-                return result;
-            });
-
-        var assemblyName = context.CompilationProvider
-            .Select(static (c, _) => c.AssemblyName ?? string.Empty);
-
-        var combined = assemblyName.Combine(appendPoweredBy);
-
-        context.RegisterSourceOutput(combined, static (spc, pair) =>
-        {
-            var (asmName, append) = pair;
-            if (System.Environment.GetEnvironmentVariable("WXSG_DEBUG") != null)
-            {
-                var log = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "wxsg_poweredby_gen.log");
-                System.IO.File.AppendAllText(log, $"[gen] RegisterSourceOutput: append={append} assembly={asmName}\n");
-            }
-
-            if (!append || string.IsNullOrEmpty(asmName))
-                return;
-
-            spc.AddSource("__WxsgPoweredBy.wpf.g.cs", BuildPoweredByModuleInitializerSource(asmName));
-        });
+                    if (string.IsNullOrEmpty(inputs.Left) ||
+                        !inputs.Right.GlobalOptions.TryGetValue("build_property.TypedXamlAppendPoweredBy", out var enabled) ||
+                        !string.Equals(enabled, "true", StringComparison.OrdinalIgnoreCase)) return;
+                    production.AddSource("__WxsgPoweredBy.wpf.g.cs", BuildPoweredByModuleInitializerSource());
+                }));
     }
 
-    private static string BuildPoweredByModuleInitializerSource(string assemblyName)
+    private static string BuildPoweredByModuleInitializerSource()
     {
-        var escapedAsm = assemblyName.Replace("\"", "\"\"");
         var sb = new StringBuilder();
         sb.AppendLine("// <auto-generated/>");
         sb.AppendLine("// ReSharper disable All");
@@ -323,33 +207,25 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
         sb.AppendLine("{");
         sb.AppendLine("    internal static class __WxsgPoweredBy");
         sb.AppendLine("    {");
-        sb.AppendLine("        private static bool __wxsg_debug => global::System.Environment.GetEnvironmentVariable(\"WXSG_DEBUG\") != null;");
-        sb.AppendLine("        private static readonly string __wxsg_log =");
-        sb.AppendLine("            global::System.IO.Path.Combine(global::System.IO.Path.GetTempPath(), \"wxsg_poweredby_rt.log\");");
-        sb.AppendLine("        private static void __wxsg_trace(string msg) { if (__wxsg_debug) try { global::System.IO.File.AppendAllText(__wxsg_log, msg + \"\\n\"); } catch { } }");
-        sb.AppendLine();
         sb.AppendLine("        [global::System.Runtime.CompilerServices.ModuleInitializer]");
         sb.AppendLine("        internal static void Initialize()");
         sb.AppendLine("        {");
-        sb.AppendLine("            __wxsg_trace(\"[rt] ModuleInitializer fired\");");
         sb.AppendLine("            try");
         sb.AppendLine("            {");
         sb.AppendLine("                var app = global::System.Windows.Application.Current;");
         sb.AppendLine("                if (app is null)");
         sb.AppendLine("                {");
-        sb.AppendLine("                    __wxsg_trace(\"[rt] app is null, deferring\");");
         sb.AppendLine("                    global::System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(");
         sb.AppendLine("                        new global::System.Action(() => HookApp(global::System.Windows.Application.Current)));");
         sb.AppendLine("                    return;");
         sb.AppendLine("                }");
         sb.AppendLine("                HookApp(app);");
         sb.AppendLine("            }");
-        sb.AppendLine("            catch (global::System.Exception ex) { __wxsg_trace($\"[rt] Initialize exception: {ex.Message}\"); }");
+        sb.AppendLine("            catch (global::System.Exception) { }");
         sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine("        private static void HookApp(global::System.Windows.Application? app)");
         sb.AppendLine("        {");
-        sb.AppendLine("            __wxsg_trace($\"[rt] HookApp app={app}\");");
         sb.AppendLine("            if (app is null) return;");
         sb.AppendLine("            app.Startup  += (s, _) => AttachToMainWindow(app);");
         sb.AppendLine("            app.Activated += (s, _) => AttachToMainWindow(app);");
@@ -360,12 +236,10 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
         sb.AppendLine();
         sb.AppendLine("        private static void AttachToMainWindow(global::System.Windows.Application app)");
         sb.AppendLine("        {");
-        sb.AppendLine("            __wxsg_trace($\"[rt] AttachToMainWindow MainWindow={app.MainWindow}\");");
         sb.AppendLine("            var win = app.MainWindow;");
         sb.AppendLine("            if (win is null || win == _hookedWindow) return;");
         sb.AppendLine("            if (win.GetType().Assembly != typeof(__WxsgPoweredBy).Assembly) return;");
         sb.AppendLine("            _hookedWindow = win;");
-        sb.AppendLine("            __wxsg_trace($\"[rt] Hooking TitleProperty on {win.GetType().FullName}\");");
         sb.AppendLine("            var applying = false;");
         sb.AppendLine("            var desc = global::System.ComponentModel.DependencyPropertyDescriptor.FromProperty(");
         sb.AppendLine("                global::System.Windows.Window.TitleProperty,");
@@ -375,7 +249,6 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
         sb.AppendLine("                if (applying) return;");
         sb.AppendLine("                if (s is global::System.Windows.Window w)");
         sb.AppendLine("                {");
-        sb.AppendLine("                    __wxsg_trace($\"[rt] TitleChanged: '{w.Title}'\");");
         sb.AppendLine("                    if (!w.Title.EndsWith(\" (powered by WXSG)\", global::System.StringComparison.Ordinal))");
         sb.AppendLine("                    {");
         sb.AppendLine("                        applying = true;");
@@ -425,28 +298,17 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
         sb.AppendLine("    /// </summary>");
         sb.AppendLine("    internal static class __WxsgThemeLoader");
         sb.AppendLine("    {");
-        sb.AppendLine("        private static bool __wxsg_debug => global::System.Environment.GetEnvironmentVariable(\"WXSG_DEBUG\") != null;");
-        sb.AppendLine("        private static readonly string __wxsg_log =");
-        sb.AppendLine("            global::System.IO.Path.Combine(global::System.IO.Path.GetTempPath(), \"wxsg_theme_loader.log\");");
         sb.AppendLine("        private static bool __wxsg_startup_hooked = false;");
         sb.AppendLine("        private static readonly global::System.Reflection.Assembly __wxsg_targetAssembly = typeof(__WxsgThemeLoader).Assembly;");
         sb.AppendLine("        private static readonly global::System.Reflection.FieldInfo? __wxsg_defaultStyleKeyField =");
         sb.AppendLine("            typeof(global::System.Windows.FrameworkElement).GetField(\"DefaultStyleKeyProperty\",");
         sb.AppendLine("                global::System.Reflection.BindingFlags.Static | global::System.Reflection.BindingFlags.Public | global::System.Reflection.BindingFlags.NonPublic);");
-        sb.AppendLine("        private static void __wxsg_trace(string msg)");
-        sb.AppendLine("        {");
-        sb.AppendLine("            if (__wxsg_debug)");
-        sb.AppendLine("                try { global::System.IO.File.AppendAllText(__wxsg_log, msg + \"\\n\"); } catch { }");
-        sb.AppendLine("        }");
-        sb.AppendLine();
         sb.AppendLine("        [global::System.Runtime.CompilerServices.ModuleInitializer]");
         sb.AppendLine("        internal static void Initialize()");
         sb.AppendLine("        {");
-        sb.AppendLine("            __wxsg_trace(\"[theme] ModuleInitializer fired\");");
         sb.AppendLine("            var app = global::System.Windows.Application.Current;");
         sb.AppendLine("            if (app is null)");
         sb.AppendLine("            {");
-        sb.AppendLine("                __wxsg_trace(\"[theme] app is null, deferring to Startup event\");");
         sb.AppendLine("                // Assembly loaded before Application was created (e.g. during static init).");
         sb.AppendLine("                // Hook the Startup event to merge themes early, before any windows are created.");
         sb.AppendLine("                try");
@@ -466,17 +328,15 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
         sb.AppendLine("                                    {");
         sb.AppendLine("                                        startupApp.Startup += (s, e) =>");
         sb.AppendLine("                                        {");
-        sb.AppendLine("                                            __wxsg_trace(\"[theme] Startup event, merging themes\");");
         sb.AppendLine("                                            MergeResources((global::System.Windows.Application)s);");
         sb.AppendLine("                                        };");
-        sb.AppendLine("                                        __wxsg_trace(\"[theme] Startup handler registered\");");
         sb.AppendLine("                                    }");
         sb.AppendLine("                                }));");
         sb.AppendLine("                        }");
-        sb.AppendLine("                        catch (global::System.Exception dex) { __wxsg_trace($\"[theme] dispatcher invoke failed: {dex.Message}\"); }");
+        sb.AppendLine("                        catch (global::System.Exception) { }");
         sb.AppendLine("                    }");
         sb.AppendLine("                }");
-        sb.AppendLine("                catch (global::System.Exception ex) { __wxsg_trace($\"[theme] defer exception: {ex.Message}\"); }");
+        sb.AppendLine("                catch (global::System.Exception) { }");
         sb.AppendLine("                return;");
         sb.AppendLine("            }");
         sb.AppendLine("            // Normal case: assembly loaded lazily during the app's lifetime (e.g. inside");
@@ -485,14 +345,14 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
         sb.AppendLine("            {");
         sb.AppendLine("                MergeResources(app);");
         sb.AppendLine("            }");
-        sb.AppendLine("            catch (global::System.Exception ex) { __wxsg_trace($\"[theme] Initialize exception: {ex.Message}\"); }");
+        sb.AppendLine("            catch (global::System.Exception) { }");
         sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine("        internal static void RegisterForAppResources()");
         sb.AppendLine("        {");
         sb.AppendLine("            var app = global::System.Windows.Application.Current;");
         sb.AppendLine("            if (app is null) return;");
-        sb.AppendLine("            try { MergeResources(app); } catch (global::System.Exception ex) { __wxsg_trace($\"[theme] Register exception: {ex.Message}\"); }");
+        sb.AppendLine("            try { MergeResources(app); } catch (global::System.Exception) { }");
         sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine("        private static void MergeResources(global::System.Windows.Application app)");
@@ -506,7 +366,7 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
             }
 
             var packUri = $"pack://application:,,,/{assemblyName};component/{path}";
-            sb.AppendLine($"            MergeDict(app, \"{packUri}\", ref __wxsg_mergedAny);");
+            sb.AppendLine($"            MergeDict(app, {CSharpSymbolDisplay.FormatLiteral(packUri, quote: true)}, ref __wxsg_mergedAny);");
         }
         sb.AppendLine("            if (__wxsg_mergedAny)");
         sb.AppendLine("            {");
@@ -531,9 +391,8 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
         sb.AppendLine("                }");
         sb.AppendLine("                app.Resources.MergedDictionaries.Add(__wxsg_rd);");
         sb.AppendLine("                mergedAny = true;");
-        sb.AppendLine("                __wxsg_trace($\"[theme] merged {uri}; count={app.Resources.MergedDictionaries.Count}\");");
         sb.AppendLine("            }");
-        sb.AppendLine("            catch (global::System.Exception ex) { __wxsg_trace($\"[theme] MergeDict failed {uri}: {ex.GetType().FullName}: {ex.Message}\"); }");
+        sb.AppendLine("            catch (global::System.Exception) { }");
         sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine("        private static void RefreshImplicitStylesForOpenWindows(global::System.Windows.Application app)");
@@ -563,11 +422,11 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
         sb.AppendLine("                                    }");
         sb.AppendLine("                                }");
         sb.AppendLine("                            }");
-        sb.AppendLine("                            catch (global::System.Exception lateEx) { __wxsg_trace($\"[theme] delayed style refresh failed: {lateEx.Message}\"); }");
+        sb.AppendLine("                            catch (global::System.Exception) { }");
         sb.AppendLine("                        }));");
         sb.AppendLine("                }");
         sb.AppendLine("            }");
-        sb.AppendLine("            catch (global::System.Exception ex) { __wxsg_trace($\"[theme] style refresh failed: {ex.Message}\"); }");
+        sb.AppendLine("            catch (global::System.Exception) { }");
         sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine("        private static void RefreshImplicitStylesInTree(global::System.Windows.DependencyObject root)");
@@ -613,7 +472,6 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
         sb.AppendLine("            {");
         sb.AppendLine("                control.ApplyTemplate();");
         sb.AppendLine("            }");
-        sb.AppendLine("            __wxsg_trace($\"[theme] applied implicit style to {fe.GetType().FullName}\");");
         sb.AppendLine("        }");
         sb.AppendLine("    }");
         sb.AppendLine("}");
@@ -666,7 +524,7 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
 
     private static string BuildClasslessXamlLoaderSource(string assemblyName)
     {
-        var escapedAssemblyName = assemblyName.Replace("\"", "\"\"");
+        var assemblyNameLiteral = CSharpSymbolDisplay.FormatLiteral(assemblyName, quote: true);
         return
             $$""""
             // <auto-generated/>
@@ -677,24 +535,13 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
             {
                 internal static class __WxsgClasslessXamlLoader
                 {
-                    private const string CurrentAssemblyName = "{{escapedAssemblyName}}";
-                    private static bool __wxsg_debug => global::System.Environment.GetEnvironmentVariable("WXSG_DEBUG") != null;
-                    private static readonly string __wxsg_log =
-                        global::System.IO.Path.Combine(global::System.IO.Path.GetTempPath(), "wxsg_classless_loader.log");
-                    private static void __wxsg_trace(string msg)
-                    {
-                        if (__wxsg_debug)
-                            try { global::System.IO.File.AppendAllText(__wxsg_log, msg + "\n"); } catch { }
-                    }
-
+                    private const string CurrentAssemblyName = {{assemblyNameLiteral}};
                     internal static global::System.Windows.ResourceDictionary LoadResourceDictionary(global::System.Uri uri)
                     {
                         var effectiveUri = NormalizeResourceUri(uri);
-                        __wxsg_trace($"[loader] LoadResourceDictionary: {effectiveUri}");
                         var resourceInfo = global::System.Windows.Application.GetResourceStream(effectiveUri);
                         if (resourceInfo?.Stream is null)
                         {
-                            __wxsg_trace($"[loader] no resource stream → Source= fallback: {effectiveUri}");
                             return new global::System.Windows.ResourceDictionary
                             {
                                 Source = effectiveUri
@@ -723,7 +570,6 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
                         var trimmed = xaml.TrimStart();
                         if (trimmed.Length == 0 || trimmed[0] != '<')
                         {
-                            __wxsg_trace($"[loader] BAML/binary detected (first char=0x{(trimmed.Length > 0 ? ((int)trimmed[0]).ToString("X2") : "00")}) → Source= fallback: {effectiveUri}");
                             return new global::System.Windows.ResourceDictionary
                             {
                                 Source = effectiveUri
@@ -739,17 +585,15 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
                 // The embedded raw XAML was preprocessed by WxsgStripXSharedFromXaml
                 // (x:Shared stripped), so WPF's native loader can
                         // parse it directly without a custom XamlTypeMapper.
-                        __wxsg_trace($"[loader] raw XAML detected → Source= native WPF load (deferred-template safe): {effectiveUri}");
                         try
                         {
                             return new global::System.Windows.ResourceDictionary { Source = effectiveUri };
                         }
-                        catch (global::System.Exception ex)
+                        catch (global::System.Exception)
                         {
                             // Some deferred dictionaries contain same-assembly clr-namespace mappings
                             // that WPF's Source= path cannot resolve from raw XAML. Fall back to the
                             // parser-context path so those mappings behave like local BAML mappings.
-                            __wxsg_trace($"[loader] Source= failed ({ex.GetType().FullName}: {ex.Message}) → ParserContext fallback: {effectiveUri}");
                             var parserContext = CreateParserContext(effectiveUri, xaml);
                             var bytes = global::System.Text.Encoding.UTF8.GetBytes(xaml);
                             using var fallbackStream = new global::System.IO.MemoryStream(bytes);

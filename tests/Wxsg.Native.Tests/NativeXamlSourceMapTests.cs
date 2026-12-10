@@ -52,13 +52,16 @@ public sealed class NativeXamlSourceMapTests
         AssertUnmapped(map, original, prepared, prepared.IndexOf("Id=\"0\"", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void RenamingCannotPreserveLayoutWhenItMovesAnAuthoredSibling()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AddedAttributeCannotPreserveLayoutWhenItMovesAnAuthoredSibling(bool rename)
     {
         const string original = "<Root xmlns:g='urn:generated'><A/><B/></Root>";
         var document = Document(original);
         var child = document.Root!.Element("A")!;
-        child.Name = XName.Get("LongName", "urn:generated");
+        if (rename)
+            child.Name = XName.Get("LongName", "urn:generated");
         child.SetAttributeValue("Id", "0");
         Assert.Null(NativeXamlSourceMap.TryPreserveAuthoredLayout(original, document));
     }

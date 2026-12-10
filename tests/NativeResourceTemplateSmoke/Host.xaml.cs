@@ -4,7 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Markup;
 
 [assembly: XmlnsPrefix("clr-namespace:Wxsg.NativeResourceTemplates", "local")]
-[assembly: XmlnsPrefix("urn:wxsg", "wx")]
+[assembly: XmlnsPrefix("urn:typed-xaml", "wx")]
 
 namespace Wxsg.NativeResourceTemplates;
 

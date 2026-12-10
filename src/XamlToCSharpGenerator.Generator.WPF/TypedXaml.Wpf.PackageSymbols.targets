@@ -1,0 +1,86 @@
+<Project>
+  <!-- NuGet packs ordinary PackagePath items into both archives. Complete its
+       symbol archive separately so build-only PDBs stay out of the nupkg. -->
+  <UsingTask TaskName="AppendTypedXamlToolSymbols" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Archive ParameterType="System.String" Required="true" />
+      <Symbols ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.IO.Compression" />
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var paths = Symbols.Select(symbol => symbol.GetMetadata("TargetPath")).ToArray();
+        if (paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Length ||
+            Symbols.Any(symbol => !File.Exists(symbol.ItemSpec)))
+        {
+            Log.LogError("Expected one existing build output for each Typed XAML tool symbol.");
+            return false;
+        }
+
+        var temporary = Archive + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.Copy(Archive, temporary);
+            var changed = false;
+            using (var stream = File.Open(temporary, FileMode.Open, FileAccess.ReadWrite))
+            using (var archive = new ZipArchive(stream, ZipArchiveMode.Update))
+            using (var sha = SHA256.Create())
+            {
+                var analyzer = archive.Entries.Single(entry =>
+                    entry.FullName == "tools/netstandard2.0/XamlToCSharpGenerator.Generator.WPF.pdb");
+                foreach (var symbol in Symbols.OrderBy(item => item.GetMetadata("TargetPath"), StringComparer.Ordinal))
+                {
+                    var path = symbol.GetMetadata("TargetPath");
+                    var existing = archive.Entries.SingleOrDefault(entry =>
+                        string.Equals(entry.FullName, path, StringComparison.OrdinalIgnoreCase));
+                    using (var input = File.OpenRead(symbol.ItemSpec))
+                    {
+                        if (existing != null)
+                        {
+                            using (var prior = existing.Open())
+                            {
+                                if (existing.FullName == path && sha.ComputeHash(prior).SequenceEqual(sha.ComputeHash(input)))
+                                    continue;
+                            }
+                            existing.Delete();
+                            input.Position = 0;
+                        }
+
+                        var added = archive.CreateEntry(path, CompressionLevel.Optimal);
+                        added.LastWriteTime = analyzer.LastWriteTime;
+                        using (var output = added.Open())
+                            input.CopyTo(output);
+                        changed = true;
+                    }
+                }
+            }
+
+            if (changed)
+                File.Replace(temporary, Archive, null);
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+                File.Delete(temporary);
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="CompleteTypedXamlToolSymbolPackage" AfterTargets="GenerateNuspec"
+          Condition="'$(IsPackable)' == 'true' and '$(PackageReferenceCompatibleProjectStyle)' == 'true' and
+                     '$(NuspecFile)' == '' and '$(IncludeContentInPack)' == 'true' and
+                     '$(ContinuePackingAfterGeneratingNuspec)' == 'true' and
+                     '$(IncludeSymbols)' == 'true' and '$(SymbolPackageFormat)' == 'snupkg'">
+    <ItemGroup>
+      <_TypedXamlSymbolArchive Include="@(_OutputPackItems)" Condition="'%(_OutputPackItems.Extension)' == '.snupkg'" />
+    </ItemGroup>
+    <Error Condition="'@(_TypedXamlSymbolArchive->Count())' != '1' or '@(_TypedXamlToolSymbol->Count())' != '5'"
+           Text="Expected one Typed XAML symbol archive and five first-party tool symbols." />
+    <AppendTypedXamlToolSymbols Archive="@(_TypedXamlSymbolArchive)" Symbols="@(_TypedXamlToolSymbol)" />
+  </Target>
+</Project>

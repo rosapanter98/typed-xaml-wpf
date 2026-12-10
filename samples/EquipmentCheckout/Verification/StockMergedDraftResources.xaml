@@ -1,7 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:local="clr-namespace:EquipmentCheckout.Verification"
-                    xmlns:tx="urn:wxsg"
                     xmlns:scm="clr-namespace:System.ComponentModel;assembly=WindowsBase">
   <CollectionViewSource x:Key="SortedDrafts" Source="{Binding Rows}"
                         IsLiveSortingRequested="{Binding LiveSorting}"

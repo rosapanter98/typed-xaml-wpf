@@ -50,7 +50,7 @@ public sealed class NativeControlTemplateBodyBindingTests
     public void UntypedVisualsAndNestedResourcesStayFenced(string contract, string body, string reason)
     {
         var fixture = Prepare(Template(contract, body));
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Message.Contains(reason, StringComparison.Ordinal));
     }
 
@@ -82,26 +82,26 @@ public sealed class NativeControlTemplateBodyBindingTests
     }
 
     [Theory]
-    [InlineData("", "<TextBlock Text=\"{wx:Bind Caption}\" />", "WXSG0215")]
-    [InlineData(""" x:DataType="local:TemplateRow" """, "<TextBox Text=\"{wx:Bind Name, Mode=TwoWay}\" />", "WXSG0215")]
+    [InlineData("", "<TextBlock Text=\"{wx:Bind Caption}\" />", "TX0215")]
+    [InlineData(""" x:DataType="local:TemplateRow" """, "<TextBox Text=\"{wx:Bind Name, Mode=TwoWay}\" />", "TX0215")]
     [InlineData(""" x:DataType="local:TemplateRow" """, """
         <Border DataContext="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}">
           <TextBlock Text="{wx:Bind Caption}" />
         </Border>
-        """, "WXSG0215")]
+        """, "TX0215")]
     [InlineData(""" x:DataType="local:TemplateRow" """, """
         <ControlTemplate.Resources>
           <TextBlock x:Key="Label" x:DataType="local:TemplateRow" Text="{wx:Bind Caption}" />
         </ControlTemplate.Resources>
         <Border />
-        """, "WXSG0218")]
+        """, "TX0218")]
     [InlineData(""" x:DataType="local:TemplateRow" """, """
         <Border>
           <Border.Resources>
             <TextBlock x:Key="Label" x:DataType="local:TemplateRow" Text="{wx:Bind Caption}" />
           </Border.Resources>
         </Border>
-        """, "WXSG0218")]
+        """, "TX0218")]
     [InlineData(""" x:DataType="local:TemplateRow" """, """
         <Button>
           <Button.Template>
@@ -113,7 +113,7 @@ public sealed class NativeControlTemplateBodyBindingTests
             </ControlTemplate>
           </Button.Template>
         </Button>
-        """, "WXSG0218")]
+        """, "TX0218")]
     public void ClasslessTemplateAuthorityStopsAtVisualBoundary(string contract, string body, string diagnostic)
         => PrepareDictionary(contract, body).AssertFailure(diagnostic);
 
@@ -122,7 +122,7 @@ public sealed class NativeControlTemplateBodyBindingTests
         var schema = Prepare("<TextBlock />");
         var text = $$"""
             <ResourceDictionary xmlns="{{NativeTestSchema.Presentation}}" xmlns:x="{{NativeTestSchema.Xaml}}"
-                                xmlns:local="clr-namespace:NativePrepareFixture" xmlns:wx="urn:wxsg">
+                                xmlns:local="clr-namespace:NativePrepareFixture" xmlns:wx="urn:typed-xaml">
               <ControlTemplate x:Key="Card" TargetType="Button"{{contract}}>
                 {{body}}
               </ControlTemplate>

@@ -68,7 +68,7 @@ public sealed class NativeDataTriggerBindingTests
         Assert.Equal("NativePrepareFixture.PlainTriggerModel", Steps(binding)[0].ComponentType.FullName);
         var model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.PlainTriggerModel", true)!)!;
         Assert.Equal("ready", Read(binding, model));
-        Prepare(body, classless: true).AssertFailure("WXSG0218");
+        Prepare(body, classless: true).AssertFailure("TX0218");
     }
 
     [Theory]
@@ -115,14 +115,14 @@ public sealed class NativeDataTriggerBindingTests
     [InlineData("<local:DerivedTrigger Value='True'><local:DerivedTrigger.Binding><PriorityBinding><wx:Bind Path='IsBusy' /></PriorityBinding></local:DerivedTrigger.Binding></local:DerivedTrigger>")]
     [InlineData("<DataTrigger Value='True'><DataTrigger.Binding><MultiBinding><MultiBinding.Converter><PriorityBinding><wx:Bind Path='IsBusy' /></PriorityBinding></MultiBinding.Converter></MultiBinding></DataTrigger.Binding></DataTrigger>")]
     public void Direct_style_trigger_collection_admission_stays_read_only_and_immediate(string trigger)
-        => Prepare(Style(Triggers(trigger))).AssertFailure("WXSG0215");
+        => Prepare(Style(Triggers(trigger))).AssertFailure("TX0215");
 
     [Fact]
     public void A_collection_trigger_requires_the_owning_styles_contract()
     {
         const string trigger = "<DataTrigger Value='True' x:DataType='local:TriggerModel'><DataTrigger.Binding>" +
             "<PriorityBinding><wx:Bind Path='IsBusy' /></PriorityBinding></DataTrigger.Binding></DataTrigger>";
-        Prepare(Style(Triggers(trigger), model: null), rootType: "local:TriggerModel").AssertFailure("WXSG0215");
+        Prepare(Style(Triggers(trigger), model: null), rootType: "local:TriggerModel").AssertFailure("TX0215");
     }
 
     [Fact]
@@ -198,9 +198,9 @@ public sealed class NativeDataTriggerBindingTests
     {
         var direct = "<MultiDataTrigger><MultiDataTrigger.Conditions>" +
             "<Condition Binding='{wx:Bind IsBusy}' Value='True' /></MultiDataTrigger.Conditions></MultiDataTrigger>";
-        Prepare(Style(Triggers(direct), model: null), rootType: "local:TriggerModel").AssertFailure("WXSG0215");
+        Prepare(Style(Triggers(direct), model: null), rootType: "local:TriggerModel").AssertFailure("TX0215");
         var twoWay = direct.Replace("IsBusy", "Ready, Mode=TwoWay", StringComparison.Ordinal);
-        Prepare(Style(Triggers(twoWay))).AssertFailure("WXSG0215");
+        Prepare(Style(Triggers(twoWay))).AssertFailure("TX0215");
     }
 
     [Theory]
@@ -296,7 +296,7 @@ public sealed class NativeDataTriggerBindingTests
                 </Button.Template>
               </Button>
             </DataTemplate>
-            """, classless: true).AssertFailure("WXSG0218");
+            """, classless: true).AssertFailure("TX0218");
     }
 
     [Theory]
@@ -315,7 +315,7 @@ public sealed class NativeDataTriggerBindingTests
               </DataTemplate.Triggers>
             </DataTemplate>
             """);
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
     }
 
     [Fact]
@@ -330,7 +330,7 @@ public sealed class NativeDataTriggerBindingTests
     public void Derived_and_hidden_custom_triggers_keep_the_native_only_boundary()
     {
         foreach (var type in new[] { "local:DerivedTrigger", "local:HiddenTrigger" })
-            AssertFailure(Prepare(Style(Triggers(Trigger(type: type)))), "WXSG0215", "{wx:Bind IsBusy}");
+            AssertFailure(Prepare(Style(Triggers(Trigger(type: type)))), "TX0215", "{wx:Bind IsBusy}");
     }
 
     [Fact]
@@ -339,9 +339,9 @@ public sealed class NativeDataTriggerBindingTests
         foreach (var localHint in new[] { "", " x:DataType=\"local:TriggerModel\"" })
         {
             var fixture = Prepare(Style(Triggers(Trigger(extra: localHint)), model: null), rootType: "local:TriggerModel");
-            AssertFailure(fixture, "WXSG0215", "{wx:Bind IsBusy}");
+            AssertFailure(fixture, "TX0215", "{wx:Bind IsBusy}");
         }
-        AssertFailure(Prepare(Style(Triggers(Trigger()), model: null), true), "WXSG0218", "{wx:Bind IsBusy}");
+        AssertFailure(Prepare(Style(Triggers(Trigger()), model: null), true), "TX0218", "{wx:Bind IsBusy}");
     }
 
     [Theory]
@@ -352,13 +352,13 @@ public sealed class NativeDataTriggerBindingTests
     [InlineData("<Style.Triggers><Condition Binding=\"{wx:Bind IsBusy}\" Value=\"True\" /></Style.Triggers>")]
     [InlineData("<Style.Triggers><MultiDataTrigger><MultiDataTrigger.Conditions><DataTrigger Binding=\"{wx:Bind IsBusy}\" Value=\"True\" /></MultiDataTrigger.Conditions></MultiDataTrigger></Style.Triggers>")]
     public void Resources_template_triggers_value_objects_and_conditions_do_not_inherit_admission(string content)
-        => AssertFailure(Prepare(Style(content)), "WXSG0215", "{wx:Bind IsBusy}");
+        => AssertFailure(Prepare(Style(content)), "TX0215", "{wx:Bind IsBusy}");
 
     [Theory]
     [InlineData("{wx:Bind IsBusy, Mode=TwoWay}")]
     [InlineData("{Binding Source={wx:Bind IsBusy}}")]
     public void Existing_readonly_options_and_direct_marker_rules_still_apply(string value)
-        => AssertFailure(Prepare(Style(Triggers(Trigger(value)))), "WXSG0215", value);
+        => AssertFailure(Prepare(Style(Triggers(Trigger(value)))), "TX0215", value);
 
     [Fact]
     public void An_ordinary_native_data_trigger_binding_and_condition_value_remain_unchanged()
@@ -383,7 +383,7 @@ public sealed class NativeDataTriggerBindingTests
         var schema = NativeTestSchema.Prepare("<UserControl.Resources>" + body + "</UserControl.Resources>", dataType: rootType, extraSource: Models);
         if (!classless) return schema;
         var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
-            + "\" xmlns:wx=\"urn:wxsg\" xmlns:local=\"clr-namespace:NativePrepareFixture\">\n" + body + "\n</ResourceDictionary>";
+            + "\" xmlns:wx=\"urn:typed-xaml\" xmlns:local=\"clr-namespace:NativePrepareFixture\">\n" + body + "\n</ResourceDictionary>";
         var input = new XamlFileInput("E:/TestSpace/wxsg/data-trigger/Styles.xaml", "Resources/Styles.xaml", "Page", text);
         return new(schema.Compilation, input, schema.Options, new WpfNativeBindingCompiler().PrepareResourceDictionary(
             input, schema.Compilation, schema.Options, TestContext.Current.CancellationToken));

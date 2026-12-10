@@ -11,16 +11,16 @@
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <TestNativeRoot Condition="'$(TestNativeRoot)' == ''">false</TestNativeRoot>
-    <WpfXsgEnabled>$(TestNativeRoot)</WpfXsgEnabled>
-    <WpfXsgBackend>Native</WpfXsgBackend>
-    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
+    <TypedXamlEnabled>$(TestNativeRoot)</TypedXamlEnabled>
+    <TypedXamlBackend>Native</TypedXamlBackend>
+    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
     <RunAnalyzers>true</RunAnalyzers>
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
   </PropertyGroup>
   <ItemGroup Condition="'$(TestNativeRoot)' == 'true'">
     <PackageReference Include="$(WxsgPackageId)"
                       Version="$(WxsgPackageVersion)" PrivateAssets="all" />
-    <Page Include="Native.xaml" Link="PlainRoot.xaml" WpfXsgCompile="true" />
+    <Page Include="Native.xaml" Link="PlainRoot.xaml" TypedXamlCompile="true" />
   </ItemGroup>
   <ItemGroup Condition="'$(TestNativeRoot)' == 'false'">
     <Page Include="Stock.xaml" Link="PlainRoot.xaml" />

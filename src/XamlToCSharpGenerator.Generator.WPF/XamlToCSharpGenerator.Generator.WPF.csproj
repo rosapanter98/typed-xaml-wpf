@@ -1,11 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\..\XamlToCSharpGenerator.Consumer.props" />
+
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>XamlToCSharpGenerator.Generator.WPF</RootNamespace>
-    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <!-- Let NuGet place PDBs alongside their matching tooling paths in the symbol archive. -->
+    <BuildOutputTargetFolder>tools</BuildOutputTargetFolder>
+    <DefaultAllowedOutputExtensionsInPackageBuildOutputFolder>.unpacked</DefaultAllowedOutputExtensionsInPackageBuildOutputFolder>
+    <TargetsForTfmSpecificDebugSymbolsInPackage>$(TargetsForTfmSpecificDebugSymbolsInPackage);CollectWpfAnalyzerSymbols</TargetsForTfmSpecificDebugSymbolsInPackage>
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <IsPackable>true</IsPackable>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
@@ -14,10 +22,13 @@
     <Version Condition="'$(Version)' == ''">$(WxsgReleaseVersion)</Version>
     <Title>Typed XAML for WPF</Title>
     <Authors>rosapanter98</Authors>
-    <Description>Compile-time checked XAML bindings and shorter XAML for WPF.</Description>
+    <Description>x:Bind-style compiled bindings for WPF. Check binding paths and inline C# expressions at build time with no added app runtime dependency.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageTags>wpf;xaml;compiled-bindings;analyzer;roslyn</PackageTags>
+    <PackageIcon>package-icon.png</PackageIcon>
+    <PackageReleaseNotes>Changelog: https://github.com/rosapanter98/typed-xaml-wpf/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes Condition="'$(WxsgCompilerSourceRevision)' != ''">$(PackageReleaseNotes) | Shared XAML compiler: https://github.com/rosapanter98/XamlToCSharpGenerator/commit/$(WxsgCompilerSourceRevision)</PackageReleaseNotes>
+    <PackageTags>wpf;xaml;xbind;compiled-bindings;mvvm;source-generator;roslyn;intellisense;typed-bindings</PackageTags>
     <PackageProjectUrl Condition="'$(PackageProjectUrl)' == ''">https://github.com/rosapanter98/typed-xaml-wpf</PackageProjectUrl>
     <RepositoryUrl Condition="'$(RepositoryUrl)' == ''">https://github.com/rosapanter98/typed-xaml-wpf</RepositoryUrl>
     <RepositoryType Condition="'$(RepositoryType)' == ''">git</RepositoryType>
@@ -34,67 +45,68 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0" PrivateAssets="all" />
-    <PackageReference Include="Microsoft.CodeAnalysis.VisualBasic" Version="5.6.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="$(MicrosoftCodeAnalysisVersion)" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.VisualBasic" Version="$(MicrosoftCodeAnalysisVersion)" PrivateAssets="all" />
+    <!-- Desktop Roslyn does not supply the JSON configuration reader's dependencies. -->
+    <PackageReference Include="System.Text.Json" Version="$(XamlToCSharpGeneratorJsonVersion)" PrivateAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="System.Text.Encodings.Web" Version="8.0.0" PrivateAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="8.0.0" PrivateAssets="all" GeneratePathProperty="true" />
   </ItemGroup>
 
-  <!--
-    Bundle the Build.WPF props/targets into the package's buildTransitive folder.
-    This means consumers only need a single PackageReference — no separate Build.WPF reference.
-  -->
-  <!--
-    Bundle Build.WPF props/targets under the package ID name so NuGet auto-imports them.
-    NuGet only auto-imports buildTransitive/{PackageId}.props and .targets.
-  -->
+  <!-- Only direct package references import these entry points. -->
   <ItemGroup>
     <None Include="..\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.props"
-          Pack="true"
-          PackagePath="build\$(PackageId).props" />
+          Pack="true" PackagePath="build\$(PackageId).props" />
+    <None Update="TypedXaml.Wpf.Package.targets"
+          Pack="true" PackagePath="build\$(PackageId).targets" />
     <None Include="..\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.targets"
-          Pack="true"
-          PackagePath="build\$(PackageId).targets" />
-    <None Include="..\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.props"
-          Pack="true"
-          PackagePath="buildTransitive\$(PackageId).props" />
-    <None Include="..\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.targets"
-          Pack="true"
-          PackagePath="buildTransitive\$(PackageId).targets" />
-  </ItemGroup>
-
-  <ItemGroup>
+          Pack="true" PackagePath="build\" />
     <None Include="..\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.Native.targets"
-          Pack="true" PackagePath="build\XamlToCSharpGenerator.Build.WPF.Native.targets" />
-    <None Include="..\XamlToCSharpGenerator.Build.WPF\buildTransitive\XamlToCSharpGenerator.Build.WPF.Native.targets"
-          Pack="true" PackagePath="buildTransitive\XamlToCSharpGenerator.Build.WPF.Native.targets" />
+          Pack="true" PackagePath="build\" />
   </ItemGroup>
-
-  <!-- Include README from wxsg root -->
+  <!-- Package documentation and license notices. -->
   <ItemGroup>
-    <None Include="$(MSBuildThisFileDirectory)..\..\README.md" Pack="true" PackagePath="README.md" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\docs\nuget\README.md" Pack="true" PackagePath="README.md" />
+    <None Update="package-icon.png" Pack="true" PackagePath="\" />
     <None Include="$(MSBuildThisFileDirectory)..\..\LICENSE" Pack="true" PackagePath="\" />
     <None Include="$(MSBuildThisFileDirectory)..\..\external\XamlToCSharpGenerator\LICENSE" Pack="true" PackagePath="notices/XamlToCSharpGenerator/" />
     <None Include="$(MSBuildThisFileDirectory)..\..\notices\Mono.Cecil-LICENSE.txt" Pack="true" PackagePath="notices/Mono.Cecil-LICENSE.txt" />
     <None Include="$(MSBuildThisFileDirectory)..\..\notices\dotnet-wpf-LICENSE.txt" Pack="true" PackagePath="notices/dotnet-wpf-LICENSE.txt" />
   </ItemGroup>
 
-  <!-- Bundle all required assemblies into the NuGet analyzer path -->
+  <!-- One analyzer payload serves C# and Visual Basic. The direct build import registers it. -->
   <ItemGroup>
-    <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <None Include="$(OutputPath)XamlToCSharpGenerator.WPF.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <None Include="$(OutputPath)XamlToCSharpGenerator.Compiler.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <None Include="$(OutputPath)XamlToCSharpGenerator.Core.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <None Include="$(OutputPath)XamlToCSharpGenerator.ExpressionSemantics.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <None Include="$(OutputPath)XamlToCSharpGenerator.Framework.Abstractions.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-    <None Include="$(OutputPath)XamlToCSharpGenerator.MiniLanguageParsing.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
-
-    <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/vb" Visible="false" />
-    <None Include="$(OutputPath)XamlToCSharpGenerator.WPF.dll" Pack="true" PackagePath="analyzers/dotnet/vb" Visible="false" />
-    <None Include="$(OutputPath)XamlToCSharpGenerator.Compiler.dll" Pack="true" PackagePath="analyzers/dotnet/vb" Visible="false" />
-    <None Include="$(OutputPath)XamlToCSharpGenerator.Core.dll" Pack="true" PackagePath="analyzers/dotnet/vb" Visible="false" />
-    <None Include="$(OutputPath)XamlToCSharpGenerator.ExpressionSemantics.dll" Pack="true" PackagePath="analyzers/dotnet/vb" Visible="false" />
-    <None Include="$(OutputPath)XamlToCSharpGenerator.Framework.Abstractions.dll" Pack="true" PackagePath="analyzers/dotnet/vb" Visible="false" />
-    <None Include="$(OutputPath)XamlToCSharpGenerator.MiniLanguageParsing.dll" Pack="true" PackagePath="analyzers/dotnet/vb" Visible="false" />
+    <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
+    <None Include="$(OutputPath)XamlToCSharpGenerator.WPF.dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
+    <None Include="$(OutputPath)XamlToCSharpGenerator.Compiler.dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
+    <None Include="$(OutputPath)XamlToCSharpGenerator.Core.dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
+    <None Include="$(OutputPath)XamlToCSharpGenerator.ExpressionSemantics.dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
+    <None Include="$(OutputPath)XamlToCSharpGenerator.Framework.Abstractions.dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
+    <None Include="$(OutputPath)XamlToCSharpGenerator.MiniLanguageParsing.dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
   </ItemGroup>
+
+  <!-- NuGet resolves these build-tool assets without copying them to the application. -->
+  <ItemGroup>
+    <None Include="$(PkgSystem_Text_Json)/lib/netstandard2.0/System.Text.Json.dll"
+          Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
+    <None Include="$(PkgSystem_Text_Encodings_Web)/lib/netstandard2.0/System.Text.Encodings.Web.dll"
+          Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
+    <None Include="$(PkgMicrosoft_Bcl_AsyncInterfaces)/lib/netstandard2.0/Microsoft.Bcl.AsyncInterfaces.dll"
+          Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
+    <None Include="$(PkgSystem_Text_Json)/LICENSE.TXT;$(PkgSystem_Text_Json)/THIRD-PARTY-NOTICES.TXT"
+          Pack="true" PackagePath="notices/System.Text.Json/" />
+    <None Include="$(PkgSystem_Text_Encodings_Web)/LICENSE.TXT;$(PkgSystem_Text_Encodings_Web)/THIRD-PARTY-NOTICES.TXT"
+          Pack="true" PackagePath="notices/System.Text.Encodings.Web/" />
+    <None Include="$(PkgMicrosoft_Bcl_AsyncInterfaces)/LICENSE.TXT;$(PkgMicrosoft_Bcl_AsyncInterfaces)/THIRD-PARTY-NOTICES.TXT"
+          Pack="true" PackagePath="notices/Microsoft.Bcl.AsyncInterfaces/" />
+  </ItemGroup>
+  <Target Name="CollectWpfAnalyzerSymbols">
+    <ItemGroup>
+      <TfmSpecificDebugSymbolsFile Include="$(OutputPath)XamlToCSharpGenerator.*.pdb"
+                                   Exclude="$(OutputPath)$(AssemblyName).pdb"
+                                   TargetFramework="$(TargetFramework)" />
+    </ItemGroup>
+  </Target>
 
   <!-- Build tasks before collecting package files, honoring external SDK artifact paths. -->
   <Target Name="BuildXamlToCSharpGeneratorBuildTasks" BeforeTargets="_GetPackageFiles"
@@ -121,11 +133,43 @@
            Text="The net48 task build did not report its output assembly." />
     <ItemGroup>
       <None Include="$(_WxsgBuildTasksNet8Directory)*"
-            Exclude="$(_WxsgBuildTasksNet8Directory)Microsoft.Build.*;$(_WxsgBuildTasksNet8Directory)Microsoft.NET.StringTools.*"
+            Exclude="$(_WxsgBuildTasksNet8Directory)Microsoft.Build.*;$(_WxsgBuildTasksNet8Directory)Microsoft.NET.StringTools.*;$(_WxsgBuildTasksNet8Directory)*.pdb"
             Pack="true" PackagePath="buildTransitive\tasks\net8.0" Visible="false" />
       <None Include="$(_WxsgBuildTasksNet48Directory)*"
-            Exclude="$(_WxsgBuildTasksNet48Directory)Microsoft.Build.*;$(_WxsgBuildTasksNet48Directory)Microsoft.NET.StringTools.*"
+            Exclude="$(_WxsgBuildTasksNet48Directory)Microsoft.Build.*;$(_WxsgBuildTasksNet48Directory)Microsoft.NET.StringTools.*;$(_WxsgBuildTasksNet48Directory)*.pdb"
             Pack="true" PackagePath="buildTransitive\tasks\net48" Visible="false" />
+      <_TypedXamlToolSymbol Include="$(_WxsgBuildTasksNet8Directory)XamlToCSharpGenerator.Build.Tasks.pdb"
+                            TargetPath="buildTransitive/tasks/net8.0/XamlToCSharpGenerator.Build.Tasks.pdb" />
+      <_TypedXamlToolSymbol Include="$(_WxsgBuildTasksNet48Directory)XamlToCSharpGenerator.Build.Tasks.pdb"
+                            TargetPath="buildTransitive/tasks/net48/XamlToCSharpGenerator.Build.Tasks.pdb" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="BuildTypedXamlDesignTimeSchema" BeforeTargets="_GetPackageFiles">
+    <PropertyGroup>
+      <_TypedXamlDesignTimeProject>..\TypedXaml.Wpf.DesignTime\TypedXaml.Wpf.DesignTime.csproj</_TypedXamlDesignTimeProject>
+    </PropertyGroup>
+    <MSBuild Projects="$(_TypedXamlDesignTimeProject)" Targets="Restore"
+             Properties="Configuration=$(Configuration)" StopOnFirstFailure="true" />
+    <MSBuild Projects="$(_TypedXamlDesignTimeProject)" Targets="Build"
+             Properties="Configuration=$(Configuration);TargetFramework=net8.0-windows;NoBuild=false"
+             StopOnFirstFailure="true">
+      <Output TaskParameter="TargetOutputs" ItemName="_TypedXamlDesignTimeModern" />
+    </MSBuild>
+    <MSBuild Projects="$(_TypedXamlDesignTimeProject)" Targets="Build"
+             Properties="Configuration=$(Configuration);TargetFramework=net48;NoBuild=false"
+             StopOnFirstFailure="true">
+      <Output TaskParameter="TargetOutputs" ItemName="_TypedXamlDesignTimeFramework" />
+    </MSBuild>
+    <ItemGroup>
+      <None Include="@(_TypedXamlDesignTimeModern);@(_TypedXamlDesignTimeModern->'%(RootDir)%(Directory)%(Filename).xml')"
+            Pack="true" PackagePath="tools/design-time/net8.0-windows" Visible="false" />
+      <None Include="@(_TypedXamlDesignTimeFramework);@(_TypedXamlDesignTimeFramework->'%(RootDir)%(Directory)%(Filename).xml')"
+            Pack="true" PackagePath="tools/design-time/net48" Visible="false" />
+      <_TypedXamlToolSymbol Include="@(_TypedXamlDesignTimeModern->'%(RootDir)%(Directory)%(Filename).pdb')"
+                            TargetPath="tools/design-time/net8.0-windows/TypedXaml.Wpf.DesignTime.pdb" />
+      <_TypedXamlToolSymbol Include="@(_TypedXamlDesignTimeFramework->'%(RootDir)%(Directory)%(Filename).pdb')"
+                            TargetPath="tools/design-time/net48/TypedXaml.Wpf.DesignTime.pdb" />
     </ItemGroup>
   </Target>
 
@@ -153,31 +197,12 @@
            Text="The portable native compiler output is incomplete: $(_WxsgNativeCompilerDirectory)%(_WxsgNativeCompilerRequiredFile.Identity)" />
     <ItemGroup>
       <None Include="$(_WxsgNativeCompilerDirectory)**\*"
+            Exclude="$(_WxsgNativeCompilerDirectory)**\*.pdb;$(_WxsgNativeCompilerDirectory)**\*.resources.dll"
             Pack="true" PackagePath="buildTransitive\native\net8.0\%(RecursiveDir)" Visible="false" />
+      <_TypedXamlToolSymbol Include="$(_WxsgNativeCompilerDirectory)XamlToCSharpGenerator.Native.WPF.Compiler.pdb"
+                            TargetPath="buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.pdb" />
     </ItemGroup>
   </Target>
 
-  <!-- Keep RID restore/build artifacts outside the portable output and its package wildcard. -->
-  <Target Name="PublishXamlToCSharpGeneratorNativeCompilerReadyToRun" BeforeTargets="_GetPackageFiles"
-          DependsOnTargets="BuildXamlToCSharpGeneratorNativeCompiler">
-    <PropertyGroup>
-      <_WxsgNativeCompilerR2RArtifactsPath>$([MSBuild]::NormalizeDirectory('$(_WxsgNativeCompilerDirectory)', '..', 'wxsg-r2r-artifacts'))</_WxsgNativeCompilerR2RArtifactsPath>
-      <_WxsgNativeCompilerR2RPublishDirectory>$([MSBuild]::NormalizeDirectory('$(_WxsgNativeCompilerR2RArtifactsPath)', 'publish', '$(Configuration)', 'win-x64', 'net8.0'))</_WxsgNativeCompilerR2RPublishDirectory>
-      <_WxsgNativeCompilerR2RProperties>Configuration=$(Configuration);RuntimeIdentifier=win-x64;SelfContained=false;UseAppHost=false;PublishReadyToRun=true;NoBuild=false;BuildProjectReferences=true;ArtifactsPath=$(_WxsgNativeCompilerR2RArtifactsPath);UseArtifactsOutput=true;UseArtifactsIntermediateOutput=true;IncludeProjectNameInArtifactsPaths=true;PublishDir=$(_WxsgNativeCompilerR2RPublishDirectory)</_WxsgNativeCompilerR2RProperties>
-      <_WxsgNativeCompilerR2RRemoveProperties>BaseOutputPath;OutputPath;BaseIntermediateOutputPath;IntermediateOutputPath;MSBuildProjectExtensionsPath;ArtifactsProjectName;ArtifactsPivots</_WxsgNativeCompilerR2RRemoveProperties>
-    </PropertyGroup>
-    <MSBuild Projects="..\XamlToCSharpGenerator.Native.WPF.Compiler\XamlToCSharpGenerator.Native.WPF.Compiler.csproj"
-             Targets="Restore" Properties="$(_WxsgNativeCompilerR2RProperties)"
-             RemoveProperties="$(_WxsgNativeCompilerR2RRemoveProperties);TargetFramework;TargetFrameworks" StopOnFirstFailure="true" />
-    <MSBuild Projects="..\XamlToCSharpGenerator.Native.WPF.Compiler\XamlToCSharpGenerator.Native.WPF.Compiler.csproj"
-             Targets="Publish" Properties="$(_WxsgNativeCompilerR2RProperties);TargetFramework=net8.0"
-             RemoveProperties="$(_WxsgNativeCompilerR2RRemoveProperties)" StopOnFirstFailure="true" />
-    <Error Condition="!Exists('$(_WxsgNativeCompilerR2RPublishDirectory)%(_WxsgNativeCompilerRequiredFile.Identity)')"
-           Text="The win-x64 ReadyToRun native compiler output is incomplete: $(_WxsgNativeCompilerR2RPublishDirectory)%(_WxsgNativeCompilerRequiredFile.Identity)" />
-    <ItemGroup>
-      <_WxsgNativeR2RPackageFile Include="$(_WxsgNativeCompilerR2RPublishDirectory)**\*" />
-      <None Include="@(_WxsgNativeR2RPackageFile)"
-            Pack="true" PackagePath="buildTransitive\native\win-x64\net8.0\%(_WxsgNativeR2RPackageFile.RecursiveDir)%(_WxsgNativeR2RPackageFile.Filename)%(_WxsgNativeR2RPackageFile.Extension)" Visible="false" />
-    </ItemGroup>
-  </Target>
+  <Import Project="TypedXaml.Wpf.PackageSymbols.targets" />
 </Project>

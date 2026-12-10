@@ -169,7 +169,7 @@ internal static class MarkupExtensionResolver
     }
 
     private static void ReportUnresolvedType(BindingContext context, string value, int line, int column) =>
-        context.Diagnostics.Add(new DiagnosticInfo("WXSG0204", "Cannot resolve XAML type value '" + value + "'.",
+        context.Diagnostics.Add(new DiagnosticInfo("TX0204", "Cannot resolve XAML type value '" + value + "'.",
             context.Document.FilePath, line, column, true));
 
     internal static bool TryConvertTypeMarkupExtension(
@@ -379,7 +379,7 @@ internal static class MarkupExtensionResolver
         var resolution = WpfMarkupExtensionSemantics.ResolveCustom(markupInfo.Name, context);
         if (resolution.Error is not null)
         {
-            context.Diagnostics.Add(new DiagnosticInfo("WXSG0205", resolution.Error, context.Document.FilePath, line, column, true));
+            context.Diagnostics.Add(new DiagnosticInfo("TX0205", resolution.Error, context.Document.FilePath, line, column, true));
             encoding = "null";
             return true;
         }
@@ -398,7 +398,7 @@ internal static class MarkupExtensionResolver
             if (WpfBindingOptions.IsGeneratedCSharp(context) && markupInfo.Name == "RelativeSource" &&
                 context.XmlNamespaces.TryGetValue(string.Empty, out var defaultNamespace))
             {
-                context.Diagnostics.Add(new DiagnosticInfo("WXSG0202",
+                context.Diagnostics.Add(new DiagnosticInfo("TX0202",
                     "Cannot resolve markup extension 'RelativeSource' in XML namespace '" + defaultNamespace + "'.",
                     context.Document.FilePath, line, column, true));
                 encoding = "null";
@@ -712,9 +712,9 @@ internal static class MarkupExtensionResolver
     }
 
     internal static string RewriteMarkupArguments(string rawValue, MarkupExtensionInfo markup,
-        Dictionary<int, string>? replacements)
+        Dictionary<int, string>? replacements, int? omitPosition = null)
     {
-        if (replacements is null || replacements.Count == 0) return rawValue;
+        if ((replacements is null || replacements.Count == 0) && omitPosition is null) return rawValue;
 
         // Preserve lexical values until the emitter's single parse. Replacing a
         // matching substring would also rewrite opaque data in other arguments.
@@ -722,10 +722,11 @@ internal static class MarkupExtensionResolver
         var first = true;
         foreach (var argument in markup.Arguments)
         {
+            if (argument.Position == omitPosition) continue;
             result.Append(first ? " " : ", ");
             first = false;
             if (argument.IsNamed) result.Append(argument.Name).Append('=');
-            result.Append(replacements.TryGetValue(argument.Position, out var replacement)
+            result.Append(replacements is not null && replacements.TryGetValue(argument.Position, out var replacement)
                 ? replacement : argument.RawValue ?? argument.Value);
         }
         return result.Append('}').ToString();
@@ -735,7 +736,7 @@ internal static class MarkupExtensionResolver
         BindingContext context, int line, int column, ref ImmutableArray<ResolvedProvidedMarkupArgument>.Builder? provided)
     {
         if (relativeSource.PositionalArguments.Length is not (0 or 1 or 3))
-            context.Diagnostics.Add(new DiagnosticInfo("WXSG0202", "RelativeSource accepts zero, one or three positional arguments.",
+            context.Diagnostics.Add(new DiagnosticInfo("TX0202", "RelativeSource accepts zero, one or three positional arguments.",
                 context.Document.FilePath, line, column, true));
         var positionalIndex = 0;
         foreach (var argument in relativeSource.Arguments)
@@ -744,7 +745,7 @@ internal static class MarkupExtensionResolver
             var typeArgument = argument.IsNamed ? argument.Name == "AncestorType" : position == 1;
             var modeArgument = argument.IsNamed ? argument.Name == "Mode" : position == 0;
             if (argument.IsNamed && argument.Name is not ("Mode" or "AncestorType" or "AncestorLevel"))
-                context.Diagnostics.Add(new DiagnosticInfo("WXSG0202", "Unsupported RelativeSource option '" + argument.Name + "'.",
+                context.Diagnostics.Add(new DiagnosticInfo("TX0202", "Unsupported RelativeSource option '" + argument.Name + "'.",
                     context.Document.FilePath, line, column, true));
             string? expression = null;
             if (MarkupParser.TryParseMarkupExtension(argument.RawValue ?? argument.Value, out var nested))
@@ -758,7 +759,7 @@ internal static class MarkupExtensionResolver
                     else ReportUnresolvedType(context, argument.Value, line, column);
                 }
                 else if (kind == XamlMarkupExtensionKind.Unknown)
-                    context.Diagnostics.Add(new DiagnosticInfo("WXSG0202",
+                    context.Diagnostics.Add(new DiagnosticInfo("TX0202",
                         "Unsupported nested markup extension '" + nested.Name + "' in RelativeSource. Use x:Type or x:Static for typed values.",
                         context.Document.FilePath, line, column, true));
             }

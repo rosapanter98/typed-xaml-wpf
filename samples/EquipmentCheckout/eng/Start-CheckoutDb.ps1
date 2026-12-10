@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$MySqlHome,
-    [Parameter(Mandatory)][string]$RunDirectory
+    [Parameter(Mandatory)][string]$RunDirectory,
+    [switch]$PassThru
 )
 
 $ErrorActionPreference = 'Stop'
@@ -94,21 +95,47 @@ password=$shutdownPassword
         Set-Content -LiteralPath $connection -Encoding ascii -NoNewline
 }
 
-$process = Start-Process -FilePath $server -ArgumentList ('--defaults-file="' + $config + '"') -WindowStyle Hidden -PassThru
-$process.Id | Set-Content -LiteralPath (Join-Path $root 'mysql.pid')
-for ($attempt = 0; $attempt -lt 40; $attempt++) {
-    $version = & $client "--defaults-file=$clientConfig" --connect-timeout=2 --batch --skip-column-names '--execute=SELECT VERSION()' 2>$null
-    if ($LASTEXITCODE -eq 0) {
-        if (Test-Path -LiteralPath $bootstrap) {
-            (Get-Content -LiteralPath $config | Where-Object { $_ -notlike 'init-file=*' }) |
-                Set-Content -LiteralPath $config -Encoding ascii
-            Remove-Item -LiteralPath $bootstrap
+# Keep the process handle tied to the listening server on Windows.
+$serverPidFile = Join-Path $root 'mysql-server.pid'
+$serverArguments = @(
+    ('--defaults-file="' + $config + '"')
+    '--no-monitor'
+    ('--pid-file="' + $serverPidFile.Replace('\', '/') + '"')
+)
+$process = Start-Process -FilePath $server -ArgumentList $serverArguments -WindowStyle Hidden -PassThru
+$retainProcess = $false
+try {
+    $process.Id | Set-Content -LiteralPath (Join-Path $root 'mysql.pid')
+    for ($attempt = 0; $attempt -lt 40; $attempt++) {
+        $version = & $client "--defaults-file=$clientConfig" --no-login-paths --connect-timeout=2 --batch --skip-column-names '--execute=SELECT VERSION()' 2>$null
+        if ($LASTEXITCODE -eq 0 -and !$process.HasExited -and
+            (Get-Content -LiteralPath $serverPidFile -ErrorAction SilentlyContinue) -eq [string]$process.Id) {
+            if (Test-Path -LiteralPath $bootstrap) {
+                (Get-Content -LiteralPath $config | Where-Object { $_ -notlike 'init-file=*' }) |
+                    Set-Content -LiteralPath $config -Encoding ascii
+                Remove-Item -LiteralPath $bootstrap
+            }
+            Write-Host "MySQL $version is ready on loopback. Connection settings: $connection"
+            if ($PassThru) {
+                $retainProcess = $true
+                return $process
+            }
+            return
         }
-        Write-Host "MySQL $version is ready on loopback. Connection settings: $connection"
-        return
+        if ($process.HasExited) { break }
+        Start-Sleep -Milliseconds 500
     }
-    if ($process.HasExited) { break }
-    Start-Sleep -Milliseconds 500
-}
 
-throw "The local MySQL instance did not become ready. See $errorLog."
+    throw "The local MySQL instance did not become ready. See $errorLog."
+} catch {
+    if (!$process.HasExited) {
+        try { $process.Kill($true) }
+        catch [InvalidOperationException] { if (!$process.HasExited) { throw } }
+    }
+    if (!$process.WaitForExit(5000)) {
+        throw "The MySQL process started for $root did not exit after startup failed."
+    }
+    throw
+} finally {
+    if (!$retainProcess) { $process.Dispose() }
+}

@@ -83,7 +83,7 @@ internal sealed class NativeDiagnosticMapper
                 || !string.Equals(map.OriginalPath, pages[0].GetAttribute("OriginalPath"), StringComparison.OrdinalIgnoreCase))
                 return false;
 
-            var originalText = File.ReadAllText(map.OriginalPath);
+            var originalText = NativeInputFile.ReadAllText(map.OriginalPath);
             var preparedText = File.ReadAllText(path);
             if (!map.TryMap(originalText, preparedText, line, column, out var originalLine, out var originalColumn) &&
                 !(allowElementNameStart && map.TryMapElementNameStart(originalText, preparedText, line, column,

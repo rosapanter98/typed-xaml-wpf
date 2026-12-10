@@ -1,0 +1,287 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$VerificationRoot,
+    [Parameter(Mandatory)][string]$OutputRoot,
+    [switch]$CompareCompilerTimings
+)
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows) { throw 'Native WPF verification requires Windows.' }
+. (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
+. (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+
+if (-not [IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $OutputRoot)) {
+    throw 'Use a fresh absolute OutputRoot.'
+}
+$OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
+$VerificationRoot = (Resolve-Path -LiteralPath $VerificationRoot).Path.TrimEnd('\','/')
+if ($OutputRoot.StartsWith($VerificationRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Use an OutputRoot outside VerificationRoot.'
+}
+$receipt = Get-Content -LiteralPath (Join-Path $VerificationRoot 'result.json') -Raw | ConvertFrom-Json
+if ($receipt.Passed -ne $true -or $receipt.SmokeResult -cne 'Native package smoke: 12 checks passed.') {
+    throw 'VerificationRoot must contain a successful Test-Native result.'
+}
+$version = [string]$receipt.PackageVersion
+if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid verified package version.' }
+$packageId = Get-WxsgVerifiedPackageId $receipt
+$archive = [IO.Path]::GetFullPath([string]$receipt.PackagePath)
+$hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+if ($hash -cne $receipt.PackageSHA256) { throw 'The verified package archive changed.' }
+
+$fixtureName = 'NativeReactiveUiPeerSmoke'
+$analyzerName = 'NativePeerDiagnosticAnalyzer'
+$analyzerSource = Join-Path $OutputRoot 'analyzer-source'
+$source = Join-Path $OutputRoot 'source'
+$feed = Join-Path $OutputRoot 'feed'
+$packages = Join-Path $OutputRoot 'packages'
+$artifacts = Join-Path $OutputRoot 'artifacts'
+$project = Join-Path $source "$fixtureName.csproj"
+$obj = Join-Path $artifacts "obj/$fixtureName"
+$intermediate = Join-Path $obj 'release'
+$config = Join-Path $OutputRoot 'NuGet.Config'
+$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+New-Item -ItemType Directory -Path $source, $analyzerSource, $feed | Out-Null
+foreach ($name in @("$fixtureName.csproj", 'PeerView.xaml', 'Program.cs')) {
+    Copy-Item -LiteralPath (Join-Path $repo "tests/$fixtureName/$name") -Destination $source
+}
+foreach ($name in "$analyzerName.csproj", 'ProbeLabelAnalyzer.cs') {
+    Copy-Item -LiteralPath (Join-Path $repo "tests/$analyzerName/$name") -Destination $analyzerSource
+}
+Copy-Item -LiteralPath $archive -Destination $feed
+# Exact package-ID mapping reserves the candidate for the verified local feed.
+$escapedFeed = [Security.SecurityElement]::Escape($feed)
+@"
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="candidate" value="$escapedFeed" />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <clear />
+    <packageSource key="candidate"><package pattern="$packageId" /></packageSource>
+    <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
+</configuration>
+"@ | Set-Content -LiteralPath $config
+
+$settings = @{
+    TEMP = (Join-Path $OutputRoot 'tmp')
+    TMP = (Join-Path $OutputRoot 'tmp')
+    DOTNET_CLI_HOME = (Join-Path $OutputRoot 'cli-home')
+    DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
+    DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+    DOTNET_CLI_UI_LANGUAGE = 'en-US'
+    DOTNET_NOLOGO = 'true'
+    DOTNET_CLI_USE_MSBUILD_SERVER = '0'
+    MSBUILDDISABLENODEREUSE = '1'
+    NUGET_PACKAGES = $packages
+    NUGET_HTTP_CACHE_PATH = (Join-Path $OutputRoot 'http-cache')
+    NUGET_PLUGINS_CACHE_PATH = (Join-Path $OutputRoot 'plugins')
+    NUGET_SCRATCH = (Join-Path $OutputRoot 'nuget-scratch')
+}
+$previous = @{}
+foreach ($name in $settings.Keys) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+
+function Run-Step([string]$Step, [string]$Command, [string[]]$Arguments) {
+    $log = Join-Path $OutputRoot "$Step.log"
+    & $Command @Arguments *> $log
+    if ($LASTEXITCODE -ne 0 -or
+        (Select-String -LiteralPath $log -Pattern 'warning (CS9057|CS8032|CS8784|CS8785|AD0001):' -Quiet)) {
+        Get-Content -LiteralPath $log -Tail 35 | Write-Host
+        throw "$Step failed. See $log"
+    }
+}
+
+function Read-CscPeerDiagnostics([string]$Program, [string[]]$Projects) {
+    $authored = @(Select-String -LiteralPath $Program -Pattern '^public sealed class (?<name>ProbeLabel)\b')
+    if ($authored.Count -ne 1) { throw 'Expected one authored ProbeLabel declaration.' }
+    $identifier = $authored[0].Matches[0].Groups['name']
+    $column = $identifier.Index + 1
+    foreach ($name in $Projects) {
+        $path = Join-Path $OutputRoot "$name.sarif"
+        $report = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -Depth 20
+        $warnings = @($report.runs.results | Where-Object ruleId -CEQ 'PEER0001')
+        if ($report.version -cne '2.1.0' -or @($report.runs).Count -ne 1 -or $warnings.Count -ne 1 -or
+            $warnings[0].level -cne 'warning' -or @($warnings[0].locations).Count -ne 1) {
+            throw "$name did not report one diagnostic-only analyzer warning. See $path."
+        }
+        $location = $warnings[0].locations[0].physicalLocation
+        $uri = [uri]::new([string]$location.artifactLocation.uri, [UriKind]::Absolute)
+        $region = $location.region
+        if (!$uri.IsFile -or $uri.LocalPath -ine $Program -or
+            $region.startLine -ne $authored[0].LineNumber -or $region.endLine -ne $authored[0].LineNumber -or
+            $region.startColumn -ne $column -or $region.endColumn -ne ($column + $identifier.Length)) {
+            throw "$name did not report PEER0001 on the authored ProbeLabel identifier. See $path."
+        }
+        [pscustomobject]@{
+            Project = $name
+            DiagnosticId = $warnings[0].ruleId
+            Severity = $warnings[0].level
+            File = $uri.LocalPath
+            Line = $region.startLine
+            Column = $region.startColumn
+        }
+    }
+}
+
+function Get-CscPeerTimings([string]$Log, [string[]]$Projects, [string[]]$ExpectedGenerators) {
+    $content = Get-Content -LiteralPath $Log -Raw
+    $task = '(?ms)^Task "Csc"\r?\n(?<Output>(?:(?!^Task "Csc"\r?$).)*?)^Done executing task "Csc"\.\r?\n^Done building target "CoreCompile" in project "(?<Project>[^"]+)"\.'
+    $cscTasks = [regex]::Matches($content, $task)
+    foreach ($project in $Projects) {
+        $reportedTasks = @($cscTasks | Where-Object { $_.Groups['Project'].Value -ceq $project })
+        if ($reportedTasks.Count -ne 1) { throw "Expected one Csc report for $project. See $Log." }
+        $output = $reportedTasks[0].Groups['Output'].Value
+        $headers = [regex]::Matches($output, '(?m)^[ \t]*Total generator execution time: (?<Total>\d+\.\d+) seconds\.\r?$')
+        if ($headers.Count -ne 1) { throw "Expected one generator timing table in the Csc report for $project." }
+        $timing = $headers[0]
+        $table = $output.Substring($timing.Index + $timing.Length)
+        $row = '(?m)^[ \t]*(?<Seconds><?\d+\.\d+)[ \t]+<?\d+[ \t]+(?<Name>[\w.]+)[ \t]*\r?$'
+        $generators = @(foreach ($item in [regex]::Matches($table, $row)) {
+            $name = $item.Groups['Name'].Value
+            if ($name -cin $ExpectedGenerators) {
+                [pscustomobject]@{ Name = $name; ReportedSeconds = $item.Groups['Seconds'].Value }
+            }
+        })
+        if ($generators.Count -ne $ExpectedGenerators.Count -or
+            @($generators.Name | Sort-Object -Unique).Count -ne $ExpectedGenerators.Count) {
+            throw "The Csc report for $project did not contain exactly one row for each observed peer generator."
+        }
+        [pscustomobject]@{
+            Project = $project
+            TotalGeneratorSeconds = $timing.Groups['Total'].Value
+            ComparablePeerGenerators = $generators
+        }
+    }
+}
+
+Push-Location $repo
+try {
+    New-Item -ItemType Directory -Path $settings.TEMP, $settings.DOTNET_CLI_HOME | Out-Null
+    foreach ($name in $settings.Keys) { [Environment]::SetEnvironmentVariable($name, $settings[$name], 'Process') }
+    Run-Step 'sdk' 'dotnet' @('--version')
+    $sdk = (Get-Content -LiteralPath (Join-Path $OutputRoot 'sdk.log') -Raw).Trim()
+    $buildSettings = @("-p:RestorePackagesPath=$packages", '-p:RestoreFallbackFolders=',
+        '-p:RestoreAdditionalProjectFallbackFolders=', '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false',
+        '-p:UseSharedCompilation=false')
+    $analyzerProject = Join-Path $analyzerSource "$analyzerName.csproj"
+    Run-Step 'analyzer-build' 'dotnet' (@('build', $analyzerProject, '-c', 'Release', '--artifacts-path', $artifacts,
+        '--disable-build-servers', "--property:RestoreConfigFile=$config", '--verbosity', 'quiet') + $buildSettings)
+    $analyzer = Join-Path $artifacts "bin/$analyzerName/release/$analyzerName.dll"
+
+    $common = @("-p:WxsgPackageId=$packageId", "-p:WxsgPackageVersion=$version", "-p:NativePeerSmokeRoot=$OutputRoot",
+        "-p:NativePeerSmokeAnalyzer=$analyzer") + $buildSettings
+    Run-Step 'restore' 'dotnet' (@('restore', $project, '--artifacts-path', $artifacts, '--configfile', $config,
+        '--disable-build-servers', '--verbosity', 'quiet') + $common)
+    $assets = Get-Content -LiteralPath (Join-Path $obj 'project.assets.json') -Raw | ConvertFrom-Json
+    foreach ($dependency in @("$packageId/$version", 'ReactiveUI/26.0.1', 'ReactiveUI.SourceGenerators/4.2.0', 'CommunityToolkit.Mvvm/8.4.2')) {
+        if ($assets.libraries.PSObject.Properties.Name -notcontains $dependency) { throw "Missing locked fixture dependency $dependency." }
+    }
+    $cacheId = $packageId.ToLowerInvariant()
+    $cacheVersion = $version.ToLowerInvariant()
+    $cached = Join-Path $packages "$cacheId/$cacheVersion/$cacheId.$cacheVersion.nupkg"
+    if ((Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $hash) { throw 'Restore did not use the verified package.' }
+
+    $buildOptions = if ($CompareCompilerTimings) {
+        @('-m:1', '-p:ReportAnalyzer=true', '-p:PreferredUILang=en-US', '--verbosity', 'detailed')
+    } else {
+        @('--verbosity', 'normal')
+    }
+    Run-Step 'build' 'dotnet' (@('build', $project, '-c', 'Release', '--artifacts-path', $artifacts,
+        '--no-restore', '--disable-build-servers') + $buildOptions + $common)
+    $temporary = @(Get-Content -LiteralPath (Join-Path $OutputRoot 'temporary-compile.txt'))
+    $preparations = @(Get-Content -LiteralPath (Join-Path $OutputRoot 'native-prepare.txt'))
+    if ($temporary.Count -ne 1 -or $temporary[0] -notmatch ('^' + $fixtureName + '_\w+_wpftmp$') -or
+        $preparations.Count -ne 1) {
+        throw 'Expected one WPF temporary project compilation and one Native preparation.'
+    }
+    $owner, $skipped, $dotnetHost, $compiler = $preparations[0].Split('|')
+    if ($owner -cne $fixtureName -or $skipped -ine 'false' -or -not $dotnetHost -or -not $compiler) {
+        throw 'The normal project did not perform the cold Native preparation.'
+    }
+
+    $cscDiagnostics = @(Read-CscPeerDiagnostics (Join-Path $source 'Program.cs') @($temporary[0], $fixtureName))
+    $bin = Join-Path $artifacts "bin/$fixtureName/release"
+    if (Get-ChildItem -LiteralPath $bin -File -Recurse -Filter "$analyzerName.dll") {
+        throw 'The diagnostic analyzer leaked into the WPF runtime output.'
+    }
+    $binary = Join-Path $bin "$fixtureName.dll"
+    $runtimeMessage = 'Native ReactiveUI peer smoke passed.'
+    Run-Step 'runtime' 'dotnet' @($binary)
+    if ((Get-Content -LiteralPath (Join-Path $OutputRoot 'runtime.log') -Raw).Trim() -cne $runtimeMessage) {
+        throw 'The detached WPF ReactiveUI smoke did not pass.'
+    }
+
+    # Replay the exact published inputs with the same compiler to obtain its opt-in generator timing.
+    # Candidate mode leaves the active WPF publication untouched.
+    $wxsg = Join-Path $intermediate 'wxsg'
+    $publication = Read-WxsgPublication $wxsg
+    $publicationHash = (Get-FileHash -LiteralPath $publication.ManifestPath).Hash
+    [xml]$manifest = Get-Content -LiteralPath $publication.InputsPath -Raw
+    $analyzerInputs = @($manifest.SelectNodes('/NativeCompilation/Analyzers/Item') | Where-Object {
+        $_.GetAttribute('Path') -ieq $analyzer
+    })
+    if ($analyzerInputs.Count -ne 1) { throw 'The Native manifest must contain the diagnostic-only analyzer once.' }
+    $candidate = Join-Path $wxsg 'native-staging/peer-timing/candidate'
+    Run-Step 'native-peer-timing' $dotnetHost @($compiler, $publication.InputsPath, '--timings', '--candidate', $candidate)
+    if (Select-String -LiteralPath (Join-Path $OutputRoot 'native-peer-timing.log') -SimpleMatch 'PEER0001' -Quiet) {
+        throw 'The Native source-generator replay ran the diagnostic-only analyzer.'
+    }
+    $report = Get-Content -LiteralPath (Join-Path $wxsg 'diagnostics/native-preparation.json') -Raw | ConvertFrom-Json
+    $phase = @($report.Phases | Where-Object Name -ceq 'run-peer-generators')
+    $reactive = @($report.Generators | Where-Object Name -clike 'ReactiveUI.*')
+    $toolkit = @($report.Generators | Where-Object Name -clike 'CommunityToolkit.Mvvm.SourceGenerators.*')
+    if ($report.Succeeded -ne $true -or $phase.Count -ne 1 -or
+        $reactive.Name -cnotcontains 'ReactiveUI.SourceGenerators.ReactiveGenerator' -or
+        $reactive.Name -cnotcontains 'ReactiveUI.SourceGenerators.ReactiveCommandGenerator' -or
+        $toolkit.Name -cnotcontains 'CommunityToolkit.Mvvm.SourceGenerators.ObservablePropertyGenerator' -or
+        $toolkit.Name -cnotcontains 'CommunityToolkit.Mvvm.SourceGenerators.RelayCommandGenerator') {
+        throw 'The Native timing replay did not report both libraries'' property and command generators.'
+    }
+    $afterReplay = Read-WxsgPublication $wxsg
+    if ($afterReplay.ManifestPath -cne $publication.ManifestPath -or
+        (Get-FileHash -LiteralPath $afterReplay.ManifestPath).Hash -cne $publicationHash) {
+        throw 'The timing replay changed the active publication.'
+    }
+    $csc = @(if ($CompareCompilerTimings) {
+        $log = Join-Path $OutputRoot 'build.log'
+        Get-CscPeerTimings $log @("$($temporary[0]).csproj", "$fixtureName.csproj") @($reactive.Name + $toolkit.Name)
+    })
+    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $hash -or
+        (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $hash) {
+        throw 'The verified package or restored package changed.'
+    }
+
+    [pscustomobject]@{
+        Passed = $true
+        PackageVersion = $version
+        PackageSHA256 = $hash
+        DotNetSdk = $sdk
+        ReactiveUI = '26.0.1'
+        CommunityToolkitMvvm = '8.4.2'
+        ReactiveUISourceGenerators = '4.2.0'
+        TemporaryProject = $temporary[0]
+        NativePreparationRuns = $preparations.Count
+        NativePeerReplayMilliseconds = $phase[0].Milliseconds
+        NativeGeneratorDriverMilliseconds = $report.GeneratorDriverMilliseconds
+        NativeReactiveUIGenerators = $reactive
+        NativeToolkitGenerators = $toolkit
+        CscPasses = $csc
+        CustomAnalyzerCscDiagnostics = $cscDiagnostics
+        CustomAnalyzerNativeDiagnostics = 0
+        CustomAnalyzerRuntimeDlls = 0
+        RuntimeResult = $runtimeMessage
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
+    Get-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
+}
+finally {
+    Pop-Location
+    foreach ($name in $settings.Keys) {
+        $restore = $previous[$name]
+        if ($null -eq $restore) { $restore = [NullString]::Value }
+        [Environment]::SetEnvironmentVariable($name, $restore, 'Process')
+    }
+}

@@ -89,7 +89,7 @@ public sealed class NativeExpressionConversionTests
         var fixture = NativeTestSchema.Prepare(body, dataType: "local:" + modelName, extraSource: modelSource);
         if (!classless) return fixture;
         var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
-            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:wxsg\">"
+            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:typed-xaml\">"
             + "<DataTemplate x:Key=\"T\" x:DataType=\"local:" + modelName + "\">" + body + "</DataTemplate></ResourceDictionary>";
         var input = new XamlFileInput("E:/TestSpace/wxsg/numeric/Rows.xaml", "Resources/Rows.xaml", "Page", text);
         return new NativeFixture(fixture.Compilation, input, fixture.Options,

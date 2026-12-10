@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0-windows;net10.0-windows</TargetFrameworks>
+    <UseWPF>true</UseWPF>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlBackend>Native</TypedXamlBackend>
+    <TypedXamlDefaultCompile>auto</TypedXamlDefaultCompile>
+    <WpfXsgCSharpMode>true</WpfXsgCSharpMode>
+    <_WxsgSourceTaskAssembly>$(SelectionTaskPath)</_WxsgSourceTaskAssembly>
+  </PropertyGroup>
+  <ItemGroup>
+    <Page Include="Eligible.xaml" Link="Views/Eligible.xaml" />
+    <Page Include="OptedOut.xaml" TypedXamlCompile="false" />
+    <Page Include="AnalyzerInput.xaml" />
+    <AdditionalFiles Include="$(MSBuildProjectDirectory)\AnalyzerInput.xaml" VendorMetadata="preserved" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="SourceItemGroup" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TargetPath" />
+  </ItemGroup>
+  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml" AssemblyFile="$(SelectionTaskPath)" />
+  <Import Project="$(NativeTargetsPath)" />
+</Project>

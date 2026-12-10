@@ -53,7 +53,7 @@ public sealed class ExpressionFormatSourceGenTests
     {
         var result = Generate("<TextBlock Text=\"" + value + "\" />");
         var error = Assert.Single(result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
-        Assert.Equal("WXSG0201", error.Id);
+        Assert.Equal("TX0201", error.Id);
         var span = error.Location.GetLineSpan();
         Assert.Equal(NativeTestSchema.FilePath, span.Path);
         var lines = result.InputText.Split('\n');
@@ -86,7 +86,7 @@ public sealed class ExpressionFormatSourceGenTests
     {
         var result = Generate("<TextBlock Text=\"" + value + "\" />");
         var error = Assert.Single(result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
-        Assert.Equal("WXSG0201", error.Id);
+        Assert.Equal("TX0201", error.Id);
         var span = error.Location.GetLineSpan();
         Assert.Equal(NativeTestSchema.FilePath, span.Path);
         var lines = result.InputText.Split('\n');
@@ -98,7 +98,7 @@ public sealed class ExpressionFormatSourceGenTests
     private static Generation Generate(string body)
     {
         // Schema getters throw: compilation must never evaluate model values.
-        var fixture = NativeTestSchema.Prepare(body, declarations: "xmlns:e=\"urn:wxsg\"");
+        var fixture = NativeTestSchema.Prepare(body, declarations: "xmlns:e=\"urn:typed-xaml\"");
         var parseOptions = (CSharpParseOptions)fixture.Compilation.SyntaxTrees.First().Options;
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
             generators: [new WpfXamlSourceGenerator().AsSourceGenerator()],
@@ -124,8 +124,8 @@ public sealed class ExpressionFormatSourceGenTests
     {
         private static readonly AnalyzerConfigOptions Global = new Options(new Dictionary<string, string>
         {
-            ["build_property.XamlSourceGenEnabled"] = "true",
-            ["build_property.XamlSourceGenBackend"] = "SourceGen"
+            ["build_property.TypedXamlEnabled"] = "true",
+            ["build_property.TypedXamlBackend"] = "SourceGen"
         });
         private static readonly AnalyzerConfigOptions File = new Options(new Dictionary<string, string>
         {

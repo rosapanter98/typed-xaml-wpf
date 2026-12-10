@@ -1,0 +1,188 @@
+import { copyFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import Slugger from 'github-slugger'
+import MarkdownIt from 'markdown-it'
+import { parse } from 'parse5'
+
+const [sourceArgument, outputArgument] = process.argv.slice(2)
+if (!sourceArgument || !outputArgument) {
+  throw new Error('Usage: node docs/site/build.mjs <repository root> <fresh output directory>')
+}
+
+const source = resolve(sourceArgument)
+const output = resolve(outputArgument)
+const repository = 'https://github.com/rosapanter98/typed-xaml-wpf'
+const blob = repository + '/blob/main/'
+const site = 'https://pages.invalid/typed-xaml-wpf/'
+const gallery = ['index.html', 'gallery.css', 'gallery.js', 'compile-error.png', 'guide.css']
+const guides = [
+  { source: 'README.md', file: 'getting-started.html', label: 'Stable quickstart',
+    description: 'Install the stable TypedXaml.Wpf package and check your first WPF binding at build time.',
+    section: 'Quickstart' },
+  { source: 'docs/NativeDevelopment.md', file: 'setup.html', label: '0.2 setup',
+    description: 'Install the Typed XAML 0.2 development build and enable typed bindings for one WPF view.',
+    section: 'Try the 0.2 development build' },
+  { source: 'docs/SimpleXaml.md', file: 'xaml.html', label: 'XAML reference',
+    description: 'Examples of typed WPF bindings, inline expressions, layout shorthand, and typed resources.' },
+  { source: 'docs/WpfCompatibility.md', file: 'compatibility.html', label: 'WPF compatibility',
+    description: 'Typed XAML coverage for WPF templates, styles, DataGrid columns, resources, and binding sources.' },
+  { source: 'docs/Diagnostics.md', file: 'diagnostics.html', label: 'Diagnostics',
+    description: 'Look up a Typed XAML build diagnostic and see how to correct it in WPF.' },
+  { source: 'docs/Migration.md', file: 'migration.html', label: 'Migration',
+    description: 'Audit WPF bindings, introduce Typed XAML one page at a time, or remove the package and keep your views.' },
+  { source: 'docs/SourceGen.md', file: 'sourcegen.html', label: 'SourceGen',
+    description: 'Understand the SourceGen backend, its compatibility, and when to choose it.' },
+  { source: 'docs/BindingComparison.md', file: 'comparison.html', label: 'Binding library comparison',
+    description: 'Compare Typed XAML for WPF, CompiledBindings, and QuickConverter.' },
+]
+
+// The checked-in guides use native details/summary for collapsible examples.
+const markdown = new MarkdownIt({ html: true })
+const escape = markdown.utils.escapeHtml
+const rendered = guides.map(guide => {
+  let tokens = markdown.parse(readFileSync(join(source, guide.source), 'utf8'), {})
+  if (guide.section) {
+    const start = tokens.findIndex((token, i) => token.tag === 'h2' && token.nesting === 1 &&
+      tokens[i + 1].content === guide.section)
+    if (start < 0) throw new Error(`Missing ${guide.section} in ${guide.source}`)
+    const end = tokens.findIndex((token, i) => i > start && token.tag === 'h2' && token.nesting === 1)
+    tokens = tokens.slice(start, end < 0 ? undefined : end)
+    for (const token of tokens) {
+      if (/^h[2-6]$/.test(token.tag)) token.tag = 'h' + (Number(token.tag[1]) - 1)
+    }
+  }
+
+  const anchors = new Slugger()
+  const headings = new Set()
+  let title
+  for (const [index, token] of tokens.entries()) {
+    if (token.type !== 'heading_open') continue
+    const label = tokens[index + 1].children.map(child =>
+      child.type === 'text' || child.type === 'code_inline' ? child.content : '').join('')
+    const id = anchors.slug(label)
+    token.attrSet('id', id)
+    headings.add(id)
+    if (token.tag === 'h1') {
+      if (title) throw new Error(`Multiple main headings in ${guide.source}`)
+      title = { label, id }
+      token.attrSet('tabindex', '-1')
+    }
+  }
+  if (!title) throw new Error(`Missing main heading in ${guide.source}`)
+  return { ...guide, tokens, title, headings }
+})
+const bySource = new Map(rendered.map(page => [page.source, page]))
+
+function guideLink(link, page) {
+  const repositoryLink = link.startsWith(blob)
+  if (!repositoryLink && (/^[a-z][a-z\d+.-]*:|^\/\//i.test(link))) return link
+
+  const parts = new URL(link, `https://checkout.invalid/${page.source}`)
+  const path = decodeURIComponent(repositoryLink ? parts.pathname.slice(new URL(blob).pathname.length)
+    : parts.pathname.slice(1))
+  const target = bySource.get(path)
+  const fragment = decodeURIComponent(parts.hash.slice(1))
+  if (target && (!target.section || !fragment || target.headings.has(fragment))) {
+    return (target === page && link.startsWith('#') ? '' : target.file) + parts.search + parts.hash
+  }
+
+  const encodedPath = path.split('/').map(encodeURIComponent).join('/')
+  const kind = statSync(join(source, path)).isDirectory() ? 'tree' : 'blob'
+  return `${repository}/${kind}/main/${encodedPath}${parts.search}${parts.hash}`
+}
+
+markdown.renderer.rules.link_open = (tokens, index, options, page, renderer) => {
+  const token = tokens[index]
+  token.attrSet('href', guideLink(token.attrGet('href'), page))
+  return renderer.renderToken(tokens, index, options)
+}
+
+markdown.renderer.rules.table_open = () => '<div class="guide-table" tabindex="0" role="region" aria-label="Table"><table>\n'
+markdown.renderer.rules.table_close = () => '</table></div>\n'
+markdown.renderer.rules.th_open = (tokens, index, options, page, renderer) => {
+  tokens[index].attrSet('scope', 'col')
+  return renderer.renderToken(tokens, index, options)
+}
+
+function document(page) {
+  const nav = guides.map(guide => `<li><a href="${guide.file}"${guide.file === page.file ?
+    ' aria-current="page"' : ''}>${escape(guide.label)}</a></li>`).join('\n        ')
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escape(page.title.label)} | Typed XAML for WPF</title>
+  <meta name="description" content="${escape(page.description)}">
+  <link rel="stylesheet" href="gallery.css">
+  <link rel="stylesheet" href="guide.css">
+</head>
+<body class="guide">
+  <a class="skip-link" href="#${escape(page.title.id)}">Skip to guide</a>
+  <header class="hero">
+    <div class="wrap">
+      <nav class="top-nav" aria-label="Project">
+        <a class="brand" href="index.html">Typed XAML for WPF</a>
+        <div class="top-links">
+          <a href="index.html">Examples gallery</a>
+          <a href="${repository}">GitHub</a>
+        </div>
+      </nav>
+      <nav class="section-nav guide-nav" aria-label="Documentation">
+        <ul>
+        ${nav}
+        </ul>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <article>
+${markdown.renderer.render(page.tokens, markdown.options, page)}    </article>
+  </main>
+</body>
+</html>
+`
+}
+
+function inspectHtml(html, name) {
+  const ids = new Set()
+  const links = []
+  function visit(node) {
+    for (const { name: attribute, value } of node.attrs ?? []) {
+      if (attribute === 'id') {
+        if (ids.has(value)) throw new Error(`Duplicate id ${value} in ${name}`)
+        ids.add(value)
+      }
+      if (attribute === 'href' || attribute === 'src') links.push(value)
+    }
+    for (const child of node.childNodes ?? []) visit(child)
+  }
+  visit(parse(html))
+  return { ids, links }
+}
+
+const pages = new Map(rendered.map(page => [page.file, document(page)]))
+const galleryRoot = join(source, 'docs/site')
+const html = new Map(pages)
+html.set('index.html', readFileSync(join(galleryRoot, 'index.html'), 'utf8'))
+const inspected = new Map([...html].map(([name, body]) => [name, inspectHtml(body, name)]))
+const assets = new Set([...gallery, ...pages.keys()])
+const sitePath = new URL(site).pathname
+for (const [name, { links }] of inspected) {
+  for (const link of links) {
+    const target = new URL(link, site + name)
+    if (target.origin !== new URL(site).origin) continue
+    const file = decodeURIComponent(target.pathname.slice(sitePath.length)) || 'index.html'
+    const fragment = decodeURIComponent(target.hash.slice(1))
+    if (!target.pathname.startsWith(sitePath) || !assets.has(file) ||
+        (fragment && !inspected.get(file)?.ids.has(fragment))) {
+      throw new Error(`Broken Pages link from ${name}: ${link}`)
+    }
+  }
+}
+
+mkdirSync(dirname(output), { recursive: true })
+mkdirSync(output)
+for (const asset of gallery) copyFileSync(join(galleryRoot, asset), join(output, asset))
+for (const [name, body] of pages) writeFileSync(join(output, name), body)
+console.log(`Built and checked ${html.size} pages in ${output}`)

@@ -1,0 +1,53 @@
+/* Share the gallery palette and navigation while making room for longer examples. */
+.guide-nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.guide-nav [aria-current="page"] {
+  color: white;
+  text-decoration-thickness: 3px;
+}
+
+.guide article {
+  inline-size: min(100%, 70ch);
+  margin-inline: auto;
+  padding-block-start: clamp(1.9rem, 5vw, 3.2rem);
+  overflow-wrap: anywhere;
+}
+
+.guide article h1 {
+  font-size: clamp(2rem, 5vw, 3.3rem);
+  line-height: 1.13;
+  letter-spacing: -.04em;
+}
+
+.guide article h2, .guide article h3 {
+  margin-block-start: 1.9em;
+  line-height: 1.25;
+  scroll-margin-block-start: 1rem;
+}
+
+.guide article pre, .guide-table {
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: white;
+}
+
+.guide article pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.guide article img { max-inline-size: 100%; height: auto; }
+.guide-table { overflow-x: auto; }
+.guide-table table { inline-size: 100%; border-collapse: collapse; }
+.guide-table th, .guide-table td {
+  padding: .6rem .8rem;
+  text-align: start;
+  vertical-align: top;
+  border-block-end: 1px solid var(--line);
+}
+
+.guide-table th { background: #e9edf2; }
+.guide-table tr:last-child td { border-block-end: 0; }

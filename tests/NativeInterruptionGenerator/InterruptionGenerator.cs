@@ -23,8 +23,9 @@ public sealed class InterruptionGenerator : ISourceGenerator
         var text = request?.GetText(context.CancellationToken)?.ToString();
         if (string.IsNullOrWhiteSpace(text)) return;
         var lines = text.Replace("\r", "").TrimEnd('\n').Split('\n');
-        if (lines.Length != 3 || string.IsNullOrWhiteSpace(lines[0]))
-            throw new InvalidOperationException("Expected phase, signal path and release path.");
+        var waitAfterCancellation = lines.Length == 4 && lines[3] == "wait-after-cancellation";
+        if ((lines.Length != 3 && !waitAfterCancellation) || string.IsNullOrWhiteSpace(lines[0]))
+            throw new InvalidOperationException("Expected phase, signal path, release path and an optional wait-after-cancellation control.");
 
         var root = Path.GetDirectoryName(Path.GetFullPath(request!.Path))! + Path.DirectorySeparatorChar;
         var signal = CheckedPath(lines[1].Replace("{pid}", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal), root);
@@ -37,22 +38,44 @@ public sealed class InterruptionGenerator : ISourceGenerator
             Phase = lines[0],
             ProcessId = Environment.ProcessId,
             StartTimeUtcTicks = process.StartTime.ToUniversalTime().Ticks,
+            WaitAfterCancellation = waitAfterCancellation,
             CompilerAssembly = Path.GetFullPath(compiler),
             GeneratorModuleVersionId = typeof(InterruptionGenerator).Assembly.ManifestModule.ModuleVersionId.ToString("D")
         });
-        // Parent observes a complete signal, not a partially written JSON document.
-        var pending = signal + ".writing";
-        File.WriteAllText(pending, record);
-        File.Move(pending, signal);
+        WriteReceipt(signal, record);
         var elapsed = Stopwatch.StartNew();
+        try
+        {
+            WaitForRelease(release, elapsed, context.CancellationToken);
+        }
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+        {
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => WriteReceipt(signal + ".managed-exit", record);
+            WriteReceipt(signal + ".canceled", record);
+            if (waitAfterCancellation)
+                WaitForRelease(release, elapsed, CancellationToken.None);
+            throw;
+        }
+    }
+
+    private static void WriteReceipt(string path, string record)
+    {
+        var pending = path + ".writing";
+        File.WriteAllText(pending, record);
+        File.Move(pending, path);
+    }
+
+    private static void WaitForRelease(string release, Stopwatch elapsed, CancellationToken cancellation)
+    {
         while (!File.Exists(release))
         {
-            context.CancellationToken.ThrowIfCancellationRequested();
+            cancellation.ThrowIfCancellationRequested();
             if (elapsed.Elapsed > TimeSpan.FromSeconds(120))
                 throw new TimeoutException("Native interruption test was not released within 120 seconds.");
-            context.CancellationToken.WaitHandle.WaitOne(25);
+            cancellation.WaitHandle.WaitOne(25);
         }
-        context.CancellationToken.ThrowIfCancellationRequested();
+
+        cancellation.ThrowIfCancellationRequested();
     }
 
     private static string CheckedPath(string path, string root)

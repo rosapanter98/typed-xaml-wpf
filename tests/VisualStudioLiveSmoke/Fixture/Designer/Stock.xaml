@@ -1,0 +1,11 @@
+<UserControl x:Class="TypedXaml.DesignerSmoke.Stock"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="clr-namespace:TypedXaml.DesignerSmoke"
+             mc:Ignorable="d" Width="420" Height="180" d:DataContext="{d:DesignInstance Type=vm:EditorModel, IsDesignTimeCreatable=True}">
+    <Border Padding="16" Background="White">
+      <vm:ProbeStamp FontSize="22" Foreground="Black" CaseName="Stock" Text="{Binding EditorTitle}" />
+    </Border>
+</UserControl>

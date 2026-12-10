@@ -98,7 +98,7 @@ public sealed class NativeDataTriggerExpressionTests
     [InlineData("{= MissingMember &amp;&amp; B}")]
     [InlineData("{wx:Expression 'A + 1'}")]
     public void Invalid_members_and_operator_types_are_owned_at_the_original_binding(string value)
-        => AssertFailure(Prepare(Style(Triggers(Trigger(value)))), "WXSG0201", "Binding", XmlValue(value));
+        => AssertFailure(Prepare(Style(Triggers(Trigger(value)))), "TX0201", "Binding", XmlValue(value));
 
     [Fact]
     public void Classed_local_model_precedence_is_explicit_and_classless_local_annotations_remain_rejected()
@@ -108,15 +108,15 @@ public sealed class NativeDataTriggerExpressionTests
         var overrideModel = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.TriggerOverrideModel", true)!)!;
         Assert.True(Assert.IsType<bool>(Evaluate(Assert.Single(bindings), overrideModel)));
         Assert.Same(DependencyProperty.UnsetValue, Evaluate(bindings[0], Model(assembly)));
-        AssertFailure(Prepare(body, true), "WXSG0218", XName.Get("DataType", NativeTestSchema.Xaml), "local:TriggerOverrideModel");
+        AssertFailure(Prepare(body, true), "TX0218", XName.Get("DataType", NativeTestSchema.Xaml), "local:TriggerOverrideModel");
     }
 
     [Fact]
     public void A_view_root_or_local_trigger_hint_does_not_replace_the_own_style_contract()
     {
         foreach (var extra in new[] { "", " x:DataType=\"local:TriggerExpressionModel\"" })
-            AssertFailure(Prepare(Style(Triggers(Trigger("{= A}", extra: extra)), model: null), rootType: "local:TriggerExpressionModel"), "WXSG0201", "Binding", "{= A}");
-        AssertFailure(Prepare(Style(Triggers(Trigger("{= A}")), model: null), true), "WXSG0218", "Binding", "{= A}");
+            AssertFailure(Prepare(Style(Triggers(Trigger("{= A}", extra: extra)), model: null), rootType: "local:TriggerExpressionModel"), "TX0201", "Binding", "{= A}");
+        AssertFailure(Prepare(Style(Triggers(Trigger("{= A}")), model: null), true), "TX0218", "Binding", "{= A}");
     }
 
     [Theory]
@@ -125,7 +125,7 @@ public sealed class NativeDataTriggerExpressionTests
     [InlineData("<Style.Triggers><local:CustomExpressionTrigger Binding=\"{= A}\" Value=\"True\" /></Style.Triggers>")]
     [InlineData("<Style.Resources><DataTrigger x:Key=\"Stored\" Binding=\"{= A}\" Value=\"True\" /></Style.Resources>")]
     public void Conditions_template_custom_trigger_and_resource_scopes_keep_their_existing_exclusion(string content)
-        => AssertFailure(Prepare(Style(content)), "WXSG0201", "Binding", "{= A}");
+        => AssertFailure(Prepare(Style(content)), "TX0201", "Binding", "{= A}");
 
     [Theory]
     [InlineData(false)]
@@ -173,13 +173,13 @@ public sealed class NativeDataTriggerExpressionTests
     {
         var cases = new[]
         {
-            (Triggers(Trigger("{Binding Source={wx:Expression A}}")), "Binding", "{Binding Source={wx:Expression A}}", "WXSG0201"),
-            (Triggers(Trigger("{Binding A}", "{= A}")), "Value", "{= A}", "WXSG0201"),
-            (Triggers(Trigger("{wx:Expression A, FallbackValue={wx:Bind B}}")), "Binding", "{wx:Expression A, FallbackValue={wx:Bind B}}", "WXSG0215")
+            (Triggers(Trigger("{Binding Source={wx:Expression A}}")), "Binding", "{Binding Source={wx:Expression A}}", "TX0201"),
+            (Triggers(Trigger("{Binding A}", "{= A}")), "Value", "{= A}", "TX0201"),
+            (Triggers(Trigger("{wx:Expression A, FallbackValue={wx:Bind B}}")), "Binding", "{wx:Expression A, FallbackValue={wx:Bind B}}", "TX0215")
         };
         foreach (var (content, attribute, value, id) in cases) AssertFailure(Prepare(Style(content)), id, attribute, value);
         const string descendant = "<DataTrigger Binding=\"{= A}\" Value=\"True\"><Setter Property=\"Tag\" Value=\"{= B}\" /></DataTrigger>";
-        AssertFailure(Prepare(Style(Triggers(descendant)), true), "WXSG0218", "Value", "{= B}");
+        AssertFailure(Prepare(Style(Triggers(descendant)), true), "TX0218", "Value", "{= B}");
 
         // Sealed122 already admits classed Setter.Value expressions, even below a native DataTrigger.
         // Preserve that legacy path rather than introducing a ban as part of new Binding admission.
@@ -190,7 +190,7 @@ public sealed class NativeDataTriggerExpressionTests
 
     [Fact]
     public void Visible_is_not_an_adapter_for_an_object_valued_trigger_binding()
-        => AssertFailure(Prepare(Style(Triggers(Trigger("{wx:Visible A}")))), "WXSG0201", "Binding", "{wx:Visible A}");
+        => AssertFailure(Prepare(Style(Triggers(Trigger("{wx:Visible A}")))), "TX0201", "Binding", "{wx:Visible A}");
 
     [Fact]
     public void Ordinary_native_binding_and_multi_binding_shapes_are_not_rewritten_as_expressions()
@@ -215,7 +215,7 @@ public sealed class NativeDataTriggerExpressionTests
         var schema = NativeTestSchema.Prepare("<UserControl.Resources>" + body + "</UserControl.Resources>", dataType: rootType, extraSource: Models);
         if (!classless) return schema;
         var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
-            + "\" xmlns:wx=\"urn:wxsg\" xmlns:local=\"clr-namespace:NativePrepareFixture\">\n" + body + "\n</ResourceDictionary>";
+            + "\" xmlns:wx=\"urn:typed-xaml\" xmlns:local=\"clr-namespace:NativePrepareFixture\">\n" + body + "\n</ResourceDictionary>";
         var input = new XamlFileInput("E:/TestSpace/wxsg/data-trigger-expression/Styles.xaml", "Resources/Styles.xaml", "Page", text);
         return new(schema.Compilation, input, schema.Options, new WpfNativeBindingCompiler().PrepareResourceDictionary(
             input, schema.Compilation, schema.Options, TestContext.Current.CancellationToken));

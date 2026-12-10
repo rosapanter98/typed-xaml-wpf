@@ -1,0 +1,358 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Security;
+using System.Xml;
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Text;
+using XamlToCSharpGenerator.Core.Parsing;
+using XamlToCSharpGenerator.MiniLanguageParsing.Bindings;
+using XamlToCSharpGenerator.MiniLanguageParsing.Text;
+using XamlToCSharpGenerator.WPF.Framework;
+using XamlToCSharpGenerator.WPF.Parsing;
+
+namespace XamlToCSharpGenerator.WPF.Binding;
+
+/// <summary>Uses authored XML coordinates to plan token edits without reserializing a view.</summary>
+internal sealed class WpfBindingMigrationEdits
+{
+    private static readonly XNamespace TypedXaml = WpfXmlNamespaces.TypedXaml;
+    private static readonly XNamespace Compatibility = WpfXmlNamespaces.MarkupCompatibility;
+
+    private readonly string source;
+    private readonly List<int> lineStarts = new() { 0 };
+    private readonly Dictionary<(int, int), XAttribute> attributes;
+    private readonly string freshTypedPrefix;
+
+    internal WpfBindingMigrationEdits(string source, XElement root)
+    {
+        this.source = source;
+        Root = root;
+        for (int offset = 0; offset < source.Length; offset++)
+        {
+            if (source[offset] == '\r' && offset + 1 < source.Length && source[offset + 1] == '\n') offset++;
+            if (source[offset] is '\r' or '\n') lineStarts.Add(offset + 1);
+        }
+
+        attributes = root.DescendantsAndSelf().Attributes().Where(attribute => !attribute.IsNamespaceDeclaration)
+            .ToDictionary(attribute => Position(attribute));
+        var declaredPrefixes = root.DescendantsAndSelf().Attributes()
+            .Where(attribute => attribute.IsNamespaceDeclaration)
+            .Select(attribute => attribute.Name.LocalName)
+            .ToImmutableHashSet(StringComparer.Ordinal);
+        freshTypedPrefix = FindAvailablePrefix("tx", declaredPrefixes);
+    }
+
+    internal XElement Root { get; }
+
+    internal readonly record struct EditPlan(TextSpan AttributeSpan, ImmutableArray<WpfBindingMigrationEdit> Edits);
+
+    internal static WpfBindingMigrationEdits? TryRead(string source, IReadOnlyDictionary<string, string>? parserNamespaces = null)
+    {
+        try
+        {
+            XmlParserContext? context = null;
+            if (parserNamespaces is not null)
+            {
+                var names = new NameTable();
+                var namespaces = new XmlNamespaceManager(names);
+                foreach (var entry in parserNamespaces)
+                    if (entry.Key is not ("xml" or "xmlns"))
+                        namespaces.AddNamespace(entry.Key, entry.Value);
+                context = new XmlParserContext(names, namespaces, null, XmlSpace.None);
+            }
+            using var input = new StringReader(source);
+            using var xml = XmlReader.Create(input, new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null
+            }, context);
+            var document = XDocument.Load(xml, LoadOptions.SetLineInfo);
+            return document.Root is { } root ? new WpfBindingMigrationEdits(source, root) : null;
+        }
+        catch (XmlException)
+        {
+            // The compiler can parse a document using supplied namespace declarations.
+            // Edit plans only use namespaces which actually have an authored scope.
+            return null;
+        }
+    }
+
+    internal EditPlan? Plan(int line, int column, string originalValue, string path,
+        XAttribute? designDataContext, string? designTypeToken)
+    {
+        if (!attributes.TryGetValue((line, column), out var attribute) || attribute.Name != "Text" ||
+            !string.Equals(attribute.Value, originalValue, StringComparison.Ordinal) ||
+            !TryGetValueSpan(attribute, out var valueStart, out var valueEnd) ||
+            attribute.Parent is not { } target ||
+            target.AncestorsAndSelf().Any(element => element.Name.Namespace == Compatibility)) return null;
+
+        var bindingPrefix = FindPrefix(target, TypedXaml, "tx");
+        var needsNamespace = bindingPrefix is null;
+        WpfBindingMigrationEdit? scopeEdit = null;
+        if (designDataContext is not null)
+        {
+            if (designTypeToken is null || designDataContext.Parent is not { } owner ||
+                !target.AncestorsAndSelf().Contains(owner) || HasTypeScope(owner) ||
+                target.AncestorsAndSelf().TakeWhile(element => element != owner).Any(HasTypeScope) ||
+                !TryGetValueSpan(designDataContext, out _, out var designValueEnd)) return null;
+            var typeSeparator = designTypeToken.IndexOf(':');
+            if (typeSeparator >= 0 && (typeSeparator == 0 ||
+                owner.GetNamespaceOfPrefix(designTypeToken.Substring(0, typeSeparator)) is null)) return null;
+
+            // The owner, rather than an individual binding target, determines this
+            // prefix so every binding in the same design scope proposes one edit.
+            var scopePrefix = FindPrefix(owner, TypedXaml, "tx");
+            needsNamespace |= scopePrefix is null;
+            scopeEdit = new WpfBindingMigrationEdit(designValueEnd + 1, "",
+                " " + (scopePrefix ?? freshTypedPrefix) + ":Scope.DataType=\"" + SecurityElement.Escape(designTypeToken) + "\"");
+        }
+
+        var edits = ImmutableArray.CreateBuilder<WpfBindingMigrationEdit>(3);
+        if (needsNamespace)
+        {
+            var rootNameEnd = NameEnd(Root);
+            if (rootNameEnd < 0) return null;
+            edits.Add(new WpfBindingMigrationEdit(rootNameEnd, "", DeclareNamespace(freshTypedPrefix, TypedXaml)));
+        }
+
+        if (scopeEdit is not null) edits.Add(scopeEdit);
+
+        edits.Add(new WpfBindingMigrationEdit(valueStart, source.Substring(valueStart, valueEnd - valueStart),
+            "{" + (bindingPrefix ?? freshTypedPrefix) + ":Bind " + path + ", Mode=OneWay}"));
+        var attributeStart = lineStarts[line - 1] + column - 1;
+        return new EditPlan(TextSpan.FromBounds(attributeStart, valueEnd + 1), edits.ToImmutable());
+    }
+
+    internal bool HasSelectedBind(TextSpan selection)
+    {
+        foreach (var entry in attributes)
+        {
+            var (line, column) = entry.Key;
+            var attributeStart = lineStarts[line - 1] + column - 1;
+            var attribute = entry.Value;
+            if (attributeStart > selection.Start ||
+                attribute.Value.IndexOf(":Bind", StringComparison.Ordinal) < 0 ||
+                !TryGetValueSpan(attribute, out _, out var valueEnd))
+                continue;
+
+            var span = TextSpan.FromBounds(attributeStart, valueEnd + 1);
+            if ((selection.IsEmpty ? span.Contains(selection.Start) : span.Contains(selection)) &&
+                TryReadBindingHead(attribute.Value, out _, out _))
+                return true;
+        }
+
+        return false;
+    }
+
+    internal TextSpan? FindPathMemberSpan(int line, int column, string originalValue, int segmentIndex, string member)
+        => TryGetVerifiedPathMember(line, column, originalValue, segmentIndex, member, out var span, out _, out _) ? span : null;
+
+    internal TextSpan? FindOrdinaryPathMemberSpan(int line, int column, string originalValue, int segmentIndex, string member)
+        => TryGetVerifiedPathMember(line, column, originalValue, segmentIndex, member, out var span, out _, out _,
+            ordinaryBinding: true) ? span : null;
+
+    internal EditPlan? PlanTypo(int line, int column, string originalValue, int segmentIndex, string oldMember, string newMember)
+    {
+        if (!TryGetVerifiedPathMember(line, column, originalValue, segmentIndex, oldMember,
+                out var authoredMember, out var attributeSpan, out var oldToken))
+            return null;
+
+        // Keep an authored escaped identifier even when the new member does not need escaping.
+        var newTokenText = oldToken.Text.StartsWith("@", StringComparison.Ordinal) &&
+            !newMember.StartsWith("@", StringComparison.Ordinal) ? "@" + newMember : newMember;
+        var newToken = SyntaxFactory.ParseToken(newTokenText);
+        if (!newToken.IsKind(SyntaxKind.IdentifierToken) || newToken.ContainsDiagnostics ||
+            newToken.Text != newTokenText || newToken.ValueText == oldMember)
+            return null;
+
+        var replacement = new WpfBindingMigrationEdit(authoredMember.Start,
+            source.Substring(authoredMember.Start, authoredMember.Length), newTokenText);
+        return new EditPlan(attributeSpan, ImmutableArray.Create(replacement));
+    }
+
+    private bool TryGetVerifiedPathMember(int line, int column, string originalValue, int segmentIndex, string member,
+        out TextSpan authoredMember, out TextSpan attributeSpan, out SyntaxToken token, bool ordinaryBinding = false)
+    {
+        authoredMember = default;
+        attributeSpan = default;
+        token = default;
+        if (!attributes.TryGetValue((line, column), out var attribute) || !string.Equals(attribute.Value, originalValue, StringComparison.Ordinal) ||
+            !TryGetValueSpan(attribute, out var valueStart, out var valueEnd) || attribute.Parent is not { } target ||
+            target.AncestorsAndSelf().Any(element => element.Name.Namespace == Compatibility) ||
+            !TryGetPathMember(originalValue, segmentIndex, ordinaryBinding, out var valueMember) ||
+            !TryMapXmlValueSpan(valueStart, valueEnd, originalValue, valueMember, out authoredMember))
+            return false;
+
+        token = SyntaxFactory.ParseToken(originalValue.Substring(valueMember.Start, valueMember.Length));
+        if (!token.IsKind(SyntaxKind.IdentifierToken) || token.ContainsDiagnostics ||
+            token.Text.Length != valueMember.Length || token.ValueText != member)
+            return false;
+
+        attributeSpan = TextSpan.FromBounds(lineStarts[line - 1] + column - 1, valueEnd + 1);
+        return true;
+    }
+
+    private static bool TryGetPathMember(string decodedValue, int segmentIndex, bool ordinaryBinding, out TextSpan member)
+    {
+        member = default;
+        if (segmentIndex < 0 || !TryReadBindingHead(decodedValue, out var arguments, out var argumentsStart, ordinaryBinding))
+            return false;
+
+        var foundPath = false;
+        foreach (var argument in MarkupExtensionTextParser.SplitTopLevelSegments(arguments, ',', trimTokens: true, removeEmpty: true))
+        {
+            var status = XamlMarkupArgumentSemantics.TryParseNamedArgument(argument.Text, out var key, out var path);
+            if (status is not (XamlMarkupNamedArgumentParseStatus.None or XamlMarkupNamedArgumentParseStatus.Parsed))
+                return false;
+            if (status == XamlMarkupNamedArgumentParseStatus.Parsed && !key.Equals("Path", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (foundPath || ordinaryBinding && status == XamlMarkupNamedArgumentParseStatus.Parsed && key != "Path")
+                return false;
+
+            foundPath = true;
+            if (status == XamlMarkupNamedArgumentParseStatus.None)
+                path = argument.Text;
+            var pathStart = argumentsStart + argument.Start + argument.Length - path.Length;
+            if (XamlQuotedValueSemantics.IsWrapped(path))
+            {
+                path = path.Substring(1, path.Length - 2);
+                pathStart++;
+            }
+
+            var segments = MarkupExtensionTextParser.SplitTopLevelSegments(path, '.', trimTokens: true);
+            if (segmentIndex >= segments.Length || segments[segmentIndex].Length == 0)
+                return false;
+            var segment = segments[segmentIndex];
+            member = new TextSpan(pathStart + segment.Start, segment.Length);
+        }
+
+        return foundPath;
+    }
+
+    private static bool TryReadBindingHead(string decodedValue, out string arguments, out int argumentsStart,
+        bool ordinaryBinding = false)
+    {
+        arguments = string.Empty;
+        argumentsStart = 0;
+        if (!MarkupExpressionEnvelopeSemantics.TryExtractInnerContent(decodedValue, out var inner) ||
+            !XamlMarkupArgumentSemantics.TryParseHead(inner, out var name, out arguments))
+            return false;
+        if (ordinaryBinding)
+        {
+            // The caller has already resolved the extension to WPF's Binding.
+            var local = name.Substring(name.LastIndexOf(':') + 1);
+            if (local is not ("Binding" or "BindingExtension")) return false;
+        }
+        else if (!name.EndsWith(":Bind", StringComparison.Ordinal)) return false;
+
+        var innerStart = decodedValue.IndexOf(inner, decodedValue.IndexOf('{') + 1, StringComparison.Ordinal);
+        if (innerStart < 0) return false;
+        argumentsStart = innerStart + inner.Length - arguments.Length;
+        return true;
+    }
+
+    private bool TryMapXmlValueSpan(int valueStart, int valueEnd, string decodedValue, TextSpan decodedMember, out TextSpan authoredMember)
+    {
+        authoredMember = default;
+        var raw = valueStart;
+        var decoded = 0;
+        var memberStart = -1;
+        var memberEnd = -1;
+        while (true)
+        {
+            if (decoded == decodedMember.Start) memberStart = raw;
+            if (decoded == decodedMember.End) memberEnd = raw;
+            if (raw == valueEnd || decoded == decodedValue.Length) break;
+
+            var character = source[raw++];
+            if (character == '&')
+            {
+                // The matching XAttribute already proved this entity's value. Only its
+                // UTF-16 width matters here, because the surrounding bytes are kept.
+                var entityEnd = source.IndexOf(';', raw, valueEnd - raw);
+                if (entityEnd < 0) return false;
+                raw = entityEnd + 1;
+                decoded += char.IsSurrogatePair(decodedValue, decoded) ? 2 : 1;
+                continue;
+            }
+
+            if (character is '\r' or '\n' or '\t')
+            {
+                if (character == '\r' && raw < valueEnd && source[raw] == '\n') raw++;
+                character = ' ';
+            }
+            if (decodedValue[decoded++] != character) return false;
+        }
+
+        if (raw != valueEnd || decoded != decodedValue.Length || memberStart < 0 || memberEnd <= memberStart)
+            return false;
+        authoredMember = TextSpan.FromBounds(memberStart, memberEnd);
+        return true;
+    }
+
+    private static bool HasTypeScope(XElement element) => element.Attributes().Any(attribute =>
+        WpfNativeTypeScopeEnricher.IsDataType(attribute.Name) ||
+        (attribute.Name.LocalName == "DataType" &&
+            attribute.Name.NamespaceName is WpfXmlNamespaces.Xaml or "http://schemas.microsoft.com/winfx/2009/xaml"));
+
+    private static string? FindPrefix(XElement element, XNamespace xmlNamespace, string preferred)
+    {
+        if (element.GetNamespaceOfPrefix(preferred) == xmlNamespace) return preferred;
+        return element.AncestorsAndSelf().Attributes().Where(attribute =>
+                attribute.Name.Namespace == XNamespace.Xmlns && attribute.Value == xmlNamespace.NamespaceName)
+            .Select(attribute => attribute.Name.LocalName)
+            .FirstOrDefault(prefix => element.GetNamespaceOfPrefix(prefix) == xmlNamespace);
+    }
+
+    private static string FindAvailablePrefix(string preferred, ImmutableHashSet<string> declaredPrefixes)
+    {
+        var prefix = preferred;
+        for (int suffix = 1; declaredPrefixes.Contains(prefix); suffix++)
+            prefix = preferred + suffix.ToString(CultureInfo.InvariantCulture);
+        return prefix;
+    }
+
+    private static string DeclareNamespace(string prefix, XNamespace xmlNamespace)
+        => " xmlns:" + prefix + "=\"" + xmlNamespace.NamespaceName + "\"";
+
+    private bool TryGetValueSpan(XAttribute attribute, out int start, out int end)
+    {
+        start = end = 0;
+        var cursor = NameEnd(attribute);
+        if (cursor < 0) return false;
+        SkipSpaces(ref cursor);
+        if (cursor >= source.Length || source[cursor++] != '=') return false;
+        SkipSpaces(ref cursor);
+        if (cursor >= source.Length || source[cursor] is not ('\'' or '"')) return false;
+        start = cursor + 1;
+        end = source.IndexOf(source[cursor], start);
+        return end >= start;
+    }
+
+    private int NameEnd(XObject node)
+    {
+        var (line, column) = Position(node);
+        if (line <= 0 || line > lineStarts.Count || column <= 0) return -1;
+        var start = lineStarts[line - 1] + column - 1;
+        var end = start;
+        while (end < source.Length && source[end] is not (' ' or '\t' or '\r' or '\n' or '/' or '>' or '=')) end++;
+        return end > start && end < source.Length ? end : -1;
+    }
+
+    private void SkipSpaces(ref int cursor)
+    {
+        while (cursor < source.Length && source[cursor] is ' ' or '\t' or '\r' or '\n') cursor++;
+    }
+
+    internal static (int Line, int Column) Position(XObject node)
+    {
+        var info = (IXmlLineInfo)node;
+        return (info.LineNumber, info.LinePosition);
+    }
+}

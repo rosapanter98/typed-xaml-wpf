@@ -82,8 +82,9 @@ function Native-Snapshot([string[]]$ExpectedPages) {
     if ($xml.DocumentElement.Name -cne 'NativeOutputs') { throw 'Invalid native publication manifest.' }
     $pages = @($xml.SelectNodes('/NativeOutputs/Page'))
     $sources = @($xml.SelectNodes('/NativeOutputs/Source'))
+    $factories = @($xml.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]"))
     $files = @($xml.SelectNodes('/NativeOutputs/File') | ForEach-Object { $_.GetAttribute('Path') } | Sort-Object -Unique)
-    if ($pages.Count -ne $ExpectedPages.Count -or $sources.Count -ne 1) { throw 'Unexpected selected pages or missing binding factory.' }
+    if ($pages.Count -ne $ExpectedPages.Count -or $factories.Count -ne 1) { throw 'Unexpected selected pages or missing binding factory.' }
     foreach ($name in $ExpectedPages) {
         $matches = @($pages | Where-Object { $_.GetAttribute('OriginalPath') -ieq (Join-Path $source $name) })
         $namespaceOnly = if ($name -eq 'SelectedView.xaml') { 'false' } else { 'true' }
@@ -117,7 +118,7 @@ function Native-Snapshot([string[]]$ExpectedPages) {
     Assert-Same $owned $writes 'SDK FileWrites does not match native publication.'
     [pscustomobject]@{ Root = $native; Manifest = $manifest; InputSignature = $state.DocumentElement.GetAttribute('InputSignature')
         Files = @(Snapshot-Files $owned $native)
-        Factories = @($sources | ForEach-Object { [IO.Path]::GetRelativePath($native, $_.GetAttribute('Path')) }) }
+        Factories = @($factories | ForEach-Object { [IO.Path]::GetRelativePath($native, $_.GetAttribute('Path')) }) }
 }
 function Invoke-Build([string]$Name, [bool]$Restore = $false) {
     Write-Host $Name
@@ -159,7 +160,7 @@ function Publication-Deltas($Before, $After) {
 }
 function Save-Receipt { $result | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json') }
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
 $previous = @{}
 foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 Push-Location $repo
@@ -176,6 +177,7 @@ try {
     $env:NUGET_HTTP_CACHE_PATH = Join-Path $OutputRoot 'http-cache'
     $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $OutputRoot 'plugin-cache'
     $env:NUGET_SCRATCH = Join-Path $OutputRoot 'nuget-scratch'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME = Join-Path $OutputRoot 'cli-home'
     $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
@@ -191,7 +193,7 @@ try {
     [IO.File]::WriteAllText($selected, $original.Replace('Count > 0', 'Count >=1'), [Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Join-Path $source 'Extra.xaml'), '<ResourceDictionary><SolidColorBrush x:Key="PublicationAccent" Color="#FF8844CC" /></ResourceDictionary>', [Text.UTF8Encoding]::new($false))
     $xml = Read-Xml $project; $page = $xml.CreateElement('Page')
-    $page.SetAttribute('Include','Extra.xaml'); $page.SetAttribute('WpfXsgCompile','true')
+    $page.SetAttribute('Include','Extra.xaml'); $page.SetAttribute('TypedXamlCompile','true')
     [void]$xml.SelectSingleNode('/Project/ItemGroup[Page]').AppendChild($page); $xml.Save($project)
 
     # Read sharing permits snapshots but denies compiler writes/replacement/deletion.
@@ -200,7 +202,7 @@ try {
         $build = Invoke-Build '02-locked-publication'
         $after = @(Snapshot-Files @(Get-ChildItem -LiteralPath $baseline.Native.Root -Recurse -File | ForEach-Object FullName) $baseline.Native.Root)
         $deltas = @(Publication-Deltas $baseline.Native.Files $after)
-        $errors = @([regex]::Matches([IO.File]::ReadAllText($build.Log), '(?m)^.*:\s+error\s+WXSG0306:\s+(?<message>[^\r\n]+)') |
+        $errors = @([regex]::Matches([IO.File]::ReadAllText($build.Log), '(?m)^.*:\s+error\s+(?:TX|WXSG)0306:\s+(?<message>[^\r\n]+)') |
             Where-Object { $_.Groups['message'].Value.IndexOf($baseline.Native.Manifest, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
             ForEach-Object { $_.Value.Trim() } | Sort-Object -Unique)
         $phase = [pscustomobject]@{ Name = '02-locked-publication'; BuildExitCode = $build.ExitCode; Log = $build.Log

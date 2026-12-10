@@ -2,11 +2,14 @@
           xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
           xmlns:local="clr-namespace:EquipmentCheckout.Verification"
-          xmlns:tx="urn:wxsg" tx:RowType="local:EditableGridRow" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+          tx:RowType="local:EditableGridRow" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
           EnableRowVirtualization="True" EnableColumnVirtualization="True" Language="en-US">
   <DataGrid.Resources>
     <local:CheckoutSummaryConverter x:Key="GridSummaryConverter" />
     <local:TemplateCaptureConverter x:Key="GridCaptureConverter" />
+    <DataTemplate x:Key="RecycledCellEditor" x:DataType="local:EditableGridRow">
+      <TextBox Text="{tx:Bind Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnNotifyDataErrors=True}" />
+    </DataTemplate>
   </DataGrid.Resources>
   <DataGrid.RowDetailsTemplate>
     <DataTemplate x:DataType="local:EditableGridRow">

@@ -1,13 +1,20 @@
 <UserControl x:Class="EquipmentCheckout.Verification.StockDefaultProbe"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:tx="urn:wxsg">
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification">
+  <UserControl.Resources>
+    <SolidColorBrush x:Key="DetailsAccent" Color="OrangeRed" />
+  </UserControl.Resources>
   <StackPanel>
     <TextBox x:Name="Editor" Text="{Binding Caption, Mode=Default, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
     <TextBlock x:Name="Display" Text="{Binding Status, Mode=Default}" />
-    <TextBox x:Name="Omitted" Text="{Binding Caption, Mode=OneWay}" />
+    <TextBox x:Name="Preview" Text="{Binding Caption, Mode=OneWay}" />
     <local:DefaultNumberBox x:Name="Indicator" Value="{Binding Number, Mode=Default}" />
     <local:EditableNumberBox x:Name="Adjuster" Value="{Binding Number, Mode=Default}" />
-    <TextBox x:Name="RejectedEditor" DataContext="{x:Null}" Text="{Binding Status, Mode=Default}" />
+    <TextBox x:Name="StatusPreview" Text="{Binding Status, Mode=OneWay}" />
+    <Expander x:Name="Details" IsExpanded="{Binding DetailsExpanded}" Background="{StaticResource DetailsAccent}" />
+    <StackPanel.Resources>
+      <Color x:Key="DetailsAccent">Blue</Color>
+    </StackPanel.Resources>
   </StackPanel>
 </UserControl>

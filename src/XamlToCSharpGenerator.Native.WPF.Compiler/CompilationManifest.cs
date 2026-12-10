@@ -8,6 +8,7 @@ namespace XamlToCSharpGenerator.Native.WPF.Compiler;
 internal sealed class CompilationManifest
 {
     internal required string AssemblyName { get; init; }
+    internal bool ValidateResourceKeys { get; init; }
     internal required string ProjectDirectory { get; init; }
     internal required string IntermediateDirectory { get; init; }
     internal required CSharpCommandLineArguments Arguments { get; init; }
@@ -18,6 +19,7 @@ internal sealed class CompilationManifest
     internal required ImmutableArray<ManifestItem> AnalyzerConfigs { get; init; }
     internal required ImmutableArray<ManifestItem> Pages { get; init; }
     internal required ImmutableArray<ManifestItem> ContextPages { get; init; }
+    internal required ImmutableArray<ManifestItem> ReferencedResourcePages { get; init; }
 
     internal static CompilationManifest Read(string path)
     {
@@ -50,8 +52,10 @@ internal sealed class CompilationManifest
             Arguments = CSharpCommandLineParser.Default.Parse(arguments, project, sdkDirectory: null, additionalReferenceDirectories: null),
             Sources = sources, References = Items(root, "References", project), Analyzers = Items(root, "Analyzers", project),
             AdditionalFiles = Items(root, "AdditionalFiles", project), AnalyzerConfigs = Items(root, "AnalyzerConfigs", project),
+            ValidateResourceKeys = (bool?)root.Attribute("ValidateResourceKeys") ?? false,
             Pages = Items(root, "Pages", project),
-            ContextPages = Items(root, "ContextPages", project)
+            ContextPages = Items(root, "ContextPages", project),
+            ReferencedResourcePages = Items(root, "ReferencedResourcePages", project)
         };
 
         void Add(string name, string prefix, bool warningList = false)

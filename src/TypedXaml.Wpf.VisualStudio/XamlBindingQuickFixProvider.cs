@@ -1,0 +1,443 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.ComponentModel.Composition;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
+using Microsoft.VisualStudio.Imaging.Interop;
+using Microsoft.VisualStudio.Language.Intellisense;
+using Microsoft.VisualStudio.LanguageServices;
+using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Shell.Interop;
+using Microsoft.VisualStudio.Text;
+using Microsoft.VisualStudio.Text.Editor;
+using Microsoft.VisualStudio.Text.Operations;
+using Microsoft.VisualStudio.Utilities;
+using XamlToCSharpGenerator.Compiler;
+using XamlToCSharpGenerator.Core.Configuration;
+using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.WPF.Binding;
+using XamlToCSharpGenerator.WPF.Framework;
+
+namespace TypedXaml.Wpf.VisualStudio;
+
+[Export(typeof(ISuggestedActionsSourceProvider))]
+[Name("Typed XAML binding migration")]
+[ContentType("XAML")]
+[SuggestedActionPriority(DefaultOrderings.Default)]
+internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvider
+{
+    private const string ActionLabel = "Convert to {tx:Bind}";
+    private const string Category = PredefinedSuggestedActionCategoryNames.CodeFix;
+    private readonly ITextDocumentFactoryService documents;
+    private readonly VisualStudioWorkspace workspace;
+    private readonly IServiceProvider services;
+    private readonly ITextBufferUndoManagerProvider undoManagers;
+    private readonly ISuggestedActionCategorySet actionCategories;
+
+    [ImportingConstructor]
+    public XamlBindingQuickFixProvider(ITextDocumentFactoryService documents, VisualStudioWorkspace workspace,
+        [Import(typeof(SVsServiceProvider))] IServiceProvider services, ITextBufferUndoManagerProvider undoManagers,
+        ISuggestedActionCategoryRegistryService categories)
+    {
+        this.documents = documents;
+        this.workspace = workspace;
+        this.services = services;
+        this.undoManagers = undoManagers;
+        actionCategories = categories.CreateSuggestedActionCategorySet(new[] { Category });
+    }
+
+    public ISuggestedActionsSource? CreateSuggestedActionsSource(ITextView textView, ITextBuffer textBuffer)
+        => textView is null || textBuffer is null ? null : new ActionSource(this, textView, textBuffer);
+
+    internal static bool HasCompleteFrameworkCoverage(IReadOnlyCollection<Project> contexts,
+        IReadOnlyCollection<string> owners)
+    {
+        if (owners.Count == 0 || contexts.Count < owners.Count) return false;
+        var byOwner = contexts.ToLookup(project => project.FilePath is { } path && Path.IsPathRooted(path)
+            ? Path.GetFullPath(path) : string.Empty, StringComparer.OrdinalIgnoreCase);
+        var expectedOwners = new HashSet<string>(owners, StringComparer.OrdinalIgnoreCase);
+        if (byOwner.Contains(string.Empty) || !expectedOwners.SetEquals(byOwner.Select(group => group.Key)))
+            return false;
+
+        foreach (var group in byOwner)
+        {
+            HashSet<string>? expectedFrameworks = null;
+            var loadedFrameworks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var context in group)
+            {
+                var global = context.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions;
+                if (!global.TryGetValue("build_property.TypedXamlDesignTimeTargetFramework", out var active) ||
+                    string.IsNullOrWhiteSpace(active) ||
+                    !global.TryGetValue("build_property.TypedXamlDesignTimeTargetFrameworks", out var declared))
+                    return false;
+
+                var current = active!.Trim();
+                var declaredFrameworks = string.IsNullOrWhiteSpace(declared)
+                    ? new[] { current }
+                    : declared!.Split(',').Select(framework => framework.Trim())
+                        .Where(framework => framework.Length != 0).ToArray();
+                var required = new HashSet<string>(declaredFrameworks, StringComparer.OrdinalIgnoreCase);
+                if (required.Count != declaredFrameworks.Length || !required.Contains(current) ||
+                    !loadedFrameworks.Add(current) ||
+                    expectedFrameworks is not null && !expectedFrameworks.SetEquals(required))
+                    return false;
+                expectedFrameworks = required;
+            }
+
+            if (expectedFrameworks is null || !expectedFrameworks.SetEquals(loadedFrameworks))
+                return false;
+        }
+
+        return true;
+    }
+
+    internal static async Task<WpfBindingMigrationQuickFix?> FindAgreedProjectFixAsync(
+        IReadOnlyCollection<Project> contexts, IReadOnlyCollection<string> owners,
+        string path, string text, TextSpan selection, CancellationToken token)
+    {
+        // Visual Studio can track XAML documents in a XAML-language workspace project
+        // with the same project path as the owning C# compilations.
+        var csharpContexts = contexts.Where(context => context.Language == LanguageNames.CSharp).ToArray();
+        if (!HasCompleteFrameworkCoverage(csharpContexts, owners)) return null;
+
+        WpfBindingMigrationQuickFix? agreed = null;
+        foreach (var context in csharpContexts)
+        {
+            token.ThrowIfCancellationRequested();
+            var candidate = await FindProjectFixAsync(context, path, text, selection, token).ConfigureAwait(false);
+            if (candidate is null || agreed is not null && !SameFix(agreed, candidate))
+                return null;
+            agreed = candidate;
+        }
+        return agreed;
+    }
+
+    internal static async Task<WpfBindingMigrationQuickFix?> FindProjectFixAsync(Project project, string path,
+        string text, TextSpan selection, CancellationToken token)
+    {
+        if (project.Language != LanguageNames.CSharp) return null;
+        var options = project.AnalyzerOptions;
+        var provider = options.AnalyzerConfigOptionsProvider;
+        var global = provider.GlobalOptions;
+        if (!IsTrue(global, "TypedXamlEnabled") || !IsTrue(global, "DesignTimeBuild") ||
+            !IsTrue(global, "SkipCompilerExecution") ||
+            !global.TryGetValue("build_property.TypedXamlBackend", out var backend) ||
+            !string.Equals(backend, "Native", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var matchingFiles = options.AdditionalFiles.Where(file => PathsEqual(file.Path, path)).ToArray();
+        if (matchingFiles.Length != 1) return null;
+        var metadata = provider.GetOptions(matchingFiles[0]);
+        if (!metadata.TryGetValue("build_metadata.AdditionalFiles.SourceItemGroup", out var itemGroup) ||
+            !metadata.TryGetValue("build_metadata.AdditionalFiles.TargetPath", out var targetPath) ||
+            string.IsNullOrWhiteSpace(targetPath))
+            return null;
+        var sourceItemGroup = itemGroup switch
+        {
+            "WxsgNativePage" or "TypedXamlMigrationPage" => "Page",
+            "WxsgNativeApplicationDefinition" or "TypedXamlMigrationApplicationDefinition" => "ApplicationDefinition",
+            _ => null
+        };
+        if (sourceItemGroup is null) return null;
+
+        var compilation = await project.GetCompilationAsync(token).ConfigureAwait(false);
+        if (compilation is null) return null;
+        var generatorOptions = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, provider,
+            options.AdditionalFiles, WpfFrameworkProfile.Instance, out var issues, token);
+        if (issues.Any(issue => issue.Severity == XamlSourceGenConfigurationIssueSeverity.Error))
+            return null;
+        var input = new XamlFileInput(path, targetPath!, sourceItemGroup, text);
+        return WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, token) ??
+            WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions, token);
+    }
+
+    private static bool IsTrue(AnalyzerConfigOptions options, string property)
+        => options.TryGetValue("build_property." + property, out var value) &&
+           bool.TryParse(value, out var enabled) && enabled;
+
+    private static bool PathsEqual(string? first, string second)
+        => !string.IsNullOrEmpty(first) && Path.IsPathRooted(first) &&
+           string.Equals(Path.GetFullPath(first), second, StringComparison.OrdinalIgnoreCase);
+
+    private static bool SameFix(WpfBindingMigrationQuickFix first, WpfBindingMigrationQuickFix second)
+        => first.AttributeSpan.Equals(second.AttributeSpan) && first.Edits.SequenceEqual(second.Edits) &&
+           string.Equals(first.SuggestedMember, second.SuggestedMember, StringComparison.Ordinal) &&
+           string.Equals(first.SourceSnapshot, second.SourceSnapshot, StringComparison.Ordinal);
+
+    private static string GetActionLabel(WpfBindingMigrationQuickFix fix)
+    {
+        if (fix.SuggestedMember is { } suggested)
+            return "Replace binding property with '" + suggested + "'";
+
+        return fix.Edits.Any(edit => edit.OldText.Length == 0 &&
+            edit.NewText.IndexOf(":Scope.DataType=", StringComparison.Ordinal) >= 0)
+            ? "Convert to {tx:Bind} and declare the runtime data type" : ActionLabel;
+    }
+
+    private sealed class Proposal
+    {
+        internal Proposal(Solution solution, string path, IReadOnlyCollection<string> owners,
+            SnapshotSpan selection, WpfBindingMigrationQuickFix fix)
+        {
+            Solution = solution;
+            Path = path;
+            Owners = owners.ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
+            Selection = selection;
+            Fix = fix;
+        }
+
+        internal Solution Solution { get; }
+        internal string Path { get; }
+        internal ImmutableHashSet<string> Owners { get; }
+        internal SnapshotSpan Selection { get; }
+        internal WpfBindingMigrationQuickFix Fix { get; }
+
+        internal bool HasSameOwnership(string path, IEnumerable<string> owners)
+            => string.Equals(Path, path, StringComparison.OrdinalIgnoreCase) && Owners.SetEquals(owners);
+    }
+
+    private sealed class ActionSource : IAsyncSuggestedActionsSource
+    {
+        private readonly XamlBindingQuickFixProvider provider;
+        private readonly ITextView view;
+        private readonly ITextBuffer buffer;
+        private int disposed;
+
+        internal ActionSource(XamlBindingQuickFixProvider provider, ITextView view, ITextBuffer buffer)
+        {
+            this.provider = provider;
+            this.view = view;
+            this.buffer = buffer;
+            buffer.Changed += OnBufferChanged;
+        }
+
+        public event EventHandler<EventArgs>? SuggestedActionsChanged;
+
+        public async Task<bool> HasSuggestedActionsAsync(ISuggestedActionCategorySet requestedActionCategories,
+            SnapshotSpan range, CancellationToken cancellationToken)
+            => AcceptsCategory(requestedActionCategories) &&
+               await GetProposalAsync(range, cancellationToken).ConfigureAwait(false) is not null;
+
+        public async Task<ISuggestedActionCategorySet?> GetSuggestedActionCategoriesAsync(
+            ISuggestedActionCategorySet requestedActionCategories, SnapshotSpan range,
+            CancellationToken cancellationToken)
+            => await HasSuggestedActionsAsync(requestedActionCategories, range, cancellationToken).ConfigureAwait(false)
+                ? provider.actionCategories : null;
+
+        public async Task GetSuggestedActionsAsync(ISuggestedActionCategorySet requestedActionCategories,
+            SnapshotSpan range, ImmutableArray<ISuggestedActionSetCollector> suggestedActionSetCollectors,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                if (suggestedActionSetCollectors.IsDefaultOrEmpty || !AcceptsCategory(requestedActionCategories))
+                    return;
+                var proposal = await GetProposalAsync(range, cancellationToken).ConfigureAwait(false);
+                if (proposal is not null)
+                    suggestedActionSetCollectors[0].Add(CreateActionSet(proposal));
+            }
+            finally
+            {
+                if (!suggestedActionSetCollectors.IsDefault)
+                    foreach (var collector in suggestedActionSetCollectors)
+                        collector.Complete();
+            }
+        }
+
+        public IEnumerable<SuggestedActionSet> GetSuggestedActions(ISuggestedActionCategorySet requestedActionCategories,
+            SnapshotSpan range, CancellationToken cancellationToken)
+            => Array.Empty<SuggestedActionSet>();
+
+        public bool TryGetTelemetryId(out Guid telemetryId)
+        {
+            telemetryId = Guid.Empty;
+            return false;
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) == 0)
+                buffer.Changed -= OnBufferChanged;
+        }
+
+        private static bool AcceptsCategory(ISuggestedActionCategorySet categories)
+            => categories.Contains(Category) || categories.Contains(PredefinedSuggestedActionCategoryNames.Any);
+
+        private bool IsCurrent(ITextSnapshot snapshot)
+            => Volatile.Read(ref disposed) == 0 && ReferenceEquals(snapshot, buffer.CurrentSnapshot);
+
+        private void OnBufferChanged(object sender, TextContentChangedEventArgs e)
+            => SuggestedActionsChanged?.Invoke(this, EventArgs.Empty);
+
+        private SuggestedActionSet CreateActionSet(Proposal proposal)
+            => new(Category, new[] { new MigrationAction(this, proposal) }, title: null,
+                priority: SuggestedActionSetPriority.Medium,
+                applicableToSpan: new Span(proposal.Fix.AttributeSpan.Start, proposal.Fix.AttributeSpan.Length));
+
+        private (string Path, IReadOnlyCollection<string> Owners)? GetOwnership(ITextSnapshot snapshot)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (!IsCurrent(snapshot) || view.IsClosed ||
+                !provider.documents.TryGetTextDocument(buffer, out var document) ||
+                !string.Equals(Path.GetExtension(document.FilePath), ".xaml", StringComparison.OrdinalIgnoreCase) ||
+                provider.services.GetService(typeof(SVsSolution)) is not IVsSolution vsSolution)
+                return null;
+
+            var path = Path.GetFullPath(document.FilePath);
+            var owners = XamlProjectOwnership.FindOwners(vsSolution, path);
+            return owners is null || owners.Count == 0 ? null : (path, owners);
+        }
+
+        private SnapshotSpan? GetRequestedSelection(SnapshotSpan range)
+        {
+            if (range.IsEmpty) return range;
+
+            // The Quick Actions broker uses the caret's line when no explicit span is requested.
+            var caret = view.Caret.Position;
+            var line = caret.BufferPosition.GetContainingLine().Extent;
+            var subjectLine = view.BufferGraph.MapDownToSnapshot(line, SpanTrackingMode.EdgeExclusive, range.Snapshot);
+            if (!subjectLine.Any(span => span == range)) return range;
+            if (subjectLine.Count != 1) return null;
+
+            if (view.Selection.IsEmpty)
+            {
+                var point = caret.Point.GetPoint(range.Snapshot, caret.Affinity);
+                return point is { } position && position >= range.Start && position <= range.End
+                    ? new SnapshotSpan(position, 0) : null;
+            }
+
+            if (view.Selection.Mode != TextSelectionMode.Stream) return null;
+            var selection = view.Selection.StreamSelectionSpan.SnapshotSpan;
+            var subjectSelection = view.BufferGraph.MapDownToSnapshot(selection, SpanTrackingMode.EdgeExclusive, range.Snapshot);
+            return subjectSelection.Count == 1 && range.Contains(subjectSelection[0]) ? subjectSelection[0] : null;
+        }
+
+        private async Task<Proposal?> GetProposalAsync(SnapshotSpan range, CancellationToken token, bool useEditorSelection = true)
+        {
+            if (!IsCurrent(range.Snapshot)) return null;
+            try
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                if (GetOwnership(range.Snapshot) is not { } ownership) return null;
+                var selection = useEditorSelection ? GetRequestedSelection(range) : range;
+                if (selection is not { } selected) return null;
+
+                var (path, owners) = ownership;
+                var solution = provider.workspace.CurrentSolution;
+                var contexts = solution.Projects.Where(project => project.FilePath is { } filePath &&
+                    owners.Any(owner => PathsEqual(filePath, owner))).ToArray();
+                var fix = await Task.Run(() => FindAgreedProjectFixAsync(contexts, owners, path,
+                    selected.Snapshot.GetText(), new TextSpan(selected.Start.Position, selected.Length), token), token)
+                    .ConfigureAwait(false);
+
+                if (fix is null || !IsCurrent(range.Snapshot) ||
+                    !ReferenceEquals(solution, provider.workspace.CurrentSolution))
+                    return null;
+                return new Proposal(solution, path, owners, selected, fix);
+            }
+            catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or
+                ArgumentException or InvalidOperationException)
+            {
+                token.ThrowIfCancellationRequested();
+                Trace.TraceWarning("Typed XAML quick fix could not analyze the active view: {0}", error.Message);
+                return null;
+            }
+        }
+
+        private async Task ApplyAsync(Proposal offered, CancellationToken token)
+        {
+            // Recheck the owning compilations using the selection captured when the action was offered.
+            var range = offered.Selection;
+            var proposal = await GetProposalAsync(range, token, useEditorSelection: false).ConfigureAwait(false);
+            if (proposal is null || !offered.HasSameOwnership(proposal.Path, proposal.Owners) ||
+                !SameFix(offered.Fix, proposal.Fix))
+                return;
+
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+            try
+            {
+                if (GetOwnership(range.Snapshot) is not { } ownership ||
+                    !proposal.HasSameOwnership(ownership.Path, ownership.Owners) ||
+                    !IsCurrent(range.Snapshot) || view.IsClosed || !buffer.CheckEditAccess() ||
+                    buffer.EditInProgress || !ReferenceEquals(proposal.Solution, provider.workspace.CurrentSolution))
+                    return;
+
+                var history = provider.undoManagers.GetTextBufferUndoManager(buffer).TextBufferUndoHistory;
+                ApplyEdits(buffer, range.Snapshot, history, proposal.Fix, token);
+            }
+            catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or
+                ArgumentException or InvalidOperationException)
+            {
+                token.ThrowIfCancellationRequested();
+                Trace.TraceWarning("Typed XAML quick fix could not apply to the active view: {0}", error.Message);
+            }
+        }
+
+        private sealed class MigrationAction : ISuggestedAction
+        {
+            private readonly ActionSource source;
+            private readonly Proposal offered;
+
+            internal MigrationAction(ActionSource source, Proposal offered)
+            {
+                this.source = source;
+                this.offered = offered;
+            }
+
+            public string DisplayText => GetActionLabel(offered.Fix);
+            public string? InputGestureText => null;
+            public string? IconAutomationText => null;
+            public ImageMoniker IconMoniker => default;
+            public bool HasActionSets => false;
+            public bool HasPreview => false;
+
+            public Task<IEnumerable<SuggestedActionSet>?> GetActionSetsAsync(CancellationToken cancellationToken)
+                => Task.FromResult<IEnumerable<SuggestedActionSet>?>(null);
+
+            public Task<object?> GetPreviewAsync(CancellationToken cancellationToken) => Task.FromResult<object?>(null);
+
+            public void Invoke(CancellationToken cancellationToken)
+                => ThreadHelper.JoinableTaskFactory.Run(() => source.ApplyAsync(offered, cancellationToken));
+
+            public bool TryGetTelemetryId(out Guid telemetryId)
+            {
+                telemetryId = Guid.Empty;
+                return false;
+            }
+
+            public void Dispose() { }
+        }
+    }
+
+    internal static bool ApplyEdits(ITextBuffer buffer, ITextSnapshot snapshot, ITextUndoHistory history,
+        WpfBindingMigrationQuickFix fix, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!ReferenceEquals(snapshot, buffer.CurrentSnapshot) ||
+            !string.Equals(snapshot.GetText(), fix.SourceSnapshot, StringComparison.Ordinal))
+            return false;
+
+        using var transaction = history.CreateTransaction(GetActionLabel(fix));
+        using var edit = buffer.CreateEdit();
+        if (!ReferenceEquals(edit.Snapshot, snapshot)) return false;
+        foreach (var replacement in fix.Edits.OrderBy(replacement => replacement.Start))
+        {
+            if (!edit.Replace(replacement.Start, replacement.OldText.Length, replacement.NewText))
+                return false;
+        }
+
+        token.ThrowIfCancellationRequested();
+        var updated = edit.Apply();
+        if (edit.Canceled || ReferenceEquals(updated, snapshot)) return false;
+        transaction.Complete();
+        return true;
+    }
+}

@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\..\XamlToCSharpGenerator.Consumer.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RollForward>LatestMajor</RollForward>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>dotnet-typed-xaml</ToolCommandName>
+    <PackageId>TypedXaml.Wpf.Tool</PackageId>
+    <Version Condition="'$(Version)' == ''">$(WxsgReleaseVersion)</Version>
+    <Authors>rosapanter98</Authors>
+    <Description>Analyze existing WPF bindings with Typed XAML.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/rosapanter98/typed-xaml-wpf</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/rosapanter98/typed-xaml-wpf</RepositoryUrl>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XamlToCSharpGenerator.Generator.WPF\XamlToCSharpGenerator.Generator.WPF.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="TypedXamlAnalyzerOutput" PrivateAssets="all" />
+    <PackageReference Include="System.Text.Json" Version="$(XamlToCSharpGeneratorJsonVersion)" PrivateAssets="all"
+                      ExcludeAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="System.Text.Encodings.Web" Version="8.0.0" PrivateAssets="all"
+                      ExcludeAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="8.0.0" PrivateAssets="all"
+                      ExcludeAssets="all" GeneratePathProperty="true" />
+    <None Update="Analyze.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativePublicationStore.cs" Link="NativePublicationStore.cs" />
+    <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativeXamlSourceMap.cs" Link="NativeXamlSourceMap.cs" />
+    <None Update="Eject.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- These files are loaded by the app's compiler. They are separate from the tool's runtime references. -->
+  <Target Name="CollectTypedXamlMigrationPayload"
+          BeforeTargets="_GetCopyToOutputDirectoryItemsFromThisProject;GetCopyToPublishDirectoryItems"
+          DependsOnTargets="ResolveProjectReferences">
+    <PropertyGroup>
+      <_TypedXamlAnalyzerDirectory>@(TypedXamlAnalyzerOutput->'%(RootDir)%(Directory)')</_TypedXamlAnalyzerDirectory>
+    </PropertyGroup>
+    <Error Condition="'$(_TypedXamlAnalyzerDirectory)' == ''" Text="The Typed XAML analyzer project did not report an output path." />
+    <ItemGroup>
+      <_TypedXamlMigrationPayload Include="$(_TypedXamlAnalyzerDirectory)XamlToCSharpGenerator.*.dll;
+                                           $(PkgSystem_Text_Json)/lib/netstandard2.0/System.Text.Json.dll;
+                                           $(PkgSystem_Text_Encodings_Web)/lib/netstandard2.0/System.Text.Encodings.Web.dll;
+                                           $(PkgMicrosoft_Bcl_AsyncInterfaces)/lib/netstandard2.0/Microsoft.Bcl.AsyncInterfaces.dll" />
+      <ContentWithTargetPath Include="@(_TypedXamlMigrationPayload)">
+        <TargetPath>analyzers/%(_TypedXamlMigrationPayload.Filename)%(_TypedXamlMigrationPayload.Extension)</TargetPath>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ContentWithTargetPath>
+    </ItemGroup>
+  </Target>
+</Project>

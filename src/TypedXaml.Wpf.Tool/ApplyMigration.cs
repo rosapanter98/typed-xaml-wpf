@@ -1,0 +1,311 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Xml;
+
+namespace TypedXaml.Wpf.Tool;
+
+internal static partial class Program
+{
+    private sealed record TextEdit(int Start, string OldText, string NewText);
+    private sealed record EditPlan(string SourceHash, IReadOnlyList<TextEdit> Edits);
+    private sealed record FileMigration(int Bindings, EditPlan Plan);
+    private sealed record PreparedMigration(string File, byte[]? Original, byte[] Updated);
+    private sealed record MigrationStage(PreparedMigration Source, string Replacement, string Backup, string Displaced)
+    {
+        public bool Created { get; set; }
+    }
+    private sealed record SourceDocument(byte[] Bytes, string Text, Encoding Encoding, byte[] Preamble)
+    {
+        public byte[] Encode(string text)
+        {
+            var encoded = Encoding.GetBytes(text);
+            if (Preamble.Length == 0) return encoded;
+            return [.. Preamble, .. encoded];
+        }
+    }
+
+    private static async Task MigrateAsync(string entryPoint, MigrationAnalysis analysis, bool apply, CancellationToken token)
+    {
+        var root = Path.GetDirectoryName(entryPoint)!;
+        var scansByFile = analysis.Reports.SelectMany(scan => scan.Files.Select(file => (file, scan)))
+            .ToLookup(item => item.file, item => item.scan, StringComparer.OrdinalIgnoreCase);
+        var knownOwners = analysis.KnownSources.ToLookup(source => source.File, StringComparer.OrdinalIgnoreCase);
+        var findingsByLocation = analysis.Reports.SelectMany(scan => scan.Findings.Select(finding => (scan, finding)))
+            .Where(item => item.finding.Plan is not null)
+            .ToLookup(item => item.finding.File, StringComparer.OrdinalIgnoreCase);
+        var migrations = new List<PreparedMigration>();
+        var bindingCount = 0;
+        foreach (var fileFindings in findingsByLocation.OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            token.ThrowIfCancellationRequested();
+            var file = fileFindings.Key;
+            var relative = Path.GetRelativePath(root, file);
+            if (Path.IsPathRooted(relative) || relative.StartsWith(@"..\", StringComparison.Ordinal) ||
+                relative == ".." || !Path.GetExtension(file).Equals(".xaml", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine($"Skipping {file} because it is outside the XAML entry point directory.");
+                continue;
+            }
+
+            var coveringScans = scansByFile[file];
+            if (knownOwners[file].Any(owner => !coveringScans.Any(scan =>
+                string.Equals(scan.Project, owner.Project, StringComparison.OrdinalIgnoreCase) &&
+                (owner.Framework.Length == 0 || scan.Framework == owner.Framework))))
+            {
+                Console.WriteLine($"Skipping {relative} because an evaluated WPF project or framework that includes it was not scanned.");
+                continue;
+            }
+
+            var variants = fileFindings.ToLookup(item => item.scan, item => item.finding.Plan!);
+            var chosen = MergePlans(variants.First());
+            if (coveringScans.Any(scan => !AgreeWith(chosen, variants[scan])))
+            {
+                Console.WriteLine($"Skipping {relative} because project or target framework scans disagree on its edits.");
+                continue;
+            }
+
+            migrations.Add(PrepareMigration(file, chosen.Plan));
+            bindingCount += chosen.Bindings;
+            Console.WriteLine($"{relative} — {chosen.Bindings} binding(s) to convert.");
+            if (!apply)
+                foreach (var edit in chosen.Plan.Edits.Reverse())
+                {
+                    var replacement = FormatPreview(edit.NewText);
+                    Console.WriteLine(edit.OldText.Length == 0
+                        ? $"  Add {replacement}"
+                        : $"  {FormatPreview(edit.OldText)} → {replacement}");
+                }
+        }
+
+        if (apply)
+            await ApplyMigrationsAsync(migrations, token);
+        var status = apply ? "Converted" : "Would convert";
+        Console.WriteLine($"{status} {bindingCount} binding(s) in {migrations.Count} XAML file(s).");
+        if (!apply && migrations.Count > 0)
+            Console.WriteLine("Review the source types and use migrate --apply to write these changes.");
+    }
+
+    private static string FormatPreview(string text) => text.Trim().Replace("\r", "\\r").Replace("\n", "\\n");
+
+    private static bool AgreeWith(FileMigration chosen, IEnumerable<EditPlan> plans)
+    {
+        var candidates = plans.ToArray();
+        if (candidates.Length != chosen.Bindings ||
+            candidates.Any(candidate => candidate.SourceHash != chosen.Plan.SourceHash))
+            return false;
+        return MergePlans(candidates).Plan.Edits.SequenceEqual(chosen.Plan.Edits);
+    }
+
+    private static FileMigration MergePlans(IEnumerable<EditPlan> plans)
+    {
+        var candidates = plans.ToArray();
+        var hash = candidates[0].SourceHash;
+        if (candidates.Any(candidate => candidate.SourceHash != hash))
+            throw new InvalidDataException("Bindings in the same XAML scan refer to different source snapshots.");
+        var edits = candidates.SelectMany(candidate => candidate.Edits).Distinct()
+            .OrderByDescending(edit => edit.Start)
+            .ThenByDescending(edit => edit.OldText.Length)
+            .ThenBy(edit => edit.NewText, StringComparer.Ordinal)
+            .ToArray();
+        return new FileMigration(candidates.Length, new EditPlan(hash, edits));
+    }
+
+    private static PreparedMigration PrepareMigration(string file, EditPlan plan)
+    {
+        var input = ReadSourceDocument(file);
+        var source = input.Text;
+        if (Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))) != plan.SourceHash)
+            throw new IOException($"{file} changed during analysis. Run the migration again.");
+
+        var result = new StringBuilder(source);
+        var nextEdit = source.Length;
+        var previousStart = -1;
+        foreach (var edit in plan.Edits)
+        {
+            if (edit.Start > nextEdit || edit.Start == previousStart || edit.OldText.Length > nextEdit - edit.Start ||
+                !source.AsSpan(edit.Start, edit.OldText.Length).SequenceEqual(edit.OldText))
+                throw new InvalidDataException($"The migration plan has conflicting or stale edits in {file}.");
+            result.Remove(edit.Start, edit.OldText.Length).Insert(edit.Start, edit.NewText);
+            nextEdit = edit.Start;
+            previousStart = edit.Start;
+        }
+
+        var updated = result.ToString();
+        using (var xml = XmlReader.Create(new StringReader(updated),
+            new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
+        {
+            while (xml.Read()) { }
+        }
+        return new PreparedMigration(file, input.Bytes, input.Encode(updated));
+    }
+
+    private static SourceDocument ReadSourceDocument(string file)
+    {
+        EnsureOrdinaryFile(file);
+        var bytes = File.ReadAllBytes(file);
+        using var reader = new StreamReader(new MemoryStream(bytes, writable: false),
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
+            detectEncodingFromByteOrderMarks: true);
+        var text = reader.ReadToEnd();
+        var encoding = reader.CurrentEncoding;
+        var preamble = encoding.GetPreamble();
+        var document = new SourceDocument(bytes, text, encoding, bytes.AsSpan().StartsWith(preamble) ? preamble : []);
+        if (!document.Encode(text).AsSpan().SequenceEqual(bytes))
+            throw new InvalidDataException($"The encoding of {file} does not round-trip through the source reader.");
+        return document;
+    }
+
+    private static void EnsureOrdinaryFile(string file)
+    {
+        var entry = new FileInfo(file);
+        if (!entry.Exists || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException($"Expected an ordinary file: {file}.");
+        EnsureOrdinaryDirectory(entry.Directory!);
+    }
+
+    private static void EnsureOrdinaryDirectory(DirectoryInfo directory)
+    {
+        for (var entry = directory; entry is not null; entry = entry.Parent)
+            if (!entry.Exists || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException($"Expected an ordinary parent directory: {entry.FullName}.");
+    }
+
+    private static async Task ApplyMigrationsAsync(IReadOnlyList<PreparedMigration> migrations, CancellationToken token,
+        Func<CancellationToken, Task>? verify = null)
+    {
+        var stages = new List<MigrationStage>(migrations.Count);
+        var completed = false;
+        try
+        {
+            foreach (var source in migrations)
+            {
+                token.ThrowIfCancellationRequested();
+                CheckCurrent(source);
+                var prefix = Path.Combine(Path.GetDirectoryName(source.File)!, ".typed-xaml-" + Guid.NewGuid().ToString("N"));
+                var stage = new MigrationStage(source, prefix + ".tmp", prefix + ".backup", prefix + ".displaced");
+                using var stream = new FileStream(stage.Replacement, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                stages.Add(stage);
+                stream.Write(source.Updated);
+            }
+            foreach (var stage in stages)
+            {
+                token.ThrowIfCancellationRequested();
+                CheckCurrent(stage.Source);
+                try
+                {
+                    if (stage.Source.Original is null)
+                    {
+                        File.Move(stage.Replacement, stage.Source.File);
+                        stage.Created = true;
+                        continue;
+                    }
+                    File.Replace(stage.Replacement, stage.Source.File, stage.Backup);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    throw new IOException($"Could not write migrated XAML {stage.Source.File}. {error.Message}", error);
+                }
+                if (!File.ReadAllBytes(stage.Backup).AsSpan().SequenceEqual(stage.Source.Original))
+                    throw new IOException($"{stage.Source.File} changed during migration. Run the migration again.");
+            }
+            if (verify is not null)
+                await verify(token);
+            foreach (var stage in stages)
+            {
+                token.ThrowIfCancellationRequested();
+                EnsureOrdinaryFile(stage.Source.File);
+                if (!File.ReadAllBytes(stage.Source.File).AsSpan().SequenceEqual(stage.Source.Updated))
+                    throw new IOException($"{stage.Source.File} changed before the transaction completed.");
+            }
+            completed = true;
+        }
+        catch (Exception failure)
+        {
+            var recoveryFailures = new List<string>();
+            for (var index = stages.Count - 1; index >= 0; index--)
+            {
+                var stage = stages[index];
+                if (!stage.Created && !File.Exists(stage.Backup)) continue;
+                try
+                {
+                    if (stage.Created)
+                    {
+                        RemoveCreatedFile(stage);
+                        continue;
+                    }
+                    if (!File.Exists(stage.Source.File))
+                    {
+                        File.Move(stage.Backup, stage.Source.File);
+                        continue;
+                    }
+
+                    EnsureOrdinaryFile(stage.Source.File);
+                    if (!File.ReadAllBytes(stage.Source.File).AsSpan().SequenceEqual(stage.Source.Updated))
+                        throw new IOException("The destination changed before it could be restored.");
+                    File.Replace(stage.Backup, stage.Source.File, stage.Displaced);
+                    if (File.ReadAllBytes(stage.Displaced).AsSpan().SequenceEqual(stage.Source.Updated))
+                        RemoveTemporaryFile(stage.Displaced);
+                    else
+                        recoveryFailures.Add($"{stage.Displaced}: The destination changed during rollback. This file contains those edits.");
+                }
+                catch (Exception recoveryFailure) when (recoveryFailure is IOException or UnauthorizedAccessException)
+                {
+                    var saved = File.Exists(stage.Displaced) ? stage.Displaced :
+                        stage.Created ? stage.Source.File : stage.Backup;
+                    recoveryFailures.Add($"{saved}: {recoveryFailure.Message}");
+                }
+            }
+
+            if (recoveryFailures.Count > 0)
+                throw new IOException(failure.Message + " Review the retained backups: " +
+                    string.Join("; ", recoveryFailures), failure);
+            throw;
+        }
+        finally
+        {
+            foreach (var stage in stages)
+            {
+                RemoveTemporaryFile(stage.Replacement);
+                if (completed) RemoveTemporaryFile(stage.Backup);
+            }
+        }
+    }
+
+    private static void RemoveCreatedFile(MigrationStage stage)
+    {
+        if (!File.Exists(stage.Source.File)) return;
+        EnsureOrdinaryFile(stage.Source.File);
+        if (!File.ReadAllBytes(stage.Source.File).AsSpan().SequenceEqual(stage.Source.Updated))
+            throw new IOException("The generated file changed and was retained.");
+        File.Move(stage.Source.File, stage.Displaced);
+        if (!File.ReadAllBytes(stage.Displaced).AsSpan().SequenceEqual(stage.Source.Updated))
+        {
+            File.Move(stage.Displaced, stage.Source.File);
+            throw new IOException("The generated file changed during rollback and was retained.");
+        }
+        File.Delete(stage.Displaced);
+    }
+
+    private static void CheckCurrent(PreparedMigration source)
+    {
+        if (source.Original is null)
+        {
+            EnsureOrdinaryDirectory(new FileInfo(source.File).Directory!);
+            if (File.Exists(source.File) || Directory.Exists(source.File))
+                throw new IOException($"An existing file or folder blocks the generated source {source.File}.");
+            return;
+        }
+        EnsureOrdinaryFile(source.File);
+        if (!File.ReadAllBytes(source.File).AsSpan().SequenceEqual(source.Original))
+            throw new IOException($"{source.File} changed during migration. Run the migration again.");
+    }
+
+    private static void RemoveTemporaryFile(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"Could not remove the migration temporary file {path}. {error.Message}");
+        }
+    }
+}

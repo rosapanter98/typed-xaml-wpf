@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>Wxsg.SolutionResources.SharedControlsLib</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SharedThemesLib/SharedThemesLib.csproj" />
+  </ItemGroup>
+</Project>

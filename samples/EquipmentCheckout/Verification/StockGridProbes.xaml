@@ -7,6 +7,9 @@
   <DataGrid.Resources>
     <local:CheckoutSummaryConverter x:Key="GridSummaryConverter" />
     <local:TemplateCaptureConverter x:Key="GridCaptureConverter" />
+    <DataTemplate x:Key="RecycledCellEditor">
+      <TextBox Text="{Binding Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnNotifyDataErrors=True}" />
+    </DataTemplate>
   </DataGrid.Resources>
   <DataGrid.RowDetailsTemplate>
     <DataTemplate>

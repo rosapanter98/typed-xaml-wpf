@@ -185,7 +185,7 @@ public class NativeEventReceiverTests
     public void FailedPreparation_DiscardsAlreadyCollectedEventEvidence()
     {
         var fixture = NativeTestSchema.Prepare("<Button Click=\"Missing\" IsEnabled=\"{wx:Bind MissingProperty}\" />");
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Empty(fixture.Result.EventReceivers);
         Assert.False(fixture.Result.EventReceivers.IsDefault);
     }

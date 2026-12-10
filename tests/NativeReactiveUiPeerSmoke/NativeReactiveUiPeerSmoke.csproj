@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlBackend>Native</TypedXamlBackend>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="$(WxsgPackageId)" Version="[$(WxsgPackageVersion)]" PrivateAssets="all" />
+    <PackageReference Include="ReactiveUI" Version="[26.0.1]" />
+    <PackageReference Include="ReactiveUI.SourceGenerators" Version="[4.2.0]" PrivateAssets="all" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="[8.4.2]" />
+    <Analyzer Include="$(NativePeerSmokeAnalyzer)" Condition="'$(NativePeerSmokeAnalyzer)' != ''" />
+  </ItemGroup>
+  <Target Name="RecordCscDiagnostics" BeforeTargets="CoreCompile"
+          Condition="'$(NativePeerSmokeRoot)' != '' and '$(SkipCompilerExecution)' != 'true'">
+    <PropertyGroup>
+      <ErrorLog>$(NativePeerSmokeRoot)/$(MSBuildProjectName).sarif,version=2.1</ErrorLog>
+    </PropertyGroup>
+  </Target>
+  <Target Name="RecordTemporaryCompilation" AfterTargets="CoreCompile"
+          Condition="'$(NativePeerSmokeRoot)' != '' and '$(_TargetAssemblyProjectName)' != '' and
+                     '$(SkipCompilerExecution)' != 'true'">
+    <WriteLinesToFile File="$(NativePeerSmokeRoot)/temporary-compile.txt" Lines="$(MSBuildProjectName)" />
+  </Target>
+  <Target Name="RecordNativePreparation" AfterTargets="_WxsgPrepareNativeXamlCSharp"
+          Condition="'$(NativePeerSmokeRoot)' != '' and '$(_WxsgNativeResolvedCompilerAssembly)' != ''">
+    <WriteLinesToFile File="$(NativePeerSmokeRoot)/native-prepare.txt"
+                      Lines="$(MSBuildProjectName)|$(_WxsgNativePreparationSkipped)|$(_WxsgNativeResolvedDotNetHost)|$(_WxsgNativeResolvedCompilerAssembly)" />
+  </Target>
+</Project>

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -14,7 +15,7 @@ internal sealed class NativePreparationTimings
     private readonly DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
     private readonly List<PhaseTiming> phases = [];
     private readonly List<PhaseTiming> generators = [];
-    private readonly List<PhaseTiming> bindingSteps = [];
+    private readonly ConcurrentQueue<PhaseTiming> bindingSteps = new();
     private string phase = "managed-entry";
     private double phaseStart;
     private string? reportPath;
@@ -72,7 +73,7 @@ internal sealed class NativePreparationTimings
                 GeneratorDriverMilliseconds = generatorDriverMilliseconds,
                 Generators = generators,
                 BindingSteps = bindingSteps,
-                Scope = "Managed preparation elapsed time. Generator times are nested under run-peer-generators; binding steps are nested under prepare-and-validate-bindings. Both include lazy semantic work. Process startup and MSBuild task checks are outside this report."
+                Scope = "Managed preparation elapsed time. Generator times are nested under run-peer-generators; binding steps are nested under prepare-and-validate-bindings. Binding steps can overlap. Both include lazy semantic work. Process startup and MSBuild task checks are outside this report."
             };
             var json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
             Directory.CreateDirectory(Path.GetDirectoryName(reportPath)!);
@@ -105,7 +106,7 @@ internal sealed class NativePreparationTimings
     {
         private readonly long started = Stopwatch.GetTimestamp();
 
-        public void Dispose() => owner.bindingSteps.Add(new(name, Stopwatch.GetElapsedTime(started).TotalMilliseconds));
+        public void Dispose() => owner.bindingSteps.Enqueue(new(name, Stopwatch.GetElapsedTime(started).TotalMilliseconds));
     }
 
     private sealed record PhaseTiming(string Name, double Milliseconds);

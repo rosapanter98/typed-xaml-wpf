@@ -1,12 +1,25 @@
 # Typed XAML for WPF
 
-Add typed bindings, C# expressions, and visibility helpers to WPF XAML.
-Typed XAML checks property paths and expression types at build time. With
-the Native backend, WPF compiles and loads your views, styles, and resources.
+[![Windows CI](https://github.com/rosapanter98/typed-xaml-wpf/actions/workflows/windows-ci.yml/badge.svg?branch=main)](https://github.com/rosapanter98/typed-xaml-wpf/actions/workflows/windows-ci.yml)
+[![NuGet version](https://img.shields.io/nuget/v/TypedXaml.Wpf)](https://www.nuget.org/packages/TypedXaml.Wpf)
+[![NuGet downloads](https://img.shields.io/nuget/dt/TypedXaml.Wpf)](https://www.nuget.org/packages/TypedXaml.Wpf)
+
+Typed XAML brings x:Bind-style compiled bindings, inline C# expressions, and
+visibility helpers to WPF. It checks property paths and expression types at build
+time. With the Native backend, WPF compiles and loads the views, styles, and
+resources.
 
 ## Try the checkout demo
 
-Both editors run the same equipment loan workflow with a shared ViewModel and MySQL database.
+Both editors run the same equipment loan workflow with a shared ViewModel.
+The demo uses SQLite by default and supports an optional MySQL connection.
+From a clone on Windows with the .NET 11 SDK installed, run the sample with
+the published package.
+
+~~~powershell
+Set-Location samples/EquipmentCheckout
+dotnet run
+~~~
 
 [Build and run the demo](https://github.com/rosapanter98/typed-xaml-wpf/tree/main/samples/EquipmentCheckout) ·
 [Stock WPF XAML](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/StockEditor.xaml) ·
@@ -28,7 +41,8 @@ You can start with one page and keep your WPF bindings, converters, and
 
 ## Quickstart
 
-Use Windows with the .NET 10.0.4xx or .NET 11 SDK. The Native backend was
+This quickstart uses the published 0.1.0 package. Use Windows with the .NET
+10.0.4xx or .NET 11 SDK. The Native backend was
 tested with `net8.0-windows`, `net9.0-windows`, `net10.0-windows`, and `net11.0-windows`.
 Your app can target .NET 8 while building with the newer SDK. NuGet reports
 no framework assets because the package ships build tooling and analyzers.
@@ -124,8 +138,58 @@ package, replace the original reference with `TypedXaml.Wpf`.
 
 [More XAML examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
 [Contributor guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md) ·
-[SourceGen compatibility](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SourceGen.md)
+[WPF feature coverage](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/WpfCompatibility.md) ·
+[Migration and package-free ejection](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md) ·
+[SourceGen compatibility](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SourceGen.md) ·
+[Compare WPF binding libraries](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingComparison.md)
+
+[Build the local examples gallery](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#build-and-publish-the-documentation-site) to compare stock WPF with the 0.2 development build.
+
+## Releases and compatibility
+
+The quickstart above targets the published 0.1.0 package. The 0.2 development
+build uses `urn:typed-xaml`, the `TypedXaml*` MSBuild settings, and `TX*`
+diagnostics. It defaults to Native and discovers typed pages from their markup.
+See the [0.2 development guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#try-the-02-development-build)
+for installation and the SDK and IDE test coverage. The
+[0.2 one-view quickstart](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#start-with-one-typed-view)
+shows the new setup with the .NET 8 SDK.
+
+The 0.x series may change these contracts. Starting with 1.0, patch and minor
+releases preserve the documented XAML syntax, MSBuild settings, diagnostic IDs,
+and build host requirements for valid projects. Compatibility-breaking changes
+require a new major version and migration notes.
+[Changelog](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/CHANGELOG.md).
+
+## Performance measurements
+
+The build benchmark used `0.2.0-alpha.82` on one Windows x64 workstation.
+Both build variants target `net8.0-windows` with SDK 10.0.405. Each view has
+two one-way bindings and a local control that exercises WPF's second markup
+pass. The table reports median elapsed seconds from three Release runs per case.
+Restore and MSBuild Clean run outside the timer. The edit changes one literal
+`Tag` attribute, and the no-op build runs again without a source change.
+
+| Views | Clean, stock / Native | One XAML edit, stock / Native | No-op, stock / Native |
+| ---: | ---: | ---: | ---: |
+| 10 | 2.39 / 4.05 | 2.30 / 3.88 | 0.49 / 0.58 |
+| 100 | 2.81 / 6.13 | 2.80 / 5.09 | 0.51 / 0.66 |
+| 500 | 4.26 / 14.75 | 4.26 / 9.53 | 0.54 / 0.98 |
+
+The detached DataGrid benchmark used `0.2.0-alpha.82`, SDK 10.0.405, and
+.NET 8.0.34. Each grid held 10,000 source rows. All runs had 24 realized rows
+at the final scroll position. The table reports median milliseconds from
+seven measured pairs after three alternating warm-up pairs.
+
+| DataGrid workload | Stock WPF | Typed XAML |
+| --- | ---: | ---: |
+| Scroll to 100 positions and check the bound cell values | 277.67 | 266.92 |
+| Increment 10,000 source values and settle the realized bindings | 0.70 | 0.68 |
+
+Scroll samples ranged from 265.81 to 283.73 ms for stock WPF and 262.91 to
+278.85 ms for Typed XAML. The fixture measures layout, virtualization, and
+binding updates together. [Reproduce the benchmarks](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#benchmark-wpf-builds).
 
 Based on [LeXtudio WXSG](https://github.com/lextudio/wxsg) and the
-[shared XAML compiler](https://github.com/rosapanter98/XamlToCSharpGenerator/tree/wxsg-support).
+[shared XAML compiler](https://github.com/rosapanter98/XamlToCSharpGenerator/tree/typed-xaml-support).
 [MIT license](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/LICENSE).

@@ -14,6 +14,11 @@ foreach ($path in @($VerificationRoot,$OutputRoot)) {
 $VerificationRoot = (Resolve-Path -LiteralPath $VerificationRoot).Path
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot).TrimEnd('\','/')
 if (Test-Path -LiteralPath $OutputRoot) { throw 'Use a fresh OutputRoot.' }
+for ($directory = [IO.DirectoryInfo]::new((Split-Path -Parent $OutputRoot)); $null -ne $directory; $directory = $directory.Parent) {
+    if ($directory.Exists -and ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "The output directory has a reparse-point ancestor: $($directory.FullName)"
+    }
+}
 if ($OutputRoot.StartsWith($VerificationRoot.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar,
         [StringComparison]::OrdinalIgnoreCase)) { throw 'OutputRoot must be separate from VerificationRoot.' }
 $verified = Get-Content -LiteralPath (Join-Path $VerificationRoot 'result.json') -Raw | ConvertFrom-Json
@@ -31,7 +36,9 @@ foreach ($path in @($archive,$packages,$config,$feed)) {
     if (-not $path.StartsWith($VerificationRoot.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar,
             [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $path)) { throw 'Verified inputs must belong to VerificationRoot.' }
 }
-$cached = Join-Path $packages "$packageId/$($version.ToLowerInvariant())/$packageId.$($version.ToLowerInvariant()).nupkg"
+$cacheId = $packageId.ToLowerInvariant()
+$cacheVersion = $version.ToLowerInvariant()
+$cached = Join-Path $packages "$cacheId/$cacheVersion/$cacheId.$cacheVersion.nupkg"
 foreach ($path in @($archive,$cached)) {
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $verified.PackageSHA256) { throw 'Exact verified archive required.' }
 }
@@ -65,11 +72,17 @@ function Assert-Same($Before,$After,[string]$Message) {
 }
 function Publication {
     $publication = Read-WxsgPublication $wxsg
-    if ($publication.Version -ne 2 -or $publication.Document.SelectNodes('/NativeOutputs/Page').Count -ne 2 -or
-        $publication.Document.SelectNodes('/NativeOutputs/Source').Count -ne 1) { throw 'Unexpected CLI publication membership.' }
+    if ($publication.Version -ne 2 -or $publication.Document.SelectNodes('/NativeOutputs/Page').Count -ne 2) {
+        throw 'Unexpected CLI publication pages.'
+    }
+    $sources = @($publication.Document.SelectNodes('/NativeOutputs/Source') | ForEach-Object { $_.GetAttribute('Path') })
+    Assert-Same $expectedSourceNames @($sources | ForEach-Object { [IO.Path]::GetFileName($_) } | Sort-Object) 'CLI generated source membership differs from the verified SDK build.'
+    $selectedFactory = @($publication.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]") |
+        ForEach-Object { $_.GetAttribute('Path') } | Where-Object { [IO.Path]::GetFileName($_) -ceq 'Wxsg_NativePackageSmoke_SelectedView.native-bindings.g.cs' })
+    if ($selectedFactory.Count -ne 1) { throw 'Expected the SelectedView binding factory.' }
     [pscustomobject]@{ ManifestPath=$publication.ManifestPath; InputSignature=$publication.InputSignature
         Records=@($publication.RecordPaths)
-        FactorySHA256=(Get-FileHash -LiteralPath $publication.Document.SelectSingleNode('/NativeOutputs/Source').GetAttribute('Path') -Algorithm SHA256).Hash
+        FactorySHA256=(Get-FileHash -LiteralPath $selectedFactory[0] -Algorithm SHA256).Hash
         Files=@(Snapshot-Files (@($publication.OwnedFiles)+@($publication.DependencyFiles))) }
 }
 function Require-NoStage {
@@ -84,18 +97,19 @@ function Run-DotNet([string]$Name,[string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath $log -Tail 20; throw "$Name failed. See $log" }
 }
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_CLI_TELEMETRY_OPTOUT')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_CLI_TELEMETRY_OPTOUT')
 $previous = @{}
 foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
 $protected = @()
 Push-Location $repo
 try {
     $env:TEMP = Join-Path $OutputRoot 'tmp'; $env:TMP = $env:TEMP
-    $env:NUGET_PACKAGES = $packages
+    $env:NUGET_PACKAGES = Join-Path $OutputRoot 'packages'
     $env:NUGET_HTTP_CACHE_PATH = Join-Path $OutputRoot 'http-cache'
     $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $OutputRoot 'plugin-cache'
     $env:NUGET_SCRATCH = Join-Path $OutputRoot 'scratch'
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME = Join-Path $OutputRoot 'cli-home'
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
     New-Item -ItemType Directory -Path $env:TEMP,$env:DOTNET_CLI_HOME | Out-Null
@@ -122,6 +136,8 @@ try {
         Where-Object { $_.Parent.Parent.Name -eq 'NativePackageSmoke' })
     if ($folders.Count -ne 1) { throw 'Expected one verified smoke context.' }
     $template = Read-WxsgPublication $folders[0].FullName
+    $expectedSourceNames = @($template.Document.SelectNodes('/NativeOutputs/Source') |
+        ForEach-Object { [IO.Path]::GetFileName($_.GetAttribute('Path')) } | Sort-Object)
     $borrowed += @($template.OwnedFiles)
     $request = Read-WxsgPublicationXml ([IO.File]::ReadAllBytes($template.InputsPath))
     $originalProject = [IO.Path]::GetFullPath($request.DocumentElement.GetAttribute('ProjectDirectory'))
@@ -148,8 +164,11 @@ try {
     $protected = @(Snapshot-Files $borrowed)
     $helperRoot = Join-Path $repo 'tests/NativeCliCancellationProbe'
     $generatorRoot = Join-Path $repo 'tests/NativeInterruptionGenerator'
-    $common = @('-c','Release','--verbosity','quiet',"-p:RestorePackagesPath=$packages",
-        "-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=',
+    # These projects are test infrastructure. Restore their dependencies in the
+    # current run instead of relying on the package verification cache.
+    $harnessConfig = Join-Path $repo 'NuGet.Config'
+    $common = @('-c','Release','--verbosity','quiet','--disable-build-servers','-nr:false','-p:UseSharedCompilation=false',
+        "-p:RestorePackagesPath=$env:NUGET_PACKAGES","-p:RestoreConfigFile=$harnessConfig",'-p:RestoreFallbackFolders=',
         '-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false')
     Run-DotNet 'build-helper' (@('build',(Join-Path $helperRoot 'NativeCliCancellationProbe.csproj'),'-f','net10.0-windows',
         '--artifacts-path',(Join-Path $OutputRoot 'helper')) + $common)
@@ -174,21 +193,40 @@ try {
     [IO.File]::WriteAllText($gatePath,"standalone-cancellation`n$signalPath`n$releasePath`n")
     $inputs = @(Snapshot-Files (@($request.SelectNodes('/NativeCompilation/*/Item') | ForEach-Object { $_.GetAttribute('Path') }) + @($requestPath,$generator,$helper)))
     $helperResult = Join-Path $OutputRoot '02-cancellation.json'
+    $cliStderr = Join-Path $OutputRoot '02-cli.stderr.log'
     $start = [Diagnostics.ProcessStartInfo]::new((Get-Command dotnet -CommandType Application | Select-Object -First 1).Source)
     $start.UseShellExecute = $false; $start.CreateNoWindow = $true
-    foreach ($argument in @($helper,$start.FileName,$cli,$requestPath,$signalPath,$helperResult,(Join-Path $OutputRoot '02-cli.stdout.log'),(Join-Path $OutputRoot '02-cli.stderr.log'))) { $start.ArgumentList.Add($argument) }
+    $probeArguments = @($helper,$start.FileName,$cli,$requestPath,$signalPath,$helperResult,
+        (Join-Path $OutputRoot '02-cli.stdout.log'),$cliStderr,$OutputRoot)
+    foreach ($argument in $probeArguments) { $start.ArgumentList.Add($argument) }
     $child = [Diagnostics.Process]::Start($start)
     try {
         if (-not $child.WaitForExit(65000)) { $child.Kill($true); throw 'Cancellation helper timed out and needed cleanup; not a pass.' }
         if ($child.ExitCode -ne 0) { throw "Cancellation helper failed. See $helperResult" }
+    } catch {
+        foreach ($log in $helperResult, $cliStderr) {
+            foreach ($line in Get-Content -LiteralPath $log -Tail 15 -ErrorAction SilentlyContinue) {
+                Write-Host "[$([IO.Path]::GetFileName($log))] $($line.Substring(0, [Math]::Min($line.Length, 1000)))"
+            }
+        }
+        throw
     } finally { $child.Dispose() }
     $cancelled = Get-Content -LiteralPath $helperResult -Raw | ConvertFrom-Json
     if ($cancelled.Passed -ne $true) { throw 'Cancellation helper did not pass.' }
+    $signalHash = (Get-FileHash -LiteralPath $signalPath -Algorithm SHA256).Hash
+    foreach ($suffix in '.canceled','.managed-exit') {
+        $eventPath = $signalPath + $suffix
+        if (!(Test-Path -LiteralPath $eventPath -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $eventPath -Algorithm SHA256).Hash -cne $signalHash) {
+            throw "Expected the signal-matched CLI cancellation receipt: $eventPath."
+        }
+    }
     Assert-Same $baseline (Publication) 'Cancelled standalone CLI changed last-good publication/context/owned files.'
     Assert-Same $inputs @(Snapshot-Files @($inputs.Path)) 'Cancellation changed authored/captured/helper inputs.'
     Require-NoStage
     if (Test-Path -LiteralPath $releasePath) { throw 'Cancellation was substituted with generator release.' }
-    $result.Phases += [pscustomobject]@{ Name='02-cancellation'; Process=$cancelled; PriorPublicationRetained=$true; PrivateStageRemoved=$true; InputsUnchanged=$true }
+    $result.Phases += [pscustomobject]@{ Name='02-cancellation'; Process=$cancelled; PeerCancellationObserved=$true
+        ManagedExitObserved=$true; PriorPublicationRetained=$true; PrivateStageRemoved=$true; InputsUnchanged=$true }
     [IO.File]::WriteAllText($gatePath,'')
     Run-DotNet '03-recovery' @($cli,$requestPath)
     $recovered = Publication; Require-NoStage

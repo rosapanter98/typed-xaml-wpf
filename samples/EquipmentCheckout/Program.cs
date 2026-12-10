@@ -12,7 +12,15 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args is ["--verify-popups" or "--verify-keyboard-focus"] or ["--verify-composition", "stock" or "compiled" or "stock-delayed" or "compiled-delayed"])
+#if CHECKOUT_TYPED_XAML_0_1
+        if (args is [var probe, ..] && probe.StartsWith("--verify-", StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine("This probe requires a local TypedXaml.Wpf 0.2 build. See the sample README.");
+            return 2;
+        }
+#else
+        if (args is ["--verify-popups" or "--verify-keyboard-focus" or "--verify-window-lifetime"]
+            or ["--verify-composition", "stock" or "compiled" or "stock-delayed" or "compiled-delayed"])
         {
             if (!CheckoutProbeDesktop.IsPrivate())
             {
@@ -24,6 +32,7 @@ internal static class Program
             {
                 "--verify-popups" => PopupLifecycleSmoke.Run(),
                 "--verify-keyboard-focus" => KeyboardFocusSmoke.Run(),
+                "--verify-window-lifetime" => BindingLifetimeSmoke.RunWindowProbe(),
                 _ => TsfCheckoutSmoke.Run(args[1].StartsWith("stock", StringComparison.Ordinal), args[1].EndsWith("-delayed", StringComparison.Ordinal))
             };
         }
@@ -81,14 +90,10 @@ internal static class Program
             return verificationApp.Run();
         }
 
-        string? connection = Environment.GetEnvironmentVariable("CHECKOUT_MYSQL");
-        if (string.IsNullOrWhiteSpace(connection))
-        {
-            Console.Error.WriteLine("Set CHECKOUT_MYSQL to the connection string for the demo database.");
-            return 2;
-        }
+#endif
 
-        var repository = new CheckoutRepository(connection);
+        string? mySql = Environment.GetEnvironmentVariable("CHECKOUT_MYSQL");
+        var verificationOutput = args is ["--verify", var output] ? Path.GetFullPath(output) : null;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources.MergedDictionaries.Add(new ResourceDictionary
         {
@@ -99,11 +104,16 @@ internal static class Program
         {
             try
             {
+                var repository = string.IsNullOrWhiteSpace(mySql)
+                    ? CheckoutRepository.ForSqlite(Path.Combine(verificationOutput ?? LocalDataDirectory(), "checkout.sqlite"))
+                    : CheckoutRepository.ForMySql(mySql);
                 await repository.InitializeAsync();
-                if (args is ["--verify", var output])
+                if (verificationOutput is not null)
                 {
-                    await AppSmoke.RunAsync(repository, Path.GetFullPath(output));
-                    await BusyWriteSmoke.RunAsync(repository, connection, Path.GetFullPath(output));
+                    await AppSmoke.RunAsync(repository, verificationOutput);
+                    if (!string.IsNullOrWhiteSpace(mySql))
+                        await BusyWriteSmoke.RunAsync(repository, mySql, verificationOutput);
+#if !CHECKOUT_TYPED_XAML_0_1
                     await BindingSmoke.RunAsync();
                     CheckoutCaptureSmoke.Run();
                     CheckoutDefaultSmoke.Run();
@@ -128,6 +138,8 @@ internal static class Program
                     CheckoutDistanceSmoke.Run();
                     CheckoutMultiSmoke.Run();
                     await CheckoutAsyncSupplierSmoke.RunAsync();
+                    Console.WriteLine("Checkout extended binding probes passed.");
+#endif
                     app.Shutdown(0);
                     return;
                 }
@@ -156,4 +168,7 @@ internal static class Program
         });
         return app.Run();
     }
+
+    private static string LocalDataDirectory() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TypedXaml", "EquipmentCheckout");
 }

@@ -1,0 +1,9 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:Wxsg.SolutionResources.SharedThemesLib">
+  <SolidColorBrush x:Key="SharedAccent" Color="#FF2B6DA8" />
+  <SolidColorBrush x:Key="{ComponentResourceKey TypeInTargetAssembly={x:Type local:ThemeMarker}, ResourceId=ComponentAccent}" Color="#FFAA5030" />
+  <Style x:Key="ComponentAccentStyle" TargetType="Border">
+    <Setter Property="Background" Value="{StaticResource {ComponentResourceKey TypeInTargetAssembly={x:Type local:ThemeMarker}, ResourceId=ComponentAccent}}" />
+  </Style>
+</ResourceDictionary>

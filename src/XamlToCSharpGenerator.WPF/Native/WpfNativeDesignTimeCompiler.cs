@@ -22,6 +22,8 @@ namespace XamlToCSharpGenerator.WPF.Native;
 /// <remarks>No runtime object graph, constructor, binding implementation, file, or cache is produced.</remarks>
 public sealed class WpfNativeDesignTimeCompiler
 {
+    internal const string GeneratorName = "TypedXaml.Wpf.NativeDesignTime";
+
     /// <summary>Resolves XAML-declared view types and names against the supplied real compilation.</summary>
     /// <remarks>The caller must restrict publication to native C# design-time compilation.</remarks>
     public WpfNativeDesignTimeCompilation Prepare(XamlFileInput input, Compilation compilation,
@@ -166,6 +168,8 @@ public sealed class WpfNativeDesignTimeCompiler
                 CodeGenUtilities.EscapeIdentifier(field.Name) + ";");
         if (emitInitialize)
         {
+            builder.AppendLine(indent + "    [global::System.CodeDom.Compiler.GeneratedCodeAttribute(\"" + GeneratorName +
+                "\", \"" + typeof(WpfNativeDesignTimeCompiler).Assembly.GetName().Version + "\")]");
             builder.AppendLine(indent + "    public void InitializeComponent()");
             builder.AppendLine(indent + "    {");
             builder.AppendLine(indent + "        throw new global::System.InvalidOperationException(\"This view declaration is for design-time analysis only.\");");
@@ -249,7 +253,7 @@ public sealed class WpfNativeDesignTimeCompiler
             node.PropertyElements.Any(property => property.ObjectValues.Any(HasNameCandidate));
 
         void Report(int line, int column, string message) =>
-            diagnostics.Add(new DiagnosticInfo("WXSG0218", message, input.FilePath, line, column, true));
+            diagnostics.Add(new DiagnosticInfo("TX0218", message, input.FilePath, line, column, true));
         WpfNativeDesignTimeCompilation Failure() => new(false, string.Empty, string.Empty, diagnostics.ToImmutable());
     }
 

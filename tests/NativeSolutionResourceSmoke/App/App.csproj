@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Wxsg.SolutionResources.App</AssemblyName>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <StartupObject>Wxsg.SolutionResources.App.Program</StartupObject>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlBackend>Native</TypedXamlBackend>
+    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../FeatureLib/FeatureLib.csproj" />
+    <PackageReference Include="$(WxsgPackageId)" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+    <ApplicationDefinition Include="ProbeApplication.xaml" TypedXamlCompile="false" />
+    <Page Include="AppView.xaml" TypedXamlCompile="true" Condition="'$(SolutionResourceProbe)' == ''" />
+    <Page Include="MissingResource.xaml" TypedXamlCompile="true" Condition="'$(SolutionResourceProbe)' == 'Missing'" />
+    <Page Include="IncompatibleResource.xaml" TypedXamlCompile="true" Condition="'$(SolutionResourceProbe)' == 'Incompatible'" />
+  </ItemGroup>
+</Project>

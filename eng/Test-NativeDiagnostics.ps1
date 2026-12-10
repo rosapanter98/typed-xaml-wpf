@@ -120,11 +120,11 @@ function Baml-Entries([string]$Artifacts) {
     } finally { $reader.Dispose() }
     return @($entries | Sort-Object Key)
 }
-function Run-Route($Case,[bool]$Map,[string]$CaseRoot,[string]$Project,[string]$LinkedFile) {
+function Run-Route($Case,[bool]$Map,[string]$CaseRoot,[string]$Project,[string]$LinkedFile,[string]$HeldAuthoredXaml) {
     $name = $Case.Name + $(if ($Map) { '-mapped' } else { '-stock' }); $json = Join-Path $CaseRoot ($name + '.json')
     $artifacts = Join-Path $CaseRoot 'artifacts'
     $arguments = @('build',$Project,'-c','Release','-f','net10.0-windows','--artifacts-path',$artifacts,'--disable-build-servers','-m:1','-nr:false','-p:UseSharedCompilation=false',
-        "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:DiagnosticCase=$($Case.Select)","-p:DiagnosticLinkedFile=$LinkedFile","-p:WpfXsgMapDiagnostics=$($Map.ToString().ToLowerInvariant())",
+        "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:DiagnosticCase=$($Case.Select)","-p:DiagnosticLinkedFile=$LinkedFile","-p:TypedXamlMapDiagnostics=$($Map.ToString().ToLowerInvariant())",
         "-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false',
         "-logger:Wxsg.NativeDiagnosticLogger.DiagnosticLogger,$loggerDll;$json",'--verbosity','diagnostic')
     # Keep restore outside the logged build: dotnet's restore/main logger lifetimes differ.
@@ -132,20 +132,27 @@ function Run-Route($Case,[bool]$Map,[string]$CaseRoot,[string]$Project,[string]$
     if (-not $Map) {
         $restore = Invoke-DotNet ($name + '-restore') @('msbuild',$Project,'-t:Restore','-m:1','-nr:false','-verbosity:minimal',
             '-p:Configuration=Release','-p:TargetFramework=net10.0-windows',"-p:ArtifactsPath=$artifacts",'-p:UseArtifactsOutput=true',
-            "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:DiagnosticCase=$($Case.Select)","-p:DiagnosticLinkedFile=$LinkedFile",'-p:WpfXsgMapDiagnostics=false',
+            "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:DiagnosticCase=$($Case.Select)","-p:DiagnosticLinkedFile=$LinkedFile",'-p:TypedXamlMapDiagnostics=false',
             "-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false')
         if ($restore.ExitCode -ne 0) { throw "Diagnostic fixture restore failed; see $($restore.Log)." }
     }
     # Rebuild the SAME prepared source identity after the unwrapped oracle, forcing real stock tasks.
     $arguments += '--no-restore'
     if ($Map) { $arguments += '-t:Rebuild' }
-    $build = Invoke-DotNet $name $arguments
+    # Model an editor keeping its writable handle open throughout the child build.
+    $writer = if ($HeldAuthoredXaml) {
+        [IO.File]::Open($HeldAuthoredXaml, [IO.FileMode]::Open, [IO.FileAccess]::Write,
+            [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    }
+    try { $build = Invoke-DotNet $name $arguments }
+    finally { if ($writer) { $writer.Dispose() } }
+    if ($HeldAuthoredXaml -and $build.ExitCode -ne 0) { throw "Build with an open authored XAML writer failed. See $($build.Log)." }
     $events = Get-Content -LiteralPath $json -Raw -Encoding utf8 | ConvertFrom-Json
     $baml = if ($Case.Positive -and $build.ExitCode -eq 0) { @(Baml-Entries $artifacts) } else { @() }
-    [pscustomobject]@{ MapEnabled = $Map; Restore = $restore; Build = $build; Events = $events; Prepared = @(Prepared-Pages $artifacts); Baml = $baml }
+    [pscustomobject]@{ MapEnabled = $Map; Restore = $restore; Build = $build; Events = $events; Prepared = @(Prepared-Pages $artifacts); Baml = $baml; HeldAuthoredXaml = $HeldAuthoredXaml }
 }
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
 $previous = @{}; foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
 Push-Location $repo
 try {
@@ -153,14 +160,22 @@ try {
     $env:TEMP = Join-Path $OutputRoot 'tmp'; $env:TMP = $env:TEMP; $env:NUGET_PACKAGES = $packages
     $env:NUGET_HTTP_CACHE_PATH = Join-Path $OutputRoot 'http-cache'; $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $OutputRoot 'plugin-cache'; $env:NUGET_SCRATCH = Join-Path $OutputRoot 'nuget-scratch'
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME = Join-Path $OutputRoot 'cli-home'; $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'; $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
     $loggerProject = Join-Path $repo 'tests/NativeDiagnosticLogger/NativeDiagnosticLogger.csproj'
     $protectedPaths = @((Join-Path $VerificationRoot 'result.json'),$archive,$cachedArchive,$config,$PSCommandPath,(Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')) +
         @($names | ForEach-Object { Join-Path $fixture $_ }) + @(Get-ChildItem -LiteralPath (Split-Path $loggerProject) -File | ForEach-Object FullName)
     $zip = [IO.Compression.ZipFile]::OpenRead($archive); $payload = @()
     try {
-        foreach ($relative in @('buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll','buildTransitive/tasks/net8.0/XamlToCSharpGenerator.Build.Tasks.dll',
-            'buildTransitive/XamlToCSharpGenerator.Build.WPF.Native.targets',"buildTransitive/$packageId.targets")) {
+        $buildFiles = if ($zip.GetEntry('build/XamlToCSharpGenerator.Build.WPF.targets')) {
+            @("build/$packageId.targets", 'build/XamlToCSharpGenerator.Build.WPF.targets',
+                'build/XamlToCSharpGenerator.Build.WPF.Native.targets')
+        } else {
+            @("buildTransitive/$packageId.targets", 'buildTransitive/XamlToCSharpGenerator.Build.WPF.Native.targets')
+        }
+        $toolFiles = @('buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll',
+            'buildTransitive/tasks/net8.0/XamlToCSharpGenerator.Build.Tasks.dll')
+        foreach ($relative in ($toolFiles + $buildFiles)) {
             $entry = $zip.GetEntry($relative); if (-not $entry) { throw "Missing package entry $relative." }
             $stream = $entry.Open(); $algorithm = [Security.Cryptography.SHA256]::Create()
             try { $hash = [BitConverter]::ToString($algorithm.ComputeHash($stream)).Replace('-','') } finally { $algorithm.Dispose(); $stream.Dispose() }
@@ -225,7 +240,10 @@ try {
         $row = [pscustomobject]@{ Case=$case.Name; Positive=$case.Positive; Expected=$expected; Passed=$false; Stock=$null; Mapped=$null; Checks=$null }
         $result.Cases += $row
         $row.Stock = Run-Route $case $false $caseRoot $project $linked; Save-Receipt
-        $row.Mapped = Run-Route $case $true $caseRoot $project $linked; Save-Receipt
+        $heldAuthoredXaml = if ($case.Positive) {
+            if ($linked) { $linked } else { Join-Path $source 'View.xaml' }
+        }
+        $row.Mapped = Run-Route $case $true $caseRoot $project $linked $heldAuthoredXaml; Save-Receipt
         $preparedSame = (($row.Stock.Prepared | ConvertTo-Json -Depth 8 -Compress) -ceq ($row.Mapped.Prepared | ConvertTo-Json -Depth 8 -Compress))
         if ($case.Positive) {
             $keys = @('builtin.baml','styles.baml',$(if($case.Select -eq 'Linked'){'views/linkedview.baml'}else{'view.baml'}) | Sort-Object)
@@ -235,8 +253,12 @@ try {
             $stockTasks = @($row.Stock.Events.Tasks | Where-Object {$_.Succeeded} | ForEach-Object {($_.Name -split '\.')[-1]})
             $mappedTasks = @($row.Mapped.Events.Tasks | Where-Object {$_.Succeeded} | ForEach-Object {($_.Name -split '\.')[-1]})
             $tasksRan = @($passes | Where-Object {$_ -notin $stockTasks -or $_ -notin $mappedTasks}).Count -eq 0
-            $row.Checks = [pscustomobject]@{PreparedBytesAndIdentity=$preparedSame;BamlBytes=$bamlSame;BamlMembership=$membership;RealPass1And2=$tasksRan}
-            $row.Passed = $row.Stock.Build.ExitCode -eq 0 -and $row.Mapped.Build.ExitCode -eq 0 -and $preparedSame -and $bamlSame -and $membership -and $tasksRan
+            $preparedFromOpenFile = @($row.Mapped.Prepared | Where-Object { $_.OriginalPath -ieq $row.Mapped.HeldAuthoredXaml }).Count -eq 1 -and
+                (Select-String -LiteralPath $row.Mapped.Build.Log -Pattern 'WXSG native preparation completed for 3 pages.' -SimpleMatch -Quiet)
+            $row.Checks = [pscustomobject]@{PreparedWhileAuthoredXamlOpenForWrite=$preparedFromOpenFile
+                PreparedBytesAndIdentity=$preparedSame; BamlBytes=$bamlSame; BamlMembership=$membership; RealPass1And2=$tasksRan}
+            $row.Passed = $row.Stock.Build.ExitCode -eq 0 -and $row.Mapped.Build.ExitCode -eq 0 -and
+                $preparedFromOpenFile -and $preparedSame -and $bamlSame -and $membership -and $tasksRan
         } else {
             $stock = @($row.Stock.Events.Diagnostics | Where-Object {$_.Code -eq $case.Code}); $mapped = @($row.Mapped.Events.Diagnostics | Where-Object {$_.Code -eq $case.Code})
             $unselected = $case.Select -eq 'Ordinary'; $unknownType = $case.Code -eq 'MC3074'

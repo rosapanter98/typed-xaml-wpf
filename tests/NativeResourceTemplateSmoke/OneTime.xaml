@@ -6,6 +6,6 @@
     <TextBox Text="{wx:Bind Child.Name, Mode=OneTime, FallbackValue=unavailable, TargetNullValue=none}" />
   </DataTemplate>
   <DataTemplate x:Key="SignalOneWay" DataType="{x:Type local:OneTimeSignal}" x:DataType="local:OneTimeSignal">
-    <TextBox Text="{wx:Bind Name, FallbackValue=unavailable, TargetNullValue=none}" />
+    <TextBox Text="{wx:Bind Name, Mode=OneWay, FallbackValue=unavailable, TargetNullValue=none}" />
   </DataTemplate>
 </ResourceDictionary>

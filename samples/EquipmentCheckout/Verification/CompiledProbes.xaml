@@ -5,7 +5,7 @@
     <Style x:Key="StatusText" TargetType="TextBlock" x:DataType="local:ProbeModel">
       <Setter Property="Text" Value="{tx:Bind Leaf.Query, FallbackValue=unavailable}" />
     </Style>
-    <Style x:Key="StrongStatusText" TargetType="TextBlock" BasedOn="{StaticResource StatusText}">
+    <Style x:Key="StrongStatusText" TargetType="TextBlock" BasedOn="{tx:Resource StatusText}">
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
   </UserControl.Resources>
@@ -41,17 +41,17 @@
         <TextBlock x:Name="SelfPreview" Tag="self" Text="{tx:Bind Tag, RelativeSource={RelativeSource Self}}" />
         <TextBlock x:Name="MarginPreview" Margin="4,0,0,0" Text="{tx:Bind Margin.Left, RelativeSource={RelativeSource Self}}" />
         <TextBox x:Name="EscapedNull" Text="{tx:Bind Note, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, TargetNullValue=\{x:Null\}}" />
-        <TextBox x:Name="LiteralPrefix" Text="{tx:Bind Note, TargetNullValue=\{\}pending}" />
-        <TextBox x:Name="StandardPrefix" Text="{tx:Bind Note, TargetNullValue='{}{x:Null}'}" />
-        <TextBox x:Name="QuotedNull" Text="{tx:Bind Note, TargetNullValue='{x:Null}'}" />
-        <TextBox x:Name="NestedNull" Text="{tx:Bind Note, TargetNullValue={x:Null}}" />
-        <TextBox x:Name="EscapedFallback" Text="{tx:Bind Leaf.Number, FallbackValue=\{waiting\}}" />
-        <TextBox x:Name="EscapedFormat" Text="{tx:Bind Leaf.Number, StringFormat=\{0:D3\}}" />
+        <TextBox x:Name="LiteralPrefix" Text="{tx:Bind Note, Mode=OneWay, TargetNullValue=\{\}pending}" />
+        <TextBox x:Name="StandardPrefix" Text="{tx:Bind Note, Mode=OneWay, TargetNullValue='{}{x:Null}'}" />
+        <TextBox x:Name="QuotedNull" Text="{tx:Bind Note, Mode=OneWay, TargetNullValue='{x:Null}'}" />
+        <TextBox x:Name="NestedNull" Text="{tx:Bind Note, Mode=OneWay, TargetNullValue={x:Null}}" />
+        <TextBox x:Name="EscapedFallback" Text="{tx:Bind Leaf.Number, Mode=OneWay, FallbackValue=\{waiting\}}" />
+        <TextBox x:Name="EscapedFormat" Text="{tx:Bind Leaf.Number, Mode=OneWay, StringFormat=\{0:D3\}}" />
         <TextBlock x:Name="ExpressionEscapedFormat" Text="{tx:Expression Leaf.Number, StringFormat=\{0:D3\}}" />
         <TextBlock x:Name="ExpressionEscapedFallback" Text="{tx:Expression Leaf.Number, FallbackValue=\{ready\}}" />
         <TextBlock x:Name="ExpressionEscapedPrefix" Text="{tx:Expression Leaf.Number, FallbackValue=\{\}waiting}" />
         <TextBlock x:Name="ExpressionNestedNull" Text="{tx:Expression Leaf.Number, StringFormat={x:Null}}" />
-        <TextBox x:Name="Delayed" Text="{tx:Bind Leaf.Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=100}" />
+        <TextBox x:Name="Delayed" Text="{tx:Bind Leaf.Query, Mode=TwoWay, Debounce=100}" />
         <TextBlock x:Name="AttachedPosition"
                    Grid.Column="{tx:Bind Leaf.Number, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                    Grid.Row="{tx:Bind Leaf.Number, Mode=OneWay}" />
@@ -62,8 +62,8 @@
                   SelectedValuePath="Id" SelectedValue="{tx:Bind KeyedSelection, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         <DatePicker x:Name="ReturnDue" Language="en-US" SelectedDateFormat="Short"
                     SelectedDate="{tx:Bind DueDate, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-        <TextBlock x:Name="StyledOriginal" Style="{StaticResource StrongStatusText}" />
-        <TextBlock x:Name="StyledReplacement" Style="{StaticResource StrongStatusText}" />
+        <TextBlock x:Name="StyledOriginal" Style="{tx:Resource StrongStatusText}" />
+        <TextBlock x:Name="StyledReplacement" Style="{tx:Resource StrongStatusText}" />
         <TextBlock x:Name="SnapshotQuery" Text="{tx:Bind Leaf.Query, Mode=OneTime, FallbackValue=unavailable}" />
         <TextBlock x:Name="LiveQuery" Text="{tx:Bind Leaf.Query, FallbackValue=unavailable}" />
         <TextBlock x:Name="OptionalDay" Text="{tx:Expression 'DueDate?.Day ?? 0'}" />
@@ -80,7 +80,7 @@
         <TextBox x:Name="Pending" Text="{tx:Bind Name, Mode=TwoWay, UpdateSourceTrigger=Explicit}" />
       </StackPanel>
     </StackPanel>
-    <ListBox x:Name="RecycledRows" Grid.Row="1" ItemsSource="{Binding Rows}"
+    <ListBox x:Name="RecycledRows" Grid.Row="1" ItemsSource="{tx:Bind Rows}"
              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
              ScrollViewer.CanContentScroll="True">
       <ListBox.ItemTemplate>

@@ -74,9 +74,9 @@ public sealed class NativeColumnCompiledBindingTests
         """;
 
     [Fact]
-    public void Direct_text_column_binding_uses_the_grid_row_contract_and_preserves_plain_sort_path()
+    public void Direct_one_way_text_column_binding_uses_the_grid_row_contract_and_preserves_plain_sort_path()
     {
-        var fixture = Prepare(Column());
+        var fixture = Prepare(Column("{wx:Bind Name, Mode=OneWay}"));
         var (_, binding) = Factory(fixture);
         Assert.Equal(BindingMode.OneWay, binding.Mode);
         var step = Assert.Single(Steps(binding));
@@ -91,7 +91,7 @@ public sealed class NativeColumnCompiledBindingTests
         Assert.Same(binding, column.Binding);
         Assert.Equal("Name", column.SortMemberPath);
         Assert.Same(binding, column.ClipboardContentBinding);
-        Assert.True(column.IsReadOnly); // Existing native OneWay edit policy is retained.
+        Assert.True(column.IsReadOnly);
         var clipboard = new Binding("Other"); column.ClipboardContentBinding = clipboard;
         Assert.Same(clipboard, column.ClipboardContentBinding);
         Assert.Same(binding, column.Binding);
@@ -141,16 +141,16 @@ public sealed class NativeColumnCompiledBindingTests
     }
 
     [Theory]
-    [InlineData("", "WXSG0215")]
-    [InlineData("local:MissingRow", "WXSG0200")]
+    [InlineData("", "TX0215")]
+    [InlineData("local:MissingRow", "TX0200")]
     public void Empty_or_invalid_own_hints_never_fall_back_to_the_grid_hint(string hint, string id)
     {
         var fixture = Prepare(Column(extra: " x:DataType=\"" + hint + "\""));
-        if (id == "WXSG0200")
+        if (id == "TX0200")
         {
             fixture.AssertFailure(id);
             var errors = fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError).ToArray();
-            Assert.Equal(new[] { "WXSG0200", "WXSG0215" }, errors.Select(error => error.Id));
+            Assert.Equal(new[] { "TX0200", "TX0215" }, errors.Select(error => error.Id));
             // Class-backed unresolved model diagnostics retain the existing owning-object location.
             var owner = Assert.Single(XDocument.Parse(fixture.Input.Text, LoadOptions.SetLineInfo).Descendants()
                 .Where(node => (string?)node.Attribute(XName.Get("DataType", NativeTestSchema.Xaml)) == hint));
@@ -168,7 +168,7 @@ public sealed class NativeColumnCompiledBindingTests
     {
         var fixture = NativeTestSchema.Prepare("<DataGrid><DataGrid.Columns>" + Column()
             + "</DataGrid.Columns></DataGrid>", dataType: "local:Model", extraSource: Models);
-        AssertFailure(fixture, "WXSG0215", "Binding", "{wx:Bind Name}");
+        AssertFailure(fixture, "TX0215", "Binding", "{wx:Bind Name}");
     }
     [Fact]
     public void A_derived_text_column_with_the_inherited_binding_property_is_supported()
@@ -181,7 +181,7 @@ public sealed class NativeColumnCompiledBindingTests
 
     [Fact]
     public void A_hidden_clr_binding_property_is_not_the_canonical_text_column_sink()
-        => AssertFailure(Prepare(Column(type: "local:HiddenBindingColumn")), "WXSG0215", "Binding", "{wx:Bind Name}");
+        => AssertFailure(Prepare(Column(type: "local:HiddenBindingColumn")), "TX0215", "Binding", "{wx:Bind Name}");
 
     [Theory]
     [InlineData("DataGridTextColumn", "Header")]
@@ -190,7 +190,7 @@ public sealed class NativeColumnCompiledBindingTests
     [InlineData("local:HiddenCheckBoxBindingColumn", "Binding")]
     public void Other_column_sinks_keep_their_existing_compiled_binding_exclusion(string type, string property)
         => AssertFailure(Prepare("<" + type + " x:DataType=\"local:ChildModel\" " + property + "=\"{wx:Bind Name}\" />"),
-            "WXSG0215", property, "{wx:Bind Name}");
+            "TX0215", property, "{wx:Bind Name}");
 
     [Theory]
     [InlineData("DataGridTextColumn", "Binding", "Quantity", "PriorityBinding")]
@@ -281,6 +281,38 @@ public sealed class NativeColumnCompiledBindingTests
         Assert.Equal(expected, binding.ConverterParameter);
     }
 
+    [Theory]
+    [InlineData("""
+        BindingGroupName="  &apos;Allocation&apos;  " FallbackValue="&apos;{x:Null}&apos;"
+        TargetNullValue="&quot;Missing&quot;" StringFormat="&apos;{0}&apos;" ConverterCulture="fr-FR"
+        """)]
+    [InlineData("""
+        BindingGroupName="{}&apos;{x:Null}&apos;" FallbackValue="{x:Null}"
+        TargetNullValue="{}{}placeholder" StringFormat="{}{0:D3}" ConverterCulture="{x:Null}"
+        """)]
+    [InlineData("""StringFormat="{x:Null}" FallbackValue=" {x:Null}" """)]
+    public void Collection_child_string_options_preserve_stock_object_attribute_values(string options)
+    {
+        var fixture = Prepare($$"""
+            <DataGridTextColumn>
+              <DataGridTextColumn.Binding>
+                <PriorityBinding><wx:Bind Path="Quantity" {{options}} /></PriorityBinding>
+              </DataGridTextColumn.Binding>
+            </DataGridTextColumn>
+            """, "local:EditableColumnRow");
+        var (_, actual) = Factory(fixture);
+        var expected = Assert.IsType<Binding>(System.Windows.Markup.XamlReader.Parse($$"""
+            <Binding xmlns="{{NativeTestSchema.Presentation}}" xmlns:x="{{NativeTestSchema.Xaml}}"
+                     Path="Quantity" {{options}} />
+            """));
+
+        Assert.Equal(expected.BindingGroupName, actual.BindingGroupName);
+        Assert.Equal(expected.FallbackValue, actual.FallbackValue);
+        Assert.Equal(expected.TargetNullValue, actual.TargetNullValue);
+        Assert.Equal(expected.StringFormat, actual.StringFormat);
+        Assert.Equal(expected.ConverterCulture, actual.ConverterCulture);
+    }
+
     [Fact]
     public void Collection_child_rejects_a_dynamic_converter_resource()
         => Prepare("""
@@ -289,7 +321,7 @@ public sealed class NativeColumnCompiledBindingTests
                 <MultiBinding><wx:Bind Path="Quantity" Converter="{DynamicResource Alias}" /></MultiBinding>
               </DataGridTextColumn.Binding>
             </DataGridTextColumn>
-            """, "local:EditableColumnRow").AssertFailure("WXSG0215");
+            """, "local:EditableColumnRow").AssertFailure("TX0215");
 
     [Fact]
     public void Higher_priority_combo_collection_suppresses_lower_binding_sort_inference()
@@ -316,7 +348,7 @@ public sealed class NativeColumnCompiledBindingTests
                 <PriorityBinding><wx:Bind Path="Quantity" /></PriorityBinding>
               </{{type}}.{{member}}>
             </{{type}}>
-            """, "local:EditableColumnRow").AssertFailure("WXSG0215");
+            """, "local:EditableColumnRow").AssertFailure("TX0215");
 
     [Theory]
     [InlineData("DataGridTextColumn", "Binding", "Quantity", BindingMode.OneTime)]
@@ -384,7 +416,7 @@ public sealed class NativeColumnCompiledBindingTests
     {
         const string binding = "{wx:Bind ManifestLabel, Mode=OneWayToSource}";
         AssertFailure(Prepare($"""<DataGridHyperlinkColumn ContentBinding="{binding}" />""", "local:EditableColumnRow"),
-            "WXSG0215", "ContentBinding", binding);
+            "TX0215", "ContentBinding", binding);
     }
 
     [Fact]
@@ -454,9 +486,9 @@ public sealed class NativeColumnCompiledBindingTests
     {
         const string column = "<DataGridTemplateColumn ClipboardContentBinding='{wx:Bind Name";
         var (_, binding) = Factory(Prepare(column + "}' />"));
-        Assert.Equal(BindingMode.OneWay, binding.Mode);
+        Assert.Equal(BindingMode.Default, binding.Mode);
         Assert.True(Assert.Single(Steps(binding)).IsReadOnly);
-        AssertFailure(Prepare(column + ", Mode=TwoWay}' />"), "WXSG0215",
+        AssertFailure(Prepare(column + ", Mode=TwoWay}' />"), "TX0215",
             "ClipboardContentBinding", "{wx:Bind Name, Mode=TwoWay}");
     }
 
@@ -490,7 +522,7 @@ public sealed class NativeColumnCompiledBindingTests
     {
         var fixture = Prepare("<DataGridHyperlinkColumn ContentBinding='{wx:Bind Name}' />");
         var (_, binding) = Factory(fixture);
-        Assert.Equal(BindingMode.OneWay, binding.Mode);
+        Assert.Equal(BindingMode.Default, binding.Mode);
         var content = Assert.Single(Steps(binding));
         Assert.Equal("Name", content.Name);
         Assert.Equal("NativePrepareFixture.ChildModel", content.ComponentType.FullName);
@@ -547,7 +579,7 @@ public sealed class NativeColumnCompiledBindingTests
     [InlineData("DataGridTextColumn", "{Binding Source={wx:Bind Name}}")]
     [InlineData("DataGridCheckBoxColumn", "{Binding Source={wx:Bind Name}}")]
     public void Direct_columns_reject_read_only_TwoWay_paths_and_nested_markers(string type, string value)
-        => AssertFailure(Prepare(Column(value, type)), "WXSG0215", "Binding", value);
+        => AssertFailure(Prepare(Column(value, type)), "TX0215", "Binding", value);
 
     [Theory]
     [InlineData("<DataGrid.RowDetailsTemplate><DataTemplate x:DataType=\"local:ChildModel\"><DataGrid><DataGrid.Columns><DataGridTextColumn Binding=\"{wx:Bind Name}\" /></DataGrid.Columns></DataGrid></DataTemplate></DataGrid.RowDetailsTemplate>")]
@@ -556,7 +588,7 @@ public sealed class NativeColumnCompiledBindingTests
     {
         var fixture = NativeTestSchema.Prepare("<DataGrid wx:RowType=\"local:ChildModel\">" + content + "</DataGrid>",
             dataType: "local:ParentModel", extraSource: Models);
-        AssertFailure(fixture, "WXSG0215", "Binding", "{wx:Bind Name}");
+        AssertFailure(fixture, "TX0215", "Binding", "{wx:Bind Name}");
     }
 
     [Theory]
@@ -583,15 +615,15 @@ public sealed class NativeColumnCompiledBindingTests
 
     [Fact]
     public void A_dynamic_sort_path_is_rejected_instead_of_silently_changing_sort_semantics()
-        => AssertFailure(Prepare(Column(extra: " SortMemberPath=\"{Binding Name}\"")), "WXSG0215", "Binding", "{wx:Bind Name}");
+        => AssertFailure(Prepare(Column(extra: " SortMemberPath=\"{Binding Name}\"")), "TX0215", "Binding", "{wx:Bind Name}");
 
     [Fact]
     public void A_hidden_sort_property_cannot_prove_the_native_text_column_sort_contract()
-        => AssertFailure(Prepare(Column(type: "local:HiddenSortColumn")), "WXSG0215", "Binding", "{wx:Bind Name}");
+        => AssertFailure(Prepare(Column(type: "local:HiddenSortColumn")), "TX0215", "Binding", "{wx:Bind Name}");
 
     [Fact]
     public void A_new_sort_dp_registration_without_a_hidden_wrapper_cannot_change_the_sort_contract()
-        => AssertFailure(Prepare(Column(type: "local:NewSortRegistrationColumn")), "WXSG0215", "Binding", "{wx:Bind Name}");
+        => AssertFailure(Prepare(Column(type: "local:NewSortRegistrationColumn")), "TX0215", "Binding", "{wx:Bind Name}");
 
     [Theory]
     [InlineData("local:SortAliasColumn")]

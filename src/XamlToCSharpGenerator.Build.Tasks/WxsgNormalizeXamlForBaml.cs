@@ -34,7 +34,7 @@ public sealed class WxsgNormalizeXamlForBaml : Microsoft.Build.Utilities.Task
             {
                 var fullPath = inputFile.GetMetadata("FullPath");
                 if (string.IsNullOrEmpty(fullPath)) fullPath = inputFile.ItemSpec;
-                var content = File.ReadAllText(fullPath, Encoding.UTF8);
+                var content = NativeInputFile.ReadAllText(fullPath);
 
                 // 1. Strip x:Shared (BAML-only attribute).
                 var processed = Regex.Replace(

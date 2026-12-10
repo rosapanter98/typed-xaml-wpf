@@ -1,0 +1,410 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$PackageVerificationRoot,
+    [Parameter(Mandatory)][string]$VsixVerificationRoot,
+    [Parameter(Mandatory)][ValidateSet('2022','2026')][string]$VisualStudio,
+    [Parameter(Mandatory)][string]$OutputRoot,
+    [switch]$IncludeDesigner,
+    [switch]$IncludeCompletion,
+    [ValidatePattern('^(?:8|10)\.[0-9]+\.[0-9]+$')][string]$FixtureSdkVersion,
+    [switch]$RequireVisualStudioFloor
+)
+
+$ErrorActionPreference = 'Stop'
+if (!$IsWindows) { throw 'The live Visual Studio smoke requires Windows.' }
+if ($RequireVisualStudioFloor) {
+    if ($VisualStudio -ne '2022') { throw 'RequireVisualStudioFloor selects Visual Studio 2022 17.8.' }
+    if ($FixtureSdkVersion -and $FixtureSdkVersion -cne '8.0.100') {
+        throw 'The Visual Studio 2022 17.8 floor requires fixture SDK 8.0.100.'
+    }
+    $FixtureSdkVersion = '8.0.100'
+}
+if (![IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $OutputRoot)) {
+    throw 'Use a fresh absolute OutputRoot.'
+}
+$OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
+$source = Join-Path $PSScriptRoot '../tests/VisualStudioLiveSmoke'
+$fixture = Join-Path $OutputRoot 'fixture'
+$build = Join-Path $OutputRoot 'build'
+$packages = Join-Path $OutputRoot 'packages'
+$ideOutput = Join-Path $OutputRoot 'ide'
+
+. (Join-Path $PSScriptRoot 'TypedXamlLiveArtifacts.Helpers.ps1')
+$artifacts = Read-TypedXamlLiveArtifacts $PackageVerificationRoot $VsixVerificationRoot
+$package = $artifacts.PackageReceipt
+$vsix = $artifacts.VsixReceipt
+$packageArchive = $artifacts.PackageArchive
+$vsixArchive = $artifacts.VsixArchive
+
+$vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
+$range = if ($RequireVisualStudioFloor) { '[17.8,17.9)' }
+    elseif ($VisualStudio -eq '2022') { '[17.8,18.0)' }
+    else { '[18.0,19.0)' }
+$instances = & $vswhere -latest -products Microsoft.VisualStudio.Product.Community Microsoft.VisualStudio.Product.Professional Microsoft.VisualStudio.Product.Enterprise -version $range -format json
+if ($LASTEXITCODE -ne 0) { throw 'Visual Studio discovery failed.' }
+$instance = @($instances | ConvertFrom-Json)[0]
+if ($RequireVisualStudioFloor -and $instance.installationVersion -cnotmatch '^17\.8\.\d+(?:\.\d+)?$') {
+    throw 'The live floor check requires a registered Visual Studio 2022 17.8 IDE.'
+}
+if (!$instance.productPath -or [IO.Path]::GetFileName($instance.productPath) -ine 'devenv.exe' -or
+    $instance.instanceId -notmatch '^[a-fA-F0-9]{8}$') {
+    throw "Visual Studio $VisualStudio with a full IDE installation and desktop MSBuild is required."
+}
+$installation = [IO.Path]::GetFullPath($instance.installationPath)
+$devenv = Join-Path $installation 'Common7/IDE/devenv.exe'
+$msbuild = Join-Path $installation 'MSBuild/Current/Bin/amd64/MSBuild.exe'
+$interop = Join-Path $installation 'Common7/IDE/PublicAssemblies/Microsoft.VisualStudio.Interop.dll'
+foreach ($path in @($devenv,$msbuild,$interop)) {
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "The chosen Visual Studio installation is missing $path." }
+}
+
+$suffix = 'TypedXamlLive' + [guid]::NewGuid().ToString('N').Substring(0,10)
+$instanceProfile = "$(([version]$instance.installationVersion).Major).0_$($instance.instanceId)$suffix"
+$localProfile = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "Microsoft/VisualStudio/$instanceProfile"
+$roamingProfile = Join-Path ([Environment]::GetFolderPath('ApplicationData')) "Microsoft/VisualStudio/$instanceProfile"
+$extensions = Join-Path $localProfile 'Extensions'
+$profiles = @($localProfile,$roamingProfile)
+function Assert-NoReparsePoints([string]$Path) {
+    $resolved = [IO.Path]::GetFullPath($Path)
+    while ($resolved) {
+        if (Test-Path -LiteralPath $resolved) {
+            $item = Get-Item -LiteralPath $resolved -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Reparse point at $resolved" }
+        }
+        $resolved = [IO.Path]::GetDirectoryName($resolved)
+    }
+}
+Assert-NoReparsePoints $OutputRoot
+foreach ($profile in $profiles) {
+    Assert-NoReparsePoints $profile
+    if (Test-Path -LiteralPath $profile) { throw 'An unused experimental profile is required.' }
+}
+
+function Invoke-Logged([string]$Tool, [string]$Step, [string[]]$Arguments) {
+    $log = Join-Path $OutputRoot "$Step.log"
+    & $Tool @Arguments *> $log
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content -LiteralPath $log -Tail 25 | Write-Host
+        throw "$Step failed. See $log."
+    }
+    $log
+}
+
+function Remove-PrivateProfiles([string[]]$profiles, [string]$instanceProfile, [bool]$safeToRemoveProfile) {
+    foreach ($profile in $profiles) {
+        if (!(Test-Path -LiteralPath $profile)) { continue }
+        if (!$safeToRemoveProfile) {
+            Write-Warning "The IDE shutdown is unconfirmed. Retained experimental profile $profile."
+            continue
+        }
+        Assert-NoReparsePoints $profile
+        $item = Get-Item -LiteralPath $profile -Force
+        if ($item.FullName -ine [IO.Path]::GetFullPath($profile) -or $item.Name -cne $instanceProfile -or
+            (Get-ChildItem -LiteralPath $profile -Recurse -Force -Attributes ReparsePoint | Select-Object -First 1)) {
+            throw "The private Visual Studio profile needs manual cleanup at $profile."
+        }
+        # Windows can briefly retain a handle to a DLL after the IDE job exits.
+        for ($attempt = 0; Test-Path -LiteralPath $profile; $attempt++) {
+            try { Remove-Item -LiteralPath $profile -Recurse -Force }
+            catch [IO.IOException], [UnauthorizedAccessException] {
+                if ($attempt -ge 10) { throw }
+                Start-Sleep -Milliseconds 500
+            }
+        }
+    }
+}
+
+function Deploy-Vsix([string]$Archive, [string]$Id, [string]$Hash, [string]$Version) {
+    if ((Get-FileHash -LiteralPath $Archive).Hash -cne $Hash) { throw "VSIX $Id hash changed." }
+    $manifestFolder = Join-Path $OutputRoot $Id
+    New-Item -ItemType Directory -Path $manifestFolder | Out-Null
+    $manifest = Join-Path $manifestFolder 'extension.vsixmanifest'
+    $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+    try {
+        $entry = $zip.GetEntry('extension.vsixmanifest')
+        if (!$entry) { throw "VSIX $Id is missing its manifest." }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$manifest)
+        $identity = ([xml](Get-Content -LiteralPath $manifest -Raw)).PackageManifest.Metadata.Identity
+        if ($identity.Id -cne $Id -or ($Version -and $identity.Version -cne $Version)) {
+            throw "VSIX $Id has an unexpected identity or version."
+        }
+        $arguments = @($deploymentProject,'-nologo','-v:m','-nr:false',"-p:InstanceId=$($instance.instanceId)",
+            "-p:ExpectedIdeDirectory=$([IO.Path]::GetDirectoryName($devenv))",
+            "-p:DeploymentTasks=$deploymentTasks","-p:Manifest=$manifest","-p:RootSuffix=$suffix",
+            "-p:ExpectedExtensions=$extensions","-p:ExpectedVsixId=$Id","-p:ExpectedVsixVersion=$($identity.Version)")
+        $log = Invoke-Logged $msbuild "resolve-$Id" ($arguments + '-t:Resolve')
+        $destinations = @(Select-String -LiteralPath $log -Pattern '^\s*DEPLOYMENT=(.+)$')
+        if ($destinations.Count -ne 1) { throw "Cannot resolve a unique VSIX deployment path for $Id." }
+        $destination = [IO.Path]::GetFullPath($destinations[0].Matches[0].Groups[1].Value.Trim())
+        if (!$destination.StartsWith($extensions + '\',[StringComparison]::OrdinalIgnoreCase) -or
+            (Test-Path -LiteralPath $destination)) {
+            throw "Unsafe VSIX deployment path for $Id."
+        }
+        Assert-NoReparsePoints $destination
+        [IO.Compression.ZipFileExtensions]::ExtractToDirectory($zip,$destination)
+
+        $payloadHash = $null
+        $assembly = $null
+        if ($Version) {
+            $payload = $zip.GetEntry("$Id.dll").Open()
+            try { $payloadHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($payload)) }
+            finally { $payload.Dispose() }
+            $assembly = Join-Path $destination "$Id.dll"
+            if ((Get-FileHash -LiteralPath $assembly).Hash -cne $payloadHash) { throw "VSIX $Id payload changed." }
+        }
+        Invoke-Logged $msbuild "enable-$Id" ($arguments + '-t:Enable') | Out-Null
+        @{ Assembly = $assembly; PayloadHash = $payloadHash }
+    } finally { $zip.Dispose() }
+}
+
+function Invoke-DesignerQualification([string]$HostExecutable, [string]$Solution) {
+    $designerRoot = Join-Path $OutputRoot 'designer'
+    Assert-NoReparsePoints $designerRoot
+    $null = New-Item -ItemType Directory -Path $designerRoot
+    $inputFiles = @(Get-ChildItem -LiteralPath (Join-Path $fixture 'Designer') -File | Get-FileHash)
+    $cases = @(foreach ($case in 'Stock','WithData','WithoutData','Legacy') {
+        $caseOutput = Join-Path $designerRoot $case
+        $caseSuffix = 'TypedXamlLive' + [guid]::NewGuid().ToString('N').Substring(0,10)
+        $profileName = "$(([version]$instance.installationVersion).Major).0_$($instance.instanceId)$caseSuffix"
+        $caseProfiles = @((Join-Path (Split-Path -Parent $localProfile) $profileName),
+            (Join-Path (Split-Path -Parent $roamingProfile) $profileName))
+        foreach ($profile in $caseProfiles) {
+            Assert-NoReparsePoints $profile
+            if (Test-Path -LiteralPath $profile) { throw 'An unused Designer profile is required.' }
+        }
+        $caseXaml = Join-Path $fixture "Designer/$case.xaml"
+        $report = Join-Path $caseOutput 'result.json'
+        $caseLauncherReport = Join-Path $caseOutput 'launcher.json'
+        $caseObservation = Join-Path $caseOutput 'designer-observation.json'
+        $capture = Join-Path $caseOutput 'preview.png'
+        $safeToRemove = $false
+        $failure = $null
+        $passed = $false
+        try {
+            Invoke-Logged $HostExecutable "designer-$case" @('--designer',$devenv,$Solution,$caseOutput,$caseSuffix,$caseXaml) | Out-Null
+            $caseResult = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+            $observation = Get-Content -LiteralPath $caseObservation -Raw | ConvertFrom-Json
+            $caseLauncher = Get-Content -LiteralPath $caseLauncherReport -Raw | ConvertFrom-Json
+            if ($caseResult.ObservationComplete -ne $true -or $caseResult.RootSuffix -cne $caseSuffix -or
+                $caseResult.Executable -ine $devenv -or $caseResult.Xaml -ine $caseXaml -or
+                ([version]$caseResult.IdeVersion).Major -ne ([version]$instance.installationVersion).Major -or
+                $caseLauncher.Exit -ne 0 -or $caseLauncher.CleanupComplete -ne $true -or
+                $caseLauncher.ActiveJobProcesses -ne 0 -or $caseLauncher.ControlledDesktopNeverInput -ne $true -or
+                $observation.Case -cne $case -or $observation.ObservationPassed -ne $true -or
+                $observation.Event.IsInDesignMode -ne $true -or $observation.HostOwnedByJob -ne $true -or
+                $observation.HostDesktop -cne $caseSuffix) {
+                throw 'The live Designer did not produce the expected private observation.'
+            }
+            if ($observation.Preview) {
+                if ($observation.Preview -ine $capture -or $observation.PreviewUnavailableReason -or
+                    !(Test-Path -LiteralPath $capture -PathType Leaf) -or
+                    (Get-FileHash -LiteralPath $capture).Hash -cne $observation.PreviewSHA256) {
+                    throw 'The Designer preview did not match its receipt.'
+                }
+            } elseif ($observation.PreviewSHA256 -or (Test-Path -LiteralPath $capture) -or
+                [string]::IsNullOrWhiteSpace($observation.PreviewUnavailableReason)) {
+                throw 'The Designer receipt did not explain the unavailable preview.'
+            }
+            $passed = $true
+        } catch {
+            $failure = $_.Exception.Message
+        } finally {
+            if (Test-Path -LiteralPath $caseLauncherReport -PathType Leaf) {
+                $launchReceipt = Get-Content -LiteralPath $caseLauncherReport -Raw | ConvertFrom-Json
+                $safeToRemove = $launchReceipt.RootSuffix -ceq $caseSuffix -and $launchReceipt.Executable -ieq $devenv -and
+                    $launchReceipt.CleanupComplete -eq $true -and $launchReceipt.ActiveJobProcesses -eq 0
+            }
+            Remove-PrivateProfiles $caseProfiles $profileName $safeToRemove
+        }
+        [pscustomobject]@{
+            Name = $case; Passed = $passed; Error = $failure
+            Report = $report; Launcher = $caseLauncherReport; Observation = $caseObservation
+            Preview = $(if ($passed) { $observation.Preview })
+            PreviewUnavailableReason = $(if ($passed) { $observation.PreviewUnavailableReason })
+        }
+        if ($case -eq 'Stock' -and !$passed) { break }
+    })
+
+    $sourceFilesIntact = @($inputFiles | Where-Object { (Get-FileHash -LiteralPath $_.Path).Hash -cne $_.Hash }).Count -eq 0
+    $qualified = $cases.Count -eq 4 -and @($cases | Where-Object Passed -ne $true).Count -eq 0 -and $sourceFilesIntact
+    $summary = Join-Path $designerRoot 'result.json'
+    [pscustomobject]@{
+        Passed = $qualified; VisualStudio = $VisualStudio; InstanceVersion = $instance.installationVersion
+        PackageVersion = $package.PackageVersion; PackageSHA256 = $package.PackageSHA256
+        AuthoredFilesIntact = $sourceFilesIntact; Cases = $cases
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $summary
+    if (!$qualified) { throw "The live Designer qualification failed. See $summary." }
+    $summary
+}
+
+$feed = Join-Path $OutputRoot 'feed'
+$temp = Join-Path $OutputRoot 'tmp'
+New-Item -ItemType Directory -Path $fixture,$feed,$temp | Out-Null
+$sample = Join-Path $source 'Fixture'
+Get-ChildItem -LiteralPath $sample -File | Copy-Item -Destination $fixture
+if ($IncludeDesigner) {
+    Copy-Item -LiteralPath (Join-Path $sample 'Designer') -Recurse -Destination $fixture
+}
+if ($FixtureSdkVersion) {
+    @{ sdk = @{ version = $FixtureSdkVersion; rollForward = 'disable' } } | ConvertTo-Json |
+        Set-Content -LiteralPath (Join-Path $fixture 'global.json')
+}
+else {
+    Copy-Item -LiteralPath (Join-Path $source 'global.json') -Destination $fixture
+}
+$toolSource = $source
+if ($RequireVisualStudioFloor) {
+    # Resolve both tooling projects from the same pinned SDK, even when newer bands are installed.
+    $toolSource = Join-Path $OutputRoot 'tooling'
+    New-Item -ItemType Directory -Path $toolSource | Out-Null
+    Copy-Item -LiteralPath (Join-Path $fixture 'global.json') -Destination $toolSource
+    foreach ($name in @('Observer', 'Host')) {
+        $destination = Join-Path $toolSource $name
+        New-Item -ItemType Directory -Path $destination | Out-Null
+        Get-ChildItem -LiteralPath (Join-Path $source $name) -File | Copy-Item -Destination $destination
+    }
+    foreach ($name in @('Directory.Build.props', 'Directory.Packages.props', 'NuGet.Config')) {
+        $configPath = Join-Path $PSScriptRoot "../$name"
+        if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+            Copy-Item -LiteralPath $configPath -Destination $toolSource
+        }
+    }
+}
+$fixtureProject = Join-Path $fixture 'DesignerProbe.csproj'
+$projectText = [IO.File]::ReadAllText($fixtureProject).Replace('__TYPED_XAML_PACKAGE_VERSION__',$package.PackageVersion)
+[IO.File]::WriteAllText($fixtureProject,$projectText)
+$xaml = Join-Path $fixture 'Live.xaml'
+[IO.File]::WriteAllText($xaml,([IO.File]::ReadAllText($xaml) -replace '\r?\n',[Environment]::NewLine))
+$xamlHash = (Get-FileHash -LiteralPath $xaml).Hash
+Copy-Item -LiteralPath $packageArchive -Destination (Join-Path $feed "TypedXaml.Wpf.$($package.PackageVersion).nupkg")
+$escapedFeed = [Security.SecurityElement]::Escape($feed)
+@"
+<configuration>
+  <packageSources><clear /><add key="verified" value="$escapedFeed" /></packageSources>
+  <fallbackPackageFolders><clear /></fallbackPackageFolders>
+</configuration>
+"@ | Set-Content -LiteralPath (Join-Path $fixture 'NuGet.Config')
+
+$environment = @{
+    DOTNET_CLI_HOME = (Join-Path $OutputRoot 'dotnet-home')
+    DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
+    DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    DOTNET_CLI_TELEMETRY_OPTOUT = 'true'
+    DOTNET_NOLOGO = 'true'
+    MSBUILDDISABLENODEREUSE = '1'
+    MSBuildSDKsPath = [NullString]::Value
+    MSBuildExtensionsPath = [NullString]::Value
+    MSBUILD_EXE_PATH = [NullString]::Value
+    VSINSTALLDIR = [NullString]::Value
+    TEMP = $temp
+    TMP = $temp
+    NUGET_PACKAGES = $packages
+    NUGET_HTTP_CACHE_PATH = (Join-Path $OutputRoot 'http-cache')
+    NUGET_PLUGINS_CACHE_PATH = (Join-Path $OutputRoot 'plugin-cache')
+    NUGET_SCRATCH = (Join-Path $OutputRoot 'nuget-scratch')
+    TYPED_XAML_LIVE_COMPLETION = $(if ($IncludeCompletion) { '1' } else { '0' })
+    TYPED_XAML_RELEASE_VSIX_VERSION = $vsix.VsixVersion
+    TYPED_XAML_RELEASE_ASSEMBLY_SHA = ''
+    TYPED_XAML_RELEASE_ASSEMBLY_PATH = ''
+}
+$previous = @{}
+$deploymentProject = Join-Path $source 'Deploy.proj'
+$hostStarted = $false
+$launcherReport = Join-Path $ideOutput 'launcher.json'
+Push-Location $toolSource
+try {
+    foreach ($name in $environment.Keys) {
+        $previous[$name] = [Environment]::GetEnvironmentVariable($name,'Process')
+        [Environment]::SetEnvironmentVariable($name,$environment[$name],'Process')
+    }
+    $observerProject = Join-Path $toolSource 'Observer/VisualStudioLiveObserver.csproj'
+    Invoke-Logged $msbuild 'build-observer' @($observerProject,'-restore','-t:Build','-m:1','-nr:false','-nologo',
+        '-p:Configuration=Release',"-p:ArtifactsPath=$build",'-p:UseArtifactsOutput=true','-p:DeployExtension=false',
+        '-p:UseSharedCompilation=false') | Out-Null
+    $observer = @(Get-ChildItem -LiteralPath (Join-Path $build 'bin') -File -Recurse -Filter 'VisualStudioLiveObserver.vsix')
+    $tasks = @(Get-ChildItem -LiteralPath (Join-Path $packages 'microsoft.vssdk.buildtools') -File -Recurse -Filter 'Microsoft.VisualStudio.Sdk.BuildTasks.17.0.dll' |
+        Where-Object { $_.Directory.Name -eq 'vssdk' })
+    if ($observer.Count -ne 1 -or $tasks.Count -ne 1) { throw 'The private observer VSIX or expected deployment task DLL was not found uniquely.' }
+    $deploymentTasks = $tasks[0].FullName
+
+    $hostProject = Join-Path $toolSource 'Host/VisualStudioLiveSmoke.Host.csproj'
+    Invoke-Logged 'dotnet' 'build-private-host' @('build',$hostProject,'-c','Release','--disable-build-servers',
+        '--artifacts-path',$build,"-p:InteropPath=$([IO.Path]::GetDirectoryName($interop))",'-p:UseSharedCompilation=false') | Out-Null
+    $launcher = @(Get-ChildItem -LiteralPath (Join-Path $build 'bin') -File -Recurse -Filter 'VisualStudioLiveSmoke.Host.exe')
+    if ($launcher.Count -ne 1) { throw 'The private Visual Studio launcher was not built.' }
+
+    Push-Location $fixture
+    try {
+        $log = Invoke-Logged 'dotnet' 'fixture-sdk' @('--version')
+        $sdkVersion = (Get-Content -LiteralPath $log -Raw).Trim()
+        if ($FixtureSdkVersion -and $sdkVersion -cne $FixtureSdkVersion) {
+            throw "Expected SDK $FixtureSdkVersion for the live fixture, got $sdkVersion."
+        }
+        if (!$FixtureSdkVersion -and $sdkVersion -notmatch '^8\.0\.\d+$') {
+            throw "Expected a .NET 8 SDK for the live fixture, got $sdkVersion."
+        }
+
+        $desktopLog = Invoke-Logged $msbuild 'fixture-desktop-sdk' @($fixtureProject, '-nologo',
+            '-p:DesignTimeBuild=true', '-getProperty:NETCoreSdkVersion,MSBuildRuntimeType')
+        $desktop = (Get-Content -LiteralPath $desktopLog -Raw | ConvertFrom-Json).Properties
+        if ($desktop.MSBuildRuntimeType -cne 'Full' -or $desktop.NETCoreSdkVersion -cne $sdkVersion) {
+            throw "The live fixture uses SDK $sdkVersion with dotnet, but Visual Studio MSBuild reported SDK '$($desktop.NETCoreSdkVersion)' and runtime '$($desktop.MSBuildRuntimeType)'. See $desktopLog."
+        }
+
+        Invoke-Logged 'dotnet' 'build-fixture' @('build',$fixtureProject,'--disable-build-servers','-p:UseSharedCompilation=false') | Out-Null
+    } finally { Pop-Location }
+    $cache = Join-Path $packages "typedxaml.wpf/$($package.PackageVersion)/typedxaml.wpf.$($package.PackageVersion).nupkg"
+    if ((Get-FileHash -LiteralPath $cache).Hash -cne $package.PackageSHA256) { throw 'The fixture did not restore the verified WPF package.' }
+
+    $deployment = Deploy-Vsix $vsixArchive 'TypedXaml.Wpf.VisualStudio' $vsix.VsixSHA256 $vsix.VsixVersion
+    $env:TYPED_XAML_RELEASE_ASSEMBLY_SHA = $deployment.PayloadHash
+    $env:TYPED_XAML_RELEASE_ASSEMBLY_PATH = $deployment.Assembly
+    Deploy-Vsix $observer[0].FullName 'TypedXaml.LiveDiagnostics.IsolatedProbe' (Get-FileHash -LiteralPath $observer[0].FullName).Hash '' | Out-Null
+    $solution = Join-Path $fixture 'DesignerProbe.sln'
+    $hostStarted = $true
+    Invoke-Logged $launcher[0].FullName 'live-host' @($devenv,$solution,$ideOutput,$suffix,$xaml) | Out-Null
+
+    $live = Get-Content -LiteralPath (Join-Path $ideOutput 'result.json') -Raw | ConvertFrom-Json
+    $launch = Get-Content -LiteralPath $launcherReport -Raw | ConvertFrom-Json
+    if ($live.ObservationComplete -ne $true -or $live.OwnedObserver -ne $true -or $launch.Exit -ne 0 -or
+        $launch.CleanupComplete -ne $true -or $launch.ControlledDesktopNeverInput -ne $true -or
+        $live.Executable -ine $devenv -or
+        ([version]$live.IdeVersion).Major -ne ([version]$instance.installationVersion).Major -or
+        (Get-FileHash -LiteralPath $xaml).Hash -cne $xamlHash) {
+        throw 'The IDE, loaded extension, or authored fixture did not pass the live checks.'
+    }
+    $result = [pscustomobject]@{
+        Passed = $true; VisualStudio = $VisualStudio; InstanceVersion = $instance.installationVersion
+        IdeVersion = $live.IdeVersion; IdeFileVersion = $live.FileVersion; FixtureSdk = $sdkVersion
+        FixtureDesktopSdk = $desktop.NETCoreSdkVersion; FixtureDesktopMSBuildRuntimeType = $desktop.MSBuildRuntimeType
+        PackageVersion = $package.PackageVersion; PackageSHA256 = $package.PackageSHA256
+        VsixVersion = $vsix.VsixVersion; VsixSHA256 = $vsix.VsixSHA256; VsixAssemblySHA256 = $deployment.PayloadHash
+        LiveReport = (Join-Path $ideOutput 'result.json')
+    }
+    if ($RequireVisualStudioFloor) {
+        $result | Add-Member -NotePropertyName VisualStudioFloor -NotePropertyValue '17.8'
+    }
+    if ($IncludeCompletion) {
+        $completionReport = Join-Path $ideOutput 'diagnostics.log'
+        if (!(Select-String -LiteralPath $completionReport -SimpleMatch 'Completion.Passed=True' -Quiet)) {
+            throw "The live XAML completion checks did not pass. See $completionReport."
+        }
+        $result | Add-Member -NotePropertyName CompletionReport -NotePropertyValue $completionReport
+    }
+    if ($IncludeDesigner) {
+        $designerReport = Invoke-DesignerQualification $launcher[0].FullName $solution
+        $result | Add-Member -NotePropertyName DesignerReport -NotePropertyValue $designerReport
+    }
+} finally {
+    Pop-Location
+    foreach ($name in $previous.Keys) {
+        $value = $previous[$name]
+        if ($null -eq $value) { $value = [NullString]::Value }
+        [Environment]::SetEnvironmentVariable($name,$value,'Process')
+    }
+    $safeToRemoveProfile = !$hostStarted -or ((Test-Path -LiteralPath $launcherReport) -and
+        (Get-Content -LiteralPath $launcherReport -Raw | ConvertFrom-Json).CleanupComplete -eq $true)
+    Remove-PrivateProfiles $profiles $instanceProfile $safeToRemoveProfile
+}
+$result | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')

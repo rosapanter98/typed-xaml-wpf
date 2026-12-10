@@ -1,0 +1,26 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Windows.Controls;
+
+namespace LiveDiagnosticsFixture;
+
+public partial class Live : UserControl
+{
+    public Live() => InitializeComponent();
+}
+
+public sealed class EditorModel : INotifyPropertyChanged
+{
+    public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+
+    public string Name => "Typed XAML diagnostics";
+    public string StockName => "Stock binding diagnostics";
+    public ObservableCollection<EditorRow> Rows { get; } = new() { new EditorRow() };
+}
+
+public sealed class EditorRow : INotifyPropertyChanged
+{
+    public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+    public string Equipment => "Handheld radio";
+    public string Location => "Workshop";
+}

@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Resources;
+using System.Security.Cryptography;
 using System.Threading;
 using Microsoft.Build.Framework;
 using Microsoft.Build.Utilities;
@@ -42,8 +44,15 @@ namespace XamlToCSharpGenerator.Build.Tasks
         [Required]
         public string ProjectDirectory { get; set; } = string.Empty;
 
+        public string ProjectFile { get; set; } = string.Empty;
+
         /// <summary>Resolved compile references used for metadata-only dependency resolution.</summary>
         public ITaskItem[] References { get; set; } = Array.Empty<ITaskItem>();
+
+        public string StrongNameKeyFile { get; set; } = string.Empty;
+        public string StrongNameKeyContainer { get; set; } = string.Empty;
+        public bool DelaySign { get; set; }
+        public bool PublicSign { get; set; }
 
         public override bool Execute()
         {
@@ -59,6 +68,7 @@ namespace XamlToCSharpGenerator.Build.Tasks
                 return true;
             }
 
+            byte[]? privateKey = null;
             try
             {
                 var resourceName = AssemblyName.ToLowerInvariant() + ".g.resources";
@@ -70,17 +80,6 @@ namespace XamlToCSharpGenerator.Build.Tasks
                 // (PEReader keeps the stream open; we need to overwrite the file later)
                 var assemblyBytes = File.ReadAllBytes(AssemblyPath);
 
-                // Diagnostic snapshot: write pre-modification copy to temp for inspection
-                try
-                {
-                    var prePath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(AssemblyPath))!, Path.GetFileName(AssemblyPath) + ".wxsg.pre");
-                    File.WriteAllBytes(prePath, assemblyBytes);
-                    Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: wrote pre-snapshot to '{0}'", prePath);
-                }
-                catch (Exception ex)
-                {
-                    Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: failed to write pre-snapshot: {0}", ex.Message);
-                }
                 using var resolver = new DefaultAssemblyResolver();
                 var referenceDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 {
@@ -106,8 +105,11 @@ namespace XamlToCSharpGenerator.Build.Tasks
                     AssemblyResolver = resolver
                 });
                 var module = assembly.MainModule;
-                if (assembly.Name.HasPublicKey || (module.Attributes & ModuleAttributes.StrongNameSigned) != 0)
-                    throw new InvalidOperationException("WXSG cannot rewrite a signed or delay-signed assembly without a signing key. Resource injection does not provide signing support.");
+                var publicKey = assembly.Name.PublicKey;
+                var signed = (module.Attributes & ModuleAttributes.StrongNameSigned) != 0;
+                if (!TryResolveSigningKey(assembly, signed, out privateKey))
+                    return false;
+                string originalIdentity = assembly.Name.FullName;
                 if (!string.Equals(Path.GetFileNameWithoutExtension(AssemblyPath), assembly.Name.Name, StringComparison.OrdinalIgnoreCase))
                     throw new NotSupportedException("WXSG resource injection requires the assembly file name to match its assembly identity so the portable PDB retains its final file name.");
 
@@ -173,17 +175,6 @@ namespace XamlToCSharpGenerator.Build.Tasks
                         }
                     }
 
-                    // Diagnostic: write pre .g.resources snapshot
-                    try
-                    {
-                        var preGResPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(AssemblyPath))!, Path.GetFileName(AssemblyPath) + ".g.resources.pre");
-                        File.WriteAllBytes(preGResPath, existingData);
-                        Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: wrote pre .g.resources snapshot to '{0}'", preGResPath);
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: failed to write pre .g.resources snapshot: {0}", ex.Message);
-                    }
                 }
                 catch (Exception ex)
                 {
@@ -248,18 +239,6 @@ namespace XamlToCSharpGenerator.Build.Tasks
                     updatedData = ms.ToArray();
                 }
 
-                // Diagnostic: write post .g.resources snapshot
-                try
-                {
-                    var postGResPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(AssemblyPath))!, Path.GetFileName(AssemblyPath) + ".g.resources.post");
-                    File.WriteAllBytes(postGResPath, updatedData);
-                    Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: wrote post .g.resources snapshot to '{0}'", postGResPath);
-                }
-                catch (Exception ex)
-                {
-                    Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: failed to write post .g.resources snapshot: {0}", ex.Message);
-                }
-
                 // Replace the resource data in the module
                 module.Resources[module.Resources.IndexOf(gResources)] = new EmbeddedResource(gResources.Name, gResources.Attributes, updatedData);
 
@@ -280,21 +259,31 @@ namespace XamlToCSharpGenerator.Build.Tasks
                     }
                     else if (embeddedSymbols)
                         writerParameters.SymbolWriterProvider = new EmbeddedPortablePdbWriterProvider();
-                    assembly.Write(tempPath, writerParameters);
+                    // With no private key Cecil preserves the public key and CLR flag, reserving
+                    // zeroed signature bytes for both delay signing and public signing.
+                    writerParameters.StrongNameKeyBlob = privateKey;
+                    try
+                    {
+                        assembly.Write(tempPath, writerParameters);
+                    }
+                    catch (Exception error) when (privateKey is not null && error is CryptographicException or ArgumentException)
+                    {
+                        return SigningError("Cecil could not sign with the resolved key file. Use a valid RSA strong-name key pair.");
+                    }
+
+                    if (publicKey.Length != 0)
+                    {
+                        using var rewritten = AssemblyDefinition.ReadAssembly(tempPath);
+                        if (!string.Equals(originalIdentity, rewritten.Name.FullName, StringComparison.Ordinal) ||
+                            !publicKey.SequenceEqual(rewritten.Name.PublicKey) ||
+                            signed != ((rewritten.MainModule.Attributes & ModuleAttributes.StrongNameSigned) != 0))
+                            return SigningError("The rewrite could not preserve the original assembly identity and signing mode. Check that the key file matches the compiler's signing key.");
+                    }
                     if (sidecarSymbols)
                         File.WriteAllBytes(tempPdbPath, symbolOutput.ToArray());
 
-                    // Diagnostic snapshot: copy the temp output for inspection before overwriting
-                    try
-                    {
-                        var postPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(AssemblyPath))!, Path.GetFileName(AssemblyPath) + ".wxsg.post");
-                        File.Copy(tempPath, postPath, overwrite: true);
-                        Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: wrote post-snapshot to '{0}'", postPath);
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.LogMessage(MessageImportance.Low, "WxsgInjectBaml: failed to write post-snapshot: {0}", ex.Message);
-                    }
+                    if (!string.IsNullOrEmpty(ProjectFile))
+                        WxsgRecoverBamlPublication.MarkPending(ProjectFile, AssemblyPath, sidecarSymbols);
 
                     // Publish the completed assembly/PDB pair, retrying transient locks as before.
                     try
@@ -345,6 +334,50 @@ namespace XamlToCSharpGenerator.Build.Tasks
                 Log.LogError("WxsgInjectBaml: failed: {0}", ex.ToString());
                 return false;
             }
+            finally
+            {
+                if (privateKey is not null) Array.Clear(privateKey, 0, privateKey.Length);
+            }
+        }
+
+        private bool TryResolveSigningKey(AssemblyDefinition assembly, bool signed, out byte[]? privateKey)
+        {
+            privateKey = null;
+            if (!assembly.Name.HasPublicKey && !signed && !DelaySign && !PublicSign)
+                return true;
+
+            if (!assembly.Name.HasPublicKey || DelaySign && (signed || PublicSign) || PublicSign && !signed)
+                return SigningError("The compiler output does not match the requested signing mode.");
+            if (!string.IsNullOrEmpty(StrongNameKeyContainer))
+                return SigningError("Key containers and signing certificates are unsupported. Configure AssemblyOriginatorKeyFile with a strong-name key file.");
+            if (assembly.CustomAttributes.Any(attribute => attribute.AttributeType.FullName == "System.Reflection.AssemblySignatureKeyAttribute"))
+                return SigningError("Enhanced strong naming with a separate signature key is unsupported.");
+
+            // Delay signing has no signed bit. Public signing sets it without a private signature.
+            if (!signed || PublicSign)
+                return true;
+
+            if (string.IsNullOrEmpty(StrongNameKeyFile))
+                return SigningError("The assembly has a strong-name signature. Set SignAssembly and AssemblyOriginatorKeyFile to its RSA strong-name key pair.");
+            try
+            {
+                privateKey = File.ReadAllBytes(StrongNameKeyFile);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return SigningError("The resolved strong-name key file could not be read. Check AssemblyOriginatorKeyFile and its permissions.");
+            }
+            const int rsaPrivateKeyMagic = 0x32415352; // RSA2, in a CAPI PRIVATEKEYBLOB.
+            if (privateKey.Length < 20 || privateKey[0] != 7 || BitConverter.ToInt32(privateKey, 8) != rsaPrivateKeyMagic)
+                return SigningError("The resolved strong-name key file does not contain an RSA private key. Supply a strong-name .snk key pair or use DelaySign or PublicSign.");
+            return true;
+        }
+
+        private bool SigningError(string message)
+        {
+            Log.LogError(null, "TX0312", null, AssemblyPath, 0, 0, 0, 0,
+                message + " You can also use the Native backend to leave BAML emission to WPF.");
+            return false;
         }
 
         private static byte[] CreateStreamResourceData(byte[] bytes)

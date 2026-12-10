@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
+  <Metadata>
+    <Identity Id="TypedXaml.Wpf.VisualStudio" Version="|%CurrentProject%;GetVsixVersion|" Language="en-US" Publisher="rosapanter98" />
+    <DisplayName>Typed XAML for WPF Quick Actions</DisplayName>
+    <Description xml:space="preserve">Convert WPF bindings to checked Typed XAML bindings from the XAML editor.</Description>
+    <License>LICENSE</License>
+  </Metadata>
+  <Installation>
+    <InstallationTarget Id="Microsoft.VisualStudio.Community" Version="[17.8,19.0)">
+      <ProductArchitecture>amd64</ProductArchitecture>
+    </InstallationTarget>
+    <InstallationTarget Id="Microsoft.VisualStudio.Community" Version="[17.8,19.0)">
+      <ProductArchitecture>arm64</ProductArchitecture>
+    </InstallationTarget>
+  </Installation>
+  <Dependencies>
+    <Dependency Id="Microsoft.Framework.NDP" Version="[4.8,)" DisplayName="Microsoft .NET Framework" />
+  </Dependencies>
+  <Prerequisites>
+    <Prerequisite Id="Microsoft.VisualStudio.Component.CoreEditor" Version="[17.8,)" DisplayName="Visual Studio core editor" />
+  </Prerequisites>
+  <Assets>
+    <Asset Type="Microsoft.VisualStudio.MefComponent" Path="TypedXaml.Wpf.VisualStudio.dll" />
+  </Assets>
+</PackageManifest>

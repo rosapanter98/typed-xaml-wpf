@@ -1,8 +1,10 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Controls;
+using System.Windows.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace EquipmentCheckout.Verification;
@@ -34,6 +36,7 @@ public sealed class TemplateProbeModel : ObservableObject
 
     public ProbeLeaf Left { get => left; set => SetProperty(ref left, value); }
     public ProbeLeaf Right { get; } = new() { Query = "right" };
+    public ObservableCollection<ProbeLeaf> Rows { get; } = new();
     public ISubmittedDraft Selection { get => selection; set => SetProperty(ref selection, value); }
 }
 
@@ -126,6 +129,7 @@ internal static class TemplateLifecycleSmoke
                 "The rebuilt template editor writes to its own current draft.");
             CheckInterfaceWrite(view, model);
             CheckSelectedCards(view, model, compiled: !stock);
+            CheckNestedCards(view, compiled: !stock);
             CheckClasslessValidation(view, compiled: !stock);
             await CheckClasslessWritebackAsync(view, compiled: !stock);
             await CheckClasslessAggregateWritebackAsync(view, "CheckoutAggregateEditor", compiled: !stock);
@@ -135,6 +139,112 @@ internal static class TemplateLifecycleSmoke
             Console.WriteLine($"{(stock ? "stock" : "compiled")}: classless checkout template routed both data-error interfaces from its current draft across visual reuse.");
         }
         Console.WriteLine("PASS  shared and merged templates isolate writes, and explicit-interface bindings follow receiver replacement");
+    }
+
+    private static void CheckNestedCards(UserControl view, bool compiled)
+    {
+        var model = new TemplateProbeModel();
+        var first = new ProbeLeaf { Query = "Loaned tripod" };
+        var second = new ProbeLeaf { Query = "Spare battery" };
+        model.Rows.Add(first);
+        var template = (DataTemplate)view.FindResource("NestedCheckoutCards");
+        var presenter = new ContentPresenter { Content = model, ContentTemplate = template };
+        using var host = new HeadlessWindow(presenter, 400, 345);
+        var list = (ItemsControl)template.FindName("DraftRows", presenter);
+        var grid = (DataGrid)template.FindName("DraftGrid", presenter);
+        var column = (DataGridTextColumn)grid.Columns[0];
+        var firstEditor = FindEditor(first);
+        Require(firstEditor.Text == first.Query &&
+                firstEditor.GetBindingExpression(TextBox.TextProperty)?.ParentBinding.Path.PathParameters.Count ==
+                    (compiled ? 1 : 0),
+            "The nested dictionary template must read a draft with the expected stock or typed accessor.");
+
+        model.Rows.Add(second);
+        list.UpdateLayout();
+        HeadlessWindow.Pump();
+        var secondEditor = FindEditor(second);
+        AppSmoke.SetText(secondEditor, "Battery returned");
+        Require(first.Query == "Loaned tripod" && firstEditor.Text == first.Query &&
+                second.Query == "Battery returned",
+            "Editing an inferred row must write to that draft only.");
+        first.Query = "Tripod returned";
+        HeadlessWindow.Pump();
+        Require(firstEditor.Text == first.Query && secondEditor.Text == second.Query,
+            "An inferred row must refresh when its draft changes.");
+        var display = column.GetCellContent(second) as TextBlock;
+        Require(display?.Text == second.Query &&
+                (display.GetBindingExpression(TextBlock.TextProperty)!.ParentBinding.Path.PathParameters.Count > 0) == compiled,
+            "The inferred column must show the correct row using the expected binding path.");
+
+        grid.ScrollIntoView(second, column);
+        grid.CurrentCell = new DataGridCellInfo(second, column);
+        grid.UpdateLayout();
+        Require(grid.BeginEdit(), "The classless template grid must enter edit mode.");
+        HeadlessWindow.Pump();
+        var gridEditor = (TextBox)column.GetCellContent(second);
+        AppSmoke.SetText(gridEditor, "Battery inspected");
+        Require(grid.CommitEdit(DataGridEditingUnit.Cell, true), "The edited inferred cell must commit.");
+        HeadlessWindow.Pump();
+        Require(second.Query == "Battery inspected" && secondEditor.Text == second.Query && first.Query == "Tripod returned",
+            "The inferred editable column must update only its own draft and the paired list.");
+        var inlineColumn = (DataGridTemplateColumn)grid.Columns[1];
+        var displayHost = (ContentPresenter)inlineColumn.GetCellContent(second);
+        displayHost.ApplyTemplate();
+        var inlineDisplay = (TextBlock)inlineColumn.CellTemplate.FindName("TemplateDraftDisplay", displayHost);
+        Require(inlineDisplay.Text == "Battery inspected" &&
+                (inlineDisplay.GetBindingExpression(TextBlock.TextProperty)!.ParentBinding.Path.PathParameters.Count > 0) == compiled,
+            "The inline cell template must read the inferred row using the expected binding path.");
+
+        grid.CurrentCell = new DataGridCellInfo(second, inlineColumn);
+        grid.UpdateLayout();
+        Require(grid.BeginEdit(), "The inline editing template must enter edit mode.");
+        HeadlessWindow.Pump();
+        var editHost = (ContentPresenter)inlineColumn.GetCellContent(second);
+        editHost.ApplyTemplate();
+        var inlineEditor = (TextBox)inlineColumn.CellEditingTemplate.FindName("TemplateDraftEditor", editHost);
+        Require((inlineEditor.GetBindingExpression(TextBox.TextProperty)!.ParentBinding.Path.PathParameters.Count > 0) == compiled,
+            "The inline editing template must use the expected binding path.");
+        AppSmoke.SetText(inlineEditor, "Battery scheduled");
+        Require(grid.CommitEdit(DataGridEditingUnit.Cell, true), "The inline template edit must commit.");
+        HeadlessWindow.Pump();
+        var updatedHost = (ContentPresenter)inlineColumn.GetCellContent(second);
+        updatedHost.ApplyTemplate();
+        var updatedDisplay = (TextBlock)inlineColumn.CellTemplate.FindName("TemplateDraftDisplay", updatedHost);
+        Require(second.Query == "Battery scheduled" && secondEditor.Text == second.Query &&
+                updatedDisplay.Text == second.Query && first.Query == "Tripod returned",
+            "The inline editing template must update only its inferred draft.");
+        Console.WriteLine($"{(compiled ? "compiled" : "stock")}: nested list, grid column, and inline cell templates preserve item reads and writes.");
+
+        var gridView = (ListView)template.FindName("DraftGridView", presenter);
+        gridView.ScrollIntoView(second);
+        gridView.UpdateLayout();
+        HeadlessWindow.Pump();
+        var row = (ListViewItem)gridView.ItemContainerGenerator.ContainerFromItem(second)
+            ?? throw new InvalidOperationException("The classless GridView did not realize its second row.");
+        var rowPresenter = BindingSmoke.FindChild<GridViewRowPresenter>(row)
+            ?? throw new InvalidOperationException("The GridView row did not realize its presenter.");
+        var memberCell = (TextBlock)VisualTreeHelper.GetChild(rowPresenter, 0);
+        var templateHost = (ContentPresenter)VisualTreeHelper.GetChild(rowPresenter, 1);
+        templateHost.ApplyTemplate();
+        var gridViewColumns = ((GridView)gridView.View).Columns;
+        var templateCell = (TextBlock)gridViewColumns[1].CellTemplate.FindName("GridViewDraft", templateHost);
+        var pathParameters = compiled ? 1 : 0;
+        Require(memberCell.Text == second.Query && templateCell.Text == second.Query &&
+                memberCell.GetBindingExpression(TextBlock.TextProperty)?.ParentBinding.Path.PathParameters.Count == pathParameters &&
+                templateCell.GetBindingExpression(TextBlock.TextProperty)?.ParentBinding.Path.PathParameters.Count == pathParameters,
+            "The classless GridView cells must display the inferred draft using the expected binding paths.");
+        second.Query = "Battery ready";
+        HeadlessWindow.Pump();
+        Require(memberCell.Text == second.Query && templateCell.Text == second.Query && first.Query == "Tripod returned",
+            "Both classless GridView cells must refresh only the changed row.");
+        Console.WriteLine($"{(compiled ? "compiled" : "stock")}: classless GridView columns and cell templates follow the inferred row.");
+
+        TextBox FindEditor(ProbeLeaf row)
+        {
+            var item = (ContentPresenter)list.ItemContainerGenerator.ContainerFromItem(row)!;
+            item.ApplyTemplate();
+            return (TextBox)list.ItemTemplate.FindName("DraftEditor", item);
+        }
     }
 
     private static void CheckSelectedCards(UserControl view, TemplateProbeModel model, bool compiled)

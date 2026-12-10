@@ -5,6 +5,13 @@ namespace XamlToCSharpGenerator.WPF.Framework;
 /// </summary>
 public static class WpfXmlNamespaces
 {
+    /// <summary>The Typed XAML markup namespace.</summary>
+    public const string TypedXaml = "urn:typed-xaml";
+
+    internal const string RetiredTypedXaml = "urn:wxsg";
+
+    internal static bool IsTypedXaml(string xmlNamespace) => xmlNamespace == TypedXaml;
+
     /// <summary>http://schemas.microsoft.com/winfx/2006/xaml/presentation</summary>
     public const string Presentation =
         "http://schemas.microsoft.com/winfx/2006/xaml/presentation";

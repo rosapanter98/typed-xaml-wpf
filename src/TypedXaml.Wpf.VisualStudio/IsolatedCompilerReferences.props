@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\XamlToCSharpGenerator.WPF\XamlToCSharpGenerator.WPF.csproj;
+        $(MSBuildThisFileDirectory)..\..\external\XamlToCSharpGenerator\src\XamlToCSharpGenerator.Compiler\XamlToCSharpGenerator.Compiler.csproj;
+        $(MSBuildThisFileDirectory)..\..\external\XamlToCSharpGenerator\src\XamlToCSharpGenerator.Core\XamlToCSharpGenerator.Core.csproj;
+        $(MSBuildThisFileDirectory)..\..\external\XamlToCSharpGenerator\src\XamlToCSharpGenerator.ExpressionSemantics\XamlToCSharpGenerator.ExpressionSemantics.csproj;
+        $(MSBuildThisFileDirectory)..\..\external\XamlToCSharpGenerator\src\XamlToCSharpGenerator.Framework.Abstractions\XamlToCSharpGenerator.Framework.Abstractions.csproj;
+        $(MSBuildThisFileDirectory)..\..\external\XamlToCSharpGenerator\src\XamlToCSharpGenerator.MiniLanguageParsing\XamlToCSharpGenerator.MiniLanguageParsing.csproj">
+      <AdditionalProperties>CustomBeforeMicrosoftCommonTargets=$(MSBuildThisFileDirectory)IsolatedCompiler.targets;ArtifactsPivots=$(Configuration).vsix</AdditionalProperties>
+    </ProjectReference>
+  </ItemGroup>
+</Project>

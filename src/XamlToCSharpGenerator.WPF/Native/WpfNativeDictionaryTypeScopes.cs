@@ -44,7 +44,8 @@ internal static class WpfNativeDictionaryTypeScopes
             if (type is null || type.TypeKind == TypeKind.Error || isStyle || IsA(type, dictionary) ||
                 IsA(type, frameworkTemplate) || WpfDataGridRowType.IsDataGridColumn(type, current))
                 descendants = false;
-            if (isTemplate) descendants = !string.IsNullOrWhiteSpace(node.DataType);
+            if (isTemplate) descendants = !string.IsNullOrWhiteSpace(node.DataType) ||
+                WpfNativeTemplateSourceType.Infer(node, type, current) is not null;
             foreach (var child in node.ConstructorArguments) Walk(child, current, descendants);
             var childrenAreDictionaryEntries = ReferenceEquals(node, document.RootObject);
             foreach (var child in node.ChildObjects) Walk(child, current, descendants || isControlTemplate, childrenAreDictionaryEntries);
@@ -98,7 +99,7 @@ internal static class WpfNativeDictionaryTypeScopes
             { IsStatic: false, IsIndexer: false, Type: INamedTypeSymbol valueType } && IsA(valueType, dictionary);
     }
 
-    private static bool IsTemplateResources(string name, string propertyNamespace, string objectNamespace,
+    internal static bool IsTemplateResources(string name, string propertyNamespace, string objectNamespace,
         INamedTypeSymbol? objectType, BindingContext context)
     {
         if (WpfNativeMarkupRewriter.IsCanonicalProperty(name, propertyNamespace, objectNamespace, objectType, context,

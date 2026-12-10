@@ -1,0 +1,563 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$OutputRoot,
+    [ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$')][string]$PackageVersion,
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$ConsumerSdk,
+    [string]$LibraryPackage,
+    [string]$ConsumerDotNetRoot
+)
+
+$ErrorActionPreference = 'Stop'
+if (!$IsWindows) { throw 'The WPF migration smoke requires Windows.' }
+if (![IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $OutputRoot)) {
+    throw 'Use a fresh, absolute OutputRoot.'
+}
+$OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
+$dotnet = 'dotnet'
+$consumerDotNet = $null
+if ($PSBoundParameters.ContainsKey('ConsumerDotNetRoot')) {
+    if (!$ConsumerSdk -or ![IO.Path]::IsPathFullyQualified($ConsumerDotNetRoot)) {
+        throw 'ConsumerDotNetRoot requires an absolute .NET installation directory and an explicit ConsumerSdk.'
+    }
+    $ConsumerDotNetRoot = [IO.Path]::GetFullPath($ConsumerDotNetRoot)
+    $consumerDotNet = Join-Path $ConsumerDotNetRoot 'dotnet.exe'
+    if (!(Test-Path -LiteralPath $consumerDotNet -PathType Leaf)) {
+        throw "ConsumerDotNetRoot does not contain dotnet.exe: $ConsumerDotNetRoot"
+    }
+}
+$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+if (!$PackageVersion) {
+    [xml]$releaseProperties = Get-Content -LiteralPath (Join-Path $repo 'Directory.Build.props') -Raw
+    $PackageVersion = [string]$releaseProperties.Project.PropertyGroup.WxsgReleaseVersion
+    if ($PackageVersion -cnotmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid Typed XAML release version.' }
+}
+$toolProject = Join-Path $repo 'src/TypedXaml.Wpf.Tool/TypedXaml.Wpf.Tool.csproj'
+$fixture = Join-Path $repo 'tests/WpfMigrationSmoke'
+$workspace = Join-Path $OutputRoot 'stock solution'
+$feed = Join-Path $OutputRoot 'feed'
+$installedTools = Join-Path $OutputRoot 'tools'
+$scratch = Join-Path $OutputRoot 'tool scratch'
+$config = Join-Path $OutputRoot 'Tool.NuGet.Config'
+New-Item -ItemType Directory -Path $workspace,$feed,$installedTools,$scratch | Out-Null
+
+function Run-DotNet([string]$Step, [string[]]$Arguments, [int]$ExpectedExit = 0) {
+    Write-Host $Step
+    $log = Join-Path $OutputRoot "$Step.log"
+    & $dotnet @Arguments *> $log
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -ne $ExpectedExit) {
+        Get-Content -LiteralPath $log -Tail 35 | Write-Host
+        throw "$Step returned $exitCode instead of $ExpectedExit. See $log."
+    }
+    return (Get-Content -LiteralPath $log -Raw)
+}
+
+function Read-SourceSnapshot {
+    @(Get-ChildItem -LiteralPath $workspace -Recurse -File | Sort-Object FullName | ForEach-Object {
+        [pscustomobject]@{ Path = $_.FullName; SHA256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+            Modified = $_.LastWriteTimeUtc.Ticks }
+    }) | ConvertTo-Json -Depth 3 -Compress
+}
+
+function Assert-Findings([string]$Report, [int]$Projects) {
+    $expected = @(
+        'Editor\.xaml\(10,20\).*Convertible . Name:',
+        'Editor\.xaml\(11,20\).*Broken . Nmae:',
+        'Editor\.xaml\(12,18\).*Valid . Name:',
+        'Editor\.xaml\(13,20\).*Unverified . Tag:',
+        'Editor\.xaml\(14,18\).*Broken . ReadOnlyName:',
+        'Templates\.xaml\(5,20\).*Valid . Title:'
+    )
+    foreach ($finding in $expected) {
+        if ([regex]::Matches($Report, '(?m)' + $finding).Count -ne $Projects) {
+            Write-Host $Report
+            throw "The migration report did not contain $Projects authored finding(s) matching $finding."
+        }
+    }
+    $checkedCount = $Projects * 2
+    if ($Report -notmatch "Valid: $checkedCount  Broken: $checkedCount  Convertible: $Projects  Unverified: $Projects") {
+        Write-Host $Report
+        throw 'The summary counts did not match the stock binding fixtures.'
+    }
+    if (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1) {
+        throw 'The tool left outputs in its scratch directory.'
+    }
+}
+
+$environment = @{
+    DOTNET_CLI_HOME = (Join-Path $OutputRoot 'cli-home')
+    DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
+    DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    DOTNET_CLI_TELEMETRY_OPTOUT = 'true'
+    DOTNET_NOLOGO = 'true'
+    MSBUILDDISABLENODEREUSE = '1'
+    NUGET_PACKAGES = (Join-Path $OutputRoot 'packages')
+    NUGET_HTTP_CACHE_PATH = (Join-Path $OutputRoot 'http-cache')
+    NUGET_PLUGINS_CACHE_PATH = (Join-Path $OutputRoot 'plugin-cache')
+    NUGET_SCRATCH = (Join-Path $OutputRoot 'nuget-scratch')
+    TEMP = (Join-Path $OutputRoot 'tmp')
+    TMP = (Join-Path $OutputRoot 'tmp')
+    PATH = "$installedTools$([IO.Path]::PathSeparator)$env:PATH"
+}
+$previous = @{}
+Push-Location $repo
+try {
+    New-Item -ItemType Directory -Path $environment.DOTNET_CLI_HOME,$environment.TEMP | Out-Null
+    foreach ($name in $environment.Keys) {
+        $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        [Environment]::SetEnvironmentVariable($name, $environment[$name], 'Process')
+    }
+
+    $null = Run-DotNet 'pack-tool' @('pack', $toolProject, '-c', 'Release', '--artifacts-path', (Join-Path $OutputRoot 'tool-build'),
+        '-o', $feed, '--disable-build-servers', '-m:1', '-nr:false', '-p:UseSharedCompilation=false',
+        '-p:NuGetAudit=false', "-p:Version=$PackageVersion", "-p:PackageVersion=$PackageVersion")
+    $archive = Join-Path $feed "TypedXaml.Wpf.Tool.$PackageVersion.nupkg"
+    $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+    $escapedFeed = [Security.SecurityElement]::Escape($feed)
+    "<configuration><packageSources><clear/><add key='local' value='$escapedFeed'/></packageSources></configuration>" |
+        Set-Content -LiteralPath $config
+    $null = Run-DotNet 'install-tool' @('tool','install','TypedXaml.Wpf.Tool','--version',$PackageVersion,
+        '--tool-path',$installedTools,'--configfile',$config)
+
+    $primary = Join-Path $workspace 'Primary'
+    $companion = Join-Path $workspace 'Companion'
+    $plain = Join-Path $workspace 'Plain'
+    New-Item -ItemType Directory -Path $primary,$companion,$plain | Out-Null
+    foreach ($copy in $primary,$companion) {
+        Get-ChildItem -LiteralPath $fixture -File | Copy-Item -Destination $copy
+    }
+    $primaryProject = Join-Path $primary 'WpfMigrationSmoke.csproj'
+    $companionProject = Join-Path $companion 'Companion.csproj'
+    Move-Item -LiteralPath (Join-Path $companion 'WpfMigrationSmoke.csproj') -Destination $companionProject
+    $plainProject = Join-Path $plain 'Plain.csproj'
+    '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>' |
+        Set-Content -LiteralPath $plainProject
+    $solution = Join-Path $workspace 'Migration.sln'
+    $null = Run-DotNet 'create-solution' @('new','sln','--format','sln','--name','Migration','--output',$workspace)
+    $null = Run-DotNet 'add-projects' @('sln',$solution,'add',$primaryProject,$companionProject,$plainProject)
+    $custom = Join-Path $workspace 'Custom'
+    New-Item -ItemType Directory -Path $custom | Out-Null
+    $customProject = Join-Path $custom 'Custom.csproj'
+    @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0-windows;net8.0-windows10.0.19041.0</TargetFrameworks>
+    <UseWPF>true</UseWPF>
+    <CustomAfterMicrosoftCommonTargets Condition="'$([char]36)(TargetFramework)' == 'net8.0-windows10.0.19041.0'">$([char]36)(MSBuildProjectDirectory)/User.targets</CustomAfterMicrosoftCommonTargets>
+  </PropertyGroup>
+</Project>
+"@ | Set-Content -LiteralPath $customProject
+    '<Project />' | Set-Content -LiteralPath (Join-Path $custom 'User.targets')
+    $conflictSolution = Join-Path $workspace 'Conflict.sln'
+    $null = Run-DotNet 'create-conflict-solution' @('new','sln','--format','sln','--name','Conflict','--output',$workspace)
+    $null = Run-DotNet 'add-conflict-projects' @('sln',$conflictSolution,'add',$primaryProject,$customProject)
+    # This project includes the same physical XAML file and is unchecked in Solution Configuration.
+    $hidden = Join-Path $workspace 'Hidden'
+    New-Item -ItemType Directory -Path $hidden | Out-Null
+    $hiddenProject = Join-Path $hidden 'Hidden.vbproj'
+    @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+  <ItemGroup>
+    <Page Include="../Primary/Editor.xaml" Link="Editor.xaml" />
+  </ItemGroup>
+</Project>
+"@ | Set-Content -LiteralPath $hiddenProject
+    $sharedSolution = Join-Path $workspace 'Shared.sln'
+    $null = Run-DotNet 'create-shared-solution' @('new','sln','--format','sln','--name','Shared','--output',$workspace)
+    $null = Run-DotNet 'add-shared-projects' @('sln',$sharedSolution,'add',$primaryProject,$hiddenProject)
+    $sharedSource = [IO.File]::ReadAllText($sharedSolution)
+    $hiddenMatch = [regex]::Match($sharedSource, '(?im)^Project\("[^"]+"\) = "Hidden", "[^"]+", "(?<id>\{[A-F0-9-]+\})"')
+    if (!$hiddenMatch.Success) { throw 'The shared solution has no Hidden project ID.' }
+    $buildLine = '(?im)^[ \t]*' + [regex]::Escape($hiddenMatch.Groups['id'].Value) + '\.[^\r\n]*\.Build\.0[^\r\n]*\r?\n'
+    if (![regex]::IsMatch($sharedSource,$buildLine)) { throw 'The shared solution has no Hidden build configuration.' }
+    [IO.File]::WriteAllText($sharedSolution,[regex]::Replace($sharedSource,$buildLine,''))
+    if ($ConsumerSdk) {
+        @{ sdk = @{ version = $ConsumerSdk; rollForward = 'disable' } } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $workspace 'global.json')
+    }
+    $primaryXaml = Join-Path $primary 'Editor.xaml'
+    $companionXaml = Join-Path $companion 'Editor.xaml'
+    # Exercise UTF-8 BOM preservation in addition to the original BOM-free fixture.
+    [IO.File]::WriteAllText($companionXaml, [IO.File]::ReadAllText($companionXaml), [Text.UTF8Encoding]::new($true))
+    $before = Read-SourceSnapshot
+
+    if ($consumerDotNet) {
+        foreach ($name in 'DOTNET_ROOT', 'DOTNET_ROOT_ARM64', 'DOTNET_ROOT_X64', 'DOTNET_ROOT_X86', 'DOTNET_ROOT(x86)') {
+            $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $ConsumerDotNetRoot, 'Process')
+        }
+        $previous.DOTNET_HOST_PATH = $env:DOTNET_HOST_PATH
+        $env:DOTNET_HOST_PATH = $consumerDotNet
+        $env:PATH = @($installedTools, $ConsumerDotNetRoot, $previous.PATH) -join [IO.Path]::PathSeparator
+        $resolvedHost = Get-Command dotnet -CommandType Application | Select-Object -First 1
+        if ([IO.Path]::GetFullPath($resolvedHost.Source) -ine $consumerDotNet) {
+            throw "The consumer PATH did not resolve the requested .NET host: $consumerDotNet"
+        }
+        $dotnet = $consumerDotNet
+    }
+
+    Push-Location $workspace
+    try {
+        $sdk = (Run-DotNet 'consumer-sdk' @('--version')).Trim()
+        if ($ConsumerSdk -and $sdk -cne $ConsumerSdk) {
+            throw "Expected consumer SDK $ConsumerSdk, found $sdk."
+        }
+        $report = Run-DotNet 'analyze-project' @('typed-xaml','analyze',$primaryProject,'--scratch',$scratch)
+        Assert-Findings $report 1
+        $report = Run-DotNet 'analyze-solution' @('typed-xaml','analyze',$solution,'--scratch',$scratch)
+        Assert-Findings $report 2
+        $null = Run-DotNet 'reject-no-wpf-project' @('typed-xaml','analyze',$plainProject,'--scratch',$scratch) 1
+        foreach ($inputCase in @(
+            @{ Name = 'reject-custom-project-hook'; Path = $customProject }
+            @{ Name = 'reject-custom-solution-hook'; Path = $conflictSolution }
+        )) {
+            $conflict = Run-DotNet $inputCase.Name @('typed-xaml','analyze',$inputCase.Path,'--scratch',$scratch) 1
+            if ($conflict -notmatch 'CustomAfterMicrosoftCommonTargets' -or $conflict -notmatch 'Custom\.csproj' -or
+                $conflict -match 'Valid:\s+\d+') {
+                throw "The tool did not report the framework-specific import conflict. $conflict"
+            }
+        }
+        $skippedShared = Run-DotNet 'skip-unscanned-shared-page' @('typed-xaml','migrate',$sharedSolution,'--apply','--scratch',$scratch)
+        if ($skippedShared -notmatch 'Skipping .*Editor\.xaml because an evaluated WPF project or framework that includes it was not scanned' -or
+            $skippedShared -notmatch 'Converted 0 binding\(s\) in 0 XAML file\(s\)') {
+            throw $skippedShared
+        }
+        $preview = Run-DotNet 'migrate-preview' @('typed-xaml','migrate',$solution,'--scratch',$scratch)
+        if ($preview -notmatch 'Would convert 2 binding\(s\) in 2 XAML file\(s\)' -or
+            $preview -notmatch 'tx:Scope\.DataType="local:EditorModel"' -or
+            $preview -notmatch '\{Binding Name, Mode=OneWay\} . \{tx:Bind Name, Mode=OneWay\}') {
+            throw $preview
+        }
+
+        $locked = [IO.File]::Open($primaryXaml, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        try {
+            $failed = Run-DotNet 'migrate-rollback' @('typed-xaml','migrate',$solution,'--apply','--scratch',$scratch) 1
+            if ($failed -notmatch 'Could not write migrated XAML .*Primary[\\/]Editor\.xaml' -or $failed -match 'Converted \d+' -or
+                $failed -match 'retained backups') { throw $failed }
+        } finally { $locked.Dispose() }
+    } finally { Pop-Location }
+
+    if ((Read-SourceSnapshot) -cne $before -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $hash) {
+        throw 'The tool changed a fixture file, created local build outputs, or changed its packed tool.'
+    }
+    if (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1) {
+        throw 'The failed analysis left outputs in its scratch directory.'
+    }
+
+    $editorSnapshots = @{}
+    foreach ($file in $primaryXaml,$companionXaml) {
+        $editorSnapshots[$file] = [IO.File]::ReadAllText($file)
+    }
+    $otherSourcesBefore = @(Get-ChildItem -LiteralPath $workspace -Recurse -File |
+        Where-Object FullName -NotIn $editorSnapshots.Keys | Get-FileHash | Sort-Object Path)
+    Push-Location $workspace
+    try {
+        $applied = Run-DotNet 'migrate-apply' @('typed-xaml','migrate',$solution,'--scratch',$scratch,'--apply')
+        if ($applied -notmatch 'Converted 2 binding\(s\) in 2 XAML file\(s\)') { throw $applied }
+    } finally { Pop-Location }
+
+    foreach ($file in $primaryXaml,$companionXaml) {
+        $updated = [IO.File]::ReadAllText($file)
+        [xml]$view = $updated
+        if ($view.DocumentElement.GetAttribute('Scope.DataType', 'urn:typed-xaml') -cne 'local:EditorModel' -or
+            $view.DocumentElement.GetNamespaceOfPrefix('tx') -cne 'urn:typed-xaml' -or
+            $updated -cnotmatch '\{tx:Bind (?:Path=)?Name, Mode=OneWay\}') { throw "Incorrect migration of $file." }
+        $restored = $updated.Replace(' xmlns:tx="urn:typed-xaml"', '').Replace(" xmlns:tx='urn:typed-xaml'", '')
+        $restored = $restored.Replace(' tx:Scope.DataType="local:EditorModel"', '').Replace(" tx:Scope.DataType='local:EditorModel'", '')
+        $restored = $restored -creplace '\{tx:Bind (?:Path=)?Name, Mode=OneWay\}', '{Binding Name, Mode=OneWay}'
+        if ($restored -cne $editorSnapshots[$file]) { throw "The migration made unrelated changes to $file." }
+    }
+    $bom = [Text.UTF8Encoding]::new($true).GetPreamble()
+    $companionBytes = [IO.File]::ReadAllBytes($companionXaml)
+    if (($companionBytes[0..2] -join ',') -cne ($bom -join ',')) { throw 'Migration changed the UTF-8 BOM.' }
+    $otherSourcesAfter = @(Get-ChildItem -LiteralPath $workspace -Recurse -File |
+        Where-Object FullName -NotIn $editorSnapshots.Keys | Get-FileHash | Sort-Object Path)
+    if (Compare-Object $otherSourcesBefore $otherSourcesAfter -Property Path,Hash) {
+        throw 'Migration changed unrelated files or left temporary files in the solution.'
+    }
+    if (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1) {
+        throw 'The migration left outputs in its scratch directory.'
+    }
+
+    $runtimeChecked = $false
+    $ejectionChecked = $false
+    $libraryHash = $null
+    if ($LibraryPackage) {
+        $library = Get-Item -LiteralPath $LibraryPackage
+        if ($library.Name -notmatch '^TypedXaml\.Wpf\.(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.nupkg$') {
+            throw 'Use a local TypedXaml.Wpf package archive for the migrated app.'
+        }
+        $libraryVersion = $Matches.version
+        $libraryFeed = Join-Path $OutputRoot 'verified-library'
+        $null = New-Item -ItemType Directory -Path $libraryFeed
+        Copy-Item -LiteralPath $library.FullName -Destination $libraryFeed
+        $libraryHash = (Get-FileHash -LiteralPath $library.FullName).Hash
+        if ((Get-FileHash -LiteralPath (Join-Path $libraryFeed $library.Name)).Hash -cne $libraryHash) {
+            throw 'The local library feed does not contain the verified archive.'
+        }
+        $escapedLibraryFeed = [Security.SecurityElement]::Escape($libraryFeed)
+        $runtimeConfig = Join-Path $OutputRoot 'Runtime.NuGet.Config'
+        @"
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="verified" value="$escapedLibraryFeed" />
+    <add key="nuget" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <packageSource key="verified"><package pattern="TypedXaml.Wpf" /></packageSource>
+    <packageSource key="nuget"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
+</configuration>
+"@ | Set-Content -LiteralPath $runtimeConfig
+        Copy-Item -LiteralPath $runtimeConfig -Destination (Join-Path $workspace 'NuGet.Config')
+        $runtimeProjectText = [IO.File]::ReadAllText($primaryProject)
+        $runtimeProjectText = $runtimeProjectText.Replace('<UseWPF>true</UseWPF>', '<UseWPF>true</UseWPF><OutputType>Exe</OutputType>')
+        $runtimeProjectText = $runtimeProjectText.Replace('</ItemGroup>', "<PackageReference Include='TypedXaml.Wpf' Version='$libraryVersion' PrivateAssets='all' /></ItemGroup>")
+        [IO.File]::WriteAllText($primaryProject, $runtimeProjectText)
+        # The analysis fixture deliberately includes a stock TwoWay binding to a read-only property.
+        # Make this binding legal before instantiating the migrated view; the earlier assertion
+        # verifies the migration left the authored binding untouched.
+        $runtimeXaml = [IO.File]::ReadAllText($primaryXaml).Replace('{Binding ReadOnlyName}', '{Binding ReadOnlyName, Mode=OneWay}')
+        $runtimeXaml = $runtimeXaml.Replace('<TextBlock Text="{tx:Bind Name, Mode=OneWay}"', '<TextBlock x:Name="NameDisplay" Text="{tx:Bind Name, Mode=OneWay}"')
+        $runtimeXaml = $runtimeXaml.Replace('mc:Ignorable="d"', 'mc:Ignorable="d" mc:ProcessContent="d:StackPanel"')
+        $extraControls = @(
+            '        <TextBlock x:Name="VisibilityMarker" Visibility="{tx:Visible IsBusy, Hidden=True}" />',
+            '        <TextBlock x:Name="ExpressionMarker" Text=''{= Name + " checkout"}'' d:Text="Preview &amp; checkout" />',
+            '        <d:TextBlock x:Name="DesignOnlyPreview" Text="Designer layout guide" />',
+            '        <StackPanel xmlns:preview="http://schemas.microsoft.com/expression/blend/2008" mc:Ignorable="preview" mc:ProcessContent="preview:Border">',
+            '            <preview:StackPanel><TextBlock x:Name="ScopedDesignerChild" Text="Scoped preview" /></preview:StackPanel>',
+            '            <preview:Border><TextBlock x:Name="PromotedDesignerChild" Text="Must not leak" /></preview:Border>',
+            '        </StackPanel>',
+            '        <TextBlock x:Name="DirectNamesMarker" Text=''{= DefaultEditor.Text + "|" + OneWayEditor.Text}'' />',
+            '        <TextBox x:Name="DefaultEditor" Text="{tx:Bind Name, UpdateSourceTrigger=Explicit}" />',
+            '        <TextBox x:Name="OneWayEditor" Text="{tx:Bind Name, Mode=OneWay}" />',
+            '        <TextBlock x:Name="NamedMirror" Text="{tx:Bind Text, ElementName=DefaultEditor, Mode=OneWay}" />',
+            '        <TextBlock x:Name="SelfMarker" Text="{tx:Bind Name, RelativeSource={RelativeSource Self}, Mode=OneWay}" />',
+            '        <TextBlock x:Name="FallbackMarker" Text="{tx:Bind Name, Mode=OneWay, FallbackValue=Unavailable}" />',
+            '        <StackPanel x:Name="PolymorphicScope" x:DataType="local:BaseEditorModel">',
+            '            <TextBlock x:Name="BaseDisplay" Text="{tx:Bind Display, Mode=OneWay}" />',
+            '        </StackPanel>'
+        ) -join [Environment]::NewLine
+        [IO.File]::WriteAllText($primaryXaml, $runtimeXaml.Replace('    </StackPanel>',
+            $extraControls + [Environment]::NewLine + '    </StackPanel>'))
+        $modelSource = Join-Path $primary 'Editor.xaml.cs'
+        $modelText = [IO.File]::ReadAllText($modelSource).Replace(
+            'public partial class EditorModel', 'public sealed partial class EditorModel').Replace(
+            '    public string ReadOnlyName', '    [ObservableProperty] private bool isBusy;' + [Environment]::NewLine + '    public string ReadOnlyName')
+        $polymorphicModel = @"
+public class BaseEditorModel : ObservableObject
+{
+    public string Display => "Base label";
+}
+
+public sealed class HiddenEditorModel : BaseEditorModel
+{
+    public new string Display => "Derived label";
+}
+"@
+        [IO.File]::WriteAllText($modelSource, $modelText + [Environment]::NewLine + $polymorphicModel)
+        @"
+using System;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Threading;
+using WpfMigrationSmoke;
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main()
+    {
+        var editor = new Editor();
+        if (editor.FindName("DesignOnlyPreview") is not null ||
+            editor.FindName("ScopedDesignerChild") is not null ||
+            editor.FindName("PromotedDesignerChild") is not null)
+            throw new InvalidOperationException("The designer-only control leaked into the runtime view.");
+        var first = (TextBlock)((StackPanel)editor.Content).Children[0];
+        var visible = (TextBlock)editor.FindName("VisibilityMarker");
+        var expression = (TextBlock)editor.FindName("ExpressionMarker");
+        var defaultEditor = (TextBox)editor.FindName("DefaultEditor");
+        var oneWayEditor = (TextBox)editor.FindName("OneWayEditor");
+        var fallback = (TextBlock)editor.FindName("FallbackMarker");
+        var namedMirror = (TextBlock)editor.FindName("NamedMirror");
+        var directNames = (TextBlock)editor.FindName("DirectNamesMarker");
+        var selfMarker = (TextBlock)editor.FindName("SelfMarker");
+        var polymorphicScope = (StackPanel)editor.FindName("PolymorphicScope");
+        var baseDisplay = (TextBlock)editor.FindName("BaseDisplay");
+        polymorphicScope.DataContext = new HiddenEditorModel();
+        var model = (EditorModel)editor.DataContext;
+        var defaultBinding = defaultEditor.GetBindingExpression(TextBox.TextProperty);
+        var legacyBinding = oneWayEditor.GetBindingExpression(TextBox.TextProperty);
+        if (defaultBinding?.ParentBinding.Mode != BindingMode.Default ||
+            defaultBinding.ParentBinding.UpdateSourceTrigger != UpdateSourceTrigger.Explicit ||
+            legacyBinding?.ParentBinding.Mode != BindingMode.OneWay)
+            throw new InvalidOperationException("Native and stock modes did not retain their declared behavior.");
+
+        Verify("Equipment", Visibility.Hidden);
+        model.Name = "Camera";
+        model.IsBusy = true;
+        Verify("Camera", Visibility.Visible);
+        defaultEditor.SetCurrentValue(TextBox.TextProperty, "Projector");
+        FlushBindings();
+        if (model.Name != "Camera") throw new InvalidOperationException("The explicit editor wrote before UpdateSource.");
+        if (namedMirror.Text != "Projector") throw new InvalidOperationException("ElementName did not follow the uncommitted text.");
+        if (directNames.Text != "Projector|Camera")
+            throw new InvalidOperationException("The named-control expression did not follow the first editor independently.");
+        defaultBinding.UpdateSource();
+        Verify("Projector", Visibility.Visible);
+
+        oneWayEditor.SetCurrentValue(TextBox.TextProperty, "Ignored");
+        FlushBindings();
+        if (model.Name != "Projector") throw new InvalidOperationException("The OneWay editor wrote to the source.");
+        if (directNames.Text != "Projector|Ignored")
+            throw new InvalidOperationException("The named-control expression did not follow the second editor independently.");
+        model.Name = "Tripod";
+        model.IsBusy = false;
+        Verify("Tripod", Visibility.Hidden);
+
+        editor.DataContext = null;
+        FlushBindings();
+        if (fallback.Text != "Unavailable") throw new InvalidOperationException("The binding fallback did not survive ejection.");
+        if (baseDisplay.Text != "Base label") throw new InvalidOperationException("The stock export changed which CLR property is read.");
+        Console.WriteLine("WPF binding, visibility, and expression updated through MVVM Toolkit.");
+        return 0;
+
+        void Verify(string expected, Visibility visibility)
+        {
+            FlushBindings();
+            if (first.Text != expected || expression.Text != expected + " checkout" || visible.Visibility != visibility ||
+                defaultEditor.Text != expected || oneWayEditor.Text != expected || fallback.Text != expected ||
+                namedMirror.Text != expected || selfMarker.Text != "SelfMarker" ||
+                directNames.Text != expected + "|" + expected)
+                throw new InvalidOperationException($"Expected {expected} / {expected} checkout / {visibility}; got {first.Text} / {expression.Text} / {visible.Visibility}.");
+        }
+
+        void FlushBindings() => editor.Dispatcher.Invoke(static () => { }, DispatcherPriority.DataBind);
+    }
+}
+"@ | Set-Content -LiteralPath (Join-Path $primary 'Program.cs')
+        Push-Location $workspace
+        try {
+            $runtimeArtifacts = Join-Path $OutputRoot 'migrated-build'
+            $null = Run-DotNet 'build-migrated' @('build',$primaryProject,'-c','Release','--artifacts-path',$runtimeArtifacts,
+                '--disable-build-servers','-m:1','-nr:false','-p:UseSharedCompilation=false',"-p:RestoreConfigFile=$runtimeConfig")
+            $runtimeDll = Join-Path $runtimeArtifacts 'bin/WpfMigrationSmoke/release/WpfMigrationSmoke.dll'
+            $runtime = Run-DotNet 'run-migrated' @($runtimeDll)
+            if ($runtime -notmatch 'WPF binding, visibility, and expression updated through MVVM Toolkit') { throw $runtime }
+            $beforeEjection = Read-SourceSnapshot
+            $preview = Run-DotNet 'eject-preview' @('typed-xaml','eject',$primaryProject,'--scratch',$scratch)
+            if ($preview -notmatch 'Add TypedXaml\.Ejected\.' -or $preview -notmatch 'Update Editor\.xaml' -or
+                $preview -notmatch 'Use eject --apply' -or (Read-SourceSnapshot) -cne $beforeEjection) {
+                throw "Ejection preview failed or changed authored sources. $preview"
+            }
+
+            $blockingTargets = Join-Path $primary 'Directory.Build.targets'
+            @"
+<Project>
+  <Target Name="RefuseStockEjectionProbe" BeforeTargets="PrepareForBuild" Condition="'$([char]36)(TypedXamlEjectProject)' == ''">
+    <Error Text="Intentional stock rebuild failure for ejection rollback." />
+  </Target>
+</Project>
+"@ | Set-Content -LiteralPath $blockingTargets
+            $beforeBlocked = Read-SourceSnapshot
+            $blocked = Run-DotNet 'eject-rollback' @('typed-xaml','eject',$primaryProject,'--apply','--scratch',$scratch) 1
+            if ($blocked -notmatch 'Intentional stock rebuild failure for ejection rollback' -or
+                $blocked -notmatch 'Reverting the ejection edits' -or (Read-SourceSnapshot) -cne $beforeBlocked) {
+                throw "Stock rebuild failure did not restore the project, XAML, and generated files. $blocked"
+            }
+            Remove-Item -LiteralPath $blockingTargets
+
+            $ejected = Run-DotNet 'eject-apply' @('typed-xaml','eject',$primaryProject,'--apply','--scratch',$scratch)
+            if ($ejected -notmatch 'Ejected the project and verified its package-free WPF build' -or
+                [IO.File]::ReadAllText($primaryProject) -match 'PackageReference\s+Include=.TypedXaml\.Wpf' -or
+                [IO.File]::ReadAllText($primaryXaml) -match '\{(?:tx|wx):|\{=') {
+                throw "The applied project still requires typed authoring. $ejected"
+            }
+            [xml]$ejectedMarkup = [IO.File]::ReadAllText($primaryXaml)
+            if ($ejectedMarkup.DocumentElement.GetAttribute('DataContext', 'http://schemas.microsoft.com/expression/blend/2008') -cnotmatch 'DesignInstance Type=local:EditorModel') {
+                throw 'Ejection discarded the root Blend design-time DataContext.'
+            }
+            $designNamespace = 'http://schemas.microsoft.com/expression/blend/2008'
+            $xamlNamespace = 'http://schemas.microsoft.com/winfx/2006/xaml'
+            $expressionView = $ejectedMarkup.SelectSingleNode('//*[@*[local-name()="Name" and namespace-uri()="http://schemas.microsoft.com/winfx/2006/xaml"]="ExpressionMarker"]')
+            if (!$expressionView -or $expressionView.GetAttribute('Text', $designNamespace) -cne 'Preview & checkout') {
+                throw 'Ejection discarded the nested Blend design-time text.'
+            }
+            $designOnly = @($ejectedMarkup.GetElementsByTagName('TextBlock', $designNamespace) | Where-Object {
+                $_.GetAttribute('Name', $xamlNamespace) -ceq 'DesignOnlyPreview'
+            })
+            if ($designOnly.Count -ne 1 -or $designOnly[0].GetAttribute('Text') -cne 'Designer layout guide') {
+                throw 'Ejection discarded the authored design-only control.'
+            }
+            $scopedDesigner = @($ejectedMarkup.GetElementsByTagName('StackPanel', $designNamespace))
+            if ($scopedDesigner.Count -ne 1 -or
+                $scopedDesigner[0].FirstChild.GetAttribute('Name', $xamlNamespace) -cne 'ScopedDesignerChild') {
+                throw 'Ejection discarded a designer wrapper suppressed by the nearer compatibility scope.'
+            }
+            if ($ejectedMarkup.GetElementsByTagName('Border', $designNamespace).Count -ne 0) {
+                throw 'Ejection retained a wrapper that would promote a designer child into the runtime view.'
+            }
+            if ($ejectedMarkup.SelectSingleNode('//@*[local-name()="Scope.DataType" and namespace-uri()="urn:typed-xaml"]')) {
+                throw 'Ejection kept a Typed XAML source annotation.'
+            }
+            $stockBindings = @{}
+            foreach ($element in $ejectedMarkup.SelectNodes('//*')) {
+                $name = $element.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml')
+                if ($name) { $stockBindings[$name] = $element.GetAttribute('Text') }
+            }
+            if ($stockBindings.NameDisplay -cne '{Binding Path=Name, Mode=OneWay}' -or
+                $stockBindings.DefaultEditor -cne '{Binding Path=Name, Mode=Default, UpdateSourceTrigger=Explicit}' -or
+                $stockBindings.OneWayEditor -cne '{Binding Path=Name, Mode=OneWay}' -or
+                $stockBindings.NamedMirror -cne '{Binding Path=Text, Mode=OneWay, ElementName=DefaultEditor}' -or
+                $stockBindings.SelfMarker -cne '{Binding Path=Name, Mode=OneWay, RelativeSource={RelativeSource Self}}') {
+                throw "Ejection did not write the expected stock modes. $($stockBindings | ConvertTo-Json -Compress)"
+            }
+            if ($stockBindings.FallbackMarker -notmatch ':__WXSG_Binding_.*Extension' -or
+                $stockBindings.BaseDisplay -notmatch ':__WXSG_Binding_.*Extension' -or
+                $stockBindings.ExpressionMarker -notmatch ':__WXSG_Binding_.*MultiExtension' -or
+                $stockBindings.DirectNamesMarker -notmatch ':__WXSG_Binding_.*MultiExtension') {
+                throw "Ejection lost a generated binding or expression adapter. $($stockBindings | ConvertTo-Json -Compress)"
+            }
+            if (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1) {
+                throw 'Ejection left compiler outputs in its scratch directory.'
+            }
+            $stockArtifacts = Join-Path $OutputRoot 'ejected-app-build'
+            $null = Run-DotNet 'build-ejected' @('build',$primaryProject,'-c','Release','--artifacts-path',$stockArtifacts,
+                '--disable-build-servers','-m:1','-nr:false','-p:UseSharedCompilation=false')
+            $stockBin = Join-Path $stockArtifacts 'bin/WpfMigrationSmoke/release'
+            if (Get-ChildItem -LiteralPath $stockBin -File -Filter '*.dll' |
+                Where-Object Name -Match '^(TypedXaml|XamlToCSharpGenerator)') {
+                throw 'The ejected app carries a Typed XAML runtime assembly.'
+            }
+            $stockRuntime = Run-DotNet 'run-ejected' @((Join-Path $stockBin 'WpfMigrationSmoke.dll'))
+            if ($stockRuntime -notmatch 'WPF binding, visibility, and expression updated through MVVM Toolkit') { throw $stockRuntime }
+            $ejectionChecked = $true
+        } finally { Pop-Location }
+        if ((Get-FileHash -LiteralPath $library.FullName).Hash -cne $libraryHash) {
+            throw 'The runtime smoke changed its input library package.'
+        }
+        $runtimeChecked = $true
+    }
+
+    $result = [pscustomobject]@{ Passed = $true; PackageVersion = $PackageVersion; PackageSHA256 = $hash
+        ToolPackage = $archive; LibraryPackageSHA256 = $libraryHash
+        ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
+    if ($consumerDotNet) {
+        $result | Add-Member -NotePropertyName ConsumerDotNet -NotePropertyValue $consumerDotNet
+    }
+    $result | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
+} finally {
+    Pop-Location
+    foreach ($name in $previous.Keys) {
+        $value = $previous[$name]
+        if ($null -eq $value) { $value = [NullString]::Value }
+        [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+    }
+}

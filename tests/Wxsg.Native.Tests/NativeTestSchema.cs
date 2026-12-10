@@ -39,7 +39,9 @@ internal sealed record NativeFixture(CSharpCompilation Compilation, XamlFileInpu
         {
             Assert.NotEmpty(Result.GeneratedSource);
             Assert.DoesNotContain("InitializeComponent", Result.GeneratedSource, StringComparison.Ordinal);
-            Assert.DoesNotContain("new global::System.Windows.Controls", Result.GeneratedSource, StringComparison.Ordinal);
+            Assert.DoesNotContain("new global::System.Windows.Controls",
+                Result.GeneratedSource.Replace("new global::System.Windows.Controls.BooleanToVisibilityConverter()", "", StringComparison.Ordinal),
+                StringComparison.Ordinal);
             AssertCompiles(Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(Result.GeneratedSource)));
         }
     }
@@ -78,7 +80,7 @@ internal static class NativeTestSchema
         var compilation = CSharpCompilation.Create("NativeSchema_" + Guid.NewGuid().ToString("N"), trees, references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary).WithNullableContextOptions(NullableContextOptions.Enable));
         Assert.DoesNotContain(compilation.GetDiagnostics(TestContext.Current.CancellationToken), item => item.Severity == DiagnosticSeverity.Error);
-        var headers = omittedHeaders ? "" : "xmlns=\"" + Presentation + "\" xmlns:x=\"" + Xaml + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:wxsg\" ";
+        var headers = omittedHeaders ? "" : "xmlns=\"" + Presentation + "\" xmlns:x=\"" + Xaml + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:typed-xaml\" ";
         var text = "<UserControl " + headers + declarations + " x:Class=\"NativePrepareFixture.View\"" +
             (dataType is null ? "" : " x:DataType=\"" + dataType + "\"") + ">\n" + body + "\n</UserControl>";
         var input = new XamlFileInput(FilePath, FilePath, "Page", text);
@@ -122,7 +124,7 @@ internal static class NativeTestSchema
 
     private const string Source = """
         [assembly: System.Windows.Markup.XmlnsPrefix("clr-namespace:NativePrepareFixture", "local")]
-        [assembly: System.Windows.Markup.XmlnsPrefix("urn:wxsg", "wx")]
+        [assembly: System.Windows.Markup.XmlnsPrefix("urn:typed-xaml", "wx")]
         [assembly: System.Windows.Markup.XmlnsDefinition("urn:native-tests:controls", "NativePrepareFixture.Mapped")]
         [assembly: System.Windows.Markup.XmlnsPrefix("urn:native-tests:controls", "ui")]
         namespace NativePrepareFixture

@@ -1,0 +1,24 @@
+<UserControl x:Class="Wxsg.SolutionResources.App.AppView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:local="clr-namespace:Wxsg.SolutionResources.App"
+             xmlns:feature="clr-namespace:Wxsg.SolutionResources.App;assembly=Wxsg.SolutionResources.FeatureLib"
+             x:DataType="local:AppModel">
+  <UserControl.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="/Wxsg.SolutionResources.SharedThemesLib;component/Themes/Generic.xaml" />
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </UserControl.Resources>
+  <Border x:Name="AppSurface" Background="{tx:Resource SharedAccent}">
+    <StackPanel>
+      <TextBlock x:Name="AppLabel" Text="{tx:Bind Label, Mode=OneTime}" />
+      <TextBlock x:Name="AppFriendLabel" Text="{tx:Bind Friend.Label, Mode=OneTime}" />
+      <TextBlock x:Name="AppStockFriendLabel" Text="{Binding Friend.Label, Mode=OneTime}" />
+      <Border x:Name="ComponentAccentSurface" Style="{StaticResource ComponentAccentStyle}" />
+      <feature:FeatureView x:Name="FeaturePanel" />
+    </StackPanel>
+  </Border>
+</UserControl>

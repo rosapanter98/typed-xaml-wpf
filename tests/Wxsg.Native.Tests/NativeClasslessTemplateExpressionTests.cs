@@ -38,7 +38,7 @@ public sealed class NativeClasslessTemplateExpressionTests
         Assert.False(fixture.Result.Success);
         Assert.Empty(fixture.Result.PreparedXaml);
         Assert.Empty(fixture.Result.GeneratedSource);
-        var diagnostic = Assert.Single(fixture.Result.Diagnostics.Where(d => d.Id == "WXSG0201"));
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics.Where(d => d.Id == "TX0201"));
         Assert.Contains("Missing", diagnostic.Message, StringComparison.Ordinal);
         Assert.Equal(fixture.Input.FilePath, diagnostic.FilePath);
         var lines = fixture.Input.Text.Split('\n');
@@ -54,7 +54,7 @@ public sealed class NativeClasslessTemplateExpressionTests
         Assert.False(fixture.Result.Success);
         Assert.Empty(fixture.Result.PreparedXaml);
         Assert.Empty(fixture.Result.GeneratedSource);
-        Assert.Contains(fixture.Result.Diagnostics, d => d.Id == "WXSG0201" && d.Message.Contains("cannot be assigned",StringComparison.Ordinal));
+        Assert.Contains(fixture.Result.Diagnostics, d => d.Id == "TX0201" && d.Message.Contains("cannot be assigned",StringComparison.Ordinal));
     }
 
     [Theory]
@@ -83,7 +83,7 @@ public sealed class NativeClasslessTemplateExpressionTests
     {
         var schema=NativeTestSchema.Prepare("<TextBlock />");
         var text="<ResourceDictionary xmlns=\""+NativeTestSchema.Presentation+"\" xmlns:x=\""+NativeTestSchema.Xaml
-            +"\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:wxsg\">\n"+body+"\n</ResourceDictionary>";
+            +"\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:typed-xaml\">\n"+body+"\n</ResourceDictionary>";
         var input=new XamlFileInput("E:/TestSpace/wxsg/classless-expressions/Rows.xaml","Resources/Rows.xaml","Page",text);
         var result=new WpfNativeBindingCompiler().PrepareResourceDictionary(input,schema.Compilation,schema.Options,TestContext.Current.CancellationToken);
         return new(schema.Compilation,input,schema.Options,result);

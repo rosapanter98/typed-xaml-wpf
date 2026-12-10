@@ -7,13 +7,13 @@ public sealed class NativeExplicitSourceTests
 {
     [Theory]
     [InlineData("Text, ElementName=Editor, Mode=TwoWay", ".ElementName = \"Editor\";", "Text")]
-    [InlineData("Text.Length, ElementName=Editor", ".ElementName = \"Editor\";", "Text.Length")]
+    [InlineData("Text.Length, ElementName=Editor, Mode=OneWay", ".ElementName = \"Editor\";", "Text.Length")]
     [InlineData("Margin.Left, RelativeSource={RelativeSource Self}", ".RelativeSource = global::System.Windows.Data.RelativeSource.Self;", "Margin.Left")]
     [InlineData("Tag, RelativeSource={RelativeSource Self}", ".RelativeSource = global::System.Windows.Data.RelativeSource.Self;", "Tag")]
     [InlineData("Tag, RelativeSource={RelativeSource Mode=Self}", ".RelativeSource = global::System.Windows.Data.RelativeSource.Self;", "Tag")]
     [InlineData("Tag, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type StackPanel}, AncestorLevel=2}", "typeof(global::System.Windows.Controls.StackPanel), 2)", "Tag")]
     [InlineData("Tag, RelativeSource={RelativeSource AncestorType=StackPanel}", "typeof(global::System.Windows.Controls.StackPanel), 1)", "Tag")]
-    [InlineData("Children.Count, RelativeSource={RelativeSource AncestorType=StackPanel}", "typeof(global::System.Windows.Controls.StackPanel), 1)", "Children.Count")]
+    [InlineData("Children.Count, RelativeSource={RelativeSource AncestorType=StackPanel}, Mode=OneWay", "typeof(global::System.Windows.Controls.StackPanel), 1)", "Children.Count")]
     public void Explicit_source_preserves_native_lookup_and_checks_the_path_without_a_data_type(
         string binding, string sourceSetup, string path)
     {
@@ -35,8 +35,8 @@ public sealed class NativeExplicitSourceTests
     public void Invalid_source_or_path_is_reported_at_the_original_xaml(string binding, string message)
     {
         var fixture = Prepare(binding);
-        fixture.AssertFailure("WXSG0215");
-        Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "WXSG0215" &&
+        fixture.AssertFailure("TX0215");
+        Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "TX0215" &&
             diagnostic.FilePath == fixture.Input.FilePath && diagnostic.Message.Contains(message, StringComparison.Ordinal));
     }
 
@@ -65,15 +65,52 @@ public sealed class NativeExplicitSourceTests
                     }
                 }
                 """);
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, item => item.Message.Contains("different WPF dependency property", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void A_public_wrapper_setter_does_not_make_a_read_only_source_dependency_property_writable()
+    public void A_stock_two_way_default_requires_a_writable_explicit_source_leaf()
+    {
+        var fixture = Prepare("Text.Length, ElementName=Editor");
+
+        fixture.AssertFailure("TX0215");
+        Assert.Contains(fixture.Result.Diagnostics, item => item.Message.Contains(
+            "Use Mode=OneWay to display the value", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("CaptionProperty")]
+    [InlineData("RegisteredProperty")]
+    public void Default_keeps_the_stock_explicit_path_for_a_writable_dp_with_a_get_only_wrapper(string field)
     {
         var fixture = NativeTestSchema.Prepare(
-            "<StackPanel><local:KeyedEditor x:Name=\"Editor\" /><TextBox Text=\"{wx:Bind Caption, ElementName=Editor, Mode=TwoWay}\" /></StackPanel>",
+            """<StackPanel><local:CaptionSource x:Name="Editor" /><TextBox Text="{wx:Bind Caption, ElementName=Editor}" /></StackPanel>""",
+            dataType: null, extraSource: $$"""
+                namespace NativePrepareFixture
+                {
+                    public sealed class CaptionSource : System.Windows.FrameworkElement
+                    {
+                        public static readonly System.Windows.DependencyProperty {{field}} =
+                            System.Windows.DependencyProperty.Register(nameof(Caption), typeof(string), typeof(CaptionSource),
+                                new System.Windows.PropertyMetadata(""));
+                        public string Caption => (string)GetValue({{field}});
+                    }
+                }
+                """);
+        fixture.AssertSuccess(1);
+        Assert.Contains("BindingMode.Default", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("PropertyPath(\"Caption\", (object[])null)", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("__WXSG_WritableProperty", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(", Mode=TwoWay")]
+    public void A_public_wrapper_setter_does_not_make_a_read_only_source_dependency_property_writable(string mode)
+    {
+        var fixture = NativeTestSchema.Prepare(
+            "<StackPanel><local:KeyedEditor x:Name=\"Editor\" /><TextBox Text=\"{wx:Bind Caption, ElementName=Editor" + mode + "}\" /></StackPanel>",
             dataType: null, extraSource: """
                 namespace NativePrepareFixture
                 {
@@ -91,7 +128,7 @@ public sealed class NativeExplicitSourceTests
                     }
                 }
                 """);
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, item => item.Message.Contains("read-only WPF dependency property", StringComparison.Ordinal));
     }
 
@@ -132,7 +169,7 @@ public sealed class NativeExplicitSourceTests
                     }
                 }
                 """);
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, item => item.Message.Contains("different WPF dependency property", StringComparison.Ordinal));
     }
 
@@ -150,7 +187,7 @@ public sealed class NativeExplicitSourceTests
                     }
                 }
                 """);
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, item => item.Message.Contains("cannot be resolved by a statically checked WPF path", StringComparison.Ordinal));
     }
 
@@ -162,7 +199,7 @@ public sealed class NativeExplicitSourceTests
         var fixture = NativeTestSchema.Prepare("<TextBox><TextBox.Style><Style TargetType=\"TextBox\"" + styleType +
             "><Setter Property=\"Text\" Value=\"{wx:Bind Name, RelativeSource={RelativeSource Self}}\" />" +
             "</Style></TextBox.Style></TextBox>", dataType: null);
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, item => item.Message.Contains("Use Binding for explicit sources in Style Setter.Value", StringComparison.Ordinal));
     }
 

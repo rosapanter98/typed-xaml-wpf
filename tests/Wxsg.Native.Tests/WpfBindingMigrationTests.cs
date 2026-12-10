@@ -1,0 +1,600 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Xml;
+using System.Xml.Linq;
+using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.WPF.Binding;
+using XamlToCSharpGenerator.WPF.Native;
+using Xunit;
+
+namespace Wxsg.Native.Tests;
+
+public sealed class WpfBindingMigrationTests
+{
+    [Fact]
+    public void Stock_bindings_distinguish_valid_paths_from_supported_conversions()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBlock Text="{Binding Name}" />
+              <TextBlock Text="{Binding Child.Name}" />
+              <TextBlock Text="{Binding Path=Name, StringFormat='Prefix {0}'}" />
+              <TextBlock Text="{Binding Missing}" />
+              <TextBlock Text="{Binding Tag, ElementName=Other}" />
+              <TextBlock Text="{Binding Child[0].Name}" />
+              <TextBlock Text="{Binding Path=Name, Mode=TwoWay}" />
+              <TextBlock><TextBlock.Text><Binding Path="Name" Mode="OneWay" /></TextBlock.Text></TextBlock>
+              <ui:SourceLabel Text="{Binding Name, Mode=OneWay}" />
+              <TextBlock x:DataType="local:RowModel" Text="{Binding Name}" />
+              <TextBlock Text="{Binding Name, BindsDirectlyToSource=True}" />
+              <TextBlock><TextBlock.Text><Binding Path="Name" Mode="OneWay" BindsDirectlyToSource="True" /></TextBlock.Text></TextBlock>
+            </StackPanel>
+            """, declarations: " xmlns:ui=\"urn:native-tests:controls\"");
+        var document = fixture.ParseOriginal();
+        var token = TestContext.Current.CancellationToken;
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(document, fixture.Input.Text, fixture.Compilation, token);
+
+        Assert.Equal(new[]
+        {
+            WpfBindingMigrationKind.Convertible,
+            WpfBindingMigrationKind.Valid,
+            WpfBindingMigrationKind.Valid,
+            WpfBindingMigrationKind.Broken,
+            WpfBindingMigrationKind.Unverified,
+            WpfBindingMigrationKind.Unverified,
+            WpfBindingMigrationKind.Broken,
+            WpfBindingMigrationKind.Valid,
+            WpfBindingMigrationKind.Valid,
+            WpfBindingMigrationKind.Valid,
+            WpfBindingMigrationKind.Unverified,
+            WpfBindingMigrationKind.Unverified
+        }, findings.Select(finding => finding.Kind));
+        Assert.Equal(new[] { "Name", "Child.Name", "Name", "Missing", "Tag", "Child[0].Name", "Name", "Name", "Name", "Name", "Name", "Name" },
+            findings.Select(finding => finding.Path));
+        AssertLocations(fixture, findings);
+        var repeated = WpfSemanticBinder.ClassifyMigrationBindings(document, fixture.Input.Text, fixture.Compilation, token);
+        Assert.Equal(findings.Select(finding => finding with { Edits = [] }),
+            repeated.Select(finding => finding with { Edits = [] }));
+        Assert.Equal(findings.SelectMany(finding => finding.Edits), repeated.SelectMany(finding => finding.Edits));
+
+        var warnings = WpfSemanticBinder.ValidateNativeBindingPaths(document, fixture.Compilation, token);
+        Assert.Equal(findings.Where(finding => finding.Kind == WpfBindingMigrationKind.Broken)
+            .Select(finding => (finding.Line, finding.Column)), warnings.Select(warning => (warning.Line, warning.Column)));
+        Assert.All(warnings, warning => Assert.Equal("TX0210", warning.Id));
+        Assert.Contains("requires a public setter", warnings[1].Message);
+        NativeTestSchema.Prepare("""<TextBlock Text="{wx:Bind Name, Mode=OneWay}" />""").AssertSuccess(1);
+    }
+
+    [Fact]
+    public void Migration_and_native_advice_respect_known_default_target_mode()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBox Text="{Binding Name}" />
+              <TextBox Text="{Binding Name, Mode=OneWay}" />
+              <ui:SourceLabel Text="{Binding Name}" />
+            </StackPanel>
+            """);
+        var document = fixture.ParseOriginal();
+        var token = TestContext.Current.CancellationToken;
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(document, fixture.Input.Text, fixture.Compilation, token);
+
+        Assert.Equal(new[]
+        {
+            WpfBindingMigrationKind.Broken, WpfBindingMigrationKind.Valid, WpfBindingMigrationKind.Unverified
+        }, findings.Select(finding => finding.Kind));
+        Assert.Contains("public setter for TwoWay", findings[0].Message);
+        Assert.Contains("target metadata", findings[2].Message);
+
+        var advisory = Assert.Single(WpfSemanticBinder.ValidateNativeBindingPaths(document, fixture.Compilation, token));
+        Assert.Equal("TX0224", advisory.Id);
+        Assert.False(advisory.IsError);
+        Assert.Equal((findings[0].Line, findings[0].Column), (advisory.Line, advisory.Column));
+        Assert.Empty(WpfSemanticBinder.ValidateBindingPaths(document, fixture.Compilation, token));
+    }
+
+    [Fact]
+    public void DesignInstance_is_canonical_scoped_and_only_used_for_migration()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBlock Text="{Binding Name, Mode=OneWay}" />
+              <TextBlock Text="{Binding Missing}" />
+              <StackPanel design:DataContext="{design:DesignInstance local:ParentModel}">
+                <TextBlock Text="{Binding ParentOnly}" />
+                <TextBlock Text="{Binding Name}" x:DataType="local:Model" />
+              </StackPanel>
+              <StackPanel design:DataContext="{local:DesignInstance local:Model}">
+                <TextBlock Text="{Binding Name}" />
+              </StackPanel>
+              <StackPanel DataContext="{Binding Child, Mode=OneWay}">
+                <TextBlock Text="{Binding Name}" />
+              </StackPanel>
+            </StackPanel>
+            """, dataType: null, declarations: """
+             xmlns:design="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="design"
+             design:DataContext="{design:DesignInstance Type=local:Model, IsDesignTimeCreatable=False}"
+            """);
+        var document = fixture.ParseOriginal();
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(document, fixture.Input.Text, fixture.Compilation,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(new[]
+        {
+            WpfBindingMigrationKind.Convertible,
+            WpfBindingMigrationKind.Broken,
+            WpfBindingMigrationKind.Convertible,
+            WpfBindingMigrationKind.Convertible,
+            WpfBindingMigrationKind.Unverified,
+            WpfBindingMigrationKind.Valid,
+            WpfBindingMigrationKind.Unverified
+        }, findings.Select(finding => finding.Kind));
+        Assert.Contains("Declare the design type with tx:Scope.DataType", findings[0].Message);
+        Assert.Contains("d:DesignInstance", findings[1].Message);
+        Assert.DoesNotContain("Declare the design type", findings[3].Message);
+        Assert.Contains("NativePrepareFixture.Model", findings[5].Message);
+        AssertLocations(fixture, findings);
+        Assert.Empty(WpfSemanticBinder.ValidateNativeBindingPaths(document, fixture.Compilation,
+            TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void Stock_data_template_source_does_not_depend_on_view_design_type()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <StackPanel.Resources>
+                <DataTemplate DataType="{x:Type local:ParentModel}">
+                  <StackPanel>
+                    <TextBlock Text="{Binding ParentOnly}" />
+                    <TextBlock Text="{Binding Flag}" />
+                  </StackPanel>
+                </DataTemplate>
+              </StackPanel.Resources>
+              <TextBlock Text="{Binding ParentOnly}" />
+            </StackPanel>
+            """, dataType: null, declarations: """
+             xmlns:design="http://schemas.microsoft.com/expression/blend/2008"
+             design:DataContext="{design:DesignInstance local:Model}"
+            """);
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), fixture.Input.Text,
+            fixture.Compilation, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new[]
+        {
+            WpfBindingMigrationKind.Convertible, WpfBindingMigrationKind.Broken, WpfBindingMigrationKind.Broken
+        }, findings.Select(finding => finding.Kind));
+        Assert.DoesNotContain("Declare the design type", findings[0].Message);
+        Assert.Contains("NativePrepareFixture.ParentModel", findings[1].Message);
+        Assert.Contains("NativePrepareFixture.Model", findings[2].Message);
+        AssertLocations(fixture, findings);
+    }
+
+    [Fact]
+    public void Migration_edits_quote_delimited_values_and_actual_type_owners_only()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBlock Tag='😀 &amp; keep' Text ='{Binding Name, Mode=Default}' />
+              <TextBlock xmlns:wx="urn:shadow-wx" Text='{Binding Path=Name}' />
+              <StackPanel xmlns:x="urn:shadow-x" design:DataContext="{design:DesignInstance local:ParentModel}">
+                <TextBlock Text="{Binding ParentOnly}" />
+                <TextBlock Text="{Binding ParentOnly, StringFormat='Name: {0}'}" />
+              </StackPanel>
+            </StackPanel>
+            """, dataType: null, declarations: """
+             xmlns:tx="urn:unrelated"
+             xmlns:design="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="design"
+             design:DataContext="{design:DesignInstance Type=local:Model}"
+            """);
+        fixture = fixture with { Input = fixture.Input with { Text = fixture.Input.Text.ReplaceLineEndings("\r\n") } };
+        var token = TestContext.Current.CancellationToken;
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), fixture.Input.Text, fixture.Compilation, token);
+        Assert.Equal(new[] { WpfBindingMigrationKind.Convertible, WpfBindingMigrationKind.Convertible,
+            WpfBindingMigrationKind.Convertible, WpfBindingMigrationKind.Valid }, findings.Select(finding => finding.Kind));
+        Assert.Equal(findings[0].Edits[0], findings[1].Edits[1]);
+        Assert.Empty(findings[3].Edits);
+
+        var migrated = Apply(fixture.Input.Text, findings.SelectMany(finding => finding.Edits));
+        var expected = fixture.Input.Text
+            .Replace("<UserControl ", "<UserControl xmlns:tx1=\"urn:typed-xaml\" ", StringComparison.Ordinal)
+            .Replace("design:DataContext=\"{design:DesignInstance Type=local:Model}\"",
+                "design:DataContext=\"{design:DesignInstance Type=local:Model}\" wx:Scope.DataType=\"local:Model\"", StringComparison.Ordinal)
+            .Replace("design:DataContext=\"{design:DesignInstance local:ParentModel}\"",
+                "design:DataContext=\"{design:DesignInstance local:ParentModel}\"" +
+                " wx:Scope.DataType=\"local:ParentModel\"", StringComparison.Ordinal)
+            .Replace("{Binding Name, Mode=Default}", "{wx:Bind Name, Mode=OneWay}", StringComparison.Ordinal)
+            .Replace("{Binding Path=Name}", "{tx1:Bind Name, Mode=OneWay}", StringComparison.Ordinal)
+            .Replace("{Binding ParentOnly}", "{wx:Bind ParentOnly, Mode=OneWay}", StringComparison.Ordinal);
+        Assert.Equal(expected, migrated);
+
+        var result = new WpfNativeBindingCompiler().Prepare(fixture.Input with { Text = migrated }, fixture.Compilation, fixture.Options, token);
+        (fixture with { Result = result }).AssertSuccess(3);
+    }
+
+    [Fact]
+    public void Migration_declares_a_prefix_for_the_owner_and_reuses_a_targets_local_alias()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel design:DataContext="{design:DesignInstance local:ParentModel}">
+              <TextBlock xmlns:typed="urn:typed-xaml" Text="{Binding ParentOnly}" />
+              <TextBlock Text="{Binding ParentOnly}" />
+            </StackPanel>
+            """, dataType: null, declarations: """
+             xmlns:tx="urn:unrelated"
+             xmlns:design="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="design"
+            """);
+        var source = fixture.Input.Text.Replace(" xmlns:wx=\"urn:typed-xaml\"", "", StringComparison.Ordinal);
+        fixture = fixture with { Input = fixture.Input with { Text = source } };
+        var token = TestContext.Current.CancellationToken;
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), source, fixture.Compilation, token);
+        Assert.Equal(2, findings.Length);
+        Assert.All(findings, finding => Assert.Equal(WpfBindingMigrationKind.Convertible, finding.Kind));
+        Assert.Equal(findings[0].Edits.Take(2), findings[1].Edits.Take(2));
+        var migrated = Apply(source, findings.SelectMany(finding => finding.Edits));
+        var expected = source
+            .Replace("<UserControl ", "<UserControl xmlns:tx1=\"urn:typed-xaml\" ", StringComparison.Ordinal)
+            .Replace("design:DataContext=\"{design:DesignInstance local:ParentModel}\"",
+                "design:DataContext=\"{design:DesignInstance local:ParentModel}\" tx1:Scope.DataType=\"local:ParentModel\"", StringComparison.Ordinal)
+            .Replace("xmlns:typed=\"urn:typed-xaml\" Text=\"{Binding ParentOnly}\"",
+                "xmlns:typed=\"urn:typed-xaml\" Text=\"{typed:Bind ParentOnly, Mode=OneWay}\"", StringComparison.Ordinal)
+            .Replace("Text=\"{Binding ParentOnly}\"", "Text=\"{tx1:Bind ParentOnly, Mode=OneWay}\"", StringComparison.Ordinal);
+        Assert.Equal(expected, migrated);
+        var result = new WpfNativeBindingCompiler().Prepare(fixture.Input with { Text = migrated }, fixture.Compilation, fixture.Options, token);
+        (fixture with { Result = result }).AssertSuccess(2);
+    }
+
+    [Theory]
+    [InlineData("x:DataType")]
+    [InlineData("wx:Scope.DataType")]
+    [InlineData("scope:DataType")]
+    public void Authored_type_overrides_the_design_type_without_an_extra_declaration(string annotation)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <StackPanel {{annotation}}="local:Model">
+              <TextBlock Text="{Binding Name}" />
+            </StackPanel>
+            """, dataType: null, declarations: """
+             xmlns:scope="urn:typed-xaml:scope"
+             xmlns:design="http://schemas.microsoft.com/expression/blend/2008"
+             design:DataContext="{design:DesignInstance local:ParentModel}"
+            """);
+        var token = TestContext.Current.CancellationToken;
+        var document = WpfBindingMigrationService.CreateParser(fixture.Compilation, fixture.Options).Parse(fixture.Input).Document!;
+        var finding = Assert.Single(WpfSemanticBinder.ClassifyMigrationBindings(document,
+            fixture.Input.Text, fixture.Compilation, token));
+        Assert.Equal(WpfBindingMigrationKind.Convertible, finding.Kind);
+        var edit = Assert.Single(finding.Edits);
+        Assert.Equal("{Binding Name}", edit.OldText);
+        Assert.Equal("{wx:Bind Name, Mode=OneWay}", edit.NewText);
+    }
+
+    [Fact]
+    public void Migration_requires_the_authored_text_to_match_the_proven_binding()
+    {
+        var fixture = NativeTestSchema.Prepare("""<TextBlock Text="{Binding Name}" />""");
+        var unrelatedText = fixture.Input.Text.Replace("{Binding Name}", "{Binding Fake}", StringComparison.Ordinal);
+        var finding = Assert.Single(WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(),
+            unrelatedText, fixture.Compilation, TestContext.Current.CancellationToken));
+        Assert.Equal(WpfBindingMigrationKind.Valid, finding.Kind);
+        Assert.Empty(finding.Edits);
+    }
+
+    [Fact]
+    public void Stock_ejection_keeps_binding_adapters_in_markup_order_after_literal_replacements()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBlock Text="{wx:Bind Child.Name, Mode=OneWay}" />
+              <TextBlock Text='{= Name + "!"}' />
+              <wpf:TextBlock xmlns="clr-namespace:NativePrepareFixture" Text="{wx:Bind Name, Mode=OneWay}" />
+              <TextBlock Text="{alias:Bind Name, Mode=OneWay}" />
+            </StackPanel>
+            """, dataType: "local:SealedEjectionModel",
+            declarations: "xmlns:alias=\"urn:typed-xaml\" xmlns:wpf=\"" + NativeTestSchema.Presentation + "\"",
+            extraSource: SealedEjectionModelSource);
+        fixture.AssertSuccess(4);
+        Assert.DoesNotContain("{Binding Path=Child.Name", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+
+        var ejected = PrepareStock(fixture);
+        (fixture with { Result = ejected }).AssertSuccess(4);
+        var text = XDocument.Parse(ejected.PreparedXaml).Descendants(XName.Get("TextBlock", NativeTestSchema.Presentation))
+            .Select(element => element.Attribute("Text")!.Value).ToArray();
+        Assert.Equal("{Binding Path=Child.Name, Mode=OneWay}", text[0]);
+        Assert.EndsWith("MultiExtension Id=0}", text[1], StringComparison.Ordinal);
+        Assert.EndsWith("Extension Id=1}", text[2], StringComparison.Ordinal);
+        Assert.Equal("{Binding Path=Name, Mode=OneWay}", text[3]);
+        Assert.Contains("case 0: return", ejected.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("case 1: return", ejected.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("case 2:", ejected.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Stock_ejection_needs_no_factory_when_every_binding_can_be_literal()
+    {
+        var fixture = NativeTestSchema.Prepare("""<TextBlock Text="{wx:Bind Name, Mode=OneWay}" />""",
+            dataType: "local:SealedEjectionModel", extraSource: SealedEjectionModelSource);
+        var ejected = PrepareStock(fixture);
+        Assert.True(ejected.Success, string.Join(Environment.NewLine, ejected.Diagnostics));
+        Assert.Equal(1, ejected.BindingCount);
+        Assert.Contains("{Binding Path=Name, Mode=OneWay}", ejected.PreparedXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("__wxsg", ejected.PreparedXaml, StringComparison.Ordinal);
+        Assert.Empty(ejected.GeneratedSource);
+    }
+
+    [Fact]
+    public void Stock_ejection_keeps_the_Wpf_update_trigger_and_delay()
+    {
+        var fixture = NativeTestSchema.Prepare(
+            """<TextBox Text="{wx:Bind Name, Mode=TwoWay, Debounce=250}" />""",
+            dataType: "local:SealedEjectionModel", extraSource: SealedEjectionModelSource);
+
+        var ejected = PrepareStock(fixture);
+        Assert.True(ejected.Success, string.Join(Environment.NewLine, ejected.Diagnostics));
+        var editor = Assert.Single(XDocument.Parse(ejected.PreparedXaml).Descendants(XName.Get("TextBox", NativeTestSchema.Presentation)));
+        Assert.Equal("{Binding Path=Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=250}",
+            (string?)editor.Attribute("Text"));
+        Assert.Empty(ejected.GeneratedSource);
+    }
+
+    [Fact]
+    public void Stock_ejection_keeps_typed_paths_with_unsealed_receivers()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBlock Text="{wx:Bind Name, Mode=OneWay}" />
+              <TextBlock x:DataType="local:SealedEjectionHolder" Text="{wx:Bind Selected.Name, Mode=OneWay}" />
+            </StackPanel>
+            """, extraSource: """
+            namespace NativePrepareFixture
+            {
+                public sealed class HiddenNameModel : Model
+                {
+                    public new string Name { get; } = "Derived";
+                }
+
+                public sealed class SealedEjectionHolder : Model
+                {
+                    public Model Selected { get; } = new HiddenNameModel();
+                }
+            }
+            """);
+        fixture.AssertSuccess(2);
+        var ejected = PrepareStock(fixture);
+        Assert.Equal(fixture.Result.PreparedXaml, ejected.PreparedXaml);
+        Assert.Equal(fixture.Result.GeneratedSource, ejected.GeneratedSource);
+    }
+
+    [Fact]
+    public void Stock_ejection_keeps_a_sealed_non_notifying_one_time_binding()
+    {
+        var fixture = NativeTestSchema.Prepare("""<TextBlock Text="{wx:Bind Name, Mode=OneTime}" />""",
+            dataType: "local:ImmutableEjectionModel", extraSource: """
+            namespace NativePrepareFixture
+            {
+                public sealed class ImmutableEjectionModel
+                {
+                    public string Name { get; } = "Model";
+                }
+            }
+            """);
+        fixture.AssertSuccess(1);
+        var ejected = PrepareStock(fixture);
+        Assert.Equal(fixture.Result.PreparedXaml, ejected.PreparedXaml);
+        Assert.Equal(fixture.Result.GeneratedSource, ejected.GeneratedSource);
+    }
+
+    [Fact]
+    public void Stock_ejection_keeps_nested_designer_markup_in_its_authored_compatibility_scope()
+    {
+        XNamespace design = "http://schemas.microsoft.com/expression/blend/2008";
+        XNamespace compatibility = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+        XNamespace presentation = NativeTestSchema.Presentation;
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel xmlns:design="http://schemas.microsoft.com/expression/blend/2008"
+                        xmlns:compat="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                        compat:Ignorable="design">
+              <StackPanel xmlns:design="urn:shadowed-design"
+                          xmlns:preview="http://schemas.microsoft.com/expression/blend/2008">
+                <TextBlock Text="Runtime" preview:Text="Designer" />
+                <preview:TextBlock Text="Design only" />
+              </StackPanel>
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(0);
+        var normal = XDocument.Parse(fixture.Result.PreparedXaml);
+        Assert.Null(Assert.Single(normal.Descendants(presentation + "TextBlock")).Attribute(design + "Text"));
+        Assert.Empty(normal.Descendants(design + "TextBlock"));
+
+        var ejected = PrepareStock(fixture);
+        (fixture with { Result = ejected }).AssertSuccess(0);
+        var stock = XDocument.Parse(ejected.PreparedXaml);
+        Assert.Null(stock.Root!.Attribute(compatibility + "Ignorable"));
+        var scope = Assert.Single(stock.Root.Elements(presentation + "StackPanel"));
+        Assert.Equal("design", (string?)scope.Attribute(compatibility + "Ignorable"));
+        Assert.Equal("Designer", (string?)Assert.Single(stock.Descendants(presentation + "TextBlock")).Attribute(design + "Text"));
+        Assert.Equal("Design only", (string?)Assert.Single(stock.Descendants(design + "TextBlock")).Attribute("Text"));
+    }
+
+    [Fact]
+    public void Stock_ejection_makes_implicit_designer_markup_ignorable()
+    {
+        XNamespace design = "http://schemas.microsoft.com/expression/blend/2008";
+        XNamespace compatibility = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBlock d:Text="Designer" />
+              <d:TextBlock Text="Design only" />
+            </StackPanel>
+            """, declarations: """xmlns:mc="urn:shadowed-compatibility" """);
+        fixture.AssertSuccess(0);
+
+        var ejected = PrepareStock(fixture);
+        (fixture with { Result = ejected }).AssertSuccess(0);
+        var stock = XDocument.Parse(ejected.PreparedXaml);
+        Assert.Equal("urn:shadowed-compatibility", stock.Root!.GetNamespaceOfPrefix("mc")?.NamespaceName);
+        var designAlias = (string?)stock.Root.Attribute(compatibility + "Ignorable");
+        Assert.NotNull(designAlias);
+        Assert.Equal(design, stock.Root.GetNamespaceOfPrefix(designAlias));
+        Assert.Equal("Designer", (string?)Assert.Single(stock.Descendants(XName.Get("TextBlock", NativeTestSchema.Presentation)))
+            .Attribute(design + "Text"));
+        Assert.Equal("Design only", (string?)Assert.Single(stock.Descendants(design + "TextBlock")).Attribute("Text"));
+    }
+
+    [Fact]
+    public void Stock_ejection_does_not_export_blend_subtrees_that_would_promote_runtime_content()
+    {
+        XNamespace design = "http://schemas.microsoft.com/expression/blend/2008";
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <d:DesignWrapper><TextBlock Text="Never in the runtime tree" /></d:DesignWrapper>
+              <d:TextBlock Text="Design only" />
+            </StackPanel>
+            """, declarations: """
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" mc:ProcessContent="d:DesignWrapper"
+            """);
+        fixture.AssertSuccess(0);
+
+        var ejected = PrepareStock(fixture);
+        (fixture with { Result = ejected }).AssertSuccess(0);
+        var stock = XDocument.Parse(ejected.PreparedXaml);
+        Assert.Empty(stock.Descendants(design + "DesignWrapper"));
+        Assert.Empty(stock.Descendants(XName.Get("TextBlock", NativeTestSchema.Presentation)));
+        Assert.Equal("Design only", (string?)Assert.Single(stock.Descendants(design + "TextBlock")).Attribute("Text"));
+    }
+
+    [Fact]
+    public void Stock_ejection_checks_the_nearest_ProcessContent_scope_for_the_Blend_namespace()
+    {
+        XNamespace design = "http://schemas.microsoft.com/expression/blend/2008";
+        XNamespace presentation = NativeTestSchema.Presentation;
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <StackPanel xmlns:d="urn:other-designer" xmlns:preview="http://schemas.microsoft.com/expression/blend/2008"
+                          mc:Ignorable="preview" mc:ProcessContent="preview:Promoted">
+                <StackPanel mc:Ignorable="d" mc:ProcessContent="d:*">
+                  <preview:VisualOnly><TextBlock Text="Design only" /></preview:VisualOnly>
+                  <preview:Promoted><TextBlock Text="Would be promoted by the override" /></preview:Promoted>
+                </StackPanel>
+              </StackPanel>
+              <StackPanel mc:Ignorable="other" mc:ProcessContent="other:*">
+                <d:VisualOnly><TextBlock Text="Would be promoted by the root rule" /></d:VisualOnly>
+              </StackPanel>
+            </StackPanel>
+            """, declarations: """
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:other="urn:other-designer"
+             mc:Ignorable="d" mc:ProcessContent="d:*"
+            """);
+        fixture.AssertSuccess(0);
+        Assert.Empty(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(presentation + "TextBlock"));
+
+        var ejected = PrepareStock(fixture);
+        (fixture with { Result = ejected }).AssertSuccess(0);
+        var stock = XDocument.Parse(ejected.PreparedXaml);
+        Assert.Empty(stock.Descendants(design + "Promoted"));
+        var preview = Assert.Single(stock.Descendants(design + "VisualOnly"));
+        var text = Assert.Single(stock.Descendants(presentation + "TextBlock"));
+        Assert.Same(preview, text.Parent);
+        Assert.Equal("Design only", (string?)text.Attribute("Text"));
+    }
+
+    [Fact]
+    public void Stock_ejection_preserves_classless_dictionary_compatibility_content()
+    {
+        XNamespace design = "http://schemas.microsoft.com/expression/blend/2008";
+        var schema = NativeTestSchema.Prepare("<TextBlock />");
+        var input = new XamlFileInput("Theme.xaml", "Theme.xaml", "Page", """
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                                xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+                                xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                                mc:Ignorable="d" mc:ProcessContent="d:ResourceWrapper">
+              <d:ResourceWrapper>
+                <TextBlock x:Key="RuntimeResource" Text="Runtime" />
+              </d:ResourceWrapper>
+            </ResourceDictionary>
+            """);
+        var token = TestContext.Current.CancellationToken;
+        var normal = new WpfNativeBindingCompiler().PrepareResourceDictionary(input, schema.Compilation, schema.Options, token);
+        var ejected = new WpfNativeBindingCompiler(useBatchedValidation: true, resourceDocuments: [], referencedResources: [], preferStockBindings: true)
+            .PrepareResourceDictionary(input, schema.Compilation, schema.Options, token);
+        Assert.True(normal.Success, string.Join(Environment.NewLine, normal.Diagnostics));
+        Assert.True(ejected.Success, string.Join(Environment.NewLine, ejected.Diagnostics));
+        Assert.Equal(normal.PreparedXaml, ejected.PreparedXaml);
+        var wrapper = Assert.Single(XDocument.Parse(ejected.PreparedXaml).Descendants(design + "ResourceWrapper"));
+        Assert.Equal("RuntimeResource", (string?)Assert.Single(wrapper.Elements()).Attribute(XName.Get("Key", NativeTestSchema.Xaml)));
+    }
+
+    [Fact]
+    public void Stock_ejection_does_not_use_design_DataContext_for_compiled_binding()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel d:DataContext="{d:DesignInstance local:Model}">
+              <TextBlock Text="{wx:Bind Name, Mode=OneWay}" />
+            </StackPanel>
+            """, dataType: null);
+        Assert.False(fixture.Result.Success);
+
+        var ejected = PrepareStock(fixture);
+        Assert.False(ejected.Success);
+        Assert.Equal(fixture.Result.Diagnostics.ToArray(), ejected.Diagnostics.ToArray());
+    }
+
+    private const string SealedEjectionModelSource = """
+        namespace NativePrepareFixture
+        {
+            public sealed class SealedEjectionModel : System.ComponentModel.INotifyPropertyChanged
+            {
+                public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+                public string Name { get; set; } = "";
+                public SealedEjectionModel? Child { get; set; }
+            }
+        }
+        """;
+
+    private static WpfNativeBindingCompilation PrepareStock(NativeFixture fixture) =>
+        new WpfNativeBindingCompiler(useBatchedValidation: true, resourceDocuments: [], referencedResources: [], preferStockBindings: true)
+            .Prepare(fixture.Input, fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken);
+
+
+    private static string Apply(string text, IEnumerable<WpfBindingMigrationEdit> edits)
+    {
+        foreach (var edit in edits.Distinct().OrderByDescending(edit => edit.Start))
+        {
+            Assert.Equal(edit.OldText, text.Substring(edit.Start, edit.OldText.Length));
+            text = text.Remove(edit.Start, edit.OldText.Length).Insert(edit.Start, edit.NewText);
+        }
+        return text;
+    }
+
+    private static void AssertLocations(NativeFixture fixture, IEnumerable<WpfBindingMigrationFinding> findings)
+    {
+        var source = XDocument.Parse(fixture.Input.Text, LoadOptions.SetLineInfo);
+        var authored = source.Descendants().SelectMany(element => element.Attributes())
+            .Where(attribute => attribute.Value.StartsWith("{Binding ", System.StringComparison.Ordinal) ||
+                (attribute.Parent!.Name.LocalName == "Binding" && attribute.Name.LocalName == "Path"))
+            .Select(attribute => ((IXmlLineInfo)attribute).LineNumber)
+            .ToArray();
+        Assert.Equal(authored.Length, findings.Count());
+        foreach (var finding in findings)
+        {
+            Assert.Equal(fixture.Input.FilePath, finding.FilePath);
+            Assert.Contains(finding.Line, authored);
+            var attribute = source.Descendants().SelectMany(element => element.Attributes())
+                .Single(item => ((IXmlLineInfo)item).LineNumber == finding.Line &&
+                    ((IXmlLineInfo)item).LinePosition == finding.Column);
+            Assert.Contains(finding.Path, attribute.Value);
+        }
+    }
+}

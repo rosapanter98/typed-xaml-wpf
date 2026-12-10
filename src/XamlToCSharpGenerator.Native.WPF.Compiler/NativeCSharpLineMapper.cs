@@ -23,7 +23,6 @@ internal sealed record NativeCSharpLineMappingResult(string Text, int MappedHook
 /// <summary>Maps only proven stock event-hookup directives, leaving C# tokens and physical lines intact.</summary>
 internal static class NativeCSharpLineMapper
 {
-    private const string KnownSdkVersion = "10.0.15.0";
     private const string DelegateType = "System.Windows.RoutedEventHandler";
     private const string ConnectorType = "System.Windows.Markup.IComponentConnector";
     private const string Sha256Guid = "{8829d00f-11b8-4213-878b-770e8597ac16}";
@@ -31,13 +30,14 @@ internal static class NativeCSharpLineMapper
     private static readonly UTF8Encoding Utf8 = new(false, true);
     // This helper can appear beside SDK Connect when a page uses local controls.
     // Exact tokens admit that layout without treating arbitrary methods as generated.
-    private static readonly (int Kind, string Text)[] CreateDelegateTokens = SyntaxFactory.ParseMemberDeclaration(
-        "[System.Diagnostics.DebuggerNonUserCodeAttribute()] " +
-        "[System.CodeDom.Compiler.GeneratedCodeAttribute(\"PresentationBuildTasks\", \"" + KnownSdkVersion + "\")] " +
-        "[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute(\"Microsoft.Performance\", \"CA1811:AvoidUncalledPrivateCode\")] " +
-        "internal System.Delegate _CreateDelegate(System.Type delegateType, string handler) " +
-        "{ return System.Delegate.CreateDelegate(delegateType, this, handler); }")!
-        .DescendantTokens().Select(token => (token.RawKind, token.Text)).ToArray();
+    private static readonly (string Version, (int Kind, string Text)[] CreateDelegateTokens)[] KnownSdkLayouts =
+        new[] { "10.0.15.0", "10.0.16.0" }.Select(version => (version, SyntaxFactory.ParseMemberDeclaration(
+            "[System.Diagnostics.DebuggerNonUserCodeAttribute()] " +
+            "[System.CodeDom.Compiler.GeneratedCodeAttribute(\"PresentationBuildTasks\", \"" + version + "\")] " +
+            "[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute(\"Microsoft.Performance\", \"CA1811:AvoidUncalledPrivateCode\")] " +
+            "internal System.Delegate _CreateDelegate(System.Type delegateType, string handler) " +
+            "{ return System.Delegate.CreateDelegate(delegateType, this, handler); }")!
+            .DescendantTokens().Select(token => (token.RawKind, token.Text)).ToArray())).ToArray();
 
     internal static NativeCSharpLineMappingResult Map(string generatedPath, string text,
         IReadOnlyList<NativeCSharpMappingPage> pages, string identity, CSharpParseOptions parseOptions)
@@ -65,7 +65,9 @@ internal static class NativeCSharpLineMapper
             || !type.BaseList.Types.Any(entry => entry.Type.WithoutTrivia().ToString() == ConnectorType)
             || type.Members.Any(member => member is not (FieldDeclarationSyntax or MethodDeclarationSyntax))) return unchanged;
         var methods = type.Members.OfType<MethodDeclarationSyntax>().ToArray();
-        if (methods.Length == 0 || methods.Any(method => !KnownMethod(method))
+        // A single published BuildTasks layout must account for every generated method.
+        if (methods.Length == 0 || !KnownSdkLayouts.Any(layout =>
+                methods.All(method => KnownMethod(method, layout.Version, layout.CreateDelegateTokens)))
             || methods.Count(method => method.Identifier.ValueText == "_CreateDelegate") > 1) return unchanged;
         var className = string.Join(".", type.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse()
             .Select(scope => scope.Name.ToString()).Append(type.Identifier.ValueText));
@@ -129,14 +131,14 @@ internal static class NativeCSharpLineMapper
         return new NativeCSharpLineMappingResult(mapped, replacements.Count);
     }
 
-    private static bool KnownMethod(MethodDeclarationSyntax method)
+    private static bool KnownMethod(MethodDeclarationSyntax method, string sdkVersion, (int Kind, string Text)[] createDelegateTokens)
     {
         if (method.Identifier.ValueText == "_CreateDelegate")
             return !method.Ancestors().OfType<CompilationUnitSyntax>().Single().DescendantNodes()
                 .OfType<UsingDirectiveSyntax>().Any(directive => directive.Alias != null)
-                && method.DescendantTokens().Select(token => (token.RawKind, token.Text)).SequenceEqual(CreateDelegateTokens);
+                && method.DescendantTokens().Select(token => (token.RawKind, token.Text)).SequenceEqual(createDelegateTokens);
         if (method.TypeParameterList != null || method.Body == null || method.Modifiers.Any(SyntaxKind.StaticKeyword)
-            || method.ReturnType.WithoutTrivia().ToString() != "void" || !Generated(method)) return false;
+            || method.ReturnType.WithoutTrivia().ToString() != "void" || !Generated(method, sdkVersion)) return false;
         if (method.Identifier.ValueText == "InitializeComponent")
             return method.ExplicitInterfaceSpecifier == null && method.ParameterList.Parameters.Count == 0;
         return method.Identifier.ValueText == "Connect" && method.ExplicitInterfaceSpecifier?.Name.WithoutTrivia().ToString() == ConnectorType
@@ -144,11 +146,11 @@ internal static class NativeCSharpLineMapper
             && method.ParameterList.Parameters[1].Type?.ToString() == "object";
     }
 
-    private static bool Generated(MethodDeclarationSyntax method) => method.AttributeLists.SelectMany(list => list.Attributes)
+    private static bool Generated(MethodDeclarationSyntax method, string sdkVersion) => method.AttributeLists.SelectMany(list => list.Attributes)
         .Any(attribute => attribute.Name.WithoutTrivia().ToString() == "System.CodeDom.Compiler.GeneratedCodeAttribute"
             && attribute.ArgumentList?.Arguments.Count == 2
             && attribute.ArgumentList.Arguments[0].Expression is LiteralExpressionSyntax tool && tool.Token.ValueText == "PresentationBuildTasks"
-            && attribute.ArgumentList.Arguments[1].Expression is LiteralExpressionSyntax version && version.Token.ValueText == KnownSdkVersion);
+            && attribute.ArgumentList.Arguments[1].Expression is LiteralExpressionSyntax version && version.Token.ValueText == sdkVersion);
 
     private static bool TryHook(AssignmentExpressionSyntax assignment, ClassDeclarationSyntax type,
         out IdentifierNameSyntax? handler, out string eventName, out string receiver, out string castType)

@@ -1,0 +1,8 @@
+<Project>
+  <!-- Roslyn 4.8 is the compiler host in .NET SDK 8.0.100 and Visual Studio 2022 17.8. -->
+  <PropertyGroup>
+    <MicrosoftCodeAnalysisVersion Condition="'$(MicrosoftCodeAnalysisVersion)' == ''">4.8.0</MicrosoftCodeAnalysisVersion>
+    <XamlToCSharpGeneratorImmutableVersion Condition="'$(XamlToCSharpGeneratorImmutableVersion)' == ''">7.0.0</XamlToCSharpGeneratorImmutableVersion>
+    <XamlToCSharpGeneratorJsonVersion Condition="'$(XamlToCSharpGeneratorJsonVersion)' == ''">8.0.5</XamlToCSharpGeneratorJsonVersion>
+  </PropertyGroup>
+</Project>

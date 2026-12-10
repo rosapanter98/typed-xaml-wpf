@@ -83,6 +83,76 @@ public sealed class NativeEnumExpressionTests
         Assert.True(Assert.IsType<bool>(Evaluate(Assert.Single(bindings), Model(assembly))));
     }
 
+    [Theory]
+    [InlineData("Mode == Focus")]
+    [InlineData("Focus == (Mode)")]
+    [InlineData("Mode != Browse")]
+    public void Bare_constants_take_the_type_of_the_compared_model_property(string expression)
+    {
+        var (assembly, bindings) = Factories(Prepare("<Border Tag=\"{= " + expression + "}\" />"));
+        var binding = Assert.Single(bindings);
+        Assert.True(Assert.IsType<bool>(Evaluate(binding, Model(assembly))));
+        Assert.Equal("Mode", Assert.Single(Observed(binding)).Name);
+    }
+
+    [Fact]
+    public void Bare_constants_follow_nullable_enum_values_in_visibility()
+    {
+        var fixture = Prepare("<Border Visibility=\"{wx:Visible 'MaybeMode == Focus'}\" />");
+        var (assembly, bindings) = Factories(fixture);
+        var model = Model(assembly);
+        var binding = Assert.Single(bindings);
+
+        Assert.Equal(Visibility.Visible, Assert.IsType<Visibility>(Evaluate(binding, model)));
+        model.GetType().GetProperty("MaybeMode")!.SetValue(model, null);
+        Assert.Equal(Visibility.Collapsed, Assert.IsType<Visibility>(Evaluate(binding, model)));
+        Assert.Equal("MaybeMode", Assert.Single(Observed(binding)).Name);
+    }
+
+    [Fact]
+    public void A_readable_model_property_wins_over_a_bare_constant()
+    {
+        var fixture = Prepare("<Border Tag=\"{= Mode == Focus}\" />", "ShadowModel",
+            extra: ShadowClass("public PanelMode Focus => PanelMode.Browse;"));
+        var (assembly, bindings) = Factories(fixture);
+        var binding = Assert.Single(bindings);
+
+        Assert.False(Assert.IsType<bool>(Evaluate(binding, Model(assembly, "NativePrepareFixture.ShadowModel"))));
+        Assert.Equal(new[] { "Focus", "Mode" }, Observed(binding).Select(property => property.Name).OrderBy(name => name));
+    }
+
+    [Theory]
+    [InlineData("Mode == Focsu", "")]
+    [InlineData("Number == Focus", "")]
+    [InlineData("Focus == Browse", "")]
+    [InlineData("Mode == Focus", "public readonly PanelMode Focus = PanelMode.Browse;")]
+    public void Bare_constants_do_not_hide_an_invalid_operand(string expression, string member)
+    {
+        AssertFailure(Prepare("<Border Tag=\"{= " + expression + "}\" />", "ShadowModel",
+            extra: ShadowClass("public int Number => 2; " + member)));
+    }
+
+    [Fact]
+    public void Temporarily_ambiguous_enum_members_keep_an_authored_diagnostic()
+    {
+        const string extra = """
+            namespace NativePrepareFixture {
+              public enum AmbiguousMode { Focus = 1 }
+              public class AmbiguousModel {
+                public AmbiguousMode Mode { get; set; }
+              }
+            }
+            """;
+        var fixture = Prepare("<Border Tag=\"{= Mode == Focus}\" />", "AmbiguousModel", extra: extra);
+        fixture.AssertSuccess(1);
+        var modelTree = fixture.Compilation.SyntaxTrees.Last();
+        var editedTree = modelTree.WithChangedText(SourceText.From(extra.Replace("Focus = 1", "Focus = 1, Focus = 2")));
+        var editedCompilation = fixture.Compilation.ReplaceSyntaxTree(modelTree, editedTree);
+        var result = new WpfNativeBindingCompiler().Prepare(fixture.Input, editedCompilation, fixture.Options,
+            TestContext.Current.CancellationToken);
+        AssertFailure(fixture with { Compilation = editedCompilation, Result = result });
+    }
+
     [Fact]
     public void Existing_bitwise_and_nullable_grammar_keeps_enum_identity_and_real_values()
     {
@@ -112,7 +182,7 @@ public sealed class NativeEnumExpressionTests
         if (classless)
         {
             var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
-                + "\" xmlns:wx=\"urn:wxsg\" xmlns:local=\"clr-namespace:NativePrepareFixture\">" + body + "</ResourceDictionary>";
+                + "\" xmlns:wx=\"urn:typed-xaml\" xmlns:local=\"clr-namespace:NativePrepareFixture\">" + body + "</ResourceDictionary>";
             var input = new XamlFileInput("E:/TestSpace/wxsg/enum-expression/Styles.xaml", "Resources/Styles.xaml", "Page", text);
             fixture = new(schema.Compilation, input, schema.Options, new WpfNativeBindingCompiler().PrepareResourceDictionary(
                 input, schema.Compilation, schema.Options, TestContext.Current.CancellationToken));
@@ -231,10 +301,12 @@ public sealed class NativeEnumExpressionTests
     public void Explicit_enum_only_constants_still_require_a_model_dependency()
         => AssertFailure(Prepare("<Border Tag=\"{wx:Expression 'PanelMode.Focus == PanelMode.Focus'}\" />"));
 
-    [Fact]
-    public void Sourcegen_uses_the_shared_lexical_enum_binding_and_emits_a_compilable_view()
+    [Theory]
+    [InlineData("PanelMode.Focus")]
+    [InlineData("Focus")]
+    public void Sourcegen_uses_the_shared_lexical_enum_binding_and_emits_a_compilable_view(string constant)
     {
-        var result = Generate(Prepare("<Border Tag=\"{Mode == PanelMode.Focus}\" />"));
+        var result = Generate(Prepare("<Border Tag=\"{Mode == " + constant + "}\" />"));
         var errors = result.Diagnostics.Concat(result.Output.GetDiagnostics(TestContext.Current.CancellationToken)).Where(item => item.Severity == DiagnosticSeverity.Error).ToArray();
         Assert.True(errors.Length == 0, string.Join(Environment.NewLine, errors.Select(error => error.ToString())));
         Assert.NotEmpty(result.Run.GeneratedTrees);
@@ -250,7 +322,7 @@ public sealed class NativeEnumExpressionTests
         var errors = result.Diagnostics.Where(error => error.Severity == DiagnosticSeverity.Error).ToArray();
         Assert.NotEmpty(errors);
         var owner = (IXmlLineInfo)Assert.Single(XDocument.Parse(fixture.Input.Text, LoadOptions.SetLineInfo).Descendants().Attributes("Tag"));
-        Assert.All(errors, error => { Assert.Equal("WXSG0201", error.Id); var span = error.Location.GetLineSpan(); Assert.Equal(fixture.Input.FilePath, span.Path); Assert.Equal(owner.LineNumber - 1, span.StartLinePosition.Line); Assert.Equal(owner.LinePosition - 1, span.StartLinePosition.Character); });
+        Assert.All(errors, error => { Assert.Equal("TX0201", error.Id); var span = error.Location.GetLineSpan(); Assert.Equal(fixture.Input.FilePath, span.Path); Assert.Equal(owner.LineNumber - 1, span.StartLinePosition.Line); Assert.Equal(owner.LinePosition - 1, span.StartLinePosition.Character); });
     }
 
     private static string ShadowClass(string member) => "namespace NativePrepareFixture { public class ShadowModel : System.ComponentModel.INotifyPropertyChanged { public global::NativePrepareFixture.PanelMode Mode => global::NativePrepareFixture.PanelMode.Focus; "
@@ -271,9 +343,9 @@ public sealed class NativeEnumExpressionTests
     private static PropertyDescriptor[] Observed(MultiBinding binding) => binding.Bindings.OfType<Binding>().SelectMany(item => item.Path?.PathParameters.Cast<object>().OfType<PropertyDescriptor>() ?? []).ToArray();
     private static void AssertFailure(NativeFixture fixture, string ownerName = "Tag")
     {
-        fixture.AssertFailure("WXSG0201"); var errors = fixture.Result.Diagnostics.Where(error => error.IsError).ToArray(); Assert.NotEmpty(errors);
+        fixture.AssertFailure("TX0201"); var errors = fixture.Result.Diagnostics.Where(error => error.IsError).ToArray(); Assert.NotEmpty(errors);
         var owner = (IXmlLineInfo)Assert.Single(XDocument.Parse(fixture.Input.Text, LoadOptions.SetLineInfo).Descendants().Attributes(ownerName));
-        Assert.All(errors, error => { Assert.Equal("WXSG0201", error.Id); Assert.Equal(fixture.Input.FilePath, error.FilePath); Assert.Equal(owner.LineNumber, error.Line); Assert.Equal(owner.LinePosition, error.Column); });
+        Assert.All(errors, error => { Assert.Equal("TX0201", error.Id); Assert.Equal(fixture.Input.FilePath, error.FilePath); Assert.Equal(owner.LineNumber, error.Line); Assert.Equal(owner.LinePosition, error.Column); });
     }
     private static (MetadataReference Reference, byte[] Image) Reference(string source)
     {
@@ -292,7 +364,7 @@ public sealed class NativeEnumExpressionTests
     private sealed class XamlText(string path, string text) : AdditionalText { public override string Path => path; public override SourceText GetText(CancellationToken token = default) => SourceText.From(text, Encoding.UTF8); }
     private sealed class OptionsProvider : AnalyzerConfigOptionsProvider
     {
-        private static readonly AnalyzerConfigOptions Global = new Options(new Dictionary<string, string> { ["build_property.XamlSourceGenEnabled"] = "true", ["build_property.XamlSourceGenBackend"] = "SourceGen" });
+        private static readonly AnalyzerConfigOptions Global = new Options(new Dictionary<string, string> { ["build_property.TypedXamlEnabled"] = "true", ["build_property.TypedXamlBackend"] = "SourceGen" });
         private static readonly AnalyzerConfigOptions File = new Options(new Dictionary<string, string> { ["build_metadata.AdditionalFiles.SourceItemGroup"] = "Page", ["build_metadata.AdditionalFiles.TargetPath"] = NativeTestSchema.FilePath });
         public override AnalyzerConfigOptions GlobalOptions => Global; public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => Global; public override AnalyzerConfigOptions GetOptions(AdditionalText text) => File;
     }

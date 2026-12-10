@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
+  <Metadata>
+    <Identity Id="TypedXaml.LiveDiagnostics.IsolatedProbe" Version="1.0.0" Language="en-US" Publisher="TypedXaml local testing" />
+    <DisplayName>Typed XAML private diagnostic probe</DisplayName>
+    <Description xml:space="preserve">Test-only observer for a disposable Visual Studio profile.</Description>
+  </Metadata>
+  <Installation>
+    <InstallationTarget Id="Microsoft.VisualStudio.Community" Version="[17.8,19.0)">
+      <ProductArchitecture>amd64</ProductArchitecture>
+    </InstallationTarget>
+  </Installation>
+  <Dependencies>
+    <Dependency Id="Microsoft.Framework.NDP" Version="[4.8,)" DisplayName="Microsoft .NET Framework" />
+  </Dependencies>
+  <Prerequisites>
+    <Prerequisite Id="Microsoft.VisualStudio.Component.CoreEditor" Version="[17.8,)" DisplayName="Visual Studio core editor" />
+  </Prerequisites>
+  <Assets>
+    <Asset Type="Microsoft.VisualStudio.MefComponent" Path="VisualStudioLiveObserver.dll" />
+  </Assets>
+</PackageManifest>

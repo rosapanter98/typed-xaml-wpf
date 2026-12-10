@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TypedXaml.Wpf" Version="[$(TypedXamlFixtureVersion)]" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="[8.4.2]" />
+  </ItemGroup>
+  <Target Name="RecordNativePreparation" AfterTargets="_WxsgPrepareNativeXamlCSharp"
+          Condition="'$(ToolkitProbeLog)' != '' and '$(_WxsgNativeResolvedCompilerAssembly)' != ''">
+    <WriteLinesToFile File="$(ToolkitProbeLog)" Lines="$(MSBuildProjectName)|$(_WxsgNativePreparationSkipped)" />
+  </Target>
+</Project>

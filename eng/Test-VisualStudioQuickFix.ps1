@@ -1,0 +1,193 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$OutputRoot)
+
+$ErrorActionPreference = 'Stop'
+if (!$IsWindows) { throw 'The Visual Studio quick fix smoke requires Windows.' }
+if (![IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $OutputRoot)) {
+    throw 'Use a fresh, absolute OutputRoot.'
+}
+$OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
+$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+$msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\amd64\MSBuild.exe' | Select-Object -First 1
+if (!$msbuild) { throw 'Visual Studio desktop MSBuild was not found.' }
+$build = Join-Path $OutputRoot 'build'
+$temp = Join-Path $OutputRoot 'tmp'
+$cliHome = Join-Path $OutputRoot 'cli'
+New-Item -ItemType Directory -Path $temp,$cliHome | Out-Null
+$environment = @{
+    DOTNET_CLI_HOME = $cliHome
+    DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
+    DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    DOTNET_CLI_TELEMETRY_OPTOUT = 'true'
+    DOTNET_NOLOGO = 'true'
+    MSBUILDDISABLENODEREUSE = '1'
+    TEMP = $temp
+    TMP = $temp
+    NUGET_PACKAGES = (Join-Path $OutputRoot 'packages')
+    NUGET_HTTP_CACHE_PATH = (Join-Path $OutputRoot 'http-cache')
+    NUGET_PLUGINS_CACHE_PATH = (Join-Path $OutputRoot 'plugin-cache')
+    NUGET_SCRATCH = (Join-Path $OutputRoot 'nuget-scratch')
+}
+$previous = @{}
+$extensionProject = 'src/TypedXaml.Wpf.VisualStudio/TypedXaml.Wpf.VisualStudio.csproj'
+$versionQuery = @($extensionProject,'-nologo','-nr:false','-v:q',
+    '-getProperty:PackageVersion','-getTargetResult:GetVsixVersion')
+Push-Location $repo
+try {
+    foreach ($name in $environment.Keys) {
+        $previous[$name] = [Environment]::GetEnvironmentVariable($name,'Process')
+        [Environment]::SetEnvironmentVariable($name,$environment[$name],'Process')
+    }
+
+    $versionLog = Join-Path $OutputRoot 'vsix-version.log'
+    & $msbuild @versionQuery > $versionLog
+    if ($LASTEXITCODE -ne 0) { throw "Could not resolve the VSIX version. See $versionLog." }
+    $version = Get-Content -LiteralPath $versionLog -Raw | ConvertFrom-Json
+    $packageVersion = [string]$version.Properties.PackageVersion
+    $expectedIdentity = [string]$version.TargetResults.GetVsixVersion.Items[0].Identity
+    if (!$packageVersion -or !$expectedIdentity) { throw 'MSBuild did not return both package and VSIX versions.' }
+
+    # Verify upgrade order, including the boundary between prerelease stages and
+    # the previously built three-part identity.
+    $previousIdentity = [version]'0.2.0'
+    $versions = @('0.2.0-alpha','0.2.0-alpha.0','0.2.0-alpha.9998',
+        '0.2.0-beta','0.2.0-preview','0.2.0-rc','0.2.0-rc.9998','0.2.0','0.2.1-alpha')
+    foreach ($prerelease in $versions) {
+        $caseLog = Join-Path $OutputRoot "vsix-version-$prerelease.log"
+        & $msbuild @versionQuery "-p:PackageVersion=$prerelease" > $caseLog
+        if ($LASTEXITCODE -ne 0) { throw "Could not convert $prerelease. See $caseLog." }
+        $case = Get-Content -LiteralPath $caseLog -Raw | ConvertFrom-Json
+        $identity = [version]$case.TargetResults.GetVsixVersion.Items[0].Identity
+        if ($identity.Revision -lt 0 -or $identity -le $previousIdentity) {
+            throw "VSIX version $identity for $prerelease does not sort after $previousIdentity."
+        }
+        $previousIdentity = $identity
+    }
+
+    $log = Join-Path $OutputRoot 'build-vsix.log'
+    $project = 'tests/VisualStudioQuickFixSmoke/VisualStudioQuickFixSmoke.csproj'
+    $arguments = @($project,'-restore','-t:Build','-m:1','-nr:false','-nologo',
+        '-p:Configuration=Release','-p:UseArtifactsOutput=true',"-p:ArtifactsPath=$build",
+        '-p:UseSharedCompilation=false','-p:DeployExtension=false')
+    & $msbuild @arguments *> $log
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content -LiteralPath $log -Tail 40 | Write-Host
+        throw "The Visual Studio quick fix build failed. See $log."
+    }
+
+    $archive = Join-Path $build 'bin/TypedXaml.Wpf.VisualStudio/release/TypedXaml.Wpf.VisualStudio.vsix'
+    $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+    try {
+        $required = @('extension.vsixmanifest','[Content_Types].xml','TypedXaml.Wpf.VisualStudio.dll',
+            'XamlToCSharpGenerator.WPF.VisualStudio.dll','XamlToCSharpGenerator.Compiler.VisualStudio.dll','XamlToCSharpGenerator.Core.VisualStudio.dll',
+            'XamlToCSharpGenerator.ExpressionSemantics.VisualStudio.dll','XamlToCSharpGenerator.Framework.Abstractions.VisualStudio.dll',
+            'XamlToCSharpGenerator.MiniLanguageParsing.VisualStudio.dll','System.Text.Json.dll','System.Text.Encodings.Web.dll',
+            'Microsoft.Bcl.AsyncInterfaces.dll','LICENSE','notices/LICENSE')
+        foreach ($name in $required) {
+            $entry = $zip.GetEntry($name)
+            if ($null -eq $entry) { throw "The VSIX is missing $name." }
+            if ($name -clike '*.VisualStudio.dll') {
+                $payload = Join-Path $temp $name
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $payload)
+                if ([Reflection.AssemblyName]::GetAssemblyName($payload).Name -cne [IO.Path]::GetFileNameWithoutExtension($name)) {
+                    throw "The VSIX contains a shared compiler assembly under the isolated file name $name."
+                }
+            }
+        }
+        $hostFiles = @($zip.Entries | Where-Object {
+            $_.Name -match '^Microsoft\.(?:CodeAnalysis|VisualStudio)(?:\..+)?\.dll$' -or
+            $_.Name -match '^XamlToCSharpGenerator\..*(?<!\.VisualStudio)\.dll$'
+        })
+        if ($hostFiles.Count -gt 0) {
+            throw "The VSIX contains host or app build binaries. $($hostFiles.FullName -join ', ')"
+        }
+
+        $reader = [IO.StreamReader]::new($zip.GetEntry('extension.vsixmanifest').Open())
+        try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        $identity = $manifest.PackageManifest.Metadata.Identity
+        $vsixVersion = [string]$identity.Version
+        if ($identity.Id -cne 'TypedXaml.Wpf.VisualStudio' -or $vsixVersion -cne $expectedIdentity) {
+            throw "The VSIX archive identity did not match the computed $expectedIdentity for $packageVersion."
+        }
+        $assets = @($manifest.PackageManifest.Assets.Asset)
+        $targets = @($manifest.PackageManifest.Installation.InstallationTarget)
+        if ($assets.Count -ne 1 -or $assets[0].Type -cne 'Microsoft.VisualStudio.MefComponent' -or
+            $assets[0].Path -cne 'TypedXaml.Wpf.VisualStudio.dll' -or $targets.Count -ne 2 -or
+            @($targets | Where-Object Version -cne '[17.8,19.0)').Count -ne 0 -or
+            (($targets.ProductArchitecture | Sort-Object) -join ',') -cne 'amd64,arm64') {
+            throw 'The VSIX does not register its XAML editor component with the expected Visual Studio targets.'
+        }
+    } finally { $zip.Dispose() }
+
+    $probe = Join-Path $build 'bin/VisualStudioQuickFixSmoke/release/VisualStudioQuickFixSmoke.exe'
+    $probeLog = Join-Path $OutputRoot 'editor-probe.log'
+    $analyzer = Join-Path $build 'bin/XamlToCSharpGenerator.Generator.WPF/release/XamlToCSharpGenerator.Generator.WPF.dll'
+    & $probe $analyzer *> $probeLog
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content -LiteralPath $probeLog -Tail 35 | Write-Host
+        throw "The headless Roslyn workspace probe failed. See $probeLog."
+    }
+    Get-Content -LiteralPath $probeLog | Write-Host
+
+    $taskBuild = Join-Path $OutputRoot 'selection-task'
+    $taskProject = 'src/XamlToCSharpGenerator.Build.Tasks/XamlToCSharpGenerator.Build.Tasks.csproj'
+    $taskLog = Join-Path $OutputRoot 'build-selection-task.log'
+    & dotnet build $taskProject -c Release -f net8.0 --artifacts-path $taskBuild --disable-build-servers -m:1 -nr:false -p:UseSharedCompilation=false *> $taskLog
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content -LiteralPath $taskLog -Tail 35 | Write-Host
+        throw "The Native design-time selection task did not build. See $taskLog."
+    }
+    $tasks = @(Get-ChildItem -LiteralPath (Join-Path $taskBuild 'bin') -Recurse -File -Filter 'XamlToCSharpGenerator.Build.Tasks.dll')
+    if ($tasks.Count -ne 1) { throw 'Expected one .NET 8 Native selection task.' }
+
+    $fixture = Join-Path $OutputRoot 'design-time fixture'
+    New-Item -ItemType Directory -Path $fixture | Out-Null
+    $fixtureProject = Join-Path $fixture 'DesignTime.csproj'
+    Copy-Item -LiteralPath 'tests/VisualStudioQuickFixSmoke/DesignTime.proj' -Destination $fixtureProject
+    foreach ($name in 'Eligible','OptedOut','AnalyzerInput') {
+        $view = [IO.File]::ReadAllText((Join-Path $repo 'tests/WpfMigrationSmoke/Editor.xaml'))
+        [IO.File]::WriteAllText((Join-Path $fixture "$name.xaml"),$view.Replace('WpfMigrationSmoke.Editor',"WpfMigrationSmoke.$name"))
+    }
+    $nativeTargets = (Resolve-Path -LiteralPath 'src/XamlToCSharpGenerator.Build.WPF/buildTransitive/XamlToCSharpGenerator.Build.WPF.Native.targets').Path
+    $metadataLog = Join-Path $OutputRoot 'design-time-msbuild.json'
+    $arguments = @('msbuild',$fixtureProject,'-t:GenerateMSBuildEditorConfigFile','-nologo','-v:q','-nr:false',
+        '-p:TargetFramework=net8.0-windows','-p:DesignTimeBuild=true','-p:SkipCompilerExecution=true',
+        "-p:SelectionTaskPath=$($tasks[0].FullName)","-p:NativeTargetsPath=$nativeTargets",
+        '-getItem:Page,AdditionalFiles','-getProperty:GeneratedMSBuildEditorConfigFile')
+    & dotnet @arguments *> $metadataLog
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content -LiteralPath $metadataLog -Tail 30 | Write-Host
+        throw 'The Native target could not generate the editor metadata.'
+    }
+    $metadata = Get-Content -LiteralPath $metadataLog -Raw | ConvertFrom-Json
+    $pages = @($metadata.Items.Page)
+    $additional = @($metadata.Items.AdditionalFiles)
+    $candidate = @($additional | Where-Object SourceItemGroup -ceq 'TypedXamlMigrationPage')
+    $external = @($additional | Where-Object Filename -ceq 'AnalyzerInput')
+    if ($pages.Count -ne 3 -or $candidate.Count -ne 1 -or $candidate[0].Filename -cne 'Eligible' -or
+        $candidate[0].TargetPath.Replace('\','/') -cne 'Views/Eligible.xaml' -or $external.Count -ne 1 -or
+        $external[0].VendorMetadata -cne 'preserved' -or $additional.Count -ne 2) {
+        throw 'The design-time target changed stock Page membership, ignored opt-outs, or replaced analyzer metadata.'
+    }
+    $configPath = $metadata.Properties.GeneratedMSBuildEditorConfigFile
+    if (![IO.Path]::IsPathFullyQualified($configPath)) { $configPath = Join-Path $fixture $configPath }
+    $config = Get-Content -LiteralPath $configPath -Raw
+    if ($config -notmatch '(?m)^build_property\.TypedXamlDesignTimeTargetFramework = net8\.0-windows\s*$' -or
+        $config -notmatch '(?m)^build_property\.TypedXamlDesignTimeTargetFrameworks = net8\.0-windows,net10\.0-windows\s*$') {
+        throw 'The real design-time editorconfig did not preserve the full target framework list.'
+    }
+
+    [pscustomobject]@{ Passed = $true; Vsix = $archive; VsixSHA256 = (Get-FileHash -LiteralPath $archive).Hash
+        VsixVersion = $vsixVersion; PackageVersion = $packageVersion
+        EditorContract = '17.8'; ManifestVerified = $true; HeadlessWorkspaceVerified = $true; NativeDesignTimeMetadataVerified = $true } |
+        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
+} finally {
+    Pop-Location
+    foreach ($name in $previous.Keys) {
+        $value = $previous[$name]
+        if ($null -eq $value) { $value = [NullString]::Value }
+        [Environment]::SetEnvironmentVariable($name,$value,'Process')
+    }
+}

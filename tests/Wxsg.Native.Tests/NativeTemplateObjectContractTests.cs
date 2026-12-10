@@ -53,7 +53,7 @@ public sealed class NativeTemplateObjectContractTests
             + childTypo + "\" /><TextBlock Text=\"{Binding ParentOnly}\" /></StackPanel>"));
         child.AssertSuccess(0);
         var childError = Assert.Single(Validate(child));
-        Assert.Equal("WXSG0210", childError.Id);
+        Assert.Equal("TX0210", childError.Id);
         Assert.Contains("NativePrepareFixture.ChildModel", childError.Message, StringComparison.Ordinal);
         AssertLocation(child, childError, "Tag", childTypo);
 
@@ -62,7 +62,7 @@ public sealed class NativeTemplateObjectContractTests
             + "\" Tag=\"{Binding Name}\" />"));
         parent.AssertSuccess(0);
         var parentError = Assert.Single(Validate(parent));
-        Assert.Equal("WXSG0210", parentError.Id);
+        Assert.Equal("TX0210", parentError.Id);
         Assert.Contains("NativePrepareFixture.ParentModel", parentError.Message, StringComparison.Ordinal);
         AssertLocation(parent, parentError, "DataContext", parentTypo);
     }
@@ -146,7 +146,7 @@ public sealed class NativeTemplateObjectContractTests
               <Border />
             </local:HiddenResourcesTemplate>
             """);
-        fixture.AssertFailure("WXSG0218");
+        fixture.AssertFailure("TX0218");
         var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
         AssertLocation(fixture, error, XName.Get("DataType", NativeTestSchema.Xaml), "local:ChildModel");
     }
@@ -161,7 +161,7 @@ public sealed class NativeTemplateObjectContractTests
               <Border />
             </local:HiddenResourcesTemplate>
             """);
-        fixture.AssertFailure("WXSG0218");
+        fixture.AssertFailure("TX0218");
         var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
         AssertLocation(fixture, error, XName.Get("DataType", NativeTestSchema.Xaml), "local:ChildModel");
     }
@@ -177,7 +177,7 @@ public sealed class NativeTemplateObjectContractTests
     public void Explicit_object_contracts_do_not_cross_unsupported_lexical_boundaries(string body, bool inTemplate)
     {
         var fixture = Prepare(inTemplate ? Template(body) : body);
-        fixture.AssertFailure("WXSG0218");
+        fixture.AssertFailure("TX0218");
         var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
         AssertLocation(fixture, error, XName.Get("DataType", NativeTestSchema.Xaml), "local:ChildModel");
     }
@@ -186,7 +186,7 @@ public sealed class NativeTemplateObjectContractTests
     public void An_admitted_object_still_requires_a_resolvable_declared_model()
     {
         var fixture = Prepare(Template("<Border x:DataType=\"local:MissingModel\" />"));
-        fixture.AssertFailure("WXSG0200");
+        fixture.AssertFailure("TX0200");
         var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
         AssertLocation(fixture, error, XName.Get("DataType", NativeTestSchema.Xaml), "local:MissingModel");
     }
@@ -198,7 +198,7 @@ public sealed class NativeTemplateObjectContractTests
     {
         var schema = NativeTestSchema.Prepare("<Border />", extraSource: ExtraSource);
         var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
-            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:wxsg\">\n" + body + "\n</ResourceDictionary>";
+            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:typed-xaml\">\n" + body + "\n</ResourceDictionary>";
         var input = new XamlFileInput("E:/TestSpace/wxsg/template-object-contract/Templates.xaml", "Resources/Templates.xaml", "Page", text);
         return new(schema.Compilation, input, schema.Options, new WpfNativeBindingCompiler().PrepareResourceDictionary(
             input, schema.Compilation, schema.Options, TestContext.Current.CancellationToken));

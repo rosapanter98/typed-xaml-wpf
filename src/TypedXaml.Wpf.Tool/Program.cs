@@ -1,0 +1,382 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace TypedXaml.Wpf.Tool;
+
+internal static partial class Program
+{
+    private const string Usage = """
+        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>]
+        dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--apply]
+        dotnet typed-xaml eject <project.csproj> [--scratch <directory>] [--apply]
+        """;
+
+    private static async Task<int> Main(string[] args)
+    {
+        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject", "--help" or "-h"])
+        {
+            Console.WriteLine(Usage);
+            return 0;
+        }
+
+        if (!TryReadOptions(args, out var apply, out var scratchOption))
+        {
+            Console.Error.WriteLine(Usage);
+            return 2;
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Console.Error.WriteLine("Typed XAML migration analysis requires the Windows WPF build targets.");
+            return 2;
+        }
+
+        using var cancellation = new CancellationTokenSource();
+        ConsoleCancelEventHandler cancel = (_, eventArgs) =>
+        {
+            eventArgs.Cancel = true;
+            cancellation.Cancel();
+        };
+        Console.CancelKeyPress += cancel;
+        try
+        {
+            var input = Path.GetFullPath(args[1]);
+            if (Path.GetExtension(input).ToLowerInvariant() is not (".csproj" or ".sln" or ".slnx") ||
+                !File.Exists(input))
+            {
+                Console.Error.WriteLine("Pass an existing C# project or solution.");
+                return 2;
+            }
+
+            var scratch = Path.TrimEndingDirectorySeparator(Path.GetFullPath(scratchOption ?? Path.GetTempPath()));
+            if (!Directory.Exists(scratch))
+            {
+                Console.Error.WriteLine("The scratch directory must already exist.");
+                return 2;
+            }
+
+            if (args[0] == "eject")
+            {
+                if (!Path.GetExtension(input).Equals(".csproj", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.Error.WriteLine("Pass the C# WPF project to eject.");
+                    return 2;
+                }
+
+                await EjectAsync(input, scratch, apply, cancellation.Token);
+                return 0;
+            }
+
+            MigrationAnalysis analysis;
+            using (var run = new ToolRun(scratch))
+                analysis = await run.BuildAndReadAsync(input, cancellation.Token);
+            PrintReport(analysis.Reports);
+            if (args[0] == "migrate")
+                await MigrateAsync(input, analysis, apply, cancellation.Token);
+            return 0;
+        }
+        catch (OperationCanceledException)
+        {
+            Console.Error.WriteLine("Typed XAML tooling was canceled.");
+            return 130;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or
+                                      InvalidOperationException or JsonException or System.Xml.XmlException or System.ComponentModel.Win32Exception)
+        {
+            Console.Error.WriteLine(error.Message);
+            return 1;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= cancel;
+        }
+    }
+
+    private static bool TryReadOptions(string[] args, out bool apply, out string? scratch)
+    {
+
+        apply = false;
+        scratch = null;
+        if (args.Length < 2 || args[0] is not ("analyze" or "migrate" or "eject") || args[1].StartsWith("-", StringComparison.Ordinal))
+            return false;
+
+        for (var index = 2; index < args.Length; index++)
+        {
+            if (args[index] == "--scratch" && scratch is null && index + 1 < args.Length &&
+                !args[index + 1].StartsWith("-", StringComparison.Ordinal))
+                scratch = args[++index];
+            else if (args[index] == "--apply" && args[0] != "analyze" && !apply)
+                apply = true;
+            else
+                return false;
+        }
+
+        return true;
+    }
+
+    private static void PrintReport(IReadOnlyList<ProjectScan> reports)
+    {
+        foreach (var scan in reports.OrderBy(report => report.Project, StringComparer.OrdinalIgnoreCase)
+                                    .ThenBy(report => report.Framework, StringComparer.Ordinal))
+            Console.WriteLine($"{scan.Project} [{scan.Framework}] — {scan.XamlFiles} XAML file(s)");
+
+        // Count each source location once per project, using the most conservative
+        // result when different target frameworks reach different conclusions.
+        var sites = reports.SelectMany(scan => scan.Findings.Select(finding => (scan, finding)))
+            .GroupBy(item => (item.scan.Project, item.finding.File, item.finding.Line, item.finding.Column))
+            .Select(site => (Location: site.Key, State: site.Max(item => item.finding.State), Results: site))
+            .OrderBy(site => site.Location.Project, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(site => site.Location.File, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(site => site.Location.Line)
+            .ThenBy(site => site.Location.Column)
+            .ToArray();
+
+        foreach (var site in sites)
+            foreach (var variant in site.Results.GroupBy(item => (item.finding.State, item.finding.Message)))
+            {
+                var frameworks = string.Join(", ", variant.Select(item => item.scan.Framework).Distinct(StringComparer.Ordinal)
+                    .OrderBy(framework => framework, StringComparer.Ordinal));
+                var location = site.Location;
+                Console.WriteLine($"{location.File}({location.Line},{location.Column}) [{frameworks}] {variant.Key.State} — {variant.Key.Message}");
+            }
+
+        Console.WriteLine($"Valid: {Count(BindingState.Valid)}  Broken: {Count(BindingState.Broken)}  " +
+            $"Convertible: {Count(BindingState.Convertible)}  Unverified: {Count(BindingState.Unverified)}");
+        int Count(BindingState state) => sites.Count(site => site.State == state);
+    }
+
+    // Higher values take precedence when a source location differs across frameworks.
+    private enum BindingState { Convertible, Valid, Unverified, Broken }
+
+    private sealed record BindingFinding(BindingState State, string Message, string File, int Line, int Column,
+        EditPlan? Plan);
+    private sealed record ProjectScan(string Project, string Framework, IReadOnlySet<string> Files,
+        IReadOnlyList<BindingFinding> Findings)
+    {
+        public int XamlFiles => Files.Count;
+    }
+
+    private sealed record ProjectFile(string Project, string Framework, string File);
+    private sealed record MigrationAnalysis(IReadOnlyList<ProjectScan> Reports, IReadOnlyList<ProjectFile> KnownSources);
+
+    private sealed class ToolRun : IDisposable
+    {
+        private readonly string scratch;
+        private readonly string workspace;
+
+        public string Workspace => workspace;
+
+        public ToolRun(string scratch)
+        {
+            this.scratch = scratch;
+            workspace = Path.Combine(scratch, "typed-xaml-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(workspace);
+        }
+
+        public async Task<MigrationAnalysis> BuildAndReadAsync(string project, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (workspace.Contains(',') || workspace.Contains(';'))
+                throw new ArgumentException("Choose a scratch directory without commas or semicolons, which are separators in compiler arguments.");
+            var hookChecks = new ProjectHookChecks(project);
+            await hookChecks.CheckGraphAsync(token);
+
+            var analyzerPath = Path.Combine(AppContext.BaseDirectory, "analyzers");
+            if (!File.Exists(Path.Combine(analyzerPath, "XamlToCSharpGenerator.Generator.WPF.dll")))
+                throw new IOException("The Typed XAML tool is missing its compiler analyzer payload.");
+
+            var analyzerDestination = Directory.CreateDirectory(Path.Combine(workspace, "analyzers")).FullName;
+            foreach (var path in Directory.EnumerateFiles(analyzerPath, "*.dll"))
+                File.Copy(path, Path.Combine(analyzerDestination, Path.GetFileName(path)));
+            Directory.CreateDirectory(Path.Combine(workspace, "reports"));
+            var targets = Path.Combine(workspace, "Analyze.targets");
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Analyze.targets"), targets);
+            File.WriteAllText(Path.Combine(workspace, "scan-input.txt"), "");
+
+            var start = CreateSdkStart(project);
+            foreach (var argument in new[]
+            {
+                "build", project, "--artifacts-path", Path.Combine(workspace, "build"),
+                "--disable-build-servers", "--verbosity", "quiet", "-nr:false",
+                $"-p:CustomAfterMicrosoftCommonTargets={targets}"
+            })
+                start.ArgumentList.Add(argument);
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the .NET SDK.");
+            await WaitForSdkAsync(process, token);
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException("The build failed. A complete Typed XAML migration report is unavailable.");
+
+            var reports = ReadReports(Path.Combine(workspace, "reports"));
+            await hookChecks.CheckReportedProjectsAsync(reports, token);
+            return new MigrationAnalysis(reports, hookChecks.KnownSources);
+        }
+
+        public void Dispose()
+        {
+            var directory = new DirectoryInfo(workspace);
+            if (!directory.Exists) return;
+            if (!string.Equals(directory.Parent?.FullName, scratch, StringComparison.OrdinalIgnoreCase))
+                throw new IOException($"Could not safely remove the temporary analysis folder {workspace}.");
+            for (var ancestor = directory; ancestor is not null; ancestor = ancestor.Parent)
+                if ((ancestor.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException($"Could not safely remove the temporary analysis folder {workspace}.");
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static ProcessStartInfo CreateSdkStart(string project)
+    {
+        var host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH");
+        var start = new ProcessStartInfo(string.IsNullOrWhiteSpace(host) ? "dotnet" : host)
+        {
+            WorkingDirectory = Path.GetDirectoryName(project)!,
+            UseShellExecute = false
+        };
+        start.Environment["DOTNET_NOLOGO"] = "true";
+        return start;
+    }
+
+    private static async Task WaitForSdkAsync(Process process, CancellationToken token)
+    {
+        try
+        {
+            await process.WaitForExitAsync(token);
+            token.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException) when (process.HasExited) { }
+            catch (System.ComponentModel.Win32Exception) when (process.HasExited) { }
+            await process.WaitForExitAsync();
+            throw;
+        }
+    }
+
+    private static IReadOnlyList<ProjectScan> ReadReports(string directory)
+    {
+        var receipts = Directory.GetFiles(directory, "*.scan");
+        if (receipts.Length == 0)
+            throw new InvalidDataException("The build produced no C# WPF migration scans.");
+        var reports = new List<ProjectScan>(receipts.Length);
+        foreach (var receipt in receipts)
+        {
+            try { reports.Add(ReadReport(receipt)); }
+            catch (Exception error) when (error is KeyNotFoundException or FormatException or
+                                         OverflowException or IndexOutOfRangeException)
+            {
+                throw new InvalidDataException($"Invalid Typed XAML compiler report {Path.GetFileName(receipt)}.", error);
+            }
+        }
+        return reports;
+    }
+
+    private static ProjectScan ReadReport(string receipt)
+    {
+        var context = File.ReadAllLines(receipt);
+        if (context.Length != 3 || !Path.IsPathFullyQualified(context[0]) || string.IsNullOrWhiteSpace(context[1]) ||
+            !int.TryParse(context[2], NumberStyles.None, CultureInfo.InvariantCulture, out var expectedFiles))
+            throw new InvalidDataException("A WPF migration scan did not identify its project and target framework.");
+        var reportPath = Path.ChangeExtension(receipt, ".sarif");
+        if (!File.Exists(reportPath))
+            throw IncompleteReport(context);
+
+        using var stream = File.OpenRead(reportPath);
+        using var report = JsonDocument.Parse(stream);
+        Match? coverage = null;
+        IReadOnlySet<string>? xamlFiles = null;
+        var findings = new List<BindingFinding>();
+        foreach (var run in report.RootElement.GetProperty("runs").EnumerateArray())
+        {
+            if (!run.TryGetProperty("results", out var results)) continue;
+            foreach (var result in results.EnumerateArray())
+            {
+                var code = result.GetProperty("ruleId").GetString();
+                if (code == "TX0705")
+                    throw IncompleteReport(context);
+                if (code == "TX0700")
+                {
+                    if (coverage is not null) throw IncompleteReport(context);
+                    coverage = CoveragePattern().Match(ReadMessage(result));
+                    var filesJson = ReadCustomProperty(result, "TypedXamlFiles") ?? throw IncompleteReport(context);
+                    var files = JsonSerializer.Deserialize<string[]>(filesJson) ?? throw IncompleteReport(context);
+                    if (files.Any(file => file is null || !Path.IsPathFullyQualified(file)))
+                        throw IncompleteReport(context);
+                    xamlFiles = files.Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    if (xamlFiles.Count != files.Length) throw IncompleteReport(context);
+                    continue;
+                }
+
+                BindingState? state = code switch
+                {
+                    "TX0701" => BindingState.Valid,
+                    "TX0702" => BindingState.Broken,
+                    "TX0703" => BindingState.Convertible,
+                    "TX0704" => BindingState.Unverified,
+                    _ => null
+                };
+                if (state is null) continue;
+                var location = result.GetProperty("locations")[0].GetProperty("physicalLocation");
+                var file = ReadFilePath(location.GetProperty("artifactLocation"), context[0]);
+                var region = location.GetProperty("region");
+                findings.Add(new BindingFinding(state.Value, ReadMessage(result), file,
+                    region.GetProperty("startLine").GetInt32(), region.GetProperty("startColumn").GetInt32(),
+                    state == BindingState.Convertible ? ReadEditPlan(result, context) : null));
+            }
+        }
+
+        if (coverage?.Success != true ||
+            !string.Equals(coverage.Groups["Project"].Value, context[0], StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(coverage.Groups["Framework"].Value, context[1], StringComparison.Ordinal) ||
+            ReadCount(coverage.Groups["Files"].Value) != expectedFiles || xamlFiles?.Count != expectedFiles ||
+            findings.Any(finding => !xamlFiles!.Contains(finding.File)) ||
+            Enum.GetValues<BindingState>().Any(state => ReadCount(coverage.Groups[state.ToString()].Value) != findings.Count(finding => finding.State == state)))
+            throw IncompleteReport(context);
+        return new ProjectScan(context[0], context[1], xamlFiles!, findings);
+    }
+
+    private static EditPlan ReadEditPlan(JsonElement result, string[] context)
+    {
+        var editsJson = ReadCustomProperty(result, "TypedXamlEdits");
+        var hash = ReadCustomProperty(result, "TypedXamlSourceHash");
+        if (editsJson is null || hash is null || hash.Length != 64 || !hash.All(char.IsAsciiHexDigit))
+            throw IncompleteReport(context);
+        var edits = JsonSerializer.Deserialize<TextEdit[]>(editsJson);
+        if (edits is null || edits.Length == 0 ||
+            edits.Any(edit => edit is null || edit.Start < 0 || edit.OldText is null || edit.NewText is null))
+            throw IncompleteReport(context);
+        return new EditPlan(hash, edits);
+    }
+
+    private static string? ReadCustomProperty(JsonElement result, string name)
+    {
+        return result.TryGetProperty("properties", out var properties) &&
+               properties.TryGetProperty("customProperties", out var custom) &&
+               custom.TryGetProperty(name, out var value) ? value.GetString() : null;
+    }
+
+    private static InvalidDataException IncompleteReport(string[] context) =>
+        new($"Incomplete Typed XAML analyzer report for {context[0]} [{context[1]}]. Check analyzer and diagnostic settings.");
+
+    private static int ReadCount(string text) => int.Parse(text, NumberStyles.None, CultureInfo.InvariantCulture);
+
+    private static string ReadMessage(JsonElement result) =>
+        result.GetProperty("message").GetProperty("text").GetString() ?? "";
+
+    private static string ReadFilePath(JsonElement artifact, string project)
+    {
+        var value = artifact.GetProperty("uri").GetString() ?? throw new InvalidDataException("A binding finding has no file.");
+        if (Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.IsFile)
+            return uri.LocalPath;
+        return Path.GetFullPath(Uri.UnescapeDataString(value), Path.GetDirectoryName(project)!);
+    }
+
+    [GeneratedRegex(@"^Analyzed (?<Files>\d+) XAML file\(s\) in (?<Project>.+) \((?<Framework>[^()]*)\)\. Valid=(?<Valid>\d+) Broken=(?<Broken>\d+) Convertible=(?<Convertible>\d+) Unverified=(?<Unverified>\d+)\.$",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex CoveragePattern();
+}

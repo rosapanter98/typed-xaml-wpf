@@ -13,18 +13,18 @@
     <TestNativePresenter Condition="'$(TestNativePresenter)' == ''">false</TestNativePresenter>
   </PropertyGroup>
   <PropertyGroup Condition="'$(TestNativePresenter)' == 'true'">
-    <WpfXsgEnabled>true</WpfXsgEnabled>
-    <WpfXsgBackend>Native</WpfXsgBackend>
-    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
-    <WpfXsgValidateBindings>true</WpfXsgValidateBindings>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlBackend>Native</TypedXamlBackend>
+    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
+    <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
     <!-- Override the repository's development defaults for this package consumer. -->
     <RunAnalyzers>true</RunAnalyzers>
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
   </PropertyGroup>
   <ItemGroup Condition="'$(TestNativePresenter)' == 'true'">
     <PackageReference Include="$(WxsgPackageId)" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
-    <Page Include="Host.Native.xaml" Link="Host.xaml" TargetPath="Host.xaml" WpfXsgCompile="true" />
-    <Page Include="Styles.Native.xaml" Link="Styles.xaml" TargetPath="Styles.xaml" WpfXsgCompile="true" />
+    <Page Include="Host.Native.xaml" Link="Host.xaml" TargetPath="Host.xaml" TypedXamlCompile="true" />
+    <Page Include="Styles.Native.xaml" Link="Styles.xaml" TargetPath="Styles.xaml" TypedXamlCompile="true" />
   </ItemGroup>
   <ItemGroup Condition="'$(TestNativePresenter)' == 'false'">
     <Page Include="Host.Stock.xaml" Link="Host.xaml" TargetPath="Host.xaml" />

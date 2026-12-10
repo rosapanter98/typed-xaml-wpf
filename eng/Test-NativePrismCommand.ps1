@@ -1,0 +1,161 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$VerificationRoot,
+    [Parameter(Mandatory)][string]$OutputRoot
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows) { throw 'Native WPF verification requires Windows.' }
+. (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+
+if (-not [IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $OutputRoot)) {
+    throw 'Use a fresh absolute OutputRoot.'
+}
+$OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
+$VerificationRoot = (Resolve-Path -LiteralPath $VerificationRoot).Path.TrimEnd('\', '/')
+if ($OutputRoot.StartsWith($VerificationRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Use an OutputRoot outside VerificationRoot.'
+}
+$receipt = Get-Content -LiteralPath (Join-Path $VerificationRoot 'result.json') -Raw | ConvertFrom-Json
+if ($receipt.Passed -ne $true -or $receipt.SmokeResult -cne 'Native package smoke: 12 checks passed.') {
+    throw 'VerificationRoot must contain a successful Test-Native result.'
+}
+$packageId = Get-WxsgVerifiedPackageId $receipt
+$version = [string]$receipt.PackageVersion
+if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid verified package version.' }
+$archive = [IO.Path]::GetFullPath([string]$receipt.PackagePath)
+$hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+if ($hash -cne $receipt.PackageSHA256) { throw 'The verified package archive changed.' }
+
+$fixture = 'NativePrismCommandSmoke'
+$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$source = Join-Path $OutputRoot 'source'
+$feed = Join-Path $OutputRoot 'feed'
+$packages = Join-Path $OutputRoot 'packages'
+$artifacts = Join-Path $OutputRoot 'artifacts'
+$project = Join-Path $source "$fixture.csproj"
+$config = Join-Path $OutputRoot 'NuGet.Config'
+New-Item -ItemType Directory -Path $source, $feed | Out-Null
+foreach ($file in @("$fixture.csproj", 'CommandView.xaml', 'Program.cs')) {
+    Copy-Item -LiteralPath (Join-Path $repo "tests/$fixture/$file") -Destination $source
+}
+Copy-Item -LiteralPath $archive -Destination $feed
+$escapedFeed = [Security.SecurityElement]::Escape($feed)
+@"
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="candidate" value="$escapedFeed" />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <clear />
+    <packageSource key="candidate"><package pattern="$packageId" /></packageSource>
+    <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
+</configuration>
+"@ | Set-Content -LiteralPath $config
+
+$settings = @{
+    TEMP = (Join-Path $OutputRoot 'tmp')
+    TMP = (Join-Path $OutputRoot 'tmp')
+    DOTNET_CLI_HOME = (Join-Path $OutputRoot 'cli-home')
+    DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
+    DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+    DOTNET_NOLOGO = 'true'
+    MSBUILDDISABLENODEREUSE = '1'
+    NUGET_PACKAGES = $packages
+    NUGET_HTTP_CACHE_PATH = (Join-Path $OutputRoot 'http-cache')
+    NUGET_PLUGINS_CACHE_PATH = (Join-Path $OutputRoot 'plugins')
+    NUGET_SCRATCH = (Join-Path $OutputRoot 'nuget-scratch')
+}
+$previous = @{}
+foreach ($name in $settings.Keys) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+
+Push-Location $repo
+try {
+    New-Item -ItemType Directory -Path $settings.TEMP, $settings.DOTNET_CLI_HOME | Out-Null
+    foreach ($name in $settings.Keys) { [Environment]::SetEnvironmentVariable($name, $settings[$name], 'Process') }
+    $buildArgs = @('build', $project, '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $artifacts,
+        '--disable-build-servers', '--verbosity', 'quiet', "-p:RestoreConfigFile=$config", "-p:RestorePackagesPath=$packages",
+        '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=', '-p:RestoreAdditionalProjectSources=',
+        '-p:NuGetAudit=false', '-p:UseSharedCompilation=false', "-p:WxsgPackageId=$packageId", "-p:WxsgPackageVersion=$version")
+    & dotnet @buildArgs *> "$OutputRoot/build.log"
+    if ($LASTEXITCODE -ne 0 -or
+        (Select-String -LiteralPath "$OutputRoot/build.log" -Pattern 'warning (CS9057|CS8032|CS8784|CS8785|AD0001):' -Quiet)) {
+        Get-Content -LiteralPath "$OutputRoot/build.log" -Tail 30 | Write-Host
+        throw 'The Prism consumer did not build.'
+    }
+    $assets = Get-Content -LiteralPath (Join-Path $artifacts "obj/$fixture/project.assets.json") -Raw | ConvertFrom-Json
+    if ($assets.libraries.PSObject.Properties.Name -notcontains "$packageId/$version" -or
+        $assets.libraries.PSObject.Properties.Name -notcontains 'Prism.Core/8.1.97' -or
+        $assets.libraries.PSObject.Properties.Name -notcontains 'MvvmAIO.Prism.SourceGenerators/0.8.1') {
+        throw 'The fixture did not restore the pinned packages.'
+    }
+    $cacheId = $packageId.ToLowerInvariant()
+    $cacheVersion = $version.ToLowerInvariant()
+    $cached = Join-Path $packages "$cacheId/$cacheVersion/$cacheId.$cacheVersion.nupkg"
+    if ((Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $hash) {
+        throw 'The fixture did not restore the verified Typed XAML package.'
+    }
+    $app = Join-Path $artifacts "bin/$fixture/release"
+    $prism = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $app 'Prism.dll'))
+    if ($prism.Name -cne 'Prism' -or
+        @(Get-ChildItem -LiteralPath $app -File | Where-Object Name -Match '^(TypedXaml|XamlToCSharpGenerator)\..+\.dll$').Count) {
+        throw 'Unexpected Prism or Typed XAML assemblies in the consumer output.'
+    }
+    & dotnet (Join-Path $app "$fixture.dll") *> "$OutputRoot/runtime.log"
+    if ($LASTEXITCODE -ne 0 -or (Get-Content -LiteralPath "$OutputRoot/runtime.log" -Raw).Trim() -cne 'Native Prism command smoke passed.') {
+        Get-Content -LiteralPath "$OutputRoot/runtime.log" -Tail 25 | Write-Host
+        throw 'The detached Prism command smoke failed.'
+    }
+
+    $view = Join-Path $source 'CommandView.xaml'
+    $original = [IO.File]::ReadAllBytes($view)
+    $authored = [IO.File]::ReadAllText($view)
+    $negative = $authored
+    $diagnostics = foreach ($test in @(@{ Member = 'Quantity'; Type = 'long' }, @{ Member = 'SelectedRow'; Type = 'CheckoutRow' })) {
+        $attribute = 'CommandParameter="{tx:Bind ' + $test.Member + '}"'
+        $locations = @(Select-String -LiteralPath $view -SimpleMatch $attribute)
+        if ($locations.Count -ne 1) { throw "Expected one typed $($test.Member) parameter." }
+        $position = '{0},{1}' -f $locations[0].LineNumber, ($locations[0].Line.IndexOf($attribute, [StringComparison]::Ordinal) + 1)
+        $negative = $negative.Replace($attribute, 'CommandParameter="{tx:Bind WrongQuantity}"')
+        'CommandView\.xaml\(' + $position + '\):\s+error TX0225:.*\bint\b.*\b' + $test.Type + '\b'
+    }
+    try {
+        [IO.File]::WriteAllText($view, $negative)
+        & dotnet @buildArgs '--no-restore' *> "$OutputRoot/invalid-parameter.log"
+        $code = $LASTEXITCODE
+        $errors = @(Select-String -LiteralPath "$OutputRoot/invalid-parameter.log" -Pattern '\berror [A-Z]+\d+:' |
+            ForEach-Object { $_.Line.Trim() } | Sort-Object -Unique)
+        if ($code -eq 0 -or $errors.Count -ne $diagnostics.Count -or
+            @($diagnostics | Where-Object { @($errors -match $_).Count -ne 1 }).Count -ne 0) {
+            Get-Content -LiteralPath "$OutputRoot/invalid-parameter.log" -Tail 25 | Write-Host
+            throw 'Expected authored TX0225 errors for boxed int parameters on the handwritten and generated Prism commands.'
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($view, $original)
+    }
+
+    [pscustomobject]@{
+        Passed = $true
+        PackageVersion = $version
+        PackageSHA256 = $hash
+        PrismCore = '8.1.97'
+        PrismPeerGenerator = 'MvvmAIO.Prism.SourceGenerators/0.8.1'
+        PrismAssembly = $prism.FullName
+        StockAndTypedRuntime = $true
+        BoxedNullableParameter = $true
+        InvalidParameterDiagnostic = 'TX0225'
+        RuntimeToolingAssemblies = 0
+    } | ConvertTo-Json | Set-Content -LiteralPath "$OutputRoot/result.json"
+    Get-Content -LiteralPath "$OutputRoot/result.json"
+} finally {
+    Pop-Location
+    foreach ($name in $settings.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
+}
+
+# The expected diagnostic build fails. Return success after verification and cleanup.
+exit 0

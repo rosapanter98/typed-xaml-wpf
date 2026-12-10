@@ -23,32 +23,15 @@ internal sealed class WpfNativeStyleScope
     }
 
     internal bool HasOwnSourceContract { get; }
+    internal INamedTypeSymbol? TargetType => targetType;
 
     internal static WpfNativeStyleScope? Create(XamlObjectNode node, INamedTypeSymbol? objectType, BindingContext context,
         INamedTypeSymbol? normalizedObjectTarget)
     {
         if (objectType is null || !WpfKnownTypeResolver.TryResolve("System.Windows", "Style", context.Compilation, out var style) ||
             style is null || !TypeMemberFinder.IsSameOrDerivedFrom(objectType, style)) return null;
-        var attributes = node.PropertyAssignments.Where(value => IsStyleProperty(value.PropertyName,
-            value.XmlNamespace, node, objectType, context, "TargetType")).ToArray();
-        var properties = node.PropertyElements.Where(value => IsStyleProperty(value.PropertyName,
-            value.XmlNamespace, node, objectType, context.WithXmlNamespaces(value.XmlNamespaces), "TargetType")).ToArray();
-        INamedTypeSymbol? target = null;
-        if (node.Condition is null && attributes.Length + properties.Length == 1)
-        {
-            if (attributes.Length == 1 && attributes[0].Condition is null)
-                target = ResolveTypeValue(attributes[0].Value, context);
-            else if (properties.Length == 1 && properties[0].Condition is null)
-            {
-                if (properties[0].ObjectValues.IsDefaultOrEmpty && properties[0].RawTextContent is { } text)
-                    target = ResolveTypeValue(text, context.WithXmlNamespaces(properties[0].XmlNamespaces));
-                else if (properties[0].ObjectValues.Length == 1 &&
-                    properties[0].Attributes.IsDefaultOrEmpty && !properties[0].PreserveWhitespace &&
-                    string.IsNullOrWhiteSpace(properties[0].RawTextContent ?? properties[0].TextContent))
-                    target = normalizedObjectTarget ?? ResolveTypeObject(properties[0].ObjectValues[0],
-                        context.WithXmlNamespaces(properties[0].XmlNamespaces));
-            }
-        }
+        var target = WpfNativeMarkupRewriter.ResolveTargetType(node, objectType, context, "System.Windows", "Style",
+            normalizedObjectTarget);
         return new WpfNativeStyleScope(target, !string.IsNullOrWhiteSpace(node.DataType),
             context.DataType is { TypeKind: not TypeKind.Error });
     }
@@ -116,7 +99,7 @@ internal sealed class WpfNativeStyleScope
             {
                 var value = property.ObjectValues[0];
                 valueContext = valueContext.WithXmlNamespaces(value.XmlNamespaces);
-                if (IsBareLanguageObject(value, "Static") &&
+                if (WpfNativeMarkupRewriter.IsBareLanguageObject(value, "Static") &&
                     value.PropertyAssignments.Count(assignment => assignment.PropertyName == "Member") == 1 &&
                     value.PropertyAssignments.Count(assignment => assignment.PropertyName == "MemberType") <= 1 &&
                     value.PropertyAssignments.All(assignment => assignment.XmlNamespace.Length == 0 &&
@@ -168,10 +151,20 @@ internal sealed class WpfNativeStyleScope
         context.NativeTemplateFactoryOwner, context.ValidationSession);
 
     internal bool TryResolveValueType(XamlObjectNode setter, INamedTypeSymbol? setterType,
-        XamlPropertyAssignment value, BindingContext context, out ITypeSymbol? expectedType)
+        XamlPropertyAssignment value, BindingContext context, out ITypeSymbol? expectedType, out ITypeSymbol? registeredType) =>
+        TryResolveValueType(setter, setterType, value, context, out expectedType, out registeredType, out _);
+
+    internal bool TryResolveValueType(XamlObjectNode setter, INamedTypeSymbol? setterType,
+        XamlPropertyAssignment value, BindingContext context, out ITypeSymbol? expectedType, out ITypeSymbol? registeredType,
+        out IFieldSymbol? identifier)
     {
         expectedType = null;
-        if (!TryResolveProperty(setter, setterType, value, context, out var identifier, out var member)) return false;
+        registeredType = null;
+        if (ResolveProperty(setter, setterType, context, out identifier, out var member) is { } failure)
+            return ReportTargetFailure(context, value, failure);
+        if (WpfDependencyPropertyRegistrationResolver.TryResolve(identifier!, context, out var registration, out _) &&
+            registration.Name == member)
+            registeredType = registration.ValueType;
         // A derived CLR wrapper can hide a member without changing the inherited DP identifier.
         var propertyOwner = identifier!.ContainingType;
         var instance = TypeMemberFinder.FindProperty(propertyOwner, member);
@@ -205,7 +198,8 @@ internal sealed class WpfNativeStyleScope
                 "A compiled Style binding requires an explicit x:DataType on its Style or this Setter; a view root contract is not the styled source contract.");
             return false;
         }
-        if (!TryResolveProperty(setter, setterType, value, context, out var identifier, out member)) return false;
+        if (ResolveProperty(setter, setterType, context, out var identifier, out member) is { } failure)
+            return ReportTargetFailure(context, value, failure);
         owner = identifier!.ContainingType;
         if (WpfDependencyPropertyRegistrationResolver.TryResolve(identifier, context, out var registration, out _) &&
             registration.IsReadOnly is true)
@@ -214,24 +208,30 @@ internal sealed class WpfNativeStyleScope
         return true;
     }
 
-    private bool TryResolveProperty(XamlObjectNode setter, INamedTypeSymbol? setterType,
-        XamlPropertyAssignment value, BindingContext context, out IFieldSymbol? identifier, out string member)
+    internal bool MaySetProperty(XamlObjectNode setter, INamedTypeSymbol? setterType, BindingContext context,
+        string expectedName) =>
+        // Fields with the same property name can alias one WPF registration through AddOwner.
+        ResolveProperty(setter, setterType, context, out _, out var member) is not null ||
+        member == expectedName;
+
+    private string? ResolveProperty(XamlObjectNode setter, INamedTypeSymbol? setterType,
+        BindingContext context, out IFieldSymbol? identifier, out string member)
     {
         identifier = null;
         member = string.Empty;
         if (targetType is null)
-            return Fail("A reactive Style setter requires one statically resolved Style.TargetType; BasedOn and dynamic target values cannot supply it.");
+            return "A reactive Style setter requires one statically resolved Style.TargetType; BasedOn and dynamic target values cannot supply it.";
         if (setter.PropertyAssignments.Any(property => IsSetterProperty(property.PropertyName, property.XmlNamespace,
                 setter, setterType, context, "TargetName")) ||
             setter.PropertyElements.Any(property => IsSetterProperty(property.PropertyName, property.XmlNamespace,
                 setter, setterType, context.WithXmlNamespaces(property.XmlNamespaces), "TargetName")))
-            return Fail("Reactive Style setters with TargetName are not supported; use a native Binding for named targets.");
+            return "Reactive Style setters with TargetName are not supported; use a native Binding for named targets.";
         var properties = setter.PropertyAssignments.Where(property => IsSetterProperty(property.PropertyName,
             property.XmlNamespace, setter, setterType, context, "Property")).ToArray();
         if (properties.Length != 1 || properties[0].Condition is not null || setter.PropertyElements.Any(property =>
                 IsSetterProperty(property.PropertyName, property.XmlNamespace, setter, setterType,
                     context.WithXmlNamespaces(property.XmlNamespaces), "Property")))
-            return Fail("A reactive Style setter requires one literal Setter.Property declaration.");
+            return "A reactive Style setter requires one literal Setter.Property declaration.";
         var token = properties[0].Value.Trim();
         var owner = targetType;
         member = token;
@@ -239,57 +239,18 @@ internal sealed class WpfNativeStyleScope
         {
             member = propertyName;
             if (!WpfNativeMarkupRewriter.TryResolveTypeQName(ownerToken, context, out _, out _, out owner) || owner is null)
-                return Fail("Cannot resolve the owner of Setter.Property '" + token + "'.");
+                return "Cannot resolve the owner of Setter.Property '" + token + "'.";
         }
         identifier = FindDependencyProperty(owner, member, context);
-        if (identifier is null)
-            return Fail("Cannot resolve a public dependency property for Setter.Property '" + token + "'.");
-        return true;
-
-        bool Fail(string message) => ReportTargetFailure(context, value, message);
+        return identifier is null ? "Cannot resolve a public dependency property for Setter.Property '" + token + "'." : null;
     }
 
     private static bool ReportTargetFailure(BindingContext context, XamlPropertyAssignment value, string message)
     {
-        context.Diagnostics.Add(new DiagnosticInfo("WXSG0218", message,
+        context.Diagnostics.Add(new DiagnosticInfo("TX0218", message,
             context.Document.FilePath, value.Line, value.Column, true));
         return false;
     }
-
-    private static INamedTypeSymbol? ResolveTypeValue(string value, BindingContext context)
-    {
-        var token = value.Trim();
-        var parser = new MarkupExpressionParser();
-        if (parser.TryParseMarkupExtension(token, out var markup))
-        {
-            if (WpfMarkupExtensionSemantics.Classify(markup.Name, context) != XamlMarkupExtensionKind.Type ||
-                markup.Arguments.Length != 1) return null;
-            var argument = markup.Arguments[0];
-            if (argument.IsNamed && argument.Name != "TypeName") return null;
-            token = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value).Trim();
-        }
-        return WpfNativeMarkupRewriter.TryResolveTypeQName(token, context, out _, out _, out var selected) ? selected : null;
-    }
-
-    private static INamedTypeSymbol? ResolveTypeObject(XamlObjectNode node, BindingContext context)
-    {
-        if (!IsBareLanguageObject(node, "Type") || node.PropertyAssignments.Length != 1) return null;
-        var argument = node.PropertyAssignments[0];
-        if (argument.XmlNamespace.Length != 0 || argument.PropertyName != "TypeName" || argument.Condition is not null)
-            return null;
-        var token = argument.Value;
-        if (token.Length == 0 || token.Any(char.IsWhiteSpace) || token.IndexOfAny(new[] { '{', '}' }) >= 0) return null;
-        return WpfNativeMarkupRewriter.TryResolveTypeQName(token, context.WithXmlNamespaces(node.XmlNamespaces),
-            out _, out _, out var selected) ? selected : null;
-    }
-
-    private static bool IsBareLanguageObject(XamlObjectNode node, string name) =>
-        node.XmlNamespace == WpfXmlNamespaces.Xaml && node.XmlTypeName == name && node.Condition is null &&
-        node.Key is null && node.Name is null && node.FieldModifier is null && node.DataType is null &&
-        node.CompileBindings is null && node.FactoryMethod is null && node.ArrayItemType is null && node.IsShared is null &&
-        node.TypeArguments.IsDefaultOrEmpty && node.ConstructorArguments.IsDefaultOrEmpty &&
-        node.ChildObjects.IsDefaultOrEmpty && node.PropertyElements.IsDefaultOrEmpty &&
-        string.IsNullOrWhiteSpace(node.RawTextContent ?? node.TextContent);
 
     private static IFieldSymbol? FindDependencyProperty(INamedTypeSymbol owner, string member, BindingContext context)
     {

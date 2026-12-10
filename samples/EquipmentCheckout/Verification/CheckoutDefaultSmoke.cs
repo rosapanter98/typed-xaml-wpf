@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace EquipmentCheckout.Verification;
@@ -10,6 +11,13 @@ public sealed class DefaultDispatchDraft : ObservableObject
     private string caption = "Initial dispatch";
     private string status = "Queued";
     private int number = 3;
+    private bool detailsExpanded;
+
+    public bool DetailsExpanded
+    {
+        get => detailsExpanded;
+        set => SetProperty(ref detailsExpanded, value);
+    }
 
     public string Caption
     {
@@ -67,35 +75,60 @@ internal static class CheckoutDefaultSmoke
 {
     internal static void Run(bool stockOnly = false)
     {
-        var stock = Exercise(new StockDefaultProbe(), compiled: false);
+        Exercise(new StockDefaultProbe(), compiled: false);
+        VerifyStockRejectsReadOnlySource();
         if (!stockOnly)
-            Require(stock == Exercise(new CompiledDefaultProbe(), compiled: true),
-                "Stock and compiled defaults must produce the same read-only-editor failure.");
+            Exercise(new CompiledDefaultProbe(), compiled: true);
     }
 
-    private static string Exercise(UserControl view, bool compiled)
+    private static void VerifyStockRejectsReadOnlySource()
+    {
+        var editor = new TextBox();
+        using var window = new HeadlessWindow(editor, 160, 32);
+        BindingOperations.SetBinding(editor, TextBox.TextProperty, new Binding(nameof(DefaultDispatchDraft.Status)));
+        try
+        {
+            editor.DataContext = new DefaultDispatchDraft();
+            HeadlessWindow.Pump();
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains(nameof(DefaultDispatchDraft.Status), StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        throw new InvalidOperationException("Stock WPF must reject a read-only source when target metadata chooses writeback.");
+    }
+
+    private static void Exercise(UserControl view, bool compiled)
     {
         var draft = new DefaultDispatchDraft();
         view.DataContext = draft;
         using var window = new HeadlessWindow(view, 320, 180);
         var editor = AppSmoke.Named<TextBox>(view, "Editor");
         var display = AppSmoke.Named<TextBlock>(view, "Display");
-        var omitted = AppSmoke.Named<TextBox>(view, "Omitted");
+        var preview = AppSmoke.Named<TextBox>(view, "Preview");
         var indicator = AppSmoke.Named<DefaultNumberBox>(view, "Indicator");
         var adjuster = AppSmoke.Named<EditableNumberBox>(view, "Adjuster");
-        var invalid = AppSmoke.Named<TextBox>(view, "RejectedEditor");
+        var statusPreview = AppSmoke.Named<TextBox>(view, "StatusPreview");
+        var details = AppSmoke.Named<Expander>(view, "Details");
 
         RequireBinding(editor, TextBox.TextProperty, BindingMode.Default);
         RequireBinding(display, TextBlock.TextProperty, BindingMode.Default);
-        RequireBinding(omitted, TextBox.TextProperty, BindingMode.OneWay);
+        RequireBinding(preview, TextBox.TextProperty, BindingMode.OneWay);
         RequireBinding(indicator, DefaultNumberBox.ValueProperty, BindingMode.Default);
         RequireBinding(adjuster, DefaultNumberBox.ValueProperty, BindingMode.Default);
-        Require(editor.Text == draft.Caption && omitted.Text == draft.Caption && display.Text == draft.Status &&
-            indicator.Value == 3 && adjuster.Value == 3, "All default-mode controls must display their initial source values.");
+        RequireBinding(statusPreview, TextBox.TextProperty, BindingMode.OneWay);
+        RequireBinding(details, Expander.IsExpandedProperty, BindingMode.Default);
+        Require(details.Background is SolidColorBrush accent && accent.Color == Colors.OrangeRed &&
+            details.TryFindResource("DetailsAccent") is Color laterColor && laterColor == Colors.Blue,
+            "A later parent Resources declaration must stay invisible to the earlier StaticResource lookup.");
+        Require(editor.Text == draft.Caption && preview.Text == draft.Caption &&
+            display.Text == draft.Status && statusPreview.Text == draft.Status &&
+            indicator.Value == 3 && adjuster.Value == 3, "All controls must display their initial source values.");
 
         AppSmoke.SetText(editor, "Dispatch loaded");
         HeadlessWindow.Pump();
-        Require(draft.Caption == "Dispatch loaded" && omitted.Text == draft.Caption,
+        Require(draft.Caption == "Dispatch loaded" && preview.Text == draft.Caption,
             "WPF must pick two-way binding for TextBox.Text.");
         AppSmoke.SetText(editor, "!invalid");
         HeadlessWindow.Pump();
@@ -105,11 +138,14 @@ internal static class CheckoutDefaultSmoke
         Require(!Validation.GetHasError(editor) && draft.Caption == "Dispatch confirmed", "Correcting the editor must clear native validation.");
         draft.SetStatus("Loaded");
         HeadlessWindow.Pump();
-        Require(display.Text == "Loaded", "A readable-only source must flow to a default-mode TextBlock.");
+        Require(display.Text == "Loaded" && statusPreview.Text == "Loaded",
+            "A get-only source must update the default-mode TextBlock and the OneWay TextBox.");
 
-        AppSmoke.SetText(omitted, "Do not write");
+        AppSmoke.SetText(preview, "Do not write");
+        AppSmoke.SetText(statusPreview, "Do not write status");
         HeadlessWindow.Pump();
-        Require(draft.Caption == "Dispatch confirmed", "The historical omitted compiled Mode must still select OneWay.");
+        Require(draft.Caption == "Dispatch confirmed" && draft.Status == "Loaded",
+            "The OneWay previews must leave the draft unchanged.");
 
         indicator.SetCurrentValue(DefaultNumberBox.ValueProperty, 6);
         HeadlessWindow.Pump();
@@ -118,29 +154,24 @@ internal static class CheckoutDefaultSmoke
         HeadlessWindow.Pump();
         Require(draft.Number == 8 && indicator.Value == 8, "The actual target's override must select two-way.");
 
+        draft.DetailsExpanded = true;
+        HeadlessWindow.Pump();
+        Require(details.IsExpanded, "The expanded state must follow source notifications.");
+        details.SetCurrentValue(Expander.IsExpandedProperty, false);
+        HeadlessWindow.Pump();
+        Require(!draft.DetailsExpanded, "WPF must pick writeback for Expander.IsExpanded.");
+
         var replacement = new DefaultDispatchDraft { Number = 10 };
         replacement.SetStatus("Replacement");
         view.DataContext = replacement;
         HeadlessWindow.Pump();
-        Require(display.Text == "Replacement" && editor.Text == replacement.Caption &&
+        Require(display.Text == "Replacement" && statusPreview.Text == "Replacement" && editor.Text == replacement.Caption &&
             indicator.Value == 10 && adjuster.Value == 10, "Both metadata paths must follow a new DataContext.");
         adjuster.SetCurrentValue(DefaultNumberBox.ValueProperty, 11);
         HeadlessWindow.Pump();
         Require(replacement.Number == 11 && draft.Number == 8, "The overridden default must write only to the replacement draft.");
 
-        string? failure = null;
-        try
-        {
-            invalid.DataContext = replacement;
-            HeadlessWindow.Pump();
-        }
-        catch (InvalidOperationException error) when (error.Message.Contains(nameof(DefaultDispatchDraft.Status), StringComparison.Ordinal))
-        {
-            failure = error.GetType().Name;
-        }
-        Require(failure is not null, "WPF must reject a read-only source when target metadata chooses writeback.");
-        Console.WriteLine($"{(compiled ? "WXSG" : "stock WPF")}: metadata-selected direction, inherited override, read-only guard, validation and replacement passed.");
-        return failure!;
+        Console.WriteLine($"{(compiled ? "Typed XAML" : "stock WPF")}: metadata-selected direction, inherited override, OneWay previews, validation and replacement passed.");
 
         void RequireBinding(DependencyObject target, DependencyProperty property, BindingMode mode)
         {

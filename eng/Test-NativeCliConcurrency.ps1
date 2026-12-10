@@ -13,9 +13,9 @@ foreach ($path in @($VerificationRoot,$OutputRoot)) {
 }
 $VerificationRoot = (Resolve-Path -LiteralPath $VerificationRoot).Path.TrimEnd('\','/')
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot).TrimEnd('\','/')
-if (-not $OutputRoot.StartsWith('E:\TestSpace\wxsg\',[StringComparison]::OrdinalIgnoreCase) -or
-    (Test-Path -LiteralPath $OutputRoot) -or $OutputRoot.StartsWith($VerificationRoot + '\',[StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Use a fresh, separate OutputRoot under E:\TestSpace\wxsg.'
+if ((Test-Path -LiteralPath $OutputRoot) -or
+    $OutputRoot.StartsWith($VerificationRoot + '\',[StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Use a fresh OutputRoot separate from the verified package.'
 }
 $verified = Get-Content -LiteralPath (Join-Path $VerificationRoot 'result.json') -Raw | ConvertFrom-Json
 if ($verified.Passed -ne $true -or $verified.Published -ne $false -or
@@ -32,7 +32,9 @@ foreach ($path in @($archive,$packages,$config,$feed)) {
     if (-not $path.StartsWith($VerificationRoot + '\',[StringComparison]::OrdinalIgnoreCase) -or
         -not (Test-Path -LiteralPath $path)) { throw 'Verified package inputs must belong to VerificationRoot.' }
 }
-$cached = Join-Path $packages "$packageId/$($version.ToLowerInvariant())/$packageId.$($version.ToLowerInvariant()).nupkg"
+$cacheId = $packageId.ToLowerInvariant()
+$cacheVersion = $version.ToLowerInvariant()
+$cached = Join-Path $packages "$cacheId/$cacheVersion/$cacheId.$cacheVersion.nupkg"
 foreach ($path in @($archive,$cached)) {
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $verified.PackageSHA256) { throw 'Exact verified archive required.' }
 }
@@ -45,7 +47,7 @@ $fixtureFiles = @('NativePackageSmoke.csproj','NativeView.xaml','NativeView.xaml
 $generatorRoot = Join-Path $repo 'tests/NativeInterruptionGenerator'
 New-Item -ItemType Directory -Path $OutputRoot | Out-Null
 $result = [ordered]@{ Passed=$false; PackageVersion=$version; PackageSHA256=$verified.PackageSHA256
-    Scope='Standalone installed CLI concurrent publication, with both peers paused before store mutation.'
+    Scope='Concurrent standalone publication and contention with packaged MSBuild Clean while both CLI peers are paused.'
     Cases=@(); CleanupKilled=@(); Failure=$null; AppBuilt=$false; PresentedUi=$false; Published=$false }
 $live = [Collections.Generic.List[object]]::new()
 $protected = @()
@@ -167,10 +169,8 @@ function Wait-BothReady($States) {
 }
 function Publication-Evidence([string]$WxsgRoot) {
     $publication = Read-WxsgPublication $WxsgRoot
-    if ($publication.Version -ne 2 -or $publication.Document.SelectNodes('/NativeOutputs/Page').Count -ne 2 -or
-        $publication.Document.SelectNodes('/NativeOutputs/Source').Count -ne 1) { throw 'Unexpected complete publication membership.' }
+    if ($publication.Version -ne 2) { throw 'Unexpected publication version.' }
     $logical = @($publication.Document.SelectNodes('/NativeOutputs/Page') | ForEach-Object { $_.GetAttribute('TargetPath') } | Sort-Object)
-    Assert-Same $expectedTargets $logical 'Published logical page identities changed.'
     $records = @($publication.RecordPaths | Sort-Object | ForEach-Object {
         $record = Read-WxsgCommittedPublication -Path $_ -WxsgRoot $WxsgRoot -RecordPaths $publication.RecordPaths
         $header = $record.Document.DocumentElement
@@ -181,7 +181,13 @@ function Publication-Evidence([string]$WxsgRoot) {
         $selectedText = [IO.File]::ReadAllText($selectedPath)
         $predicate = [regex]::Matches($selectedText,'Count > (?<value>[01])')
         if ($predicate.Count -ne 1) { throw 'Committed context selected expression is not a known request.' }
-        $factory = $record.Document.SelectSingleNode('/NativeOutputs/Source').GetAttribute('Path')
+        $recordTargets = @($record.Document.SelectNodes('/NativeOutputs/Page') | ForEach-Object { $_.GetAttribute('TargetPath') } | Sort-Object)
+        Assert-Same $expectedTargets $recordTargets 'Committed logical page identities changed.'
+        $sourceNames = @($record.Document.SelectNodes('/NativeOutputs/Source') |
+            ForEach-Object { [IO.Path]::GetFileName($_.GetAttribute('Path')) } | Sort-Object)
+        Assert-Same $expectedSourceNames $sourceNames 'Committed generated source membership changed.'
+        $factory = $record.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]") |
+            ForEach-Object { $_.GetAttribute('Path') } | Where-Object { [IO.Path]::GetFileName($_) -ceq $selectedFactoryName }
         $factoryPredicates = [regex]::Matches([IO.File]::ReadAllText($factory),'\bCount\s*>\s*(?<value>[01])\b')
         if ($factoryPredicates.Count -ne 1 -or $factoryPredicates[0].Groups['value'].Value -cne $predicate[0].Groups['value'].Value) {
             throw 'Committed factory and its own captured selected input describe different predicates.'
@@ -194,6 +200,26 @@ function Publication-Evidence([string]$WxsgRoot) {
     [pscustomobject]@{ ManifestPath=$publication.ManifestPath; InputSignature=$publication.InputSignature; LogicalPages=$logical
         Records=$records; Files=@(Snapshot-Files (@($publication.OwnedFiles)+@($publication.DependencyFiles)+@($publication.RecordPaths))) }
 }
+function Test-CleanAgainstCli([string]$CaseRoot, [string]$Project, [string]$Intermediate, [string[]]$Options, $States) {
+    $wxsg = Join-Path $Intermediate 'wxsg'
+    $staging = Join-Path $wxsg 'native-staging'
+    $activeStages = @(Get-ChildItem -LiteralPath $staging -Directory | Sort-Object FullName | Select-Object -ExpandProperty FullName)
+    if ($activeStages.Count -ne $States.Count) { throw 'Each ready CLI process must own private staging.' }
+    $before = Publication-Evidence $wxsg
+    $log = Join-Path $CaseRoot 'msbuild-clean.log'
+    & $dotnet clean $Project @Options *> $log
+    $exitCode = $LASTEXITCODE
+    $errors = @(Select-String -LiteralPath $log -Pattern '\berror [A-Z]+\d+:')
+    if ($exitCode -eq 0 -or !$errors.Count -or
+        @($errors | Where-Object Line -NotMatch '\berror TX0315: The intermediate output directory is already in use by another build\.').Count) {
+        Get-Content -LiteralPath $log -Tail 25 | Write-Host
+        throw 'MSBuild Clean must reject the active standalone preparations with TX0315.'
+    }
+    if (@($States | Where-Object { $_.Process.HasExited }).Count) { throw 'A standalone preparation exited during the Clean attempt.' }
+    Assert-Same $activeStages @(Get-ChildItem -LiteralPath $staging -Directory | Sort-Object FullName | Select-Object -ExpandProperty FullName) 'MSBuild Clean changed active CLI stages.'
+    Assert-Same $before (Publication-Evidence $wxsg) 'MSBuild Clean changed the existing authority.'
+}
+
 function Input-Snapshot($Requests) {
     $paths = @($generator)
     foreach ($request in $Requests) { $paths += $request.Path; $paths += @($request.Document.SelectNodes('/NativeCompilation/*/Item') | ForEach-Object { $_.GetAttribute('Path') }) }
@@ -201,13 +227,14 @@ function Input-Snapshot($Requests) {
 }
 
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_CLI_TELEMETRY_OPTOUT')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_CLI_TELEMETRY_OPTOUT')
 $previous = @{}
 foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
 Push-Location $repo
 try {
     $env:TEMP=Join-Path $OutputRoot 'tmp'; $env:TMP=$env:TEMP; $env:NUGET_PACKAGES=$packages
     $env:NUGET_HTTP_CACHE_PATH=Join-Path $OutputRoot 'http-cache'; $env:NUGET_PLUGINS_CACHE_PATH=Join-Path $OutputRoot 'plugin-cache'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:NUGET_SCRATCH=Join-Path $OutputRoot 'scratch'; $env:DOTNET_CLI_HOME=Join-Path $OutputRoot 'cli-home'
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE='false'; $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
     New-Item -ItemType Directory -Path $env:TEMP,$env:DOTNET_CLI_HOME | Out-Null
@@ -232,18 +259,27 @@ try {
     $captured=Read-WxsgPublicationXml ([IO.File]::ReadAllBytes($template.InputsPath))
     $originalProject=[IO.Path]::GetFullPath($captured.DocumentElement.GetAttribute('ProjectDirectory'))
     $expectedTargets=@($captured.SelectNodes('/NativeCompilation/Pages/Item') | ForEach-Object { $_.GetAttribute('TargetPath') } | Sort-Object)
+    $expectedSourceNames = @($template.Document.SelectNodes('/NativeOutputs/Source') |
+        ForEach-Object { [IO.Path]::GetFileName($_.GetAttribute('Path')) } | Sort-Object)
+    $templateFactories = @($template.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]") |
+        ForEach-Object { $_.GetAttribute('Path') })
+    $selectedFactories = @($templateFactories | Where-Object { [IO.File]::ReadAllText($_) -cmatch '\bCount\s*>\s*0\b' })
+    if ($selectedFactories.Count -ne 1) { throw 'Expected one verified generated source for the selected page predicate.' }
+    $selectedFactoryName = [IO.Path]::GetFileName($selectedFactories[0])
     $borrowed += @($captured.SelectNodes('/NativeCompilation/*/Item') | ForEach-Object { $_.GetAttribute('Path') })
     $protected=@(Snapshot-Files $borrowed)
+    # Restore the pause generator separately from the verified package cache.
+    $generatorPackages=Join-Path $OutputRoot 'generator/packages'
     $arguments=@('build',(Join-Path $generatorRoot 'NativeInterruptionGenerator.csproj'),'-f','net8.0','-c','Release',
         '--artifacts-path',(Join-Path $OutputRoot 'generator'),'--verbosity','quiet',
-        "-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=',
+        "-p:RestorePackagesPath=$generatorPackages","-p:RestoreConfigFile=$config",'-p:RestoreFallbackFolders=',
         '-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false')
     & $dotnet @arguments *> (Join-Path $OutputRoot 'build-generator.log')
     if ($LASTEXITCODE -ne 0) { throw 'Pause generator build failed. See build-generator.log.' }
     $generator=Join-Path $OutputRoot 'generator/bin/NativeInterruptionGenerator/release/Wxsg.NativeInterruptionGenerator.dll'
     $generatorMvid=[Reflection.Assembly]::LoadFile($generator).ManifestModule.ModuleVersionId.ToString('D')
 
-    foreach ($kind in @('distinct-owners','same-owner-distinct','same-owner-identical')) {
+    foreach ($kind in @('distinct-owners','same-owner-distinct','same-owner-identical','msbuild-clean')) {
         Write-Host $kind
         $caseRoot=Join-Path $OutputRoot $kind; New-Item -ItemType Directory -Path $caseRoot | Out-Null
         $intermediate=Join-Path $caseRoot 'intermediate'; $wxsg=Join-Path $intermediate 'wxsg'
@@ -264,13 +300,31 @@ try {
                 $a=New-Request $sourceA 'SharedOwner' $intermediate $selectedA $gateA.Request (Join-Path $caseRoot 'A.xml')
                 $b=New-Request $sourceA 'SharedOwner' $intermediate $selectedB $gateB.Request (Join-Path $caseRoot 'B.xml')
             } else {
-                $a=New-Request $sourceA 'SharedOwner' $intermediate (Join-Path $sourceA 'SelectedView.xaml') $gateA.Request (Join-Path $caseRoot 'request.xml')
+                $owner = 'SharedOwner'
+                if ($kind -eq 'msbuild-clean') {
+                    $project = Join-Path $sourceA 'NativePackageSmoke.csproj'
+                    $packageOptions = @("-p:WxsgPackageId=$packageId", "-p:WxsgPackageVersion=$version", "-p:RestorePackagesPath=$packages",
+                        "-p:RestoreSources=$feed", "-p:RestoreConfigFile=$config", '-p:RestoreFallbackFolders=',
+                        '-p:RestoreAdditionalProjectFallbackFolders=', '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false')
+                    $msbuildOptions = @('-c','Release','-nr:false','-p:UseSharedCompilation=false',"-p:IntermediateOutputPath=$intermediate/") + $packageOptions
+                    $seedLog = Join-Path $caseRoot 'msbuild-seed.log'
+                    & $dotnet build $project @msbuildOptions *> $seedLog
+                    if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath $seedLog -Tail 25 | Write-Host; throw 'Could not seed the MSBuild publication.' }
+                    $seed = Publication-Evidence $wxsg
+                    if ($seed.Records.Count -ne 1) { throw 'The Clean probe requires one prior MSBuild publication.' }
+                    $owner = 'NativePackageSmoke'
+                }
+                $a=New-Request $sourceA $owner $intermediate (Join-Path $sourceA 'SelectedView.xaml') $gateA.Request (Join-Path $caseRoot 'request.xml')
                 $b=$a
             }
         }
         $inputs=@(Input-Snapshot @($a,$b)); $inputs | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $caseRoot 'inputs-before.json')
         $processA=Start-Native 'A' $a $gateA $caseRoot; $processB=Start-Native 'B' $b $gateB $caseRoot
         Wait-BothReady @($processA,$processB); $case.BothReadyBeforeRelease=$true
+        if ($kind -eq 'msbuild-clean') {
+            Test-CleanAgainstCli $caseRoot $project $intermediate $msbuildOptions @($processA,$processB)
+            $case.MSBuildCleanRejected = $true
+        }
         if ($kind -eq 'distinct-owners') {
             [IO.File]::WriteAllText($gateA.Release,'release')
             $case.Processes += Complete-Native $processA
@@ -282,7 +336,7 @@ try {
             $case.Publication=Publication-Evidence $wxsg
             if ($processB.ExitCode -ne 1) { throw "OwnerB must reject different-project ownership with exit 1; observed $($processB.ExitCode)." }
             $diagnostics=[IO.File]::ReadAllText($processB.Stdout)+[IO.File]::ReadAllText($processB.Stderr)
-            if ($diagnostics -notmatch 'error WXSG0306:.*different project') { throw 'Expected owning different-project WXSG0306.' }
+            if ($diagnostics -cnotmatch 'error (?:TX|WXSG)0306:.*different project') { throw 'Expected a different-project TX0306 diagnostic.' }
             Assert-Same $authority $case.Publication 'Rejected OwnerB changed OwnerA authority/context/inputs/files or timestamps.'
             if ($case.Publication.Records.Count -ne 1 -or $case.Publication.Records[0].ProjectName -cne 'OwnerA') { throw 'Different owners committed to one intermediate directory.' }
         } else {
@@ -292,7 +346,7 @@ try {
             $case.Publication=Publication-Evidence $wxsg
             $expectedRecords=if ($kind -eq 'same-owner-identical') { 1 } else { 2 }
             if ($case.Publication.Records.Count -ne $expectedRecords -or
-                @($case.Publication.Records | Where-Object { $_.ProjectName -cne 'SharedOwner' -or $_.ProjectDirectory -ine $sourceA }).Count) { throw 'Concurrent same-owner authority is incomplete or has the wrong owner.' }
+                @($case.Publication.Records | Where-Object { $_.ProjectName -cne $a.ProjectName -or $_.ProjectDirectory -ine $sourceA }).Count) { throw 'Concurrent same-owner authority is incomplete or has the wrong owner.' }
             if ($kind -eq 'same-owner-distinct') {
                 if (@($case.Publication.Records.InputSignature | Sort-Object -Unique).Count -ne 2) { throw 'Distinct requests were incorrectly reused.' }
                 Assert-Same @(@($a.Selected,$b.Selected) | ForEach-Object { [IO.Path]::GetFullPath($_) } | Sort-Object) @($case.Publication.Records.SelectedPath | Sort-Object) 'Committed records do not cover both submitted selected paths.'
@@ -303,7 +357,7 @@ try {
         Assert-Same $inputs @(Snapshot-Files @($inputs.Path)) 'Concurrent preparation changed captured/authored inputs.'
         $case.InputsUnchanged=$true; $case.PrivateStagesRemoved=$true; $case.Passed=$true
     }
-    $result.Passed=$result.Cases.Count -eq 3 -and @($result.Cases | Where-Object { -not $_.Passed }).Count -eq 0
+    $result.Passed=$result.Cases.Count -eq 4 -and @($result.Cases | Where-Object { -not $_.Passed }).Count -eq 0
 } catch { $result.Failure=$_.Exception.ToString(); throw }
 finally {
     foreach ($state in $live) {

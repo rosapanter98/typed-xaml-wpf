@@ -1,0 +1,83 @@
+# Typed XAML for WPF
+
+Add compile-time checked bindings, inline C# expressions, and shorter XAML to
+a WPF app. The Native backend uses WPF to compile and load the views and adds
+no app runtime DLLs.
+
+## Start with one typed view
+
+On Windows with .NET SDK 8 or later, create a WPF project.
+
+~~~powershell
+dotnet new wpf -n NameDemo
+Set-Location NameDemo
+~~~
+
+Run the .NET CLI install command shown on this NuGet package page. Keep the
+exact version shown there. On SDK 8 or 9, use
+`dotnet add package TypedXaml.Wpf --version <version>` with that same version.
+
+Native is enabled by default. Replace `MainWindow.xaml` with:
+
+~~~xml
+<Window x:Class="NameDemo.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:NameDemo"
+        xmlns:tx="urn:typed-xaml"
+        tx:Scope.DataType="local:NameEditor"
+        Title="Name demo" Width="320" Height="160">
+    <StackPanel Margin="16" tx:StackPanel.Spacing="8">
+        <TextBox Text="{tx:Bind Name, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock Text="{tx:Expression Code='Name.Length is > 0 ? &quot;Ready&quot; : &quot;Enter a name&quot;'}" />
+    </StackPanel>
+</Window>
+~~~
+
+Replace `MainWindow.xaml.cs` with:
+
+~~~csharp
+using System.ComponentModel;
+using System.Windows;
+
+namespace NameDemo;
+
+public partial class MainWindow : Window
+{
+    public MainWindow()
+    {
+        InitializeComponent();
+        DataContext = new NameEditor();
+    }
+}
+
+public sealed class NameEditor : INotifyPropertyChanged
+{
+    private string name = "";
+
+    public string Name
+    {
+        get => name;
+        set
+        {
+            if (name == value) return;
+            name = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Name)));
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+}
+~~~
+
+Run `dotnet run`. Typing updates the view model and the label. Misspelling
+`Name` as `Naem` in the typed binding produces build error `TX0215`.
+
+Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
+accepts the quoted `tx:Expression` spelling used above.
+
+[WPF examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
+[Equipment Checkout demo](https://github.com/rosapanter98/typed-xaml-wpf/tree/main/samples/EquipmentCheckout) ·
+[SDK and IDE compatibility](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#development-build-compatibility-and-settings) ·
+[Migration and ejection](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md) ·
+[Changelog](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/CHANGELOG.md)

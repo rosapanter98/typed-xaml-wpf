@@ -1,0 +1,821 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Linq;
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.Core.Parsing;
+using XamlToCSharpGenerator.WPF.Binding;
+using XamlToCSharpGenerator.WPF.Framework;
+
+namespace XamlToCSharpGenerator.WPF.Native;
+
+public sealed record WpfNativeReferencedResourceDictionary(string AssemblyName, XamlDocumentModel Document);
+
+internal sealed partial class WpfNativeResourceLookup
+{
+    private const string ApplicationPackPrefix = "pack://application:,,,/";
+    private readonly MarkupExpressionParser parser = new();
+    private readonly BindingContext context;
+    private readonly IReadOnlyList<XamlDocumentModel> documents;
+    private readonly IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources;
+    private readonly Dictionary<XamlObjectNode, (XamlObjectNode Parent, XamlPropertyElement? Property)> parents = new();
+    private string? presentationPrefix;
+
+    internal WpfNativeResourceLookup(BindingContext context, IReadOnlyList<XamlDocumentModel> documents,
+        IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources)
+    {
+        this.context = context;
+        this.documents = documents;
+        this.referencedResources = referencedResources;
+    }
+
+    internal bool TryRewrite(XElement root, XamlObjectNode node, INamedTypeSymbol? nodeType, XamlPropertyAssignment assignment,
+        BindingContext valueContext, WpfNativeStyleScope? setterScope, out string? replacement)
+    {
+        replacement = null;
+        var raw = assignment.Value.Trim();
+        if (!IsResourceHead(raw, valueContext))
+        {
+            if (!ContainsNestedResource(raw, valueContext)) return false;
+            Report("Use Typed XAML Resource directly on an attribute. Use StaticResource inside another markup extension.");
+            return true;
+        }
+        if (!parser.TryParseMarkupExtension(raw, out var markup) || markup.Arguments.Length != 1 ||
+            markup.Arguments[0] is { IsNamed: true, Name: not "Key" })
+        {
+            Report("Resource requires one literal string key, positionally or as Key=.");
+            return true;
+        }
+        var argument = markup.Arguments[0];
+        var token = (argument.RawValue ?? argument.Value).Trim();
+        var key = XamlQuotedValueSemantics.TrimAndUnquote(token);
+        if (key.Length == 0 || key[0] == '{')
+        {
+            Report("Resource requires a literal string key. Use StaticResource for a key supplied by another extension.");
+            return true;
+        }
+
+        var requestingDocument = context.Document;
+        var isSetterValue = WpfNativeStyleScope.IsSetterProperty(assignment.PropertyName, assignment.XmlNamespace,
+            node, nodeType, valueContext, "Value");
+        TemplateSetterTarget? templateSetter = null;
+        var setterValueType = isSetterValue
+            ? GetSetterValueType(node, nodeType, assignment, valueContext, setterScope, out templateSetter)
+            : null;
+        var kind = isSetterValue ? TargetKind.Property : GetTargetKind(node, nodeType, assignment, valueContext);
+        var result = FindResource(node, key, requestingDocument, assignment, kind, templateSetter?.Style);
+        if (result.State == LookupState.Missing)
+        {
+            Report("Resource key '" + key + "' was not found in the XAML dictionaries in scope.");
+            return true;
+        }
+        if (result.State == LookupState.Unknown)
+            Warn("Resource key '" + key + "' could not be verified because a higher-priority dictionary or the application's resources are unavailable at build time. WPF resolves it at load time.");
+        else
+        {
+            var targetType = isSetterValue ? setterValueType : ResolveTargetType(node, nodeType, assignment, valueContext);
+            if (targetType is null || !TryGetResourceType(result.Entry!, result.AssemblyName, out var sourceType))
+                Warn("The value type of Resource '" + key + "' or its target property could not be verified. WPF assigns it at load time.");
+            else if (!IsAssignable(sourceType, targetType))
+            {
+                Report("Resource '" + key + "' has value type '" + (sourceType?.ToDisplayString() ?? "null") +
+                    "', which cannot be assigned to '" + targetType.ToDisplayString() + "'.");
+                return true;
+            }
+            else if ((kind != TargetKind.Property || templateSetter is not null) &&
+                     FindTargetMismatch(node, nodeType, valueContext, kind, result, sourceType as INamedTypeSymbol, key,
+                         templateSetter) is { } mismatch)
+            {
+                Report(mismatch);
+                return true;
+            }
+        }
+
+        replacement = "{" + StaticResourceName(root, valueContext) + " ResourceKey=" + token + "}";
+        return true;
+
+        void Report(string message) => AddDiagnostic("TX0227", message, true);
+        void Warn(string message) => AddDiagnostic("TX0228", message, false);
+        void AddDiagnostic(string id, string message, bool error) => valueContext.Diagnostics.Add(new DiagnosticInfo(
+            id, message, valueContext.Document.FilePath, assignment.Line, assignment.Column, error));
+    }
+
+    private bool ContainsNestedResource(string raw, BindingContext valueContext)
+    {
+        if (!parser.TryParseMarkupExtension(raw, out var markup)) return false;
+        foreach (var argument in markup.Arguments)
+        {
+            var value = (argument.RawValue ?? argument.Value).Trim();
+            if (XamlQuotedValueSemantics.IsWrapped(value)) continue;
+            if (IsResourceHead(value, valueContext) || ContainsNestedResource(value, valueContext)) return true;
+        }
+        return false;
+    }
+
+    private static bool IsResourceHead(string raw, BindingContext valueContext) =>
+        raw.Length > 1 && raw[0] == '{' && !raw.StartsWith("{}", StringComparison.Ordinal) &&
+        XamlMarkupArgumentSemantics.TryParseHead(raw.Substring(1, raw[raw.Length - 1] == '}' ? raw.Length - 2 : raw.Length - 1),
+            out var name, out _) &&
+        XamlTokenSplitSemantics.TrySplitAtFirstSeparator(name, ':', out var prefix, out var local) &&
+        local == "Resource" && valueContext.XmlNamespaces.TryGetValue(prefix, out var uri) && WpfXmlNamespaces.IsTypedXaml(uri);
+
+    private string StaticResourceName(XElement root, BindingContext valueContext)
+    {
+        if (valueContext.XmlNamespaces.TryGetValue(string.Empty, out var defaultNamespace) &&
+            defaultNamespace == WpfXmlNamespaces.Presentation)
+            return "StaticResource";
+        if (presentationPrefix is null)
+        {
+            presentationPrefix = WpfNativeBindingCompiler.FindUnusedPrefix(root, context.XmlNamespaces.Keys);
+            root.SetAttributeValue(XNamespace.Xmlns + presentationPrefix, WpfXmlNamespaces.Presentation);
+        }
+        return presentationPrefix + ":StaticResource";
+    }
+
+    private static ITypeSymbol? ResolveTargetType(XamlObjectNode node, INamedTypeSymbol? nodeType,
+        XamlPropertyAssignment assignment, BindingContext valueContext) =>
+        WpfNativeBindingCompiler.TryResolveTarget(node, nodeType, assignment.PropertyName,
+            assignment.XmlNamespace, valueContext, out _, out _, out var targetType, out _, out _) ? targetType : null;
+
+    private ITypeSymbol? GetSetterValueType(XamlObjectNode node, INamedTypeSymbol? nodeType, XamlPropertyAssignment assignment,
+        BindingContext valueContext, WpfNativeStyleScope? setterScope, out TemplateSetterTarget? templateSetter)
+    {
+        templateSetter = null;
+        if (parents.Count == 0) IndexParents(context.Document.RootObject);
+        var hasParent = parents.TryGetValue(node, out var parent);
+        var styleType = hasParent ? ResolveType(parent.Parent) : null;
+        var styleContext = hasParent ? context.WithXmlNamespaces(parent.Parent.XmlNamespaces) : context;
+        var belongsToSetters = hasParent && (parent.Property is null || WpfNativeStyleScope.IsStyleProperty(
+            parent.Property.PropertyName, parent.Property.XmlNamespace, parent.Parent, styleType,
+            styleContext.WithXmlNamespaces(parent.Property.XmlNamespaces), "Setters"));
+        if (setterScope is null && belongsToSetters)
+            setterScope = WpfNativeStyleScope.Create(parent.Parent, styleType, styleContext, normalizedObjectTarget: null);
+        if (setterScope is null) return null;
+        var quiet = new BindingContext(valueContext.Document, valueContext.Compilation, valueContext.XmlnsMap,
+            ImmutableArray.CreateBuilder<DiagnosticInfo>(), valueContext.StrictMode,
+            valueContext.CSharpExpressionsEnabled, valueContext.ImplicitCSharpExpressionsEnabled,
+            xmlNamespaces: valueContext.XmlNamespaces);
+        if (!setterScope.TryResolveValueType(node, nodeType, assignment, quiet, out var valueType, out _, out var identifier))
+            return null;
+
+        if (belongsToSetters && IsWpfType(styleType, "Style") && IsWpfType(nodeType, "Setter") &&
+            WpfNativeMarkupRewriter.IsCanonicalProperty(assignment.PropertyName, assignment.XmlNamespace,
+                node.XmlNamespace, nodeType, valueContext, "System.Windows", "Setter", "Value", respectExplicitOwner: true) &&
+            (parent.Property is not { } property || WpfNativeMarkupRewriter.IsCanonicalProperty(
+                property.PropertyName, property.XmlNamespace, parent.Parent.XmlNamespace, styleType,
+                styleContext.WithXmlNamespaces(property.XmlNamespaces), "System.Windows", "Style", "Setters", respectExplicitOwner: true)) &&
+            node is { Condition: null, FactoryMethod: null } && node.ConstructorArguments.IsDefaultOrEmpty &&
+            parent.Parent is { Condition: null, FactoryMethod: null } && parent.Parent.ConstructorArguments.IsDefaultOrEmpty &&
+            (!context.Document.IsClassBacked || !ReferenceEquals(parent.Parent, context.Document.RootObject)) &&
+            identifier is { Name: "TemplateProperty" } && IsWpfType(identifier.ContainingType, "Control", "System.Windows.Controls") &&
+            setterScope.TargetType is { TypeKind: TypeKind.Class } target &&
+            TypeMemberFinder.IsSameOrDerivedFrom(target, identifier.ContainingType))
+        {
+            var setters = parent.Property?.ObjectValues ?? parent.Parent.ChildObjects;
+            if (setters.Any(setter => ReferenceEquals(setter, node)))
+                templateSetter = new TemplateSetterTarget(parent.Parent, target, setterScope, setters);
+        }
+
+        return valueType;
+    }
+
+    private bool HasLaterTemplateSetter(XamlObjectNode node, TemplateSetterTarget target)
+    {
+        bool afterCurrent = false;
+        foreach (var setter in target.Setters)
+        {
+            if (!afterCurrent)
+            {
+                afterCurrent = ReferenceEquals(setter, node);
+                continue;
+            }
+            var type = ResolveType(setter);
+            if (IsWpfType(type, "EventSetter")) continue;
+            if (!IsWpfType(type, "Setter") || setter.Condition is not null || setter.FactoryMethod is not null ||
+                !setter.ConstructorArguments.IsDefaultOrEmpty ||
+                target.Scope.MaySetProperty(setter, type, context.WithXmlNamespaces(setter.XmlNamespaces), "Template"))
+                return true;
+        }
+        return false;
+    }
+
+    private bool TryGetResourceType(XamlObjectNode entry, string? assemblyName, out ITypeSymbol? symbol)
+    {
+        symbol = null;
+        if (entry.XmlNamespace == WpfXmlNamespaces.Xaml && entry.XmlTypeName == "Null") return true;
+        if (entry.FactoryMethod is not null) return false;
+        symbol = ResolveType(entry, assemblyName);
+        if (symbol is not INamedTypeSymbol resourceType || symbol.TypeKind == TypeKind.Error || IsMarkupExtensionType(resourceType))
+            return false;
+        return true;
+    }
+
+    private TargetKind GetTargetKind(XamlObjectNode node, INamedTypeSymbol? nodeType,
+        XamlPropertyAssignment assignment, BindingContext valueContext)
+    {
+        if (node.FactoryMethod is null && node.ConstructorArguments.IsDefaultOrEmpty &&
+            WpfNativeStyleScope.IsStyleProperty(assignment.PropertyName, assignment.XmlNamespace, node, nodeType, valueContext, "BasedOn") &&
+            IsWpfType(nodeType, "Style"))
+            return TargetKind.BasedOn;
+        if (WpfNativeMarkupRewriter.IsInlineStyleProperty(assignment.PropertyName, assignment.XmlNamespace,
+                node.XmlNamespace, nodeType, valueContext) ||
+            WpfNativeMarkupRewriter.IsCanonicalProperty(assignment.PropertyName, assignment.XmlNamespace,
+                node.XmlNamespace, nodeType, valueContext, "System.Windows", "FrameworkContentElement", "Style"))
+            return TargetKind.Style;
+        return WpfNativeMarkupRewriter.IsCanonicalProperty(assignment.PropertyName, assignment.XmlNamespace,
+            node.XmlNamespace, nodeType, valueContext, "System.Windows.Controls", "Control", "Template", respectExplicitOwner: true)
+            ? TargetKind.ControlTemplate : TargetKind.Property;
+    }
+
+    private string? FindTargetMismatch(XamlObjectNode node, INamedTypeSymbol? nodeType, BindingContext valueContext,
+        TargetKind kind, Lookup result, INamedTypeSymbol? sourceType, string key, TemplateSetterTarget? templateSetter)
+    {
+        // Referenced BAML catalogs preserve resource CLR types but do not carry TargetType.
+        if (result.AssemblyName is not null || nodeType is null || sourceType is null) return null;
+        var (sourceNamespace, sourceName) = kind == TargetKind.ControlTemplate || templateSetter is not null
+            ? ("System.Windows.Controls", "ControlTemplate")
+            : ("System.Windows", "Style");
+        if (!IsWpfType(sourceType, sourceName, sourceNamespace)) return null;
+
+        var isBasedOn = kind == TargetKind.BasedOn;
+        var isClassRoot = ReferenceEquals(node, context.Document.RootObject) && context.Document.IsClassBacked;
+        INamedTypeSymbol? receiver;
+        if (templateSetter is { } styleSetter)
+            receiver = styleSetter.ControlType;
+        else if (isBasedOn)
+            receiver = WpfNativeMarkupRewriter.ResolveTargetType(node, nodeType, valueContext, sourceNamespace, sourceName);
+        else
+        {
+            if (node.FactoryMethod is not null) return null;
+
+            receiver = nodeType;
+            // A class-backed root uses the actual x:Class rather than the tag's base type.
+            if (isClassRoot)
+            {
+                receiver = context.Compilation.Assembly.GetTypeByMetadataName(context.Document.ClassFullName!);
+                if (receiver is null || !TypeMemberFinder.IsSameOrDerivedFrom(receiver, nodeType)) return null;
+            }
+        }
+
+        var entry = result.Entry!;
+        var entryContext = context.WithXmlNamespaces(entry.XmlNamespaces);
+        var required = WpfNativeMarkupRewriter.ResolveTargetType(entry, sourceType, entryContext, sourceNamespace, sourceName);
+        // A missing or runtime TargetType is not evidence of a mismatch. WPF also treats
+        // its default IFrameworkInputElement target specially, so only enforce proven element types.
+        if (receiver is null || required is null || !IsFrameworkElementType(receiver) || !IsFrameworkElementType(required) ||
+            TypeMemberFinder.IsSameOrDerivedFrom(receiver, required))
+            return null;
+        // A Style targeting a base control can still apply the template to one of its derived controls.
+        // WPF also allows a later Setter for the same dependency property to replace this value.
+        if (templateSetter is { } template &&
+            (TypeMemberFinder.IsSameOrDerivedFrom(required, receiver) || HasLaterTemplateSetter(node, template)))
+            return null;
+        // InitializeComponent can load root BAML into an already constructed subtype of x:Class.
+        if (!isBasedOn && isClassRoot && !receiver.IsSealed && TypeMemberFinder.IsSameOrDerivedFrom(required, receiver))
+            return null;
+
+        var detail = isBasedOn ? "cannot be used as BasedOn for a Style targeting " :
+            templateSetter is not null ? "cannot be used by a Template setter in a Style targeting " : "cannot be applied to ";
+        return "Resource '" + key + "' is a " + sourceName + " targeting '" + required.ToDisplayString() + "', which " +
+            detail + "'" + receiver.ToDisplayString() + "'.";
+    }
+
+    private bool IsFrameworkElementType(INamedTypeSymbol type)
+    {
+        return type is { TypeKind: TypeKind.Class } &&
+            (DerivesFrom("FrameworkElement") || DerivesFrom("FrameworkContentElement"));
+
+        bool DerivesFrom(string name) =>
+            WpfKnownTypeResolver.TryResolve("System.Windows", name, context.Compilation, out var known) &&
+            known is not null && TypeMemberFinder.IsSameOrDerivedFrom(type, known);
+    }
+
+    private bool IsAssignable(ITypeSymbol? source, ITypeSymbol target)
+    {
+        if (source is null) return target.IsReferenceType ||
+            target is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T };
+        var conversion = context.Compilation.ClassifyCommonConversion(source, target);
+        return conversion.IsImplicit && !conversion.IsNumeric && !conversion.IsUserDefined;
+    }
+
+    private Lookup FindResource(XamlObjectNode node, string key, XamlDocumentModel document,
+        XamlPropertyAssignment assignment, TargetKind kind, XamlObjectNode? requestingSetterStyle)
+    {
+        if (parents.Count == 0) IndexParents(document.RootObject);
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { DictionaryIdentity(document, null) };
+        XamlObjectNode? child = null;
+        XamlPropertyElement? childProperty = null;
+        var trackElementOrder = kind == TargetKind.Property;
+        for (var current = node; ; current = parents[current].Parent)
+        {
+            var type = ResolveType(current);
+            var isRequester = ReferenceEquals(current, node);
+            // A template or other non-element owner can defer construction of its children.
+            trackElementOrder = trackElementOrder && current.Condition is null && childProperty?.Condition is null &&
+                type is not null && IsFrameworkElementType(type);
+            (int Line, int Column)? requestPosition = trackElementOrder
+                ? childProperty is not null ? (childProperty.Line, childProperty.Column)
+                    : child is not null ? (child.Line, child.Column)
+                    : (assignment.Line, assignment.Column)
+                : null;
+            var result = GetDictionaryKind(type) switch
+            {
+                DictionaryKind.Stock => FindInDictionary(document, current, key, child, visited),
+                DictionaryKind.Custom => Lookup.Unknown,
+                _ => FindInOwnerResources(document, current, key, child, childProperty, visited,
+                    isRequester && kind == TargetKind.BasedOn ? assignment : null,
+                    isRequester && kind is TargetKind.Style or TargetKind.ControlTemplate,
+                    ReferenceEquals(current, requestingSetterStyle) && ReferenceEquals(child, node) ? node : null,
+                    requestPosition)
+            };
+
+            if (result.State != LookupState.Missing) return result;
+            if (!parents.TryGetValue(current, out var parent)) break;
+            child = current;
+            childProperty = parent.Property;
+        }
+
+        if (IsApplication(document.RootObject)) return Lookup.Missing;
+        XamlDocumentModel? application = null;
+        foreach (var candidate in documents)
+        {
+            if (!candidate.IsValid || !IsApplication(candidate.RootObject)) continue;
+            if (application is not null) return Lookup.Unknown;
+            application = candidate;
+        }
+        // A library or an editor snapshot may acquire resources from a host application.
+        if (application is null) return Lookup.Unknown;
+        return FindInOwnerResources(application, application.RootObject, key, null, null, visited);
+    }
+
+    private Lookup FindInOwnerResources(XamlDocumentModel document, XamlObjectNode node, string key,
+        XamlObjectNode? child, XamlPropertyElement? childProperty, HashSet<string> visited,
+        XamlPropertyAssignment? requestingBasedOn = null, bool deferOwnResources = false,
+        XamlObjectNode? requestingTemplateSetter = null, (int Line, int Column)? requestPosition = null)
+    {
+        var type = ResolveType(node);
+        if (node.PropertyAssignments.Any(value => IsResources(node, type, value.PropertyName,
+                value.XmlNamespace, node.XmlNamespaces)))
+            return Lookup.Unknown;
+        var resources = node.PropertyElements.Where(value => IsResources(node, type, value.PropertyName,
+            value.XmlNamespace, value.XmlNamespaces)).ToArray();
+        // The current Style.Resources element may not have been assigned when its BasedOn attribute is evaluated.
+        if (resources.Length > 1 || resources.Length != 0 && requestingBasedOn is not null) return Lookup.Unknown;
+        var local = Lookup.Missing;
+        if (resources.Length != 0)
+        {
+            var resourceProperty = resources[0];
+            if (!IsLaterElementResources(resourceProperty))
+            {
+                local = FindInResources(document, resourceProperty, key,
+                    ReferenceEquals(childProperty, resourceProperty) ? child : null, visited, out var replaced);
+                // Inline entries populate the current dictionary. A direct Style or Template can run before replacement.
+                if (local.State == LookupState.Missing && (!replaced || deferOwnResources) && MayHaveConstructedResources())
+                    return Lookup.Unknown;
+            }
+            else if ((document.IsClassBacked && ReferenceEquals(node, document.RootObject)) ||
+                     !HasNoExplicitConstruction() || !IsStockElementAssembly(type))
+                return Lookup.Unknown;
+        }
+        else if (MayHaveConstructedResources())
+            return Lookup.Unknown;
+        // Direct Style and Template attributes can resolve before the element's Resources are assigned.
+        // The same applies to a Template setter when its owning Style declares its Resources later.
+        if (local.State != LookupState.Missing)
+        {
+            var laterStyleResources = requestingTemplateSetter is not null &&
+                (resources[0].Line, resources[0].Column).CompareTo((requestingTemplateSetter.Line, requestingTemplateSetter.Column)) > 0;
+            return deferOwnResources || laterStyleResources ? Lookup.Unknown : local;
+        }
+        var scoped = context.WithXmlNamespaces(node.XmlNamespaces);
+        // A style's declared base may contribute a resource closer than an ancestor dictionary.
+        if (node.PropertyAssignments.Any(value => !ReferenceEquals(value, requestingBasedOn) &&
+                WpfNativeStyleScope.IsStyleProperty(value.PropertyName, value.XmlNamespace, node, type, scoped, "BasedOn")) ||
+            node.PropertyElements.Any(value => WpfNativeStyleScope.IsStyleProperty(value.PropertyName,
+                value.XmlNamespace, node, type, scoped.WithXmlNamespaces(value.XmlNamespaces), "BasedOn")))
+            return Lookup.Unknown;
+        return Lookup.Missing;
+
+        bool HasNoExplicitConstruction() =>
+            node.FactoryMethod is null && node.ConstructorArguments.IsDefaultOrEmpty;
+
+        bool IsStockElementAssembly(INamedTypeSymbol? candidate) =>
+            WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement", context.Compilation, out var element) &&
+            element is not null && SymbolEqualityComparer.Default.Equals(candidate?.ContainingAssembly, element.ContainingAssembly);
+
+        bool MayHaveConstructedResources() =>
+            type is not null && IsFrameworkElementType(type) && !HasEmptyResourcesAfterConstruction(type);
+
+        bool HasEmptyResourcesAfterConstruction(INamedTypeSymbol elementType)
+        {
+            if (!HasNoExplicitConstruction()) return false;
+            var hydratedRoot = document.IsClassBacked && ReferenceEquals(node, document.RootObject);
+            if (!hydratedRoot && IsStockElementAssembly(elementType)) return true;
+
+            // WPF loads class-backed markup into the x:Class instance instead of constructing the tag's stock type.
+            var constructedType = hydratedRoot
+                ? context.Compilation.Assembly.GetTypeByMetadataName(document.ClassFullName!)
+                : elementType;
+            if (constructedType is null || constructedType.DeclaringSyntaxReferences.IsDefaultOrEmpty ||
+                !IsStockElementAssembly(constructedType.BaseType) ||
+                (hydratedRoot && !SymbolEqualityComparer.Default.Equals(constructedType.BaseType, elementType)) ||
+                constructedType.InstanceConstructors.Length != 1 ||
+                constructedType.InstanceConstructors[0] is not
+                    { DeclaredAccessibility: Accessibility.Public } constructor ||
+                constructedType.GetMembers().Any(CanRunInitializationCode))
+                return false;
+            return constructor.IsImplicitlyDeclared && constructor.Parameters.IsEmpty ||
+                hydratedRoot && LoadsMarkupBeforeCustomCode(context.Compilation, constructedType, constructor);
+        }
+
+        // WPF base constructors can call overrides and use metadata initialized by the subclass.
+        static bool CanRunInitializationCode(ISymbol member) =>
+            (!member.IsStatic && member.IsOverride) ||
+            member is IMethodSymbol { MethodKind: MethodKind.StaticConstructor, IsImplicitlyDeclared: false } ||
+            (member is not IFieldSymbol { IsConst: true } && member.DeclaringSyntaxReferences.Any(HasInitializer));
+
+        static bool HasInitializer(SyntaxReference reference) => reference.GetSyntax() switch
+        {
+            VariableDeclaratorSyntax variable => variable.Initializer is not null,
+            PropertyDeclarationSyntax property => property.Initializer is not null,
+            EventFieldDeclarationSyntax field => field.Declaration.Variables.Any(variable => variable.Initializer is not null),
+            _ => false,
+        };
+
+        bool IsLaterElementResources(XamlPropertyElement property)
+        {
+            if (requestPosition is not { } position || property.Condition is not null ||
+                ReferenceEquals(childProperty, property) || (property.Line, property.Column).CompareTo(position) <= 0)
+                return false;
+
+            var propertyContext = context.WithXmlNamespaces(property.XmlNamespaces);
+            return IsCanonicalResources("FrameworkElement") || IsCanonicalResources("FrameworkContentElement");
+
+            bool IsCanonicalResources(string owner) =>
+                WpfNativeMarkupRewriter.IsCanonicalProperty(property.PropertyName, property.XmlNamespace,
+                    node.XmlNamespace, type, propertyContext, "System.Windows", owner, "Resources", respectExplicitOwner: true);
+        }
+    }
+
+    private static bool LoadsMarkupBeforeCustomCode(Compilation compilation, INamedTypeSymbol owner, IMethodSymbol constructor)
+    {
+        if (constructor.DeclaringSyntaxReferences.Length != 1 ||
+            constructor.DeclaringSyntaxReferences[0].GetSyntax() is not ConstructorDeclarationSyntax declaration ||
+            declaration.Initializer is { } initializer &&
+            (initializer.ThisOrBaseKeyword.ValueText != "base" || initializer.ArgumentList.Arguments.Count != 0))
+            return false;
+
+        var model = compilation.GetSemanticModel(declaration.SyntaxTree);
+        if (declaration.ExpressionBody is { } expressionBody)
+            return IsMarkupInitialization(expressionBody.Expression);
+        if (declaration.Body is null) return false;
+
+        foreach (var statement in declaration.Body.Statements)
+        {
+            if (statement is not ExpressionStatementSyntax expression) return false;
+            if (IsMarkupInitialization(expression.Expression)) return true;
+            if (!IsParameterFieldStore(expression)) return false;
+        }
+        return false;
+
+        bool IsMarkupInitialization(ExpressionSyntax expression)
+        {
+            if (expression is not InvocationExpressionSyntax { ArgumentList.Arguments.Count: 0 } invocation ||
+                invocation.Expression is not (IdentifierNameSyntax { Identifier.ValueText: "InitializeComponent" } or
+                    MemberAccessExpressionSyntax
+                    { Expression: ThisExpressionSyntax, Name: IdentifierNameSyntax { Identifier.ValueText: "InitializeComponent" } }))
+                return false;
+
+            var target = model.GetSymbolInfo(invocation);
+            if (target.Symbol is { } symbol)
+                return SymbolEqualityComparer.Default.Equals(symbol.ContainingType, owner) && IsGeneratedMarkupInitializer(symbol);
+
+            // Before WPF generates InitializeComponent, an ordinary self call can be unresolved.
+            return target.CandidateSymbols.IsEmpty && owner.GetMembers("InitializeComponent").IsEmpty;
+        }
+
+        bool IsParameterFieldStore(ExpressionStatementSyntax statement) =>
+            model.GetOperation(statement) is IExpressionStatementOperation
+            {
+                Operation: ISimpleAssignmentOperation
+                {
+                    IsRef: false,
+                    Target: IFieldReferenceOperation
+                    {
+                        Field: { IsStatic: false, DeclaredAccessibility: Accessibility.Private, RefKind: RefKind.None } field,
+                        Instance: IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance },
+                    },
+                    Value: IParameterReferenceOperation { Parameter: { RefKind: RefKind.None } parameter },
+                },
+            } &&
+            SymbolEqualityComparer.Default.Equals(field.ContainingType, owner) &&
+            SymbolEqualityComparer.Default.Equals(parameter.ContainingSymbol, constructor) &&
+            compilation.ClassifyCommonConversion(parameter.Type, field.Type).IsIdentity;
+
+        static bool IsGeneratedMarkupInitializer(ISymbol member) =>
+            member is IMethodSymbol { MethodKind: MethodKind.Ordinary, IsStatic: false, Arity: 0, Parameters.IsEmpty: true, ReturnsVoid: true } &&
+            member.GetAttributes().Any(attribute =>
+                attribute.AttributeClass?.ToDisplayString() == "System.CodeDom.Compiler.GeneratedCodeAttribute" &&
+                attribute.ConstructorArguments.Length == 2 &&
+                attribute.ConstructorArguments[0].Value is "PresentationBuildTasks" or WpfNativeDesignTimeCompiler.GeneratorName);
+    }
+
+    private Lookup FindInResources(XamlDocumentModel document, XamlPropertyElement resources, string key,
+        XamlObjectNode? before, HashSet<string> visited, out bool replaced)
+    {
+        replaced = false;
+        if (resources.Condition is not null) return Lookup.Unknown;
+        if (resources.ObjectValues.Length == 1)
+        {
+            var value = resources.ObjectValues[0];
+            var type = ResolveType(value);
+            var dictionary = GetDictionaryKind(type);
+            // WPF assigns a sole ResourceDictionary object to Resources, even
+            // if it has x:Key. Inside a dictionary, keyed objects are entries.
+            if (dictionary == DictionaryKind.Stock)
+            {
+                replaced = !ReferenceEquals(before, value);
+                return replaced ? FindInDictionary(document, value, key, null, visited) : Lookup.Missing;
+            }
+            if (dictionary == DictionaryKind.Custom ||
+                value.Key is null && (type is null || IsMarkupExtensionType(type)))
+                return ReferenceEquals(before, value) ? Lookup.Missing : Lookup.Unknown;
+        }
+        return FindEntry(resources.ObjectValues, key, before);
+    }
+
+    private Lookup FindInDictionary(XamlDocumentModel document, XamlObjectNode dictionary, string key,
+        XamlObjectNode? before, HashSet<string> visited, string? assemblyName = null)
+    {
+        if (dictionary.Condition is not null) return Lookup.Unknown;
+        var local = FindEntry(dictionary.ChildObjects, key, before, assemblyName);
+        if (local.State != LookupState.Missing) return local;
+
+        if (!TryGetDictionaryLinks(dictionary, out var merged, out var source)) return Lookup.Unknown;
+        // WPF prefers the primary dictionary, then checks merged dictionaries in reverse order.
+        for (int i = merged.Length - 1; i >= 0; i--)
+        {
+            var child = merged[i];
+            if (!IsBefore(child, before)) continue;
+            if (!IsResourceDictionary(child)) return Lookup.Unknown;
+            var found = FindInDictionary(document, child, key, null, visited, assemblyName);
+            if (found.State != LookupState.Missing) return found;
+        }
+
+        if (source is null) return Lookup.Missing;
+        if (!TryResolveDictionary(document, assemblyName, source, out var target, out var targetAssembly))
+            return Lookup.Unknown;
+        var identity = DictionaryIdentity(target, targetAssembly);
+        if (!visited.Add(identity)) return Lookup.Unknown;
+        var result = FindInDictionary(target, target.RootObject, key, null, visited, targetAssembly);
+        visited.Remove(identity);
+        return result;
+    }
+
+    private bool TryGetDictionaryLinks(XamlObjectNode dictionary, out ImmutableArray<XamlObjectNode> merged,
+        out string? source)
+    {
+        merged = ImmutableArray<XamlObjectNode>.Empty;
+        source = null;
+        var type = ResolveType(dictionary);
+        var merges = dictionary.PropertyElements.Where(value => IsDictionaryProperty(dictionary, type,
+            value.PropertyName, value.XmlNamespace, value.XmlNamespaces, "MergedDictionaries")).ToArray();
+        var sources = dictionary.PropertyAssignments.Where(value => IsDictionaryProperty(dictionary, type,
+            value.PropertyName, value.XmlNamespace, dictionary.XmlNamespaces, "Source")).ToArray();
+        var sourceElements = dictionary.PropertyElements.Where(value => IsDictionaryProperty(dictionary, type,
+            value.PropertyName, value.XmlNamespace, value.XmlNamespaces, "Source")).ToArray();
+        if (merges.Length > 1 || sources.Length + sourceElements.Length > 1 ||
+            merges.Length != 0 && (sources.Length != 0 || sourceElements.Length != 0))
+            return false;
+        if (merges.Length == 1)
+        {
+            if (merges[0].Condition is not null) return false;
+            merged = merges[0].ObjectValues;
+        }
+        if (sources.Length == 0 && sourceElements.Length == 0) return true;
+        source = sources.Length == 1 && sources[0].Condition is null ? sources[0].Value :
+            sourceElements.Length == 1 && sourceElements[0].Condition is null && sourceElements[0].ObjectValues.IsEmpty
+                ? sourceElements[0].TextContent : null;
+        return source is not null;
+    }
+
+    private bool TryResolveDictionary(XamlDocumentModel document, string? assemblyName, string source,
+        out XamlDocumentModel target, out string? targetAssembly)
+    {
+        target = null!;
+        if (!TryResolveDictionaryPath(document.TargetPath, assemblyName, source, out var targetPath, out targetAssembly))
+            return false;
+        var requestedAssembly = targetAssembly;
+        var candidates = requestedAssembly is null
+            ? documents.Select(candidate => (Document: candidate, Assembly: (string?)null))
+            : referencedResources.Where(candidate => string.Equals(candidate.AssemblyName, requestedAssembly, StringComparison.OrdinalIgnoreCase))
+                .Select(candidate => (candidate.Document, Assembly: (string?)candidate.AssemblyName));
+        foreach (var candidate in candidates)
+        {
+            if (!string.Equals(candidate.Document.TargetPath.Replace('\\', '/'), targetPath, StringComparison.OrdinalIgnoreCase)) continue;
+            if (target is not null) return false;
+            target = candidate.Document;
+            targetAssembly = candidate.Assembly;
+        }
+        return target is { IsValid: true } && IsResourceDictionary(target.RootObject);
+    }
+
+    private static string DictionaryIdentity(XamlDocumentModel document, string? assemblyName) =>
+        assemblyName is null ? document.FilePath : assemblyName + "|" + document.TargetPath;
+
+    private Lookup FindEntry(IEnumerable<XamlObjectNode> entries, string key, XamlObjectNode? before, string? assemblyName = null)
+    {
+        XamlObjectNode? found = null;
+        var unknownKey = false;
+        foreach (var entry in entries)
+        {
+            if (entry.Key is not { } entryKey || !IsBefore(entry, before)) continue;
+            if (entryKey.StartsWith("{}", StringComparison.Ordinal))
+                entryKey = entryKey.Substring(2);
+            else if (entryKey.StartsWith("{", StringComparison.Ordinal))
+            {
+                var scoped = context.WithXmlNamespaces(entry.XmlNamespaces);
+                unknownKey |= !parser.TryParseMarkupExtension(entryKey, out var markup) || !IsNonStringKey(markup.Name, scoped);
+                continue;
+            }
+            if (!string.Equals(entryKey, key, StringComparison.Ordinal)) continue;
+            if (found is not null || entry.Condition is not null) return Lookup.Unknown;
+            found = entry;
+        }
+        if (found is not null) return new Lookup(LookupState.Found, found, assemblyName);
+        return unknownKey ? Lookup.Unknown : Lookup.Missing;
+    }
+
+    private static bool IsNonStringKey(string extensionName, BindingContext context)
+    {
+        if (WpfMarkupExtensionSemantics.Classify(extensionName, context) == XamlMarkupExtensionKind.Type) return true;
+
+        // Only the stock extension returns this key object unconditionally. A
+        // custom extension, including a derived key, can return a string.
+        if (!WpfKnownTypeResolver.TryResolve("System.Windows", "ComponentResourceKey", context.Compilation, out var componentKey) ||
+            componentKey is null || !SymbolEqualityComparer.Default.Equals(componentKey,
+                WpfMarkupExtensionSemantics.ResolveCustom(extensionName, context).Type))
+            return false;
+
+        // The general extension resolver can prefer a known framework type by
+        // CLR namespace alone. Here a lookalike from an app assembly is unknown.
+        var prefix = XamlTokenSplitSemantics.TrySplitAtFirstSeparator(extensionName, ':', out var alias, out _)
+            ? alias : string.Empty;
+        if (!context.XmlNamespaces.TryGetValue(prefix, out var xmlNamespace)) return false;
+        if (xmlNamespace == WpfXmlNamespaces.Presentation) return true;
+
+        if (XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(xmlNamespace, out var clrNamespace, out var assembly))
+            return IsComponentKeyNamespace(clrNamespace, assembly);
+
+        return context.XmlnsMap.TryGetNamespaces(xmlNamespace, out var mappings) && mappings.Count != 0 &&
+            mappings.All(mapping => IsComponentKeyNamespace(mapping.ClrNamespace, mapping.DeclaringAssemblyName));
+
+        bool IsComponentKeyNamespace(string candidate, string? assemblyName) => candidate == "System.Windows" &&
+            string.Equals(assemblyName, componentKey.ContainingAssembly.Name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool TryResolveDictionaryPath(string ownerPath, string? ownerAssembly, string source, out string path, out string? assembly)
+    {
+        path = string.Empty;
+        assembly = ownerAssembly;
+        var value = source.Trim().Replace('\\', '/');
+        var rooted = value.StartsWith("/", StringComparison.Ordinal);
+        if (value.StartsWith(ApplicationPackPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            rooted = true;
+            value = value.Substring(ApplicationPackPrefix.Length);
+        }
+        if (value.Length == 0 || value.StartsWith("{", StringComparison.Ordinal) || value.StartsWith("//", StringComparison.Ordinal) ||
+            value.IndexOfAny(new[] { ':', '?', '#', '%' }) >= 0)
+            return false;
+        value = value.TrimStart('/');
+        int component = value.IndexOf(";component/", StringComparison.OrdinalIgnoreCase);
+        if (component >= 0)
+        {
+            var componentName = value.Substring(0, component);
+            // With a relative Source, WPF retains the directory of the containing
+            // pack URI. An embedded ;component segment is not an assembly root.
+            if (!rooted || componentName.Length == 0 || componentName.IndexOfAny(new[] { '/', ';' }) >= 0) return false;
+            assembly = string.Equals(componentName, context.Compilation.AssemblyName, StringComparison.OrdinalIgnoreCase)
+                ? null : componentName;
+            rooted = true;
+            value = value.Substring(component + ";component/".Length);
+        }
+        else if (rooted && ownerAssembly is not null)
+        {
+            // An unqualified application pack path uses WPF's application resource
+            // assembly, which a referenced dictionary does not identify.
+            return false;
+        }
+
+        var owner = ownerPath.Replace('\\', '/');
+        int lastSeparator = owner.LastIndexOf('/');
+        var segments = !rooted && lastSeparator >= 0
+            ? owner.Substring(0, lastSeparator).Split('/').ToList()
+            : new List<string>();
+        foreach (var segment in value.Split('/'))
+        {
+            if (segment.Length == 0 || segment == ".") continue;
+            if (segment == "..")
+            {
+                if (segments.Count == 0) return false;
+                segments.RemoveAt(segments.Count - 1);
+            }
+            else segments.Add(segment);
+        }
+        path = string.Join("/", segments);
+        return path.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool IsResources(XamlObjectNode node, INamedTypeSymbol? type, string name, string xmlNamespace,
+        ImmutableDictionary<string, string>? namespaces)
+    {
+        var scoped = context.WithXmlNamespaces(namespaces ?? node.XmlNamespaces);
+        return WpfSemanticBinder.IsResourcesProperty(name, xmlNamespace, node.XmlNamespace, type, scoped) ||
+            WpfNativeStyleScope.IsStyleProperty(name, xmlNamespace, node, type, scoped, "Resources") ||
+            WpfNativeDictionaryTypeScopes.IsTemplateResources(name, xmlNamespace, node.XmlNamespace, type, scoped) ||
+            WpfNativeMarkupRewriter.IsCanonicalProperty(name, xmlNamespace, node.XmlNamespace,
+                type, scoped, "System.Windows", "Application", "Resources");
+    }
+
+    private bool IsDictionaryProperty(XamlObjectNode node, INamedTypeSymbol? type, string name, string xmlNamespace,
+        ImmutableDictionary<string, string>? namespaces, string member) =>
+        WpfNativeMarkupRewriter.IsCanonicalProperty(name, xmlNamespace, node.XmlNamespace, type,
+            context.WithXmlNamespaces(namespaces), "System.Windows", "ResourceDictionary", member);
+
+    private bool IsResourceDictionary(XamlObjectNode node) => GetDictionaryKind(ResolveType(node)) == DictionaryKind.Stock;
+
+    private DictionaryKind GetDictionaryKind(INamedTypeSymbol? type)
+    {
+        if (type is null ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows", "ResourceDictionary", context.Compilation, out var expected) ||
+            expected is null)
+            return DictionaryKind.None;
+        if (SymbolEqualityComparer.Default.Equals(type, expected)) return DictionaryKind.Stock;
+        return TypeMemberFinder.IsSameOrDerivedFrom(type, expected) ? DictionaryKind.Custom : DictionaryKind.None;
+    }
+
+    private bool IsMarkupExtensionType(INamedTypeSymbol type) =>
+        WpfKnownTypeResolver.TryResolve("System.Windows.Markup", "MarkupExtension", context.Compilation, out var expected) &&
+        expected is not null && TypeMemberFinder.IsSameOrDerivedFrom(type, expected);
+
+    private enum DictionaryKind { None, Stock, Custom }
+    private bool IsApplication(XamlObjectNode node) => IsWpfType(node, "Application");
+
+    private bool IsWpfType(XamlObjectNode node, string name) => IsWpfType(ResolveType(node), name);
+
+    private bool IsWpfType(INamedTypeSymbol? type, string name, string typeNamespace = "System.Windows") =>
+        type is not null && WpfKnownTypeResolver.TryResolve(typeNamespace, name, context.Compilation, out var expected) &&
+        SymbolEqualityComparer.Default.Equals(type, expected);
+
+    private INamedTypeSymbol? ResolveType(XamlObjectNode node, string? assemblyName = null)
+    {
+        var namespaces = node.XmlNamespaces;
+        if (assemblyName is not null && namespaces is not null)
+            namespaces = namespaces.ToImmutableDictionary(pair => pair.Key, pair => Qualify(pair.Value), namespaces.KeyComparer);
+        return TypeResolver.ResolveTypeSymbol(Qualify(node.XmlNamespace), node.XmlTypeName, node.TypeArguments,
+            context.WithXmlNamespaces(namespaces));
+
+        string Qualify(string uri)
+        {
+            if (assemblyName is null || !uri.StartsWith("clr-namespace:", StringComparison.Ordinal)) return uri;
+            if (uri.IndexOf(';') < 0) return uri + ";assembly=" + assemblyName;
+            return uri.EndsWith(";assembly=", StringComparison.OrdinalIgnoreCase) ? uri + assemblyName : uri;
+        }
+    }
+
+    private static bool IsBefore(XamlObjectNode node, XamlObjectNode? before) =>
+        before is null || node.Line < before.Line || node.Line == before.Line && node.Column < before.Column;
+
+    private void IndexParents(XamlObjectNode node)
+    {
+        foreach (var child in node.ChildObjects.Concat(node.ConstructorArguments))
+        {
+            parents[child] = (node, null);
+            IndexParents(child);
+        }
+        foreach (var property in node.PropertyElements)
+            foreach (var child in property.ObjectValues)
+            {
+                parents[child] = (node, property);
+                IndexParents(child);
+            }
+    }
+
+    private readonly record struct TemplateSetterTarget(XamlObjectNode Style, INamedTypeSymbol ControlType,
+        WpfNativeStyleScope Scope, ImmutableArray<XamlObjectNode> Setters);
+
+    private enum TargetKind { Property, Style, BasedOn, ControlTemplate }
+
+    private enum LookupState { Missing, Found, Unknown }
+
+    private readonly record struct Lookup(LookupState State, XamlObjectNode? Entry, string? AssemblyName = null)
+    {
+        internal static Lookup Missing => new(LookupState.Missing, null);
+        internal static Lookup Unknown => new(LookupState.Unknown, null);
+    }
+}

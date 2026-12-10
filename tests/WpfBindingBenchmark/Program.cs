@@ -1,0 +1,181 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace WpfBindingBenchmark;
+
+internal static class Program
+{
+    private const int RowCount = 10_000;
+    private const int ScrollSteps = 100;
+    private const int WarmupPairs = 3;
+    private static readonly Size Viewport = new(760, 480);
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        if (args.Length != 2 || !int.TryParse(args[0], out var repetitions) || repetitions < 1)
+            throw new ArgumentException("Pass a positive repetition count and a new result JSON path.");
+
+        var initialFocus = Keyboard.FocusedElement;
+        var stock = Initialize("Stock", new StockGrid());
+        var typed = Initialize("Typed", new TypedGrid());
+        AssertBindingRoutes(stock.Grid, typed.Grid);
+
+        // Alternate the first grid throughout warm-up and the recorded repetitions.
+        var measurements = new List<Measurement>();
+        for (int repetition = 1 - WarmupPairs; repetition <= repetitions; repetition++)
+        {
+            var first = repetition % 2 == 0 ? typed : stock;
+            var second = repetition % 2 == 0 ? stock : typed;
+            var firstResult = Measure(first, repetition);
+            var secondResult = Measure(second, repetition);
+            if (repetition <= 0)
+                continue;
+            measurements.Add(firstResult);
+            measurements.Add(secondResult);
+        }
+
+        if (Application.Current is not null || !ReferenceEquals(initialFocus, Keyboard.FocusedElement) ||
+            PresentationSource.FromVisual(stock.Grid) is not null || PresentationSource.FromVisual(typed.Grid) is not null)
+            throw new InvalidOperationException("The benchmark must stay detached and leave keyboard focus alone.");
+
+        using var output = new FileStream(args[1], FileMode.CreateNew, FileAccess.Write);
+        JsonSerializer.Serialize(output, new
+        {
+            RowCount,
+            ScrollSteps,
+            WarmupPairs,
+            Runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
+            Architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),
+            Measurements = measurements
+        }, new JsonSerializerOptions { WriteIndented = true });
+        return 0;
+    }
+
+    private static (string Mode, DataGrid Grid, IScrollInfo Scroll, Row[] Rows) Initialize(string mode, DataGrid grid)
+    {
+        var rows = Enumerable.Range(0, RowCount).Select(index => new Row(index)).ToArray();
+        grid.DataContext = new GridModel(rows);
+        FlushLayout(grid);
+        if (!ReferenceEquals(grid.ItemsSource, rows) || grid.Items.Count != RowCount)
+            throw new InvalidOperationException($"{mode}: the ItemsSource binding did not resolve.");
+        var scroll = VisualDescendants(grid).OfType<DataGridRowsPresenter>().Single();
+        if (scroll.ExtentHeight != RowCount || scroll.ViewportHeight <= 0)
+            throw new InvalidOperationException($"{mode}: expected row-based scrolling, got extent {scroll.ExtentHeight} and viewport {scroll.ViewportHeight}.");
+        return (mode, grid, scroll, rows);
+    }
+
+    private static void AssertBindingRoutes(DataGrid stock, DataGrid typed)
+    {
+        var stockPath = ((Binding)((DataGridTextColumn)stock.Columns[1]).Binding).Path;
+        var typedPath = ((Binding)((DataGridTextColumn)typed.Columns[1]).Binding).Path;
+        if (stockPath.Path != nameof(Row.Value) || stockPath.PathParameters.Count != 0 ||
+            typedPath.PathParameters.Count != 1)
+            throw new InvalidOperationException("Expected a stock WPF property path and a generated Typed XAML accessor.");
+    }
+
+    private static Measurement Measure((string Mode, DataGrid Grid, IScrollInfo Scroll, Row[] Rows) fixture, int repetition)
+    {
+        var (mode, grid, scroll, rows) = fixture;
+        ScrollTo(grid, scroll, rows[0]);
+
+        var clock = Stopwatch.StartNew();
+        for (int step = 1; step <= ScrollSteps; step++)
+            ScrollTo(grid, scroll, rows[step * (RowCount - 1) / ScrollSteps]);
+        clock.Stop();
+        var scrollMilliseconds = clock.Elapsed.TotalMilliseconds;
+
+        int realizedRows = VisualDescendants(grid).OfType<DataGridRow>().Count();
+        if (realizedRows <= 0 || realizedRows >= RowCount / 10)
+            throw new InvalidOperationException($"{mode}: expected row virtualization, saw {realizedRows} realized rows.");
+
+        clock.Restart();
+        foreach (var row in rows)
+            row.Value++;
+        FlushLayout(grid);
+        clock.Stop();
+
+        var last = rows[^1];
+        AssertVisibleValue(grid, last);
+        return new Measurement(mode, repetition, scrollMilliseconds, clock.Elapsed.TotalMilliseconds, realizedRows);
+    }
+
+    private static void ScrollTo(DataGrid grid, IScrollInfo scroll, Row target)
+    {
+        // Drive the actual virtualizing panel without a presentation source or input.
+        scroll.SetVerticalOffset(Math.Min(target.Id, scroll.ExtentHeight - scroll.ViewportHeight));
+        FlushLayout(grid);
+        AssertVisibleValue(grid, target);
+    }
+
+    private static void FlushLayout(DataGrid grid)
+    {
+        grid.Measure(Viewport);
+        grid.Arrange(new Rect(Viewport));
+        grid.UpdateLayout();
+        grid.Dispatcher.Invoke(static () => { }, DispatcherPriority.Background);
+        grid.UpdateLayout();
+    }
+
+    private static void AssertVisibleValue(DataGrid grid, Row target)
+    {
+        var cell = grid.Columns[1].GetCellContent(target) as TextBlock;
+        if (cell?.Text != target.Value.ToString(CultureInfo.CurrentCulture))
+            throw new InvalidOperationException($"{grid.GetType().Name}: row {target.Id} displayed '{cell?.Text ?? "no cell"}' instead of {target.Value}.");
+    }
+
+    private static IEnumerable<DependencyObject> VisualDescendants(DependencyObject item)
+    {
+        for (int index = 0; index < VisualTreeHelper.GetChildrenCount(item); index++)
+        {
+            var child = VisualTreeHelper.GetChild(item, index);
+            yield return child;
+            foreach (var descendant in VisualDescendants(child))
+                yield return descendant;
+        }
+    }
+
+    private sealed record Measurement(string Mode, int Repetition, double ScrollMilliseconds, double UpdateMilliseconds, int RealizedRows);
+}
+
+public sealed record GridModel(Row[] Rows);
+
+public sealed class Row(int id) : INotifyPropertyChanged
+{
+    private int value = id;
+
+    public int Id { get; } = id;
+    public int Value
+    {
+        get => value;
+        set
+        {
+            if (this.value == value)
+                return;
+            this.value = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Value)));
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+}
+
+public partial class StockGrid : DataGrid
+{
+    public StockGrid() => InitializeComponent();
+}
+
+public partial class TypedGrid : DataGrid
+{
+    public TypedGrid() => InitializeComponent();
+}

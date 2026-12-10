@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TypedXaml.Wpf" Version="__TYPED_XAML_PACKAGE_VERSION__" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('Designer/DesignerViews.cs')">
+    <AssemblyMetadata Include="TypedXamlDesignerFixtureDirectory" Value="$(MSBuildProjectDirectory)" />
+    <Page Update="Designer/WithData.xaml;Designer/WithoutData.xaml;Designer/Legacy.xaml" TypedXamlCompile="true" />
+  </ItemGroup>
+</Project>

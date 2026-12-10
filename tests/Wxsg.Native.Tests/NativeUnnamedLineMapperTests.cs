@@ -161,8 +161,9 @@ public sealed class NativeUnnamedLineMapperTests
         child = child.Replace("Click=", "Click" + new string(' ', originalGap) + "=", StringComparison.Ordinal);
         var body = "<StackPanel>\n" + child + (duplicate ? child : "") + "\n</StackPanel>";
         var schema = NativeTestSchema.Prepare(body, dataType: null, extraSource: extraSource);
-        const string originalPath = "E:\\TestSpace\\wxsg\\native-unnamed-lines-unit\\Views\\View.xaml";
-        const string intermediate = "E:\\TestSpace\\wxsg\\native-unnamed-lines-unit\\obj";
+        var fixtureRoot = Path.GetFullPath("native-unnamed-lines-unit");
+        var originalPath = Path.Combine(fixtureRoot, "Views", "View.xaml");
+        var intermediate = Path.Combine(fixtureRoot, "obj");
         const string basename = "view_BBBBBBBBBBBBBBBBBBBBBBBB";
         var input = new XamlFileInput(originalPath, originalPath, "Page", schema.Input.Text);
         var prepared = new WpfNativeBindingCompiler().Prepare(input, schema.Compilation, schema.Options, TestContext.Current.CancellationToken);
@@ -171,7 +172,7 @@ public sealed class NativeUnnamedLineMapperTests
         var proof = NativeCSharpEventProof.Create(schema.Compilation, "NativePrepareFixture.View", "NativePrepareFixture",
             TestContext.Current.CancellationToken, prepared.EventReceivers);
         Assert.Equal(duplicate ? 2 : 1, XElement.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(proof))).Elements("Receiver").Count());
-        var preparedPath = intermediate + "\\wxsg\\native-content\\objects\\AAAAAAAAAAAAAAAAAAAAAAAA\\prepared\\" + basename + ".xaml";
+        var preparedPath = Path.Combine(intermediate, "wxsg", "native-content", "objects", "AAAAAAAAAAAAAAAAAAAAAAAA", "prepared", basename + ".xaml");
         var page = new NativeCSharpMappingPage(originalPath, input.Text, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input.Text))),
             preparedPath, prepared.PreparedXaml, prepared.SourceMap, proof);
         var checksum = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(prepared.PreparedXaml)));
@@ -193,7 +194,7 @@ public sealed class NativeUnnamedLineMapperTests
             lines.AddRange(new[] { "", "            #line default", "            #line hidden", "            return;" });
         }
         lines.AddRange(new[] { "}", "}", "}", "}", "" });
-        return new Data(page, intermediate + "\\" + basename + ".g.cs", string.Join("\n", lines), schema.Compilation);
+        return new Data(page, Path.Combine(intermediate, basename + ".g.cs"), string.Join("\n", lines), schema.Compilation);
     }
 
     private sealed record Data(NativeCSharpMappingPage Page, string GeneratedPath, string Code, CSharpCompilation Compilation);

@@ -1,0 +1,362 @@
+using System;
+using System.Collections.Immutable;
+using System.ComponentModel;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Markup;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Host;
+using Microsoft.CodeAnalysis.Host.Mef;
+using Microsoft.CodeAnalysis.Text;
+using TypedXaml.Wpf.VisualStudio;
+
+using XamlToCSharpGenerator.WPF.Binding;
+
+internal static class Program
+{
+    private const string EditorXaml = """
+        <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+                     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                     xmlns:local="clr-namespace:QuickFixFixture"
+                     mc:Ignorable="d" x:Class="QuickFixFixture.View"
+                     d:DataContext="{d:DesignInstance Type=local:ViewModel}">
+            <TextBlock Text="{Binding Name}" />
+        </UserControl>
+        """;
+
+    private const string ModelSource = """
+        using System.ComponentModel;
+        using System.Windows.Controls;
+
+        namespace QuickFixFixture
+        {
+            public partial class View : UserControl { }
+
+            public sealed class ViewModel : INotifyPropertyChanged
+            {
+        #if ALTERNATE_FRAMEWORK
+                public int Name { get; set; } = 3;
+        #else
+                public string Name { get; set; } = "Quick fix";
+        #endif
+                public event PropertyChangedEventHandler PropertyChanged
+                {
+                    add { }
+                    remove { }
+                }
+            }
+        }
+        """;
+
+    private static async Task<int> Main(string[] args)
+    {
+        try
+        {
+            var analyzerType = Assembly.LoadFrom(args.Single())
+                .GetType("XamlToCSharpGenerator.Generator.WPF.WpfNativeDesignTimeAnalyzer", throwOnError: true)!;
+            var analyzer = (DiagnosticAnalyzer)Activator.CreateInstance(analyzerType)!;
+            var reference = new AnalyzerImageReference(ImmutableArray.Create(analyzer));
+            await VerifyProjectFixAsync(reference).ConfigureAwait(false);
+            Console.WriteLine("Visual Studio quick-fix smoke passed.");
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
+            return 1;
+        }
+    }
+
+    private static async Task VerifyProjectFixAsync(AnalyzerReference reference)
+    {
+        var host = MefHostServices.Create(MefHostServices.DefaultAssemblies.Add(typeof(Program).Assembly));
+        using var workspace = new AdhocWorkspace(host);
+        var root = AppContext.BaseDirectory;
+        var path = Path.Combine(root, "Editor.xaml");
+        var projectPath = Path.Combine(root, "QuickFixFixture.csproj");
+        var storedXaml = EditorXaml.Replace("{Binding Name}", "{Binding DiskOnly}");
+        var (solution, projectId, sourceId, configId) = AddProject(workspace.CurrentSolution, projectPath, path,
+            storedXaml, CreateConfig(path));
+        Require(workspace.TryApplyChanges(solution), "The workspace refused the fixture project.");
+        solution = workspace.CurrentSolution;
+        var project = solution.GetProject(projectId)!;
+        var compilation = await project.GetCompilationAsync().ConfigureAwait(false);
+        Require(compilation is not null, "The workspace did not produce a C# compilation.");
+        var errors = compilation!.GetDiagnostics().Where(item => item.Severity == DiagnosticSeverity.Error).ToArray();
+        Require(errors.Length == 0, string.Join(Environment.NewLine, errors.Select(item => item.ToString())));
+
+        var token = CancellationToken.None;
+        var editorSelection = new TextSpan(EditorXaml.IndexOf("Binding Name", StringComparison.Ordinal), 0);
+        var fix = await XamlBindingQuickFixProvider.FindProjectFixAsync(project, path, EditorXaml, editorSelection, token)
+            .ConfigureAwait(false);
+        Require(fix is not null, "No conversion was offered for the unsaved editor text.");
+        Require(fix!.SourceSnapshot == EditorXaml, "The fix did not retain the editor snapshot.");
+        Require(fix.AttributeSpan == new TextSpan(EditorXaml.IndexOf("Text=\"{Binding Name}\"", StringComparison.Ordinal),
+            "Text=\"{Binding Name}\"".Length), "The fix did not select the exact attribute.");
+        Require(fix.TryApply(EditorXaml, out var updated), "The fix refused the editor snapshot.");
+        var expected = EditorXaml.Replace("<UserControl ", "<UserControl xmlns:tx=\"urn:typed-xaml\" ")
+            .Replace("d:DataContext=\"{d:DesignInstance Type=local:ViewModel}\"",
+                "d:DataContext=\"{d:DesignInstance Type=local:ViewModel}\" tx:Scope.DataType=\"local:ViewModel\"")
+            .Replace("{Binding Name}", "{tx:Bind Name, Mode=OneWay}");
+        Require(updated == expected, "The fix produced an unexpected XAML edit.");
+        Require(!fix.TryApply(storedXaml, out var unchanged) && unchanged == storedXaml,
+            "The editor edit was applied to the different stored snapshot.");
+
+        await RequireUnavailable(solution, Path.Combine(root, "Unknown.xaml"), "unknown XAML file").ConfigureAwait(false);
+        await RequireUnavailable(solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path, enabled: false))),
+            path, "project opt-out").ConfigureAwait(false);
+        await RequireUnavailable(solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path, backend: "SourceGen"))),
+            path, "unqualified backend").ConfigureAwait(false);
+        await RequireUnavailable(solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path, itemGroup: "Resource"))),
+            path, "unqualified XAML item").ConfigureAwait(false);
+        await RequireUnavailable(solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path, designTime: false))),
+            path, "non-design-time compilation").ConfigureAwait(false);
+        await RequireUnavailable(solution.WithDocumentText(sourceId, SourceText.From(ModelSource.Replace("string Name", "string Renamed"))),
+            path, "renamed ViewModel property with identical XAML").ConfigureAwait(false);
+
+        var typedXaml = EditorXaml.Replace("xmlns:x=", "xmlns:tx=\"urn:typed-xaml\" xmlns:x=")
+            .Replace("d:DataContext=\"{d:DesignInstance Type=local:ViewModel}\"", "x:DataType=\"local:ViewModel\"")
+            .Replace("{Binding Name}", "{tx:Bind Path=Naem, Mode=OneWay}");
+        var typedSelection = new TextSpan(typedXaml.IndexOf("Naem", StringComparison.Ordinal), 0);
+        var typedContext = solution.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage"))).GetProject(projectId)!;
+        var typedFix = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { typedContext },
+            new[] { projectPath }, path, typedXaml, typedSelection, token).ConfigureAwait(false);
+        Require(typedFix is { SuggestedMember: "Name" } && typedFix.TryApply(typedXaml, out var repaired) &&
+            repaired == typedXaml.Replace("Path=Naem", "Path=Name"),
+            "The editor did not offer the Native compiler's exact binding correction.");
+        var renamedTypedContext = typedContext.Solution.WithDocumentText(sourceId,
+            SourceText.From(ModelSource.Replace(" Name ", " EquipmentLabel "))).GetProject(projectId)!;
+        var staleSuggestion = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { renamedTypedContext },
+            new[] { projectPath }, path, typedXaml, typedSelection, token).ConfigureAwait(false);
+        Require(staleSuggestion is null, "An unchanged typed view retained a correction after a model rename.");
+
+        await VerifyFrameworkAgreementAsync(solution, projectId, configId, projectPath, path, storedXaml, editorSelection,
+            expected, typedXaml, typedSelection, reference)
+            .ConfigureAwait(false);
+
+        async Task RequireUnavailable(Solution context, string xamlPath, string reason)
+        {
+            var rejected = await XamlBindingQuickFixProvider.FindProjectFixAsync(context.GetProject(projectId)!, xamlPath,
+                EditorXaml, editorSelection, token).ConfigureAwait(false);
+            Require(rejected is null, $"Unexpected conversion for {reason}.");
+        }
+    }
+
+    private static async Task VerifyFrameworkAgreementAsync(Solution singleTarget, ProjectId firstProjectId,
+        DocumentId firstConfigId, string projectPath, string path, string storedXaml, TextSpan selection, string expected,
+        string typedXaml, TextSpan typedSelection, AnalyzerReference reference)
+    {
+        const string frameworks = "net48,net481";
+        var owners = new[] { projectPath };
+
+        var single = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { singleTarget.GetProject(firstProjectId)! },
+            owners, path, EditorXaml, selection, CancellationToken.None).ConfigureAwait(false);
+        Require(single is not null, "A project with a single declared target framework did not offer a fix.");
+
+        var projectionId = ProjectId.CreateNewId();
+        var withProjection = singleTarget.AddProject(ProjectInfo.Create(projectionId, VersionStamp.Create(),
+            "QuickFixFixture", "QuickFixFixture", "Xaml", filePath: projectPath))
+            .AddDocument(DocumentId.CreateNewId(projectionId), "Editor.xaml", SourceText.From(storedXaml), filePath: path);
+        var withProjectionFix = await FindAgreedAsync(withProjection).ConfigureAwait(false);
+        Require(withProjectionFix is not null && withProjectionFix.TryApply(EditorXaml, out var projectedEdit) &&
+            projectedEdit == expected, "A same-path XAML editor project suppressed the owning C# project's fix.");
+
+        var firstTarget = singleTarget.WithAnalyzerConfigDocumentText(firstConfigId,
+            SourceText.From(CreateConfig(path, targetFramework: "net48", targetFrameworks: frameworks)));
+        var (bothTargets, secondProjectId, secondSourceId, secondConfigId) = AddProject(firstTarget, projectPath, path,
+            storedXaml, CreateConfig(path, targetFramework: "net481", targetFrameworks: "net481,net48"));
+
+        var agreed = await FindAgreedAsync(bothTargets).ConfigureAwait(false);
+        Require(agreed is not null && agreed.TryApply(EditorXaml, out var updated) && updated == expected,
+            "The complete target framework set did not offer the expected conversion.");
+
+        await RequireNoAgreementAsync(bothTargets.RemoveProject(secondProjectId), "a missing framework context")
+            .ConfigureAwait(false);
+        await RequireNoAgreementAsync(bothTargets.RemoveAnalyzerConfigDocument(secondConfigId), "an unloaded framework configuration")
+            .ConfigureAwait(false);
+        await RequireNoAgreementAsync(bothTargets.WithAnalyzerConfigDocumentText(secondConfigId,
+                SourceText.From(CreateConfig(path, targetFramework: "net48", targetFrameworks: frameworks))), "a duplicate active framework")
+            .ConfigureAwait(false);
+        await RequireNoAgreementAsync(bothTargets.WithAnalyzerConfigDocumentText(secondConfigId,
+                SourceText.From(CreateConfig(path, targetFramework: "net481", targetFrameworks: "net481,net9.0-windows"))),
+            "conflicting declared target frameworks").ConfigureAwait(false);
+        await RequireNoAgreementAsync(bothTargets.WithProjectParseOptions(secondProjectId,
+                CSharpParseOptions.Default.WithPreprocessorSymbols("ALTERNATE_FRAMEWORK")),
+            "a binding whose type differs by framework").ConfigureAwait(false);
+
+        var typedTargets = bothTargets.WithAnalyzerConfigDocumentText(firstConfigId,
+                SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage", targetFramework: "net48", targetFrameworks: frameworks)))
+            .WithAnalyzerConfigDocumentText(secondConfigId,
+                SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage", targetFramework: "net481", targetFrameworks: frameworks)));
+        Require(await FindAgreedTypedAsync(typedTargets).ConfigureAwait(false) is { SuggestedMember: "Name" },
+            "The complete target framework set did not offer the same typed binding correction.");
+        var differingTargets = typedTargets.WithDocumentText(secondSourceId, SourceText.From(ModelSource.Replace(" Name ", " Neam ")));
+        Require(await XamlBindingQuickFixProvider.FindProjectFixAsync(differingTargets.GetProject(secondProjectId)!,
+                    path, typedXaml, typedSelection, CancellationToken.None).ConfigureAwait(false) is { SuggestedMember: "Neam" },
+            "The second target did not independently offer its different typed binding correction.");
+        Require(await FindAgreedTypedAsync(differingTargets).ConfigureAwait(false) is null,
+            "The editor accepted different typed binding corrections across target frameworks.");
+
+        await VerifyLiveDiagnosticCoverageAsync(typedTargets, firstProjectId, secondProjectId, secondSourceId,
+            secondConfigId, projectPath, path, typedXaml, reference).ConfigureAwait(false);
+
+        Task<WpfBindingMigrationQuickFix?> FindAgreedTypedAsync(Solution context) =>
+            XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(context.Projects.ToArray(), owners,
+                path, typedXaml, typedSelection, CancellationToken.None);
+
+        async Task RequireNoAgreementAsync(Solution context, string reason) =>
+            Require(await FindAgreedAsync(context).ConfigureAwait(false) is null, $"Unexpected conversion for {reason}.");
+
+        Task<WpfBindingMigrationQuickFix?> FindAgreedAsync(Solution context) =>
+            XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(context.Projects.ToArray(), owners,
+                path, EditorXaml, selection, CancellationToken.None);
+    }
+
+    private static async Task VerifyLiveDiagnosticCoverageAsync(Solution targets, ProjectId firstId, ProjectId secondId,
+        DocumentId secondSourceId, DocumentId secondConfigId, string projectPath, string path, string typedXaml, AnalyzerReference reference)
+    {
+        const string frameworks = "net48,net481";
+        var owners = new[] { projectPath };
+        var firstXamlId = targets.GetProject(firstId)!.AdditionalDocumentIds.Single();
+        var secondXamlId = targets.GetProject(secondId)!.AdditionalDocumentIds.Single();
+        var current = SourceText.From(typedXaml);
+        var both = targets.AddAnalyzerReference(firstId, reference).AddAnalyzerReference(secondId, reference)
+            .WithAdditionalDocumentText(firstXamlId, current).WithAdditionalDocumentText(secondXamlId, current);
+        var shared = FindDiagnostic(await Analyze(both, current, owners).ConfigureAwait(false));
+        Require(shared.Message == shared.Diagnostic.GetMessage(), "Identical diagnostics should appear once without a target suffix.");
+
+        var differentSuggestions = both.WithDocumentText(secondSourceId, SourceText.From(ModelSource.Replace(" Name ", " Neam ")));
+        var suggestions = await Analyze(differentSuggestions, current, owners).ConfigureAwait(false);
+        Require(suggestions.Length == 2 &&
+            suggestions.Any(finding => finding.Message.Contains("'Name'?") && finding.Message.EndsWith(" (net48)", StringComparison.Ordinal)) &&
+            suggestions.Any(finding => finding.Message.Contains("'Neam'?") && finding.Message.EndsWith(" (net481)", StringComparison.Ordinal)) &&
+            suggestions[0].Diagnostic.Location.SourceSpan == suggestions[1].Diagnostic.Location.SourceSpan,
+            "Different suggestions for one token should retain their correct target labels.");
+
+        var valid = SourceText.From(typedXaml.Replace("Path=Naem", "Path=Name"));
+        var oneTarget = both.WithAdditionalDocumentText(firstXamlId, valid).WithAdditionalDocumentText(secondXamlId, valid)
+            .WithDocumentText(secondSourceId, SourceText.From(ModelSource.Replace(" Name ", " EquipmentLabel ")));
+        var different = FindDiagnostic(await Analyze(oneTarget, valid, owners).ConfigureAwait(false));
+        Require(different.Message.EndsWith(" (net481)", StringComparison.Ordinal),
+            "The failing target should retain its diagnostic while the other target is clean.");
+        Require(valid.ToString(different.Diagnostic.Location.SourceSpan) == "Name",
+            "Framework attribution changed the authored diagnostic span.");
+
+        var partial = FindDiagnostic(await Analyze(oneTarget.RemoveProject(firstId), valid, owners).ConfigureAwait(false));
+        Require(partial.Message == different.Message, "An unloaded target suppressed a confirmed diagnostic or removed its label.");
+
+        var faultedTarget = oneTarget.AddAnalyzerReference(firstId, new FaultedAnalyzerReference());
+        var surviving = FindDiagnostic(await Analyze(faultedTarget, valid, owners).ConfigureAwait(false));
+        Require(surviving.Message == different.Message, "One target's unavailable analyzer suppressed a confirmed peer diagnostic.");
+
+        var stale = await Analyze(oneTarget.WithAdditionalDocumentText(secondXamlId, current), valid, owners).ConfigureAwait(false);
+        Require(stale.IsEmpty, "An older AdditionalFile snapshot produced a live diagnostic.");
+
+        var disabled = oneTarget.WithAnalyzerConfigDocumentText(secondConfigId, SourceText.From(CreateConfig(path,
+            enabled: false, itemGroup: "WxsgNativePage", targetFramework: "net481", targetFrameworks: frameworks)));
+        Require((await Analyze(disabled, valid, owners).ConfigureAwait(false)).IsEmpty,
+            "An opted-out target produced a live diagnostic.");
+
+        var (duplicate, duplicateId, _, _) = AddProject(oneTarget, projectPath, path, valid.ToString(),
+            CreateConfig(path, itemGroup: "WxsgNativePage", targetFramework: "net481", targetFrameworks: frameworks));
+        duplicate = duplicate.AddAnalyzerReference(duplicateId, reference);
+        Require((await Analyze(duplicate, valid, owners).ConfigureAwait(false)).IsEmpty,
+            "Two workspace projects for the same owner and framework were treated as a proven target.");
+
+        var linkedPath = Path.Combine(Path.GetDirectoryName(projectPath)!, "second-owner", Path.GetFileName(projectPath));
+        var linked = oneTarget.WithProjectFilePath(secondId, linkedPath)
+            .WithAnalyzerConfigDocumentText(secondConfigId, SourceText.From(CreateConfig(path,
+                itemGroup: "WxsgNativePage", targetFramework: "net481")));
+        Require((await Analyze(linked, valid, owners).ConfigureAwait(false)).IsEmpty,
+            "A workspace project that does not own the XAML contributed a diagnostic.");
+        var linkedFinding = FindDiagnostic(await Analyze(linked, valid, new[] { projectPath, linkedPath }).ConfigureAwait(false));
+        Require(linkedFinding.Message.EndsWith(" (" + linkedPath + ": net481)", StringComparison.Ordinal),
+            "Linked owners with identical names need distinguishable labels.");
+
+        static XamlEditorDiagnostic FindDiagnostic(ImmutableArray<XamlEditorDiagnostic> entries)
+        {
+            Require(entries.Length == 1 && entries[0].Diagnostic.Id == "TX0215",
+                "The live editor should show one compiled binding diagnostic.");
+            return entries[0];
+        }
+
+        Task<ImmutableArray<XamlEditorDiagnostic>> Analyze(Solution solution, SourceText text, string[] actualOwners) =>
+            XamlEditorDiagnostics.AnalyzeAsync(solution.Projects.ToArray(), actualOwners, path, text, CancellationToken.None);
+    }
+
+    private static (Solution Solution, ProjectId ProjectId, DocumentId SourceId, DocumentId ConfigId) AddProject(
+        Solution solution, string projectPath, string xamlPath, string storedXaml, string config)
+    {
+        var projectId = ProjectId.CreateNewId();
+        var sourceId = DocumentId.CreateNewId(projectId);
+        var xamlId = DocumentId.CreateNewId(projectId);
+        var configId = DocumentId.CreateNewId(projectId);
+        var root = Path.GetDirectoryName(projectPath)!;
+        var references = new[]
+        {
+            typeof(object).Assembly.Location,
+            typeof(INotifyPropertyChanged).Assembly.Location,
+            typeof(DependencyObject).Assembly.Location,
+            typeof(UIElement).Assembly.Location,
+            typeof(UserControl).Assembly.Location,
+            typeof(MarkupExtension).Assembly.Location
+        }.Distinct(StringComparer.OrdinalIgnoreCase).Select(file => MetadataReference.CreateFromFile(file));
+
+        solution = solution
+            .AddProject(projectId, "QuickFixFixture", "QuickFixFixture", LanguageNames.CSharp)
+            .WithProjectFilePath(projectId, projectPath)
+            .WithProjectCompilationOptions(projectId, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+            .AddMetadataReferences(projectId, references)
+            .AddDocument(sourceId, "ViewModel.cs", SourceText.From(ModelSource), filePath: Path.Combine(root, "ViewModel.cs"))
+            .AddAdditionalDocument(xamlId, "Editor.xaml", SourceText.From(storedXaml), filePath: xamlPath)
+            .AddAnalyzerConfigDocument(configId, ".globalconfig", SourceText.From(config),
+                filePath: Path.Combine(root, projectId.Id.ToString("N"), ".globalconfig"));
+        return (solution, projectId, sourceId, configId);
+    }
+
+    private static string CreateConfig(string path, bool enabled = true, string backend = "Native",
+        string itemGroup = "TypedXamlMigrationPage", bool designTime = true, string targetFramework = "net48",
+        string targetFrameworks = "") =>
+        $"""
+        is_global = true
+        build_property.TypedXamlEnabled = {enabled}
+        build_property.DesignTimeBuild = {designTime}
+        build_property.SkipCompilerExecution = true
+        build_property.TypedXamlBackend = {backend}
+        build_property.TypedXamlDesignTimeTargetFramework = {targetFramework}
+        build_property.TypedXamlDesignTimeTargetFrameworks = {targetFrameworks}
+
+        [{path.Replace('\\', '/')}]
+        build_metadata.AdditionalFiles.SourceItemGroup = {itemGroup}
+        build_metadata.AdditionalFiles.TargetPath = Editor.xaml
+        """;
+
+    private sealed class FaultedAnalyzerReference : AnalyzerReference
+    {
+        public override string? FullPath => null;
+        public override object Id => this;
+        public override ImmutableArray<DiagnosticAnalyzer> GetAnalyzers(string language) => GetAnalyzersForAllLanguages();
+        public override ImmutableArray<DiagnosticAnalyzer> GetAnalyzersForAllLanguages() =>
+            throw new IOException("Fixture analyzer is unavailable.");
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}
+
+[ExportLanguageService(typeof(XamlEditorLanguageMarker), "Xaml")]
+internal sealed class XamlEditorLanguageMarker : ILanguageService
+{
+}

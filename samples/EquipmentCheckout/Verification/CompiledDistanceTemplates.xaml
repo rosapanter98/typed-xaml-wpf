@@ -1,13 +1,13 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                    xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:tx="urn:wxsg">
+                    xmlns:local="clr-namespace:EquipmentCheckout.Verification">
   <DataTemplate x:Key="DistanceTemplate" x:DataType="local:DistanceDraft">
     <DataTemplate.Resources>
       <local:DistanceConverter x:Key="Distance" Factor="10" />
       <local:DistanceUnit x:Key="DistanceParameter" Suffix=" dm" />
     </DataTemplate.Resources>
     <TextBox x:Name="TemplateDistance"
-             Text="{tx:Bind Metres, Converter={StaticResource Distance}, ConverterParameter={StaticResource DistanceParameter}, ConverterCulture=en-US}" />
+             Text="{tx:Bind Metres, Mode=OneWay, Converter={StaticResource Distance}, ConverterParameter={StaticResource DistanceParameter}, ConverterCulture=en-US}" />
   </DataTemplate>
   <Style x:Key="DistanceBadge" TargetType="TextBlock" x:DataType="local:DistanceDraft">
     <Style.Resources>

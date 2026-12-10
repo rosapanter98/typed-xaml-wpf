@@ -41,13 +41,15 @@ public class NativePreparedMarkupSourceTests
         }
     }
 
-    [Fact]
-    public void GeneratedBindingPagePreservesAuthoredElementCoordinates()
+    [Theory]
+    [InlineData("")]
+    [InlineData(" wx:Spacing=\"4\"")]
+    public void GeneratedBindingPagePreservesAuthoredElementCoordinates(string spacing)
     {
-        var fixture = NativeTestSchema.Prepare("""
-            <StackPanel d:DesignWidth="300" d:DesignHeight="200">
+        var fixture = NativeTestSchema.Prepare($$"""
+            <StackPanel d:DesignWidth="300" d:DesignHeight="200"{{spacing}}>
               <TextBlock x:Name="Header" Text="Checkout preview" />
-              <TextBox x:Name="BoundDraft" Text="{wx:Bind Name, FallbackValue='a &amp; b'}" />
+              <TextBox x:Name="BoundDraft" Text="{wx:Bind Name, Mode=OneWay, FallbackValue='a &amp; b'}" />
               <Button x:Name="Save" Content="Save &quot;draft&quot;" />
             </StackPanel>
             """, declarations: """
@@ -63,6 +65,7 @@ public class NativePreparedMarkupSourceTests
             prepared.Root!.DescendantsAndSelf().Select(Position));
         var path = prepared.Descendants().Single(element => (string?)element.Attribute(XamlName) == "BoundDraft");
         Assert.Contains("__WXSG_Binding_", (string?)path.Attribute("Text"), System.StringComparison.Ordinal);
+        Assert.Equal(spacing.Length == 0 ? null : "0,4,0,0", (string?)path.Attribute("Margin"));
         Assert.Contains("a & b", fixture.Result.GeneratedSource, System.StringComparison.Ordinal);
         Assert.DoesNotContain("DesignWidth=", fixture.Result.PreparedXaml, System.StringComparison.Ordinal);
         Assert.DoesNotContain("x:DataType=", fixture.Result.PreparedXaml, System.StringComparison.Ordinal);

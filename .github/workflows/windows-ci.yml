@@ -6,6 +6,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      qualify-visual-studio-2022:
+        description: Run the live XAML editor and Designer smoke in Visual Studio 2022
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,15 +32,18 @@ jobs:
         with:
           dotnet-version: '10.0.4xx'
 
-      - name: Restore the source projects
-        run: dotnet restore src/wxsg.slnx
-
       - name: Test SourceGen samples
         run: dotnet run --project tests/Wxsg.Tests/Wxsg.Tests.csproj
 
   native-package:
     name: Native package regressions
     runs-on: windows-latest
+    outputs:
+      artifact-id: ${{ steps.native-artifact.outputs.artifact-id }}
+      archive: ${{ steps.native-verify.outputs.archive-name }}
+      sha256: ${{ steps.native-verify.outputs.sha256 }}
+      live-editor-artifact-id: ${{ steps.live-editor-artifact.outputs.artifact-id }}
+      vsix-sha256: ${{ steps.quick-action.outputs.vsix-sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,10 +52,204 @@ jobs:
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: '10.0.4xx'
+          # SDK 9.0.100 uses the .NET 8.0.11 reference packs bundled with SDK 8.0.404.
+          dotnet-version: |
+            8.0.100
+            8.0.404
+            9.0.100
+            10.0.4xx
+            11.0.100
 
       - name: Test the Native package
+        id: native-verify
         shell: pwsh
         run: |
           $output = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-Native.ps1 -OutputRoot $output
+          & ./eng/Test-Native.ps1 -OutputRoot $output -IncludeSingleFile
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Compressed package size for $($result.PackageId) $($result.PackageVersion) is $($result.PackageSizeBytes) bytes."
+          "archive-path=$($result.PackagePath)" >> $env:GITHUB_OUTPUT
+          "archive-name=$(Split-Path $result.PackagePath -Leaf)" >> $env:GITHUB_OUTPUT
+          "sha256=$($result.PackageSHA256)" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: native-artifact
+        with:
+          name: typed-xaml-native-ci-${{ github.run_attempt }}
+          path: ${{ steps.native-verify.outputs.archive-path }}
+          if-no-files-found: error
+
+      - name: Test Equipment Checkout with the verified package
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-checkout-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-EquipmentCheckoutPackage.ps1 -VerificationRoot $verified -OutputRoot $output
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true) { throw "Equipment Checkout package smoke failed. See $output." }
+
+      - name: Test Equipment Checkout with its published default package
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-checkout-published-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-EquipmentCheckoutPackage.ps1 -Published -OutputRoot $output
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true) { throw "Equipment Checkout published package smoke failed. See $output." }
+
+      - name: Test the documented one-view quickstart
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-quickstart-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeQuickstart.ps1 -VerificationRoot $verified -OutputRoot $output
+
+      - name: Build the examples gallery with the verified package
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-gallery-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-ExamplesGallery.ps1 -VerificationRoot $verified -OutputRoot $output
+
+      - name: Replay Native design-time XAML diagnostics
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-live-diagnostics-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeLiveResourceDiagnostics.ps1 -VerificationRoot $verified -OutputRoot $output -SdkVersion 8.0.100
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true) { throw "Native design-time diagnostic replay failed. See $output." }
+          exit 0
+
+      - name: Test C# Hot Reload in a detached WPF view
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-csharp-hot-reload-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeCSharpHotReload.ps1 -VerificationRoot $verified -OutputRoot $output -SdkVersion 8.0.100
+
+      - name: Test Native incremental builds and warning replay
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-build-loop-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeBuildLoop.ps1 -VerificationRoot $verified -OutputRoot $output
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true) { throw "Native incremental-build verification failed. See $output." }
+          exit 0
+
+      - name: Test multi-project WPF resources
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-solution-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeSolutionResources.ps1 -VerificationRoot $verified -OutputRoot $output
+          exit 0
+
+      - name: Test Native multitarget builds, peer generation, and interruption
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $multitarget = Join-Path $env:RUNNER_TEMP "typed-xaml-multitarget-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeMultiTarget.ps1 -VerificationRoot $verified -OutputRoot $multitarget
+          $peer = Join-Path $env:RUNNER_TEMP "typed-xaml-reactiveui-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeReactiveUiPeer.ps1 -VerificationRoot $verified -OutputRoot $peer
+          $prism = Join-Path $env:RUNNER_TEMP "typed-xaml-prism-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativePrismCommand.ps1 -VerificationRoot $verified -OutputRoot $prism
+          $cancellation = Join-Path $env:RUNNER_TEMP "typed-xaml-cancel-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeHostInterruption.ps1 -VerificationRoot $verified -OutputRoot $cancellation -Mode Cancel
+          $compilerTimeout = Join-Path $env:RUNNER_TEMP "typed-xaml-compiler-timeout-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeHostInterruption.ps1 -VerificationRoot $verified -OutputRoot $compilerTimeout -Mode Timeout
+          $boundary = Join-Path $env:RUNNER_TEMP "typed-xaml-publication-boundary-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeHostInterruption.ps1 -VerificationRoot $verified -OutputRoot $boundary -Mode Boundary
+
+      - name: Test standalone Native publication concurrency and cancellation
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
+          $concurrency = Join-Path $env:RUNNER_TEMP "typed-xaml-cli-concurrency-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeCliConcurrency.ps1 -VerificationRoot $verified -OutputRoot $concurrency
+          $cancellation = Join-Path $env:RUNNER_TEMP "typed-xaml-cli-cancellation-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeCliCancellation.ps1 -VerificationRoot $verified -OutputRoot $cancellation
+          foreach ($output in $concurrency, $cancellation) {
+              $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+              if ($result.Passed -ne $true -or $result.ProtectedInputsUnchanged -ne $true -or
+                  $result.PackageVersion -cne $candidate.PackageVersion -or $result.PackageSHA256 -cne $candidate.PackageSHA256) {
+                  throw "Native CLI verification failed for the candidate package. See $output."
+              }
+          }
+          exit 0
+
+      - name: Test the same package on .NET 8, 9, 10, and 11
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $sdk10 = (Get-Content -LiteralPath (Join-Path $verified 'sdk.log') -Raw).Trim()
+          $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
+          foreach ($sdk in @('8.0.100', '9.0.100', $sdk10, '11.0.100')) {
+              Write-Host "Package consumer SDK $sdk"
+              $output = Join-Path $env:RUNNER_TEMP "typed-xaml-auto-$env:GITHUB_RUN_ATTEMPT-$sdk"
+              $singleFile = $sdk -eq '8.0.100'
+              & ./eng/Test-NativeAutoDiscovery.ps1 -VerificationRoot $verified -OutputRoot $output -SdkVersion $sdk -IncludePackageIsolation:($sdk -eq $sdk10) -IncludeSingleFile:$singleFile
+              $consumer = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+              if ($consumer.Passed -ne $true -or $consumer.SdkVersion -cne $sdk -or
+                  $consumer.PackageSHA256 -cne $candidate.PackageSHA256 -or
+                  $consumer.AddedRuntimeDlls -ne 0 -or ($singleFile -and $consumer.SingleFileSmoke -ne $true)) {
+                  throw "The SDK $sdk did not verify the candidate archive and required smoke checks."
+              }
+          }
+
+      - name: Test WPF migration and package-free ejection
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-migration-$env:GITHUB_RUN_ATTEMPT"
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $result = Get-Content -LiteralPath (Join-Path $verified "result.json") -Raw | ConvertFrom-Json
+          & ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $output -ConsumerSdk 8.0.100 -LibraryPackage $result.PackagePath
+
+      - name: Test the Visual Studio XAML Quick Action
+        id: quick-action
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-visual-studio-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-VisualStudioQuickFix.ps1 -OutputRoot $output
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true) { throw 'The Visual Studio Quick Actions archive was not verified.' }
+          "vsix-sha256=$($result.VsixSHA256)" >> $env:GITHUB_OUTPUT
+
+      - name: Stage the exact artifacts for Visual Studio 2022
+        if: github.event_name == 'workflow_dispatch' && inputs.qualify-visual-studio-2022
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'typed-xaml-live-inputs'
+          $packageRun = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $vsixRun = Join-Path $env:RUNNER_TEMP "typed-xaml-visual-studio-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Export-TypedXamlLiveArtifacts.ps1 -PackageVerificationRoot $packageRun -VsixVerificationRoot $vsixRun -OutputRoot $bundle
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: live-editor-artifact
+        if: github.event_name == 'workflow_dispatch' && inputs.qualify-visual-studio-2022
+        with:
+          name: typed-xaml-live-inputs-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/typed-xaml-live-inputs
+          if-no-files-found: error
+
+  visual-studio-2022-editor:
+    name: Live Visual Studio 2022 XAML editor and Designer
+    if: github.event_name == 'workflow_dispatch' && inputs.qualify-visual-studio-2022
+    needs: native-package
+    uses: ./.github/workflows/verify-live-visual-studio.yml
+    with:
+      artifact-id: ${{ needs.native-package.outputs.live-editor-artifact-id }}
+      package-sha256: ${{ needs.native-package.outputs.sha256 }}
+      vsix-sha256: ${{ needs.native-package.outputs.vsix-sha256 }}
+      visual-studio: '2022'
+
+
+  native-package-arm64:
+    needs: native-package
+    uses: ./.github/workflows/verify-native-arm64.yml
+    with:
+      artifact-id: ${{ needs.native-package.outputs.artifact-id }}
+      archive: ${{ needs.native-package.outputs.archive }}
+      sha256: ${{ needs.native-package.outputs.sha256 }}

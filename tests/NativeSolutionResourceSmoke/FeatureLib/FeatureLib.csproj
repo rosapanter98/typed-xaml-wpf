@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Wxsg.SolutionResources.FeatureLib</AssemblyName>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlBackend>Native</TypedXamlBackend>
+    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SharedControlsLib/SharedControlsLib.csproj" />
+    <PackageReference Include="$(WxsgPackageId)" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+    <InternalsVisibleTo Include="Wxsg.SolutionResources.App" />
+    <Page Include="FeatureView.xaml" TypedXamlCompile="true" />
+  </ItemGroup>
+</Project>

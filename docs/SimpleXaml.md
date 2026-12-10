@@ -1,8 +1,7 @@
 # WPF before and after
 
-The [quickstart](../README.md#quickstart) has the install command, project
-settings, and a complete MVVM Toolkit window. The examples here use
-`xmlns:tx="urn:wxsg"` and a declared `x:DataType` wherever a typed scope is needed.
+The [0.2 setup guide](NativeDevelopment.md#try-the-02-development-build) covers installation and project settings. These examples use
+`xmlns:tx="urn:typed-xaml"` and declare a source type where Native needs a typed scope.
 
 ## Check the same binding at build time
 
@@ -12,14 +11,16 @@ Keep the same view model and change the binding markup.
 | --- | --- |
 | `<TextBlock Text="{Binding EditorTitle}" />` | `<TextBlock Text="{tx:Bind EditorTitle}" />` |
 
-On the view, `x:DataType="vm:CheckoutViewModel"` declares the type. Set
-`DataContext` as usual. A typo in the declared path shows up in the build.
+On the view, declare `tx:Scope.DataType="vm:CheckoutViewModel"` so the stock
+WPF editor can resolve the annotation. Native also accepts `x:DataType`.
+Set `DataContext` as usual. A typo in the declared path shows up
+in the build. [Editor compatibility](NativeDevelopment.md#editor-and-hot-reload-coverage)
 You can also opt in to path checks for ordinary `Binding` with
-`<WpfXsgValidateBindings>true</WpfXsgValidateBindings>`.
+`<TypedXamlValidateBindings>true</TypedXamlValidateBindings>`.
 
-`tx:Bind` defaults to `OneWay`. For an editable control, specify `Mode=TwoWay`
-or use `Mode=Default` on supported Native targets to follow the WPF property's
-default. Set `UpdateSourceTrigger` when the view model should update as you type.
+Supported Native bindings follow [WPF binding defaults](#follow-wpf-binding-defaults).
+Specify the mode to choose a direction explicitly. Set `UpdateSourceTrigger`
+for updates as you type.
 
 ```xml
 <TextBox Text="{tx:Bind EditorTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
@@ -62,20 +63,42 @@ that property current when `ItemCount` changes. The calculated property could be
 view, you can put the rule there instead.
 
 ```xml
-<TextBlock Text='{tx:Expression ItemCount is > 0 ? "Items ready" : "No items"}' />
+<TextBlock Text="{tx:Expression Code='ItemCount is > 0 ? &quot;Items ready&quot; : &quot;No items&quot;'}" />
 ```
 
-A single-quoted XML attribute leaves C# string literals readable. Simple
-patterns such as `ItemCount is > 0` and `Child is { }` work on values the
-compiler can observe. Property patterns that read members, positional and
-list patterns, and patterns that introduce variables report `WXSG0201`.
-Keep a named view-model property when the rule is shared or reads better there.
+Quote the expression in `Code` and escape C# double quotes as `&quot;` in the XML
+attribute. Simple patterns such as `ItemCount is > 0` and `Child is { }` work on values the
+compiler can observe. The [development build](#match-properties-in-an-expression)
+also observes readable members in property patterns. Keep a named view-model
+property when the rule is shared or reads better there.
 
-You can also use the shorter expression spelling on a selected page.
+The stock Visual Studio XAML editor accepts the fully quoted `tx:Expression`
+spelling in the [0.2 quickstart](NativeDevelopment.md#start-with-one-typed-view).
+Native also compiles the shorter spelling below. The stock editor flags
+`{= ...}` as a markup syntax error.
 
 ```xml
 <TextBlock Text='{= ItemCount is > 0 ? "Items ready" : "No items"}' />
 ```
+
+## Format localized labels
+
+Use `string.Format` with an observable ViewModel format string or a
+strongly typed resource property. Declare the resource class's XAML
+namespace and use `prefix:Type.Property` in the format argument.
+
+```xml
+<TextBlock xmlns:res="clr-namespace:CheckoutDemo.Properties"
+           Text='{= string.Format(DisplayCulture, res:Strings.ItemsSummary, Count, Total)}' />
+```
+
+Set the resource culture before raising `PropertyChanged` for the
+ViewModel's `DisplayCulture` property. The expression reads the resource
+again when the culture, count, or total changes. Pass `DisplayCulture`
+as the first argument to control number and date formatting. A malformed
+format string or a null array passed as the explicit `params` argument uses
+the binding fallback and reports [TX0401](Diagnostics.md#tx0401) when tracing
+is enabled. A valid argument array can contain null elements.
 
 ## Share namespace declarations
 
@@ -98,7 +121,7 @@ using System.Windows.Markup;
 
 [assembly: XmlnsDefinition("http://schemas.microsoft.com/winfx/2006/xaml/presentation",
     "CheckoutDemo")]
-[assembly: XmlnsPrefix("urn:wxsg", "tx")]
+[assembly: XmlnsPrefix("urn:typed-xaml", "tx")]
 ```
 
 Then the selected view can be written like this.
@@ -127,7 +150,7 @@ A row declaration lets supported DataGrid columns share the same type.
 Keep the grid and its columns, and check the paths against the row model.
 
 ```xml
-<DataGrid ItemsSource="{Binding Items}" AutoGenerateColumns="False" tx:RowType="vm:CheckoutRow">
+<DataGrid ItemsSource="{Binding Items}" AutoGenerateColumns="False" tx:Grid.RowType="vm:CheckoutRow">
     <DataGrid.Columns>
         <DataGridTextColumn Header="Item" Binding="{tx:Bind ItemName}" />
         <DataGridTextColumn Header="Quantity" Binding="{tx:Bind Quantity}" />
@@ -148,7 +171,7 @@ A small expression can be the condition of a normal WPF trigger.
 </Style>
 ```
 
-Opt a standalone resource dictionary in with its own `WpfXsgCompile` item.
+Opt a standalone resource dictionary in with its own `TypedXamlCompile` item.
 The [package smoke sample](../tests/NativePackageSmoke) has larger examples
 with templates, dictionary styles, and triggers.
 
@@ -200,6 +223,20 @@ This also occurs with ordinary WPF `Binding`.
 Use ordinary `Binding` for WPF-specific path forms and indexed DataGrid column
 bindings. Key expressions and from-end or range syntax are outside this slice.
 
+## Debounce a text edit
+
+```xml
+<TextBox Text="{tx:Bind SearchQuery, Mode=TwoWay, Debounce=250}" />
+```
+
+Native compiles `Debounce` to WPF's `UpdateSourceTrigger=PropertyChanged` and
+`Delay` in milliseconds. After typing pauses, WPF sends the latest text to the
+view model. With `Mode=Default`, the target property still decides whether the
+binding writes back. Use a nonnegative integer. An explicit
+`UpdateSourceTrigger=PropertyChanged` is allowed. For another update trigger,
+use the ordinary binding options. Set `Delay` on the parent `MultiBinding`
+when its combined value needs a delay.
+
 ## Mix typed and ordinary bindings
 
 Use the same WPF containers for combining values or trying alternate sources.
@@ -227,6 +264,14 @@ Supported children can use `tx:Bind` alongside ordinary bindings.
 </TextBlock>
 ```
 
+Object-form `tx:Bind` children also accept literal `BindingGroupName`,
+`ConverterCulture`, `FallbackValue`, `StringFormat`, and `TargetNullValue`
+attributes. Use the WPF `{}` escape for a literal value that starts with a
+brace, for example `StringFormat="{}{0:D3}"`. WPF still controls how each
+collection uses the child's options.
+
+See [editable DataGrid columns](WpfCompatibility.md#editable-datagrid-columns) for sorting, converters, and clipboard bindings.
+
 On supported scopes, expressions can also read a named element alongside
 the view model. This lets a small condition replace a compound trigger.
 Here, `ItemCount` comes from the view model and `Element.IsEnabled` comes
@@ -239,7 +284,404 @@ from the control named `Editor`.
 
 ## When a binding fails
 
-- Check that the file is opted in with `WpfXsgCompile="true"`.
+- Check that the file is opted in with `TypedXamlCompile="true"`.
 - Check that `x:DataType` matches the view or template's actual `DataContext`.
-- Rebuild after changing a compiled path through XAML Hot Reload. The live
-  preview can use an ordinary binding until the next build.
+- Rebuild after editing a typed binding path or inline expression. Ordinary
+  layout edits can apply through XAML Hot Reload. See the
+  [editor and Hot Reload matrix](NativeDevelopment.md#editor-and-hot-reload-coverage).
+
+## Use the development build
+
+Use `xmlns:tx="urn:typed-xaml"` with the [0.2 development package](NativeDevelopment.md#try-the-02-development-build).
+The following features use Native preparation.
+
+### Shorten Grid layout
+
+~~~xml
+<Grid RowDefinitions="Auto,*,Auto" ColumnDefinitions="200,*">
+    <TextBlock tx:Grid="0,0" Text="Equipment" />
+    <TextBox tx:Grid="0,1" />
+    <Border tx:Grid="1,0,1,2" />
+</Grid>
+~~~
+
+The definitions accept `Auto`, pixel lengths, and star lengths. Placement
+accepts `row,column` or `row,column,rowSpan,columnSpan`. Indices start at zero
+and spans must be positive. A Grid can use stock property elements for either
+collection and compact syntax for the other.
+
+### Add spacing between StackPanel children
+
+~~~xml
+<StackPanel Orientation="Horizontal" tx:Spacing="8">
+    <TextBlock Text="Equipment" />
+    <TextBox Width="160" />
+    <Button Content="Search" />
+</StackPanel>
+~~~
+
+<details>
+<summary>Equivalent stock WPF</summary>
+
+~~~xml
+<StackPanel Orientation="Horizontal">
+    <TextBlock Text="Equipment" />
+    <TextBox Width="160" Margin="8,0,0,0" />
+    <Button Content="Search" Margin="8,0,0,0" />
+</StackPanel>
+~~~
+
+</details>
+
+Native adds a local WPF margin before each participating child after the first.
+Horizontal panels add to the left margin and vertical panels add to the top.
+Use a finite, nonnegative length. A number without a unit is in device-independent
+units, and WPF's px, in, cm, and pt suffixes are also accepted.
+An authored numeric margin keeps its other sides, and a child declared with
+`Visibility="Collapsed"` takes no space. A zero gap leaves existing margins alone.
+
+The rewrite uses the authored child list and literal orientation, with vertical
+as the default. Set `Orientation` explicitly when a style changes it.
+The generated local margins take precedence over style margins. Use an explicit
+numeric margin if the gap should add to an existing margin. Use ordinary WPF
+margins for positions that depend on a binding or resource. Children added by
+code and visibility changed at runtime follow normal WPF layout with those fixed
+margins. Use ordinary WPF margins if markup compatibility wrappers decide which
+children participate.
+
+Use `tx:StackPanel.Spacing` when you want Visual Studio XAML Hot Reload for
+ordinary child layout edits inside the panel. The stock schema recognizes
+that spelling. Rebuild to apply a change to the spacing value itself.
+
+### Bind a Boolean without a converter
+
+~~~xml
+<Button Content="Save" IsEnabled="{tx:Not IsBusy}" />
+<TextBlock Text="Waiting" Visibility="{tx:Visible IsBusy, Hidden=True}" />
+~~~
+
+Use `Hidden=True` to keep the element's layout space when the expression is false.
+Without it, a false expression collapses the element.
+
+To read a Boolean on an ancestor's DataContext, declare that ancestor type
+and its model type on the binding. The compiler checks the property path
+against the ancestor's model, and WPF resolves the ancestor at runtime.
+
+```xml
+<Border Visibility="{tx:Visible CanEdit, AncestorType=ListBox, DataType=vm:CheckoutViewModel}" />
+```
+
+Use this form in class-backed Native views. `DataType` is the model type
+for this visibility binding and is recognized by the WPF schema preview.
+Native also accepts the older `x:DataType` spelling inside this extension.
+
+### Format a label or choose a brush
+
+~~~xml
+<TextBlock Text='{= $"Showing {VisibleCount} of {TotalCount} items"}' />
+<Border Background='{= Status switch { LoanStatus.Overdue => Brushes.IndianRed, _ => Brushes.Transparent }}' />
+~~~
+
+Use a single-quoted XML attribute so C# strings can keep their double quotes.
+The switch uses an enum in the view's C# namespace and the standard WPF brushes.
+
+### Use named controls in an expression
+
+~~~xml
+<StackPanel>
+    <TextBox x:Name="SearchBox" />
+    <Button Content="Search" IsEnabled="{= SearchBox.Text.Length > 0 &amp;&amp; !IsBusy}" />
+</StackPanel>
+~~~
+
+Use a typed, class-backed Native view with `x:DataType`. Each control name
+must resolve to one unconditional object in the view's WPF namescope.
+Expressions can watch several controls and model properties together.
+A model member with the same name takes precedence. Use the explicit
+`ElementName` option and `Element` operand to select the control in that case.
+
+### Match properties in an expression
+
+~~~xml
+<TextBlock Text='{= Item is { IsOverdue: true, DaysLate: > 7 } ? "Follow up" : ""}' />
+<Border Visibility="{tx:Visible 'Item is { Schedule.DaysLate: > 7 }'}" />
+~~~
+
+The expression follows changes to each matched property through normal WPF
+notifications. Nested and dotted patterns also follow replacement of their
+receivers. Property patterns work in `is` expressions and switch arms. A
+matched property must be readable on the declared receiver type. Positional
+patterns, list patterns, and variable captures report `TX0201`.
+
+### React to changes in a collection count
+
+~~~xml
+<TextBlock Text='{= Items?.Count > 0 ? "Items ready" : "No items"}' />
+~~~
+
+A collection's `Count` participates in expression updates from both
+`PropertyChanged` and `CollectionChanged`. This also works when the model
+declares a read-only collection interface and supplies a notifying instance.
+A collection replacement moves the observer to the new instance.
+
+### Compare an enum by member name
+
+~~~xml
+<TextBlock Text='{= Status == Overdue ? "Overdue" : "On time"}' />
+<Border Visibility="{tx:Visible 'Status == Overdue'}" />
+~~~
+
+For `==` and `!=`, a direct enum or nullable enum property supplies the
+enum type for a bare member on the other side. If the model declares a
+member with that name, use the qualified enum name to select the constant.
+With a nullable property, `null == Overdue` evaluates to false.
+
+### Use the template's item type
+
+~~~xml
+<DataTemplate DataType="{x:Type vm:CheckoutRow}">
+    <TextBlock Text="{tx:Bind Equipment}" />
+</DataTemplate>
+~~~
+
+Typed XAML reads the item type from WPF's `DataType` declaration. WPF still
+uses that declaration to select the template by type. An explicit `x:DataType`
+takes precedence when both declarations are present.
+
+### Infer a row type from ItemsSource
+
+~~~xml
+<DataGrid ItemsSource="{tx:Bind Rows}" AutoGenerateColumns="False">
+    <DataGrid.Columns>
+        <DataGridTextColumn Header="Name" Binding="{tx:Bind Equipment}" />
+    </DataGrid.Columns>
+</DataGrid>
+~~~
+
+A direct DataContext path to a collection with one `IEnumerable<T>` item type
+lets Native infer column and inline `ItemTemplate` binding scopes. In typed
+`ResourceDictionary` templates, the same inference covers direct primary
+bindings on stock text, checkbox, hyperlink, and combo box columns.
+Only stock WPF property elements provide `ItemsSource` or `ItemTemplate`
+evidence. Ignorable wrappers in a different XML namespace stay in the markup.
+
+Inline `CellTemplate` and `CellEditingTemplate` on a stock `DataGridTemplateColumn`
+pick up the owning grid's row type. Explicit `tx:Grid.RowType`, `x:DataType`,
+and WPF `DataType` declarations take precedence in their respective scopes.
+Use a `DataType` attribute when WPF needs to generate an implicit dictionary
+key. An inline `ContentTemplate` can also declare its WPF type in a
+`DataTemplate.DataType` property element with
+`<x:Type TypeName="vm:CheckoutRow" />`.
+
+A stock ListView also passes the row type to the display binding and inline
+cell template of a stock GridViewColumn under its inline GridView.
+
+~~~xml
+<ListView ItemsSource="{tx:Bind Rows}">
+    <ListView.View>
+        <GridView>
+            <GridViewColumn Header="Name" DisplayMemberBinding="{tx:Bind Equipment}" />
+        </GridView>
+    </ListView.View>
+</ListView>
+~~~
+
+### Check a resource key and value type
+
+~~~xml
+<Border Background="{tx:Resource AccentBrush}" />
+~~~
+
+Native checks the literal key against the XAML resources it can inspect and
+checks the resource's type against the target property. For a known WPF style
+applied to a control, it also checks `Style.TargetType`. For `Style.BasedOn`,
+the base style's target must accept the derived style's target when both types
+are known. On the stock `Control.Template` property, a known `ControlTemplate`
+target must accept the control receiving it. A template targeting `Control`,
+for example, can be applied to a `Button`. A template with no target type
+can also be applied. The check covers a direct `Template` setter in a stock
+style with a known control target. The style and template must be applicable
+to some common control type. A base style can supply a template for a derived
+control, and WPF can let a later setter replace an earlier template.
+
+~~~xml
+<Style TargetType="Button" x:Key="CheckoutButtonStyle">
+    <Setter Property="Template" Value="{tx:Resource CheckoutButtonTemplate}" />
+</Style>
+~~~
+
+~~~xml
+<Button Template="{tx:Resource CheckoutButtonTemplate}" />
+~~~
+
+Application resources,
+local merged dictionaries and ordinary project-reference pack dictionaries
+can participate in lookup. For stock WPF project references, Native reads the
+compiled BAML in the resolved reference assembly. Local and referenced theme
+dictionaries can mix literal string keys with WPF `ComponentResourceKey`
+entries. Native checks the string key independently. Use WPF's
+`StaticResource` or `DynamicResource` for the component keys. Localized or ambiguous
+references, package dictionaries, and other cases with unavailable evidence
+defer to WPF. The primary dictionary takes precedence over its merges, and
+the last matching merge wins when the primary dictionary has no match.
+[WPF dictionary precedence](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/systems/xaml-resources-merged-dictionaries#merged-dictionary-behavior)
+
+When a custom dictionary or an object-form markup extension supplies the
+`Resources` property, Native reports `TX0228` and lets WPF resolve the
+lookup at load time through `StaticResource`.
+A view can also put a brush in its own `Resources` before calling
+`InitializeComponent()`. Adding other keys inside `<UserControl.Resources>`
+keeps that brush. Assigning an explicit `<ResourceDictionary>` replaces the
+dictionary at that point in the XAML. When a constructor can supply the
+requested key, Native reports `TX0228` and leaves the choice to WPF.
+[Resource diagnostics](Diagnostics.md#tx0227)
+
+### Check for overlapping resource keys
+
+Set this project property to enable the Native build audit.
+
+~~~xml
+<PropertyGroup>
+    <TypedXamlValidateResourceKeys>true</TypedXamlValidateResourceKeys>
+</PropertyGroup>
+~~~
+
+`TX0231` points out literal string keys declared in different dictionaries in
+the same merge. The warning gives both locations so you can check whether the
+override was intentional. WPF still gives priority to the primary dictionary
+and then the last matching merge. `TX0232` reports duplicate literal string
+keys declared in a single dictionary.
+
+The audit follows stock dictionaries and literal `Source` paths available to
+the build, including supported project-reference pack dictionaries. Each
+`Resources` scope is checked independently. Runtime dictionaries and keys
+supplied by markup extensions are resolved by WPF. [Resource diagnostics](Diagnostics.md#tx0231)
+
+### Check a command parameter
+
+~~~xml
+<Button Content="Remove" Command="{tx:Bind RemoveCommand}"
+        CommandParameter="{tx:Bind SelectedRow}" />
+~~~
+
+Native compares a direct typed parameter binding or a literal with the command's
+argument type. It supports CommunityToolkit generic relay interfaces, Prism's
+`DelegateCommand<T>`, and ReactiveUI's `ReactiveCommand<TParam, TResult>`.
+The command and argument paths can both include indexers, such as
+`Drafts[0].RemoveCommand` and `RecentSelections[0]`. When a converter,
+fallback, or explicit source can change the value, WPF handles it at runtime.
+ReactiveUI uses `default(TParam)` for an explicit null argument.
+
+Native also checks stock `CommandParameter` property elements containing
+`x:Null` or a literal `System.String` or `System.Int32`. For example,
+`<sys:Int32>42</sys:Int32>` passes an integer when `sys` maps to
+`clr-namespace:System;assembly=mscorlib`. A bare `CommandParameter="42"`
+passes a string.
+[Command parameter diagnostic](Diagnostics.md#tx0225)
+
+### Show a typed validation error
+
+~~~xml
+<TextBlock Text="{tx:Error Email}"
+           Visibility="{tx:Visible HasError(Email)}" />
+~~~
+
+The current `x:DataType` must implement `INotifyDataErrorInfo` and declare the
+named readable property. `tx:Error` shows the first non-null error for that
+property as text. `HasError(Email)` shows the element while that property has
+an error. Add `Hidden=True` to keep the element's layout space when the
+property has no errors. The bindings refresh on matching `ErrorsChanged`
+events, on an event with an empty property name, and when the data context
+changes.
+
+### Show an async result and command state
+
+~~~xml
+<TextBlock Text="{tx:Async LookupTask, FallbackValue=Loading, TargetNullValue=No result}" />
+<ProgressBar IsIndeterminate="{tx:Bind SearchCommand.IsRunning}" />
+<TextBlock Text="{tx:Async SearchCommand.ExecutionTask, Status=True}" />
+~~~
+
+`tx:Async` checks a readable property path to a `Task<T>` and displays its
+result once the task succeeds. The binding observes task replacement and
+completion. It uses `FallbackValue` while a task is pending, canceled, or
+faulted, and `TargetNullValue` for a successful null result.
+
+With `Status=True`, the binding yields the task's `TaskStatus` and refreshes
+at completion. This also works for a non-generic task, such as a
+CommunityToolkit async relay command's `ExecutionTask`. Bind `IsRunning`
+directly when a control needs a Boolean state.
+
+### Handle missing and null values
+
+Use `FallbackValue` when a binding cannot produce a value. Use
+`TargetNullValue` when the binding produces a legitimate null.
+
+~~~xml
+<TextBlock Text="{tx:Bind Order.Customer.Name, FallbackValue=Unavailable, TargetNullValue=Unnamed}" />
+<TextBlock Text="{tx:Expression Order?.Customer?.Name, FallbackValue=Unavailable, TargetNullValue=Unnamed}" />
+~~~
+
+`tx:Bind` follows WPF's dotted path. A missing intermediate receiver uses
+the fallback, and a null leaf uses the null replacement. Use `?.` or
+`??` in `tx:Expression` for C# null handling. In the second example a
+missing receiver produces null, so the binding shows `Unnamed`. WPF applies
+an explicit expression `StringFormat` before it considers `TargetNullValue`.
+
+The compiler checks literal replacements when it can prove the target
+dependency-property type and the conversion uses a known primitive or an
+enum without a custom converter. WPF converts values at runtime and handles custom
+converters, dynamic targets, and dependency-property validation rules.
+Runtime traces identify the authored XAML attribute when a generated CLR
+getter or expression evaluator fails. Stock WPF paths use WPF's own binding
+diagnostics. [Runtime binding traces](Diagnostics.md#runtime-binding-traces)
+
+### Bind to the current control or its template owner
+
+~~~xml
+<ContextMenu DataContext="{tx:Self PlacementTarget.DataContext}" />
+<Button Command="{tx:TemplatedParent DataContext.SaveCommand}" />
+~~~
+
+Native expands these forms to ordinary WPF bindings with `RelativeSource
+Self` or `RelativeSource TemplatedParent`. Use the second form inside a
+control template. The shorthand accepts regular binding options such as
+`Mode`, converters, and fallback values. Each form supplies its own source.
+
+### Check ordinary bindings that read from another control
+
+With `TypedXamlValidateBindings` enabled, Native can check the first member
+in simple named-element and self paths when it knows the source control.
+For a binding to an ancestor's model, declare that model on the binding.
+
+~~~xml
+<TextBlock Text="{Binding DataContext.Title,
+                          RelativeSource={RelativeSource AncestorType=Window},
+                          x:DataType=vm:ShellViewModel}" />
+~~~
+
+Native consumes the type hint and leaves the WPF binding in place. The same
+hint can be set as an `x:DataType` attribute on a `Binding` object.
+
+The optional checks also cover read-only models on stock default TwoWay
+targets and selector paths like `DisplayMemberPath` when the item type is
+known. See [binding advisories](Diagnostics.md#tx0219).
+
+### Follow WPF binding defaults
+
+In `urn:typed-xaml`, an omitted `Mode` on a supported Native binding uses
+`Mode=Default`. WPF chooses the effective direction from the target property's
+metadata. For example, a `TextBox.Text` binding can write to the source and a
+`TextBlock.Text` binding reads from it.
+
+~~~xml
+<TextBox Text="{tx:Bind Equipment, UpdateSourceTrigger=PropertyChanged}" />
+<TextBlock Text="{tx:Bind Equipment}" />
+~~~
+
+For a built-in target with a known TwoWay default, a read-only data-context path reports
+[TX0215](Diagnostics.md#tx0215) at build time. Set `Mode=OneWay` when the control
+should display a get-only property. Read-only sinks
+such as trigger conditions and backends without `Mode=Default` support keep a
+one-way default. See the [0.2 upgrade notes](NativeDevelopment.md#try-the-02-development-build)
+for preserving direction when updating a 0.1 view.

@@ -1,3 +1,5 @@
+using System.IO;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace EquipmentCheckout.Data;
@@ -30,10 +32,21 @@ internal sealed class CheckoutDb(DbContextOptions<CheckoutDb> options) : DbConte
     }
 }
 
-internal sealed class CheckoutRepository(string connectionString)
+internal sealed class CheckoutRepository(DbContextOptions<CheckoutDb> options)
 {
-    private CheckoutDb Connect() => new(new DbContextOptionsBuilder<CheckoutDb>()
-        .UseMySQL(connectionString).Options);
+    internal static CheckoutRepository ForMySql(string connectionString) =>
+        new(new DbContextOptionsBuilder<CheckoutDb>().UseMySQL(connectionString).Options);
+
+    internal static CheckoutRepository ForSqlite(string databasePath)
+    {
+        var path = Path.GetFullPath(databasePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var connection = new SqliteConnectionStringBuilder { DataSource = path };
+        return new CheckoutRepository(new DbContextOptionsBuilder<CheckoutDb>()
+            .UseSqlite(connection.ConnectionString).Options);
+    }
+
+    private CheckoutDb Connect() => new(options);
 
     internal async Task InitializeAsync()
     {
@@ -85,10 +98,11 @@ internal sealed class CheckoutRepository(string connectionString)
         await db.SaveChangesAsync().ConfigureAwait(false);
     }
 
-    internal async Task<string> ServerVersionAsync()
+    internal async Task<string> DatabaseVersionAsync()
     {
         await using var db = Connect();
         await db.Database.OpenConnectionAsync().ConfigureAwait(false);
-        return db.Database.GetDbConnection().ServerVersion;
+        var provider = db.Database.IsSqlite() ? "SQLite" : "MySQL";
+        return $"{provider} {db.Database.GetDbConnection().ServerVersion}";
     }
 }

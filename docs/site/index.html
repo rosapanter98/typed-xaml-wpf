@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Compare stock WPF XAML with Typed XAML for WPF, from compact layouts to compile-time binding errors.">
+  <title>WPF XAML before and after | Typed XAML</title>
+  <link rel="stylesheet" href="gallery.css">
+  <script src="gallery.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip-link" href="#examples">Skip to examples</a>
+  <header class="hero">
+    <div class="wrap">
+      <nav class="top-nav" aria-label="Project">
+        <a class="brand" href="#top">Typed XAML for WPF</a>
+        <div class="top-links">
+          <a href="setup.html">0.2 setup</a>
+          <a href="https://github.com/rosapanter98/typed-xaml-wpf">GitHub</a>
+        </div>
+      </nav>
+      <div class="intro">
+        <h1>WPF XAML<br>before and after</h1>
+        <p>Compare the markup you write in stock WPF and in the Typed XAML 0.2 development build.</p>
+      </div>
+      <nav class="section-nav" aria-label="Examples">
+        <a href="#grid">Grid</a>
+        <a href="#expressions">Expressions</a>
+        <a href="#rows">DataGrid rows</a>
+        <a href="#resources">Resources</a>
+        <a href="#visibility">Visibility</a>
+        <a href="#compile-error">Compiler error</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="examples" tabindex="-1">
+    <section class="example" id="grid">
+      <h2>Set up a Grid</h2>
+      <p>Declare rows and columns in the opening tag. Give each child its row, column, and optional spans in one attribute.</p>
+      <div class="comparison">
+        <figure class="panel">
+          <figcaption class="panel-header" id="grid-stock-label">
+            <span>Stock WPF <small>13 lines</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="grid-stock" aria-describedby="grid-stock-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="grid-stock-label"><code id="grid-stock"><span class="tag">&lt;Grid</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;Grid.RowDefinitions</span><span class="tag">&gt;</span>
+    <span class="tag">&lt;RowDefinition</span> Height=<span class="value">&quot;Auto&quot;</span> <span class="tag">/&gt;</span>
+    <span class="tag">&lt;RowDefinition</span> Height=<span class="value">&quot;*&quot;</span> <span class="tag">/&gt;</span>
+  <span class="tag">&lt;/Grid.RowDefinitions</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;Grid.ColumnDefinitions</span><span class="tag">&gt;</span>
+    <span class="tag">&lt;ColumnDefinition</span> Width=<span class="value">&quot;200&quot;</span> <span class="tag">/&gt;</span>
+    <span class="tag">&lt;ColumnDefinition</span> Width=<span class="value">&quot;*&quot;</span> <span class="tag">/&gt;</span>
+  <span class="tag">&lt;/Grid.ColumnDefinitions</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;TextBlock</span> Text=<span class="value">&quot;Equipment&quot;</span> <span class="tag">/&gt;</span>
+  <span class="tag">&lt;TextBox</span> Grid.Column=<span class="value">&quot;1&quot;</span> <span class="tag">/&gt;</span>
+  <span class="tag">&lt;Border</span> Grid.Row=<span class="value">&quot;1&quot;</span> Grid.ColumnSpan=<span class="value">&quot;2&quot;</span> <span class="tag">/&gt;</span>
+<span class="tag">&lt;/Grid</span><span class="tag">&gt;</span></code></pre>
+        </figure>
+        <figure class="panel panel-typed">
+          <figcaption class="panel-header" id="grid-typed-label">
+            <span>Typed XAML <small>5 lines</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="grid-typed" aria-describedby="grid-typed-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="grid-typed-label"><code id="grid-typed"><span class="tag">&lt;Grid</span> RowDefinitions=<span class="value">&quot;Auto,*&quot;</span> ColumnDefinitions=<span class="value">&quot;200,*&quot;</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;TextBlock</span> tx:Grid=<span class="value">&quot;0,0&quot;</span> Text=<span class="value">&quot;Equipment&quot;</span> <span class="tag">/&gt;</span>
+  <span class="tag">&lt;TextBox</span> tx:Grid=<span class="value">&quot;0,1&quot;</span> <span class="tag">/&gt;</span>
+  <span class="tag">&lt;Border</span> tx:Grid=<span class="value">&quot;1,0,1,2&quot;</span> <span class="tag">/&gt;</span>
+<span class="tag">&lt;/Grid</span><span class="tag">&gt;</span></code></pre>
+        </figure>
+      </div>
+    </section>
+
+    <section class="example" id="expressions">
+      <h2>Keep a display expression in XAML</h2>
+      <p>A small C# expression can format the label where it’s used. The binding updates when the view model raises a change for ItemCount.</p>
+      <div class="comparison">
+        <figure class="panel">
+          <figcaption class="panel-header" id="expressions-stock-label">
+            <span>Stock WPF <small>1 line</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="expressions-stock" aria-describedby="expressions-stock-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="expressions-stock-label"><code id="expressions-stock"><span class="tag">&lt;TextBlock</span> Text=<span class="value">&quot;{Binding ItemStatus}&quot;</span> <span class="tag">/&gt;</span></code></pre>
+        </figure>
+        <figure class="panel panel-typed">
+          <figcaption class="panel-header" id="expressions-typed-label">
+            <span>Typed XAML <small>2 lines</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="expressions-typed" aria-describedby="expressions-typed-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="expressions-typed-label"><code id="expressions-typed"><span class="tag">&lt;TextBlock</span> Text=<span class="value">&#39;{= ItemCount is &gt; 0
+    ? &quot;Items ready&quot; : &quot;No items&quot;}&#39;</span> <span class="tag">/&gt;</span></code></pre>
+        </figure>
+      </div>
+      <details>
+        <summary>Compare the view model code</summary>
+        <div class="comparison">
+        <figure class="panel">
+          <figcaption class="panel-header" id="expressions-stock-cs-label">
+            <span>Stock WPF view model <small>6 lines</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="expressions-stock-cs" aria-describedby="expressions-stock-cs-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="expressions-stock-cs-label"><code id="expressions-stock-cs">[ObservableProperty]
+[NotifyPropertyChangedFor(nameof(ItemStatus))]
+private int itemCount;
+
+public string ItemStatus =&gt;
+    ItemCount is &gt; 0 ? &quot;Items ready&quot; : &quot;No items&quot;;</code></pre>
+        </figure>
+        <figure class="panel panel-typed">
+          <figcaption class="panel-header" id="expressions-typed-cs-label">
+            <span>Typed XAML view model <small>2 lines</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="expressions-typed-cs" aria-describedby="expressions-typed-cs-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="expressions-typed-cs-label"><code id="expressions-typed-cs">[ObservableProperty]
+private int itemCount;</code></pre>
+        </figure>
+        </div>
+      </details>
+    </section>
+
+    <section class="example" id="rows">
+      <h2>Infer a DataGrid’s row type</h2>
+      <p>The compiler infers the column type from <code>ObservableCollection&lt;CheckoutRow&gt;</code> and checks the path against <code>CheckoutRow</code>. For this live binding, the row implements <code>INotifyPropertyChanged</code>.</p>
+      <div class="comparison">
+        <figure class="panel">
+          <figcaption class="panel-header" id="rows-stock-label">
+            <span>Stock WPF <small>7 lines</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="rows-stock" aria-describedby="rows-stock-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="rows-stock-label"><code id="rows-stock"><span class="tag">&lt;DataGrid</span> ItemsSource=<span class="value">&quot;{Binding Rows}&quot;</span>
+          AutoGenerateColumns=<span class="value">&quot;False&quot;</span> IsReadOnly=<span class="value">&quot;True&quot;</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;DataGrid.Columns</span><span class="tag">&gt;</span>
+    <span class="tag">&lt;DataGridTextColumn</span> Header=<span class="value">&quot;Equipment&quot;</span>
+      Binding=<span class="value">&quot;{Binding Equipment, Mode=OneWay}&quot;</span> <span class="tag">/&gt;</span>
+  <span class="tag">&lt;/DataGrid.Columns</span><span class="tag">&gt;</span>
+<span class="tag">&lt;/DataGrid</span><span class="tag">&gt;</span></code></pre>
+        </figure>
+        <figure class="panel panel-typed">
+          <figcaption class="panel-header" id="rows-typed-label">
+            <span>Typed XAML <small>7 lines</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="rows-typed" aria-describedby="rows-typed-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="rows-typed-label"><code id="rows-typed"><span class="tag">&lt;DataGrid</span> ItemsSource=<span class="value">&quot;{tx:Bind Rows}&quot;</span>
+          AutoGenerateColumns=<span class="value">&quot;False&quot;</span> IsReadOnly=<span class="value">&quot;True&quot;</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;DataGrid.Columns</span><span class="tag">&gt;</span>
+    <span class="tag">&lt;DataGridTextColumn</span> Header=<span class="value">&quot;Equipment&quot;</span>
+      Binding=<span class="value">&quot;{tx:Bind Equipment, Mode=OneWay}&quot;</span> <span class="tag">/&gt;</span>
+  <span class="tag">&lt;/DataGrid.Columns</span><span class="tag">&gt;</span>
+<span class="tag">&lt;/DataGrid</span><span class="tag">&gt;</span></code></pre>
+        </figure>
+      </div>
+    </section>
+
+    <section class="example" id="resources">
+      <h2>Check a resource at build time</h2>
+      <p>The typed reference checks the key and value type. The resource still uses the usual WPF resource dictionary.</p>
+      <div class="comparison">
+        <figure class="panel">
+          <figcaption class="panel-header" id="resources-stock-label">
+            <span>Stock WPF <small>6 lines</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="resources-stock" aria-describedby="resources-stock-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="resources-stock-label"><code id="resources-stock"><span class="tag">&lt;StackPanel</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;StackPanel.Resources</span><span class="tag">&gt;</span>
+    <span class="tag">&lt;SolidColorBrush</span> x:Key=<span class="value">&quot;AccentBrush&quot;</span> Color=<span class="value">&quot;SteelBlue&quot;</span> <span class="tag">/&gt;</span>
+  <span class="tag">&lt;/StackPanel.Resources</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;Border</span> Height=<span class="value">&quot;16&quot;</span> Background=<span class="value">&quot;{StaticResource AccentBrush}&quot;</span> <span class="tag">/&gt;</span>
+<span class="tag">&lt;/StackPanel</span><span class="tag">&gt;</span></code></pre>
+        </figure>
+        <figure class="panel panel-typed">
+          <figcaption class="panel-header" id="resources-typed-label">
+            <span>Typed XAML <small>6 lines</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="resources-typed" aria-describedby="resources-typed-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="resources-typed-label"><code id="resources-typed"><span class="tag">&lt;StackPanel</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;StackPanel.Resources</span><span class="tag">&gt;</span>
+    <span class="tag">&lt;SolidColorBrush</span> x:Key=<span class="value">&quot;AccentBrush&quot;</span> Color=<span class="value">&quot;SteelBlue&quot;</span> <span class="tag">/&gt;</span>
+  <span class="tag">&lt;/StackPanel.Resources</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;Border</span> Height=<span class="value">&quot;16&quot;</span> Background=<span class="value">&quot;{tx:Resource AccentBrush}&quot;</span> <span class="tag">/&gt;</span>
+<span class="tag">&lt;/StackPanel</span><span class="tag">&gt;</span></code></pre>
+        </figure>
+      </div>
+    </section>
+
+    <section class="example" id="visibility">
+      <h2>Read visibility from an ancestor</h2>
+      <p>The ancestor’s declared view-model type lets the compiler check the Boolean path. WPF handles the ancestor lookup and visibility conversion.</p>
+      <div class="comparison">
+        <figure class="panel">
+          <figcaption class="panel-header" id="visibility-stock-label">
+            <span>Stock WPF <small>3 lines</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="visibility-stock" aria-describedby="visibility-stock-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="visibility-stock-label"><code id="visibility-stock"><span class="tag">&lt;Border</span> Visibility=<span class="value">&quot;{Binding DataContext.ShowDetails,
+    RelativeSource={RelativeSource AncestorType=Window},
+    Converter={StaticResource BoolToVisibility}}&quot;</span> <span class="tag">/&gt;</span></code></pre>
+        </figure>
+        <figure class="panel panel-typed">
+          <figcaption class="panel-header" id="visibility-typed-label">
+            <span>Typed XAML <small>2 lines</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="visibility-typed" aria-describedby="visibility-typed-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="visibility-typed-label"><code id="visibility-typed"><span class="tag">&lt;Border</span> Visibility=<span class="value">&quot;{tx:Visible ShowDetails,
+    AncestorType=Window, DataType=vm:CheckoutViewModel}&quot;</span> <span class="tag">/&gt;</span></code></pre>
+        </figure>
+      </div>
+      <details>
+        <summary>Stock WPF converter resource</summary>
+        <figure class="panel">
+          <figcaption class="panel-header" id="visibility-stock-resource-label">
+            <span>Stock WPF resources <small>1 line</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="visibility-stock-resource" aria-describedby="visibility-stock-resource-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="visibility-stock-resource-label"><code id="visibility-stock-resource"><span class="tag">&lt;BooleanToVisibilityConverter</span> x:Key=<span class="value">&quot;BoolToVisibility&quot;</span> <span class="tag">/&gt;</span></code></pre>
+        </figure>
+      </details>
+    </section>
+
+    <section class="example" id="compile-error">
+      <h2>Catch a binding typo at build time</h2>
+      <p>With an <code>EditorModel</code> that implements <code>INotifyPropertyChanged</code>, <code>EditorTtile</code> produces an error at the XAML attribute. Correcting it to <code>EditorTitle</code> lets the same view build.</p>
+        <figure class="panel panel-typed">
+          <figcaption class="panel-header" id="bad-binding-label">
+            <span>View.xaml <small>1 line</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="bad-binding" aria-describedby="bad-binding-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre tabindex="0" aria-labelledby="bad-binding-label"><code id="bad-binding"><span class="tag">&lt;TextBlock</span> Text=<span class="value">&quot;{tx:Bind EditorTtile}&quot;</span> <span class="tag">/&gt;</span></code></pre>
+        </figure>
+      <figure class="terminal" id="compile-output">
+        <figcaption id="compile-output-label">.NET 8 build output</figcaption>
+        <pre tabindex="0" aria-labelledby="compile-output-label"><code><span class="error-code">View.xaml(7,14): error TX0215:</span> Compiled binding: Path &#39;EditorTtile&#39;: &#39;EditorModel&#39; does not contain a definition for &#39;EditorTtile&#39; and no accessible extension method &#39;EditorTtile&#39; accepting a first argument of type &#39;EditorModel&#39; could be found (are you missing a using directive or an assembly reference?) Did you mean &#39;EditorTitle&#39;?</code></pre>
+      </figure>
+      <p class="capture-link"><a href="compile-error.png">View build error capture</a></p>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <a href="xaml.html">More XAML examples</a>
+      <a href="#top">Back to top</a>
+    </div>
+  </footer>
+</body>
+</html>

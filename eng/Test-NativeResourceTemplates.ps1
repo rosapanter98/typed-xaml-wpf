@@ -51,7 +51,7 @@ $protected = @(@($archive,$cached,$config) + @(Get-ChildItem -LiteralPath $fixtu
     Sort-Object -Unique | ForEach-Object { [pscustomobject]@{ Path=$_; SHA256=(Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash } })
 New-Item -ItemType Directory -Path $OutputRoot | Out-Null
 $names = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_CLI_TELEMETRY_OPTOUT')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_CLI_TELEMETRY_OPTOUT')
 $previous = @{}
 foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
 function Run-DotNet([string]$Step,[string[]]$Arguments) {
@@ -67,6 +67,7 @@ try {
     $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $OutputRoot 'plugin-cache'
     $env:NUGET_SCRATCH = Join-Path $OutputRoot 'scratch'
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME = Join-Path $OutputRoot 'cli-home'
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
     New-Item -ItemType Directory -Path $env:TEMP,$env:DOTNET_CLI_HOME | Out-Null
@@ -97,7 +98,7 @@ try {
     if ($runtime -cne "Native resource template smoke: $expectedChecks checks passed.") { throw 'Unexpected runtime check count.' }
     $publication = Read-WxsgPublication (Join-Path $artifacts 'obj/NativeResourceTemplateSmoke/release/wxsg')
     $pages = @($publication.Document.SelectNodes('/NativeOutputs/Page'))
-    $sources = @($publication.Document.SelectNodes('/NativeOutputs/Source'))
+    $sources = @($publication.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]"))
     if ($pages.Count -ne $expectedPages -or $sources.Count -ne $expectedPages -or
         @($sources | ForEach-Object { $_.GetAttribute('Path') } | Sort-Object -Unique).Count -ne $expectedPages) {
         throw 'Unexpected classless dictionary or distinct factory count.'

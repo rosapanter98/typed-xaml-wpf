@@ -10,10 +10,10 @@
     <RootNamespace>Wxsg.NativePackageSmoke</RootNamespace>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
-    <WpfXsgEnabled>true</WpfXsgEnabled>
-    <WpfXsgBackend>Native</WpfXsgBackend>
-    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
-    <WpfXsgValidateBindings>true</WpfXsgValidateBindings>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlBackend>Native</TypedXamlBackend>
+    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
+    <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
     <!-- The tool repository disables analyzers by default; this package consumer requires them. -->
     <RunAnalyzers>true</RunAnalyzers>
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
@@ -21,9 +21,9 @@
   <ItemGroup>
     <PackageReference Include="$(WxsgPackageId)"
                       Version="$(WxsgPackageVersion)" PrivateAssets="all" />
-    <Page Include="SelectedView.xaml" WpfXsgCompile="true" />
-    <Page Include="NativeView.xaml" WpfXsgCompile="false" />
-    <Page Include="Resources.xaml" WpfXsgCompile="true" />
+    <Page Include="SelectedView.xaml" TypedXamlCompile="true" />
+    <Page Include="NativeView.xaml" TypedXamlCompile="false" />
+    <Page Include="Resources.xaml" TypedXamlCompile="true" />
   </ItemGroup>
   <Target Name="RequireWxsgPackageVersion" BeforeTargets="CollectPackageReferences;PrepareForBuild">
     <Error Condition="'$(WxsgPackageVersion)' == ''"

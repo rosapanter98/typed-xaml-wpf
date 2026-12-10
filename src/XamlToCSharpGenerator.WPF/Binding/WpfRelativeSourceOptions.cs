@@ -53,7 +53,7 @@ internal static class WpfRelativeSourceOptions
             }
             if (!conflict) continue;
             valid = false;
-            context.Diagnostics.Add(new DiagnosticInfo("WXSG0202",
+            context.Diagnostics.Add(new DiagnosticInfo("TX0202",
                 "RelativeSource option '" + argument.Name + "' cannot be set for mode '" + mode + "'.",
                 context.Document.FilePath, line, column, true));
         }

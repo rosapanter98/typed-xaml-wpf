@@ -2,19 +2,21 @@
           xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
           xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+          tx:Scope.DataType="local:CollectionDraftModel"
+          ItemsSource="{tx:Bind Rows}"
           ScrollViewer.CanContentScroll="True"
           VirtualizingPanel.VirtualizationMode="Recycling">
   <ListView.View>
     <GridView>
-      <GridViewColumn Header="Equipment" Width="130" x:DataType="local:CollectionDraftRow" DisplayMemberBinding="{tx:Bind Name}" />
-      <GridViewColumn Header="Category" Width="120" x:DataType="local:CollectionDraftRow" DisplayMemberBinding="{tx:Bind Category}">
+      <GridViewColumn Header="Equipment" Width="130" DisplayMemberBinding="{tx:Bind Name}" />
+      <GridViewColumn Header="Category" Width="120" DisplayMemberBinding="{tx:Bind Category}">
         <GridViewColumn.CellTemplate>
           <DataTemplate><TextBlock Text="CellTemplate fallback" /></DataTemplate>
         </GridViewColumn.CellTemplate>
       </GridViewColumn>
       <GridViewColumn Header="Previous equipment" Width="185">
         <GridViewColumn.CellTemplate>
-          <DataTemplate x:DataType="local:CollectionDraftRow">
+          <DataTemplate>
             <TextBlock>
               <TextBlock.Text>
                 <MultiBinding StringFormat="{}{0} after {1}">

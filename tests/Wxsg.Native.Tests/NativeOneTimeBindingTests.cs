@@ -124,10 +124,10 @@ public sealed class NativeOneTimeBindingTests
     private static NativeFixture Prepare(bool classless, string body, string model = "PlainRoot")
     {
         var fixture = NativeTestSchema.Prepare(body, dataType: "local:" + model,
-            declarations: "xmlns:e=\"urn:wxsg\"", extraSource: Models);
+            declarations: "xmlns:e=\"urn:typed-xaml\"", extraSource: Models);
         if (!classless) return fixture;
         var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
-            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:wxsg\" xmlns:e=\"urn:wxsg\">\n"
+            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:typed-xaml\" xmlns:e=\"urn:typed-xaml\">\n"
             + "<DataTemplate x:Key=\"T\" x:DataType=\"local:" + model + "\">\n" + body + "\n</DataTemplate></ResourceDictionary>";
         var input = new XamlFileInput("E:/TestSpace/wxsg/one-time/Rows.xaml", "Resources/Rows.xaml", "Page", text);
         return new(fixture.Compilation, input, fixture.Options, new WpfNativeBindingCompiler().PrepareResourceDictionary(
@@ -150,9 +150,9 @@ public sealed class NativeOneTimeBindingTests
 
     private static void AssertOwnedFailure(NativeFixture fixture, string attribute)
     {
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
-        Assert.Equal("WXSG0215", error.Id);
+        Assert.Equal("TX0215", error.Id);
         Assert.Equal(fixture.Input.FilePath, error.FilePath);
         var lines = fixture.Input.Text.Split('\n');
         int line = Array.FindIndex(lines, text => text.Contains(attribute + "=", StringComparison.Ordinal));

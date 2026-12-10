@@ -147,7 +147,7 @@ function Build-Phase([string]$Name,[ValidateSet('Auto','ForcedIL','BarePath')][s
         '-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false','-p:UseSharedCompilation=false','-nr:false','-m:1',
         "-p:CustomAfterMicrosoftCommonTargets=$captureTargets","-p:WxsgR2RCapturePath=$capture")
     if ($captureStock) { $buildProperties += "-p:WxsgR2RStockCaptureRoot=$stockRoot" }
-    if ($Mode -eq 'ForcedIL') { $buildProperties += '-p:WpfXsgNativeReadyToRun=false' }
+    if ($Mode -eq 'ForcedIL') { $buildProperties += '-p:TypedXamlNativeReadyToRun=false' }
     if ($Mode -eq 'BarePath') {
         # Bypass the SDK CLI forwarder which supplies DOTNET_HOST_PATH; retain the same SDK and artifacts.
         $arguments = @($msbuild,$project,'-t:Build',"-p:ArtifactsPath=$artifacts",'-p:UseArtifactsOutput=true',
@@ -189,7 +189,7 @@ function Build-Phase([string]$Name,[ValidateSet('Auto','ForcedIL','BarePath')][s
     }
     $publication = Read-WxsgPublication (Join-Path $artifacts 'obj/NativePackageSmoke/release/wxsg')
     $outputs = @(Logical-Outputs $publication.Document)
-    if (@($outputs | Where-Object Key -Like 'Page:*').Count -ne 3 -or @($outputs | Where-Object Key -Like 'Source:*').Count -ne 1) {
+    if (@($outputs | Where-Object Key -Like 'Page:*').Count -ne 3 -or $publication.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]").Count -ne 1) {
         throw 'Unexpected package smoke Page/Source membership.'
     }
     $mapped = @(Get-ChildItem -LiteralPath (Join-Path $artifacts 'obj/NativePackageSmoke/release') -Filter '*.g.cs' -File -Recurse |
@@ -248,7 +248,7 @@ New-Item -ItemType Directory -Path $OutputRoot | Out-Null
 $result = [ordered]@{ Passed=$false; VerificationRoot=$VerificationRoot; PackageVersion=$version; PackageSHA256=$packageHash
     PayloadFiles=0; PayloadLayout=$null; Headers=@(); RuntimeClosure=@(); Phases=@(); ProtectedFiles=0; AppBuilt=$false; Failure=$null }
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_CLI_TELEMETRY_OPTOUT','MSBUILDDISABLENODEREUSE')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_CLI_TELEMETRY_OPTOUT','MSBUILDDISABLENODEREUSE')
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) { $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
 Push-Location $repo
@@ -290,6 +290,7 @@ try {
     $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $OutputRoot 'plugin-cache'
     $env:NUGET_SCRATCH = Join-Path $OutputRoot 'scratch'
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME = Join-Path $OutputRoot 'cli-home'; $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
     $env:MSBUILDDISABLENODEREUSE = '1'
     $source = Join-Path $OutputRoot 'source'; $artifacts = Join-Path $OutputRoot 'artifacts'
@@ -301,7 +302,7 @@ try {
     $projectXml.SelectSingleNode('/Project/PropertyGroup/RootNamespace').InnerText = 'NativeReadyToRunProbe'
     $probePage = $projectXml.CreateElement('Page')
     $probePage.SetAttribute('Include','Probe.xaml')
-    $probePage.SetAttribute('WpfXsgCompile','true')
+    $probePage.SetAttribute('TypedXamlCompile','true')
     [void]$projectXml.SelectSingleNode('/Project/ItemGroup[Page]').AppendChild($probePage)
     [IO.File]::WriteAllText($project,$projectXml.OuterXml,[Text.UTF8Encoding]::new($false))
     [IO.File]::WriteAllText((Join-Path $source 'Probe.xaml'),@'
@@ -378,8 +379,8 @@ public partial class Probe : UserControl
     $null = Build-Phase 'auto-repeat' Auto $true $false
     [IO.File]::WriteAllText($view,$original.Replace('Count > 0','Count >= 1'),[Text.UTF8Encoding]::new($false))
     $edited = Build-Phase 'auto-edited' Auto $false $false
-    $originalFactory = @($auto.Outputs | Where-Object Key -Like 'Source:*')[0].SHA256
-    if (@($edited.Outputs | Where-Object Key -Like 'Source:*')[0].SHA256 -ceq $originalFactory) { throw 'The equivalent expression edit did not change its factory.' }
+    $originalFactory = @($auto.Outputs | Where-Object { $_.Key -like 'Source:*' -and $_.Attributes -cnotcontains 'Kind=BindingSupport' })[0].SHA256
+    if (@($edited.Outputs | Where-Object { $_.Key -like 'Source:*' -and $_.Attributes -cnotcontains 'Kind=BindingSupport' })[0].SHA256 -ceq $originalFactory) { throw 'The equivalent expression edit did not change its factory.' }
     $ilEdited = Build-Phase 'il-edited' ForcedIL $false $true
     Assert-Same $edited.Outputs $ilEdited.Outputs 'IL and R2R changed prepared bytes, metadata or source maps for the edited expression.'
     $null = Build-Phase 'il-repeat' ForcedIL $true $false

@@ -1,7 +1,9 @@
 using System.Windows.Data;
 using System.Windows.Markup;
 
-[assembly: XmlnsDefinition("urn:wxsg", "EquipmentCheckout.Verification.DesignPrototype")]
+#if CHECKOUT_TYPED_XAML_0_1
+[assembly: XmlnsDefinition(EquipmentCheckout.CheckoutXamlNamespaces.TypedUri, "EquipmentCheckout.Verification.DesignPrototype")]
+#endif
 
 namespace EquipmentCheckout.Verification.DesignPrototype;
 

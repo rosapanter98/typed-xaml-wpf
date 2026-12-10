@@ -1,7 +1,7 @@
 <UserControl x:Class="EquipmentCheckout.Verification.CompiledMultiProbe"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:EquipmentCheckout.Verification" xmlns:tx="urn:wxsg" x:DataType="local:MultiDraft">
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification" x:DataType="local:MultiDraft">
   <UserControl.Resources>
     <local:CheckoutSummaryConverter x:Key="SummaryConverter" />
   </UserControl.Resources>

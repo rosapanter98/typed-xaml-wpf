@@ -94,6 +94,10 @@ public sealed class NativeTwoWayBindingTests
                 [System.Obsolete("Do not bind this retired value.", error: false)]
                 public RetiredCaptureValue RetiredSetterOnly { set { } }
                 public int ReadOnly => Count;
+                public bool Flag { get; set; }
+                public bool ReadOnlyFlag => Flag;
+                public System.DateTime? DueDate { get; set; }
+                public System.DateTime? ReadOnlyDueDate => DueDate;
                 public int PrivateSet { get; private set; }
                 public int ImportedCount
                 {
@@ -199,7 +203,7 @@ public sealed class NativeTwoWayBindingTests
     public void Setter_only_properties_still_require_a_getter_when_the_path_reads_them(string path, string mode)
     {
         var fixture = Prepare("<TextBox Text=\"{wx:Bind " + path + ", Mode=" + mode + "}\" />");
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
     }
 
     [Theory]
@@ -234,7 +238,7 @@ public sealed class NativeTwoWayBindingTests
                 </Style>
             </UserControl.Resources>
             """);
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Message.Contains(
             "Mode=OneWayToSource requires a direct dependency-property binding", StringComparison.Ordinal));
     }
@@ -268,6 +272,46 @@ public sealed class NativeTwoWayBindingTests
 
         var error = AssertBindingFailure(fixture);
         Assert.Contains(message, error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("TextBox", "Text", "Child.ReadOnly", "")]
+    [InlineData("TextBox", "Text", "Child.PrivateSet", ", Mode=Default")]
+    [InlineData("TextBox", "Text", "Child.InitOnly", ", Mode=Default")]
+    [InlineData("TabControl", "SelectedIndex", "Child.ReadOnly", "")]
+    [InlineData("TabControl", "SelectedItem", "Child.ReadOnly", "")]
+    [InlineData("TabControl", "SelectedValue", "Child.ReadOnly", "")]
+    [InlineData("DataGrid", "SelectedIndex", "Child.ReadOnly", "")]
+    [InlineData("DataGrid", "SelectedItem", "Child.ReadOnly", "")]
+    [InlineData("DataGrid", "SelectedValue", "Child.ReadOnly", "")]
+    [InlineData("Calendar", "SelectedDate", "Child.ReadOnlyDueDate", ", Mode=Default")]
+    [InlineData("Expander", "IsExpanded", "Child.ReadOnlyFlag", "")]
+    [InlineData("TreeViewItem", "IsSelected", "Child.ReadOnlyFlag", ", Mode=Default")]
+    [InlineData("ScrollBar", "Value", "Child.ReadOnly", "")]
+    public void A_stock_two_way_default_requires_a_writable_leaf(string control, string property, string path, string mode)
+    {
+        var fixture = Prepare($"<{control} {property}=\"{{wx:Bind {path}{mode}}}\" />");
+
+        var error = AssertBindingFailure(fixture, property);
+        Assert.Contains("public, non-init setter", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Use Mode=OneWay to display the value", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("TextBox", "Text", "Child.ReadOnly")]
+    [InlineData("TabControl", "SelectedIndex", "Child.ReadOnly")]
+    [InlineData("DataGrid", "SelectedItem", "Child.ReadOnly")]
+    [InlineData("Calendar", "SelectedDate", "Child.ReadOnlyDueDate")]
+    [InlineData("Expander", "IsExpanded", "Child.ReadOnlyFlag")]
+    [InlineData("TreeViewItem", "IsSelected", "Child.ReadOnlyFlag")]
+    [InlineData("ScrollBar", "Value", "Child.ReadOnly")]
+    public void OneWay_allows_a_read_only_leaf_on_a_stock_editable_target(string control, string property, string path)
+    {
+        var fixture = Prepare($"<{control} {property}=\"{{wx:Bind {path}, Mode=OneWay}}\" />");
+
+        fixture.AssertSuccess(1);
+        Assert.Contains("BindingMode.OneWay", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("__WXSG_WritableProperty", fixture.Result.GeneratedSource, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -439,7 +483,7 @@ public sealed class NativeTwoWayBindingTests
             </TextBox>
             """);
 
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Message.Contains(message, StringComparison.Ordinal));
     }
 
@@ -475,7 +519,7 @@ public sealed class NativeTwoWayBindingTests
             </TextBox>
             """);
 
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Message.Contains(
             "Delay requires a nonnegative 32-bit integer", StringComparison.Ordinal));
     }
@@ -484,6 +528,7 @@ public sealed class NativeTwoWayBindingTests
     [InlineData("UpdateSourceTrigger='Explicit'", "Set LostFocus or Explicit")]
     [InlineData("UpdateSourceTrigger='LostFocus'", "Set LostFocus or Explicit")]
     [InlineData("Delay='300'", "Set Delay")]
+    [InlineData("Debounce='300'", "Set Delay")]
     public void MultiBinding_children_require_parent_for_explicit_lost_focus_or_delay(string option, string message)
     {
         var fixture = Prepare($"""
@@ -496,7 +541,7 @@ public sealed class NativeTwoWayBindingTests
             </TextBox>
             """);
 
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Message.Contains(
             message + " on the parent MultiBinding", StringComparison.Ordinal));
     }
@@ -511,15 +556,15 @@ public sealed class NativeTwoWayBindingTests
                 </Style>
             </UserControl.Resources>
             """);
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Message.Contains(
             "Mode=Default requires a direct dependency-property binding", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void Read_only_factories_do_not_emit_a_write_helper()
+    public void Explicit_one_way_factories_do_not_emit_a_write_helper()
     {
-        var fixture = Prepare("<TextBlock Text=\"{wx:Bind Child.Count}\" />");
+        var fixture = Prepare("<TextBlock Text=\"{wx:Bind Child.Count, Mode=OneWay}\" />");
 
         fixture.AssertSuccess(1);
         Assert.DoesNotContain("__WXSG_WritableProperty", fixture.Result.GeneratedSource, StringComparison.Ordinal);
@@ -537,6 +582,46 @@ public sealed class NativeTwoWayBindingTests
         fixture.AssertSuccess(1);
         Assert.Contains("NotifyOnSourceUpdated = false", fixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.Contains("NotifyOnTargetUpdated = true", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Mode=TwoWay, Debounce=0", 0)]
+    [InlineData("Debounce=250", 250)]
+    [InlineData("Mode=TwoWay, Debounce=125, UpdateSourceTrigger=PropertyChanged", 125)]
+    [InlineData("Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Debounce=125", 125)]
+    public void Debounce_emits_a_single_Wpf_delay_and_property_changed_trigger(string options, int milliseconds)
+    {
+        var fixture = Prepare($$"""
+            <TextBox Text="{wx:Bind Child.Count, {{options}}}" />
+            """);
+
+        fixture.AssertSuccess(1);
+        var source = fixture.Result.GeneratedSource;
+        const string trigger = "UpdateSourceTrigger = global::System.Windows.Data.UpdateSourceTrigger.PropertyChanged";
+        var index = source.IndexOf(trigger, StringComparison.Ordinal);
+        Assert.True(index >= 0);
+        Assert.Equal(index, source.LastIndexOf(trigger, StringComparison.Ordinal));
+        Assert.Contains($"Delay = {milliseconds}", source, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Mode=TwoWay, Debounce=-1", "Debounce")]
+    [InlineData("Mode=TwoWay, Debounce=2147483648", "Debounce")]
+    [InlineData("Mode=TwoWay, Debounce=1.5", "Debounce")]
+    [InlineData("Mode=TwoWay, Debounce=250, Delay=250", "Delay")]
+    [InlineData("Mode=TwoWay, Delay=250, Debounce=250", "Delay")]
+    [InlineData("Mode=TwoWay, Debounce=250, UpdateSourceTrigger=LostFocus", "UpdateSourceTrigger")]
+    [InlineData("Mode=TwoWay, UpdateSourceTrigger=Explicit, Debounce=250", "UpdateSourceTrigger")]
+    [InlineData("Mode=TwoWay, Debounce=250, Debounce=300", "Repeated options")]
+    [InlineData("Mode=OneWay, Debounce=250", "Debounce")]
+    public void Debounce_diagnoses_invalid_or_conflicting_options(string options, string message)
+    {
+        var fixture = Prepare($$"""
+            <TextBox Text="{wx:Bind Child.Count, {{options}}}" />
+            """);
+
+        fixture.AssertFailure("TX0215");
+        Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Message.Contains(message, StringComparison.Ordinal));
     }
 
     [Theory]
@@ -621,7 +706,7 @@ public sealed class NativeTwoWayBindingTests
     {
         var fixture = Prepare("<TextBlock local:" + member + "=\"{wx:Bind Child.Count, Mode=TwoWay}\" />");
 
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.IsError &&
             diagnostic.Message.Contains("writable dependency property", StringComparison.Ordinal));
     }
@@ -634,23 +719,166 @@ public sealed class NativeTwoWayBindingTests
     {
         var fixture = Prepare(markup);
 
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
         Assert.Equal(fixture.Input.FilePath, error.FilePath);
         Assert.Equal(2, error.Line);
         Assert.Contains("writable dependency property", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("TextBox", "Text")]
+    [InlineData("CheckBox", "IsChecked")]
+    [InlineData("RadioButton", "IsChecked")]
+    [InlineData("Primitives.ToggleButton", "IsChecked")]
+    [InlineData("ComboBox", "SelectedItem")]
+    [InlineData("ListView", "SelectedValue")]
+    [InlineData("ListBox", "SelectedIndex")]
+    [InlineData("TabControl", "SelectedIndex")]
+    [InlineData("TabControl", "SelectedItem")]
+    [InlineData("TabControl", "SelectedValue")]
+    [InlineData("DataGrid", "SelectedIndex")]
+    [InlineData("DataGrid", "SelectedItem")]
+    [InlineData("DataGrid", "SelectedValue")]
+    [InlineData("ComboBox", "Text")]
+    [InlineData("Slider", "Value")]
+    [InlineData("Primitives.ScrollBar", "Value")]
+    [InlineData("Expander", "IsExpanded")]
+    [InlineData("TreeViewItem", "IsSelected")]
+    [InlineData("DatePicker", "SelectedDate")]
+    [InlineData("Calendar", "SelectedDate")]
+    public void Omitted_mode_follows_native_metadata_on_stock_editable_targets(string control, string property)
+    {
+        var targetType = typeof(System.Windows.Controls.TextBox).Assembly.GetType(
+            "System.Windows.Controls." + control, throwOnError: true)!;
+        System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(targetType.TypeHandle);
+        var field = targetType.GetField(property + "Property",
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.FlattenHierarchy);
+        var dependencyProperty = Assert.IsType<System.Windows.DependencyProperty>(field?.GetValue(null));
+        var metadata = Assert.IsType<System.Windows.FrameworkPropertyMetadata>(dependencyProperty.GetMetadata(targetType));
+        Assert.True(metadata.BindsTwoWayByDefault);
+        var controlName = control.Split('.')[^1];
+        var path = property switch
+        {
+            "SelectedDate" => "Child.DueDate",
+            "IsSelected" or "IsExpanded" => "Child.Flag",
+            _ => "Child.Count"
+        };
+        var fixture = Prepare($"<{controlName} {property}=\"{{wx:Bind {path}}}\" />");
+
+        fixture.AssertSuccess(1);
+        Assert.Empty(fixture.Result.Diagnostics);
+        Assert.Contains("BindingMode.Default", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("__WXSG_WritableProperty<global::NativePrepareFixture.WriteLeaf", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("""<TextBox Text="{wx:Bind Child.Count, Mode=OneWay}" />""")]
+    [InlineData("""<TextBox Text="{wx:Bind Child.Count, Mode=Default}" />""")]
+    [InlineData("""<TextBox Text="{wx:Bind Child.Count, Mode=TwoWay}" />""")]
+    [InlineData("""<TextBlock Text="{wx:Bind Child.Count}" />""")]
+    public void Explicit_modes_and_an_omitted_display_mode_compile_cleanly(string markup)
+    {
+        var fixture = Prepare(markup);
+
+        fixture.AssertSuccess(1);
+        Assert.Empty(fixture.Result.Diagnostics);
+    }
+
+    [Fact]
+    public void An_application_control_can_share_a_stock_control_name()
+    {
+        const string customControl = """
+            namespace System.Windows.Controls
+            {
+                public sealed class DatePicker : TextBlock
+                {
+                    public static readonly DependencyProperty SelectedDateProperty =
+                        DependencyProperty.Register(nameof(SelectedDate), typeof(int), typeof(DatePicker),
+                            new FrameworkPropertyMetadata(0));
+
+                    public int SelectedDate
+                    {
+                        get => (int)GetValue(SelectedDateProperty);
+                        set => SetValue(SelectedDateProperty, value);
+                    }
+                }
+            }
+            """;
+        var fixture = NativeTestSchema.Prepare(
+            """<app:DatePicker xmlns:app="clr-namespace:System.Windows.Controls" SelectedDate="{wx:Bind Child.ReadOnly}" />""",
+            dataType: "local:WriteRoot", extraSource: Models + customControl);
+
+        fixture.AssertSuccess(1);
+        Assert.Empty(fixture.Result.Diagnostics);
+    }
+
+    [Fact]
+    public void Default_leaves_custom_target_metadata_to_wpf()
+    {
+        const string customControl = """
+            namespace NativePrepareFixture
+            {
+                public sealed class DisplayEditor : System.Windows.Controls.TextBox
+                {
+                    static DisplayEditor() => TextProperty.OverrideMetadata(typeof(DisplayEditor), new DisplayMetadata());
+
+                    private sealed class DisplayMetadata : System.Windows.FrameworkPropertyMetadata
+                    {
+                        protected override void Merge(System.Windows.PropertyMetadata baseMetadata,
+                            System.Windows.DependencyProperty property)
+                        {
+                            base.Merge(baseMetadata, property);
+                            BindsTwoWayByDefault = false;
+                        }
+                    }
+                }
+            }
+            """;
+        var fixture = NativeTestSchema.Prepare(
+            """<local:DisplayEditor Text="{wx:Bind Child.ReadOnly}" />""",
+            dataType: "local:WriteRoot", extraSource: Models + customControl);
+
+        fixture.AssertSuccess(1);
+        Assert.Contains("BindingMode.Default", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("__WXSG_WritableProperty", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_custom_attached_text_property_does_not_use_the_stock_textbox_default()
+    {
+        const string attachedOwner = """
+            namespace NativePrepareFixture
+            {
+                public static class DisplayText
+                {
+                    public static readonly System.Windows.DependencyProperty TextProperty =
+                        System.Windows.DependencyProperty.RegisterAttached("Text", typeof(int), typeof(DisplayText),
+                            new System.Windows.FrameworkPropertyMetadata(0));
+                    public static int GetText(System.Windows.DependencyObject owner) => (int)owner.GetValue(TextProperty);
+                    public static void SetText(System.Windows.DependencyObject owner, int value) => owner.SetValue(TextProperty, value);
+                }
+            }
+            """;
+        var fixture = NativeTestSchema.Prepare(
+            """<TextBox local:DisplayText.Text="{wx:Bind Child.ReadOnly}" />""",
+            dataType: "local:WriteRoot", extraSource: Models + attachedOwner);
+
+        fixture.AssertSuccess(1);
+        Assert.Contains("BindingMode.Default", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("__WXSG_WritableProperty", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
     private static NativeFixture Prepare(string markup, string sourceType = "WriteRoot")
         => NativeTestSchema.Prepare(markup, dataType: "local:" + sourceType, extraSource: Models);
 
-    private static XamlToCSharpGenerator.Core.Models.DiagnosticInfo AssertBindingFailure(NativeFixture fixture)
+    private static XamlToCSharpGenerator.Core.Models.DiagnosticInfo AssertBindingFailure(NativeFixture fixture, string property = "Text")
     {
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
         Assert.Equal(fixture.Input.FilePath, error.FilePath);
         Assert.Equal(2, error.Line);
-        Assert.Equal(fixture.Input.Text.Split('\n')[1].IndexOf("Text=", StringComparison.Ordinal) + 1, error.Column);
+        Assert.Equal(fixture.Input.Text.Split('\n')[1].IndexOf(property + "=", StringComparison.Ordinal) + 1, error.Column);
         return error;
     }
 }

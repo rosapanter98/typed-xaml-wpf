@@ -24,13 +24,13 @@ internal static class CheckoutGridViewSmoke
         Exercise(new StockCheckoutGridView(), expectedParameters: 0);
         Console.WriteLine("stock: GridView display bindings passed changes, scrolling and item source replacement.");
         Exercise(new CompiledCheckoutGridView(), expectedParameters: 1);
-        Console.WriteLine("compiled: GridView display bindings passed changes, scrolling and item source replacement.");
+        Console.WriteLine("compiled: Inferred GridView display bindings passed changes, scrolling and item source replacement.");
 
         var stockNeighbors = ExerciseNeighbors(new StockCheckoutGridView(), expectedParameters: 0);
         var compiledNeighbors = ExerciseNeighbors(new CompiledCheckoutGridView(), expectedParameters: 1);
         Require(stockNeighbors.SequenceEqual(compiledNeighbors),
             "Stock and compiled pages must produce the same neighboring-row values.");
-        Console.WriteLine("stock and compiled: PreviousData matched through live sorting, regrouping, removal and view replacement.");
+        Console.WriteLine("stock and compiled: PreviousData in an inferred GridView cell template matched through live sorting, regrouping, removal and view replacement.");
     }
 
     private static void Exercise(ListView list, int expectedParameters)
@@ -42,9 +42,13 @@ internal static class CheckoutGridViewSmoke
 
         ObservableCollection<CollectionDraftRow> rows = new(Enumerable.Range(1, 80)
             .Select(i => new CollectionDraftRow($"Tool {i}") { Category = $"Bay {i}" }));
-        list.ItemsSource = rows;
+        var model = new CollectionDraftModel { Rows = rows };
+        list.DataContext = model;
         using var host = new HeadlessWindow(list, 300, 230);
         Show(list, rows[0], "Tool 1", "Bay 1");
+        Require(ReferenceEquals(list.ItemsSource, rows) &&
+            BindingOperations.GetBinding(list, ItemsControl.ItemsSourceProperty)?.Path.PathParameters.Count == expectedParameters,
+            "The authored ItemsSource binding must supply the initial rows.");
         rows[0].Category = "Repairs";
         Show(list, rows[0], "Tool 1", "Repairs");
         Show(list, rows[72], "Tool 73", "Bay 73");
@@ -55,9 +59,10 @@ internal static class CheckoutGridViewSmoke
         Show(list, rows[0], "Repaired tool", "Repairs");
 
         var replacement = new CollectionDraftRow("Winch") { Category = "Deck" };
-        list.ItemsSource = new[] { replacement };
+        model.Rows = [replacement];
         rows[0].Category = "Retired";
         Show(list, replacement, "Winch", "Deck");
+        Require(ReferenceEquals(list.ItemsSource, model.Rows), "The ItemsSource binding did not follow the replacement rows.");
         replacement.Name = "Spare winch";
         Show(list, replacement, "Spare winch", "Deck");
     }

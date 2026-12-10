@@ -1,0 +1,145 @@
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace TypedXaml.Wpf.Tool;
+
+internal static partial class Program
+{
+    private static async Task EjectAsync(string project, string scratch, bool apply, CancellationToken token)
+    {
+        var root = Path.GetDirectoryName(project)!;
+        var authoredProject = ReadSourceDocument(project);
+        var stockProject = RemovePackageReference(project, authoredProject.Text);
+        var graph = new ProjectHookChecks(project);
+        await graph.CheckGraphAsync(token);
+        var authored = graph.KnownSources.Where(source => PathEquals(project, source.Project))
+            .Select(source => source.File).Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(file => file, ReadSourceDocument, StringComparer.OrdinalIgnoreCase);
+        if (authored.Count == 0)
+            throw new InvalidOperationException("The project has no evaluated WPF Page or ApplicationDefinition items.");
+
+        using var run = new ToolRun(scratch);
+        if (new[] { project, run.Workspace }.Any(path => path.Contains(';') || path.Contains(',')))
+            throw new InvalidOperationException("Choose project and scratch paths without commas or semicolons.");
+        var typedBuild = Path.Combine(run.Workspace, "typed-build");
+        var targets = Path.Combine(run.Workspace, "Eject.targets");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Eject.targets"), targets);
+        Console.WriteLine("Building the Native project to export its prepared WPF inputs.");
+        await BuildEjectionProjectAsync(project, typedBuild,
+            [$"-p:CustomAfterMicrosoftCommonTargets={targets}", $"-p:TypedXamlEjectProject={project}"],
+            "The Native build failed. No ejection edits were written.", token);
+
+        var exports = ReadEjectionExports(Path.Combine(run.Workspace, "eject-reports"), typedBuild, project);
+        var frameworks = graph.EvaluatedFrameworks(project).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!frameworks.SetEquals(exports.Select(export => export.Framework)))
+            throw new InvalidOperationException("The Native export did not cover all evaluated target frameworks.");
+
+        var plans = exports.Select(ReadPlan).ToArray();
+        var plan = plans[0];
+        if (plans.Skip(1).Any(variant => variant.Count != plan.Count ||
+            variant.Any(entry => !plan.TryGetValue(entry.Key, out var selected) ||
+                !selected.Updated.AsSpan().SequenceEqual(entry.Value.Updated))))
+            throw new InvalidOperationException("Target frameworks produced different WPF outputs. Eject requires identical output across the project's frameworks.");
+
+        var projectEdit = new PreparedMigration(project, authoredProject.Bytes, authoredProject.Encode(stockProject));
+        CheckCurrent(projectEdit);
+        var migrations = plan.Values.OrderBy(change => change.File, StringComparer.OrdinalIgnoreCase).Append(projectEdit).ToArray();
+        foreach (var edit in migrations)
+            Console.WriteLine($"{(edit.Original is null ? "Add" : "Update")} {Path.GetRelativePath(root, edit.File)}");
+        if (!apply)
+        {
+            Console.WriteLine("Use eject --apply to write and verify these package-free WPF sources.");
+            return;
+        }
+
+        await ApplyMigrationsAsync(migrations, token, async verificationToken =>
+        {
+            var stockBuild = Path.Combine(run.Workspace, "stock-build");
+            Console.WriteLine("Building the ejected project with the standard WPF targets.");
+            await BuildEjectionProjectAsync(project, stockBuild, [],
+                "The package-free WPF build failed. Reverting the ejection edits.", verificationToken);
+            VerifyPackageWasRemoved(stockBuild, project);
+            verificationToken.ThrowIfCancellationRequested();
+            run.Dispose();
+        });
+
+        Console.WriteLine("Ejected the project and verified its package-free WPF build.");
+
+        Dictionary<string, PreparedMigration> ReadPlan(EjectionExport export)
+        {
+            var changes = new Dictionary<string, PreparedMigration>(StringComparer.OrdinalIgnoreCase);
+            foreach (var page in export.Pages)
+            {
+                token.ThrowIfCancellationRequested();
+                var relative = Path.GetRelativePath(root, page.OriginalPath);
+                if (Path.IsPathRooted(relative) || relative.StartsWith(@"..\", StringComparison.Ordinal) || relative == "..")
+                    throw new InvalidOperationException($"The Native page {page.OriginalPath} is linked from outside the project directory.");
+                if (graph.KnownSources.Any(source => PathEquals(source.File, page.OriginalPath) && !PathEquals(source.Project, project)))
+                    throw new InvalidOperationException($"The Native page {page.OriginalPath} is shared with a referenced project.");
+                if (!authored.TryGetValue(page.OriginalPath, out var original))
+                    throw new InvalidDataException($"The Native page {page.OriginalPath} was not in the evaluated project before the build.");
+                var prepared = ReadSourceDocument(page.PreparedPath);
+                if (!page.Provenance.MatchesSnapshots(original.Text, prepared.Text))
+                    throw new InvalidDataException($"Native compiled a different XAML snapshot for {page.OriginalPath}. Run eject again.");
+                var stockMarkup = PreserveRootDesignHints(original.Text, prepared.Text);
+                var edit = new PreparedMigration(page.OriginalPath, original.Bytes, original.Encode(stockMarkup));
+                CheckCurrent(edit);
+                if (!edit.Updated.AsSpan().SequenceEqual(original.Bytes) && !changes.TryAdd(edit.File, edit))
+                    throw new InvalidDataException($"Native export listed {page.OriginalPath} more than once.");
+            }
+
+            foreach (var generated in export.Sources)
+            {
+                token.ThrowIfCancellationRequested();
+                var destination = Path.Combine(root, "TypedXaml.Ejected." + Path.GetFileName(generated));
+                var output = new PreparedMigration(destination, null, ReadSourceDocument(generated).Bytes);
+                CheckCurrent(output);
+                if (!changes.TryAdd(destination, output))
+                    throw new InvalidDataException($"Native export produced multiple sources named {Path.GetFileName(destination)}.");
+            }
+
+            return changes;
+        }
+    }
+
+    private static async Task BuildEjectionProjectAsync(string project, string artifacts, IReadOnlyList<string> options,
+        string failure, CancellationToken token)
+    {
+        var start = CreateSdkStart(project);
+        foreach (var argument in new[] { "build", project, "--artifacts-path", artifacts, "--disable-build-servers", "-nr:false", "--verbosity", "quiet" })
+            start.ArgumentList.Add(argument);
+        foreach (var option in options)
+            start.ArgumentList.Add(option);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the .NET SDK.");
+        await WaitForSdkAsync(process, token);
+        if (process.ExitCode != 0) throw new InvalidOperationException(failure);
+    }
+
+    private static void VerifyPackageWasRemoved(string artifacts, string project)
+    {
+        var foundAssets = false;
+        var search = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+        foreach (var path in Directory.EnumerateFiles(Path.Combine(artifacts, "obj"), "project.assets.json", search))
+        {
+            using var stream = File.OpenRead(path);
+            using var assets = JsonDocument.Parse(stream);
+            var root = assets.RootElement;
+            if (!root.TryGetProperty("project", out var owner) || owner.ValueKind != JsonValueKind.Object ||
+                !owner.TryGetProperty("restore", out var restore) || restore.ValueKind != JsonValueKind.Object ||
+                !restore.TryGetProperty("projectPath", out var projectPath) || projectPath.ValueKind != JsonValueKind.String)
+                throw new InvalidDataException($"The stock SDK returned invalid project assets in {path}.");
+            if (!PathEquals(projectPath.GetString()!, project)) continue;
+            if (!root.TryGetProperty("libraries", out var libraries) || libraries.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException($"The stock SDK returned no resolved libraries in {path}.");
+            foundAssets = true;
+            if (libraries.EnumerateObject().Any(library =>
+                library.Name.StartsWith("TypedXaml.Wpf/", StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("The ejected project still restores TypedXaml.Wpf, possibly through an imported package reference.");
+        }
+        if (!foundAssets)
+            throw new InvalidDataException("Could not verify the ejected project's NuGet assets.");
+    }
+
+    private static bool PathEquals(string left, string right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+}

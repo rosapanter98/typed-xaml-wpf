@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 using XamlToCSharpGenerator.Core.Abstractions;
+using XamlToCSharpGenerator.Core.Configuration;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Framework.Abstractions;
 using XamlToCSharpGenerator.WPF.Binding;
@@ -30,13 +33,17 @@ namespace XamlToCSharpGenerator.WPF.Framework;
 /// assembly level. Type-to-namespace mappings are discovered at bind time via
 /// <c>System.Windows.Markup.XmlnsDefinitionAttribute</c>.
 /// </summary>
-public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilationAugmenter, IXamlFrameworkDiagnosticProvider
+public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilationAugmenter, IXamlFrameworkDiagnosticProvider,
+    IXamlFrameworkConfigurationOptionsProvider, IXamlFrameworkDiagnosticPresentation
 {
     private const string AvaloniaImplicitDefaultXmlns =
         "https://github.com/avaloniaui";
 
     private const string WpfXmlnsPrefixAttributeMetadataName =
         "System.Windows.Markup.XmlnsPrefixAttribute";
+
+    // Preparation and design-time passes can share the same immutable compilation across many views.
+    private static readonly ConditionalWeakTable<Compilation, Lazy<ImmutableDictionary<string, string>>> AssemblyPrefixes = new();
 
     private static readonly IXamlFrameworkBuildContract BuildContractInstance =
         WpfFrameworkBuildContract.Instance;
@@ -60,8 +67,7 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
     /// project's own packages load. Owned by the profile so the list belongs to the framework
     /// rather than to a single server's source.
     /// </summary>
-    public ImmutableArray<string> Tier1SeedClrNamespaces { get; } =
-    [
+    public ImmutableArray<string> Tier1SeedClrNamespaces { get; } = ImmutableArray.Create(
         "System.Windows",
         "System.Windows.Controls",
         "System.Windows.Controls.Primitives",
@@ -70,8 +76,7 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
         "System.Windows.Input",
         "System.Windows.Media",
         "System.Windows.Navigation",
-        "System.Windows.Shapes"
-    ];
+        "System.Windows.Shapes");
 
     private readonly string _profileId;
     private readonly IXamlFrameworkEmitter _emitter;
@@ -86,6 +91,15 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
 
     /// <inheritdoc />
     public DiagnosticDescriptor? GetDiagnosticDescriptor(string diagnosticId) => WpfDiagnosticCatalog.GetDescriptor(diagnosticId);
+
+    DiagnosticDescriptor IXamlFrameworkDiagnosticPresentation.MapDiagnosticDescriptor(DiagnosticDescriptor descriptor) =>
+        WpfDiagnosticCatalog.MapDiagnosticDescriptor(descriptor);
+
+    string IXamlFrameworkDiagnosticPresentation.MapConfigurationMessage(XamlSourceGenConfigurationIssue issue) =>
+        WpfDiagnosticCatalog.MapConfigurationMessage(issue);
+
+    AnalyzerConfigOptions IXamlFrameworkConfigurationOptionsProvider.MapGlobalOptions(AnalyzerConfigOptions options) =>
+        new WpfAnalyzerConfigOptions(options);
 
     public IXamlFrameworkBuildContract BuildContract => BuildContractInstance;
 
@@ -109,7 +123,9 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
 
     /// <summary>Reads Native compiler annotations along with ordinary WPF document features.</summary>
     public ImmutableArray<IXamlDocumentEnricher> CreateNativeDocumentEnrichers() =>
-        CreateDocumentEnrichers().Insert(0, WpfNativeTypeScopeEnricher.Instance);
+        ImmutableArray.Create<IXamlDocumentEnricher>(
+            WpfNativeTypeScopeEnricher.Instance,
+            WpfDocumentFeatureEnricher.NativeInstance);
 
     /// <summary>
     /// MAUI-style "simpler XAML" support for WXSG:
@@ -125,30 +141,9 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
         Compilation compilation,
         GeneratorOptions options)
     {
-        var globalPrefixes = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
+        var globalPrefixes = AssemblyPrefixes.GetValue(compilation, static key =>
+            new Lazy<ImmutableDictionary<string, string>>(() => ReadAssemblyPrefixes(key))).Value.ToBuilder();
         var allowImplicitXmlns = true;
-
-        foreach (var assembly in EnumerateAssemblies(compilation))
-        {
-            foreach (var attribute in assembly.GetAttributes())
-            {
-                if (!IsXmlnsPrefixAttribute(attribute))
-                {
-                    continue;
-                }
-
-                if (attribute.ConstructorArguments.Length < 2 ||
-                    attribute.ConstructorArguments[0].Value is not string xmlNamespace ||
-                    attribute.ConstructorArguments[1].Value is not string prefix ||
-                    string.IsNullOrWhiteSpace(prefix) ||
-                    string.IsNullOrWhiteSpace(xmlNamespace))
-                {
-                    continue;
-                }
-
-                globalPrefixes[prefix.Trim()] = xmlNamespace.Trim();
-            }
-        }
 
         foreach (var entry in ParseGlobalXmlnsPrefixesProperty(options.GlobalXmlnsPrefixes))
         {
@@ -181,6 +176,35 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
             globalPrefixes.ToImmutable(),
             allowImplicitXmlns,
             implicitDefaultXmlns);
+    }
+
+    private static ImmutableDictionary<string, string> ReadAssemblyPrefixes(Compilation compilation)
+    {
+        var globalPrefixes = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
+
+        foreach (var assembly in EnumerateAssemblies(compilation))
+        {
+            foreach (var attribute in assembly.GetAttributes())
+            {
+                if (!IsXmlnsPrefixAttribute(attribute))
+                {
+                    continue;
+                }
+
+                if (attribute.ConstructorArguments.Length < 2 ||
+                    attribute.ConstructorArguments[0].Value is not string xmlNamespace ||
+                    attribute.ConstructorArguments[1].Value is not string prefix ||
+                    string.IsNullOrWhiteSpace(prefix) ||
+                    string.IsNullOrWhiteSpace(xmlNamespace))
+                {
+                    continue;
+                }
+
+                globalPrefixes[prefix.Trim()] = xmlNamespace.Trim();
+            }
+        }
+
+        return globalPrefixes.ToImmutable();
     }
 
     private static void AddImplicitPrefix(

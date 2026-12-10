@@ -1,0 +1,240 @@
+using System;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
+using System.Text;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Threading;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Emit;
+using Microsoft.CodeAnalysis.Text;
+using Xunit;
+
+namespace Wxsg.Native.Tests;
+
+[CollectionDefinition("Compiled binding trace", DisableParallelization = true)]
+public sealed class CompiledBindingTraceCollection { }
+
+[Collection("Compiled binding trace")]
+public sealed class NativeCompiledBindingRuntimeTests
+{
+    private const string Models = """
+        namespace NativePrepareFixture
+        {
+            public sealed class RuntimeSource : System.ComponentModel.INotifyPropertyChanged
+            {
+                public System.Collections.ObjectModel.ObservableCollection<string> Items { get; } = new();
+                public string Cancelled => throw new System.OperationCanceledException();
+                public string Value
+                {
+                    get => "initial";
+                    set => throw new System.ArgumentOutOfRangeException(nameof(value));
+                }
+                private int asyncReads;
+                private string? asyncResult;
+                public string AsyncValue
+                {
+                    get
+                    {
+                        System.Threading.Interlocked.Increment(ref asyncReads);
+                        return System.Threading.Volatile.Read(ref asyncResult)
+                            ?? throw new System.InvalidOperationException("Async value is unavailable.");
+                    }
+                }
+                public int AsyncReads => System.Threading.Volatile.Read(ref asyncReads);
+                public string? AsyncResult
+                {
+                    set
+                    {
+                        System.Threading.Volatile.Write(ref asyncResult, value);
+                        PropertyChanged?.Invoke(this, new(nameof(AsyncValue)));
+                    }
+                }
+                public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+            }
+        }
+        """;
+
+    [Fact]
+    public void An_unavailable_index_traces_its_authored_location_and_uses_WPF_fallback()
+    {
+        var fixture = Prepare("{wx:Bind Items[0], Mode=OneWay, FallbackValue=Unavailable}");
+        var (model, binding) = CreateBinding(fixture);
+        InSta(() =>
+        {
+            var target = new TextBlock { DataContext = model };
+            // The first binding can recreate WPF's data binding trace source.
+            var expression = BindingOperations.SetBinding(target, TextBlock.TextProperty, binding);
+            using var trace = new StringWriter();
+            using var listener = new TextWriterTraceListener(trace);
+            var source = PresentationTraceSources.DataBindingSource;
+            var level = source.Switch.Level;
+            source.Listeners.Add(listener);
+            source.Switch.Level = SourceLevels.Warning;
+            try
+            {
+                expression.UpdateTarget();
+                Pump();
+                Assert.Equal("Unavailable", target.Text);
+
+                binding.Path.PathParameters.OfType<PropertyDescriptor>().Last().GetValue(new object());
+                var messages = trace.ToString();
+                Assert.Contains("TX0402 Compiled binding at " + fixture.Input.FilePath + "(2,", messages, StringComparison.Ordinal);
+                Assert.Contains("([0]): Getter failed with ArgumentOutOfRangeException.", messages, StringComparison.Ordinal);
+                Assert.Contains("Expected source type", messages, StringComparison.Ordinal);
+
+                var items = Assert.IsType<ObservableCollection<string>>(model.GetType().GetProperty("Items")!.GetValue(model));
+                items.Add("Recovered");
+                Pump();
+                Assert.Equal("Recovered", target.Text);
+            }
+            finally
+            {
+                BindingOperations.ClearBinding(target, TextBlock.TextProperty);
+                source.Listeners.Remove(listener);
+                source.Switch.Level = level;
+            }
+            Assert.Null(PresentationSource.FromVisual(target));
+            Assert.Null(Application.Current);
+        });
+    }
+
+    [Fact]
+    public void Async_getter_failures_follow_stock_WPF_without_requeuing_and_recover_on_notification()
+    {
+        const string fallback = "Unavailable";
+        const string recovered = "Recovered";
+        var fixture = Prepare("{wx:Bind AsyncValue, Mode=OneWay, IsAsync=True, FallbackValue=" + fallback + "}");
+        var (model, compiled) = CreateBinding(fixture);
+        Assert.True(compiled.IsAsync);
+
+        var modelType = model.GetType();
+        var accessor = Assert.IsAssignableFrom<PropertyDescriptor>(Assert.Single(compiled.Path.PathParameters));
+        var witness = Activator.CreateInstance(modelType)!;
+        AssertAuthoredLine(Assert.Throws<InvalidOperationException>(() => accessor.GetValue(witness)));
+
+        InSta(() =>
+        {
+            var stock = new Binding("AsyncValue")
+            {
+                Mode = BindingMode.OneWay,
+                IsAsync = true,
+                FallbackValue = fallback
+            };
+            Exercise(stock, Activator.CreateInstance(modelType)!);
+            Exercise(compiled, model);
+            Assert.Null(Application.Current);
+        });
+
+        void Exercise(Binding binding, object source)
+        {
+            var target = new TextBlock { DataContext = source };
+            var reads = modelType.GetProperty("AsyncReads")!;
+            BindingOperations.SetBinding(target, TextBlock.TextProperty, binding);
+            try
+            {
+                PumpUntil(() => (int)reads.GetValue(source)! > 0 && target.Text == fallback,
+                    "WPF did not display the fallback during the failed asynchronous read.");
+
+                // Allow WPF to process the failure and expose any request it queues in response.
+                var settled = Stopwatch.StartNew();
+                do
+                {
+                    Pump();
+                    Assert.Equal(1, (int)reads.GetValue(source)!);
+                    Thread.Sleep(10);
+                } while (settled.Elapsed < TimeSpan.FromMilliseconds(250));
+                Assert.Equal(fallback, target.Text);
+
+                modelType.GetProperty("AsyncResult")!.SetValue(source, recovered);
+                PumpUntil(() => target.Text == recovered, "WPF did not recover after PropertyChanged.");
+                Assert.Equal(2, (int)reads.GetValue(source)!);
+            }
+            finally
+            {
+                BindingOperations.ClearBinding(target, TextBlock.TextProperty);
+                target.DataContext = null;
+            }
+            Assert.Null(PresentationSource.FromVisual(target));
+        }
+    }
+
+    [Fact]
+    public void Cancellation_and_setter_errors_still_escape_with_the_authored_XAML_in_the_stack()
+    {
+        var getter = CreateBinding(Prepare("{wx:Bind Cancelled, Mode=OneWay}"));
+        var readProperty = Assert.IsAssignableFrom<PropertyDescriptor>(getter.Binding.Path.PathParameters[0]);
+        AssertAuthoredLine(Assert.Throws<OperationCanceledException>(() => readProperty.GetValue(getter.Model)));
+
+        var setter = CreateBinding(Prepare("{wx:Bind Value, Mode=TwoWay}"));
+        var writeProperty = Assert.IsAssignableFrom<PropertyDescriptor>(setter.Binding.Path.PathParameters[0]);
+        AssertAuthoredLine(Assert.Throws<ArgumentOutOfRangeException>(() => writeProperty.SetValue(setter.Model, "bad")));
+    }
+
+    private static void AssertAuthoredLine(Exception error)
+    {
+        Assert.Contains(new StackTrace(error, fNeedFileInfo: true).GetFrames(),
+            frame => Path.GetFileName(frame.GetFileName()) == "Prepared.xaml" && frame.GetFileLineNumber() == 2);
+    }
+
+    private static NativeFixture Prepare(string value) =>
+        NativeTestSchema.Prepare("<TextBlock Text=\"" + value + "\" />",
+            dataType: "local:RuntimeSource", extraSource: Models);
+
+    private static (object Model, Binding Binding) CreateBinding(NativeFixture fixture)
+    {
+        fixture.AssertSuccess(1);
+        var authoredTrees = fixture.Compilation.SyntaxTrees.Select(tree => CSharpSyntaxTree.ParseText(
+            SourceText.From(tree.GetText().ToString(), Encoding.UTF8), (CSharpParseOptions)tree.Options, tree.FilePath));
+        var generated = CSharpSyntaxTree.ParseText(SourceText.From(fixture.Result.GeneratedSource, Encoding.UTF8),
+            CSharpParseOptions.Default.WithPreprocessorSymbols("TRACE"), "Binding.g.cs");
+        var compilation = fixture.Compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(authoredTrees).AddSyntaxTrees(generated);
+        using var pe = new MemoryStream();
+        using var pdb = new MemoryStream();
+        var result = compilation.Emit(pe, pdb, options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb),
+            cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        var assembly = Assembly.Load(pe.ToArray(), pdb.ToArray());
+        var model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.RuntimeSource", throwOnError: true)!)!;
+        var view = assembly.GetType("NativePrepareFixture.View", throwOnError: true)!;
+        var factory = Assert.Single(view.GetMethods(BindingFlags.NonPublic | BindingFlags.Static), method =>
+            method.Name.StartsWith("__WXSG_CreateNativeBinding_", StringComparison.Ordinal));
+        return (model, Assert.IsType<Binding>(factory.Invoke(null, [0])));
+    }
+
+    private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+
+    private static void PumpUntil(Func<bool> condition, string failure)
+    {
+        var wait = Stopwatch.StartNew();
+        while (!condition() && wait.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            Pump();
+            Thread.Sleep(10);
+        }
+        Assert.True(condition(), failure);
+    }
+
+    private static void InSta(Action test)
+    {
+        ExceptionDispatchInfo? error = null;
+        var thread = new Thread(() =>
+        {
+            try { test(); }
+            catch (Exception failure) { error = ExceptionDispatchInfo.Capture(failure); }
+            finally { Dispatcher.CurrentDispatcher.InvokeShutdown(); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(20)), "Detached WPF binding test did not finish.");
+        error?.Throw();
+    }
+}

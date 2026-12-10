@@ -167,14 +167,14 @@ public sealed class NativeBatchedValidationTests
 
     private static Fixture Classed(string body, string model = "local:Model", string source = "")
         => new(NativeTestSchema.Prepare(body, dataType: model,
-            declarations: "xmlns:a=\"urn:wxsg\" xmlns:alias=\"clr-namespace:NativePrepareFixture\"", extraSource: source), false);
+            declarations: "xmlns:a=\"urn:typed-xaml\" xmlns:alias=\"clr-namespace:NativePrepareFixture\"", extraSource: source), false);
 
     private static Fixture Classless(string body, string source = "")
     {
         var schema = NativeTestSchema.Prepare("<TextBlock />", extraSource: source);
         var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
             + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:alias=\"clr-namespace:NativePrepareFixture\""
-            + " xmlns:wx=\"urn:wxsg\" xmlns:a=\"urn:wxsg\">\n" + body + "\n</ResourceDictionary>";
+            + " xmlns:wx=\"urn:typed-xaml\" xmlns:a=\"urn:typed-xaml\">\n" + body + "\n</ResourceDictionary>";
         var input = new XamlFileInput("E:/TestSpace/wxsg/native-batched-validation/Resources.xaml",
             "Resources/Resources.xaml", "Page", text);
         return new(schema with { Input = input }, true);

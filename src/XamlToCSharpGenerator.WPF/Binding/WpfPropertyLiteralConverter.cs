@@ -50,7 +50,7 @@ internal static class WpfPropertyLiteralConverter
             !context.Compilation.IsSymbolAccessibleWithin(converter, caller) ||
             !converter.InstanceConstructors.Any(constructor => constructor.Parameters.Length == 0 && context.Compilation.IsSymbolAccessibleWithin(constructor, caller)))
         {
-            context.Diagnostics.Add(new DiagnosticInfo("WXSG0212", "Property '" + property.Name +
+            context.Diagnostics.Add(new DiagnosticInfo("TX0212", "Property '" + property.Name +
                 "' requires an accessible TypeConverter with a parameterless constructor: '" + (converter?.ToDisplayString() ?? converterName) + "'.",
                 context.Document.FilePath, line, column, true));
             expression = "default(" + (resultType ?? property.Type).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ")";

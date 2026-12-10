@@ -2,19 +2,29 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutputRoot,
-    [string]$PackageVerificationRoot
+    [string]$PackageVerificationRoot,
+    [string]$ScratchRoot = 'E:\TestSpace\typed-xaml-wpf'
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Native publication fault verification requires Windows.' }
-if (-not (Test-Path -LiteralPath 'E:\' -PathType Container)) { throw 'E: is unavailable; no test outputs were redirected elsewhere.' }
-if (-not [IO.Path]::IsPathFullyQualified($OutputRoot)) { throw 'OutputRoot must be absolute.' }
+if (-not [IO.Path]::IsPathFullyQualified($OutputRoot) -or -not [IO.Path]::IsPathFullyQualified($ScratchRoot)) {
+    throw 'OutputRoot and ScratchRoot must be absolute.'
+}
+if (-not (Test-Path -LiteralPath $ScratchRoot -PathType Container)) {
+    throw "The requested scratch directory is unavailable: $ScratchRoot"
+}
+$testSpace = (Resolve-Path -LiteralPath $ScratchRoot).ProviderPath.TrimEnd('\','/')
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot).TrimEnd('\','/')
-$testSpace = [IO.Path]::GetFullPath('E:\TestSpace\wxsg').TrimEnd('\','/')
 if (-not $OutputRoot.StartsWith($testSpace + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'OutputRoot must be a task-owned directory beneath E:\TestSpace\wxsg.'
+    throw 'OutputRoot must be a task-owned directory beneath ScratchRoot.'
 }
 if (Test-Path -LiteralPath $OutputRoot) { throw 'Use a fresh OutputRoot; previous outputs are never overwritten.' }
+for ($directory = [IO.DirectoryInfo]::new((Split-Path -Parent $OutputRoot)); $null -ne $directory; $directory = $directory.Parent) {
+    if ($directory.Exists -and ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "The scratch directory contains a reparse-point ancestor: $($directory.FullName)"
+    }
+}
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $project = Join-Path $repo 'tests/NativePublicationHarness/NativePublicationHarness.csproj'
 $config = Join-Path $repo 'NuGet.Config'
@@ -180,6 +190,7 @@ function Read-State([string]$CaseRoot, [string]$Value) {
         throw "The current publication is not the complete expected $Value state."
     }
     $pages = @($publication.Document.SelectNodes('/NativeOutputs/Page'))
+    # The fault harness builds its candidate directly, without the binding compiler.
     $sources = @($publication.Document.SelectNodes('/NativeOutputs/Source'))
     if ($pages.Count -ne 1 -or $sources.Count -ne 1 -or $publication.DependencyFiles.Count -ne 4) {
         throw 'Unexpected harness publication membership.'
@@ -257,7 +268,7 @@ function Get-VerifiedRetirementPackage([string]$VerificationRoot) {
             throw 'Verified archive and package cache must belong to PackageVerificationRoot.'
         }
     }
-    $id = $packageId
+    $id = $packageId.ToLowerInvariant()
     $package = Join-Path $cache "$id/$($version.ToLowerInvariant())"
     $cachedArchive = Join-Path $package "$id.$($version.ToLowerInvariant()).nupkg"
     $taskEntry = 'buildTransitive/tasks/net8.0/XamlToCSharpGenerator.Build.Tasks.dll'
@@ -359,7 +370,7 @@ function Invoke-InstalledRetirement([string]$CaseRoot, [string]$Name, [string]$T
 }
 
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
-    'DOTNET_CLI_HOME','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
+    'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
 $previous = @{}
 foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 try {
@@ -369,6 +380,7 @@ try {
     $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $OutputRoot 'plugin-cache'
     $env:NUGET_SCRATCH = Join-Path $OutputRoot 'nuget-scratch'
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
     $env:DOTNET_CLI_HOME = Join-Path $OutputRoot 'cli-home'
     $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'; $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
     foreach ($path in @($env:TEMP,$packages,$env:NUGET_HTTP_CACHE_PATH,$env:NUGET_PLUGINS_CACHE_PATH,$env:NUGET_SCRATCH,$env:DOTNET_CLI_HOME)) {
@@ -394,10 +406,18 @@ try {
     $caseRoot = Join-Path $OutputRoot 'cases/lease-cancellation'
     $cancelledLease = Finish-Child (Start-Child 'lease-cancellation' @($worker,'--lease-cancellation',$caseRoot))
     if ($cancelledLease.ExitCode -ne 0 -or $cancelledLease.Killed -or
-        ([IO.File]::ReadAllText($cancelledLease.Stdout)).Trim() -cne 'Source-linked Native mutation lease: cancellation, reacquisition and occupied-path preservation passed.') {
+        ([IO.File]::ReadAllText($cancelledLease.Stdout)).Trim() -cne 'Source-linked Native mutation lease: cancellation, stale-file recovery and occupied-path preservation passed.') {
         throw 'Mutation lease wait did not cancel and release cleanly.'
     }
     $result.Cases += [pscustomobject]@{ Name='lease-cancellation'; Root=$caseRoot; Passed=$true; Process=$cancelledLease; SourceLinked=$true }
+
+    $caseRoot = Join-Path $OutputRoot 'cases/owner-recovery'
+    $ownerRecovery = Finish-Child (Start-Child 'owner-recovery' @($worker,'--owner-recovery',$caseRoot))
+    if ($ownerRecovery.ExitCode -ne 0 -or
+        ([IO.File]::ReadAllText($ownerRecovery.Stdout)).Trim() -cne 'Source-linked Native publication owner: assembly rename, project rename, relocation and conflicting owner passed.') {
+        throw 'Native ownership recovery did not pass. See owner-recovery logs.'
+    }
+    $result.Cases += [pscustomobject]@{ Name='owner-recovery'; Root=$caseRoot; Passed=$true; Process=$ownerRecovery; SourceLinked=$true }
 
     foreach ($checkpoint in @('after-object','before-commit','after-commit')) {
         Write-Host "Process termination at $checkpoint"
@@ -484,6 +504,23 @@ try {
         if (-not $case.GuardStack.Count) { throw 'The source-linked junction rejection did not originate in CheckPrivatePath.' }
         $case.Passed = $true
     }
+    Write-Host 'Source-linked same-name projects with an aliased intermediate'
+    $caseRoot = Join-Path $OutputRoot 'cases/reject-relocated-intermediate-alias'
+    $case = [ordered]@{ Name = 'reject-relocated-intermediate-alias'; Root = $caseRoot; Passed = $false; SourceLinked = $true }
+    $result.Cases += $case
+    $owner = Join-Path $caseRoot 'owner'
+    $other = Join-Path $caseRoot 'other'
+    $null = Invoke-Worker 'relocated-alias-seed' $owner 'old'
+    $case.Seed = Read-State $owner 'old'
+    $case.Junction = New-CaseJunction $caseRoot (Join-Path $other 'intermediate') (Join-Path $owner 'intermediate') $case
+    $case.Rejection = Invoke-Worker 'reject-relocated-intermediate-alias' $other 'new' -ExpectedExitCode 1
+    if ([IO.File]::ReadAllText($case.Rejection.Stderr) -notmatch 'Native publication directory belongs to a different project') {
+        throw 'The same-name project alias was not rejected by publication ownership.'
+    }
+    $case.AfterRejection = Read-State $owner 'old'
+    Assert-Same $case.Seed.OwnedFiles $case.AfterRejection.OwnedFiles 'The rejected same-name project alias changed the committed publication.'
+    $case.Passed = $true
+
     Write-Host 'Source-linked caller intermediate endpoint junction'
     $caseRoot = Join-Path $OutputRoot 'cases/allow-intermediate-junction'
     $case = [ordered]@{ Name = 'allow-intermediate-junction'; Root = $caseRoot; Passed = $false; SourceLinked = $true }

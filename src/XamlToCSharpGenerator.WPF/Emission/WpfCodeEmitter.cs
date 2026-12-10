@@ -119,7 +119,7 @@ public sealed class WpfCodeEmitter : IXamlCodeEmitter
         sb.AppendLine(emitter.MemberIndent + "private int __WXSG_HOT_RELOAD__;");
         sb.AppendLine(emitter.MemberIndent + "private bool _contentLoaded = true;");
         sb.AppendLine(emitter.MemberIndent + "partial void __WxsgApplyPoweredByAttribution();");
-        sb.AppendLine(emitter.MemberIndent + "private static readonly bool __wxsg_debug_rt = global::System.Environment.GetEnvironmentVariable(\"WXSG_DEBUG\") != null;");
+        sb.AppendLine(emitter.MemberIndent + "private static readonly bool __wxsg_debug_rt = global::System.Environment.GetEnvironmentVariable(\"TYPED_XAML_DEBUG\") != null;");
         sb.AppendLine(emitter.MemberIndent + "private static readonly string __wxsg_log_rt = global::System.IO.Path.Combine(global::System.IO.Path.GetTempPath(), \"wxsg_rt.log\");");
         sb.AppendLine(emitter.MemberIndent + "private static void __WxsgTrace(string msg) { if (__wxsg_debug_rt) try { global::System.IO.File.AppendAllText(__wxsg_log_rt, msg + \"\\n\"); } catch { } }");
         sb.AppendLine();

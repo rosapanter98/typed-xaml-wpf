@@ -2,8 +2,7 @@
     x:Class="NativeElementSourceProbe.StockView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="clr-namespace:NativeElementSourceProbe"
-    xmlns:wx="urn:wxsg">
+    xmlns:local="clr-namespace:NativeElementSourceProbe">
     <Grid local:OrdinaryScopeData.NameScope="data">
         <TextBlock x:Name="Placeholder" Text="Placeholder">
             <TextBlock.Style>

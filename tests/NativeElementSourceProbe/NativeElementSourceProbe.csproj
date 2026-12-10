@@ -9,17 +9,17 @@
     <Nullable>enable</Nullable>
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
     <WxsgPackageVersion Condition="'$(WxsgPackageVersion)' == ''">0.1.21-local.ceremony.114</WxsgPackageVersion>
-    <WpfXsgEnabled>true</WpfXsgEnabled>
-    <WpfXsgBackend>Native</WpfXsgBackend>
-    <WpfXsgDefaultCompile>false</WpfXsgDefaultCompile>
-    <WpfXsgValidateBindings>true</WpfXsgValidateBindings>
+    <TypedXamlEnabled>true</TypedXamlEnabled>
+    <TypedXamlBackend>Native</TypedXamlBackend>
+    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
+    <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
     <RunAnalyzers>true</RunAnalyzers>
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
-    <WpfXsgAppendPoweredBy>false</WpfXsgAppendPoweredBy>
+    <TypedXamlAppendPoweredBy>false</TypedXamlAppendPoweredBy>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="$(WxsgPackageId)" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
-    <Page Update="NativeView.xaml" WpfXsgCompile="true" />
-    <Page Update="StockView.xaml" WpfXsgCompile="false" />
+    <Page Update="NativeView.xaml" TypedXamlCompile="true" />
+    <Page Update="StockView.xaml" TypedXamlCompile="false" />
   </ItemGroup>
 </Project>

@@ -1,45 +1,5 @@
 <Project>
-  <!--
-    WXSG (WPF XAML Source Generator) — MSBuild property defaults.
-
-    Imported before project properties are evaluated (via buildTransitive).
-    All properties use Condition="'$(...)' == ''" so the project can override them.
-  -->
-  <PropertyGroup>
-    <WpfXsgBackend Condition="'$(WpfXsgBackend)' == ''">SourceGen</WpfXsgBackend>
-
-    <!-- Master opt-in switch. Set to true in your project to activate WXSG. -->
-    <WpfXsgEnabled Condition="'$(WpfXsgEnabled)' == ''">false</WpfXsgEnabled>
-
-    <!-- Classed C# views use WXSG unless an item's WpfXsgCompile metadata overrides this. -->
-    <WpfXsgDefaultCompile Condition="'$(WpfXsgDefaultCompile)' == ''">true</WpfXsgDefaultCompile>
-
-    <!-- Compile-time checks for ordinary typed Binding paths; native execution is retained. -->
-    <WpfXsgValidateBindings Condition="'$(WpfXsgValidateBindings)' == ''">false</WpfXsgValidateBindings>
-
-    <!-- Use the bundled precompiled Native tool when its child host supports it. -->
-    <WpfXsgNativeReadyToRun Condition="'$(WpfXsgNativeReadyToRun)' == ''">true</WpfXsgNativeReadyToRun>
-
-    <!-- Preserve native WPF resource loading unless legacy auto-merge is requested. -->
-    <WpfXsgAutoMergeClasslessResources Condition="'$(WpfXsgAutoMergeClasslessResources)' == ''">false</WpfXsgAutoMergeClasslessResources>
-
-    <!-- Requested source language for WXSG output. -->
-    <WpfXsgTargetLanguage Condition="'$(WpfXsgTargetLanguage)' == ''">CSharp</WpfXsgTargetLanguage>
-
-    <!--
-      Set WpfXsgEmitGeneratedFiles=true to write WXSG-generated .cs files to disk under
-      obj/{config}/{tfm}/generated/ so they can be inspected after compilation.
-      Equivalent to setting EmitCompilerGeneratedFiles=true but scoped to WXSG projects.
-    -->
-    <WpfXsgEmitGeneratedFiles Condition="'$(WpfXsgEmitGeneratedFiles)' == ''">false</WpfXsgEmitGeneratedFiles>
-    
-    <!--
-      Optionally append a small "(powered by WXSG)" suffix to the main window title.
-      Titles remain unchanged unless this is explicitly enabled.
-    -->
-    <WpfXsgAppendPoweredBy Condition="'$(WpfXsgAppendPoweredBy)' == ''">false</WpfXsgAppendPoweredBy>
-
-  </PropertyGroup>
+  <!-- Project-defined options are resolved in the .targets import. -->
 
   <!--
     Source-tree development: ensure the local MSBuild task assembly is built
@@ -47,7 +7,7 @@
     In a NuGet package this relative project path does not exist, so package
     consumers are unaffected.
   -->
-  <ItemGroup Condition="'$(WpfXsgBuildSourceTasks)' != 'false' and Exists('$(MSBuildThisFileDirectory)..\..\XamlToCSharpGenerator.Build.Tasks\XamlToCSharpGenerator.Build.Tasks.csproj')">
+  <ItemGroup Condition="'$(TypedXamlBuildSourceTasks)' != 'false' and Exists('$(MSBuildThisFileDirectory)..\..\XamlToCSharpGenerator.Build.Tasks\XamlToCSharpGenerator.Build.Tasks.csproj')">
     <ProjectReference Include="$(MSBuildThisFileDirectory)..\..\XamlToCSharpGenerator.Build.Tasks\XamlToCSharpGenerator.Build.Tasks.csproj"
                       ReferenceOutputAssembly="false"
                       PrivateAssets="all" />

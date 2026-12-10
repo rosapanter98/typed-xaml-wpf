@@ -20,8 +20,8 @@
   <StackPanel>
     <TextBox x:Name="ShortcutInput" />
     <Button x:Name="SubmitDraft" Content="Submit checkout"
-            Command="{tx:Bind Draft.SubmitCommand}"
-            CommandParameter="{tx:Bind Selection}" />
+            Command="{tx:Bind RecentDrafts[0].SubmitCommand}"
+            CommandParameter="{tx:Bind RecentSelections[0]}" />
     <Border x:Name="FirstDraft" Height="8" Background="{StaticResource DraftStatusBrush}" />
     <Border x:Name="SecondDraft" Height="8" Background="{StaticResource DraftStatusBrush}" />
     <StackPanel x:Name="MergedResourcesHost">
@@ -29,6 +29,12 @@
         <ResourceDictionary>
           <ResourceDictionary.MergedDictionaries>
             <ResourceDictionary Source="CompiledDraftStatusResources.xaml" />
+            <ResourceDictionary>
+              <SolidColorBrush x:Key="CheckoutTestAccent" Color="SeaGreen" />
+            </ResourceDictionary>
+            <ResourceDictionary>
+              <SolidColorBrush x:Key="{ComponentResourceKey TypeInTargetAssembly={x:Type local:CheckoutActionHost}, ResourceId=CheckoutTestAccent}" Color="OrangeRed" />
+            </ResourceDictionary>
           </ResourceDictionary.MergedDictionaries>
           <SolidColorBrush x:Key="InlineDraftStatusBrush" x:Shared="False" x:DataType="local:CommandProbeModel" Color="{tx:Bind Draft.StatusColor}" />
         </ResourceDictionary>
@@ -39,6 +45,7 @@
       <Border x:Name="InlineSecondDraft" Height="8" Background="{StaticResource InlineDraftStatusBrush}" />
       <Border x:Name="DynamicFirstDraft" Height="8" Background="{DynamicResource MergedDraftStatusBrush}" />
       <Border x:Name="DynamicSecondDraft" Height="8" Background="{DynamicResource MergedDraftStatusBrush}" />
+      <Border x:Name="StringAccent" Height="8" Background="{tx:Resource CheckoutTestAccent}" />
     </StackPanel>
   </StackPanel>
 </UserControl>

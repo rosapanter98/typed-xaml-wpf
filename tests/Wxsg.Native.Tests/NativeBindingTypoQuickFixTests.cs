@@ -1,0 +1,149 @@
+using System;
+using Microsoft.CodeAnalysis.Text;
+using XamlToCSharpGenerator.WPF.Binding;
+using XamlToCSharpGenerator.WPF.Native;
+using Xunit;
+
+namespace Wxsg.Native.Tests;
+
+public sealed class NativeBindingTypoQuickFixTests
+{
+    [Theory]
+    [InlineData("""
+        <TextBlock Text="{wx:Bind Chlid.Name, Mode=OneWay, FallbackValue='Chlid'}" />
+        """, "Chlid", "Child", "Child")]
+    [InlineData("""
+        <TextBlock Text='{wx:Bind Mode=OneWay, FallbackValue=&quot;&#x1F600; Nmae&quot;,
+            Path = &quot;Child.N&#x6d;ae&quot;}' />
+        """, "N&#x6d;ae", "Name", "Name")]
+    [InlineData("""
+        <TextBlock Text="{wx:Bind Path='@Nmae'}" />
+        """, "@Nmae", "@Name", "Name")]
+    [InlineData("""
+        <TextBlock xmlns:alias="urn:typed-xaml" Text="{alias:Bind Child.Nme}" />
+        """, "Nme", "Name", "Name")]
+    public void Changes_only_the_authored_path_member_in_positional_or_named_markup(
+        string markup, string originalMember, string replacement, string suggestedMember)
+    {
+        var fixture = NativeTestSchema.Prepare(markup);
+        var source = fixture.Input.Text.ReplaceLineEndings("\r\n");
+        fixture = fixture with { Input = fixture.Input with { Text = source } };
+        var memberStart = source.IndexOf(originalMember, StringComparison.Ordinal);
+        var caret = new TextSpan(memberStart, 0);
+
+        var fix = Find(fixture, caret);
+        Assert.NotNull(fix);
+        Assert.Equal(suggestedMember, fix.SuggestedMember);
+        Assert.Equal(new WpfBindingMigrationEdit(memberStart, originalMember, replacement), Assert.Single(fix.Edits));
+        Assert.Contains("Text=", source.Substring(fix.AttributeSpan.Start, fix.AttributeSpan.Length));
+        Assert.True(fix.TryApply(source, out var updated));
+        Assert.Equal(source.Remove(memberStart, originalMember.Length).Insert(memberStart, replacement), updated);
+
+        var token = TestContext.Current.CancellationToken;
+        var repaired = new WpfNativeBindingCompiler().Prepare(fixture.Input with { Text = updated },
+            fixture.Compilation, fixture.Options, token);
+        (fixture with { Result = repaired }).AssertSuccess(1);
+    }
+
+    [Theory]
+    [InlineData("""<GridViewColumn DisplayMemberBinding="{wx:Bind Equipmnt}" />""", "DisplayMemberBinding")]
+    [InlineData("""
+        <GridViewColumn>
+          <GridViewColumn.CellTemplate>
+            <DataTemplate><TextBlock Text="{wx:Bind Equipmnt}" /></DataTemplate>
+          </GridViewColumn.CellTemplate>
+        </GridViewColumn>
+        """, "Text")]
+    public void Repairs_an_inferred_grid_view_row_binding(string column, string property)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <ListView ItemsSource="{Binding Rows}">
+              <ListView.View>
+                <GridView>{{column}}</GridView>
+              </ListView.View>
+            </ListView>
+            """, dataType: "local:GridModel", extraSource: """
+            namespace NativePrepareFixture;
+            public class GridModel : Model
+            {
+                public CheckoutRow[] Rows => System.Array.Empty<CheckoutRow>();
+            }
+            public class CheckoutRow : Model
+            {
+                public string Equipment => "";
+            }
+            """);
+        var source = fixture.Input.Text;
+        fixture.AssertFailure("TX0215");
+        var memberStart = source.IndexOf("Equipmnt", StringComparison.Ordinal);
+
+        var fix = Find(fixture, new TextSpan(memberStart, 0));
+
+        Assert.NotNull(fix);
+        Assert.Equal("Equipment", fix.SuggestedMember);
+        Assert.Equal(new WpfBindingMigrationEdit(memberStart, "Equipmnt", "Equipment"), Assert.Single(fix.Edits));
+        Assert.StartsWith(property + "=", source.Substring(fix.AttributeSpan.Start, fix.AttributeSpan.Length));
+        Assert.True(fix.TryApply(source, out var updated));
+
+        var repaired = new WpfNativeBindingCompiler().Prepare(fixture.Input with { Text = updated },
+            fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken);
+        (fixture with { Result = repaired }).AssertSuccess(1);
+    }
+
+    [Fact]
+    public void Repairs_only_one_binding_even_when_another_attribute_has_an_error_on_the_same_line()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel><TextBlock Tag="Old" Text="{wx:Bind Child.Nmae}" /><TextBlock Text="{wx:Bind Chlid.Missing}" /></StackPanel>
+            """);
+        var source = fixture.Input.Text;
+        var token = TestContext.Current.CancellationToken;
+        var problem = source.IndexOf("Nmae", StringComparison.Ordinal);
+        var fix = Find(fixture, new TextSpan(problem, 0));
+        Assert.NotNull(fix);
+        Assert.Equal("Name", fix.SuggestedMember);
+        Assert.True(fix.TryApply(source, out var updated));
+        Assert.Contains("{wx:Bind Child.Name}", updated);
+        Assert.Contains("{wx:Bind Chlid.Missing}", updated);
+
+        var repaired = new WpfNativeBindingCompiler().Prepare(fixture.Input with { Text = updated },
+            fixture.Compilation, fixture.Options, token);
+        Assert.False(repaired.Success);
+        var remaining = Assert.Single(repaired.Diagnostics, diagnostic => diagnostic.Id == "TX0215");
+        Assert.Contains("Chlid.Missing", remaining.Message);
+
+        var changed = source.Replace("Tag=\"Old\"", "Tag=\"New\"", StringComparison.Ordinal);
+        Assert.False(fix.TryApply(changed, out var unchanged));
+        Assert.Equal(changed, unchanged);
+        Assert.Null(Find(fixture, new TextSpan(source.IndexOf("Old", StringComparison.Ordinal), 0)));
+        Assert.Null(Find(fixture, new TextSpan(source.IndexOf("Missing", StringComparison.Ordinal), 0)));
+    }
+
+    [Theory]
+    [InlineData("""<TextBlock Text="{wx:Bind Cest}" />""", "local:TypoModel", "Cest")]
+    [InlineData("""<TextBlock Text="{wx:Bind Secre}" />""", "local:TypoModel", "Secre")]
+    [InlineData("""<TextBox Text="{wx:Bind Capton}" />""", "local:TypoModel", "Capton")]
+    [InlineData("""<TextBlock Text="{Binding Nmae}" />""", "local:Model", "Nmae")]
+    [InlineData("""<TextBlock Text="{wx:Bind Nmae}" />""", null, "Nmae")]
+    [InlineData("""<TextBlock Text="{wx:Bind Childs[0].Nmae}" />""", "local:TypoModel", "Nmae")]
+    public void Suppresses_ties_unsupported_paths_and_unsound_repairs(string markup, string? dataType, string token)
+    {
+        var fixture = NativeTestSchema.Prepare(markup, dataType: dataType, extraSource: """
+            namespace NativePrepareFixture;
+            public class TypoModel : Model
+            {
+                public string Cast => "";
+                public string Cost => "";
+                public string Caption => "";
+                private string Secret => "";
+                public ChildModel[] Childs => System.Array.Empty<ChildModel>();
+            }
+            """);
+        var caret = new TextSpan(fixture.Input.Text.IndexOf(token, StringComparison.Ordinal), 0);
+        Assert.Null(Find(fixture, caret));
+    }
+
+    private static WpfBindingMigrationQuickFix? Find(NativeFixture fixture, TextSpan selection) =>
+        WpfBindingMigrationService.FindTypoFix(fixture.Input, fixture.Compilation, selection,
+            fixture.Options, TestContext.Current.CancellationToken);
+}

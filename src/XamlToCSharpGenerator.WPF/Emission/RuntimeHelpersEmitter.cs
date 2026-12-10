@@ -34,7 +34,10 @@ internal static class RuntimeHelpersEmitter
             (e, _) => EmitUnknownMarkupExtensionHelper(e)),
         new(new[] { "__WXSG_TrySetBinding" }, (e, _) => EmitTrySetBindingHelper(e)),
         new(new[] { "__WXSG_ResolveElementReference" }, (e, _) => EmitElementReferenceResolverHelper(e)),
-        new(new[] { "__WXSG_ResolveWpfCommand" }, EmitWpfCommandResolver)
+        new(new[] { "__WXSG_ResolveWpfCommand" }, EmitWpfCommandResolver),
+        new(new[] { ValidationBindingEmitter.HelperName }, (e, _) => ValidationBindingEmitter.EmitHelpers(e.Builder, e.MemberIndent)),
+        new(new[] { AsyncBindingEmitter.HelperName }, (e, _) => AsyncBindingEmitter.EmitHelpers(e.Builder, e.MemberIndent)),
+        new(new[] { CollectionCountSignalEmitter.HelperName }, (e, _) => CollectionCountSignalEmitter.EmitHelpers(e.Builder, e.MemberIndent))
     };
 
     public static void Emit(GraphEmitter emitter, string? docClassFullName)
@@ -174,7 +177,7 @@ internal static class RuntimeHelpersEmitter
         sb.AppendLine(i + "private static void __WXSG_ValidateDeferredStaticValue(object value, string location)");
         sb.AppendLine(i + "{");
         sb.AppendLine(i + "    if (value is global::System.Windows.Markup.MarkupExtension || value is global::System.Windows.Data.CollectionViewSource)");
-        sb.AppendLine(i + "        throw new global::System.NotSupportedException(\"The generated template cannot safely use this x:Static value at \" + location + \". Set WpfXsgCompile=false on this Page to use native WPF.\");");
+        sb.AppendLine(i + "        throw new global::System.NotSupportedException(\"The generated template cannot safely use this x:Static value at \" + location + \". Set TypedXamlCompile=false on this Page to use native WPF.\");");
         sb.AppendLine(i + "}");
         sb.AppendLine(i + "private sealed class __WxsgDeferredStaticValue : global::System.Windows.Markup.MarkupExtension");
         sb.AppendLine(i + "{");

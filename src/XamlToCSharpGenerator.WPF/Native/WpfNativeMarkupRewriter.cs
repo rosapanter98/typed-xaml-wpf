@@ -31,6 +31,8 @@ internal sealed class WpfNativeMarkupRewriter
     private readonly List<(XElement Column, string Path)> inferredColumnSortPaths = new();
     private readonly List<(XObject Target, string Path)> emptyColumnSortPaths = new();
 
+    internal WpfNativeResourceLookup? TypedResources { get; init; }
+
     internal WpfNativeMarkupRewriter(XElement root, IEnumerable<string> globalPrefixes)
     {
         this.root = root;
@@ -45,6 +47,13 @@ internal sealed class WpfNativeMarkupRewriter
         keys = root.DescendantsAndSelf().Where(element => element.Attribute(XName.Get("Key", WpfXmlNamespaces.Xaml)) is not null)
             .GroupBy(element => Location(element)).ToDictionary(group => group.Key,
                 group => group.Select(element => element.Attribute(XName.Get("Key", WpfXmlNamespaces.Xaml))!).ToArray());
+    }
+
+    internal bool TryRewriteTypedResource(XamlObjectNode node, INamedTypeSymbol? type, XamlPropertyAssignment assignment,
+        BindingContext context, WpfNativeStyleScope? setterScope, out string? replacement)
+    {
+        replacement = null;
+        return TypedResources is { } resources && resources.TryRewrite(root, node, type, assignment, context, setterScope, out replacement);
     }
 
     internal void QueueColumnSortPath(XamlObjectNode node, INamedTypeSymbol? type,
@@ -161,15 +170,16 @@ internal sealed class WpfNativeMarkupRewriter
     internal void RewritePropertyElement(XamlPropertyElement property, string objectXmlNamespace, BindingContext context)
     {
         if (property.Condition is not null) return;
+        var original = elements.TryGetValue((property.Line, property.Column), out var matches) && matches.Length == 1 &&
+            matches[0].Name == XName.Get(property.PropertyName, property.XmlNamespace) ? matches[0] : null;
         if (!TryQualifyPropertyOwner(property.PropertyName, property.XmlNamespace, objectXmlNamespace,
-                context, property.Line, property.Column, out var name)) return;
-        if (!elements.TryGetValue((property.Line, property.Column), out var matches) || matches.Length != 1 ||
-            matches[0].Name != XName.Get(property.PropertyName, property.XmlNamespace))
+                context, property.Line, property.Column, out var name, original)) return;
+        if (original is null)
         {
             Report(context, property.Line, property.Column, "Cannot identify exactly one original XAML property element for namespace qualification.");
             return;
         }
-        matches[0].Name = name;
+        original.Name = name;
     }
 
     // XAttribute names are immutable. Delay replacement until both native values
@@ -210,7 +220,7 @@ internal sealed class WpfNativeMarkupRewriter
     }
 
     private bool TryQualifyPropertyOwner(string propertyName, string propertyXmlNamespace, string objectXmlNamespace,
-        BindingContext context, int line, int column, out XName name)
+        BindingContext context, int line, int column, out XName name, XElement? propertyElement = null)
     {
         name = null!;
         if (propertyXmlNamespace == WpfXmlNamespaces.Xaml ||
@@ -238,6 +248,11 @@ internal sealed class WpfNativeMarkupRewriter
                 context, XmlnsDefinitionCache.GetOrBuildNativeReferenceMap(context.Compilation));
             if (SymbolEqualityComparer.Default.Equals(selected, visible)) return false;
         }
+        else if (propertyElement is not null && IsIgnorableNamespaceInScope(propertyElement))
+        {
+            // A fallback must leave the ignored wrapper in its authored namespace.
+            return false;
+        }
         if (!TryBuildClrNamespace(selected, context, line, column, out var clrNamespace, "property-owner")) return false;
         var qualified = TypeResolver.ResolveTypeSymbol(clrNamespace, localName, ImmutableArray<string>.Empty, context);
         if (!SymbolEqualityComparer.Default.Equals(selected, qualified))
@@ -250,13 +265,19 @@ internal sealed class WpfNativeMarkupRewriter
         return true;
     }
 
+    private static bool IsIgnorableNamespaceInScope(XElement element) =>
+        element.AncestorsAndSelf().Attributes(XName.Get("Ignorable", WpfXmlNamespaces.MarkupCompatibility))
+            .Any(declaration => XamlWhitespaceTokenSemantics.SplitTokens(declaration.Value).Any(prefix =>
+                declaration.Parent!.GetNamespaceOfPrefix(prefix) == element.Name.Namespace));
+
     internal string Rewrite(string value, BindingContext context, int line, int column) =>
         RewriteHeads(staticOwners.Rewrite(value, context, line, column), context, line, column);
 
     internal string RewriteAssignment(XamlObjectNode node, INamedTypeSymbol? objectType,
         XamlPropertyAssignment assignment, BindingContext context)
     {
-        var rewritten = Rewrite(assignment.Value, context, assignment.Line, assignment.Column);
+        var value = WpfBindingPathValidator.LowerAncestorMarkup(assignment.Value, context, assignment.Line, assignment.Column);
+        var rewritten = Rewrite(value, context, assignment.Line, assignment.Column);
         if (assignment.Condition is not null) return rewritten;
         if (WpfNativeStyleScope.IsSetterProperty(assignment.PropertyName, assignment.XmlNamespace,
                 node, objectType, context, "Property"))
@@ -528,7 +549,7 @@ internal sealed class WpfNativeMarkupRewriter
         }
     }
 
-    private static bool PreservesXmlSpace(XElement element)
+    internal static bool PreservesXmlSpace(XElement element)
     {
         foreach (var ancestor in element.AncestorsAndSelf())
             if (ancestor.Attribute(XNamespace.Xml + "space") is { } space)
@@ -546,9 +567,72 @@ internal sealed class WpfNativeMarkupRewriter
         IsCanonicalProperty(propertyName, propertyXmlNamespace, objectXmlNamespace, objectType, context,
             "System.Windows.Controls", "ControlTemplate", "TargetType");
 
+    internal static INamedTypeSymbol? ResolveTargetType(XamlObjectNode node, INamedTypeSymbol objectType,
+        BindingContext context, string canonicalNamespace, string ownerName, INamedTypeSymbol? normalizedObjectTarget = null)
+    {
+        if (node.Condition is not null) return null;
+
+        var attributes = node.PropertyAssignments.Where(value => IsTargetType(value.PropertyName, value.XmlNamespace, context)).ToArray();
+        var properties = node.PropertyElements.Where(value => IsTargetType(value.PropertyName, value.XmlNamespace,
+            context.WithXmlNamespaces(value.XmlNamespaces))).ToArray();
+        if (attributes.Length + properties.Length != 1) return null;
+        if (attributes.Length == 1)
+            return attributes[0].Condition is null ? ResolveTypeValue(attributes[0].Value, context) : null;
+
+        var property = properties[0];
+        if (property.Condition is not null) return null;
+        var propertyContext = context.WithXmlNamespaces(property.XmlNamespaces);
+        if (property.ObjectValues.IsDefaultOrEmpty && property.RawTextContent is { } text)
+            return ResolveTypeValue(text, propertyContext);
+        if (property.ObjectValues.Length == 1 &&
+            property.Attributes.IsDefaultOrEmpty && !property.PreserveWhitespace &&
+            string.IsNullOrWhiteSpace(property.RawTextContent ?? property.TextContent))
+            return normalizedObjectTarget ?? ResolveTypeObject(property.ObjectValues[0], propertyContext);
+        return null;
+
+        bool IsTargetType(string name, string xmlNamespace, BindingContext memberContext) =>
+            IsCanonicalProperty(name, xmlNamespace, node.XmlNamespace, objectType, memberContext,
+                canonicalNamespace, ownerName, "TargetType");
+    }
+
+    private static INamedTypeSymbol? ResolveTypeValue(string value, BindingContext context)
+    {
+        var token = value.Trim();
+        var parser = new MarkupExpressionParser();
+        if (parser.TryParseMarkupExtension(token, out var markup))
+        {
+            if (WpfMarkupExtensionSemantics.Classify(markup.Name, context) != XamlMarkupExtensionKind.Type ||
+                markup.Arguments.Length != 1) return null;
+            var argument = markup.Arguments[0];
+            if (argument.IsNamed && argument.Name != "TypeName") return null;
+            token = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value).Trim();
+        }
+        return TryResolveTypeQName(token, context, out _, out _, out var selected) ? selected : null;
+    }
+
+    private static INamedTypeSymbol? ResolveTypeObject(XamlObjectNode node, BindingContext context)
+    {
+        if (!IsBareLanguageObject(node, "Type") || node.PropertyAssignments.Length != 1) return null;
+        var argument = node.PropertyAssignments[0];
+        if (argument.XmlNamespace.Length != 0 || argument.PropertyName != "TypeName" || argument.Condition is not null)
+            return null;
+        var token = argument.Value;
+        if (token.Length == 0 || token.Any(char.IsWhiteSpace) || token.IndexOfAny(new[] { '{', '}' }) >= 0) return null;
+        return TryResolveTypeQName(token, context.WithXmlNamespaces(node.XmlNamespaces),
+            out _, out _, out var selected) ? selected : null;
+    }
+
+    internal static bool IsBareLanguageObject(XamlObjectNode node, string name) =>
+        node.XmlNamespace == WpfXmlNamespaces.Xaml && node.XmlTypeName == name && node.Condition is null &&
+        node.Key is null && node.Name is null && node.FieldModifier is null && node.DataType is null &&
+        node.CompileBindings is null && node.FactoryMethod is null && node.ArrayItemType is null && node.IsShared is null &&
+        node.TypeArguments.IsDefaultOrEmpty && node.ConstructorArguments.IsDefaultOrEmpty &&
+        node.ChildObjects.IsDefaultOrEmpty && node.PropertyElements.IsDefaultOrEmpty &&
+        string.IsNullOrWhiteSpace(node.RawTextContent ?? node.TextContent);
+
     internal static bool IsCanonicalProperty(string propertyName, string propertyXmlNamespace,
         string objectXmlNamespace, INamedTypeSymbol? objectType, BindingContext context,
-        string canonicalNamespace, string canonicalTypeName, string canonicalMemberName)
+        string canonicalNamespace, string canonicalTypeName, string canonicalMemberName, bool respectExplicitOwner = false)
     {
         if (objectType is null || propertyXmlNamespace == WpfXmlNamespaces.Xaml ||
             propertyXmlNamespace == "http://schemas.microsoft.com/winfx/2009/xaml" ||
@@ -558,8 +642,14 @@ internal sealed class WpfNativeMarkupRewriter
         {
             member = qualifiedMember;
             if (member != canonicalMemberName) return false;
-            var owner = TypeResolver.ResolveOwnerQualifiedTypeSymbol(ownerToken, propertyXmlNamespace, objectXmlNamespace, context);
+            var owner = TypeResolver.ResolveOwnerQualifiedTypeSymbolWithNamespace(ownerToken, propertyXmlNamespace,
+                objectXmlNamespace, context, out var resolvedNamespace, out _);
             if (owner is null || !TypeMemberFinder.IsSameOrDerivedFrom(objectType, owner)) return false;
+            if (respectExplicitOwner)
+            {
+                if (propertyXmlNamespace.Length != 0 && propertyXmlNamespace != resolvedNamespace) return false;
+                objectType = owner;
+            }
         }
         else if (member != canonicalMemberName || !string.IsNullOrEmpty(propertyXmlNamespace)) return false;
         if (!WpfKnownTypeResolver.TryResolve(canonicalNamespace, canonicalTypeName, context.Compilation, out var ownerType) ||
@@ -612,6 +702,8 @@ internal sealed class WpfNativeMarkupRewriter
             var nested = RewriteHeads(raw, context, line, column);
             if (nested != raw) replacements.Add(argument.Position, nested);
         }
+        if (WpfBindingPathValidator.GetRelativeSourceShorthand(markup, context) is { } relativeMode)
+            return RewriteRelativeBinding(value, markup, replacements, relativeMode, context, line, column);
         RewriteTypeArgument(markup, context, line, column, replacements);
         var rewritten = MarkupExtensionResolver.RewriteMarkupArguments(value, markup, replacements);
         var prefix = string.Empty;
@@ -635,7 +727,7 @@ internal sealed class WpfNativeMarkupRewriter
         if (selected.Error is not null)
         {
             if (!string.Equals(selected.Error, visible.Error, StringComparison.Ordinal))
-                context.Diagnostics.Add(new DiagnosticInfo("WXSG0205", selected.Error,
+                context.Diagnostics.Add(new DiagnosticInfo("TX0205", selected.Error,
                     context.Document.FilePath, line, column, true));
             return rewritten;
         }
@@ -665,6 +757,30 @@ internal sealed class WpfNativeMarkupRewriter
         return rewritten.Substring(0, start) + qualifiedName + rewritten.Substring(start + markup.Name.Length);
     }
 
+    private string RewriteRelativeBinding(string value, MarkupExtensionInfo markup, Dictionary<int, string> replacements,
+        string relativeMode, BindingContext context, int line, int column)
+    {
+        if (WpfBindingPathValidator.HasRelativeShorthandSourceOption(markup, context))
+        {
+            context.Diagnostics.Add(new DiagnosticInfo("TX0202",
+                markup.Name + " supplies its own source. Use ordinary Binding for an explicit source or source type.",
+                context.Document.FilePath, line, column, true));
+            return value;
+        }
+
+        var prefix = context.XmlNamespaces.TryGetValue(string.Empty, out var defaultNamespace) &&
+            defaultNamespace == WpfXmlNamespaces.Presentation ? string.Empty : Qualify(WpfXmlNamespaces.Presentation) + ":";
+        var position = markup.Arguments.Length;
+        var source = "{" + prefix + "RelativeSource " + relativeMode + "}";
+        var binding = markup with
+        {
+            Name = prefix + "Binding",
+            Arguments = markup.Arguments.Add(new MarkupExtensionArgument("RelativeSource", source, IsNamed: true, position))
+        };
+        replacements.Add(position, source);
+        return MarkupExtensionResolver.RewriteMarkupArguments(value, binding, replacements);
+    }
+
     private void RewriteTypeArgument(MarkupExtensionInfo markup, BindingContext context, int line, int column,
         Dictionary<int, string> replacements)
     {
@@ -678,7 +794,7 @@ internal sealed class WpfNativeMarkupRewriter
         // also admits legacy spellings; leave those forms to the native compiler.
         if (context.XmlNamespaces.TryGetValue(headPrefix, out var headNamespace) &&
             (headNamespace == WpfXmlNamespaces.Xaml || headNamespace == "http://schemas.microsoft.com/winfx/2009/xaml") &&
-            headName != "Type") return;
+            headName is not ("Type" or "TypeExtension")) return;
 
         var argument = markup.Arguments[0];
         if (argument.IsNamed && argument.Name != "TypeName") return;
@@ -799,5 +915,5 @@ internal sealed class WpfNativeMarkupRewriter
     }
 
     private static void Report(BindingContext context, int line, int column, string message) =>
-        context.Diagnostics.Add(new DiagnosticInfo("WXSG0218", message, context.Document.FilePath, line, column, true));
+        context.Diagnostics.Add(new DiagnosticInfo("TX0218", message, context.Document.FilePath, line, column, true));
 }

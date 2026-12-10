@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWPF>true</UseWPF>
+    <UseAppHost>false</UseAppHost>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>NativeBindingLifetimeSmoke</AssemblyName>
+    <RootNamespace>Wxsg.NativeBindingLifetimeSmoke</RootNamespace>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
+    <RunAnalyzers>true</RunAnalyzers>
+    <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="$(WxsgPackageId)" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
+    <Page Include="StockLifetimeView.xaml;StockRecyclingView.xaml;StockRecyclingGrid.xaml" TypedXamlCompile="false" />
+    <Page Include="TypedLifetimeView.xaml;TypedRecyclingView.xaml;TypedRecyclingGrid.xaml;TypedAsyncLifetimeView.xaml" TypedXamlCompile="true" />
+  </ItemGroup>
+</Project>

@@ -540,7 +540,7 @@ internal static class BindingSmoke
         Console.WriteLine("PASS  unload, reattach and old-model error isolation");
     }
 
-    private static T? FindChild<T>(DependencyObject node) where T : DependencyObject
+    internal static T? FindChild<T>(DependencyObject node) where T : DependencyObject
     {
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
         {

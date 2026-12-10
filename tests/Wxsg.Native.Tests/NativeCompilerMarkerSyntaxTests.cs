@@ -36,6 +36,7 @@ public sealed class NativeCompilerMarkerSyntaxTests
     [InlineData("Bind", "Path=\"Name\"")]
     [InlineData("Expression", "Code=\"Name\"")]
     [InlineData("Visible", "Code=\"Flag\"")]
+    [InlineData("Not", "Code=\"Flag\"")]
     public void Reserved_compiler_object_elements_cannot_silently_survive_native_preparation(string name, string arguments)
     {
         var fixture = Prepare(Column(content: "<DataGridTextColumn.Binding><wx:" + name + " " + arguments + " /></DataGridTextColumn.Binding>"));
@@ -45,7 +46,7 @@ public sealed class NativeCompilerMarkerSyntaxTests
         {
             var alias = NativeTestSchema.Prepare("<DataGrid wx:RowType=\"local:ChildModel\"><DataGrid.Columns>"
                 + Column(content: "<DataGridTextColumn.Binding><marker:Bind Path=\"Name\" /></DataGridTextColumn.Binding>")
-                + "</DataGrid.Columns></DataGrid>", dataType: "local:ParentModel", declarations: "xmlns:marker=\"urn:wxsg\"");
+                + "</DataGrid.Columns></DataGrid>", dataType: "local:ParentModel", declarations: "xmlns:marker=\"urn:typed-xaml\"");
             Observe("object-alias-Bind", alias);
             AssertOwnedRejection(alias);
 
@@ -71,7 +72,7 @@ public sealed class NativeCompilerMarkerSyntaxTests
     {
         var fixture = Prepare(Column(content: "<DataGridTextColumn.Binding><Binding Source=\"" + Bind + "\" /></DataGridTextColumn.Binding>"));
         Observe("nested-attribute-source", fixture);
-        fixture.AssertFailure("WXSG0215");
+        fixture.AssertFailure("TX0215");
         var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
         var attribute = Assert.Single(XDocument.Parse(fixture.Input.Text, LoadOptions.SetLineInfo).Descendants().Attributes("Source"));
         AssertLocation(fixture, error, (IXmlLineInfo)attribute);
@@ -146,9 +147,9 @@ public sealed class NativeCompilerMarkerSyntaxTests
         Assert.Empty(fixture.Result.PreparedXaml);
         Assert.Empty(fixture.Result.GeneratedSource);
         var node = Assert.Single(XDocument.Parse(fixture.Input.Text, LoadOptions.SetLineInfo).Descendants()
-            .Where(element => element.Name.NamespaceName == "urn:wxsg"));
+            .Where(element => element.Name.NamespaceName == "urn:typed-xaml"));
         var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
-        Assert.Equal(node.Name.LocalName == "Bind" ? "WXSG0215" : "WXSG0201", error.Id);
+        Assert.Equal(node.Name.LocalName == "Bind" ? "TX0215" : "TX0201", error.Id);
         AssertLocation(fixture, error, (IXmlLineInfo)node);
     }
 

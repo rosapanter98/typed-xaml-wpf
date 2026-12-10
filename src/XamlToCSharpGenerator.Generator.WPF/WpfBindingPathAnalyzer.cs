@@ -21,24 +21,27 @@ public sealed class WpfBindingPathAnalyzer : DiagnosticAnalyzer
 {
     private static readonly DiagnosticDescriptor InvalidPath = WpfDiagnosticCatalog.InvalidTypedBindingPath;
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(InvalidPath);
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics =>
+        ImmutableArray.Create(InvalidPath, WpfDiagnosticCatalog.XamlInputReadFailed, WpfDiagnosticCatalog.CompilerCallbackFailed);
 
     public override void Initialize(AnalysisContext context)
     {
         context.EnableConcurrentExecution();
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.Analyze | GeneratedCodeAnalysisFlags.ReportDiagnostics);
-        context.RegisterCompilationAction(Analyze);
+        context.RegisterCompilationAction(static analysis =>
+            WpfCompilerCallback.Run("setting up SourceGen binding analysis", analysis.CancellationToken,
+                analysis.ReportDiagnostic, () => Analyze(analysis)));
     }
 
     private static void Analyze(CompilationAnalysisContext context)
     {
         var provider = context.Options.AnalyzerConfigOptionsProvider;
-        if (!provider.GlobalOptions.TryGetValue("build_property.WpfXsgValidateBindings", out var enabled) ||
+        if (!provider.GlobalOptions.TryGetValue("build_property.TypedXamlValidateBindings", out var enabled) ||
             !bool.TryParse(enabled, out var validate) || !validate) return;
-        var options = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(context.Compilation, provider,
-            context.Options.AdditionalFiles, context.CancellationToken);
-        if (!options.IsEnabled) return;
         var profile = WpfFrameworkProfile.Instance;
+        var options = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(context.Compilation, provider,
+            context.Options.AdditionalFiles, profile, out _, context.CancellationToken);
+        if (!options.IsEnabled) return;
         var settings = profile.BuildParserSettings(context.Compilation, options);
         var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
             settings.ImplicitDefaultXmlns, profile.CreateDocumentEnrichers());
@@ -46,18 +49,25 @@ public sealed class WpfBindingPathAnalyzer : DiagnosticAnalyzer
         foreach (var file in context.Options.AdditionalFiles.OrderBy(file => file.Path, StringComparer.Ordinal))
         {
             context.CancellationToken.ThrowIfCancellationRequested();
-            if (!profile.BuildContract.IsXamlPath(file.Path)) continue;
+            var path = file.Path;
+            if (!profile.BuildContract.IsXamlPath(path)) continue;
+            WpfCompilerCallback.Run("analyzing SourceGen binding paths", context.CancellationToken, context.ReportDiagnostic,
+                () => AnalyzeInput(file, path), path);
+        }
+
+        void AnalyzeInput(AdditionalText file, string path)
+        {
             var metadata = provider.GetOptions(file);
             metadata.TryGetValue(profile.BuildContract.SourceItemGroupMetadataName, out var group);
-            if (!profile.BuildContract.IsXamlSourceItemGroup(group) || !seen.Add(file.Path.Replace('\\', '/'))) continue;
-            var text = file.GetText(context.CancellationToken);
-            if (text is null) continue;
+            if (!profile.BuildContract.IsXamlSourceItemGroup(group) || !seen.Add(path.Replace('\\', '/'))) return;
+            var text = WpfNativeDesignTimeSupport.ReadXamlText(file, context.CancellationToken, context.ReportDiagnostic);
+            if (text is null) return;
             metadata.TryGetValue(profile.BuildContract.TargetPathMetadataName, out var target);
-            var (document, _) = parser.Parse(new XamlFileInput(file.Path, string.IsNullOrWhiteSpace(target) ? Path.GetFileName(file.Path) : target!,
+            var (document, _) = parser.Parse(new XamlFileInput(path, string.IsNullOrWhiteSpace(target) ? Path.GetFileName(path) : target!,
                 profile.BuildContract.NormalizeSourceItemGroup(group), text.ToString()));
-            if (document is not { IsValid: true, IsClassBacked: true } || document.Precompile == false) continue;
+            if (document is not { IsValid: true, IsClassBacked: true } || document.Precompile == false) return;
             foreach (var diagnostic in WpfSemanticBinder.ValidateBindingPaths(document, context.Compilation, context.CancellationToken))
-                context.ReportDiagnostic(Diagnostic.Create(InvalidPath, GetLocation(file.Path, text, diagnostic), diagnostic.Message));
+                context.ReportDiagnostic(Diagnostic.Create(InvalidPath, GetLocation(path, text, diagnostic), diagnostic.Message));
         }
     }
 

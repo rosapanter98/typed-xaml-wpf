@@ -21,7 +21,7 @@ internal static class AppSmoke
     internal static async Task RunAsync(CheckoutRepository repository, string output)
     {
         Directory.CreateDirectory(output);
-        Console.WriteLine($"Database server: MySQL {await repository.ServerVersionAsync()}");
+        Console.WriteLine($"Database: {await repository.DatabaseVersionAsync()}");
         var baseline = await repository.ListAsync();
         Require(baseline.Count > 0, "Seed data is available.");
 
@@ -129,14 +129,22 @@ internal static class AppSmoke
     internal static Task InvokeAsync(Button button)
     {
         var command = (IAsyncRelayCommand)button.Command;
-        var previous = command.ExecutionTask;
         var invoke = (IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke);
-        invoke.Invoke();
-        HeadlessWindow.Pump();
-        var execution = command.ExecutionTask;
-        if (execution is null || ReferenceEquals(execution, previous))
-            throw new InvalidOperationException("The button did not start its bound asynchronous command.");
-        return execution;
+        bool clicked = false;
+        RoutedEventHandler onClick = (_, _) => clicked = true;
+        button.Click += onClick;
+        try
+        {
+            invoke.Invoke();
+            HeadlessWindow.Pump();
+            if (!clicked || command.ExecutionTask is not { } execution)
+                throw new InvalidOperationException("The button did not invoke its bound command.");
+            return execution;
+        }
+        finally
+        {
+            button.Click -= onClick;
+        }
     }
 
     internal static byte[] Capture(FrameworkElement root, string path)

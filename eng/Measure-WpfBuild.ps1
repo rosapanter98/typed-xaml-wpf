@@ -1,0 +1,295 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$VerificationRoot,
+    [Parameter(Mandatory)][string]$OutputRoot,
+    [ValidateRange(1, 2147483647)][int[]]$ViewCounts = @(10, 100, 500),
+    [ValidateRange(1, 2147483647)][int]$Repetitions = 3,
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion
+)
+$ErrorActionPreference = 'Stop'
+if (-not $IsWindows) { throw 'WPF builds require Windows.' }
+. (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+. (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
+
+if (-not [IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $OutputRoot)) {
+    throw 'Use a fresh absolute OutputRoot.'
+}
+$OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
+$VerificationRoot = (Resolve-Path -LiteralPath $VerificationRoot).Path
+$receipt = Get-Content -LiteralPath (Join-Path $VerificationRoot 'result.json') -Raw | ConvertFrom-Json
+if ($receipt.Passed -ne $true -or $receipt.Published -ne $false -or
+    $receipt.SmokeResult -cne 'Native package smoke: 12 checks passed.') {
+    throw 'VerificationRoot must contain a successful eng/Test-Native.ps1 result.'
+}
+$packageId = Get-WxsgVerifiedPackageId $receipt
+$packageVersion = [string]$receipt.PackageVersion
+if ($packageVersion -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid verified package version.' }
+$archive = [IO.Path]::GetFullPath([string]$receipt.PackagePath)
+$packageHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+if ($packageHash -cne $receipt.PackageSHA256) { throw 'The verified package archive hash changed.' }
+$viewCounts = @($ViewCounts | Sort-Object -Unique)
+
+$source = Join-Path $OutputRoot 'source'
+$feed = Join-Path $OutputRoot 'feed'
+$packages = Join-Path $OutputRoot 'packages'
+$logs = Join-Path $OutputRoot 'logs'
+$artifacts = Join-Path $OutputRoot 'artifacts'
+$temp = Join-Path $OutputRoot 'tmp'
+foreach ($path in @($source, $feed, $packages, $logs, $temp)) { [void][IO.Directory]::CreateDirectory($path) }
+$localArchive = Join-Path $feed (Split-Path $archive -Leaf)
+Copy-Item -LiteralPath $archive -Destination $localArchive
+if ((Get-FileHash -LiteralPath $localArchive -Algorithm SHA256).Hash -cne $packageHash) {
+    throw 'The benchmark feed copy differs from the verified archive.'
+}
+$config = Join-Path $source 'NuGet.Config'
+'<configuration><packageSources><clear /></packageSources><fallbackPackageFolders><clear /></fallbackPackageFolders></configuration>' |
+    Set-Content -LiteralPath $config
+if ($SdkVersion) {
+    @{ sdk = @{ version = $SdkVersion; rollForward = 'disable' } } |
+        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $source 'global.json')
+} else {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../global.json') -Destination $source
+}
+
+$targetFramework = 'net8.0-windows'
+$legacyPackage = $receipt.ProjectSettingsContract -cne 'TypedXaml' -and
+    [version]($packageVersion.Split('-')[0]) -lt [version]'0.2.0'
+$fixtures = @(
+    [pscustomobject]@{ Mode = 'Stock'; Name = 'StockBuildBenchmark' }
+    [pscustomobject]@{ Mode = 'Native'; Name = 'NativeBuildBenchmark' }
+)
+foreach ($fixture in $fixtures) {
+    $directory = Join-Path $source $fixture.Name
+    [void][IO.Directory]::CreateDirectory($directory)
+    $fixture | Add-Member -NotePropertyName Directory -NotePropertyValue $directory
+    $fixture | Add-Member -NotePropertyName Project -NotePropertyValue (Join-Path $directory "$($fixture.Name).csproj")
+    $packageReference = if ($fixture.Mode -eq 'Native') {
+        @"
+  <ItemGroup>
+    <PackageReference Include="$packageId" Version="$packageVersion" />
+  </ItemGroup>
+"@
+    }
+    $legacyOptions = if ($fixture.Mode -eq 'Native' -and $legacyPackage) {
+        @'
+    <WpfXsgEnabled>true</WpfXsgEnabled>
+    <WpfXsgBackend>Native</WpfXsgBackend>
+'@
+    }
+    @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$targetFramework</TargetFramework>
+    <UseWPF>true</UseWPF>
+$legacyOptions
+  </PropertyGroup>
+$packageReference
+</Project>
+"@ | Set-Content -LiteralPath $fixture.Project
+    @'
+using System.ComponentModel;
+using System.Windows.Controls;
+
+namespace BuildBenchmark;
+
+public sealed class Model : INotifyPropertyChanged
+{
+    public string Name => "Example";
+    public int Count => 2;
+    public event PropertyChangedEventHandler PropertyChanged { add { } remove { } }
+}
+
+// A reference from each view ensures both projects exercise WPF's local-type pass.
+public sealed class Caption : TextBlock { }
+'@ | Set-Content -LiteralPath (Join-Path $directory 'Model.cs')
+}
+
+function Write-View($Fixture, [int]$Number, [string]$Tag) {
+    $name = 'View{0:D4}' -f $Number
+    $declaration = ''
+    $binding = 'Binding'
+    if ($Fixture.Mode -eq 'Native') {
+        $uri = if ($legacyPackage) { 'urn:wxsg' } else { 'urn:typed-xaml' }
+        $declaration = 'xmlns:tx="' + $uri + '" x:DataType="local:Model"'
+        $binding = 'tx:Bind'
+    }
+    @"
+<UserControl x:Class="BuildBenchmark.$name"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:BuildBenchmark"
+    $declaration Tag="$Tag">
+  <StackPanel>
+    <local:Caption Text="{$binding Name, Mode=OneWay}" />
+    <TextBlock Text="{$binding Count, Mode=OneWay}" />
+  </StackPanel>
+</UserControl>
+"@ | Set-Content -LiteralPath (Join-Path $Fixture.Directory "$name.xaml")
+}
+
+$common = @("-p:ArtifactsPath=$artifacts", '-p:UseArtifactsOutput=true', "-p:RestorePackagesPath=$packages",
+    "-p:RestoreSources=$feed", "-p:RestoreConfigFile=$config", '-p:RestoreFallbackFolders=',
+    '-p:RestoreAdditionalProjectFallbackFolders=', '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false')
+$measurements = [Collections.Generic.List[object]]::new()
+$result = [ordered]@{
+    Passed = $false
+    Failure = $null
+    Package = @{ Id = $packageId; Version = $packageVersion; SHA256 = $packageHash }
+    Environment = [ordered]@{
+        DotNetSdk = $null
+        DotNetInfoLog = (Join-Path $logs 'dotnet-info.log')
+        Host = [Runtime.InteropServices.RuntimeInformation]::OSDescription
+        OSArchitecture = [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+        ProcessArchitecture = [string][Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
+        Processor = $env:PROCESSOR_IDENTIFIER
+        LogicalProcessors = [Environment]::ProcessorCount
+        PowerShell = $PSVersionTable.PSVersion.ToString()
+    }
+    TargetFramework = $targetFramework
+    Configuration = 'Release'
+    ViewCounts = $viewCounts
+    Repetitions = $Repetitions
+    BindingsPerView = 2
+    LocalTypePass = $true
+    TimerScope = 'Elapsed dotnet build wall-clock time. Restore and Clean excluded. Build servers disabled.'
+    Measurements = $measurements
+    Summary = @()
+}
+
+function Invoke-DotNet([string]$Name, [string[]]$Arguments, $Measurement) {
+    $log = Join-Path $logs "$Name.log"
+    $started = [DateTimeOffset]::UtcNow
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    & dotnet @Arguments *> $log
+    $exitCode = $LASTEXITCODE
+    $clock.Stop()
+    if ($null -ne $Measurement) {
+        $measurements.Add([pscustomobject]@{
+            Views = $Measurement.Views
+            Iteration = $Measurement.Iteration
+            Mode = $Measurement.Mode
+            State = $Measurement.State
+            ElapsedMilliseconds = $clock.Elapsed.TotalMilliseconds
+            StartedUtc = $started
+            ExitCode = $exitCode
+            Log = $log
+        })
+        Write-Host ('{0} {1:N1} ms' -f $Name, $clock.Elapsed.TotalMilliseconds)
+    }
+    if ($exitCode -ne 0) {
+        Get-Content -LiteralPath $log -Tail 25 | Write-Host
+        throw "$Name failed with exit code $exitCode."
+    }
+}
+
+function Measure-Build($Fixture, [int]$Count, [int]$Iteration, [string]$State) {
+    Invoke-DotNet "$Count-$Iteration-$($Fixture.Mode)-$State" (
+        @('build', $Fixture.Project, '-c', 'Release', '--no-restore', '--disable-build-servers', '--nologo', '-v:quiet') + $common
+    ) @{ Views = $Count; Iteration = $Iteration; Mode = $Fixture.Mode; State = $State }
+}
+$environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH',
+    'NUGET_SCRATCH','DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_GENERATE_ASPNET_CERTIFICATE',
+    'DOTNET_CLI_TELEMETRY_OPTOUT','DOTNET_NOLOGO')
+$previous = @{}
+foreach ($name in $environmentNames) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+Push-Location $source
+try {
+    $env:TEMP = $temp
+    $env:TMP = $temp
+    $env:NUGET_PACKAGES = $packages
+    $env:NUGET_HTTP_CACHE_PATH = Join-Path $OutputRoot 'http-cache'
+    $env:NUGET_PLUGINS_CACHE_PATH = Join-Path $OutputRoot 'plugin-cache'
+    $env:NUGET_SCRATCH = Join-Path $OutputRoot 'nuget-scratch'
+    $env:DOTNET_CLI_HOME = Join-Path $OutputRoot 'dotnet-home'
+    $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'
+    $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    $env:DOTNET_CLI_TELEMETRY_OPTOUT = 'true'
+    $env:DOTNET_NOLOGO = 'true'
+    Invoke-DotNet 'sdk' @('--version') $null
+    $result.Environment.DotNetSdk = (Get-Content -LiteralPath (Join-Path $logs 'sdk.log') -Raw).Trim()
+    Invoke-DotNet 'dotnet-info' @('--info') $null
+    foreach ($fixture in $fixtures) {
+        Invoke-DotNet "restore-$($fixture.Mode)" (@('restore', $fixture.Project, '--configfile', $config, '-v:quiet') + $common) $null
+    }
+
+    $normalizedId = $packageId.ToLowerInvariant()
+    $normalizedVersion = $packageVersion.ToLowerInvariant()
+    $restored = Join-Path $packages "$normalizedId/$normalizedVersion/$normalizedId.$normalizedVersion.nupkg"
+    $result.Package.RestoredSHA256 = (Get-FileHash -LiteralPath $restored -Algorithm SHA256).Hash
+    if ($result.Package.RestoredSHA256 -cne $packageHash) {
+        throw 'The restored build benchmark package differs from the verified archive.'
+    }
+
+    $generated = 0
+    $native = $fixtures[1]
+    foreach ($count in $viewCounts) {
+        foreach ($fixture in $fixtures) {
+            for ($index = $generated + 1; $index -le $count; $index++) {
+                $name = 'View{0:D4}' -f $index
+                Write-View $fixture $index 'baseline'
+                @"
+namespace BuildBenchmark;
+
+public partial class $name : System.Windows.Controls.UserControl
+{
+    public $name() => InitializeComponent();
+}
+"@ | Set-Content -LiteralPath (Join-Path $fixture.Directory "$name.xaml.cs")
+            }
+        }
+        $generated = $count
+        $changedView = [int][Math]::Ceiling($count / 2.0)
+        for ($iteration = 1; $iteration -le $Repetitions; $iteration++) {
+            # Alternate first build to distribute warm OS cache and machine drift.
+            $orderedFixtures = if ($iteration % 2 -eq 1) { $fixtures } else { @($fixtures[1], $fixtures[0]) }
+            foreach ($fixture in $orderedFixtures) {
+                Write-View $fixture $changedView 'baseline'
+                Invoke-DotNet "$count-$iteration-$($fixture.Mode)-reset" (
+                    @('clean', $fixture.Project, '-c', 'Release', '--nologo', '-v:quiet') + $common
+                ) $null
+                Measure-Build $fixture $count $iteration 'Clean'
+                Write-View $fixture $changedView 'modified'
+                Measure-Build $fixture $count $iteration 'EditOneXaml'
+                Measure-Build $fixture $count $iteration 'NoOp'
+            }
+            # Inspect publication after timing, so validation IO is outside all three build states.
+            $intermediate = Join-Path $artifacts "obj/$($native.Name)/release/wxsg"
+            $publication = Read-WxsgPublication $intermediate
+            if ($publication.Document.SelectNodes('/NativeOutputs/Page').Count -ne $count -or
+                $publication.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]").Count -ne $count) {
+                throw "Native publication did not contain $count prepared views and their compiled bindings."
+            }
+        }
+    }
+    if ((Get-FileHash -LiteralPath $localArchive -Algorithm SHA256).Hash -cne $packageHash) {
+        throw 'The benchmark feed archive changed.'
+    }
+    $result.Summary = @(foreach ($count in $viewCounts) {
+        foreach ($fixture in $fixtures) {
+            $row = [ordered]@{ Views = $count; Mode = $fixture.Mode }
+            foreach ($state in 'Clean', 'EditOneXaml', 'NoOp') {
+                $samples = @($measurements | Where-Object {
+                    $_.Views -eq $count -and $_.Mode -ceq $fixture.Mode -and $_.State -ceq $state
+                })
+                if ($samples.Count -ne $Repetitions) {
+                    throw "Incomplete measurements for $count $($fixture.Mode) $state."
+                }
+                $row["${state}MedianMilliseconds"] = [Math]::Round((Get-WpfBenchmarkMedian $samples.ElapsedMilliseconds), 2)
+            }
+            [pscustomobject]$row
+        }
+    })
+    $result.Passed = $true
+    $result.Summary | Format-Table
+} catch {
+    $result.Failure = $_.Exception.Message
+    throw
+} finally {
+    $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
+    if ($measurements.Count -ne 0) {
+        $measurements | Export-Csv -LiteralPath (Join-Path $OutputRoot 'measurements.csv') -NoTypeInformation
+    }
+    Pop-Location
+    foreach ($name in $environmentNames) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
+}

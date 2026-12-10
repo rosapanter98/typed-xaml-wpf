@@ -131,10 +131,10 @@ public sealed class NativeExpressionFormatTests
     private static NativeFixture Prepare(bool classless, string body)
     {
         var fixture = NativeTestSchema.Prepare(body, dataType: "local:FormatModel",
-            declarations: "xmlns:e=\"urn:wxsg\"", extraSource: ModelSource);
+            declarations: "xmlns:e=\"urn:typed-xaml\"", extraSource: ModelSource);
         if (!classless) return fixture;
         var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
-            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:wxsg\" xmlns:e=\"urn:wxsg\">\n"
+            + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\" xmlns:wx=\"urn:typed-xaml\" xmlns:e=\"urn:typed-xaml\">\n"
             + "<DataTemplate x:Key=\"T\" x:DataType=\"local:FormatModel\">\n" + body + "\n</DataTemplate></ResourceDictionary>";
         var input = new XamlFileInput("E:/TestSpace/wxsg/expression-format/Rows.xaml", "Resources/Rows.xaml", "Page", text);
         return new(fixture.Compilation, input, fixture.Options, new WpfNativeBindingCompiler().PrepareResourceDictionary(
@@ -162,9 +162,9 @@ public sealed class NativeExpressionFormatTests
 
     private static void AssertOwnedFailure(NativeFixture fixture)
     {
-        fixture.AssertFailure("WXSG0201");
+        fixture.AssertFailure("TX0201");
         var error = Assert.Single(fixture.Result.Diagnostics.Where(diagnostic => diagnostic.IsError));
-        Assert.Equal("WXSG0201", error.Id);
+        Assert.Equal("TX0201", error.Id);
         Assert.Equal(fixture.Input.FilePath, error.FilePath);
         var lines = fixture.Input.Text.Split('\n');
         int line = Array.FindIndex(lines, text => text.Contains("Text=", StringComparison.Ordinal));

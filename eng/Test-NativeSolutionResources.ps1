@@ -51,7 +51,7 @@ $projectGraph = [ordered]@{
     FeatureLib = @{ Framework = 'net10.0-windows'; Reference = 'SharedControlsLib'; DirectPackage = $true }
     SharedControlsLib = @{ Framework = 'net8.0-windows'; Reference = 'SharedThemesLib'; DirectPackage = $false }
     SharedThemesLib = @{ Framework = 'net8.0-windows'; Reference = ''; DirectPackage = $false }
-    IndirectConsumer = @{ Framework = 'net10.0-windows'; Reference = 'FeatureLib'; DirectPackage = $false }
+    IndirectConsumer = @{ Framework = 'net10.0-windows'; Reference = 'FeatureLib'; DirectPackage = $false; TransitivePackage = $true }
 }
 $runtimeCheckCount = 14
 New-Item -ItemType Directory -Path $OutputRoot | Out-Null
@@ -130,27 +130,30 @@ function Assert-ProjectGraphAndIsolation([string]$Artifacts, [string]$Project, [
     if (($references -join '|') -ine ($expectedReferences -join '|')) {
         throw "$Project restored unexpected direct project references: $($references -join ', ')."
     }
-    $Direct = $Expected.DirectPackage
-    $hasPackage = $assets.libraries.PSObject.Properties.Name -contains "$packageId/$version"
-    $imports = @(Get-ChildItem -LiteralPath $obj -Filter "$Project.csproj.nuget.g.targets" -File |
-        Select-String -Pattern ([regex]::Escape($packageId + '.targets')))
-    if ($hasPackage -ne $Direct -or ($imports.Count -gt 0) -ne $Direct) {
-        throw "$Project has unexpected Typed XAML package resolution or compiler target imports."
+    $direct = @($assets.project.frameworks.PSObject.Properties.Value.dependencies.PSObject.Properties.Name) -contains $packageId
+    $resolved = $assets.libraries.PSObject.Properties.Name -contains "$packageId/$version"
+    if ($direct -ne $Expected.DirectPackage -or $resolved -ne ($Expected.DirectPackage -or $Expected.TransitivePackage)) {
+        throw "$Project has unexpected direct or transitive Typed XAML package resolution."
     }
-    if ($Direct) {
+    foreach ($extension in 'props', 'targets') {
+        $import = Select-String -LiteralPath (Join-Path $obj "$Project.csproj.nuget.g.$extension") -SimpleMatch "$packageId.$extension" -Quiet
+        if ($import -ne $direct) { throw "$Project has unexpected Typed XAML $extension imports." }
+    }
+    if ($resolved) {
         $folders = @($assets.packageFolders.PSObject.Properties.Name)
         if ($folders.Count -ne 1 -or [IO.Path]::GetFullPath($folders[0]).TrimEnd('\','/') -ine $packages.TrimEnd('\','/')) {
             throw "$Project resolved packages outside VerificationRoot."
         }
     }
-    elseif (Test-Path -LiteralPath (Join-Path $obj 'release/wxsg')) {
+    if (-not $direct -and (Test-Path -LiteralPath (Join-Path $obj 'release/wxsg'))) {
         throw "$Project created Typed XAML compiler outputs without directly referencing the package."
     }
     [pscustomobject]@{
         Project = $Project
         TargetFramework = $target[0].Value.targetAlias
         ProjectReferences = $references
-        DirectPackage = $hasPackage
+        DirectPackage = $direct
+        TransitivePackage = $resolved -and -not $direct
     }
 }
 
@@ -299,6 +302,9 @@ try {
         $viewWriter.Dispose()
     }
     Build-Fixture $stock $positive 'build-indirect-consumer'
+    if (!(Test-Path -LiteralPath (Join-Path $positive 'obj/IndirectConsumer/release/StockView.baml'))) {
+        throw 'The indirect consumer did not compile its stock WPF page.'
+    }
     $verifiedGraph = @(foreach ($project in $projectGraph.Keys) {
         Assert-ProjectGraphAndIsolation $positive $project $projectGraph[$project]
     })

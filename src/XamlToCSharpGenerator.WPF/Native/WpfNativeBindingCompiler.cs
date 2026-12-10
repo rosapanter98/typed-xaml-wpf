@@ -294,16 +294,18 @@ public sealed class WpfNativeBindingCompiler
         var eventReceivers = namespaceOnly ? null : new WpfNativeEventReceiverCollector(document, capture.Document);
         var bindings = ImmutableArray.CreateBuilder<ResolvedPropertyAssignment>();
         var nativeValues = new Dictionary<(int Line, int Column), string>();
+        Action<DiagnosticInfo, XamlPropertyAssignment, string>? recordMarkupArgument =
+            includeDiagnosticSpans ? RecordMarkupArgument : null;
         var nativeMarkup = new WpfNativeMarkupRewriter(capture.Document.Root, settings.GlobalXmlnsPrefixes.Keys)
         {
             TypedResources = new WpfNativeResourceLookup(context, resourceDocuments, referencedResources)
             {
-                RecordLiteralKey = includeDiagnosticSpans ? RecordResourceKey : null
+                RecordLiteralKey = recordMarkupArgument
             }
         };
         var boundItemsSourceTypes = ImmutableDictionary.CreateBuilder<(int Line, int Column), INamedTypeSymbol>();
         Visit(document.RootObject, context, bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
-            eventReceivers, boundItemsSourceTypes);
+            eventReceivers, boundItemsSourceTypes, recordMarkupArgument);
         if (validationSession?.HasPending == true)
             throw new WpfPendingBindingValidationException(validationSession);
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
@@ -311,10 +313,10 @@ public sealed class WpfNativeBindingCompiler
         WpfNativeBindingCompilation WithDiagnosticSpans(WpfNativeBindingCompilation result) =>
             diagnosticSpans is null ? result : result with { DiagnosticSpans = diagnosticSpans.ToImmutable() };
 
-        void RecordResourceKey(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment, string token)
+        void RecordMarkupArgument(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment, string token)
         {
             authoredValues ??= new WpfBindingMigrationEdits(input.Text, capture.Document.Root);
-            if (authoredValues.FindResourceKeySpan(assignment, token) is { } span)
+            if (authoredValues.FindSingleMarkupArgumentSpan(assignment, token) is { } span)
                 (diagnosticSpans ??= ImmutableDictionary.CreateBuilder<DiagnosticInfo, TextSpan>())[diagnostic] = span;
         }
 
@@ -734,6 +736,7 @@ public sealed class WpfNativeBindingCompiler
         Dictionary<(int Line, int Column), string> nativeValues, CancellationToken cancellationToken, bool namespaceOnly,
         WpfNativeEventReceiverCollector? eventReceivers,
         ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>.Builder boundItemsSourceTypes,
+        Action<DiagnosticInfo, XamlPropertyAssignment, string>? recordMarkupArgument,
         WpfNativeStyleScope? setterScope = null, WpfNativeStyleScope? styleScope = null,
         bool inlineStyle = false, INamedTypeSymbol? columnRowType = null, TriggerBindingScope? triggerScope = null,
         ResourcePlacement resourcePlacement = ResourcePlacement.None, string? parentBindingCollection = null,
@@ -874,7 +877,7 @@ public sealed class WpfNativeBindingCompiler
             }
         }
         if (attributesEvaluated)
-            WpfNativeCommandParameterValidation.Validate(commandBindings, context, firstAttributeDiagnostic);
+            WpfNativeCommandParameterValidation.Validate(commandBindings, context, firstAttributeDiagnostic, recordMarkupArgument);
         if (itemsSourceCapture?.ItemType is { } boundItemType)
         {
             itemsSourceType = boundItemType;
@@ -883,7 +886,7 @@ public sealed class WpfNativeBindingCompiler
         var effectiveRowType = WpfDataGridRowType.ResolveEffectiveType(node, scope.Type, context, itemsSourceType);
         nativeMarkup.RewriteKey(node, context, nativeValues);
         foreach (var argument in node.ConstructorArguments) Visit(argument, context, bindings, nativeMarkup, nativeValues,
-            cancellationToken, namespaceOnly, eventReceivers, boundItemsSourceTypes);
+            cancellationToken, namespaceOnly, eventReceivers, boundItemsSourceTypes, recordMarkupArgument);
         var implicitSetterScope = ownStyleScope is not null && scope.Type is not null &&
             TypeMemberFinder.FindContentPropertyName(scope.Type) == "Setters" && WpfNativeStyleScope.IsStyleProperty(
                 "Setters", string.Empty, node, scope.Type, context, "Setters") ? ownStyleScope : null;
@@ -905,7 +908,8 @@ public sealed class WpfNativeBindingCompiler
         var directGridViewChildRow = gridViewRowType is not null && WpfNativeGridViewRowType.HasDirectColumns(node, scope.Type, context)
             ? gridViewRowType : null;
         foreach (var child in node.ChildObjects) Visit(child, childContext, bindings, nativeMarkup, nativeValues,
-            cancellationToken, namespaceOnly, eventReceivers, boundItemsSourceTypes, implicitSetterScope, styleScope,
+            cancellationToken, namespaceOnly, eventReceivers, boundItemsSourceTypes, recordMarkupArgument,
+            implicitSetterScope, styleScope,
             resourcePlacement: childResourcePlacement, parentBindingCollection: bindingCollectionOwner,
             bindingCollectionScope: bindingCollectionOwner is not null ? bindingCollectionScope : null,
             gridViewRowType: directGridViewChildRow);
@@ -1000,7 +1004,8 @@ public sealed class WpfNativeBindingCompiler
                     collectionScope = new BindingCollectionScope(DeferredSourceType: null, AllowTwoWay: true);
             }
             foreach (var value in property.ObjectValues) Visit(value, valueContext, bindings, nativeMarkup, nativeValues,
-                cancellationToken, namespaceOnly, eventReceivers, boundItemsSourceTypes, directSetterScope, nestedStyleScope, isInlineStyle,
+                cancellationToken, namespaceOnly, eventReceivers, boundItemsSourceTypes, recordMarkupArgument,
+                directSetterScope, nestedStyleScope, isInlineStyle,
                 directColumnHint, directTriggerScope, valueResourcePlacement,
                 isBindingCollection ? bindingCollectionOwner : null, collectionScope, directItemTemplateSource, directGridViewRowType);
         }

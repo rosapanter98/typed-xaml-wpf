@@ -3,6 +3,7 @@ using System.IO;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.WPF.Native;
 using Xunit;
 
@@ -12,6 +13,53 @@ public sealed class NativeCommandParameterTests
 {
     private static readonly Lazy<MetadataReference> Toolkit = new(() => CreateCommandReference("CommunityToolkit.Mvvm"));
     private static readonly Lazy<MetadataReference> ReactiveUi = new(() => CreateCommandReference("ReactiveUI", ReactiveContracts));
+
+    [Theory]
+    [InlineData("{x:Static Visibility.Hidden}", "Visibility.Hidden")]
+    [InlineData("{x:Static Returned:CheckoutState.Returned}", "Returned:CheckoutState.Returned")]
+    [InlineData("{x:Static Member=&quot;local&#58;CheckoutState.Ret&#x75;rned&quot;}", "local&#58;CheckoutState.Ret&#x75;rned")]
+    [InlineData("{x:Static\r\n Member = 'local:CheckoutState.Returned'\r\n}", "local:CheckoutState.Returned")]
+    [InlineData("42", null)]
+    public void Editor_marks_a_proven_enum_argument_and_leaves_other_positions_unchanged(string argument, string? token)
+    {
+        var fixture = Prepare($$"""
+            <Button xmlns:Returned="clr-namespace:NativePrepareFixture" Tag="{{token}}"
+                    Command="{tx:Bind Checkout}" CommandParameter="{{argument}}" />
+            """);
+        var input = fixture.Input with { Text = fixture.Input.Text.Replace("\r\n", "\n").Replace("\n", "\r\n") };
+        var editor = new WpfNativeBindingCompiler().PrepareForEditor(
+            input, fixture.Compilation, fixture.Options, namespaceOnly: false, TestContext.Current.CancellationToken);
+        var issue = Assert.Single(editor.Diagnostics, diagnostic => diagnostic.Id == "TX0225");
+        var source = SourceText.From(input.Text);
+        var attribute = input.Text.IndexOf("CommandParameter=", StringComparison.Ordinal);
+        var attributePosition = source.Lines.GetLinePosition(attribute);
+        Assert.Equal(attributePosition.Line + 1, issue.Line);
+        Assert.Equal(attributePosition.Character + 1, issue.Column);
+        Assert.Empty(fixture.Result.DiagnosticSpans);
+        if (token is null)
+        {
+            Assert.Empty(editor.DiagnosticSpans);
+            return;
+        }
+
+        var authored = Assert.Single(editor.DiagnosticSpans);
+        Assert.Equal(issue, authored.Key);
+        var expected = new TextSpan(input.Text.LastIndexOf(token, StringComparison.Ordinal), token.Length);
+        Assert.Equal(expected, authored.Value);
+        Assert.Equal(token, source.ToString(authored.Value));
+    }
+
+    [Theory]
+    [InlineData("{x:Static absent:CheckoutState.Returned}")]
+    [InlineData("{x:Static local:CheckoutState.Missing}")]
+    public void Editor_does_not_invent_a_type_or_span_for_an_unresolved_enum_reference(string argument)
+    {
+        var fixture = Prepare(Element("Checkout", argument));
+        var editor = new WpfNativeBindingCompiler().PrepareForEditor(
+            fixture.Input, fixture.Compilation, fixture.Options, namespaceOnly: false, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(editor.Diagnostics, diagnostic => diagnostic.Id == "TX0225");
+        Assert.Empty(editor.DiagnosticSpans);
+    }
 
     [Theory]
     [InlineData("Checkout", "{tx:Bind Selected.Name}", "'string'", "int")]

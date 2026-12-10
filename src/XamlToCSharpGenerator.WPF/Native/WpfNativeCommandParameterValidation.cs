@@ -61,7 +61,8 @@ internal static class WpfNativeCommandParameterValidation
         return parameter is not null || literalElement.HasValue ? new BindingCapture(command, parameter, literalElement) : null;
     }
 
-    internal static void Validate(BindingCapture? capture, BindingContext context, int firstAttributeDiagnostic)
+    internal static void Validate(BindingCapture? capture, BindingContext context, int firstAttributeDiagnostic,
+        Action<DiagnosticInfo, XamlPropertyAssignment, string>? recordMarkupArgument)
     {
         if (capture is null || capture.CommandValue is not { } commandValue ||
             commandValue.Type is not INamedTypeSymbol commandType ||
@@ -85,6 +86,7 @@ internal static class WpfNativeCommandParameterValidation
         }
 
         ITypeSymbol actual;
+        string? enumArgument = null;
         if (literalElement is { } literal)
         {
             if (literal.BoxedType == SpecialType.None)
@@ -111,6 +113,7 @@ internal static class WpfNativeCommandParameterValidation
                     ResolveStaticEnumType(markup, parameter, context) is { } enumType)
                 {
                     actual = enumType;
+                    enumArgument = markup.Arguments[0].RawValue;
                     if (!ReferenceEquals(context.Compilation, compilation) &&
                         !WpfValidationTargetTypes.TryMap(actual, context.Compilation, compilation, out actual))
                         return;
@@ -143,10 +146,16 @@ internal static class WpfNativeCommandParameterValidation
                 Report("null");
         }
 
-        void Report(string parameterType) => context.Diagnostics.Add(new DiagnosticInfo("TX0225",
-            "CommandParameter of type " + parameterType + " cannot be passed to a command expecting '" +
-            expected.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) + "'.",
-            context.Document.FilePath, parameterLine, parameterColumn, true));
+        void Report(string parameterType)
+        {
+            var diagnostic = new DiagnosticInfo("TX0225",
+                "CommandParameter of type " + parameterType + " cannot be passed to a command expecting '" +
+                expected.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) + "'.",
+                context.Document.FilePath, parameterLine, parameterColumn, true);
+            context.Diagnostics.Add(diagnostic);
+            if (parameter is not null && enumArgument is not null)
+                recordMarkupArgument?.Invoke(diagnostic, parameter, enumArgument);
+        }
     }
 
     private static INamedTypeSymbol? ResolveStaticEnumType(MarkupExtensionInfo markup,

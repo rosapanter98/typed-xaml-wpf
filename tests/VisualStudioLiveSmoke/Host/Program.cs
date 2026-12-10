@@ -262,7 +262,9 @@ internal static partial class Program
             using var worker = Process.GetCurrentProcess();
             RequireOwned(worker.Handle, job);
 
-            string[] profileInitialization = Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_VS_FLOOR") == "1"
+            // Initialize this disposable editor profile without showing the first-launch dialog.
+            bool initializeEditorProfile = !inputs.Designer && FileVersionInfo.GetVersionInfo(inputs.Devenv).FileMajorPart == 18;
+            string[] profileInitialization = initializeEditorProfile || Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_VS_FLOOR") == "1"
                 ? ["/ResetSettings", "General"]
                 : [];
             started = Native.Start(inputs.Devenv, Path.GetDirectoryName(inputs.Solution)!, inputs.Suffix, false, 0,

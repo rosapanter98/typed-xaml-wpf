@@ -281,7 +281,16 @@ Copy-Item -LiteralPath $packageArchive -Destination (Join-Path $feed "TypedXaml.
 $escapedFeed = [Security.SecurityElement]::Escape($feed)
 @"
 <configuration>
-  <packageSources><clear /><add key="verified" value="$escapedFeed" /></packageSources>
+  <packageSources>
+    <clear />
+    <add key="verified" value="$escapedFeed" />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <clear />
+    <packageSource key="verified"><package pattern="TypedXaml.Wpf" /></packageSource>
+    <packageSource key="nuget.org"><package pattern="CommunityToolkit.Mvvm" /></packageSource>
+  </packageSourceMapping>
   <fallbackPackageFolders><clear /></fallbackPackageFolders>
 </configuration>
 "@ | Set-Content -LiteralPath (Join-Path $fixture 'NuGet.Config')

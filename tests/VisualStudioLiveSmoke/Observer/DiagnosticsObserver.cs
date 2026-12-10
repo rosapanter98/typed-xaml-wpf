@@ -34,6 +34,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
     private const string SourceIdentifier = "TypedXaml.Wpf.VisualStudio.XamlDiagnostics";
     private const string DiagnosticCode = "TX0215";
     private const string OrdinaryDiagnosticCode = "TX0210";
+    private const string CommandParameterCode = "TX0225";
     private const string ResourceTypeDiagnosticCode = "TX0227";
     private const string ResourceTypeMessage = "which cannot be assigned";
     private const string DiagnosticHelp = "https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Diagnostics.md#";
@@ -186,6 +187,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         Write(run, "OrdinaryBinding.Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
 
         await ObserveResourceKeyAsync();
+        await ObserveCommandParameterAsync();
 
         await ObserveMigrationAsync("Migration", stockMember, stock, "Text=\"{tx:Bind StockName, Mode=OneWay}\"");
         await ObserveMigrationAsync("Migration.EditableDefault", "EditableName",
@@ -209,6 +211,69 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             await CheckCompletionAsync("VisibleExtension", "{tx:Vis}", "Visible", property: "Visibility");
             await CheckCompletionAsync("VisibleOption", "{tx:Visible true, Anc}", "AncestorType", property: "Visibility");
             Write(run, "Completion.Passed=True");
+        }
+
+        async Task ObserveCommandParameterAsync()
+        {
+            const string valid = "Visibility.Visible";
+            const string invalid = "HorizontalAlignment.Right";
+            const string prefix = "<Button tx:Scope.DataType=\"local:CommandProbeModel\" Command=\"{tx:Bind SetVisibility}\" CommandParameter=\"{x:Static ";
+            const string suffix = "}\" />";
+            var offset = AttributeStart("</StackPanel>");
+            var brokenButton = prefix + invalid + suffix;
+            var repairedButton = prefix + valid + suffix;
+            var exactSpan = false;
+            try
+            {
+                Replace(buffer, offset, "", brokenButton);
+                await WaitUntilAsync(view, "unsaved enum parameter: Error List row and editor underline", () =>
+                {
+                    var snapshot = buffer.CurrentSnapshot;
+                    var rows = table.Find(fixture, CommandParameterCode).ToArray();
+                    var marks = GetDiagnosticTags(tags, snapshot).Where(tag => IsCommandParameterTag(tag.Tooltip)).ToArray();
+                    if (rows.Length != 1 || marks.Length != 1) return false;
+                    var row = rows[0];
+                    var tag = marks[0];
+                    var line = tag.Span.Start.GetContainingLine();
+                    if (row.Severity != "EC_ERROR" || row.Line != line.LineNumber || row.Column != tag.Span.Start - line.Start ||
+                        row.HelpLink != DiagnosticHelp + "tx0225" ||
+                        row.Message.IndexOf("'System.Windows.HorizontalAlignment'", StringComparison.Ordinal) < 0 ||
+                        row.Message.IndexOf("expecting 'System.Windows.Visibility'", StringComparison.Ordinal) < 0 ||
+                        tag.Type != PredefinedErrorTypeNames.OtherError || !MatchesDiagnostic(tag.Tooltip, CommandParameterCode, row.Message))
+                        return false;
+                    exactSpan = tag.Span.Start.Position == offset + prefix.Length && tag.Span.GetText() == invalid;
+                    Write(run, $"CommandParameter.Typo.Code={CommandParameterCode}; Line={row.Line + 1}; Column={row.Column + 1}; Text={tag.Span.GetText()}; Severity={row.Severity}; Tag={tag.Type}; HelpLink={row.HelpLink}; Message={row.Message}");
+                    return true;
+                });
+                AssertBuffer(initial.Insert(offset, brokenButton), "Command parameter type error");
+                Capture(run, "after-unsaved-command-parameter", view);
+
+                using (var edit = buffer.CreateEdit())
+                {
+                    if (!edit.Replace(offset + prefix.Length, invalid.Length, valid) ||
+                        !edit.Replace(barrierOffset, stockMember.Length, barrierTypo))
+                        throw new InvalidOperationException("The fixture buffer refused the command parameter recovery edit.");
+                    edit.Apply();
+                }
+                await WaitForDiagnosticAsync("CommandParameter.Reanalysis", OrdinaryDiagnosticCode, "EC_WARNING",
+                    PredefinedErrorTypeNames.Warning, barrierOffset, barrierTypo, "is not an instance property");
+                if (table.Find(fixture, CommandParameterCode).Any() ||
+                    GetDiagnosticTags(tags, buffer.CurrentSnapshot).Any(tag => IsCommandParameterTag(tag.Tooltip)))
+                    throw new InvalidOperationException("The command parameter error survived reanalysis.");
+            }
+            finally
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                RestoreTypo(offset, brokenButton, "");
+                RestoreTypo(offset, repairedButton, "");
+                RestoreTypo(barrierOffset, barrierTypo, stockMember);
+            }
+
+            await WaitUntilAsync(view, "command parameter: restored original buffer and cleared diagnostics",
+                () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+            AssertBuffer(initial, "Command parameter cleanup");
+            Write(run, "CommandParameter.Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
+            if (!exactSpan) throw new InvalidOperationException("TX0225 must underline the authored enum reference: " + invalid);
         }
 
         async Task ObserveResourceKeyAsync()
@@ -482,13 +547,17 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
     private static bool IsClear(ErrorListObserver table, string fixture, ITagAggregator<IErrorTag> tags,
         ITextSnapshot snapshot) =>
         !table.Find(fixture, DiagnosticCode).Any() && !table.Find(fixture, OrdinaryDiagnosticCode).Any() &&
-        !table.Find(fixture, ResourceTypeDiagnosticCode).Any() &&
+        !table.Find(fixture, ResourceTypeDiagnosticCode).Any() && !table.Find(fixture, CommandParameterCode).Any() &&
         !GetDiagnosticTags(tags, snapshot).Any(tag =>
-            IsResourceTypeTag(tag.Tooltip) ||
+            IsResourceTypeTag(tag.Tooltip) || IsCommandParameterTag(tag.Tooltip) ||
             tag.Tooltip.IndexOf(DiagnosticCode, StringComparison.Ordinal) >= 0 ||
             tag.Tooltip.IndexOf(OrdinaryDiagnosticCode, StringComparison.Ordinal) >= 0 ||
             tag.Tooltip.IndexOf("Compiled binding:", StringComparison.Ordinal) >= 0 ||
             tag.Tooltip.IndexOf("Binding path '", StringComparison.Ordinal) >= 0);
+
+    private static bool IsCommandParameterTag(string tooltip) =>
+        tooltip.IndexOf(CommandParameterCode, StringComparison.Ordinal) >= 0 ||
+        tooltip.StartsWith("CommandParameter of type ", StringComparison.Ordinal);
 
     private static bool IsResourceTypeTag(string tooltip) =>
         tooltip.IndexOf(ResourceTypeDiagnosticCode, StringComparison.Ordinal) >= 0 ||

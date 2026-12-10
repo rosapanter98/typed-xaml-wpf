@@ -156,21 +156,21 @@ internal sealed class WpfBindingMigrationEdits
     internal TextSpan? FindPathMemberSpan(int line, int column, string originalValue, int segmentIndex, string member)
         => TryGetVerifiedPathMember(line, column, originalValue, segmentIndex, member, out var span, out _, out _) ? span : null;
 
-    internal TextSpan? FindResourceKeySpan(XamlPropertyAssignment assignment, string token)
+    internal TextSpan? FindSingleMarkupArgumentSpan(XamlPropertyAssignment assignment, string token)
     {
         if (!attributes.TryGetValue((assignment.Line, assignment.Column), out var attribute) ||
             !string.Equals(attribute.Value, assignment.Value, StringComparison.Ordinal) ||
             !TryGetValueSpan(attribute, out var valueStart, out var valueEnd)) return null;
 
-        // The resource reader proved that this token is the only argument. Anchor it
-        // against the closing brace so Key=Key cannot select the named argument label.
+        // The caller proved this is the only argument. Anchor it against the
+        // closing brace so the match cannot select a name or earlier text.
         var value = assignment.Value.TrimEnd();
         if (!value.EndsWith("}", StringComparison.Ordinal)) return null;
         var beforeClose = value.Substring(0, value.Length - 1).TrimEnd();
         if (!beforeClose.EndsWith(token, StringComparison.Ordinal)) return null;
         var quoteWidth = XamlQuotedValueSemantics.IsWrapped(token) ? 1 : 0;
-        var key = TextSpan.FromBounds(beforeClose.Length - token.Length + quoteWidth, beforeClose.Length - quoteWidth);
-        return TryMapXmlValueSpan(valueStart, valueEnd, assignment.Value, key, out var span) ? span : null;
+        var argument = TextSpan.FromBounds(beforeClose.Length - token.Length + quoteWidth, beforeClose.Length - quoteWidth);
+        return TryMapXmlValueSpan(valueStart, valueEnd, assignment.Value, argument, out var span) ? span : null;
     }
 
     internal TextSpan? FindOrdinaryPathMemberSpan(int line, int column, string originalValue, int segmentIndex, string member)

@@ -156,6 +156,10 @@ the CommunityToolkit relay interface, Prism `DelegateCommand<T>`, or ReactiveUI
 an untyped XAML literal is a string. To pass a Boolean to a command expecting
 `bool`, use a `System.Boolean` property element. A custom control can also
 coerce the parameter before the command sees it.
+
+For a command taking `Visibility`, pass an enum member such as
+`CommandParameter="{x:Static Visibility.Hidden}"`. The development build checks
+the enum type and underlines an incompatible member reference in the editor.
 [Typed command parameters](SimpleXaml.md#check-a-command-parameter)
 
 ### TX0226

@@ -211,6 +211,12 @@ public class NativeOrdinaryBindingAdviceTests
     [InlineData("ToggleButton", "IsChecked", "ReadOnlyFlag", ", Mode=OneWay", null)]
     [InlineData("ToggleButton", "IsChecked", "WritableFlag", "", null)]
     [InlineData("local:CustomToggleButton", "IsChecked", "ReadOnlyFlag", "", null)]
+    [InlineData("MenuItem", "IsChecked", "ReadOnlyFlag", "", "TX0224")]
+    [InlineData("MenuItem", "IsChecked", "ReadOnlyFlag", ", Mode=OneWay", null)]
+    [InlineData("MenuItem", "IsChecked", "ReadOnlyFlag", ", Mode=TwoWay", "TX0210")]
+    [InlineData("MenuItem", "IsChecked", "WritableFlag", "", null)]
+    [InlineData("local:CustomMenuItem", "IsChecked", "ReadOnlyFlag", "", null)]
+    [InlineData("DataGridRow", "IsSelected", "ReadOnlyFlag", "", "TX0224")]
     public void NativeDefaultBindingMode_AdvisesOnlyForKnownStockTarget(
         string control, string property, string path, string options, string? expected)
     {
@@ -223,6 +229,7 @@ public class NativeOrdinaryBindingAdviceTests
                     public sealed class CustomTextBox : System.Windows.Controls.TextBox { }
                     public sealed class CustomCheckBox : System.Windows.Controls.CheckBox { }
                     public sealed class CustomToggleButton : System.Windows.Controls.Primitives.ToggleButton { }
+                    public sealed class CustomMenuItem : System.Windows.Controls.MenuItem { }
                     public sealed class SelectionModel
                     {
                         public string Name => "Read-only";

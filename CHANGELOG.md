@@ -15,6 +15,9 @@
   It can preview and apply single-binding replacements on pages compiled by Native
   for every owning target, then rebuilds and checks the edited pages.
 
+- Native checks for a writable source when a stock checkable menu item,
+  selection container, calendar or date picker display date, or progress bar
+  uses a two-way binding by default. Use `Mode=OneWay` to display a get-only value.
 - Native checks generic command arguments on stock WPF controls when a named
   element or typed ancestor supplies a statically known command or parameter.
 - Native infers template and grid row types when a direct `tx:Bind` on

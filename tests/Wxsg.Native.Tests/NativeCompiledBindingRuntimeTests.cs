@@ -33,6 +33,7 @@ public sealed class NativeCompiledBindingRuntimeTests
             {
                 public System.Collections.ObjectModel.ObservableCollection<string> Items { get; } = new();
                 public string Cancelled => throw new System.OperationCanceledException();
+                public bool Flag { get; set; }
                 public string Value
                 {
                     get => "initial";
@@ -164,6 +165,42 @@ public sealed class NativeCompiledBindingRuntimeTests
                 target.DataContext = null;
             }
             Assert.Null(PresentationSource.FromVisual(target));
+        }
+    }
+
+    [Theory]
+    [InlineData("", BindingMode.Default, true)]
+    [InlineData(", Mode=OneWay", BindingMode.OneWay, false)]
+    [InlineData(", Mode=TwoWay", BindingMode.TwoWay, true)]
+    public void Checkable_menu_items_write_back_like_stock_WPF(string options, BindingMode mode, bool writesSource)
+    {
+        var fixture = NativeTestSchema.Prepare(
+            $"<MenuItem IsCheckable=\"True\" IsChecked=\"{{wx:Bind Flag{options}}}\" />",
+            dataType: "local:RuntimeSource", extraSource: Models);
+        var (model, compiled) = CreateBinding(fixture);
+        Assert.Equal(mode, compiled.Mode);
+
+        InSta(() =>
+        {
+            Exercise(new Binding("Flag") { Mode = mode }, Activator.CreateInstance(model.GetType())!);
+            Exercise(compiled, model);
+        });
+
+        void Exercise(Binding binding, object source)
+        {
+            var target = new MenuItem { IsCheckable = true, DataContext = source };
+            BindingOperations.SetBinding(target, MenuItem.IsCheckedProperty, binding);
+            try
+            {
+                Assert.False(target.IsChecked);
+                target.SetCurrentValue(MenuItem.IsCheckedProperty, true);
+                Assert.True(target.IsChecked);
+                Assert.Equal(writesSource, Assert.IsType<bool>(source.GetType().GetProperty("Flag")!.GetValue(source)));
+            }
+            finally
+            {
+                BindingOperations.ClearBinding(target, MenuItem.IsCheckedProperty);
+            }
         }
     }
 

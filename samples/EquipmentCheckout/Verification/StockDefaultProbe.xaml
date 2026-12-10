@@ -13,6 +13,9 @@
     <local:EditableNumberBox x:Name="Adjuster" Value="{Binding Number, Mode=Default}" />
     <TextBox x:Name="StatusPreview" Text="{Binding Status, Mode=OneWay}" />
     <Expander x:Name="Details" IsExpanded="{Binding DetailsExpanded}" Background="{StaticResource DetailsAccent}" />
+    <Menu>
+      <MenuItem x:Name="ShowDetails" Header="Show details" IsCheckable="True" IsChecked="{Binding DetailsExpanded}" />
+    </Menu>
     <StackPanel.Resources>
       <Color x:Key="DetailsAccent">Blue</Color>
     </StackPanel.Resources>

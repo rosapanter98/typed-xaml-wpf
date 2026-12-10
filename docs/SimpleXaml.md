@@ -774,7 +774,12 @@ metadata. For example, a `TextBox.Text` binding can write to the source and a
 
 For a built-in target with a known TwoWay default, a read-only data-context path reports
 [TX0215](Diagnostics.md#tx0215) at build time. Set `Mode=OneWay` when the control
-should display a get-only property. Read-only sinks
+should display a get-only property. In the development build this check also
+covers a checkable menu item. For example, `IsChecked="{tx:Bind ShowDetails}"`
+on a stock `MenuItem` needs a writable `ShowDetails` property so clicking the
+item can update the model.
+
+Read-only sinks
 such as trigger conditions and backends without `Mode=Default` support keep a
 one-way default. See the [0.2 upgrade notes](NativeDevelopment.md#try-the-02-development-build)
 for preserving direction when updating a 0.1 view.

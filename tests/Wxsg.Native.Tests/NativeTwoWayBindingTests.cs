@@ -96,6 +96,8 @@ public sealed class NativeTwoWayBindingTests
                 public int ReadOnly => Count;
                 public bool Flag { get; set; }
                 public bool ReadOnlyFlag => Flag;
+                public System.DateTime DisplayDate { get; set; }
+                public System.DateTime ReadOnlyDisplayDate => DisplayDate;
                 public System.DateTime? DueDate { get; set; }
                 public System.DateTime? ReadOnlyDueDate => DueDate;
                 public int PrivateSet { get; private set; }
@@ -244,14 +246,15 @@ public sealed class NativeTwoWayBindingTests
     }
 
     [Theory]
-    [InlineData("Child.ReadOnly")]
-    [InlineData("Child.PrivateSet")]
-    [InlineData("Child.InitOnly")]
-    public void TwoWay_requires_a_public_non_init_leaf_setter(string path)
+    [InlineData("TextBox", "Text", "Child.ReadOnly")]
+    [InlineData("TextBox", "Text", "Child.PrivateSet")]
+    [InlineData("TextBox", "Text", "Child.InitOnly")]
+    [InlineData("MenuItem", "IsChecked", "Child.ReadOnlyFlag")]
+    public void TwoWay_requires_a_public_non_init_leaf_setter(string control, string property, string path)
     {
-        var fixture = Prepare("<TextBox Text=\"{wx:Bind " + path + ", Mode=TwoWay}\" />");
+        var fixture = Prepare($"<{control} {property}=\"{{wx:Bind {path}, Mode=TwoWay}}\" />");
 
-        var error = AssertBindingFailure(fixture);
+        var error = AssertBindingFailure(fixture, property);
         Assert.Contains("public, non-init setter", error.Message, StringComparison.Ordinal);
     }
 
@@ -288,6 +291,16 @@ public sealed class NativeTwoWayBindingTests
     [InlineData("Expander", "IsExpanded", "Child.ReadOnlyFlag", "")]
     [InlineData("TreeViewItem", "IsSelected", "Child.ReadOnlyFlag", ", Mode=Default")]
     [InlineData("ScrollBar", "Value", "Child.ReadOnly", "")]
+    [InlineData("MenuItem", "IsChecked", "Child.ReadOnlyFlag", "")]
+    [InlineData("MenuItem", "IsChecked", "Child.ReadOnlyFlag", ", Mode=Default")]
+    [InlineData("ListBoxItem", "IsSelected", "Child.ReadOnlyFlag", "")]
+    [InlineData("ListViewItem", "IsSelected", "Child.ReadOnlyFlag", "")]
+    [InlineData("ComboBoxItem", "IsSelected", "Child.ReadOnlyFlag", "")]
+    [InlineData("TabItem", "IsSelected", "Child.ReadOnlyFlag", "")]
+    [InlineData("DataGridRow", "IsSelected", "Child.ReadOnlyFlag", "")]
+    [InlineData("Calendar", "DisplayDate", "Child.ReadOnlyDisplayDate", "")]
+    [InlineData("DatePicker", "DisplayDate", "Child.ReadOnlyDisplayDate", "")]
+    [InlineData("ProgressBar", "Value", "Child.ReadOnly", "")]
     public void A_stock_two_way_default_requires_a_writable_leaf(string control, string property, string path, string mode)
     {
         var fixture = Prepare($"<{control} {property}=\"{{wx:Bind {path}{mode}}}\" />");
@@ -305,6 +318,9 @@ public sealed class NativeTwoWayBindingTests
     [InlineData("Expander", "IsExpanded", "Child.ReadOnlyFlag")]
     [InlineData("TreeViewItem", "IsSelected", "Child.ReadOnlyFlag")]
     [InlineData("ScrollBar", "Value", "Child.ReadOnly")]
+    [InlineData("MenuItem", "IsChecked", "Child.ReadOnlyFlag")]
+    [InlineData("Calendar", "DisplayDate", "Child.ReadOnlyDisplayDate")]
+    [InlineData("ProgressBar", "Value", "Child.ReadOnly")]
     public void OneWay_allows_a_read_only_leaf_on_a_stock_editable_target(string control, string property, string path)
     {
         var fixture = Prepare($"<{control} {property}=\"{{wx:Bind {path}, Mode=OneWay}}\" />");
@@ -747,6 +763,15 @@ public sealed class NativeTwoWayBindingTests
     [InlineData("TreeViewItem", "IsSelected")]
     [InlineData("DatePicker", "SelectedDate")]
     [InlineData("Calendar", "SelectedDate")]
+    [InlineData("MenuItem", "IsChecked")]
+    [InlineData("ListBoxItem", "IsSelected")]
+    [InlineData("ListViewItem", "IsSelected")]
+    [InlineData("ComboBoxItem", "IsSelected")]
+    [InlineData("TabItem", "IsSelected")]
+    [InlineData("DataGridRow", "IsSelected")]
+    [InlineData("Calendar", "DisplayDate")]
+    [InlineData("DatePicker", "DisplayDate")]
+    [InlineData("ProgressBar", "Value")]
     public void Omitted_mode_follows_native_metadata_on_stock_editable_targets(string control, string property)
     {
         var targetType = typeof(System.Windows.Controls.TextBox).Assembly.GetType(
@@ -761,7 +786,8 @@ public sealed class NativeTwoWayBindingTests
         var path = property switch
         {
             "SelectedDate" => "Child.DueDate",
-            "IsSelected" or "IsExpanded" => "Child.Flag",
+            "DisplayDate" => "Child.DisplayDate",
+            "IsChecked" or "IsSelected" or "IsExpanded" => "Child.Flag",
             _ => "Child.Count"
         };
         var fixture = Prepare($"<{controlName} {property}=\"{{wx:Bind {path}}}\" />");
@@ -813,15 +839,17 @@ public sealed class NativeTwoWayBindingTests
         Assert.Empty(fixture.Result.Diagnostics);
     }
 
-    [Fact]
-    public void Default_leaves_custom_target_metadata_to_wpf()
+    [Theory]
+    [InlineData("TextBox", "Text", "ReadOnly")]
+    [InlineData("MenuItem", "IsChecked", "ReadOnlyFlag")]
+    public void Default_leaves_custom_target_metadata_to_wpf(string stockControl, string property, string path)
     {
-        const string customControl = """
+        var customControl = $$"""
             namespace NativePrepareFixture
             {
-                public sealed class DisplayEditor : System.Windows.Controls.TextBox
+                public sealed class DisplayEditor : System.Windows.Controls.{{stockControl}}
                 {
-                    static DisplayEditor() => TextProperty.OverrideMetadata(typeof(DisplayEditor), new DisplayMetadata());
+                    static DisplayEditor() => {{property}}Property.OverrideMetadata(typeof(DisplayEditor), new DisplayMetadata());
 
                     private sealed class DisplayMetadata : System.Windows.FrameworkPropertyMetadata
                     {
@@ -836,7 +864,7 @@ public sealed class NativeTwoWayBindingTests
             }
             """;
         var fixture = NativeTestSchema.Prepare(
-            """<local:DisplayEditor Text="{wx:Bind Child.ReadOnly}" />""",
+            $$"""<local:DisplayEditor {{property}}="{wx:Bind Child.{{path}}}" />""",
             dataType: "local:WriteRoot", extraSource: Models + customControl);
 
         fixture.AssertSuccess(1);

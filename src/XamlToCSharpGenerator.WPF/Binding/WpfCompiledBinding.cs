@@ -631,16 +631,20 @@ internal static class WpfCompiledBinding
         return (target.ToDisplayString(), property) switch
         {
             ("System.Windows.Controls.TextBox", "Text") => true,
-            ("System.Windows.Controls.CheckBox" or "System.Windows.Controls.RadioButton" or
-             "System.Windows.Controls.Primitives.ToggleButton", "IsChecked") => true,
+            ("System.Windows.Controls.CheckBox" or "System.Windows.Controls.MenuItem" or
+             "System.Windows.Controls.RadioButton" or "System.Windows.Controls.Primitives.ToggleButton", "IsChecked") => true,
             ("System.Windows.Controls.ComboBox" or "System.Windows.Controls.ListBox" or
              "System.Windows.Controls.ListView" or "System.Windows.Controls.TabControl" or
              "System.Windows.Controls.DataGrid", "SelectedItem" or "SelectedValue" or "SelectedIndex") => true,
             ("System.Windows.Controls.ComboBox", "Text") => true,
             ("System.Windows.Controls.Expander", "IsExpanded") => true,
-            ("System.Windows.Controls.TreeViewItem", "IsSelected") => true,
-            ("System.Windows.Controls.Slider" or "System.Windows.Controls.Primitives.ScrollBar", "Value") => true,
+            ("System.Windows.Controls.ComboBoxItem" or "System.Windows.Controls.DataGridRow" or
+             "System.Windows.Controls.ListBoxItem" or "System.Windows.Controls.ListViewItem" or
+             "System.Windows.Controls.TabItem" or "System.Windows.Controls.TreeViewItem", "IsSelected") => true,
+            ("System.Windows.Controls.ProgressBar" or "System.Windows.Controls.Slider" or
+             "System.Windows.Controls.Primitives.ScrollBar", "Value") => true,
             ("System.Windows.Controls.DatePicker" or "System.Windows.Controls.Calendar", "SelectedDate") => true,
+            ("System.Windows.Controls.DatePicker" or "System.Windows.Controls.Calendar", "DisplayDate") => true,
             _ => false
         };
     }

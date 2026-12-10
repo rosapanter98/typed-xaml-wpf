@@ -565,13 +565,14 @@ SDK 8.0.100 and Csc 4.8. The release workflow runs the same SDK and compiler flo
 
 Run [Measure-WpfBuild.ps1](../eng/Measure-WpfBuild.ps1) against an archive
 verified by the Native package tests. Use a fresh scratch folder. The script
-records clean builds, single-view XAML edits, and no-op builds for stock WPF
-and Typed XAML. Its default sizes are 10, 100, and 500 views. Restore is outside
+records clean builds, single-view XAML edits, no-op builds, and an unrelated C#
+method-body edit for stock WPF and Typed XAML. Its default sizes are 10, 100, and 500 views. Restore is outside
 the timed interval. The script checks the restored archive against the verified
 package hash before measuring. After the timed builds, it verifies that the edited
 view contains the new value and that the no-op build reused that publication.
-The output includes raw timings, per-case
-medians, and the SDK and package used for the run.
+For the C# edit, it checks that each app assembly changed and records whether
+Native reused its XAML publication. The output includes raw timings, medians,
+and the SDK and package used for the run.
 
 The [README](../README.md#performance-measurements) records the measured build
 and runtime results. Both tables use the local `0.2.1-local.aliases` archive

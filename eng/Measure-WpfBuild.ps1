@@ -105,6 +105,11 @@ public sealed class Caption : TextBlock { }
 '@ | Set-Content -LiteralPath (Join-Path $directory 'Model.cs')
 }
 
+function Write-UnrelatedMethod($Fixture, [int]$Value) {
+    "namespace BuildBenchmark; internal static class Unrelated { internal static int Read() => $Value; }" |
+        Set-Content -LiteralPath (Join-Path $Fixture.Directory 'Unrelated.cs')
+}
+
 function Write-View($Fixture, [int]$Number, [string]$Tag) {
     $name = 'View{0:D4}' -f $Number
     $declaration = ''
@@ -259,6 +264,7 @@ public partial class $name : System.Windows.Controls.UserControl
             # Alternate first build to distribute warm OS cache and machine drift.
             $orderedFixtures = if ($iteration % 2 -eq 1) { $fixtures } else { @($fixtures[1], $fixtures[0]) }
             foreach ($fixture in $orderedFixtures) {
+                Write-UnrelatedMethod $fixture 1
                 Write-View $fixture $changedView 'baseline'
                 Invoke-DotNet "$count-$iteration-$($fixture.Mode)-reset" (
                     @('clean', $fixture.Project, '-c', 'Release', '--nologo', '-v:quiet') + $common
@@ -290,10 +296,25 @@ public partial class $name : System.Windows.Controls.UserControl
                         $prepared[0].GetAttribute('Path')))).DocumentElement.GetAttribute('Tag') -cne 'modified') {
                 throw "The Native publication did not reflect the edit to $changedPath."
             }
+            foreach ($fixture in $orderedFixtures) {
+                $assembly = Join-Path $artifacts "bin/$($fixture.Name)/release/$($fixture.Name).dll"
+                $beforeEdit = (Get-FileHash -LiteralPath $assembly).Hash
+                Write-UnrelatedMethod $fixture 2
+                Measure-Build $fixture $count $iteration 'EditUnrelatedCSharp'
+                if ((Get-FileHash -LiteralPath $assembly).Hash -ceq $beforeEdit) {
+                    throw "Editing the unrelated method did not change $assembly."
+                }
+            }
+            $bodyEditPublication = Get-NativePublicationStamp $publicationDirectory
+            $effectivePublication = Read-WxsgPublication $intermediate
+            if ($effectivePublication.ManifestPath -cne $bodyEditPublication.ManifestPath) {
+                throw 'The latest Native publication after the C# edit could not be verified.'
+            }
             $nativePublications.Add([pscustomobject]@{
                 Views = $count; Iteration = $iteration
                 CleanStamp = $cleanPublication.Stamp; EditStamp = $editedPublication.Stamp
                 NoOpRetained = $true
+                BodyEditRetainedPublication = $bodyEditPublication.Stamp -ceq $noOpPublication.Stamp
             })
         }
     }
@@ -303,7 +324,7 @@ public partial class $name : System.Windows.Controls.UserControl
     $result.Summary = @(foreach ($count in $viewCounts) {
         foreach ($fixture in $fixtures) {
             $row = [ordered]@{ Views = $count; Mode = $fixture.Mode }
-            foreach ($state in 'Clean', 'EditOneXaml', 'NoOp') {
+            foreach ($state in 'Clean', 'EditOneXaml', 'NoOp', 'EditUnrelatedCSharp') {
                 $samples = @($measurements | Where-Object {
                     $_.Views -eq $count -and $_.Mode -ceq $fixture.Mode -and $_.State -ceq $state
                 })

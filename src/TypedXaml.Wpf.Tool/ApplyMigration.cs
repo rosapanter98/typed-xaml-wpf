@@ -171,46 +171,19 @@ internal static partial class Program
     }
 
     private static async Task ApplyMigrationsAsync(IReadOnlyList<PreparedMigration> migrations, CancellationToken token,
-        Func<CancellationToken, Task>? verify = null)
+        Func<Action<PreparedMigration>, CancellationToken, Task>? verify = null)
     {
         var stages = new List<MigrationStage>(migrations.Count);
         var completed = false;
         try
         {
-            foreach (var source in migrations)
-            {
-                token.ThrowIfCancellationRequested();
-                CheckCurrent(source);
-                var prefix = Path.Combine(Path.GetDirectoryName(source.File)!, ".typed-xaml-" + Guid.NewGuid().ToString("N"));
-                var stage = new MigrationStage(source, prefix + ".tmp", prefix + ".backup", prefix + ".displaced");
-                using var stream = new FileStream(stage.Replacement, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                stages.Add(stage);
-                stream.Write(source.Updated);
-            }
-            foreach (var stage in stages)
-            {
-                token.ThrowIfCancellationRequested();
-                CheckCurrent(stage.Source);
-                try
-                {
-                    if (stage.Source.Original is null)
-                    {
-                        File.Move(stage.Replacement, stage.Source.File);
-                        stage.Created = true;
-                        continue;
-                    }
-                    File.Replace(stage.Replacement, stage.Source.File, stage.Backup);
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    throw new IOException($"Could not write migrated XAML {stage.Source.File}. {error.Message}", error);
-                }
-                if (!File.ReadAllBytes(stage.Backup).AsSpan().SequenceEqual(stage.Source.Original))
-                    throw new IOException($"{stage.Source.File} changed during migration. Run the migration again.");
-            }
+            foreach (var source in migrations) Stage(source);
+            foreach (var stage in stages) Apply(stage);
             if (verify is not null)
-                await verify(token);
-            foreach (var stage in stages)
+                await verify(source => Apply(Stage(source)), token);
+            // A follow-up edit can replace an already staged file. Check its
+            // latest content, while rollback still unwinds every edit in order.
+            foreach (var stage in stages.AsEnumerable().Reverse().DistinctBy(stage => stage.Source.File, StringComparer.OrdinalIgnoreCase))
             {
                 token.ThrowIfCancellationRequested();
                 EnsureOrdinaryFile(stage.Source.File);
@@ -268,6 +241,40 @@ internal static partial class Program
                 RemoveTemporaryFile(stage.Replacement);
                 if (completed) RemoveTemporaryFile(stage.Backup);
             }
+        }
+
+        MigrationStage Stage(PreparedMigration source)
+        {
+            token.ThrowIfCancellationRequested();
+            CheckCurrent(source);
+            var prefix = Path.Combine(Path.GetDirectoryName(source.File)!, ".typed-xaml-" + Guid.NewGuid().ToString("N"));
+            var stage = new MigrationStage(source, prefix + ".tmp", prefix + ".backup", prefix + ".displaced");
+            using var stream = new FileStream(stage.Replacement, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            stages.Add(stage);
+            stream.Write(source.Updated);
+            return stage;
+        }
+
+        void Apply(MigrationStage stage)
+        {
+            token.ThrowIfCancellationRequested();
+            CheckCurrent(stage.Source);
+            try
+            {
+                if (stage.Source.Original is null)
+                {
+                    File.Move(stage.Replacement, stage.Source.File);
+                    stage.Created = true;
+                    return;
+                }
+                File.Replace(stage.Replacement, stage.Source.File, stage.Backup);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException($"Could not write migrated XAML {stage.Source.File}. {error.Message}", error);
+            }
+            if (!File.ReadAllBytes(stage.Backup).AsSpan().SequenceEqual(stage.Source.Original))
+                throw new IOException($"{stage.Source.File} changed during migration. Run the migration again.");
         }
     }
 

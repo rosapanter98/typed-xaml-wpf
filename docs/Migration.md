@@ -155,7 +155,9 @@ keep typed property access, including when a derived type hides a property or a
 runtime type descriptor supplies a different value.
 Expressions and bindings that depend on compiler-specific path or option
 semantics use app-local `Binding` or `MultiBinding` subclasses and converters.
-Their generated C# stays with the project.
+The tool checks generated C# inputs in Debug, Release, and the SDK's default
+configuration. It keeps items already included by SDK or project globs, and
+adds the missing inputs for projects that list their sources explicitly.
 The prepared views follow Native lowering. Current Native packages carry Blend
 design-time attributes and designer-only elements into the ejected XAML.
 The export follows Native runtime behavior when a markup compatibility

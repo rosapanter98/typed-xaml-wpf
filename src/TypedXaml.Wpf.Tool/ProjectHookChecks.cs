@@ -10,6 +10,7 @@ internal static partial class Program
         private readonly Dictionary<string, HashSet<string>> checkedFrameworks = new(StringComparer.OrdinalIgnoreCase);
 
         private readonly List<ProjectFile> knownSources = [];
+        private readonly HashSet<string> crossTargetingProjects = new(StringComparer.OrdinalIgnoreCase);
 
         public IReadOnlyList<ProjectFile> KnownSources => knownSources;
 
@@ -26,6 +27,43 @@ internal static partial class Program
 
         public Task CheckReportedProjectsAsync(IEnumerable<ProjectScan> reports, CancellationToken token) =>
             CheckProjectsAsync(reports.Select(report => new Evaluation(report.Project, report.Framework)), token);
+
+        public async Task<string[]> ReadEjectionConfigurationsAsync(string artifacts, CancellationToken token)
+        {
+            var configuration = (await QuerySdkAsync($"Could not read the default stock configuration for {entryPoint}.",
+                ["msbuild", entryPoint, "-nologo", "-nr:false", $"-p:ArtifactsPath={artifacts}", "-getProperty:Configuration"], token)).Trim();
+            if (configuration.Length == 0 ||
+                configuration.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not (' ' or '.' or '_' or '-')))
+                throw new InvalidDataException($"Unsupported default ejection configuration in {entryPoint}.");
+            return new[] { configuration, "Debug", "Release" }.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+
+        public async Task<string[]> FindMissingCompileItemsAsync(string artifacts, string configuration, string framework,
+            string[] generated, CancellationToken token)
+        {
+            var arguments = new List<string>
+            {
+                "msbuild", entryPoint, "-nologo", "-nr:false", $"-p:ArtifactsPath={artifacts}",
+                $"-p:Configuration={configuration}", "-getItem:Compile"
+            };
+            if (crossTargetingProjects.Contains(entryPoint))
+                arguments.Add($"-p:TargetFramework={framework}");
+
+            var output = await QuerySdkAsync($"Could not evaluate ejected compile items for {entryPoint} [{configuration}, {framework}].", arguments, token);
+            using var result = JsonDocument.Parse(output);
+            var items = result.RootElement.GetProperty("Items").GetProperty("Compile").EnumerateArray()
+                .ToLookup(ReadFullPath, StringComparer.OrdinalIgnoreCase);
+            var directory = Path.GetDirectoryName(entryPoint)!;
+            var missing = new List<string>();
+            foreach (var file in generated)
+            {
+                var count = items[Path.Combine(directory, file)].Count();
+                if (count > 1)
+                    throw new InvalidDataException($"The ejected project includes {file} more than once in Compile [{configuration}, {framework}].");
+                if (count == 0) missing.Add(file);
+            }
+            return missing.ToArray();
+        }
 
         private async Task<string[]> ReadSolutionProjectsAsync(CancellationToken token)
         {
@@ -56,7 +94,7 @@ internal static partial class Program
                 var options = new List<string>
                 {
                     "msbuild", evaluation.Project, "-nologo", "-nr:false",
-                    "-getProperty:CustomAfterMicrosoftCommonTargets,MSBuildExtensionsPath,MSBuildToolsVersion,TargetFramework,TargetFrameworks,UseWPF",
+                    "-getProperty:CustomAfterMicrosoftCommonTargets,MSBuildExtensionsPath,MSBuildToolsVersion,TargetFramework,TargetFrameworks,UseWPF,IsCrossTargetingBuild",
                     "-getItem:ProjectReference,Page,ApplicationDefinition"
                 };
                 if (evaluation.Framework.Length != 0)
@@ -73,6 +111,8 @@ internal static partial class Program
                     using var result = JsonDocument.Parse(output);
                     var properties = result.RootElement.GetProperty("Properties");
                     CheckHook(properties, evaluation);
+                    if (ReadProperty(properties, "IsCrossTargetingBuild").Equals("true", StringComparison.OrdinalIgnoreCase))
+                        crossTargetingProjects.Add(evaluation.Project);
                     var framework = ReadProperty(properties, "TargetFramework");
                     if (evaluation.Framework.Length == 0 && framework.Length != 0)
                         pending.Enqueue(new Evaluation(evaluation.Project, framework));

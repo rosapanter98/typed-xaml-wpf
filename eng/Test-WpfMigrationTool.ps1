@@ -317,9 +317,18 @@ try {
 "@ | Set-Content -LiteralPath $runtimeConfig
         Copy-Item -LiteralPath $runtimeConfig -Destination (Join-Path $workspace 'NuGet.Config')
         $runtimeProjectText = [IO.File]::ReadAllText($primaryProject)
-        $runtimeProjectText = $runtimeProjectText.Replace('<UseWPF>true</UseWPF>', '<UseWPF>true</UseWPF><OutputType>Exe</OutputType>')
+        $runtimeProjectText = $runtimeProjectText.Replace('<UseWPF>true</UseWPF>', @'
+<UseWPF>true</UseWPF><OutputType>Exe</OutputType>
+    <EnableDefaultCompileItems Condition="'$(Configuration)' == 'Release'">false</EnableDefaultCompileItems>
+'@)
         $runtimeProjectText = $runtimeProjectText.Replace('</ItemGroup>', "<PackageReference Include='TypedXaml.Wpf' Version='$libraryVersion' PrivateAssets='all' /></ItemGroup>")
-        [IO.File]::WriteAllText($primaryProject, $runtimeProjectText)
+        $explicitCompileItems = @'
+  <ItemGroup Condition="'$(EnableDefaultCompileItems)' == 'false'">
+    <Compile Include="Editor.xaml.cs;Program.cs" />
+  </ItemGroup>
+</Project>
+'@
+        [IO.File]::WriteAllText($primaryProject, $runtimeProjectText.Replace('</Project>', $explicitCompileItems))
         # The analysis fixture deliberately includes a stock TwoWay binding to a read-only property.
         # Make this binding legal before instantiating the migrated view; the earlier assertion
         # verifies the migration left the authored binding untouched.
@@ -474,6 +483,20 @@ internal static class Program
             }
             Remove-Item -LiteralPath $blockingTargets
 
+            $lateCompile = Join-Path $workspace 'LateCompile'
+            $null = New-Item -ItemType Directory -Path $lateCompile
+            Get-ChildItem -LiteralPath $primary -File | Copy-Item -Destination $lateCompile
+            $lateProject = Join-Path $lateCompile 'WpfMigrationSmoke.csproj'
+            @'
+<Project>
+  <ItemGroup Condition="'$(EnableDefaultCompileItems)' == 'false'">
+    <Compile Include="TypedXaml.Ejected.*.cs">
+      <Link>ImportedAdapters/%(Filename)%(Extension)</Link>
+    </Compile>
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath (Join-Path $lateCompile 'Directory.Build.targets')
+
             $ejected = Run-DotNet 'eject-apply' @('typed-xaml','eject',$primaryProject,'--apply','--scratch',$scratch)
             if ($ejected -notmatch 'Ejected the project and verified its package-free WPF build' -or
                 [IO.File]::ReadAllText($primaryProject) -match 'PackageReference\s+Include=.TypedXaml\.Wpf' -or
@@ -528,6 +551,18 @@ internal static class Program
             if (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1) {
                 throw 'Ejection left compiler outputs in its scratch directory.'
             }
+            $generated = @(Get-ChildItem -LiteralPath $primary -File -Filter 'TypedXaml.Ejected.*.cs')
+            if ($generated.Count -eq 0) { throw 'Ejection did not leave the expected generated C# adapters.' }
+            foreach ($configuration in 'Debug','Release') {
+                $projectInfo = Run-DotNet "ejected-compile-items-$configuration" @(
+                    'msbuild',$primaryProject,'-nologo','-nr:false',"-p:Configuration=$configuration",'-getItem:Compile')
+                $compileItems = ($projectInfo | ConvertFrom-Json).Items.Compile
+                foreach ($source in $generated) {
+                    if (@($compileItems | Where-Object FullPath -EQ $source.FullName).Count -ne 1) {
+                        throw "Expected one Compile item for $($source.Name) in $configuration."
+                    }
+                }
+            }
             $stockArtifacts = Join-Path $OutputRoot 'ejected-app-build'
             $null = Run-DotNet 'build-ejected' @('build',$primaryProject,'-c','Release','--artifacts-path',$stockArtifacts,
                 '--disable-build-servers','-m:1','-nr:false','-p:UseSharedCompilation=false')
@@ -538,6 +573,21 @@ internal static class Program
             }
             $stockRuntime = Run-DotNet 'run-ejected' @((Join-Path $stockBin 'WpfMigrationSmoke.dll'))
             if ($stockRuntime -notmatch 'WPF binding, visibility, and expression updated through MVVM Toolkit') { throw $stockRuntime }
+            $lateOutput = Run-DotNet 'eject-late-compile-import' @('typed-xaml','eject',$lateProject,'--apply','--scratch',$scratch)
+            if ($lateOutput -notmatch 'Ejected the project and verified its package-free WPF build' -or
+                (Get-Content -LiteralPath $lateProject -Raw) -match '<Compile Include="TypedXaml\.Ejected\.') {
+                throw "Ejection added a redundant Compile item to a project with a late import. $lateOutput"
+            }
+            $lateInfo = Run-DotNet 'ejected-late-compile-items' @('msbuild',$lateProject,'-nologo','-nr:false','-p:Configuration=Release','-getItem:Compile')
+            $lateItems = ($lateInfo | ConvertFrom-Json).Items.Compile
+            $lateSources = @(Get-ChildItem -LiteralPath $lateCompile -File -Filter 'TypedXaml.Ejected.*.cs')
+            if ($lateSources.Count -eq 0) { throw 'The late-Compile fixture did not generate any adapters.' }
+            foreach ($source in $lateSources) {
+                $owned = @($lateItems | Where-Object FullPath -EQ $source.FullName)
+                if ($owned.Count -ne 1 -or $owned[0].Link -cne "ImportedAdapters/$($source.Name)") {
+                    throw "Ejection did not preserve the existing Compile item and metadata for $($source.Name)."
+                }
+            }
             $ejectionChecked = $true
         } finally { Pop-Location }
         if ((Get-FileHash -LiteralPath $library.FullName).Hash -cne $libraryHash) {
@@ -548,7 +598,7 @@ internal static class Program
 
     $result = [pscustomobject]@{ Passed = $true; PackageVersion = $PackageVersion; PackageSHA256 = $hash
         ToolPackage = $archive; LibraryPackageSHA256 = $libraryHash
-        ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
+        ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; GeneratedCompileItemsVerified = $ejectionChecked; ImportedCompileMetadataPreserved = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
     if ($consumerDotNet) {
         $result | Add-Member -NotePropertyName ConsumerDotNet -NotePropertyValue $consumerDotNet
     }

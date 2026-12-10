@@ -277,7 +277,7 @@ sample values in the Designer.
 | Expression spelling in Visual Studio 2026 | With alpha.82 and SDK 8.0.428, both `{= ...}` and the fully quoted `tx:Expression` example built. In the stock editor, each shorthand use raised parser diagnostics. The named examples had zero editor tags and Error List rows. |
 | Visual Studio 2022 17.8 editor and Designer | With SDK 8.0.100 and package 0.2.0-alpha.86, live diagnostics passed. The Designer loaded the stock view, the typed view with design data, and the view without design data. A separate run of the legacy view reported the two expected diagnostics. An exploratory run offered stock `Binding` and `Mode` after a comma, typed `Debounce`, and `tx:Expression`. It also offered `tx:Bind` and `tx:Visible` with the full token present. The full completion suite remains unverified because several partial inputs returned no candidates. The stock preview failed its pixel check. |
 | JetBrains XAML inspections | [InspectCode 2026.3.1](https://www.jetbrains.com/help/rider/InspectCode.html) inspected four stock and Typed XAML fixture pages from package 0.2.0-alpha.82 with .NET SDK 10.0.405 in a disposable Windows Sandbox. The valid pages had zero XAML errors or warnings. The negative control reported the unknown stock markup extension. |
-| Rider XAML editor and Designer | Interactive qualification pending. |
+| Rider XAML editor and WPF preview | Interactive qualification is pending. The stock and typed views are available in the [Rider fixture](#check-the-xaml-editor-in-rider). |
 | Debug BAML source locations | The `0.2.0-alpha.55` package reports the authored file URI and line in stock and selected views on SDK 8.0.100. The smoke includes generated StackPanel margins and an inferred DataGrid sort path. It reads WPF source information from the loaded controls. |
 | XAML Hot Reload for layout | In Visual Studio 2026 18.12 with a .NET 8 app and package 0.2.0-alpha.54, unsaved text and margin edits applied in stock and selected views. The same process stayed attached and the typed binding kept its compiled accessor. |
 | XAML Hot Reload inside a spaced StackPanel | With the 0.2.0-alpha.55 package, an unsaved child text edit applied under `tx:StackPanel.Spacing`. The child kept its compiled margin and authored source location. Visual Studio reported invalid XAML during the same edit with `tx:Spacing`. Rebuild to change the spacing value. |
@@ -456,6 +456,23 @@ The tool can write to the runner's Windows profile during inspection.
 dotnet tool install JetBrains.ReSharper.GlobalTools --version 2026.3.1 --tool-path $tools
 ./eng/Test-JetBrainsXaml.ps1 -VerificationRoot $verified -OutputRoot $inspectionRun -InspectCodePath (Join-Path $tools 'jb.exe') -SdkVersion 10.0.405
 ~~~
+
+### Check the XAML editor in Rider
+
+Prepare the same stock and typed views for a Windows machine with Rider. Choose
+an installed SDK version and a new output folder. The command builds the
+fixture and prints the solution path.
+
+~~~powershell
+$solution = ./eng/Test-JetBrainsXaml.ps1 -PrepareOnly -VerificationRoot $verified -OutputRoot $riderRun -SdkVersion 8.0.428
+~~~
+
+Open that solution in Rider. If you move it to another machine, copy the
+`fixture` and `feed` folders together and install the SDK pinned in
+`fixture/global.json`. The solution restores the verified package from its local feed.
+
+- In `Live.xaml`, compare completion after the comma in `{Binding StockName, }` and `{tx:Bind Name, }`. Look for `Mode` in both lists and `Debounce` in the typed list.
+- Open `Designer/Stock.xaml` and `Designer/WithData.xaml` in WPF XAML Preview. Compare their display of the design model. Open `Designer/WithoutData.xaml` to check that the typed view also loads with an empty label. [Rider XAML Preview settings](https://www.jetbrains.com/help/rider/Settings_Tools_XAML_Preview.html)
 
 ## Verify multi-project resources
 

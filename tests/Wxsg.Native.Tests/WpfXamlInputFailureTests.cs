@@ -486,6 +486,40 @@ public sealed class WpfXamlInputFailureTests
     }
 
     [Fact]
+    public void Xml_fragments_preserve_conditional_CSharp_lexing_with_the_consumers_defined_symbols()
+    {
+        const string body = """
+            <x:Code><![CDATA[
+            #if XAML_FEATURE
+            public const string FeatureValue = @"start
+            #else
+            first fake
+            ]]><!-- skipped
+            XML line --><![CDATA[second fake
+            #endif
+            ";
+            #endif
+            ]]></x:Code>
+            """;
+        var fixture = NativeTestSchema.Prepare(body, dataType: null);
+        var compilation = fixture.Compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(
+            fixture.Compilation.SyntaxTrees.Select(tree => CSharpSyntaxTree.ParseText(tree.GetText(),
+                ((CSharpParseOptions)tree.Options).WithPreprocessorSymbols("XAML_FEATURE"), tree.FilePath)));
+        var input = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
+        CreateDriver(compilation, [input], new OptionsProvider(native: false))
+            .RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics,
+                TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+        using var image = new MemoryStream();
+        var result = output.Emit(image, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        var constant = Assert.IsAssignableFrom<IFieldSymbol>(
+            Assert.Single(output.GetTypeByMetadataName("NativePrepareFixture.View")!.GetMembers("FeatureValue")));
+        Assert.Equal("start\n#else\nfirst fake\nsecond fake\n#endif\n", constant.ConstantValue);
+    }
+
+    [Fact]
     public void A_class_backed_SourceGen_view_can_call_an_inline_member_and_keep_its_real_content()
     {
         var fixture = NativeTestSchema.Prepare("""

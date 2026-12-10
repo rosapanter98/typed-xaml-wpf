@@ -23,9 +23,12 @@ Use these settings with the 0.2 development package.
 For Visual Basic, also set
 `<TypedXamlTargetLanguage>VisualBasic</TypedXamlTargetLanguage>`.
 SourceGen C# expressions in XAML are available in C# projects.
-In development builds, C# diagnostics for `x:Code` point to the XAML file and
-line. Diagnostics on generated named fields point to the element that declares
-the field. C# columns within inline code are relative to the emitted C# line.
+In development builds, the C# compiler reports errors in `x:Code` against the
+XAML file. For the most accurate line numbers, put each block in a single
+`<![CDATA[...]]>` section. When an XML comment splits a C# literal or a block
+with preprocessor directives, line numbers after the comment can differ from
+the editor. Columns are relative to the emitted C# line. Diagnostics on named
+fields point to the XAML element that declares the field.
 Visual Basic defaults `TypedXamlInferClassFromPath` to `true`.
 
 When migrating from LeXtudio WXSG, use explicit merged dictionaries for

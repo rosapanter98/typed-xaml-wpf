@@ -123,10 +123,17 @@ public sealed class WpfDocumentFeatureEnricher : IXamlDocumentEnricher
             var logicalLine = lines.GetLineFromPosition(offset).LineNumber;
             if (location.HasLineInfo() && location.LineNumber - logicalLine != lineOffset)
             {
-                directivePositions ??= new HashSet<int>(SyntaxFactory.ParseCompilationUnit(rawCode).DescendantTrivia()
-                    .Where(trivia => trivia.RawKind == (int)SyntaxKind.EndOfLineTrivia &&
-                        trivia.Token.Parent?.AncestorsAndSelf().OfType<InterpolatedStringExpressionSyntax>().Any() != true)
-                    .Select(trivia => trivia.Span.End));
+                if (directivePositions is null)
+                {
+                    var syntax = SyntaxFactory.ParseCompilationUnit(rawCode);
+                    // Consumer preprocessor symbols can make a newline part of a literal.
+                    // Keep the original code together when its tokenization can differ.
+                    if (syntax.ContainsDirectives) break;
+                    directivePositions = new HashSet<int>(syntax.DescendantTrivia()
+                        .Where(trivia => trivia.RawKind == (int)SyntaxKind.EndOfLineTrivia &&
+                            trivia.Token.Parent?.AncestorsAndSelf().OfType<InterpolatedStringExpressionSyntax>().Any() != true)
+                        .Select(trivia => trivia.Span.End));
+                }
                 for (var i = logicalLine; i < lines.Count && lines[i].Start < end; i++)
                 {
                     var boundary = lines[i].Start;

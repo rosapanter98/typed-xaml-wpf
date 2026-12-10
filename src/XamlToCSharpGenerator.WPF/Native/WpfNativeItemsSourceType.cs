@@ -13,7 +13,7 @@ internal static class WpfNativeItemsSourceType
 {
     private static readonly MarkupExpressionParser Parser = new();
 
-    internal sealed class NamedSourceCapture(XamlPropertyAssignment assignment, Compilation compilation)
+    internal sealed class BindingCapture(XamlPropertyAssignment assignment, Compilation compilation)
     {
         internal XamlPropertyAssignment Assignment { get; } = assignment;
         internal INamedTypeSymbol? ItemType { get; private set; }
@@ -30,9 +30,9 @@ internal static class WpfNativeItemsSourceType
         Infer(node, type, context, out _);
 
     internal static INamedTypeSymbol? Infer(XamlObjectNode node, INamedTypeSymbol? type, BindingContext context,
-        out NamedSourceCapture? namedSource)
+        out BindingCapture? bindingCapture)
     {
-        namedSource = null;
+        bindingCapture = null;
         if (!context.CompiledBindingsAllowed || context.DataType is null && !context.NativeElementNamesAllowed ||
             node.Condition is not null || type is null ||
             !WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "ItemsControl", context.Compilation, out var itemsControl) ||
@@ -47,7 +47,7 @@ internal static class WpfNativeItemsSourceType
         if (attributes.Length == 1 && context.NativeElementNamesAllowed && attributes[0].Condition is null &&
             WpfCompiledBinding.HasElementName(attributes[0].Value, context))
         {
-            namedSource = new NamedSourceCapture(attributes[0], context.Compilation);
+            bindingCapture = new BindingCapture(attributes[0], context.Compilation);
             return null;
         }
         if (context.DataType is not { } source) return null;
@@ -57,6 +57,13 @@ internal static class WpfNativeItemsSourceType
             ? ReadAttributePath(attributes[0], context, out usesStockLookup)
             : ReadBindingPath(properties[0], context);
         if (path is null) return null;
+        if (!usesStockLookup && path.IndexOf('[') >= 0)
+        {
+            // The compiled binding resolves each literal indexer and emits its typed accessor.
+            // Reuse its result so a rejected or ambiguous indexer cannot supply a row type.
+            bindingCapture = new BindingCapture(attributes[0], context.Compilation);
+            return null;
+        }
         if (!CompiledBindingPathParser.TryParse(path, out var segments, out var notCount, out _) ||
             notCount != 0 || segments.IsEmpty ||
             segments.Any(segment => !segment.Indexers.IsEmpty || segment.CastTypeToken is not null ||

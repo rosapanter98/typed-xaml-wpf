@@ -20,6 +20,9 @@ public sealed class NativeItemsSourceInferenceTests
     [InlineData("{Binding ArrayRows}")]
     [InlineData("{wx:Bind Rows, Mode=OneTime}")]
     [InlineData("{wx:Bind Catalog.Rows}")]
+    [InlineData("{wx:Bind Groups[0].Rows}")]
+    [InlineData("{wx:Bind Batches[0], Mode=OneTime}")]
+    [InlineData("{wx:Bind 'Categories[&quot;active&quot;].Rows'}")]
     public void DataGrid_rows_infer_the_collection_item_type(string items)
     {
         var fixture = PrepareGrid(items, """<DataGridTextColumn Binding="{wx:Bind RowOnly}" />""");
@@ -386,6 +389,7 @@ public sealed class NativeItemsSourceInferenceTests
     [InlineData("{Binding Rows, Converter={StaticResource Other}}")]
     [InlineData("{Binding Rows, FallbackValue={StaticResource Other}}")]
     [InlineData("{Binding Rows[0]}")]
+    [InlineData("{Binding Groups[0].Rows}")]
     public void Unsupported_or_nondeterministic_sources_do_not_infer_a_row_type(string items)
     {
         var fixture = PrepareGrid(items, """<DataGridTextColumn Binding="{Binding RowOnly}" />""");
@@ -457,6 +461,7 @@ public sealed class NativeItemsSourceInferenceTests
     [Theory]
     [InlineData("{Binding Rows}", 1)]
     [InlineData("{wx:Bind Rows}", 2)]
+    [InlineData("{wx:Bind Groups[0].Rows}", 2)]
     public void Classless_typed_template_infers_the_inline_item_template(string items, int bindings)
     {
         var fixture = PrepareDictionary($$"""
@@ -470,6 +475,35 @@ public sealed class NativeItemsSourceInferenceTests
         fixture.AssertSuccess(bindings);
         Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
         NativeFixture.AssertCompiles(fixture.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource)));
+    }
+
+    [Theory]
+    [InlineData(false, "", true)]
+    [InlineData(true, "", true)]
+    [InlineData(false, ", FallbackValue={x:Null}", false)]
+    public void Indexed_item_source_advice_uses_the_prepared_binding_type(bool dictionary, string options, bool expectsWarning)
+    {
+        var markup = $$"""
+            <ListBox ItemsSource="{wx:Bind Groups[0].Rows{{options}}}">
+              <ListBox.ItemTemplate>
+                <DataTemplate><TextBlock Text="{Binding AbsentLabel}" /></DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            """;
+        var fixture = dictionary ? PrepareDictionary(markup) : Prepare(markup);
+        fixture.AssertSuccess(1);
+        var diagnostics = WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation,
+            fixture.Input.Text, dictionary, fixture.Result, TestContext.Current.CancellationToken);
+        if (!expectsWarning)
+        {
+            Assert.Empty(diagnostics);
+            return;
+        }
+        var warning = Assert.Single(diagnostics);
+        Assert.Equal("TX0210", warning.Diagnostic.Id);
+        Assert.Contains("ItemsRow", warning.Diagnostic.Message, StringComparison.Ordinal);
+        var span = Assert.IsType<Microsoft.CodeAnalysis.Text.TextSpan>(warning.Span);
+        Assert.Equal("AbsentLabel", fixture.Input.Text.Substring(span.Start, span.Length));
     }
 
     [Fact]
@@ -814,6 +848,9 @@ public sealed class NativeItemsSourceInferenceTests
             public sealed class ItemsHost : INotifyPropertyChanged
             {
                 public ObservableCollection<ItemsRow> Rows { get; } = new();
+                public ObservableCollection<ItemsHost> Groups { get; } = new();
+                public ObservableCollection<IEnumerable<ItemsRow>> Batches { get; } = new();
+                public Dictionary<string, ItemsHost> Categories { get; } = new();
                 public ItemsRow[] ArrayRows => [];
                 public ItemHolder Child { get; } = new();
                 public ItemsValueCatalog ValueCatalog => default;

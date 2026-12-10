@@ -484,6 +484,13 @@ on the runtime object, where a derived type can hide a property with a different
 collection. Use `{tx:Bind}` when the declared path is the intended source, or
 declare the row type if every runtime collection supplies that type.
 
+In development builds after 0.2.0, a compiled DataContext path can also
+infer rows through a literal indexer. For example, if each group's `Rows`
+property is an `ObservableCollection<CheckoutRow>`, then
+`ItemsSource="{tx:Bind Groups[0].Rows}"` gives an inline template or grid
+column the `CheckoutRow` type. For an indexed stock `{Binding}`, or a
+converter that can supply another collection, declare the row type explicitly.
+
 In typed `ResourceDictionary` templates, the same inference covers direct primary
 bindings on stock text, checkbox, hyperlink, and combo box columns.
 Only stock WPF property elements provide `ItemsSource` or `ItemTemplate`

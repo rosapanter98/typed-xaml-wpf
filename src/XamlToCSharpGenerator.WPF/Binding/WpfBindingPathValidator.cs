@@ -167,9 +167,9 @@ internal static partial class WpfBindingPathValidator
             var itemsSourceType = ownDesignHint is null && (resourceDictionary || nativeRowTypes)
                 ? WpfNativeItemsSourceType.Infer(node, type, current) : null;
             if (itemsSourceType is null && ownDesignHint is null &&
-                preparation?.NamedItemsSourceTypes is { } namedScopes &&
-                namedScopes.Types.TryGetValue((node.Line, node.Column), out var namedItemType) &&
-                WpfValidationTargetTypes.TryMap(namedItemType, namedScopes.Compilation, compilation, out var mapped))
+                preparation?.BoundItemsSourceTypes is { } boundScopes &&
+                boundScopes.Types.TryGetValue((node.Line, node.Column), out var boundItemType) &&
+                WpfValidationTargetTypes.TryMap(boundItemType, boundScopes.Compilation, compilation, out var mapped))
                 itemsSourceType = mapped as INamedTypeSymbol;
             var effectiveRowType = resourceDictionary || nativeRowTypes
                 ? WpfDataGridRowType.ResolveEffectiveType(node, type, current, itemsSourceType) : null;

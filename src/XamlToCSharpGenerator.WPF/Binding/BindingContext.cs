@@ -129,15 +129,17 @@ internal sealed class BindingContext
 
     public bool ImplicitCSharpExpressionsEnabled { get; }
 
-    public void AddUnknownTypeDiagnostic(string xmlTypeName, int line, int column)
+    public void AddUnknownTypeDiagnostic(string xmlTypeName, int line, int column, string? unresolvedTypeArgument = null)
     {
         Diagnostics.Add(new DiagnosticInfo(
             WxsgUnknownTypeDiagnosticId,
-            "Unknown XAML type '" + xmlTypeName + "'.",
+            unresolvedTypeArgument is null
+                ? "Unknown XAML type '" + xmlTypeName + "'."
+                : "Cannot resolve x:TypeArguments type '" + unresolvedTypeArgument + "' on '" + xmlTypeName + "'.",
             Document.FilePath,
             line,
             column,
-            StrictMode));
+            StrictMode || unresolvedTypeArgument is not null));
     }
 
     public void AddUnknownPropertyDiagnostic(string propertyName, string ownerTypeName, int line, int column)

@@ -80,6 +80,44 @@ public sealed class SourceGenGenericNamedElementTests
         failure?.Throw();
     }
 
+    [Theory]
+    [InlineData("local:Model, arg:Model", "arg:Model")]
+    [InlineData("undeclared:Model, local:Model", "undeclared:Model")]
+    [InlineData("local:Model", null)]
+    public void Invalid_type_arguments_report_the_authored_Xaml(string arguments, string? unresolvedArgument)
+    {
+        var fixture = NativeTestSchema.Prepare(
+            $"""<local:GenericChild xmlns:arg="clr-namespace:OtherNamespace" x:Name="NamedChild" x:TypeArguments="{arguments}" />""",
+            dataType: null, declarations: """xmlns:arg="clr-namespace:NativePrepareFixture" """,
+            extraSource: """
+                namespace NativePrepareFixture
+                {
+                    public sealed class GenericChild<TFirst, TSecond> : System.Windows.Controls.Border { }
+                }
+                """);
+        var driver = CSharpGeneratorDriver.Create([new WpfXamlSourceGenerator().AsSourceGenerator()],
+            [new PageText(fixture.Input.FilePath, fixture.Input.Text)], optionsProvider: new SourceGenOptions())
+            .RunGeneratorsAndUpdateCompilation(fixture.Compilation, out var output, out var diagnostics,
+                TestContext.Current.CancellationToken);
+        Assert.All(driver.GetRunResult().Results, result => Assert.Null(result.Exception));
+        var diagnostic = Assert.Single(diagnostics, item => item.Id == "TX0101");
+        var location = diagnostic.Location.GetLineSpan();
+        Assert.Equal(fixture.Input.FilePath, location.Path);
+        Assert.Equal(1, location.StartLinePosition.Line);
+        Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
+        if (unresolvedArgument is null)
+        {
+            Assert.Contains("Unknown XAML type 'GenericChild'", diagnostic.GetMessage());
+        }
+        else
+        {
+            Assert.Contains("x:TypeArguments", diagnostic.GetMessage());
+            Assert.Contains(unresolvedArgument, diagnostic.GetMessage());
+        }
+        Assert.DoesNotContain(output.GetDiagnostics(TestContext.Current.CancellationToken),
+            item => item.Id == "CS0246");
+    }
+
     private sealed class PageText(string path, string text) : AdditionalText
     {
         public override string Path => path;

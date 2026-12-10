@@ -154,7 +154,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
 
         if (nodeType is null)
         {
-            context.AddUnknownTypeDiagnostic(node.XmlTypeName, node.Line, node.Column);
+            context.AddUnknownTypeDiagnostic(node.XmlTypeName, node.Line, node.Column, scope.UnresolvedTypeArgument);
         }
 
         var typeName = nodeType is not null ? ToDisplayName(nodeType) : "object";
@@ -290,12 +290,14 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         };
     }
 
-    internal static (INamedTypeSymbol? Type, BindingContext Context, BindingContext InheritedContext) ResolveObjectScope(
+    internal static (INamedTypeSymbol? Type, BindingContext Context, BindingContext InheritedContext,
+        string? UnresolvedTypeArgument) ResolveObjectScope(
         XamlObjectNode node, BindingContext context, bool inferNativeDataTemplate = false,
         INamedTypeSymbol? nativeItemsSourceType = null)
     {
         context = context.WithXmlNamespaces(node.XmlNamespaces);
-        var nodeType = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, context);
+        var nodeType = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments,
+            context, out var unresolvedTypeArgument);
         if (WpfCompiledBinding.IsDeferredScope(nodeType, context)) context = context.WithoutCompiledBindings();
         if (context.NativeElementNamesAllowed &&
             (WpfElementSource.IsBoundary(node, nodeType, context) ||
@@ -332,7 +334,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         {
             context = context.WithDataType(null, MissingDataTypeReason.ScopeBoundary);
         }
-        return (nodeType, context, inheritedContext);
+        return (nodeType, context, inheritedContext, unresolvedTypeArgument);
     }
 
     /// <summary>Validate native binding paths against a completed compilation, including generated model members.</summary>

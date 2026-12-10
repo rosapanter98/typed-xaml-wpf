@@ -49,15 +49,26 @@ internal static class TypeResolver
         string xmlTypeName,
         ImmutableArray<string> typeArguments,
         BindingContext context) =>
-        ResolveTypeSymbolInMap(xmlNamespace, xmlTypeName, typeArguments, context, context.XmlnsMap);
+        ResolveTypeSymbol(xmlNamespace, xmlTypeName, typeArguments, context, out _);
 
     internal static INamedTypeSymbol? ResolveTypeSymbolInMap(
         string xmlNamespace,
         string xmlTypeName,
         ImmutableArray<string> typeArguments,
         BindingContext context,
-        XmlnsDefinitionCacheEntry map)
+        XmlnsDefinitionCacheEntry map) =>
+        ResolveTypeSymbol(xmlNamespace, xmlTypeName, typeArguments, context, out _, map);
+
+    internal static INamedTypeSymbol? ResolveTypeSymbol(
+        string xmlNamespace,
+        string xmlTypeName,
+        ImmutableArray<string> typeArguments,
+        BindingContext context,
+        out string? unresolvedTypeArgument,
+        XmlnsDefinitionCacheEntry? map = null)
     {
+        unresolvedTypeArgument = null;
+        map ??= context.XmlnsMap;
         var genericArity = typeArguments.IsDefaultOrEmpty ? (int?)null : typeArguments.Length;
         var metadataTypeName = AppendGenericArity(xmlTypeName, genericArity);
         var symbol = map.ReferencesOnly
@@ -80,7 +91,8 @@ internal static class TypeResolver
             var resolvedTypeArgument = ResolveTypeToken(typeArgument, context);
             if (resolvedTypeArgument is null)
             {
-                return symbol;
+                unresolvedTypeArgument = typeArgument;
+                return null;
             }
 
             resolvedTypeArguments.Add(resolvedTypeArgument);

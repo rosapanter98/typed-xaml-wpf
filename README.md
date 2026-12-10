@@ -21,9 +21,9 @@ Set-Location samples/EquipmentCheckout
 dotnet run
 ~~~
 
-[Build and run the demo](https://github.com/rosapanter98/typed-xaml-wpf/tree/main/samples/EquipmentCheckout) ·
-[Stock WPF XAML](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/StockEditor.xaml) ·
-[Typed XAML](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/CompiledEditor.xaml)
+[Build and run the demo](samples/EquipmentCheckout) ·
+[Stock WPF XAML](samples/EquipmentCheckout/Views/StockEditor.xaml) ·
+[Typed XAML](samples/EquipmentCheckout/Views/CompiledEditor.xaml)
 
 ## What changes in your XAML
 
@@ -37,14 +37,14 @@ dotnet run
 
 You can start with one page and keep your WPF bindings, converters, and
 `MultiBinding` or `PriorityBinding` where they fit. See the
-[WPF before-and-after examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md).
+[WPF before-and-after examples](docs/SimpleXaml.md).
 
 ## Quickstart
 
 Use Windows with the .NET 8, 9, 10, or 11 SDK. The Native backend is the
 default, discovers typed XAML pages automatically from their markup, and adds
 no app runtime DLL. See the
-[0.2 compatibility guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#development-build-compatibility-and-settings)
+[0.2 compatibility guide](docs/NativeDevelopment.md#development-build-compatibility-and-settings)
 for tested SDKs, IDE coverage, and SourceGen details.
 
 ### 1. Create a WPF project and install the packages
@@ -120,13 +120,13 @@ To see the compile-time check, close the window, change `EditorTitle` to
 If you are migrating from LeXtudio's `XamlToCSharpGenerator.Generator.WPF`
 package, replace the original reference with `TypedXaml.Wpf`.
 
-[More XAML examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
-[Contributor guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md) ·
-[WPF feature coverage](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/WpfCompatibility.md) ·
-[Migration and package-free ejection](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md) ·
-[SourceGen compatibility](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SourceGen.md) ·
+[More XAML examples](docs/SimpleXaml.md) ·
+[Contributor guide](docs/NativeDevelopment.md) ·
+[WPF feature coverage](docs/WpfCompatibility.md) ·
+[Migration and package-free ejection](docs/Migration.md) ·
+[SourceGen compatibility](docs/SourceGen.md) ·
 [Inspect generated bindings](docs/NativePublication.md#read-a-generated-binding) ·
-[Compare WPF binding libraries](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingComparison.md)
+[Compare WPF binding libraries](docs/BindingComparison.md)
 
 Compare stock WPF and Typed XAML side by side in the [examples gallery](https://rosapanter98.github.io/typed-xaml-wpf/).
 
@@ -136,14 +136,14 @@ Compare stock WPF and Typed XAML side by side in the [examples gallery](https://
 diagnostics, defaults to Native, and discovers typed pages from their markup.
 Upgrading from `0.1.0`? Rename `WpfXsg*` properties, `urn:wxsg`, and `WXSG*`
 suppressions (`TX0302` / `TX0229` flag any remaining legacy settings). See the
-[0.2 compatibility guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#development-build-compatibility-and-settings)
+[0.2 compatibility guide](docs/NativeDevelopment.md#development-build-compatibility-and-settings)
 for SDK and IDE coverage.
 
 The 0.x series may change these contracts. Starting with 1.0, patch and minor
 releases preserve the documented XAML syntax, MSBuild settings, diagnostic IDs,
 and build host requirements for valid projects. Compatibility-breaking changes
 require a new major version and migration notes.
-[Changelog](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/CHANGELOG.md).
+[Changelog](CHANGELOG.md).
 
 ## Performance measurements
 
@@ -181,4 +181,4 @@ visible cell after the grid settles.
 
 Based on [LeXtudio WXSG](https://github.com/lextudio/wxsg) and the
 [shared XAML compiler](https://github.com/rosapanter98/XamlToCSharpGenerator/tree/typed-xaml-support).
-[MIT license](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/LICENSE).
+[MIT license](LICENSE).

@@ -108,7 +108,7 @@ and frameworks evaluated from the requested entry point with the SDK's default
 build configuration.
 
 For a stock WPF project, apply the edits, then reference `TypedXaml.Wpf` and
-follow the [setup guide](NativeDevelopment.md#try-the-02-development-build).
+follow the [setup guide](../README.md#quickstart).
 
 In a solution already using Native, the development tool converts bindings in
 pages that Native compiles in every project and target framework that includes

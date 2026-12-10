@@ -308,9 +308,11 @@ from the control named `Editor`.
   layout edits can apply through XAML Hot Reload. See the
   [editor and Hot Reload matrix](NativeDevelopment.md#editor-and-hot-reload-coverage).
 
-## Use the development build
+<a id="use-the-development-build"></a>
 
-Use `xmlns:tx="urn:typed-xaml"` with the [0.2 development package](NativeDevelopment.md#try-the-02-development-build).
+## Native XAML syntax
+
+Install [TypedXaml.Wpf](../README.md#quickstart) and declare `xmlns:tx="urn:typed-xaml"` in the view.
 The following features use Native preparation.
 
 ### Shorten Grid layout
@@ -869,5 +871,5 @@ state, write `Selector.IsSelected="{tx:Bind HasSelection, Mode=OneWay}"`.
 
 Read-only sinks
 such as trigger conditions and backends without `Mode=Default` support keep a
-one-way default. See the [0.2 upgrade notes](NativeDevelopment.md#try-the-02-development-build)
+one-way default. See the [0.2 upgrade notes](NativeDevelopment.md#upgrade-from-01)
 for preserving direction when updating a 0.1 view.

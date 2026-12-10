@@ -2,29 +2,29 @@
 
 ## Tested compatibility
 
-Use the .NET 10.0.4xx or .NET 11 SDK on Windows for the Native backend in the
-published 0.1.0 package.
+TypedXaml.Wpf 0.2.0 uses the .NET 8 SDK analyzer baseline. To add it to a
+Windows WPF application, follow the [NuGet quickstart](../README.md#quickstart).
+The .NET 11 SDK is required to run the Equipment Checkout sample.
 
-| Backend | App targets checked |
-| --- | --- |
-| Native | `net8.0-windows`, `net9.0-windows`, `net10.0-windows`, and `net11.0-windows` |
-| SourceGen | `net8.0-windows`, `net10.0-windows`, and an SDK-style `net48` smoke project using the .NET 10.0.4xx SDK |
+Use the [SDK and MSBuild results](#development-build-compatibility-and-settings)
+to see which consumer toolsets and target frameworks were exercised. The
+[editor and Hot Reload results](#editor-and-hot-reload-coverage) cover XAML
+completion, diagnostics, the Designer, and edits to a running view.
 
-An app's target framework can be older than its build SDK. The .NET 8 SDK
-and early .NET 10 SDKs lack the Roslyn version needed to load the packaged
-analyzer. Use a [Microsoft-supported .NET runtime](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
-for new deployments. The Native sample was checked with Visual Studio 18.12
-MSBuild. The [editor and Hot Reload matrix](#editor-and-hot-reload-coverage)
-covers the 0.2 development build.
+Projects pinned to 0.1.0 need the .NET 10.0.4xx or .NET 11 SDK to load its
+analyzer, even when the app targets an older framework. The
+[0.1.0 guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/v0.1.0/docs/NativeDevelopment.md)
+records the original target matrix.
 
-## Try the 0.2 development build
+<a id="try-the-02-development-build"></a>
 
-Use a local 0.2 package to try typed bindings on Windows with the .NET 8 SDK
-or later. For the version on NuGet, follow the [stable quickstart](../README.md#quickstart).
+## Try a locally built package
+
+Use a local package feed when testing a change to the compiler.
 
 ### Start with one typed view
 
-Set `$feed` to the absolute folder that contains a local 0.2 package and
+Set `$feed` to the absolute folder that contains the local TypedXaml.Wpf package and
 `$version` to its package version. In a directory using the .NET 8 SDK or
 later, create a WPF app and install Typed XAML.
 
@@ -96,6 +96,8 @@ shows the same pattern with CommunityToolkit.Mvvm.
 
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
+
+### Upgrade from 0.1
 
 When upgrading a 0.1 project, rename its `WpfXsg*` settings to `TypedXaml*`,
 including `WpfXsgCompile` on `Page` and `ApplicationDefinition` items. Use

@@ -213,6 +213,8 @@ try {
         '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=', '-p:RestoreAdditionalProjectSources=',
         '-p:NuGetAudit=false', '-p:UseSharedCompilation=false')
     if ($Published) {
+        # The SDK otherwise appends its installed workload feed even when RestoreSources is explicit.
+        $common += '-p:DisableImplicitLibraryPacksFolder=true'
         Invoke-CheckoutStep 'package-settings' @('msbuild', $project,
             '-getProperty:CheckoutPackageVersion,CheckoutUsesPublishedSettings')
         $properties = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-settings.log') -Raw | ConvertFrom-Json).Properties

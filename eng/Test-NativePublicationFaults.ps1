@@ -29,7 +29,7 @@ $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $project = Join-Path $repo 'tests/NativePublicationHarness/NativePublicationHarness.csproj'
 $config = Join-Path $repo 'NuGet.Config'
 . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
-$dotnet = (Get-Command dotnet -CommandType Application -ErrorAction Stop).Source
+$dotnet = (Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $artifacts = Join-Path $OutputRoot 'artifacts'
 $logs = Join-Path $OutputRoot 'logs'
 $packages = Join-Path $OutputRoot 'packages'

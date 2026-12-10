@@ -1002,8 +1002,55 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
         Assert.Contains("WXSG-SAMPLE-OK", runOutput.Output, StringComparison.Ordinal);
         Assert.True(runOutput.ExitCode == 0, runOutput.Output);
 
+        var generated = Path.Combine(Path.GetDirectoryName(projectPath)!, "obj", "Debug", DefaultSampleFramework, "generated");
+        Assert.True(Directory.Exists(generated), $"Expected compiler-generated files under '{generated}'.");
+        Assert.NotEmpty(Directory.EnumerateFiles(generated, "*.wpf.g.cs", SearchOption.AllDirectories));
+
         // Confirm the FEF path now uses the deferred helper, not the evaluating one.
         Assert.DoesNotContain("WXSG-SAMPLE-ERROR", runOutput.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EarlyTargetsImport_ExcludesPreviousGeneratorOutputAfterUpgrade()
+    {
+        var repositoryRoot = GetWxsgRepositoryRoot();
+        var workspace = CreateTemporaryDirectory("sourcegen-output-upgrade");
+        try
+        {
+            var project = Path.Combine(workspace, "Upgrade.csproj");
+            var targets = Path.Combine(repositoryRoot, "src", "XamlToCSharpGenerator.Build.WPF",
+                "buildTransitive", "XamlToCSharpGenerator.Build.WPF.targets");
+            var importPath = System.Security.SecurityElement.Escape(targets);
+            File.WriteAllText(project, $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>{DefaultSampleFramework}</TargetFramework>
+                    <TypedXamlEnabled>true</TypedXamlEnabled>
+                    <TypedXamlEmitGeneratedFiles>true</TypedXamlEmitGeneratedFiles>
+                  </PropertyGroup>
+                  <Import Project="{importPath}" />
+                </Project>
+                """);
+            var generated = Directory.CreateDirectory(Path.Combine(workspace, "generated"));
+            File.WriteAllText(Path.Combine(generated.FullName, "Example.cs"), "");
+            var arguments = $"msbuild \"{project}\" -nologo -getItem:Compile";
+            var fresh = RunProcess(repositoryRoot, "dotnet", arguments);
+            Assert.True(fresh.ExitCode == 0, fresh.Output);
+            Assert.Contains("Example.cs", fresh.Output, StringComparison.Ordinal);
+
+            var legacy = generated.CreateSubdirectory(Path.Combine("XamlToCSharpGenerator.Generator.WPF",
+                "XamlToCSharpGenerator.Generator.WPF.WpfXamlSourceGenerator"));
+            File.WriteAllText(Path.Combine(legacy.FullName, "Window.wpf.g.cs"), "");
+            File.WriteAllText(Path.Combine(workspace, "Window.cs"), "");
+            var upgraded = RunProcess(repositoryRoot, "dotnet", arguments);
+            Assert.True(upgraded.ExitCode == 0, upgraded.Output);
+            Assert.Contains("Window.cs", upgraded.Output, StringComparison.Ordinal);
+            Assert.DoesNotContain("Window.wpf.g.cs", upgraded.Output, StringComparison.Ordinal);
+        }
+        finally
+        {
+            TryDeleteDirectory(workspace);
+        }
     }
 
     private static SampleBuildArtifact BuildSampleForFramework(

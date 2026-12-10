@@ -66,12 +66,11 @@
   <!-- Forward TypedXamlEmitGeneratedFiles to Roslyn's standard EmitCompilerGeneratedFiles. -->
   <PropertyGroup Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlEmitGeneratedFiles)' == 'true'">
     <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
-    <!--
-      Provide a sensible default for Roslyn's CompilerGeneratedFilesOutputPath so
-      that emitted files are written to disk by default without forcing users to
-      explicitly supply a path. Respect any user-provided value.
-    -->
-    <CompilerGeneratedFilesOutputPath Condition="'$(CompilerGeneratedFilesOutputPath)' == ''">$(IntermediateOutputPath)generated</CompilerGeneratedFilesOutputPath>
+    <!-- Older early imports emitted every Roslyn generator into the project's generated folder.
+         Preserve that folder's previous exclusion only when our generator left its directory there. -->
+    <_TypedXamlLegacyGeneratedRoot Condition="'$(IntermediateOutputPath)' == '' and Exists('$(MSBuildProjectDirectory)/generated/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.WpfXamlSourceGenerator')">generated</_TypedXamlLegacyGeneratedRoot>
+    <!-- For an early source-tree import, Roslyn supplies its default after the SDK resolves the intermediate path. -->
+    <CompilerGeneratedFilesOutputPath Condition="'$(CompilerGeneratedFilesOutputPath)' == '' and '$(IntermediateOutputPath)' != ''">$(IntermediateOutputPath)generated</CompilerGeneratedFilesOutputPath>
   </PropertyGroup>
 
   <!--
@@ -80,6 +79,9 @@
     EmitCompilerGeneratedFiles writes generated sources to disk and the generator
     also supplies identical sources in-memory to the compiler.
   -->
+  <ItemGroup Condition="'$(_TypedXamlLegacyGeneratedRoot)' != ''">
+    <Compile Remove="$(_TypedXamlLegacyGeneratedRoot)\**\*.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(CompilerGeneratedFilesOutputPath)' != ''">
     <Compile Remove="$(CompilerGeneratedFilesOutputPath)\**\*.cs" />
     <None Remove="$(CompilerGeneratedFilesOutputPath)\**\*" />

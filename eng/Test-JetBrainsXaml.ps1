@@ -6,7 +6,7 @@ param(
     [Parameter(Mandatory)][string]$InspectCodePath,
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$ExpectedToolVersion = '2026.3.1',
-    [string]$DotNetPath = (Get-Command dotnet -CommandType Application -ErrorAction Stop).Source
+    [string]$DotNetPath = (Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'JetBrains WPF XAML inspection requires Windows.' }

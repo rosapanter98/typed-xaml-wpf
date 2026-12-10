@@ -37,6 +37,8 @@ if ($compilerRevision -cne $pin) {
 $packageChanges = @(Read-Git $root @('status', '--porcelain=v1', '--untracked-files=normal', '--ignore-submodules=dirty') 'Could not inspect the package checkout.')
 $compilerChanges = @(Read-Git $compiler @('status', '--porcelain=v1', '--untracked-files=normal', '--ignore-submodules=none') 'Could not inspect the shared compiler checkout.')
 if ($packageChanges.Count -or $compilerChanges.Count) {
+    if ($packageChanges.Count) { Write-Warning ("Package changes`n" + ($packageChanges -join "`n")) }
+    if ($compilerChanges.Count) { Write-Warning ("Shared compiler changes`n" + ($compilerChanges -join "`n")) }
     throw "Release sources must be clean. Package checkout: $($packageChanges.Count) changed entries. Shared compiler: $($compilerChanges.Count) changed entries."
 }
 

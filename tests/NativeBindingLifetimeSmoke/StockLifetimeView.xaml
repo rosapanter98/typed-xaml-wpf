@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <StackPanel>
     <TextBlock x:Name="Caption" Text="{Binding Name, Mode=OneWay}" />
+    <TextBlock x:Name="IndexedEntry" Text="{Binding Entries[0], Mode=OneWay}" />
     <ItemsControl x:Name="EntryList" ItemsSource="{Binding Rows, Mode=OneWay}" />
   </StackPanel>
 </UserControl>

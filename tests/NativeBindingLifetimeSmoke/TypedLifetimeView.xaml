@@ -6,6 +6,7 @@
              x:DataType="local:ViewLifetimeModel">
   <StackPanel>
     <TextBlock x:Name="Caption" Text="{tx:Bind Name, Mode=OneWay}" />
+    <TextBlock x:Name="IndexedEntry" Text="{tx:Bind Entries[0], Mode=OneWay}" Tag="{= Entries.Count > 1}" />
     <ItemsControl x:Name="EntryList" ItemsSource="{tx:Bind Rows, Mode=OneWay}" />
   </StackPanel>
 </UserControl>

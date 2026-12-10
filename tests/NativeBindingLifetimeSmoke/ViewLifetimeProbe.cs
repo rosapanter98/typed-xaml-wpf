@@ -32,7 +32,10 @@ internal static class ViewLifetimeProbe
         RequireCollected(route, "closed Window and its bound view", window, content);
         GC.KeepAlive(model);
 
-        CheckContextSwap(route, createView, collectionPath, bindingPath);
+        var activeView = createView();
+        var (retiredModel, retiredEntries) = CheckContextSwap(route, activeView, collectionPath, bindingPath);
+        RequireCollected(route, "retired DataContext and indexed collection", retiredModel, retiredEntries);
+        GC.KeepAlive(activeView);
         Console.WriteLine($"{route}: removed view and closed window collected; old property and collection handlers detached.");
     }
 
@@ -73,11 +76,12 @@ internal static class ViewLifetimeProbe
         return (new WeakReference(window), new WeakReference(view));
     }
 
-    private static void CheckContextSwap(string route, Func<UserControl> createView, string collectionPath, string bindingPath)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (WeakReference Model, WeakReference Entries) CheckContextSwap(
+        string route, UserControl view, string collectionPath, string bindingPath)
     {
         var retired = new ViewLifetimeModel("retired", "old entry");
         var current = new ViewLifetimeModel("current", "new entry");
-        var view = createView();
         var oldPropertyHandlers = retired.PropertySubscribers;
         var oldCollectionHandlers = retired.Rows.CollectionSubscribers;
 
@@ -87,11 +91,21 @@ internal static class ViewLifetimeProbe
                 retired.Rows.CollectionSubscribers > oldCollectionHandlers,
             $"{route}: the test must observe real property and collection subscriptions before swapping.");
 
+        var typed = view is TypedLifetimeView;
+        var indexed = (TextBlock)view.FindName("IndexedEntry");
+        Require(indexed.Text == "old entry" && retired.Entries.PropertySubscribers > 0,
+            $"{route}: the indexer must bind and subscribe before the swap.");
+        if (typed)
+            Require(indexed.Tag is false && retired.Entries.CollectionSubscribers > 0,
+                "typed: the count expression must subscribe before the swap.");
+
         view.DataContext = current;
         RequireBound(view, current, collectionPath, bindingPath);
 
         retired.Name = "stale update";
         retired.Rows.Add("stale entry");
+        retired.Entries.ReplaceFirstWithIndexerNotification("stale index");
+        retired.Entries.AddWithCollectionNotification("stale count");
         Pump();
         var caption = (TextBlock)view.FindName("Caption");
         var entries = (ItemsControl)view.FindName("EntryList");
@@ -102,11 +116,25 @@ internal static class ViewLifetimeProbe
             $"{route}: source swap must retire old handlers. Property={retired.PropertySubscribers}, " +
             $"collection={retired.Rows.CollectionSubscribers}.");
 
+        Require(indexed.Text == "new entry" && (!typed || indexed.Tag is false) &&
+                retired.Entries.PropertySubscribers == 0 && retired.Entries.CollectionSubscribers == 0,
+            $"{route}: the retired index and count subscriptions must detach on DataContext change.");
+
+        current.Entries.ReplaceFirstWithIndexerNotification("updated index");
+        Pump();
+        Require(indexed.Text == "updated index" && (!typed || indexed.Tag is false),
+            $"{route}: the replacement indexer must respond to Item[] alone.");
+        current.Entries.AddWithCollectionNotification("updated count");
+        Pump();
+        if (typed)
+            Require(indexed.Tag is true, "typed: the replacement count must respond to CollectionChanged alone.");
+
         current.Name = "updated";
         current.Rows.Add("new notification");
         Pump();
         Require(caption.Text == "updated" && entries.Items.Count == 2 && Equals(entries.Items[1], "new notification"),
             $"{route}: the replacement source must still deliver property and collection updates.");
+        return (new WeakReference(retired), new WeakReference(retired.Entries));
     }
 
     private static void RequireBound(UserControl view, ViewLifetimeModel model, string collectionPath, string bindingPath)
@@ -163,6 +191,7 @@ public sealed class ViewLifetimeModel : INotifyPropertyChanged
     {
         this.name = name;
         Rows = new ViewLifetimeRows(new ObservableCollection<string> { entry });
+        Entries = new LifetimeEntries { entry };
     }
 
     public string Name
@@ -176,9 +205,41 @@ public sealed class ViewLifetimeModel : INotifyPropertyChanged
     }
 
     public ViewLifetimeRows Rows { get; }
+    public LifetimeEntries Entries { get; }
 
     public event PropertyChangedEventHandler? PropertyChanged;
     internal int PropertySubscribers => PropertyChanged?.GetInvocationList().Length ?? 0;
+}
+
+public sealed class LifetimeEntries : ObservableCollection<string>
+{
+    internal int PropertySubscribers { get; private set; }
+    internal int CollectionSubscribers { get; private set; }
+
+    protected override event PropertyChangedEventHandler? PropertyChanged
+    {
+        add { base.PropertyChanged += value; PropertySubscribers++; }
+        remove { base.PropertyChanged -= value; PropertySubscribers--; }
+    }
+
+    public override event NotifyCollectionChangedEventHandler? CollectionChanged
+    {
+        add { base.CollectionChanged += value; CollectionSubscribers++; }
+        remove { base.CollectionChanged -= value; CollectionSubscribers--; }
+    }
+
+    // Exercise each notification independently of ObservableCollection's usual paired events.
+    internal void ReplaceFirstWithIndexerNotification(string entry)
+    {
+        Items[0] = entry;
+        OnPropertyChanged(new PropertyChangedEventArgs(Binding.IndexerName));
+    }
+
+    internal void AddWithCollectionNotification(string entry)
+    {
+        Items.Add(entry);
+        OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, entry, Count - 1));
+    }
 }
 
 public sealed class ViewLifetimeRows : ListCollectionView

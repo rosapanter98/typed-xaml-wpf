@@ -221,6 +221,9 @@ against stock WPF and Native on .NET 8. They force collection after closing a
 hidden Window and after removing a UserControl while their models remain
 alive. After swapping `DataContext`, the old property and collection-view
 handler counts return to baseline and the replacement still updates the view.
+The indexer and count probes raise `Item[]` and `CollectionChanged` independently.
+They check that the replacement updates and that the old model and collection
+can be collected while the view stays alive.
 Virtualized ListView and DataGrid probes verify that WPF reuses the retired
 item's row container. The DataGrid exercises both a text column and a cell
 template. The retired row loses its property-change subscriptions and is

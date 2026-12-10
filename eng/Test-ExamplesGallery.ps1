@@ -59,7 +59,7 @@ foreach ($example in $examples.Values) {
         $snippets[$id] = Read-GallerySnippet $id
     }
 }
-foreach ($id in 'expressions-stock-cs', 'expressions-typed-cs', 'visibility-stock-resource', 'bad-binding') {
+foreach ($id in 'expressions-stock-cs', 'expressions-typed-cs', 'rows-model-cs', 'visibility-stock-resource', 'bad-binding') {
     $snippets[$id] = Read-GallerySnippet $id
 }
 
@@ -111,11 +111,11 @@ function Write-GalleryView([string]$Name, [string]$Root, [string]$Fragment, [str
     $annotation = if ($Model) { "x:DataType=""vm:$Model""" } else { '' }
     $content = ($Fragment -split '\r?\n' | ForEach-Object { "  $_" }) -join [Environment]::NewLine
     @"
-<$Root x:Class="Gallery.$Name"
+<$Root x:Class="CheckoutDemo.$Name"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:tx="urn:typed-xaml"
-    xmlns:vm="clr-namespace:Gallery"
+    xmlns:vm="clr-namespace:CheckoutDemo"
     $annotation>
 $content
 </$Root>
@@ -146,13 +146,13 @@ Write-GalleryView 'View' 'UserControl' $snippets['bad-binding'] 'EditorModel'
 $stockModel = $snippets['expressions-stock-cs']
 $typedModel = $snippets['expressions-typed-cs']
 $viewDeclarations = $declarations -join [Environment]::NewLine
+$snippets['rows-model-cs'] | Set-Content -LiteralPath (Join-Path $fixture 'CheckoutRows.cs')
 @"
-using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using CommunityToolkit.Mvvm.ComponentModel;
 
-namespace Gallery;
+namespace CheckoutDemo;
 
 public partial class StockExpressionModel : ObservableObject
 {
@@ -164,18 +164,10 @@ public partial class TypedExpressionModel : ObservableObject
 $typedModel
 }
 
-public partial class CheckoutViewModel : ObservableObject
+public sealed partial class CheckoutViewModel : ObservableObject
 {
-    public ObservableCollection<CheckoutRow> Rows { get; } = new();
-
     [ObservableProperty]
     private bool showDetails;
-}
-
-public partial class CheckoutRow : ObservableObject
-{
-    [ObservableProperty]
-    private string equipment = "Camera";
 }
 
 public partial class EditorModel : ObservableObject

@@ -139,8 +139,7 @@ private int itemCount;</code></pre>
 
     <section class="example" id="rows">
       <h2>Infer a DataGrid’s row type</h2>
-      <p>Set the view’s <code>DataContext</code> to a <code>CheckoutViewModel</code> with a public <code>ObservableCollection&lt;CheckoutRow&gt; Rows</code> property. Both model types implement <code>INotifyPropertyChanged</code>. The typed grid infers <code>CheckoutRow</code> and checks its <code>Equipment</code> binding.</p>
-      <p>For the typed example, add <code>xmlns:tx="urn:typed-xaml"</code> to the view and map <code>vm</code> to the view model’s namespace. In <code>CheckoutDemo</code>, use <code>xmlns:vm="clr-namespace:CheckoutDemo"</code>.</p>
+      <p>Start with the <a href="getting-started.html">NuGet quickstart</a>. Add the model file below and replace the window’s <code>StackPanel</code> with either grid. The typed grid infers <code>CheckoutRow</code> from <code>Rows</code> and checks the <code>Equipment</code> binding.</p>
       <div class="comparison">
         <figure class="panel">
           <figcaption class="panel-header" id="rows-stock-label">
@@ -176,6 +175,34 @@ private int itemCount;</code></pre>
 <span class="tag">&lt;/DataGrid</span><span class="tag">&gt;</span></code></pre>
         </figure>
       </div>
+      <details>
+        <summary>Add the DataGrid model</summary>
+        <figure class="panel">
+          <figcaption class="panel-header" id="rows-model-cs-label">
+            <span>CheckoutRows.cs <small>16 lines</small></span>
+            <span class="copy-control">
+              <button type="button" command="--copy" commandfor="rows-model-cs" aria-describedby="rows-model-cs-label" hidden>Copy</button>
+              <span class="copy-status" role="status"></span>
+            </span>
+          </figcaption>
+          <pre role="region" tabindex="0" aria-labelledby="rows-model-cs-label"><code id="rows-model-cs">using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+
+namespace CheckoutDemo;
+
+public sealed partial class CheckoutViewModel
+{
+    public ObservableCollection&lt;CheckoutRow&gt; Rows { get; } =
+        [new CheckoutRow { Equipment = "Camera" }];
+}
+
+public sealed partial class CheckoutRow : ObservableObject
+{
+    [ObservableProperty]
+    private string equipment = string.Empty;
+}</code></pre>
+        </figure>
+      </details>
     </section>
 
     <section class="example" id="resources">

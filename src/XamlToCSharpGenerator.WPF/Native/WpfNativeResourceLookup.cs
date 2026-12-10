@@ -553,35 +553,57 @@ internal sealed partial class WpfNativeResourceLookup
     }
 
     private Lookup FindInDictionary(XamlDocumentModel document, XamlObjectNode dictionary, string key,
-        XamlObjectNode? before, HashSet<string> visited, string? assemblyName = null)
+        XamlObjectNode? before, HashSet<string> visited, string? assemblyName = null,
+        ImmutableArray<DictionaryMerges> appended = default)
     {
         if (dictionary.Condition is not null) return Lookup.Unknown;
         var local = FindEntry(dictionary.ChildObjects, key, before, assemblyName);
         if (local.State != LookupState.Missing) return local;
 
-        if (!TryGetDictionaryLinks(dictionary, out var merged, out var source)) return Lookup.Unknown;
-        // WPF prefers the primary dictionary, then checks merged dictionaries in reverse order.
-        for (int i = merged.Length - 1; i >= 0; i--)
+        if (!TryGetDictionaryLinks(dictionary, out var merges, out var source, allowAppendedMerges: true))
+            return Lookup.Unknown;
+        var ownMerges = new DictionaryMerges(document, assemblyName, merges, before);
+        if (source is null)
         {
-            var child = merged[i];
-            if (!IsBefore(child, before)) continue;
-            if (!IsResourceDictionary(child)) return Lookup.Unknown;
-            var found = FindInDictionary(document, child, key, null, visited, assemblyName);
-            if (found.State != LookupState.Missing) return found;
+            if (!appended.IsDefaultOrEmpty)
+                foreach (var layer in appended)
+                {
+                    var found = FindInMergedDictionaries(layer, key, visited);
+                    if (found.State != LookupState.Missing) return found;
+                }
+            return FindInMergedDictionaries(ownMerges, key, visited);
         }
 
-        if (source is null) return Lookup.Missing;
         if (!TryResolveDictionary(document, assemblyName, source, out var target, out var targetAssembly))
             return Lookup.Unknown;
         var identity = DictionaryIdentity(target, targetAssembly);
         if (!visited.Add(identity)) return Lookup.Unknown;
-        var result = FindInDictionary(target, target.RootObject, key, null, visited, targetAssembly);
+
+        // Source loads the primary entries and the initial merge collection.
+        // The wrapper appends its merges to that collection, preserving each
+        // merge's authored URI scope. Check them after the sourced primary.
+        if (!merges.IsEmpty)
+            appended = appended.IsDefault ? ImmutableArray.Create(ownMerges) : appended.Add(ownMerges);
+        var result = FindInDictionary(target, target.RootObject, key, null, visited, targetAssembly, appended);
         visited.Remove(identity);
         return result;
     }
 
+    private Lookup FindInMergedDictionaries(DictionaryMerges scope, string key, HashSet<string> visited)
+    {
+        for (var i = scope.Items.Length - 1; i >= 0; i--)
+        {
+            var child = scope.Items[i];
+            if (!IsBefore(child, scope.Before)) continue;
+            if (!IsResourceDictionary(child)) return Lookup.Unknown;
+            var found = FindInDictionary(scope.Document, child, key, null, visited, scope.AssemblyName);
+            if (found.State != LookupState.Missing) return found;
+        }
+        return Lookup.Missing;
+    }
+
     private bool TryGetDictionaryLinks(XamlObjectNode dictionary, out ImmutableArray<XamlObjectNode> merged,
-        out string? source)
+        out string? source, bool allowAppendedMerges = false)
     {
         merged = ImmutableArray<XamlObjectNode>.Empty;
         source = null;
@@ -593,7 +615,7 @@ internal sealed partial class WpfNativeResourceLookup
         var sourceElements = dictionary.PropertyElements.Where(value => IsDictionaryProperty(dictionary, type,
             value.PropertyName, value.XmlNamespace, value.XmlNamespaces, "Source")).ToArray();
         if (merges.Length > 1 || sources.Length + sourceElements.Length > 1 ||
-            merges.Length != 0 && (sources.Length != 0 || sourceElements.Length != 0))
+            merges.Length != 0 && (sourceElements.Length != 0 || sources.Length != 0 && !allowAppendedMerges))
             return false;
         if (merges.Length == 1)
         {
@@ -851,6 +873,9 @@ internal sealed partial class WpfNativeResourceLookup
                 IndexParents(child);
             }
     }
+
+    private readonly record struct DictionaryMerges(XamlDocumentModel Document, string? AssemblyName,
+        ImmutableArray<XamlObjectNode> Items, XamlObjectNode? Before);
 
     private readonly record struct TemplateSetterTarget(INamedTypeSymbol ControlType,
         WpfNativeStyleScope Scope, ImmutableArray<XamlObjectNode> Setters);

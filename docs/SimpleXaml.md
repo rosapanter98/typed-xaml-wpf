@@ -580,6 +580,11 @@ entries. Native checks the string key independently. Use WPF's
 references, package dictionaries, and other cases with unavailable evidence
 defer to WPF. The primary dictionary takes precedence over its merges, and
 the last matching merge wins when the primary dictionary has no match.
+In the development build, Native also checks a dictionary that sets
+`Source="Base.xaml"` and adds entries to `MergedDictionaries`. A key declared
+directly in `Base.xaml` wins. If the key comes from one of its merges, a
+later merge on the outer dictionary can override it. Each relative URI is
+resolved from the file that declares it.
 In the development build, a local dictionary can use
 `x:Key="{x:Static local:ThemeKeys.Accent}"` where `local` maps to the project's
 CLR namespace and `Accent` is a public string constant. A lookup such as

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -1175,6 +1176,126 @@ public sealed class NativeTypedResourceTests
                                      xmlns:redirected="urn:resource-test:redirected"
                                      x:Key="{{markupKey}}"{{overrideValue}}
                     """)], [], extraSource);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, "Accent", null)]
+    [InlineData(true, true, false, "Accent", "cannot be assigned")]
+    [InlineData(false, false, false, "Accent", "cannot be assigned")]
+    [InlineData(false, true, false, "Accent", null)]
+    [InlineData(false, false, true, "Accent", "cannot be assigned")]
+    [InlineData(false, true, true, "Accent", null)]
+    [InlineData(false, true, false, "MissingAccent", "was not found")]
+    public void Sourced_primary_entries_win_and_appended_merges_precede_sourced_merges(
+        bool primary, bool sourceIsColor, bool chainedSource, string key, string? error)
+    {
+        const string brush = """<SolidColorBrush x:Key="Accent" Color="Blue" />""";
+        const string color = """<Color x:Key="Accent">Red</Color>""";
+        var sourceEntry = sourceIsColor ? color : brush;
+        var appended = sourceIsColor ? brush : color;
+        var palette = primary ? sourceEntry : """
+            <ResourceDictionary.MergedDictionaries>
+              <ResourceDictionary Source="Inherited.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            """;
+        var dictionaries = new List<XamlFileInput>
+        {
+            App(""),
+            Dictionary("Themes/Overrides.xaml", appended),
+            Dictionary("Themes/Base/Inherited.xaml", sourceEntry)
+        };
+        if (chainedSource)
+        {
+            dictionaries.Add(Dictionary("Themes/Base/Nested/Palette.xaml",
+                palette.Replace("Inherited.xaml", "../Inherited.xaml", StringComparison.Ordinal)));
+            var wrapper = Dictionary("Themes/Base/Palette.xaml", """
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary>
+                    <SolidColorBrush x:Key="Other" Color="Green" />
+                  </ResourceDictionary>
+                </ResourceDictionary.MergedDictionaries>
+                """);
+            wrapper = wrapper with
+            {
+                Text = wrapper.Text.Replace("<ResourceDictionary ", "<ResourceDictionary Source=\"Nested/Palette.xaml\" ",
+                    StringComparison.Ordinal)
+            };
+            dictionaries.Add(wrapper);
+        }
+        else
+            dictionaries.Add(Dictionary("Themes/Base/Palette.xaml", palette));
+
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+              <ResourceDictionary Source="../Themes/Base/Palette.xaml">
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary Source="../Themes/Overrides.xaml" />
+                </ResourceDictionary.MergedDictionaries>
+              </ResourceDictionary>
+            </UserControl.Resources>
+            <Border Background="{tx:Resource {{key}}}" />
+            """, "urn:typed-xaml", dictionaries.ToArray());
+
+        if (error is null)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+            Assert.Contains("{StaticResource ResourceKey=Accent}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            var diagnostic = Assert.Single(fixture.Result.Diagnostics);
+            var background = Assert.Single(Assert.Single(fixture.ParseOriginal().RootObject.ChildObjects).PropertyAssignments);
+            Assert.Equal((fixture.Input.FilePath, background.Line, background.Column),
+                (diagnostic.FilePath, diagnostic.Line, diagnostic.Column));
+            Assert.Contains(error, diagnostic.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("Missing")]
+    [InlineData("Cycle")]
+    [InlineData("PropertyElement")]
+    [InlineData("RuntimeKey")]
+    public void Unproven_sourced_primary_does_not_infer_the_appended_value_type(string caseName)
+    {
+        const string color = """<Color x:Key="Accent">Red</Color>""";
+        var context = new List<XamlFileInput> { App(color) };
+        if (caseName != "Missing")
+        {
+            var source = Dictionary("Themes/Palette.xaml", caseName == "RuntimeKey"
+                ? """<SolidColorBrush x:Key="{x:Static local:ThemeKeys.RuntimeAccent}" xmlns:local="clr-namespace:NativePrepareFixture" Color="Blue" />"""
+                : "");
+            context.Add(caseName == "Cycle" ? source with
+            {
+                Text = source.Text.Replace("<ResourceDictionary ", "<ResourceDictionary Source=\"Palette.xaml\" ", StringComparison.Ordinal)
+            } : source);
+        }
+
+        var sourceAttribute = caseName == "PropertyElement" ? "" : """ Source="../Themes/Palette.xaml" """;
+        var sourceElement = caseName == "PropertyElement"
+            ? "<ResourceDictionary.Source>../Themes/Palette.xaml</ResourceDictionary.Source>" : "";
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+              <ResourceDictionary{{sourceAttribute}}>
+                {{sourceElement}}
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary>
+                    {{color}}
+                  </ResourceDictionary>
+                </ResourceDictionary.MergedDictionaries>
+              </ResourceDictionary>
+            </UserControl.Resources>
+            <Border Background="{tx:Resource Accent}" />
+            """, "urn:typed-xaml", context.ToArray(), [], extraSource: """
+                namespace NativePrepareFixture;
+                public static class ThemeKeys
+                {
+                    public static string RuntimeAccent => "Accent";
+                }
+                """);
+        AssertUnverifiedLookup(fixture);
     }
 
     [Fact]

@@ -304,6 +304,7 @@ $environment = @{
     NUGET_PLUGINS_CACHE_PATH = (Join-Path $OutputRoot 'plugin-cache')
     NUGET_SCRATCH = (Join-Path $OutputRoot 'nuget-scratch')
     TYPED_XAML_LIVE_COMPLETION = $(if ($IncludeCompletion) { '1' } else { '0' })
+    TYPED_XAML_LIVE_VS_FLOOR = $(if ($RequireVisualStudioFloor) { '1' } else { '0' })
     TYPED_XAML_RELEASE_VSIX_VERSION = $vsix.VsixVersion
     TYPED_XAML_RELEASE_ASSEMBLY_SHA = ''
     TYPED_XAML_RELEASE_ASSEMBLY_PATH = ''

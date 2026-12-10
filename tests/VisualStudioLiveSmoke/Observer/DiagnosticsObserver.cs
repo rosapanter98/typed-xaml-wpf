@@ -194,7 +194,11 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_COMPLETION") == "1")
         {
             await CheckCompletionAsync("StockExtension", "{B}", "Binding");
-            await CheckCompletionAsync("StockOption", "{Binding StockName, Mo}", "Mode");
+            // The 17.8 editor offers stock named options after the comma.
+            var stockOption = Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_VS_FLOOR") == "1"
+                ? "{Binding StockName, }"
+                : "{Binding StockName, Mo}";
+            await CheckCompletionAsync("StockOption", stockOption, "Mode");
             await CheckCompletionAsync("TypedExtension", "{tx:B}", "Bind");
             await CheckCompletionAsync("TypedOption", "{tx:Bind StockName, De}", "Debounce");
             await CheckCompletionAsync("ExpressionExtension", "{tx:Exp}", "Expression");
@@ -243,7 +247,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     var match = candidates.FirstOrDefault(MatchesExpectedItem);
                     if (commandResult == VSConstants.S_OK && match is not null)
                     {
-                        Write(run, $"Completion.{scenario}=True; Candidate={match}; CommandHRESULT=0x{commandResult:X8}");
+                        Write(run, $"Completion.{scenario}=True; Candidate={match}; CommandHRESULT=0x{commandResult:X8}; Markup={expression}");
                         return;
                     }
                 }

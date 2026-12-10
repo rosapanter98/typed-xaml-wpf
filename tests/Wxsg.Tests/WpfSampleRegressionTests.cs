@@ -1323,7 +1323,7 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
         private readonly string _assemblyDirectory;
 
         public ByteArrayAssemblyLoadContext(string assemblyDirectory)
-            : base(isCollectible: true)
+            : base(isCollectible: false) // Reflection can resolve sibling assemblies for the lifetime of the test process.
         {
             _assemblyDirectory = assemblyDirectory;
         }

@@ -180,6 +180,11 @@ internal static class WpfNativeItemsSourceType
         else
         {
             if (collection is not INamedTypeSymbol named || named.SpecialType == SpecialType.System_String) return null;
+            // WPF uses the supplied view before choosing an ItemsSource enumerator or list.
+            if (named.AllInterfaces.Any(contract => contract.ContainingAssembly.Name == "WindowsBase" &&
+                contract.ToDisplayString() is "System.ComponentModel.ICollectionView" or "System.ComponentModel.ICollectionViewFactory"))
+                return null;
+
             var listSource = named.AllInterfaces.FirstOrDefault(contract =>
                 contract.Name == "IListSource" && contract.ContainingAssembly.Name is "System.ComponentModel.TypeConverter" or "System" &&
                 contract.ToDisplayString() == "System.ComponentModel.IListSource");
@@ -203,10 +208,7 @@ internal static class WpfNativeItemsSourceType
     {
         // WPF builds its view over IListSource.GetList(), not the generic enumerator.
         // DataTable returns its DataView unless the collection supplies another view or list.
-        if (!collection.IsSealed || collection.AllInterfaces.Any(contract =>
-            contract.ContainingAssembly.Name == "WindowsBase" &&
-            contract.ToDisplayString() is "System.ComponentModel.ICollectionView" or "System.ComponentModel.ICollectionViewFactory"))
-            return null;
+        if (!collection.IsSealed) return null;
 
         var getList = listSource.GetMembers("GetList").OfType<IMethodSymbol>().SingleOrDefault();
         if (getList is null || collection.FindImplementationForInterfaceMember(getList)?.ContainingType is not { } owner ||

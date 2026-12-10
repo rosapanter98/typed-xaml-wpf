@@ -890,6 +890,27 @@ public sealed class NativeItemsSourceInferenceTests
         Assert.Contains(fixture.Result.Diagnostics, issue => issue.IsError && issue.Message.Contains(reason, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("{Binding FactoryRows}", 1)]
+    [InlineData("{wx:Bind FactoryRows}", 2)]
+    [InlineData("{Binding DirectViewRows}", 1)]
+    [InlineData("{wx:Bind DirectViewRows}", 2)]
+    public void A_WPF_view_can_expose_different_rows_than_its_generic_enumerator(string source, int explicitBindingCount)
+    {
+        var markup = $$"""
+            <ListBox ItemsSource="{{source}}">
+              <ListBox.ItemTemplate><DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate></ListBox.ItemTemplate>
+            </ListBox>
+            """;
+        var unknown = Prepare(markup);
+        unknown.AssertFailure("TX0215");
+        Assert.Contains(unknown.Result.Diagnostics, issue => issue.Message.Contains("explicit, resolvable x:DataType", StringComparison.Ordinal));
+
+        var annotated = markup.Replace("<DataTemplate>", "<DataTemplate x:DataType='local:AlternateItemsRow'>", StringComparison.Ordinal)
+            .Replace("Bind RowOnly", "Bind AlternateOnly", StringComparison.Ordinal);
+        Prepare(annotated).AssertSuccess(explicitBindingCount);
+    }
+
     [Fact]
     public void List_source_with_an_explicit_template_contract_keeps_its_checked_binding()
     {
@@ -1059,6 +1080,8 @@ public sealed class NativeItemsSourceInferenceTests
             public sealed class ItemsHost : INotifyPropertyChanged
             {
                 public ObservableCollection<ItemsRow> Rows { get; } = new();
+                public FactoryRows FactoryRows { get; } = new();
+                public DirectViewRows DirectViewRows { get; } = new();
                 public ObservableCollection<ItemsHost> Groups { get; } = new();
                 public ObservableCollection<IEnumerable<ItemsRow>> Batches { get; } = new();
                 public Dictionary<string, ItemsHost> Categories { get; } = new();
@@ -1113,6 +1136,19 @@ public sealed class NativeItemsSourceInferenceTests
             }
             public sealed class CustomTextColumn : System.Windows.Controls.DataGridTextColumn { }
             public sealed class CustomTemplateColumn : System.Windows.Controls.DataGridTemplateColumn { }
+
+            public sealed class FactoryRows : ObservableCollection<ItemsRow>, ICollectionViewFactory
+            {
+                public ICollectionView CreateView() =>
+                    new System.Windows.Data.ListCollectionView(new[] { new AlternateItemsRow() });
+            }
+
+            public sealed class DirectViewRows : System.Windows.Data.ListCollectionView, IEnumerable<ItemsRow>
+            {
+                public DirectViewRows() : base(new[] { new AlternateItemsRow() }) { }
+                IEnumerator<ItemsRow> IEnumerable<ItemsRow>.GetEnumerator() =>
+                    ((IEnumerable<ItemsRow>)new[] { new ItemsRow() }).GetEnumerator();
+            }
 
             public sealed class MixedItems : IEnumerable<ItemsRow>, IEnumerable<AlternateItemsRow>
             {

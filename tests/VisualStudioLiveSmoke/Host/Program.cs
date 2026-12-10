@@ -281,7 +281,7 @@ internal static partial class Program
             // Initialize this disposable editor profile without showing the first-launch dialog.
             var startupSeconds = SolutionStartupSeconds(inputs);
             bool initializeEditorProfile = startupSeconds == HostedVisualStudio2022StartupSeconds ||
-                (!inputs.Designer && FileVersionInfo.GetVersionInfo(inputs.Devenv).FileMajorPart == 18);
+                FileVersionInfo.GetVersionInfo(inputs.Devenv).FileMajorPart == 18;
             string[] profileInitialization = initializeEditorProfile || Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_VS_FLOOR") == "1"
                 ? ["/ResetSettings", "General"]
                 : [];

@@ -68,9 +68,10 @@ internal static partial class Program
                         Native.HandleName(Native.GetThreadDesktop((uint)thread.Id)) == inputs.Suffix))
                         throw new InvalidOperationException("The rendering process did not use the owned private desktop.");
 
-                    var errors = ReadDesignerErrors(dte, inputs);
+                    var firstSample = new { StartedUtc = DateTime.UtcNow, ScopedErrors = ReadDesignerErrors(dte, inputs) };
                     Thread.Sleep(1000);
-                    errors = errors.Concat(ReadDesignerErrors(dte, inputs)).Distinct().ToArray();
+                    var secondSample = new { StartedUtc = DateTime.UtcNow, ScopedErrors = ReadDesignerErrors(dte, inputs) };
+                    var errors = firstSample.ScopedErrors.Concat(secondSample.ScopedErrors).Distinct().ToArray();
                     var unexpectedErrors = errors.Where(error => error.Level == vsBuildErrorLevel.vsBuildErrorLevelHigh &&
                         !IsExpectedLegacyTypeError(error, legacyTypeLine)).ToArray();
                     var (previewHash, unavailableReason) = KeepVerifiedPreview(data, inputs.Run, preview);
@@ -79,6 +80,7 @@ internal static partial class Program
                         Case = testCase, Event = data, InitialPreview = initialPreview, ProcessExecutable = surface.MainModule?.FileName,
                         HostOwnedByJob = true, HostDesktop = inputs.Suffix,
                         ObservationPassed = unexpectedErrors.Length == 0, ErrorListSamples = 2,
+                        ScopedErrorSamples = new[] { firstSample, secondSample },
                         ScopedErrors = errors, UnexpectedErrors = unexpectedErrors,
                         Preview = previewHash is null ? null : preview, PreviewSHA256 = previewHash,
                         PreviewUnavailableReason = unavailableReason

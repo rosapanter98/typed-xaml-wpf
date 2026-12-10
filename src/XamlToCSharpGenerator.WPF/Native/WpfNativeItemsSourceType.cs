@@ -52,8 +52,9 @@ internal static class WpfNativeItemsSourceType
         }
         if (context.DataType is not { } source) return null;
 
+        var usesStockLookup = true;
         var path = attributes.Length == 1
-            ? ReadAttributePath(attributes[0], context)
+            ? ReadAttributePath(attributes[0], context, out usesStockLookup)
             : ReadBindingPath(properties[0], context);
         if (path is null) return null;
         if (!CompiledBindingPathParser.TryParse(path, out var segments, out var notCount, out _) ||
@@ -66,6 +67,9 @@ internal static class WpfNativeItemsSourceType
         foreach (var segment in segments)
         {
             if (result is not INamedTypeSymbol receiver || WpfBindingPathValidator.IsRuntimeShaped(receiver)) return null;
+            // Stock Binding resolves names against runtime object types. An x:DataType
+            // declares the DataContext contract without fixing its runtime subtype.
+            if (usesStockLookup && receiver.IsReferenceType && !receiver.IsSealed) return null;
             var property = TypeMemberFinder.FindProperty(receiver, segment.MemberName);
             if (property is not { IsStatic: false, IsIndexer: false, GetMethod.DeclaredAccessibility: Accessibility.Public })
                 return null;
@@ -86,11 +90,12 @@ internal static class WpfNativeItemsSourceType
             ownerType, context.WithXmlNamespaces(property.XmlNamespaces), "System.Windows.Controls", "ItemsControl", member,
             respectExplicitOwner: true);
 
-    private static string? ReadAttributePath(XamlPropertyAssignment assignment, BindingContext context)
+    private static string? ReadAttributePath(XamlPropertyAssignment assignment, BindingContext context, out bool usesStockLookup)
     {
-        if (assignment.Condition is not null || !Parser.TryParseMarkupExtension(assignment.Value, out var markup) ||
-            (WpfMarkupExtensionSemantics.Classify(markup.Name, context) != XamlMarkupExtensionKind.Binding &&
-             !WpfCompiledBinding.IsDirectMarker(assignment.Value, context))) return null;
+        usesStockLookup = true;
+        if (assignment.Condition is not null || !Parser.TryParseMarkupExtension(assignment.Value, out var markup)) return null;
+        usesStockLookup = WpfMarkupExtensionSemantics.Classify(markup.Name, context) == XamlMarkupExtensionKind.Binding;
+        if (!usesStockLookup && !WpfCompiledBinding.IsDirectMarker(assignment.Value, context)) return null;
 
         string? path = null;
         var sawMode = false;

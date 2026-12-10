@@ -477,8 +477,14 @@ takes precedence when both declarations are present.
 ~~~
 
 A direct DataContext path to a collection with one `IEnumerable<T>` item type
-lets Native infer column and inline `ItemTemplate` binding scopes. In typed
-`ResourceDictionary` templates, the same inference covers direct primary
+lets Native infer column and inline `ItemTemplate` binding scopes. Native
+requires each reference-type receiver in an ordinary `{Binding}` path to be
+sealed, including the declared DataContext. WPF looks up stock binding members
+on the runtime object, where a derived type can hide a property with a different
+collection. Use `{tx:Bind}` when the declared path is the intended source, or
+declare the row type if every runtime collection supplies that type.
+
+In typed `ResourceDictionary` templates, the same inference covers direct primary
 bindings on stock text, checkbox, hyperlink, and combo box columns.
 Only stock WPF property elements provide `ItemsSource` or `ItemTemplate`
 evidence. Ignorable wrappers in a different XML namespace stay in the markup.

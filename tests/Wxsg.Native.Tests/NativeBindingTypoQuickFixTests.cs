@@ -65,7 +65,7 @@ public sealed class NativeBindingTypoQuickFixTests
             </ListView>
             """, dataType: "local:GridModel", extraSource: """
             namespace NativePrepareFixture;
-            public class GridModel : Model
+            public sealed class GridModel : Model
             {
                 public CheckoutRow[] Rows => System.Array.Empty<CheckoutRow>();
             }
@@ -89,6 +89,24 @@ public sealed class NativeBindingTypoQuickFixTests
         var repaired = new WpfNativeBindingCompiler().Prepare(fixture.Input with { Text = updated },
             fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken);
         (fixture with { Result = repaired }).AssertSuccess(1);
+    }
+
+    [Fact]
+    public void Does_not_offer_a_row_member_fix_for_an_unproven_stock_collection()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <ListView ItemsSource="{Binding Rows}">
+              <ListView.View><GridView><GridViewColumn DisplayMemberBinding="{wx:Bind Equipmnt}" /></GridView></ListView.View>
+            </ListView>
+            """, dataType: "local:OpenGridModel", extraSource: """
+            namespace NativePrepareFixture;
+            public class OpenGridModel { public CheckoutRow[] Rows => []; }
+            public sealed class CheckoutRow { public string Equipment => ""; }
+            """);
+
+        fixture.AssertFailure("TX0215");
+        var caret = fixture.Input.Text.IndexOf("Equipmnt", StringComparison.Ordinal);
+        Assert.Null(Find(fixture, new TextSpan(caret, 0)));
     }
 
     [Fact]

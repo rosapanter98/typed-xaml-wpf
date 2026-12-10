@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Native row inference follows stock WPF property lookup. If a runtime subtype
+  can hide the collection property, declare the row type on the template or grid,
+  or use `tx:Bind` to select the declared property.
+- `tx:Scope.PreviewBindings="True"` lets simple typed display bindings read a
+  design model in the WPF Designer. An explicit `d:Text` still takes precedence.
 - Native dictionaries can expose their direct string keys as C# constants with
   `tx:ResourceKeys.Class`. Use them in code-behind or in stock WPF `x:Static` markup.
 

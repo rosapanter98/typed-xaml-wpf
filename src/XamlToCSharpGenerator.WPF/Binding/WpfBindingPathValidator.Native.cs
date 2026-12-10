@@ -105,7 +105,7 @@ internal static partial class WpfBindingPathValidator
     }
 
     private static void ValidateMarkup(XamlPropertyAssignment assignment, BindingContext context, XamlObjectNode node,
-        INamedTypeSymbol? elementTarget, Lazy<PageNames>? pageNames)
+        INamedTypeSymbol? elementTarget, Lazy<PageNames>? pageNames, INamedTypeSymbol? itemsSourceType)
     {
         var value = assignment.Value;
         var mayHaveAnnotation = pageNames is not null && value.IndexOf(":DataType", StringComparison.Ordinal) >= 0;
@@ -140,34 +140,26 @@ internal static partial class WpfBindingPathValidator
         {
             var sourceType = ValidatePath(path, mode, context, assignment.Line, assignment.Column,
                 defaultTwoWayTarget: defaultTwoWayTarget, markupAssignment: assignment);
-            if (assignment.PropertyName == "ItemsSource" && sourceType is not null && elementTarget is not null)
-                ValidateItemPaths(assignment, markup, mode, node, elementTarget, sourceType, context);
+            if (assignment.PropertyName == "ItemsSource" && itemsSourceType is not null && elementTarget is not null &&
+                sourceType is not null && !IsWpfView(sourceType))
+                ValidateItemPaths(assignment, node, elementTarget, itemsSourceType, context);
         }
         else if (mayHaveElementSource && elementTarget is not null &&
             (markup.NamedArguments.ContainsKey("RelativeSource") || markup.NamedArguments.ContainsKey("ElementName")))
             ValidateElementPath(markup, assignment, node, elementTarget, context, pageNames);
     }
 
-    private static void ValidateItemPaths(XamlPropertyAssignment itemsSource, MarkupExtensionInfo markup, string? mode,
-        XamlObjectNode node, INamedTypeSymbol target, ITypeSymbol collection, BindingContext context)
+    private static void ValidateItemPaths(XamlPropertyAssignment itemsSource, XamlObjectNode node,
+        INamedTypeSymbol target, INamedTypeSymbol itemType, BindingContext context)
     {
-        if (node.Condition is not null ||
-            target.MetadataName is not ("ComboBox" or "ListBox" or "ListView") ||
+        if (target.MetadataName is not ("ComboBox" or "ListBox" or "ListView") ||
             !WpfKnownTypeResolver.TryResolve("System.Windows.Controls", target.MetadataName, context.Compilation, out var stock) ||
             !SymbolEqualityComparer.Default.Equals(stock, target) ||
-            !ReferenceEquals(GetDirectAssignment(node, "ItemsSource"), itemsSource) ||
-            markup.PositionalArguments.Length > 1 ||
-            markup.Arguments.Any(argument => argument.Name is not (null or "Path" or "Mode")) ||
-            markup.Arguments.Count(argument => argument.Name == "Mode") > 1 ||
-            mode is not null && XamlQuotedValueSemantics.TrimAndUnquote(mode).Trim() is not ("Default" or "OneWay" or "OneTime"))
+            !ReferenceEquals(GetDirectAssignment(node, "ItemsSource"), itemsSource))
             return;
 
         var display = GetDirectAssignment(node, "DisplayMemberPath");
         var selectedValue = GetDirectAssignment(node, "SelectedValuePath");
-        if (display is null && selectedValue is null || IsWpfView(collection) ||
-            WpfNativeItemsSourceType.GetItemType(collection, context.Compilation) is not { } itemType)
-            return;
-
         if (display is not null) ValidateItemPath(display, itemType, context);
         if (selectedValue is not null) ValidateItemPath(selectedValue, itemType, context);
     }

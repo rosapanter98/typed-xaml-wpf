@@ -223,7 +223,7 @@ internal static partial class WpfBindingPathValidator
                         assignment.PropertyName, assignment.XmlNamespace, node, type, assignmentContext))
                     assignmentContext = WpfNativeGridViewRowType.WithDisplayBindingRow(assignmentContext, node, gridViewColumnRowType);
                 if (findings is null)
-                    ValidateMarkup(assignment, assignmentContext, node, directTarget, pageNames);
+                    ValidateMarkup(assignment, assignmentContext, node, directTarget, pageNames, itemsSourceType);
                 else
                     InspectMarkup(node, type, assignment, assignmentContext, findings, migrationEdits,
                         EffectiveDesignHint(assignmentContext, ReferenceEquals(assignmentContext, scope.InheritedContext)));

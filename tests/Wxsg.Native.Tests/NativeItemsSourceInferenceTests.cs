@@ -16,8 +16,10 @@ public sealed class NativeItemsSourceInferenceTests
     [Theory]
     [InlineData("{Binding Rows}")]
     [InlineData("{Binding Path=Child.Rows, Mode=OneWay}")]
+    [InlineData("{Binding Path=ValueCatalog.Rows, Mode=OneWay}")]
     [InlineData("{Binding ArrayRows}")]
     [InlineData("{wx:Bind Rows, Mode=OneTime}")]
+    [InlineData("{wx:Bind Catalog.Rows}")]
     public void DataGrid_rows_infer_the_collection_item_type(string items)
     {
         var fixture = PrepareGrid(items, """<DataGridTextColumn Binding="{wx:Bind RowOnly}" />""");
@@ -304,6 +306,56 @@ public sealed class NativeItemsSourceInferenceTests
         Assert.Equal("{Binding ForeignOnly}", (string?)Assert.Single(foreign.Descendants(Wpf + "TextBlock")).Attribute("Text"));
         Assert.Empty(WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation,
             TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("ItemsSource='{Binding Catalog.Rows}'", "")]
+    [InlineData("", "<ListBox.ItemsSource><Binding Path='Catalog.Rows' /></ListBox.ItemsSource>")]
+    public void Stock_items_source_does_not_infer_through_a_polymorphic_receiver(string attribute, string property)
+    {
+        var untyped = PrepareTemplate("", "{wx:Bind RowOnly}");
+        untyped.AssertFailure("TX0215");
+        var error = Assert.Single(untyped.Result.Diagnostics, item => item.IsError);
+        Assert.Contains("This scope requires an explicit, resolvable x:DataType", error.Message, StringComparison.Ordinal);
+
+        var typed = PrepareTemplate("x:DataType='local:AlternateItemsRow'", "{wx:Bind AlternateOnly}");
+        typed.AssertSuccess(1);
+        Assert.Contains("global::NativePrepareFixture.AlternateItemsRow", typed.Result.GeneratedSource, StringComparison.Ordinal);
+
+        var ordinary = PrepareTemplate("", "{Binding Missing}");
+        ordinary.AssertSuccess(0);
+        Assert.Empty(WpfSemanticBinder.ValidateNativeBindingPaths(ordinary.ParseOriginal(), ordinary.Compilation,
+            TestContext.Current.CancellationToken));
+
+        NativeFixture PrepareTemplate(string rowType, string binding) => Prepare($$"""
+            <ListBox {{attribute}}>
+              {{property}}
+              <ListBox.ItemTemplate>
+                <DataTemplate {{rowType}}><TextBlock Text="{{binding}}" /></DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            """);
+    }
+
+    [Fact]
+    public void Stock_items_source_requires_a_proven_public_member_on_the_declared_data_context()
+    {
+        var markup = """
+            <ListBox ItemsSource="{Binding Rows}">
+              <ListBox.ItemTemplate>
+                <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            """;
+        var polymorphic = NativeTestSchema.Prepare(markup, dataType: "local:BaseCatalog", extraSource: Models);
+        polymorphic.AssertFailure("TX0215");
+        var error = Assert.Single(polymorphic.Result.Diagnostics, item => item.IsError);
+        Assert.Contains("This scope requires an explicit, resolvable x:DataType", error.Message, StringComparison.Ordinal);
+
+        var exact = NativeTestSchema.Prepare(markup.Replace("RowOnly", "AlternateOnly", StringComparison.Ordinal),
+            dataType: "local:DerivedCatalog", extraSource: Models);
+        exact.AssertSuccess(1);
+        Prepare(markup.Replace("Binding Rows", "Binding PrivateCatalog.Rows", StringComparison.Ordinal)).AssertFailure("TX0215");
     }
 
     [Fact]
@@ -715,6 +767,11 @@ public sealed class NativeItemsSourceInferenceTests
                 public new IEnumerable<AlternateItemsRow> Rows { get; } = [];
             }
 
+            public sealed class PrivateHidingCatalog : BaseCatalog
+            {
+                private new IEnumerable<AlternateItemsRow> Rows { get; } = [];
+            }
+
             public sealed class DescriptorCatalog
             {
                 public IEnumerable<ItemsRow> Rows { get; } = [];
@@ -759,11 +816,19 @@ public sealed class NativeItemsSourceInferenceTests
                 public ObservableCollection<ItemsRow> Rows { get; } = new();
                 public ItemsRow[] ArrayRows => [];
                 public ItemHolder Child { get; } = new();
+                public ItemsValueCatalog ValueCatalog => default;
+                public BaseCatalog Catalog { get; } = new DerivedCatalog();
+                public PrivateHidingCatalog PrivateCatalog { get; } = new();
                 public IEnumerable UntypedRows => Rows;
                 public IEnumerable<object> ObjectRows => Rows;
                 public MixedItems MixedRows { get; } = new();
                 public string StringValue => "";
                 public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+            }
+
+            public struct ItemsValueCatalog
+            {
+                public IEnumerable<ItemsRow> Rows => [];
             }
 
             public sealed class ItemHolder

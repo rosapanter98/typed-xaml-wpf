@@ -90,6 +90,30 @@ public class NativeOrdinaryBindingAdviceTests
     }
 
     [Theory]
+    [InlineData("DisplayMemberPath", "local:Catalog", "Rows")]
+    [InlineData("SelectedValuePath", "local:Catalog", "Rows")]
+    [InlineData("DisplayMemberPath", "local:SelectorModel", "Catalog.Rows")]
+    [InlineData("SelectedValuePath", "local:SelectorModel", "Catalog.Rows")]
+    public void Selector_advice_defers_when_stock_ItemsSource_can_read_a_hidden_collection(
+        string selector, string declaredType, string itemsPath)
+    {
+        var fixture = NativeTestSchema.Prepare(
+            $"<ListBox ItemsSource='{{Binding {itemsPath}}}' {selector}='RuntimeOnly' />",
+            dataType: declaredType, extraSource: """
+                namespace NativePrepareFixture;
+                public sealed class SelectorModel { public Catalog Catalog { get; } = new RuntimeCatalog(); }
+                public class Catalog { public DeclaredRow[] Rows { get; } = []; }
+                public sealed class RuntimeCatalog : Catalog { public new ActualRow[] Rows { get; } = []; }
+                public sealed class DeclaredRow { }
+                public sealed class ActualRow { public string RuntimeOnly => "actual"; }
+                """);
+        fixture.AssertSuccess(0);
+        var diagnostics = WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation,
+            TestContext.Current.CancellationToken);
+        Assert.Empty(diagnostics);
+    }
+
+    [Theory]
     [InlineData("ComboBox", "DisplayMemberPath", "Rows", "Detail.Nmae", true)]
     [InlineData("ComboBox", "DisplayMemberPath", "Rows", "Detail.Name", false)]
     [InlineData("ListBox", "SelectedValuePath", "Array", "Misspelled", true)]

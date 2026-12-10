@@ -83,8 +83,8 @@ internal sealed class WpfBindingMigrationEdits
         }
     }
 
-    internal EditPlan? Plan(int line, int column, string originalValue, string path,
-        XAttribute? designDataContext, string? designTypeToken)
+    internal EditPlan? Plan(int line, int column, string originalValue, string path, string? mode,
+        string? updateSourceTrigger, XAttribute? designDataContext, string? designTypeToken)
     {
         if (!attributes.TryGetValue((line, column), out var attribute) || attribute.Name != "Text" ||
             !string.Equals(attribute.Value, originalValue, StringComparison.Ordinal) ||
@@ -123,8 +123,10 @@ internal sealed class WpfBindingMigrationEdits
 
         if (scopeEdit is not null) edits.Add(scopeEdit);
 
+        var modeOption = mode is null ? "" : ", Mode=" + mode;
+        var triggerOption = updateSourceTrigger is null ? "" : ", UpdateSourceTrigger=" + updateSourceTrigger;
         edits.Add(new WpfBindingMigrationEdit(valueStart, source.Substring(valueStart, valueEnd - valueStart),
-            "{" + (bindingPrefix ?? freshTypedPrefix) + ":Bind " + path + ", Mode=OneWay}"));
+            "{" + (bindingPrefix ?? freshTypedPrefix) + ":Bind " + path + modeOption + triggerOption + "}"));
         var attributeStart = lineStarts[line - 1] + column - 1;
         return new EditPlan(TextSpan.FromBounds(attributeStart, valueEnd + 1), edits.ToImmutable());
     }

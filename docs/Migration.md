@@ -78,10 +78,30 @@ The preview shows the binding replacements and any namespace or type
 declarations to add. Review each view's runtime `DataContext` when
 the source type comes from a design hint. The tool rewrites supported
 `TextBlock.Text` bindings to an explicit `OneWay` typed binding and carries the
-design type into `tx:Scope.DataType` where needed. It skips files when the projects or
-target frameworks that include them disagree on the edits or were excluded from
-the build. The check uses projects and frameworks evaluated from the requested
-entry point with the SDK's default build configuration.
+design type into `tx:Scope.DataType` where needed.
+
+In the development tool, an editable stock `TextBox` can also be converted.
+The view needs an authored runtime binding scope, such as
+`tx:Scope.DataType="local:EditorModel"`. The model must be sealed, notify
+property changes, and declare a string property with a public getter and setter.
+Properties with an `init` setter or a name that hides a base member stay manual.
+For example, a field that updates its model as you type keeps its update trigger.
+
+~~~xml
+<!-- Before -->
+<TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" />
+<!-- After -->
+<TextBox Text="{tx:Bind Name, UpdateSourceTrigger=PropertyChanged}" />
+~~~
+
+With no trigger in the original binding, WPF still writes back when the
+field loses focus. Batch migration and the Visual Studio Quick Action use
+the same conversion rules.
+
+The tool skips files when the projects or target frameworks that include them
+disagree on the edits or were excluded from the build. The check uses projects
+and frameworks evaluated from the requested entry point with the SDK's default
+build configuration.
 
 For a stock WPF project, apply the edits, then reference `TypedXaml.Wpf` and
 follow the [setup guide](NativeDevelopment.md#try-the-02-development-build).

@@ -415,7 +415,8 @@ internal static partial class WpfBindingPathValidator
         var stockTextProperty = directProperty && assignment.PropertyName == "Text" &&
             WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "TextBlock", context.Compilation, out var stockTextBlock) &&
             SymbolEqualityComparer.Default.Equals(type, stockTextBlock);
-        var effectiveMode = NormalizeMode(mode);
+        var declaredMode = NormalizeMode(mode);
+        var effectiveMode = declaredMode;
         if (effectiveMode == "Default")
         {
             if (stockTextProperty) effectiveMode = "OneWay";
@@ -424,19 +425,33 @@ internal static partial class WpfBindingPathValidator
                 effectiveMode = "TwoWay";
         }
 
-        var canConvert = supportsPathCheck && context.Document.IsClassBacked && context.CompiledBindingsAllowed &&
-            stockTextProperty && effectiveMode == "OneWay" &&
-            markup.PositionalArguments.Length + paths.Length == 1 &&
-            markup.Arguments.All(argument => !argument.IsNamed || argument.Name is "Path" or "Mode") &&
-            HasSupportedConversionSource(context, NormalizePath(path));
+        var displayText = stockTextProperty && effectiveMode == "OneWay" &&
+            markup.Arguments.All(argument => !argument.IsNamed || argument.Name is "Path" or "Mode");
+        markup.NamedArguments.TryGetValue("UpdateSourceTrigger", out var trigger);
+        var updateTrigger = trigger is null ? null : NormalizePath(trigger);
+        var editableText = effectiveMode == "TwoWay" && designHint is null &&
+            directProperty && assignment.PropertyName == "Text" && node.FactoryMethod is null &&
+            node.XmlNamespace == WpfXmlNamespaces.Presentation &&
+            assignment.Value.StartsWith("{", StringComparison.Ordinal) && assignment.Value.EndsWith("}", StringComparison.Ordinal) &&
+            WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "TextBox", context.Compilation, out var stockTextBox) &&
+            stockTextBox is not null && SymbolEqualityComparer.Default.Equals(type, stockTextBox) &&
+            markup.Arguments.All(argument => !argument.IsNamed || argument.Name is "Path" or "Mode" or "UpdateSourceTrigger") &&
+            markup.Arguments.Count(argument => argument.Name == "UpdateSourceTrigger") <= 1 &&
+            updateTrigger is null or "Default" or "LostFocus" or "PropertyChanged" or "Explicit";
 
+        var normalizedPath = NormalizePath(path);
+        var canConvert = supportsPathCheck && context.Document.IsClassBacked && context.CompiledBindingsAllowed &&
+            markup.PositionalArguments.Length + paths.Length == 1 && (displayText || editableText) &&
+            HasSupportedConversionSource(context, normalizedPath, requireWritable: editableText);
+
+        var replacementMode = displayText ? "OneWay" : mode is null ? null : declaredMode;
         var plan = canConvert ? migrationEdits?.Plan(assignment.Line, assignment.Column, assignment.Value,
-            NormalizePath(path), designHint?.DataContext, designHint?.TypeToken) : null;
+            normalizedPath, replacementMode, updateTrigger, designHint?.DataContext, designHint?.TypeToken) : null;
         AddMigrationFinding(findings, path, effectiveMode, context, assignment.Line, assignment.Column, supportsPathCheck,
             plan, designHint is not null);
     }
 
-    private static bool HasSupportedConversionSource(BindingContext context, string path)
+    private static bool HasSupportedConversionSource(BindingContext context, string path, bool requireWritable)
     {
         if (context.Compilation.Language != LanguageNames.CSharp || !SyntaxFacts.IsValidIdentifier(path) ||
             context.DataType is not { } sourceType ||
@@ -447,8 +462,14 @@ internal static partial class WpfBindingPathValidator
         // An inherited name can be hidden by a non-property member. For conversion,
         // require one directly declared property that the generated C# can access.
         var members = sourceType.GetMembers(path);
-        return members.Length == 1 && members[0] is IPropertySymbol { Type.SpecialType: SpecialType.System_String } property &&
-            WpfCompiledBinding.IsSupportedPathProperty(property, allowSetterOnly: false);
+        if (members.Length != 1 || members[0] is not IPropertySymbol { Type.SpecialType: SpecialType.System_String } property ||
+            !WpfCompiledBinding.IsSupportedPathProperty(property, allowSetterOnly: false))
+            return false;
+
+        // A writable WPF name path must identify the same property as generated C#.
+        return !requireWritable || sourceType is { TypeKind: TypeKind.Class, IsSealed: true } &&
+            property.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } &&
+            WpfCompiledBinding.HasUnambiguousPropertyIdentity(sourceType, property);
     }
 
     private static void AddMigrationFinding(ImmutableArray<WpfBindingMigrationFinding>.Builder findings, string path,
@@ -483,8 +504,10 @@ internal static partial class WpfBindingPathValidator
         else if (plan.HasValue && check.ValueType.SpecialType == SpecialType.System_String)
         {
             kind = WpfBindingMigrationKind.Convertible;
-            message = "Direct WPF TextBlock.Text binding can use tx:Bind with Mode=OneWay." +
-                (usesDesignHint ? " Declare the design type with tx:Scope.DataType for the compiled binding." : "");
+            message = effectiveMode == "TwoWay"
+                ? "Direct WPF TextBox.Text binding can use tx:Bind with the same mode and source update trigger."
+                : "Direct WPF TextBlock.Text binding can use tx:Bind with Mode=OneWay." +
+                    (usesDesignHint ? " Declare the design type with tx:Scope.DataType for the compiled binding." : "");
         }
         else
         {

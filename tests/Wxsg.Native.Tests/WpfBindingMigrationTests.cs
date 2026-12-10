@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Xml;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Native;
@@ -92,6 +93,103 @@ public sealed class WpfBindingMigrationTests
         Assert.False(advisory.IsError);
         Assert.Equal((findings[0].Line, findings[0].Column), (advisory.Line, advisory.Column));
         Assert.Empty(WpfSemanticBinder.ValidateBindingPaths(document, fixture.Compilation, token));
+    }
+
+    [Theory]
+    [InlineData("{Binding Name}", "{wx:Bind Name}")]
+    [InlineData("{Binding Path=Name, Mode=Default, UpdateSourceTrigger=Default}", "{wx:Bind Name, Mode=Default, UpdateSourceTrigger=Default}")]
+    [InlineData("{Binding Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}", "{wx:Bind Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}")]
+    [InlineData("{Binding Name, UpdateSourceTrigger=LostFocus}", "{wx:Bind Name, UpdateSourceTrigger=LostFocus}")]
+    [InlineData("{Binding Name, Mode=TwoWay, UpdateSourceTrigger=Explicit}", "{wx:Bind Name, Mode=TwoWay, UpdateSourceTrigger=Explicit}")]
+    public void Editable_stock_text_binding_preserves_mode_and_trigger_in_batch_and_quick_actions(string before, string after)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""<wpf:TextBox Tag="unchanged" Text="{{before}}" />""",
+            dataType: "local:SealedEjectionModel", extraSource: SealedEjectionModelSource,
+            declarations: """ xmlns:wpf="http://schemas.microsoft.com/winfx/2006/xaml/presentation" """);
+        var token = TestContext.Current.CancellationToken;
+        var original = fixture.Input.Text;
+        var finding = Assert.Single(WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), original, fixture.Compilation, token));
+        Assert.Equal(WpfBindingMigrationKind.Convertible, finding.Kind);
+        Assert.Contains("TextBox.Text", finding.Message);
+        AssertLocations(fixture, [finding]);
+
+        var fix = WpfBindingMigrationService.FindQuickFix(fixture.Input, fixture.Compilation,
+            new TextSpan(original.IndexOf(before, StringComparison.Ordinal), 0), fixture.Options, token);
+        Assert.NotNull(fix);
+        Assert.Equal(finding.Edits.ToArray(), fix.Edits.ToArray());
+        Assert.True(fix.TryApply(original, out var migrated));
+        Assert.Equal(original.Replace(before, after, StringComparison.Ordinal), migrated);
+        Assert.Equal(migrated, Apply(original, finding.Edits));
+
+        var result = new WpfNativeBindingCompiler().Prepare(fixture.Input with { Text = migrated }, fixture.Compilation, fixture.Options, token);
+        (fixture with { Result = result }).AssertSuccess(1);
+    }
+
+    [Fact]
+    public void Editable_text_binding_leaves_unproven_receivers_writers_targets_and_options_manual()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBox Text="{Binding Name, Mode=OneTime}" />
+              <TextBox Text="{Binding Name, Mode=OneWayToSource}" />
+              <TextBox Text="{Binding Name, Mode=OneWay}" />
+              <TextBox Text="{Binding Name, UpdateSourceTrigger=Unknown}" />
+              <TextBox Text="{Binding Name, UpdateSourceTrigger=LostFocus, UpdateSourceTrigger=Explicit}" />
+              <TextBox Text="{Binding Name, Delay=100}" />
+              <TextBox Text="{Binding Name, ElementName=Other}" />
+              <TextBox Text="{Binding Child.Name}" />
+              <TextBox Text="{Binding InitOnly}" />
+              <TextBox Text="{Binding ReadOnly}" />
+              <TextBox Text="{Binding PrivateSetter}" />
+              <TextBox Text="{Binding Count}" />
+              <TextBox x:DataType="local:UnsealedEditorModel" Text="{Binding Name}" />
+              <TextBox x:DataType="local:ShadowedEditorModel" Text="{Binding Name}" />
+              <local:CustomEditor Text="{Binding Name}" />
+              <ComboBox IsEditable="True" Text="{Binding Name}" />
+            </StackPanel>
+            """, dataType: "local:SealedEjectionModel", extraSource: SealedEjectionModelSource + """
+
+            namespace NativePrepareFixture
+            {
+                public class UnsealedEditorModel : System.ComponentModel.INotifyPropertyChanged
+                {
+                    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+                    public string Name { get; set; } = "base";
+                }
+                public sealed class ShadowedEditorModel : UnsealedEditorModel
+                {
+                    public new string Name { get; set; } = "derived";
+                }
+                public sealed class CustomEditor : System.Windows.Controls.TextBox { }
+            }
+            """);
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), fixture.Input.Text,
+            fixture.Compilation, TestContext.Current.CancellationToken);
+        Assert.Equal(16, findings.Length);
+        Assert.All(findings, finding =>
+        {
+            Assert.NotEqual(WpfBindingMigrationKind.Convertible, finding.Kind);
+            Assert.Empty(finding.Edits);
+        });
+    }
+
+    [Fact]
+    public void Editable_text_binding_does_not_promote_a_design_only_source_contract()
+    {
+        var fixture = NativeTestSchema.Prepare("""<TextBox Text="{Binding Name}" />""",
+            dataType: null, extraSource: SealedEjectionModelSource,
+            declarations: """
+                xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+                d:DataContext="{d:DesignInstance local:SealedEjectionModel}"
+                """);
+        var token = TestContext.Current.CancellationToken;
+        var finding = Assert.Single(WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(),
+            fixture.Input.Text, fixture.Compilation, token));
+        Assert.Equal(WpfBindingMigrationKind.Valid, finding.Kind);
+        Assert.Empty(finding.Edits);
+        Assert.Null(WpfBindingMigrationService.FindQuickFix(fixture.Input, fixture.Compilation,
+            new TextSpan(fixture.Input.Text.IndexOf("{Binding Name}", StringComparison.Ordinal), 0),
+            fixture.Options, token));
     }
 
     [Fact]
@@ -559,6 +657,10 @@ public sealed class WpfBindingMigrationTests
                 public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
                 public string Name { get; set; } = "";
                 public SealedEjectionModel? Child { get; set; }
+                public string InitOnly { get; init; } = "";
+                public string ReadOnly { get; } = "";
+                public string PrivateSetter { get; private set; } = "";
+                public int Count { get; set; }
             }
         }
         """;

@@ -599,7 +599,7 @@ internal static class WpfCompiledBinding
         return true;
     }
 
-    private static bool HasUnambiguousPropertyIdentity(INamedTypeSymbol receiver, IPropertySymbol property)
+    internal static bool HasUnambiguousPropertyIdentity(INamedTypeSymbol receiver, IPropertySymbol property)
     {
         var rootProperty = OverrideRoot(property);
         // A member on the declared class can still hide one from a base class.

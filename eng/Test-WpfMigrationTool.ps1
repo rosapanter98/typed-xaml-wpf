@@ -429,6 +429,7 @@ try {
         # verifies the migration left the authored binding untouched.
         $runtimeXaml = [IO.File]::ReadAllText($primaryXaml).Replace('{Binding ReadOnlyName}', '{Binding ReadOnlyName, Mode=OneWay}')
         $runtimeXaml = $runtimeXaml.Replace('<TextBlock Text="{tx:Bind Name, Mode=OneWay}"', '<TextBlock x:Name="NameDisplay" Text="{tx:Bind Name, Mode=OneWay}"')
+        $runtimeXaml = $runtimeXaml.Replace('<TextBox Text="{Binding Name, Mode=TwoWay}"', '<TextBox x:Name="EditableName" Text="{Binding Name, Mode=TwoWay}"')
         $runtimeXaml = $runtimeXaml.Replace('mc:Ignorable="d"', 'mc:Ignorable="d" mc:ProcessContent="d:StackPanel"')
         $extraControls = @(
             '        <TextBlock x:Name="RemainingStock" Text="{Binding Name, Mode=OneWay}" />',
@@ -489,6 +490,7 @@ internal static class Program
             throw new InvalidOperationException("The designer-only control leaked into the runtime view.");
         var first = (TextBlock)((StackPanel)editor.Content).Children[0];
         var remaining = (TextBlock)editor.FindName("RemainingStock");
+        var editable = (TextBox)editor.FindName("EditableName");
         var visible = (TextBlock)editor.FindName("VisibilityMarker");
         var expression = (TextBlock)editor.FindName("ExpressionMarker");
         var defaultEditor = (TextBox)editor.FindName("DefaultEditor");
@@ -504,10 +506,15 @@ internal static class Program
         var defaultBinding = defaultEditor.GetBindingExpression(TextBox.TextProperty);
         var legacyBinding = oneWayEditor.GetBindingExpression(TextBox.TextProperty);
         var migratedBinding = remaining.GetBindingExpression(TextBlock.TextProperty);
+        var editableBinding = editable.GetBindingExpression(TextBox.TextProperty);
         var expectedPath = args is ["--remaining-typed"] ? "(0)" : "Name";
         if (migratedBinding?.ParentBinding.Mode != BindingMode.OneWay ||
             migratedBinding.ParentBinding.Path.Path != expectedPath)
             throw new InvalidOperationException("Batch migration did not preserve the expected one-way binding behavior.");
+        if (editableBinding?.ParentBinding.Mode != BindingMode.TwoWay ||
+            editableBinding.ParentBinding.UpdateSourceTrigger != UpdateSourceTrigger.Default ||
+            editableBinding.ParentBinding.Path.Path != expectedPath)
+            throw new InvalidOperationException("Batch migration changed the editable binding path, mode or trigger.");
         if (defaultBinding?.ParentBinding.Mode != BindingMode.Default ||
             defaultBinding.ParentBinding.UpdateSourceTrigger != UpdateSourceTrigger.Explicit ||
             legacyBinding?.ParentBinding.Mode != BindingMode.OneWay)
@@ -517,11 +524,18 @@ internal static class Program
         model.Name = "Camera";
         model.IsBusy = true;
         Verify("Camera", Visibility.Visible);
+        editable.SetCurrentValue(TextBox.TextProperty, "Lens");
+        FlushBindings();
+        if (model.Name != "Camera" || remaining.Text != "Camera")
+            throw new InvalidOperationException("The editable binding wrote to the source before focus loss.");
+        editable.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+        Verify("Lens", Visibility.Visible);
+
         defaultEditor.SetCurrentValue(TextBox.TextProperty, "Projector");
         FlushBindings();
-        if (model.Name != "Camera") throw new InvalidOperationException("The explicit editor wrote before UpdateSource.");
+        if (model.Name != "Lens") throw new InvalidOperationException("The explicit editor wrote before UpdateSource.");
         if (namedMirror.Text != "Projector") throw new InvalidOperationException("ElementName did not follow the uncommitted text.");
-        if (directNames.Text != "Projector|Camera")
+        if (directNames.Text != "Projector|Lens")
             throw new InvalidOperationException("The named-control expression did not follow the first editor independently.");
         defaultBinding.UpdateSource();
         Verify("Projector", Visibility.Visible);
@@ -546,7 +560,8 @@ internal static class Program
         void Verify(string expected, Visibility visibility)
         {
             FlushBindings();
-            if (first.Text != expected || remaining.Text != expected || expression.Text != expected + " checkout" || visible.Visibility != visibility ||
+            if (model.Name != expected || editable.Text != expected || first.Text != expected || remaining.Text != expected ||
+                expression.Text != expected + " checkout" || visible.Visibility != visibility ||
                 defaultEditor.Text != expected || oneWayEditor.Text != expected || fallback.Text != expected ||
                 namedMirror.Text != expected || selfMarker.Text != "SelfMarker" ||
                 directNames.Text != expected + "|" + expected)
@@ -567,21 +582,24 @@ internal static class Program
             if ($runtime -notmatch 'WPF binding, visibility, and expression updated through MVVM Toolkit') { throw $runtime }
             $beforeEjection = Read-SourceSnapshot
             $nativeReport = Run-DotNet 'analyze-migrated-native' @('typed-xaml','analyze',$primaryProject,'--scratch',$scratch)
-            $remaining = Select-String -LiteralPath $primaryXaml -SimpleMatch 'x:Name="RemainingStock"'
-            $authoredFinding = '(?m)^' + [regex]::Escape($primaryXaml) + '\(' + $remaining.LineNumber + ',\d+\).*Convertible . Name:'
-            if ($nativeReport -notmatch $authoredFinding -or $nativeReport -notmatch '3 XAML file\(s\)' -or
+            foreach ($name in 'RemainingStock','EditableName') {
+                $site = Select-String -LiteralPath $primaryXaml -SimpleMatch ('x:Name="' + $name + '"')
+                $finding = '(?m)^' + [regex]::Escape($primaryXaml) + '\(' + $site.LineNumber + ',\d+\).*Convertible . Name:'
+                if ($nativeReport -notmatch $finding) { throw "Missing convertible site $name. $nativeReport" }
+            }
+            if ($nativeReport -notmatch '3 XAML file\(s\)' -or
                 $nativeReport -notmatch 'OptedOut\.xaml\(8,\d+\).*Convertible . Name:' -or
-                [regex]::Matches($nativeReport, '(?m)^.+ Convertible . Name:').Count -ne 2 -or
+                [regex]::Matches($nativeReport, '(?m)^.+ Convertible . Name:').Count -ne 3 -or
                 (Read-SourceSnapshot) -cne $beforeEjection) {
                 throw "Analysis of a partially migrated Native project did not report its authored stock binding. $nativeReport"
             }
             $nativeAnalysisChecked = $true
             $nativeArgs = @('typed-xaml','migrate',$primaryProject,'--scratch',$scratch)
             $nativePreview = Run-DotNet 'migrate-native-preview' $nativeArgs
-            if ($nativePreview -notmatch 'Would convert 1 binding\(s\) in 1 XAML file\(s\)' -or
+            if ($nativePreview -notmatch 'Would convert 2 binding\(s\) in 1 XAML file\(s\)' -or
                 $nativePreview -notmatch 'Skipping OptedOut\.xaml because it is not compiled by Native' -or
                 (Read-SourceSnapshot) -cne $beforeEjection) {
-                throw "Native preview did not select exactly the owned site. $nativePreview"
+                throw "Native preview did not select exactly the two owned sites. $nativePreview"
             }
 
             $nativeRollbackTargets = Join-Path $primary 'Directory.Build.targets'
@@ -607,11 +625,13 @@ internal static class Program
 
             $expectedNativeXaml = [IO.File]::ReadAllText($primaryXaml).Replace(
                 'x:Name="RemainingStock" Text="{Binding Name, Mode=OneWay}"',
-                'x:Name="RemainingStock" Text="{tx:Bind Name, Mode=OneWay}"')
+                'x:Name="RemainingStock" Text="{tx:Bind Name, Mode=OneWay}"').Replace(
+                'x:Name="EditableName" Text="{Binding Name, Mode=TwoWay}"',
+                'x:Name="EditableName" Text="{tx:Bind Name, Mode=TwoWay}"')
             $unchanged = @(Get-ChildItem -LiteralPath $workspace -Recurse -File |
                 Where-Object FullName -ne $primaryXaml | Get-FileHash | Sort-Object Path)
             $nativeApply = Run-DotNet 'migrate-native-apply' ($nativeArgs + '--apply')
-            if ($nativeApply -notmatch 'Converted 1 binding\(s\) in 1 XAML file\(s\)' -or
+            if ($nativeApply -notmatch 'Converted 2 binding\(s\) in 1 XAML file\(s\)' -or
                 [IO.File]::ReadAllText($primaryXaml) -cne $expectedNativeXaml -or
                 (Compare-Object $unchanged @(Get-ChildItem -LiteralPath $workspace -Recurse -File |
                     Where-Object FullName -ne $primaryXaml | Get-FileHash | Sort-Object Path) -Property Path,Hash)) {
@@ -704,6 +724,7 @@ internal static class Program
                 if ($name) { $stockBindings[$name] = $element.GetAttribute('Text') }
             }
             if ($stockBindings.NameDisplay -cne '{Binding Path=Name, Mode=OneWay}' -or
+                $stockBindings.EditableName -cne '{Binding Path=Name, Mode=TwoWay}' -or
                 $stockBindings.DefaultEditor -cne '{Binding Path=Name, Mode=Default, UpdateSourceTrigger=Explicit}' -or
                 $stockBindings.OneWayEditor -cne '{Binding Path=Name, Mode=OneWay}' -or
                 $stockBindings.NamedMirror -cne '{Binding Path=Text, Mode=OneWay, ElementName=DefaultEditor}' -or

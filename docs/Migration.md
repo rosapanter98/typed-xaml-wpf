@@ -57,6 +57,24 @@ dotnet typed-xaml analyze .\EquipmentCheckout.sln
 
 ## Try the development tool from source
 
+On Windows, install the .NET 10 SDK selected by the clone's `global.json`.
+From the repository root, fetch the compiler submodule and publish the tool once. Then switch to the WPF
+application's repository so its SDK settings apply to the scan.
+
+~~~powershell
+git submodule update --init --recursive
+$tool = Join-Path $env:TEMP 'typed-xaml-migration-tool'
+dotnet publish ./src/TypedXaml.Wpf.Tool/TypedXaml.Wpf.Tool.csproj -c Release -o $tool
+Set-Location C:\src\MyWpfApp
+dotnet "$tool/TypedXaml.Wpf.Tool.dll" analyze ./MyWpfApp.sln
+~~~
+
+Replace the example application path and solution name with yours. A
+`.csproj` also works. Use `migrate` in place of `analyze` to preview the
+proposed edits.
+
+### Run the tool's own regression suite
+
 On Windows, run the [tool smoke test](../eng/Test-WpfMigrationTool.ps1) from the
 repository root with a fresh absolute output directory. It packs and installs
 the version locally and scans a stock WPF project and solution.

@@ -764,7 +764,11 @@ internal sealed partial class WpfNativeResourceLookup
                 }
 
                 var scoped = context.WithXmlNamespaces(entry.XmlNamespaces);
-                entryKey = assemblyName is null ? ReadLocalStaticKey(markup, scoped) : null;
+                if (ReadStaticMember(markup, scoped) is { } member)
+                {
+                    if (IsSystemColorResourceKey(member.Owner, member.Name, scoped)) continue;
+                    if (assemblyName is null) entryKey = ReadLocalStaticKey(member.Owner, member.Name, scoped);
+                }
                 if (entryKey is null)
                 {
                     unknownKey |= !IsNonStringKey(markup.Name, scoped);
@@ -779,7 +783,7 @@ internal sealed partial class WpfNativeResourceLookup
         return unknownKey ? Lookup.Unknown : Lookup.Missing;
     }
 
-    private static string? ReadLocalStaticKey(MarkupExtensionInfo markup, BindingContext context)
+    private static (string Owner, string Name)? ReadStaticMember(MarkupExtensionInfo markup, BindingContext context)
     {
         if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(markup.Name, ':', out var extensionAlias, out var extension) ||
             extension != "Static" || !context.XmlNamespaces.TryGetValue(extensionAlias, out var extensionNamespace) ||
@@ -787,11 +791,33 @@ internal sealed partial class WpfNativeResourceLookup
             markup.Arguments[0] is { IsNamed: true, Name: not "Member" })
             return null;
 
-        // Resolve the owner in the dictionary's lexical scope, against its own assembly.
-        // Keep other namespace mappings and runtime members with WPF.
         var member = XamlQuotedValueSemantics.TrimAndUnquote(markup.Arguments[0].Value);
-        if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(member, '.', out var owner, out var fieldName) ||
-            !XamlTokenSplitSemantics.TrySplitAtFirstSeparator(owner, ':', out var ownerAlias, out var ownerName) ||
+        return XamlTokenSplitSemantics.TrySplitAtFirstSeparator(member, '.', out var owner, out var name)
+            ? (owner, name) : null;
+    }
+
+    private static bool IsSystemColorResourceKey(string owner, string name, BindingContext context)
+    {
+        // WPF's SystemColors keys compare by system resource ID and cannot match a string.
+        if (!WpfNativeMarkupRewriter.TryResolveTypeQName(owner, context, out var xmlNamespace, out var typeName, out var type) ||
+            typeName != "SystemColors" || type is null ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows", "ResourceKey", context.Compilation, out var keyType) || keyType is null ||
+            !SymbolEqualityComparer.Default.Equals(type, keyType.ContainingAssembly.GetTypeByMetadataName("System.Windows.SystemColors")))
+            return false;
+
+        if (xmlNamespace != WpfXmlNamespaces.Presentation &&
+            !(XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(xmlNamespace, out var clr, out var assembly) &&
+              clr == "System.Windows" && string.Equals(assembly, keyType.ContainingAssembly.Name, StringComparison.OrdinalIgnoreCase)))
+            return false;
+
+        return type.GetMembers(name).OfType<IPropertySymbol>().Any(property =>
+            property is { IsStatic: true, GetMethod.DeclaredAccessibility: Accessibility.Public } &&
+            SymbolEqualityComparer.Default.Equals(property.Type, keyType));
+    }
+
+    private static string? ReadLocalStaticKey(string owner, string fieldName, BindingContext context)
+    {
+        if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(owner, ':', out var ownerAlias, out var ownerName) ||
             !context.XmlNamespaces.TryGetValue(ownerAlias, out var ownerNamespace) ||
             !ownerNamespace.StartsWith("clr-namespace:", StringComparison.Ordinal) ||
             !XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(ownerNamespace, out var clrNamespace, out var assembly) ||

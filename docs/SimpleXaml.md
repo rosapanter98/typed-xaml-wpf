@@ -613,7 +613,10 @@ entries. Native checks the string key independently. Use WPF's
 references, package dictionaries, and other cases with unavailable evidence
 defer to WPF. When a view reads a loaded dictionary, its primary entries
 take precedence over its merges. When there is no primary entry, the last
-matching merge wins.
+matching merge wins. In the development build, a theme override keyed by
+`{x:Static SystemColors.HighlightBrushKey}` can coexist with an `Accent`
+string key. A control using `Background="{tx:Resource Accent}"` still gets a
+build error if the visible `Accent` is a `Color` instead of a `Brush`.
 
 In the development build, Native also checks a dictionary that sets
 `Source="Base.xaml"` and adds entries to `MergedDictionaries`. A key declared

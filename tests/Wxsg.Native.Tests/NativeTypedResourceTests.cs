@@ -1218,6 +1218,26 @@ public sealed class NativeTypedResourceTests
     }
 
     [Theory]
+    [InlineData("{x:Static SystemColors.HighlightBrushKey}", "Accent", false, null)]
+    [InlineData("{x:Static Member=wpf:SystemColors.HighlightBrushKey}", "Accent", true, "cannot be assigned")]
+    [InlineData("{x:Static clr:SystemColors.WindowBrushKey}", "MissingAccent", false, "was not found")]
+    public void System_color_resource_keys_do_not_mask_earlier_string_keys(
+        string markupKey, string key, bool incompatible, string? expectedError)
+    {
+        var fixture = PrepareWithOverridingTheme(key, markupKey, incompatible);
+        if (expectedError is null)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains(expectedError, Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
     [InlineData("{x:Static local:ThemeKeys.Accent}", "Accent", true, false, null)]
     [InlineData("{x:Static local:ThemeKeys.Accent}", "Accent", false, true, "cannot be assigned")]
     [InlineData("{x:Static Member=local:ThemeKeys.Other}", "Accent", true, false, "cannot be assigned")]
@@ -1248,6 +1268,7 @@ public sealed class NativeTypedResourceTests
     }
 
     [Theory]
+    [InlineData("{x:Static SystemColors.MissingBrushKey}")]
     [InlineData("{local:ComponentResourceKey}")]
     [InlineData("{x:Static local:ThemeKeys.Accent}")]
     [InlineData("{x:Static local:ThemeKeys.ReadonlyAccent}")]
@@ -1286,9 +1307,10 @@ public sealed class NativeTypedResourceTests
     }
 
     [Theory]
-    [InlineData("lookalike")]
-    [InlineData("redirected")]
-    public void A_local_key_in_the_stock_Clr_namespace_can_supply_a_string(string alias)
+    [InlineData("{lookalike:ComponentResourceKey}")]
+    [InlineData("{redirected:ComponentResourceKey}")]
+    [InlineData("{x:Static lookalike:SystemColors.HighlightBrushKey}")]
+    public void A_local_key_in_the_stock_Clr_namespace_can_supply_a_string(string key)
     {
         const string controls = """
             [assembly: System.Windows.Markup.XmlnsDefinition("urn:resource-test:redirected", "System.Windows",
@@ -1300,8 +1322,12 @@ public sealed class NativeTypedResourceTests
             {
                 public override object ProvideValue(System.IServiceProvider services) => "Accent";
             }
+            public static class SystemColors
+            {
+                public static string HighlightBrushKey => "Accent";
+            }
             """;
-        var fixture = PrepareWithOverridingTheme("Accent", "{" + alias + ":ComponentResourceKey}",
+        var fixture = PrepareWithOverridingTheme("Accent", key,
             incompatible: true, extraSource: controls);
         AssertUnverifiedLookup(fixture);
     }
@@ -1750,6 +1776,7 @@ public sealed class NativeTypedResourceTests
             <ResourceDictionary.MergedDictionaries>
               <ResourceDictionary Source="Colors.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="Red" />
             """);
         var colors = Dictionary("Themes/Colors.xaml", useColor
             ? """<Color x:Key="Accent" />"""

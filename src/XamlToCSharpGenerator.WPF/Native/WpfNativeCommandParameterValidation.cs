@@ -86,7 +86,7 @@ internal static class WpfNativeCommandParameterValidation
         }
 
         ITypeSymbol actual;
-        string? enumArgument = null;
+        string? markupArgument = null;
         if (literalElement is { } literal)
         {
             if (literal.BoxedType == SpecialType.None)
@@ -113,10 +113,19 @@ internal static class WpfNativeCommandParameterValidation
                     ResolveStaticEnumType(markup, parameter, context) is { } enumType)
                 {
                     actual = enumType;
-                    enumArgument = markup.Arguments[0].RawValue;
+                    markupArgument = markup.Arguments[0].RawValue;
                     if (!ReferenceEquals(context.Compilation, compilation) &&
                         !WpfValidationTargetTypes.TryMap(actual, context.Compilation, compilation, out actual))
                         return;
+                }
+                else if (kind == XamlMarkupExtensionKind.Type && parameter.Value[0] == '{' &&
+                    HasResolvedTypeArgument(markup, context) &&
+                    compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly
+                        .GetTypeByMetadataName("System.Type") is { } type)
+                {
+                    // TypeExtension supplies the reflection object, regardless of the named type.
+                    actual = type;
+                    markupArgument = markup.Arguments[0].RawValue;
                 }
                 else
                 {
@@ -153,9 +162,37 @@ internal static class WpfNativeCommandParameterValidation
                 expected.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) + "'.",
                 context.Document.FilePath, parameterLine, parameterColumn, true);
             context.Diagnostics.Add(diagnostic);
-            if (parameter is not null && enumArgument is not null)
-                recordMarkupArgument?.Invoke(diagnostic, parameter, enumArgument);
+            if (parameter is not null && markupArgument is not null)
+                recordMarkupArgument?.Invoke(diagnostic, parameter, markupArgument);
         }
+    }
+
+    private static bool HasResolvedTypeArgument(MarkupExtensionInfo markup, BindingContext context)
+    {
+        if (markup.Arguments.Length != 1 ||
+            !XamlTokenSplitSemantics.TrySplitAtFirstSeparator(markup.Name, ':', out var prefix, out var extension) ||
+            extension is not ("Type" or "TypeExtension") || markup.Name != prefix + ":" + extension ||
+            !context.XmlNamespaces.TryGetValue(prefix, out var extensionNamespace) ||
+            extensionNamespace != WpfXmlNamespaces.Xaml)
+            return false;
+
+        var argument = markup.Arguments[0];
+        var token = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value).Trim();
+        if ((argument.IsNamed && argument.Name != "TypeName") ||
+            !WpfNativeMarkupRewriter.TryResolveTypeQName(token, context, out var xmlNamespace, out var name, out var operand) ||
+            operand is null || operand.TypeKind == TypeKind.Error || operand.Arity != 0 || operand.ContainingType is not null ||
+            !context.Compilation.IsSymbolAccessibleWithin(operand, context.Compilation.Assembly))
+            return false;
+
+        if (!XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(xmlNamespace, out var clrNamespace, out var assembly))
+            return true;
+
+        // Known framework types can bypass the ordinary resolver's assembly filter.
+        // Respect the CLR alias here, including facade assemblies that forward the type.
+        return string.IsNullOrEmpty(assembly)
+            ? SymbolEqualityComparer.Default.Equals(operand.ContainingAssembly, context.Compilation.Assembly)
+            : SymbolEqualityComparer.Default.Equals(operand,
+                TypeResolver.ResolveClrNamespaceType(clrNamespace, name, assembly, context.Compilation));
     }
 
     private static INamedTypeSymbol? ResolveStaticEnumType(MarkupExtensionInfo markup,

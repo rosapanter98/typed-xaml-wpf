@@ -19,8 +19,10 @@ public sealed class NativeCommandParameterTests
     [InlineData("{x:Static Returned:CheckoutState.Returned}", "Returned:CheckoutState.Returned")]
     [InlineData("{x:Static Member=&quot;local&#58;CheckoutState.Ret&#x75;rned&quot;}", "local&#58;CheckoutState.Ret&#x75;rned")]
     [InlineData("{x:Static\r\n Member = 'local:CheckoutState.Returned'\r\n}", "local:CheckoutState.Returned")]
+    [InlineData("{x:Type Button}", "Button")]
+    [InlineData("{x:Type TypeName=&quot;local&#58;CommandModel&quot;}", "local&#58;CommandModel")]
     [InlineData("42", null)]
-    public void Editor_marks_a_proven_enum_argument_and_leaves_other_positions_unchanged(string argument, string? token)
+    public void Editor_marks_a_proven_markup_argument_and_leaves_other_positions_unchanged(string argument, string? token)
     {
         var fixture = Prepare($$"""
             <Button xmlns:Returned="clr-namespace:NativePrepareFixture" Tag="{{token}}"
@@ -74,6 +76,11 @@ public sealed class NativeCommandParameterTests
     [InlineData("Checkout", "{x:Static Orientation.Horizontal}", "'System.Windows.Controls.Orientation'", "int")]
     [InlineData("Checkout", "{x:Static Visibility.Hidden}", "'System.Windows.Visibility'", "int")]
     [InlineData("CheckoutStateCommand", "{x:Static local:OtherState.Returned}", "'NativePrepareFixture.OtherState'", "NativePrepareFixture.CheckoutState")]
+    [InlineData("Checkout", "{x:Type Button}", "'System.Type'", "int")]
+    [InlineData("CheckoutText", "{x:Type local:CommandModel}", "'System.Type'", "string")]
+    [InlineData("CheckoutRow", "{x:Type TypeName=local:CommandModel}", "'System.Type'", "NativePrepareFixture.CommandModel")]
+    [InlineData("Checkout", "{x:TypeExtension Button}", "'System.Type'", "int")]
+    [InlineData("Checkout", "{x:Type sys:Int32}", "'System.Type'", "int")]
     [InlineData("Checkout", "{}{text}", "'string'", "int")]
     [InlineData("Checkout", "{x:Null}", "null", "int")]
     [InlineData("Commands[0]", "42", "'string'", "int")]
@@ -233,6 +240,53 @@ public sealed class NativeCommandParameterTests
         var button = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml)
             .Descendants(XName.Get("Button", NativeTestSchema.Presentation)));
         Assert.Equal(parameter, button.Attribute("CommandParameter")?.Value);
+    }
+
+    [Theory]
+    [InlineData("CheckoutType", "{x:Type local:CommandModel}")]
+    [InlineData("CheckoutType", "{x:Type TypeName=Button}")]
+    [InlineData("CheckoutObject", "{x:Type Button}")]
+    [InlineData("Checkout", "{x:Type local:Missing}")]
+    [InlineData("Checkout", "{x:Type missing:Button}")]
+    [InlineData("Checkout", "{x:Type WrongName=Button}")]
+    [InlineData("Checkout", "{x:Type Button, TypeName=Button}")]
+    [InlineData("Checkout", "{x:Type TypeName={x:Static local:CommandParameterValues.CurrentState}}")]
+    [InlineData("Checkout", "{x:type Button}")]
+    [InlineData("CheckoutText", " {x:Type Button}")]
+    [InlineData("CheckoutText", "{}{x:Type Button}")]
+    public void Preserves_compatible_or_unproven_xaml_type_attributes(string command, string parameter)
+    {
+        var fixture = Prepare(Element(command, parameter));
+        Assert.DoesNotContain(fixture.Result.Diagnostics, item => item.Id == "TX0225");
+        Assert.Empty(fixture.Result.DiagnosticSpans);
+        if (command is "CheckoutType" or "CheckoutObject")
+        {
+            fixture.AssertSuccess(1);
+            var button = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml)
+                .Descendants(XName.Get("Button", NativeTestSchema.Presentation)));
+            Assert.Equal(parameter, button.Attribute("CommandParameter")?.Value);
+        }
+    }
+
+    [Fact]
+    public void Validates_an_xaml_language_alias_but_leaves_custom_and_unresolved_ones_to_wpf()
+    {
+        const string markup = """
+            <Button xmlns:language="http://schemas.microsoft.com/winfx/2006/xaml"
+                    Command="{tx:Bind Checkout}" CommandParameter="{language:Type Button}" />
+            """;
+        AssertExplicitMismatch(Prepare(markup), markup, "'System.Type'", "int");
+
+        const string shadowedExtension = """
+            <Button xmlns:language="clr-namespace:OtherCommandTypes"
+                    Command="{tx:Bind Checkout}" CommandParameter="{language:Type Button}" />
+            """;
+        const string wrongOperandAssembly = """
+            <Button xmlns:fake="clr-namespace:System.Windows.Controls;assembly=MissingAssembly"
+                    Command="{tx:Bind Checkout}" CommandParameter="{x:Type fake:Button}" />
+            """;
+        Prepare(shadowedExtension).AssertSuccess(1);
+        Assert.DoesNotContain(Prepare(wrongOperandAssembly).Result.Diagnostics, item => item.Id == "TX0225");
     }
 
     [Fact]
@@ -592,6 +646,7 @@ public sealed class NativeCommandParameterTests
                 public IRelayCommand<bool?> CheckoutNullableFlag => throw new System.NotImplementedException();
                 public IRelayCommand<string> CheckoutText => throw new System.NotImplementedException();
                 public IRelayCommand<object> CheckoutObject => throw new System.NotImplementedException();
+                public IRelayCommand<System.Type> CheckoutType => throw new System.NotImplementedException();
                 public IRelayCommand<CheckoutState> CheckoutStateCommand => throw new System.NotImplementedException();
                 public IRelayCommand<CheckoutState?> CheckoutNullableState => throw new System.NotImplementedException();
                 public ICommand UntypedCommand => throw new System.NotImplementedException();
@@ -702,6 +757,11 @@ public sealed class NativeCommandParameterTests
         namespace OtherCommandTypes
         {
             public enum CheckoutState { Returned = 1 }
+
+            public sealed class TypeExtension(string value) : System.Windows.Markup.MarkupExtension
+            {
+                public override object ProvideValue(System.IServiceProvider serviceProvider) => value.Length;
+            }
 
             public sealed class StaticExtension(string member) : System.Windows.Markup.MarkupExtension
             {

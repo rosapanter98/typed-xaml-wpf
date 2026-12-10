@@ -728,7 +728,10 @@ Bare attributes such as `CommandParameter="True"` pass a string.
 The development build checks stock `x:Static` attributes that name public
 enum members. `CommandParameter="{x:Static local:CheckoutState.Returned}"`
 passes a boxed `CheckoutState` value. A WPF enum can use the default
-presentation namespace, as in `{x:Static Visibility.Hidden}`.
+presentation namespace, as in `{x:Static Visibility.Hidden}`. A resolved `x:Type`
+attribute passes `System.Type`, so `CommandParameter="{x:Type Button}"`
+works with a command that accepts `System.Type`. Native leaves unresolved
+type names to WPF.
 [Command parameter diagnostic](Diagnostics.md#tx0225)
 
 ### Show a typed validation error

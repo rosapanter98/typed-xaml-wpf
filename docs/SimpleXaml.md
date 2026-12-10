@@ -863,7 +863,9 @@ For a built-in target with a known TwoWay default, a read-only data-context path
 should display a get-only property. In the development build this check also
 covers a checkable menu item. For example, `IsChecked="{tx:Bind ShowDetails}"`
 on a stock `MenuItem` needs a writable `ShowDetails` property so clicking the
-item can update the model.
+item can update the model. On a stock `Border`, the attached `Selector.IsSelected`
+property also writes back by default. For a selection indicator that only displays
+state, write `Selector.IsSelected="{tx:Bind HasSelection, Mode=OneWay}"`.
 
 Read-only sinks
 such as trigger conditions and backends without `Mode=Default` support keep a

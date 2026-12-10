@@ -144,7 +144,10 @@ The dependency-property assignment cannot be generated. Check the dependency pro
 
 A stock WPF target such as `TextBox.Text` binds TwoWay by default, but the
 ordinary binding has a read-only source. Use `Mode=OneWay` for display or
-provide a public setter for editing. This advisory is part of
+provide a public setter for editing. In the development build, the warning
+requires a path whose runtime receiver types cannot change which property WPF
+selects. For example, a derived view model can hide a get-only base property
+with a writable property of the same name. This advisory is part of
 `TypedXamlValidateBindings`.
 
 ### TX0225

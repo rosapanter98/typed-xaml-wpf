@@ -341,7 +341,8 @@ internal static partial class WpfBindingPathValidator
         }
 
         var effectiveMode = NormalizeMode(mode);
-        var check = CheckPath(path, effectiveMode, context.DataType);
+        var check = CheckPath(path, effectiveMode, context.DataType,
+            requireStableEndpoint: defaultTwoWayTarget is not null && effectiveMode == "Default");
         if (check.Error is { } error)
         {
             var diagnostic = new DiagnosticInfo(DiagnosticId, "Binding path '" + authoredPath + "': " + error,
@@ -364,12 +365,13 @@ internal static partial class WpfBindingPathValidator
     private static string NormalizeMode(string? mode) => mode is null ? "Default" : NormalizePath(mode);
 
     private static (ITypeSymbol? ValueType, IPropertySymbol? Endpoint, string? Error, (int Index, string Name)? MissingMember)
-        CheckPath(string path, string mode, ITypeSymbol? source)
+        CheckPath(string path, string mode, ITypeSymbol? source, bool requireStableEndpoint = false)
     {
         if (source is null || mode is not ("Default" or "OneWay" or "OneTime" or "TwoWay" or "OneWayToSource"))
             return default;
         if (!TryParseSimplePath(path, out var segments)) return default;
         IPropertySymbol? endpointProperty = null;
+        var stableEndpoint = true;
         for (var index = 0; index < segments.Length; index++)
         {
             if (IsRuntimeShaped(source)) return default;
@@ -384,13 +386,22 @@ internal static partial class WpfBindingPathValidator
                 error = "'" + name + "' is not an instance property on '" + source.ToDisplayString() + "'.";
             else if (reads && property.GetMethod?.DeclaredAccessibility != Accessibility.Public)
                 error = "Property '" + name + "' on '" + source.ToDisplayString() + "' requires a public getter.";
-            else if (writes && (property.SetMethod?.DeclaredAccessibility != Accessibility.Public))
-                error = "Property '" + name + "' on '" + source.ToDisplayString() + "' requires a public setter for " + mode + ".";
+            else
+            {
+                // WPF resolves every member on the runtime receiver. A derived
+                // source can hide even a getter-only property with a writable one.
+                if (requireStableEndpoint && (source is not INamedTypeSymbol receiver ||
+                    receiver.IsReferenceType && !receiver.IsSealed ||
+                    !WpfCompiledBinding.HasUnambiguousPropertyIdentity(receiver, property)))
+                    stableEndpoint = false;
+                if (writes && stableEndpoint && property.SetMethod?.DeclaredAccessibility != Accessibility.Public)
+                    error = "Property '" + name + "' on '" + source.ToDisplayString() + "' requires a public setter for " + mode + ".";
+            }
             if (error is not null) return (null, null, error, property is null ? (index, name) : null);
             endpointProperty = property!;
             source = endpointProperty.Type;
         }
-        return (source, endpointProperty, null, null);
+        return (source, stableEndpoint ? endpointProperty : null, null, null);
     }
 
     private static void InspectMarkup(XamlObjectNode node, INamedTypeSymbol? type, XamlPropertyAssignment assignment,
@@ -448,7 +459,7 @@ internal static partial class WpfBindingPathValidator
         var plan = canConvert ? migrationEdits?.Plan(assignment.Line, assignment.Column, assignment.Value,
             normalizedPath, replacementMode, updateTrigger, designHint?.DataContext, designHint?.TypeToken) : null;
         AddMigrationFinding(findings, path, effectiveMode, context, assignment.Line, assignment.Column, supportsPathCheck,
-            plan, designHint is not null);
+            plan, designHint is not null, requireStableEndpoint: declaredMode == "Default" && effectiveMode == "TwoWay");
     }
 
     private static bool HasSupportedConversionSource(BindingContext context, string path, bool requireWritable)
@@ -474,11 +485,11 @@ internal static partial class WpfBindingPathValidator
 
     private static void AddMigrationFinding(ImmutableArray<WpfBindingMigrationFinding>.Builder findings, string path,
         string? mode, BindingContext context, int line, int column, bool supportsPathCheck,
-        WpfBindingMigrationEdits.EditPlan? plan, bool usesDesignHint)
+        WpfBindingMigrationEdits.EditPlan? plan, bool usesDesignHint, bool requireStableEndpoint = false)
     {
         path = NormalizePath(path);
         var effectiveMode = NormalizeMode(mode);
-        var check = supportsPathCheck ? CheckPath(path, effectiveMode, context.DataType) : default;
+        var check = supportsPathCheck ? CheckPath(path, effectiveMode, context.DataType, requireStableEndpoint) : default;
         var needsTargetMetadata = effectiveMode == "Default" && check.ValueType is not null &&
             CheckPath(path, "TwoWay", context.DataType).Error is not null;
         var designNote = usesDesignHint ? " The source type comes from d:DesignInstance." : "";
@@ -495,6 +506,11 @@ internal static partial class WpfBindingPathValidator
             message = context.DataType is null && supportsPathCheck
                 ? "The binding has no statically declared source type."
                 : "The binding uses an unsupported path, option, or runtime source.";
+        }
+        else if (requireStableEndpoint && check.Endpoint is null)
+        {
+            kind = WpfBindingMigrationKind.Unverified;
+            message = "The stock target binds TwoWay by default, but the writable property depends on the runtime source type." + designNote;
         }
         else if (needsTargetMetadata)
         {

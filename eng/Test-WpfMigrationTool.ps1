@@ -66,7 +66,7 @@ function Assert-Findings([string]$Report, [int]$Projects) {
         'Editor\.xaml\(11,20\).*Broken . Nmae:',
         'Editor\.xaml\(12,18\).*Valid . Name:',
         'Editor\.xaml\(13,20\).*Unverified . Tag:',
-        'Editor\.xaml\(14,18\).*Broken . ReadOnlyName:',
+        'Editor\.xaml\(14,18\).*Unverified . ReadOnlyName:.*runtime source type',
         'Templates\.xaml\(5,20\).*Valid . Title:'
     )
     foreach ($finding in $expected) {
@@ -76,7 +76,7 @@ function Assert-Findings([string]$Report, [int]$Projects) {
         }
     }
     $checkedCount = $Projects * 2
-    if ($Report -notmatch "Valid: $checkedCount  Broken: $checkedCount  Convertible: $Projects  Unverified: $Projects") {
+    if ($Report -notmatch "Valid: $checkedCount  Broken: $Projects  Convertible: $Projects  Unverified: $checkedCount") {
         Write-Host $Report
         throw 'The summary counts did not match the stock binding fixtures.'
     }

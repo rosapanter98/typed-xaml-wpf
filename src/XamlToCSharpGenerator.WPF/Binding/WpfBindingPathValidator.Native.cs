@@ -203,8 +203,11 @@ internal static partial class WpfBindingPathValidator
 
     private static string? GetStockDefaultTwoWayTarget(XamlPropertyAssignment assignment, INamedTypeSymbol? target, BindingContext context)
     {
-        if (target is null || assignment is not { XmlNamespace: "", IsAttached: false, Condition: null })
-            return null;
+        if (target is null || assignment.Condition is not null) return null;
+        if (assignment.IsAttached)
+            return WpfCompiledBinding.IsStockSelectorSelectionTarget(assignment, target, context)
+                ? "Selector.IsSelected" : null;
+        if (assignment.XmlNamespace.Length != 0) return null;
 
         var property = assignment.PropertyName;
         return WpfCompiledBinding.IsStockEditableTarget(target, property, context.Compilation)

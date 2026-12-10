@@ -281,6 +281,8 @@ public sealed class NativeTwoWayBindingTests
     [InlineData("TextBox", "Text", "Child.ReadOnly", "")]
     [InlineData("TextBox", "Text", "Child.PrivateSet", ", Mode=Default")]
     [InlineData("TextBox", "Text", "Child.InitOnly", ", Mode=Default")]
+    [InlineData("Border", "Selector.IsSelected", "Child.ReadOnlyFlag", "")]
+    [InlineData("Border", "Selector.IsSelected", "Child.ReadOnlyFlag", ", Mode=Default")]
     [InlineData("TabControl", "SelectedIndex", "Child.ReadOnly", "")]
     [InlineData("TabControl", "SelectedItem", "Child.ReadOnly", "")]
     [InlineData("TabControl", "SelectedValue", "Child.ReadOnly", "")]
@@ -321,6 +323,7 @@ public sealed class NativeTwoWayBindingTests
     [InlineData("MenuItem", "IsChecked", "Child.ReadOnlyFlag")]
     [InlineData("Calendar", "DisplayDate", "Child.ReadOnlyDisplayDate")]
     [InlineData("ProgressBar", "Value", "Child.ReadOnly")]
+    [InlineData("Border", "Selector.IsSelected", "Child.ReadOnlyFlag")]
     public void OneWay_allows_a_read_only_leaf_on_a_stock_editable_target(string control, string property, string path)
     {
         var fixture = Prepare($"<{control} {property}=\"{{wx:Bind {path}, Mode=OneWay}}\" />");
@@ -891,6 +894,111 @@ public sealed class NativeTwoWayBindingTests
         var fixture = NativeTestSchema.Prepare(
             """<TextBox local:DisplayText.Text="{wx:Bind Child.ReadOnly}" />""",
             dataType: "local:WriteRoot", extraSource: Models + attachedOwner);
+
+        fixture.AssertSuccess(1);
+        Assert.Contains("BindingMode.Default", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("__WXSG_WritableProperty", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_qualified_stock_selector_alias_keeps_default_write_validation()
+    {
+        var fixture = Prepare("""
+            <Border xmlns:wpf="clr-namespace:System.Windows.Controls.Primitives;assembly=PresentationFramework"
+                    wpf:Selector.IsSelected="{wx:Bind Child.ReadOnlyFlag}" />
+            """);
+
+        fixture.AssertFailure("TX0215");
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, issue => issue.IsError);
+        Assert.Equal(3, diagnostic.Line);
+        Assert.Equal(9, diagnostic.Column);
+        Assert.Contains("Use Mode=OneWay", diagnostic.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("", "BindingMode.Default")]
+    [InlineData(", Mode=TwoWay", "BindingMode.TwoWay")]
+    public void Attached_selector_binding_keeps_stock_mode_and_writer(string mode, string emittedMode)
+    {
+        var metadata = Assert.IsType<System.Windows.FrameworkPropertyMetadata>(
+            System.Windows.Controls.Primitives.Selector.IsSelectedProperty.GetMetadata(typeof(System.Windows.Controls.Border)));
+        Assert.True(metadata.BindsTwoWayByDefault);
+        Assert.Equal(System.Windows.Data.UpdateSourceTrigger.PropertyChanged, metadata.DefaultUpdateSourceTrigger);
+
+        var fixture = Prepare("<Border Selector.IsSelected=\"{wx:Bind Child.Flag" + mode + "}\" />");
+
+        fixture.AssertSuccess(1);
+        Assert.Contains(emittedMode, fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("(__source, __value) => __source.@Flag = __value", fixture.Result.GeneratedSource,
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Border", "Selector.IsSelected", "ElementName=SelectionHost")]
+    [InlineData("CheckBox", "IsChecked", "ElementName=SelectionHost")]
+    [InlineData("Border", "Selector.IsSelected",
+        "RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type local:SelectionSource}}")]
+    public void Default_allows_runtime_lookup_on_unsealed_explicit_source_paths(string target, string member, string source)
+    {
+        const string model = """
+            namespace NativePrepareFixture
+            {
+                public sealed class SelectionSource : System.Windows.Controls.ContentControl
+                {
+                    public SelectionModel Polymorphic => new WritableSelectionModel();
+                    public FixedSelectionModel Exact => new();
+                }
+
+                public class SelectionModel : System.ComponentModel.INotifyPropertyChanged
+                {
+                    public bool Flag => false;
+                    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+                }
+
+                public sealed class WritableSelectionModel : SelectionModel
+                {
+                    public new bool Flag { get; set; }
+                }
+
+                public sealed class FixedSelectionModel : SelectionModel { }
+            }
+            """;
+        NativeFixture Bind(string path, string mode = "") => NativeTestSchema.Prepare(
+            "<local:SelectionSource x:Name=\"SelectionHost\"><" + target + " " + member + "=\"{wx:Bind " +
+            path + ", " + source + mode + "}\" /></local:SelectionSource>",
+            dataType: null, extraSource: model);
+
+        var polymorphic = Bind("Polymorphic.Flag");
+        polymorphic.AssertSuccess(1);
+        Assert.Contains("BindingMode.Default", polymorphic.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("PropertyPath(\"Polymorphic.Flag\", (object[])null)", polymorphic.Result.GeneratedSource,
+            StringComparison.Ordinal);
+        Bind("Exact.Flag").AssertFailure("TX0215");
+        Bind("Polymorphic.Flag", ", Mode=TwoWay").AssertFailure("TX0215");
+    }
+
+    [Theory]
+    [InlineData("<local:CustomSelectionBorder Selector.IsSelected='{wx:Bind Child.ReadOnlyFlag}' />")]
+    [InlineData("<Border local:Selector.IsSelected='{wx:Bind Child.ReadOnlyFlag}' />")]
+    public void Custom_selection_metadata_keeps_WPF_default_resolution(string markup)
+    {
+        const string controls = """
+            namespace NativePrepareFixture
+            {
+                public sealed class CustomSelectionBorder : System.Windows.Controls.Border { }
+
+                public static class Selector
+                {
+                    public static readonly System.Windows.DependencyProperty IsSelectedProperty =
+                        System.Windows.DependencyProperty.RegisterAttached("IsSelected", typeof(bool), typeof(Selector),
+                            new System.Windows.FrameworkPropertyMetadata(false));
+
+                    public static bool GetIsSelected(System.Windows.DependencyObject target) => (bool)target.GetValue(IsSelectedProperty);
+                    public static void SetIsSelected(System.Windows.DependencyObject target, bool value) => target.SetValue(IsSelectedProperty, value);
+                }
+            }
+            """;
+        var fixture = NativeTestSchema.Prepare(markup, dataType: "local:WriteRoot", extraSource: Models + controls);
 
         fixture.AssertSuccess(1);
         Assert.Contains("BindingMode.Default", fixture.Result.GeneratedSource, StringComparison.Ordinal);

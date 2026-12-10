@@ -217,6 +217,16 @@ public class NativeOrdinaryBindingAdviceTests
     [InlineData("MenuItem", "IsChecked", "WritableFlag", "", null)]
     [InlineData("local:CustomMenuItem", "IsChecked", "ReadOnlyFlag", "", null)]
     [InlineData("DataGridRow", "IsSelected", "ReadOnlyFlag", "", "TX0224")]
+    [InlineData("Border", "Selector.IsSelected", "ReadOnlyFlag", "", "TX0224")]
+    [InlineData("Border", "Selector.IsSelected", "ReadOnlyFlag", ", Mode=Default", "TX0224")]
+    [InlineData("Border", "Selector.IsSelected", "ReadOnlyFlag", ", Mode=OneWay", null)]
+    [InlineData("Border", "Selector.IsSelected", "ReadOnlyFlag", ", Mode=TwoWay", "TX0210")]
+    [InlineData("Border", "Selector.IsSelected", "WritableFlag", "", null)]
+    [InlineData("local:CustomBorder", "Selector.IsSelected", "ReadOnlyFlag", "", null)]
+    [InlineData("Border", "Selector.IsSelected", "Nested.ReadOnlyFlag", "", "TX0224")]
+    [InlineData("Border", "Selector.IsSelected", "Polymorphic.ReadOnlyFlag", "", null)]
+    [InlineData("TextBox", "Text", "Nested.Name", "", "TX0224")]
+    [InlineData("TextBox", "Text", "Polymorphic.Name", "", null)]
     public void NativeDefaultBindingMode_AdvisesOnlyForKnownStockTarget(
         string control, string property, string path, string options, string? expected)
     {
@@ -230,6 +240,17 @@ public class NativeOrdinaryBindingAdviceTests
                     public sealed class CustomCheckBox : System.Windows.Controls.CheckBox { }
                     public sealed class CustomToggleButton : System.Windows.Controls.Primitives.ToggleButton { }
                     public sealed class CustomMenuItem : System.Windows.Controls.MenuItem { }
+                    public sealed class CustomBorder : System.Windows.Controls.Border { }
+                    public class BaseSelectionModel
+                    {
+                        public bool ReadOnlyFlag => true;
+                        public string Name => "Read-only";
+                    }
+                    public sealed class DerivedSelectionModel : BaseSelectionModel
+                    {
+                        public new bool ReadOnlyFlag { get; set; }
+                        public new string Name { get; set; } = "";
+                    }
                     public sealed class SelectionModel
                     {
                         public string Name => "Read-only";
@@ -237,6 +258,8 @@ public class NativeOrdinaryBindingAdviceTests
                         public System.DateTime? ReadOnlyDate => null;
                         public bool ReadOnlyFlag => true;
                         public bool WritableFlag { get; set; }
+                        public SelectionModel Nested => this;
+                        public BaseSelectionModel Polymorphic => new DerivedSelectionModel();
                     }
                 }
                 """);
@@ -261,9 +284,47 @@ public class NativeOrdinaryBindingAdviceTests
         Assert.Contains(path, diagnostic.Message, StringComparison.Ordinal);
         if (expected == "TX0224")
         {
-            Assert.Contains(control + "." + property, diagnostic.Message, StringComparison.Ordinal);
+            var expectedTarget = property.Contains('.') ? property : control + "." + property;
+            Assert.Contains(expectedTarget, diagnostic.Message, StringComparison.Ordinal);
             Assert.Empty(WpfSemanticBinder.ValidateBindingPaths(original, fixture.Compilation, TestContext.Current.CancellationToken));
         }
+    }
+
+    [Fact]
+    public void NativeSelectorDefault_LeavesAClassBackedRootToWpf()
+    {
+        var fixture = NativeTestSchema.Prepare("");
+        var view = fixture with
+        {
+            Input = fixture.Input with
+            {
+                Text = fixture.Input.Text.Replace(" x:Class=", " Selector.IsSelected='{Binding Flag}' x:Class=", StringComparison.Ordinal)
+            }
+        };
+
+        Assert.Empty(WpfSemanticBinder.ValidateNativeBindingPaths(view.ParseOriginal(), view.Compilation,
+            TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void NativeSelectorDefault_DoesNotInferWriteAccessFromADependencyPropertyWrapper()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <Border Selector.IsSelected="{Binding Flag}" />
+            """, dataType: "local:SelectionDependencyModel", extraSource: """
+            namespace NativePrepareFixture
+            {
+                public sealed class SelectionDependencyModel : System.Windows.DependencyObject
+                {
+                    public static readonly System.Windows.DependencyProperty FlagProperty =
+                        System.Windows.DependencyProperty.Register(nameof(Flag), typeof(bool), typeof(SelectionDependencyModel));
+                    public bool Flag => (bool)GetValue(FlagProperty);
+                }
+            }
+            """);
+        fixture.AssertSuccess(0);
+        Assert.Empty(WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation,
+            TestContext.Current.CancellationToken));
     }
 
     [Theory]

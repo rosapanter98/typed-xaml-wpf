@@ -76,6 +76,14 @@ public sealed class WpfBindingMigrationTests
               <TextBox Text="{Binding Name, Mode=OneWay}" />
               <ui:SourceLabel Text="{Binding Name}" />
             </StackPanel>
+            """, dataType: "local:ReadOnlyModel", extraSource: """
+            namespace NativePrepareFixture
+            {
+                public sealed class ReadOnlyModel
+                {
+                    public string Name => "";
+                }
+            }
             """);
         var document = fixture.ParseOriginal();
         var token = TestContext.Current.CancellationToken;
@@ -93,6 +101,41 @@ public sealed class WpfBindingMigrationTests
         Assert.False(advisory.IsError);
         Assert.Equal((findings[0].Line, findings[0].Column), (advisory.Line, advisory.Column));
         Assert.Empty(WpfSemanticBinder.ValidateBindingPaths(document, fixture.Compilation, token));
+    }
+
+    [Fact]
+    public void Migration_leaves_default_write_on_a_polymorphic_source_unverified()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBox Text="{Binding Polymorphic.Name}" />
+              <TextBox Text="{Binding Polymorphic.Name, Mode=TwoWay}" />
+            </StackPanel>
+            """, dataType: "local:MigrationRoot", extraSource: """
+            namespace NativePrepareFixture
+            {
+                public sealed class MigrationRoot
+                {
+                    public ReadOnlyModel Polymorphic => new WritableModel();
+                }
+
+                public class ReadOnlyModel
+                {
+                    public string Name => "";
+                }
+
+                public sealed class WritableModel : ReadOnlyModel
+                {
+                    public new string Name { get; set; } = "";
+                }
+            }
+            """);
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), fixture.Input.Text,
+            fixture.Compilation, TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { WpfBindingMigrationKind.Unverified, WpfBindingMigrationKind.Broken },
+            findings.Select(finding => finding.Kind));
+        Assert.Contains("runtime source type", findings[0].Message, StringComparison.Ordinal);
+        Assert.All(findings, finding => Assert.Empty(finding.Edits));
     }
 
     [Theory]

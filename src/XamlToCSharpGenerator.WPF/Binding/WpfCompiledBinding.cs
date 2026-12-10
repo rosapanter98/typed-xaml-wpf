@@ -222,8 +222,9 @@ internal static class WpfCompiledBinding
         var requiresNotifications = mode is not ("OneTime" or "OneWayToSource");
         var writesSource = mode is "TwoWay" or "OneWayToSource";
         var defaultWritesSource = mode == "Default" && allowTwoWay && requiresDependencyPropertyTarget &&
-            !attached && targetObjectType is not null && IsStockEditableTarget(targetObjectType, targetProperty, context.Compilation);
-        var requiresWriter = writesSource || defaultWritesSource;
+            targetObjectType is not null && (attached
+                ? IsStockSelectorSelectionTarget(assignment, targetObjectType, context)
+                : IsStockEditableTarget(targetObjectType, targetProperty, context.Compilation));
         // WPF clones the effective clipboard binding as TwoWay during paste.
         // A direct primary OneWay binding makes the cell read-only. An editable
         // MultiBinding is cloned with its children, including OneWay children.
@@ -457,8 +458,9 @@ internal static class WpfCompiledBinding
                 var repairedPath = (string[])memberNames.Clone();
                 repairedPath[fix.SegmentIndex] = fix.NewMember[0] == '@' ? fix.NewMember.Substring(1) : fix.NewMember;
                 if (TryResolvePath(repairedPath, null, context, requiresNotifications, explicitSource, mode,
-                        allowReadOnlyValues, out var repairedSteps, out var repairedSourceRegistration, out _, out _, out _, out _) &&
-                    (!requiresWriter || GetWriteFailure(context, repairedSteps[repairedSteps.Count - 1],
+                        allowReadOnlyValues, out var repairedSteps, out var repairedSourceRegistration, out _, out _, out _,
+                        out var repairedCompilation) &&
+                    (!RequiresWriter(repairedSteps, repairedCompilation) || GetWriteFailure(context, repairedSteps[repairedSteps.Count - 1],
                         string.Join(".", repairedPath), mode, repairedSourceRegistration, explicitSource) is null))
                 {
                     corrections.Add(new WpfNativePathCorrection(assignment.Line, assignment.Column, assignment.Value,
@@ -467,6 +469,7 @@ internal static class WpfCompiledBinding
             }
         }
         var emitsWriter = false;
+        var requiresWriter = failure is null && RequiresWriter(steps, pathCompilation);
         if (failure is null && canWriteSource && (!explicitSource || requiresWriter || steps[steps.Count - 1].IndexArgument is not null))
         {
             var writeFailure = GetWriteFailure(context, steps[steps.Count - 1], path, mode, sourceRegistration, explicitSource);
@@ -538,6 +541,14 @@ internal static class WpfCompiledBinding
             parameters + ")" + (options.Count == 0 ? "" : ", " + string.Join(", ", options)) + " }";
         return true;
 
+        bool RequiresWriter(List<PathStep> resolvedSteps, Compilation resolvedCompilation)
+            // An explicit non-indexed source keeps WPF's runtime name lookup. A
+            // derived receiver may supply a writable member in place of the CLR leaf.
+            => writesSource || defaultWritesSource && (!explicitSource ||
+                resolvedSteps[resolvedSteps.Count - 1].IndexArgument is not null ||
+                HasStableExplicitSourcePath(resolvedSteps, resolvedCompilation, exactNamedSource,
+                    allowValueReceivers: true, allowStringLength: true));
+
         bool CanCaptureValueType()
         {
             var names = markup.NamedArguments.Keys;
@@ -580,7 +591,7 @@ internal static class WpfCompiledBinding
     }
 
     private static bool HasStableExplicitSourcePath(List<PathStep> steps, Compilation compilation, bool exactRoot,
-        bool allowValueReceivers = false)
+        bool allowValueReceivers = false, bool allowStringLength = false)
     {
         var dependencyObject = compilation.GetTypeByMetadataName("System.Windows.DependencyObject");
         for (var index = 0; index < steps.Count; index++)
@@ -589,10 +600,13 @@ internal static class WpfCompiledBinding
             if (step.Receiver is not INamedTypeSymbol receiver || step.Property is not { } property) return false;
             var isDependencyObject = dependencyObject is not null && TypeMemberFinder.IsSameOrDerivedFrom(receiver, dependencyObject);
             var isValueReceiver = allowValueReceivers && receiver.IsValueType;
+            var isStringLength = allowStringLength && receiver.SpecialType == SpecialType.System_String &&
+                property.Name == "Length";
             // WPF uses reflection before arbitrary TypeDescriptor providers for
             // DependencyObject and INPC. A polymorphic hop can still hide a member.
             if ((!receiver.IsSealed && !(index == 0 && exactRoot && isDependencyObject)) ||
-                (!isDependencyObject && !isValueReceiver && !IsReadSource(receiver, requiresNotifications: true, explicitSource: true)) ||
+                (!isDependencyObject && !isValueReceiver && !isStringLength &&
+                    !IsReadSource(receiver, requiresNotifications: true, explicitSource: true)) ||
                 !HasUnambiguousPropertyIdentity(receiver, property) ||
                 isDependencyObject && !WpfExplicitBindingSource.HasProvenDependencyValueType(receiver, property, compilation))
                 return false;
@@ -620,6 +634,30 @@ internal static class WpfCompiledBinding
                 property = overridden;
             return property.OriginalDefinition;
         }
+    }
+
+    internal static bool IsStockSelectorSelectionTarget(XamlPropertyAssignment assignment, INamedTypeSymbol target,
+        BindingContext context)
+    {
+        if (assignment is not { IsAttached: true, PropertyName: "Selector.IsSelected", Condition: null } ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows.Controls.Primitives", "Selector", context.Compilation, out var selector) ||
+            selector is null || !SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, selector.ContainingAssembly) ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement", context.Compilation, out var element) ||
+            element is null || !TypeMemberFinder.IsSameOrDerivedFrom(target, element))
+            return false;
+
+        // A class-backed root can supply its own metadata even if its tag is stock.
+        if (context.Document.IsClassBacked &&
+            context.Document.RootObject.PropertyAssignments.Any(candidate => ReferenceEquals(candidate, assignment)))
+            return false;
+
+        var xmlNamespace = assignment.XmlNamespace;
+        if (xmlNamespace.Length == 0 && !context.XmlNamespaces.TryGetValue(string.Empty, out xmlNamespace!)) return false;
+        // An unresolved or foreign owner must not inherit the stock metadata through namespace fallback.
+        return xmlNamespace == WpfXmlNamespaces.Presentation ||
+            (XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(xmlNamespace, out var clrNamespace, out var assembly) &&
+             clrNamespace == "System.Windows.Controls.Primitives" &&
+             string.Equals(assembly, selector.ContainingAssembly.Name, StringComparison.OrdinalIgnoreCase));
     }
 
     internal static bool IsStockEditableTarget(INamedTypeSymbol target, string property, Compilation compilation)

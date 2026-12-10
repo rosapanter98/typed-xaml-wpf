@@ -78,6 +78,16 @@ public sealed class NativeTypeScopeAnnotationTests
     }
 
     [Fact]
+    public void DesignerPreviewOptInDoesNotEnterPreparedRuntimeMarkup()
+    {
+        var fixture = NativeTestSchema.Prepare("<TextBlock Text='{wx:Bind Name}' />",
+            declarations: "wx:Scope.PreviewBindings='True'");
+        fixture.AssertSuccess(1);
+        Assert.DoesNotContain("Scope.PreviewBindings", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.Contains("__source.@Name", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AttachedAnnotationInAnotherNamespaceRemainsAuthoredMarkup()
     {
         var fixture = NativeTestSchema.Prepare("""

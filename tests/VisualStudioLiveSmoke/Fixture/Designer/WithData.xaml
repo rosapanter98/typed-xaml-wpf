@@ -5,8 +5,8 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="clr-namespace:TypedXaml.DesignerSmoke"
              xmlns:tx="urn:typed-xaml"
-             mc:Ignorable="d" Width="420" Height="180" tx:Scope.DataType="vm:EditorModel" d:DataContext="{d:DesignInstance Type=vm:EditorModel, IsDesignTimeCreatable=True}">
+             mc:Ignorable="d" Width="420" Height="180" tx:Scope.DataType="vm:EditorModel" tx:Scope.PreviewBindings="True" d:DataContext="{d:DesignInstance Type=vm:EditorModel, IsDesignTimeCreatable=True}">
     <Border Padding="16" Background="White">
-      <vm:ProbeStamp FontSize="22" Foreground="Black" CaseName="WithData" Text="{tx:Bind EditorTitle, Mode=OneWay}" d:Text="Typed design label" />
+      <vm:ProbeStamp FontSize="22" Foreground="Black" CaseName="WithData" Text="{tx:Bind EditorTitle, Mode=OneWay}" />
     </Border>
 </UserControl>

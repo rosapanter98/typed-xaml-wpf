@@ -319,7 +319,8 @@ internal static class Program
                         xmlns:scope="urn:typed-xaml:scope"
                         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                        mc:Ignorable="scope" tx:Scope.DataType="probe:Model" tx:StackPanel.Spacing="8px">
+                        mc:Ignorable="scope" tx:Scope.DataType="probe:Model"
+                        tx:Scope.PreviewBindings="True" tx:StackPanel.Spacing="8px">
               <StackPanel.Resources>
                 <Style x:Key="ScopedStyle" TargetType="TextBlock" tx:Scope.DataType="probe:Model" />
                 <DataTemplate x:Key="ScopedTemplate" tx:Scope.DataType="probe:Model"><TextBlock /></DataTemplate>
@@ -363,6 +364,12 @@ internal static class Program
             ((Border)panel.Children[3]).Background is not null || ((EditorValueProbe)panel.Children[5]).Number != 0 ||
             ((DataGridTextColumn)grid.Columns[0]).Binding is not Binding { Source: null, Mode: BindingMode.OneTime })
             throw new InvalidOperationException("The stock WPF reader did not get inert editor values.");
+
+        panel.DataContext = new Model();
+        if (BindingOperations.IsDataBound((TextBlock)panel.Children[0], TextBlock.TextProperty) ||
+            ((TextBlock)panel.Children[0]).Text != "")
+            throw new InvalidOperationException("A preview opt-in must remain inert in the stock, non-Designer reader.");
+        panel.DataContext = null;
 
         if (panel.FindName("QuotedExpression") is not TextBlock { Text: "" })
             throw new InvalidOperationException("The stock reader did not resolve the quoted quickstart expression.");

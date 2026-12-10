@@ -220,6 +220,21 @@ Typed XAML reads the hint and removes it before WPF compiles the view.
 WPF can resolve the attached property in the editor. Set the runtime
 `DataContext` and any `d:DataContext` preview data as usual.
 
+To let eligible typed bindings display an existing design model, set
+`tx:Scope.PreviewBindings="True"` on the root of a Native view. Use a design
+model whose getters are safe to evaluate in the Designer.
+
+~~~xml
+tx:Scope.PreviewBindings="True"
+d:DataContext="{d:DesignInstance Type=vm:CheckoutPreview, IsDesignTimeCreatable=True}"
+~~~
+
+The Designer reads simple ambient paths such as `{tx:Bind Customer.Name}`
+through a one-way WPF binding on string dependency properties. This preview
+uses the existing context and works with `Mode=Default` or `Mode=OneWay`.
+Use `d:Text` or other WPF design attributes for explicit overrides and
+for previews involving converters or expressions.
+
 The ignorable annotation remains available for existing views.
 
 ~~~xml
@@ -373,8 +388,9 @@ stock and Typed XAML candidates. It restores the buffer and caret after
 each check and records the candidates in the editor log.
 
 Add `-IncludeDesigner` to check real WPF views in the Designer in separate
-private profiles. The four cases cover stock design data, `tx:Scope.DataType`
-with and without design data, and legacy `x:DataType`. The receipt records
+private profiles. The four cases cover stock design data, the typed preview
+with a changing design model, the typed preview with a null context, and a
+legacy `x:DataType` view with an explicit `d:Text` override. The receipt records
 each owned design host, the loaded text and model, and the scoped Error List.
 The harness captures the loaded Designer view off-screen. For the text cases
 it checks for dark text pixels within the drawing bounds and an opaque,

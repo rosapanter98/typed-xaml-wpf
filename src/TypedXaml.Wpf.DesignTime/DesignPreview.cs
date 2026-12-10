@@ -1,9 +1,11 @@
 using System;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Markup;
+using System.Xaml;
 
 [assembly: XmlnsDefinition("urn:typed-xaml", "TypedXaml.Wpf.DesignTime")]
 [assembly: XmlnsPrefix("urn:typed-xaml", "tx")]
@@ -12,6 +14,17 @@ namespace TypedXaml.Wpf.DesignTime;
 
 internal static class DesignPreview
 {
+    internal static bool CanReadDisplayValue(IServiceProvider? services) =>
+        services?.GetService(typeof(IProvideValueTarget)) is IProvideValueTarget
+        {
+            TargetObject: FrameworkElement target,
+            TargetProperty: DependencyProperty { PropertyType: var type, ReadOnly: false }
+        } &&
+        type == typeof(string) &&
+        services.GetService(typeof(IRootObjectProvider)) is IRootObjectProvider { RootObject: DependencyObject root } &&
+        Scope.GetPreviewBindings(root) &&
+        (DesignerProperties.GetIsInDesignMode(root) || DesignerProperties.GetIsInDesignMode(target));
+
     internal static object? GetDefault(IServiceProvider? services)
     {
         if (services?.GetService(typeof(IProvideValueTarget)) is not IProvideValueTarget target)

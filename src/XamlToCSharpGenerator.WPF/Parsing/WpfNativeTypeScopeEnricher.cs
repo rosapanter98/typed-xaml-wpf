@@ -25,6 +25,11 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
 
     internal static bool IsDataType(XName name) => IsDataType(name.NamespaceName, name.LocalName);
 
+    internal static bool IsPreviewBindings(XName name) => IsPreviewBindings(name.NamespaceName, name.LocalName);
+
+    private static bool IsPreviewBindings(string xmlNamespace, string localName) =>
+        localName == "Scope.PreviewBindings" && WpfXmlNamespaces.IsTypedXaml(xmlNamespace);
+
     private static bool IsDataType(string xmlNamespace, string localName) => localName switch
     {
         DataTypeName => xmlNamespace is ScopeNamespace or LegacyScopeNamespace,
@@ -39,6 +44,15 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
             .Where(attribute => IsDataType(attribute.Name) && !IsInIgnoredElement(attribute, parseContext.IgnoredNamespaces))
             .GroupBy(attribute => Position(attribute.Parent!))
             .ToDictionary(group => group.Key);
+        if (parseContext.RootElement.Attributes().Any(attribute => IsPreviewBindings(attribute.Name)))
+            document = document with
+            {
+                RootObject = document.RootObject with
+                {
+                    PropertyAssignments = document.RootObject.PropertyAssignments
+                        .Where(assignment => !IsPreviewBindings(assignment.XmlNamespace, assignment.PropertyName)).ToImmutableArray()
+                }
+            };
         if (declarations.Count == 0)
             return (document, ImmutableArray<DiagnosticInfo>.Empty);
 

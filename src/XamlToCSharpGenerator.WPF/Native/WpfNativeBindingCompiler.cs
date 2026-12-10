@@ -282,6 +282,7 @@ public sealed class WpfNativeBindingCompiler
             capture.Document.Root.DescendantsAndSelf().Attributes()
                 .Where(attribute => WpfNativeTypeScopeEnricher.IsDataType(attribute.Name)).Remove();
         }
+        capture.Document.Root.Attributes().Where(attribute => WpfNativeTypeScopeEnricher.IsPreviewBindings(attribute.Name)).Remove();
         var eventReceivers = namespaceOnly ? null : new WpfNativeEventReceiverCollector(document, capture.Document);
         var bindings = ImmutableArray.CreateBuilder<ResolvedPropertyAssignment>();
         var nativeValues = new Dictionary<(int Line, int Column), string>();

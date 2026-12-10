@@ -176,6 +176,20 @@ try {
         return
     }
 
+    # Exercise the actual Windows job launcher before running the package consumers.
+    $processProbeArtifacts = Join-Path $OutputRoot 'compiler process artifacts'
+    Run-DotNet 'build-native-compiler-process-probe' (@('build', 'tests/NativeCompilerProcessProbe/NativeCompilerProcessProbe.csproj',
+        '-c', 'Release', '-f', 'net8.0', '--artifacts-path', $processProbeArtifacts,
+        "-p:RestoreConfigFile=$repoConfig") + $common)
+    $processProbe = Join-Path $processProbeArtifacts 'bin/NativeCompilerProcessProbe/release_net8.0/NativeCompilerProcessProbe.dll'
+    $dotnetHost = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
+    Run-DotNet 'native-compiler-process-probe' @($processProbe, '--verify-in-job', $dotnetHost, $processProbe,
+        (Join-Path $OutputRoot 'compiler process work'))
+    $processProbeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'native-compiler-process-probe.log') -Tail 1).Trim()
+    if ($processProbeResult -cne 'Native process probe passed: arguments and streams, exited-parent timeout, cancellation, and bidirectional handle isolation.') {
+        throw 'The Native compiler process probe did not confirm success.'
+    }
+
     $testArtifacts = Join-Path $OutputRoot 'tests'
     Run-DotNet 'build-native-tests' (@('build', 'tests/Wxsg.Native.Tests/Wxsg.Native.Tests.csproj',
         '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $testArtifacts,
@@ -488,6 +502,7 @@ try {
         PackageSizeBytes = (Get-Item -LiteralPath $archive).Length
         PackageSHA256 = $archiveHash; NativeTests = $testCount; NativePassed = $passedCount; NativeSkipped = $skippedCount
         SmokeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-smoke.log') -Raw).Trim()
+        NativeCompilerProcessProbeResult = $processProbeResult
         StackPanelSpacingResult = $spacingResult
         BackgroundNotificationResult = $backgroundResult
         ColumnReadResult = $columnReadResult

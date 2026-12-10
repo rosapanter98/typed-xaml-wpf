@@ -90,7 +90,9 @@ public sealed class NativeBindingLiteralTests
     [InlineData("local:IdentifierBox", "OptionalIdentifier", "wx:Expression Id", "TargetNullValue", "broken", "TX0201", "Guid")]
     [InlineData("DatePicker", "SelectedDate", "wx:Bind Day, Mode=OneWay", "FallbackValue", "2026-02-29", "TX0215", "DateTime")]
     [InlineData("Calendar", "DisplayDate", "wx:Expression Day", "TargetNullValue", "2028-02-30", "TX0201", "DateTime")]
-    public void Invalid_identifiers_and_fully_specified_dates_report_the_target(string control, string property,
+    [InlineData("DoubleAnimation", "BeginTime", "wx:Bind Delay, Mode=OneWay", "FallbackValue", "not-an-interval", "TX0215", "TimeSpan")]
+    [InlineData("DoubleAnimation", "BeginTime", "wx:Expression Delay", "TargetNullValue", "10675200.00:00:00", "TX0201", "TimeSpan")]
+    public void Invalid_replacement_literals_report_the_target_type(string control, string property,
         string binding, string option, string literal, string id, string targetType)
     {
         var fixture = PrepareLiteral(control, property, binding, option, literal);
@@ -107,6 +109,8 @@ public sealed class NativeBindingLiteralTests
     [InlineData("DatePicker", "SelectedDate", "wx:Bind Day, Mode=OneWay", "FallbackValue", "2028-02-29")]
     [InlineData("Calendar", "DisplayDate", "wx:Expression Day", "TargetNullValue", "February 29")]
     [InlineData("DatePicker", "SelectedDate", "wx:Bind Day, Mode=OneWay", "FallbackValue", "not-a-date")]
+    [InlineData("DoubleAnimation", "BeginTime", "wx:Bind Delay, Mode=OneWay", "FallbackValue", "1.02:03:04.005")]
+    [InlineData("DoubleAnimation", "BeginTime", "wx:Expression Delay", "TargetNullValue", "-00:01:05")]
     public void Accepted_and_deferred_replacements_preserve_the_authored_text(string control, string property,
         string binding, string option, string literal)
     {
@@ -126,12 +130,25 @@ public sealed class NativeBindingLiteralTests
         Assert.Contains("TargetNullValue = " + emitted, fixture.Result.GeneratedSource, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Application_type_named_System_Guid_keeps_its_own_conversion()
+    [Theory]
+    [InlineData("{x:Null}", "null")]
+    [InlineData("\"\"", "\"\"")]
+    public void Nullable_animation_start_preserves_null_and_empty_replacements(string literal, string emitted)
+    {
+        var fixture = PrepareLiteral("DoubleAnimation", "BeginTime", "wx:Bind Delay, Mode=OneWay", "TargetNullValue", literal);
+        fixture.AssertSuccess(1);
+        Assert.Contains("TargetNullValue = " + emitted, fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Guid")]
+    [InlineData("TimeSpan")]
+    public void An_application_type_with_a_core_type_name_keeps_its_own_conversion(string name)
     {
         var fixture = NativeTestSchema.Prepare(
             """<local:IdentifierBox Identifier="{wx:Bind Id, Mode=OneWay, FallbackValue=application-format}" />""",
-            dataType: "local:LiteralModel", extraSource: LiteralTypes + "\nnamespace System { public struct Guid { } }");
+            dataType: "local:LiteralModel", extraSource: LiteralTypes.Replace("System.Guid", "System." + name) +
+                "\nnamespace System { public struct " + name + " { } }");
         fixture.AssertSuccess(1);
         Assert.Contains("FallbackValue = \"application-format\"", fixture.Result.GeneratedSource, StringComparison.Ordinal);
     }
@@ -173,6 +190,7 @@ public sealed class NativeBindingLiteralTests
             {
                 public System.Guid Id => default;
                 public System.DateTime Day => default;
+                public System.TimeSpan Delay => default;
             }
 
             public sealed class IdentifierBox : System.Windows.FrameworkElement

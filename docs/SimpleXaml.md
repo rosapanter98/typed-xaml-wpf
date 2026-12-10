@@ -735,7 +735,9 @@ an explicit expression `StringFormat` before it considers `TargetNullValue`.
 
 The compiler checks literal replacements when it can prove the target
 dependency-property type and the conversion uses a known primitive, a
-`Guid`, or an enum without a custom converter. On `DateTime` and nullable
+`Guid`, a `TimeSpan` (development build), or an enum without a custom converter.
+For example, `FallbackValue=00:02:09` supplies 129 seconds to a `TimeSpan`
+target. An invalid interval reports an error at the binding. On `DateTime` and nullable
 `DateTime` targets it checks fully specified dates written as `yyyy-MM-dd`.
 For example, `2028-02-29` is valid and `2026-02-29` produces a diagnostic.
 Other date spellings pass through to WPF, including yearless dates whose

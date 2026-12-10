@@ -49,9 +49,8 @@ internal readonly record struct WpfBindingLiteral(string? Value)
             // can change validity between compilation and use (for example, February 29).
             SpecialType.System_DateTime when Regex.IsMatch(Value.Trim(), @"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z") =>
                 new DateTimeConverter(),
-            _ when targetType.Name == "Guid" && SymbolEqualityComparer.Default.Equals(targetType,
-                compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly.GetTypeByMetadataName("System.Guid")) =>
-                new GuidConverter(),
+            _ when IsCoreType("Guid") => new GuidConverter(),
+            _ when IsCoreType("TimeSpan") => new TimeSpanConverter(),
             _ => null
         };
         if (converter is null) return null;
@@ -71,6 +70,9 @@ internal readonly record struct WpfBindingLiteral(string? Value)
             }
             return Invalid();
         }
+
+        bool IsCoreType(string name) => targetType.Name == name && SymbolEqualityComparer.Default.Equals(targetType,
+            compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly.GetTypeByMetadataName("System." + name));
 
         string Invalid() => option + " cannot be converted to target property type '" + targetType.ToDisplayString() + "'.";
     }

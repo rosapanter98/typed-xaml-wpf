@@ -26,7 +26,7 @@
   can consume the classes emitted by `tx:ResourceKeys.Class`.
 - Native infers template and grid row types when a direct `tx:Bind` on
   `ItemsSource` reads a typed collection from a named element in the same scope.
-- Native checks `FallbackValue` and `TargetNullValue` literals on GUID targets
+- Native checks `FallbackValue` and `TargetNullValue` literals on GUID and `TimeSpan` targets
   and fully specified `yyyy-MM-dd` dates on date targets, including nullable targets.
 
 ## [0.2.0] · 2026-12-10

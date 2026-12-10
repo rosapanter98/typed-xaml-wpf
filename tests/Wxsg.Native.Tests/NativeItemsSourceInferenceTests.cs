@@ -867,6 +867,102 @@ public sealed class NativeItemsSourceInferenceTests
     private static NativeFixture PrepareGrid(string items, string columns) =>
         Prepare("<DataGrid ItemsSource=\"" + items + "\"><DataGrid.Columns>" + columns + "</DataGrid.Columns></DataGrid>");
 
+    [Theory]
+    [InlineData("{Binding Table}")]
+    [InlineData("{wx:Bind Table}")]
+    public void Stock_row_view_members_do_not_raise_advice_for_a_typed_data_table(string source)
+    {
+        var fixture = PrepareTableTemplate(source, "{Binding RowVersion}");
+        fixture.AssertSuccess(source.Contains("wx:Bind", StringComparison.Ordinal) ? 1 : 0);
+        Assert.Empty(WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation,
+            fixture.Input.Text, false, fixture.Result, TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("Table", "providers or collections")]
+    [InlineData("OpenTable", "explicit, resolvable x:DataType")]
+    [InlineData("Redirected", "explicit, resolvable x:DataType")]
+    [InlineData("Factory", "explicit, resolvable x:DataType")]
+    [InlineData("Custom", "explicit, resolvable x:DataType")]
+    public void Compiled_template_never_uses_the_generic_enumerator_of_a_list_source(string source, string reason)
+    {
+        var fixture = PrepareTableTemplate("{Binding " + source + "}", "{wx:Bind RowOnly}");
+        Assert.Contains(fixture.Result.Diagnostics, issue => issue.IsError && issue.Message.Contains(reason, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void List_source_with_an_explicit_template_contract_keeps_its_checked_binding()
+    {
+        var fixture = PrepareTableTemplate("{Binding Custom}", "{wx:Bind RowOnly}", "x:DataType='local:TypedLoan'");
+        fixture.AssertSuccess(1);
+    }
+
+    [Fact]
+    public void User_interface_named_like_IListSource_does_not_hide_ordinary_generic_rows()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <ListBox ItemsSource="{Binding Rows}">
+              <ListBox.ItemTemplate><DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate></ListBox.ItemTemplate>
+            </ListBox>
+            """, dataType: "local:LookalikeHost", extraSource: Models + """
+
+            namespace System.ComponentModel { public interface IListSource { } }
+            namespace NativePrepareFixture
+            {
+                public sealed class LookalikeHost { public LookalikeRows Rows => new(); }
+                public sealed class LookalikeRows : List<ItemsRow>, System.ComponentModel.IListSource { }
+            }
+            """);
+        fixture.AssertSuccess(1);
+        Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    private static NativeFixture PrepareTableTemplate(string itemsSource, string text, string declaration = "") =>
+        NativeTestSchema.Prepare($$"""
+            <ListBox ItemsSource="{{itemsSource}}">
+              <ListBox.ItemTemplate><DataTemplate {{declaration}}><TextBlock Text="{{text}}" /></DataTemplate></ListBox.ItemTemplate>
+            </ListBox>
+            """, dataType: "local:Tables", extraSource: """
+            using System;
+            using System.Collections;
+            using System.Collections.Generic;
+            using System.ComponentModel;
+            using System.Data;
+            namespace NativePrepareFixture
+            {
+                public sealed class Tables : INotifyPropertyChanged
+                {
+                    public LoanTable Table => null!;
+                    public OpenLoans OpenTable => null!;
+                    public RedirectedLoans Redirected => null!;
+                    public FactoryLoans Factory => null!;
+                    public CustomLoans Custom => null!;
+                    public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+                }
+                public sealed class TypedLoan : DataRow, INotifyPropertyChanged
+                {
+                    public TypedLoan(DataRowBuilder builder) : base(builder) { }
+                    public string RowOnly => "typed loan";
+                    public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+                }
+                public class OpenLoans : TypedTableBase<TypedLoan> { }
+                public sealed class LoanTable : OpenLoans { }
+                public sealed class RedirectedLoans : OpenLoans, IListSource
+                {
+                    IList IListSource.GetList() => new ArrayList();
+                }
+                public sealed class FactoryLoans : OpenLoans, System.ComponentModel.ICollectionViewFactory
+                {
+                    public ICollectionView CreateView() => throw new NotSupportedException();
+                }
+                public sealed class CustomLoans : List<TypedLoan>, IListSource
+                {
+                    public bool ContainsListCollection => false;
+                    public IList GetList() => new ArrayList();
+                }
+            }
+            """);
+
     private static NativeFixture Prepare(string markup, string declarations = "") =>
         NativeTestSchema.Prepare(markup, dataType: "local:ItemsHost", declarations: declarations, extraSource: Models);
 

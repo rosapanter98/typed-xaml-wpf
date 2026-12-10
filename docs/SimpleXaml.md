@@ -484,6 +484,13 @@ on the runtime object, where a derived type can hide a property with a different
 collection. Use `{tx:Bind}` when the declared path is the intended source, or
 declare the row type if every runtime collection supplies that type.
 
+For collections implementing `IListSource`, WPF gets the displayed items from
+`GetList()`. In the development build, a sealed typed `DataTable` that inherits
+the framework list implementation supplies `DataRowView` items. Use ordinary
+`{Binding ColumnName}` in its row template so WPF can resolve data columns.
+For custom list sources or view factories, declare the row type explicitly
+when the template needs a checked binding.
+
 In development builds after 0.2.0, a compiled DataContext path can also
 infer rows through a literal indexer. For example, if each group's `Rows`
 property is an `ObservableCollection<CheckoutRow>`, then

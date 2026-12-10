@@ -180,6 +180,11 @@ internal static class WpfNativeItemsSourceType
         else
         {
             if (collection is not INamedTypeSymbol named || named.SpecialType == SpecialType.System_String) return null;
+            var listSource = named.AllInterfaces.FirstOrDefault(contract =>
+                contract.Name == "IListSource" && contract.ContainingAssembly.Name is "System.ComponentModel.TypeConverter" or "System" &&
+                contract.ToDisplayString() == "System.ComponentModel.IListSource");
+            if (listSource is not null) return GetListSourceItemType(named, listSource);
+
             var enumerable = compilation.GetSpecialType(SpecialType.System_Collections_Generic_IEnumerable_T);
             item = null;
             foreach (var candidate in named.AllInterfaces.Prepend(named))
@@ -192,6 +197,22 @@ internal static class WpfNativeItemsSourceType
         }
         return item is INamedTypeSymbol model && model.SpecialType != SpecialType.System_Object &&
             IsClosed(model) && compilation.IsSymbolAccessibleWithin(model, compilation.Assembly) ? model : null;
+    }
+
+    private static INamedTypeSymbol? GetListSourceItemType(INamedTypeSymbol collection, INamedTypeSymbol listSource)
+    {
+        // WPF builds its view over IListSource.GetList(), not the generic enumerator.
+        // DataTable returns its DataView unless the collection supplies another view or list.
+        if (!collection.IsSealed || collection.AllInterfaces.Any(contract =>
+            contract.ContainingAssembly.Name == "WindowsBase" &&
+            contract.ToDisplayString() is "System.ComponentModel.ICollectionView" or "System.ComponentModel.ICollectionViewFactory"))
+            return null;
+
+        var getList = listSource.GetMembers("GetList").OfType<IMethodSymbol>().SingleOrDefault();
+        if (getList is null || collection.FindImplementationForInterfaceMember(getList)?.ContainingType is not { } owner ||
+            owner.ContainingAssembly.Name is not ("System.Data" or "System.Data.Common") ||
+            owner.ToDisplayString() != "System.Data.DataTable") return null;
+        return owner.ContainingAssembly.GetTypeByMetadataName("System.Data.DataRowView");
     }
 
     private static bool IsClosed(ITypeSymbol type) => type switch

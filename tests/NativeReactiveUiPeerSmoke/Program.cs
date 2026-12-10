@@ -8,6 +8,8 @@ using ReactiveUI.Builder;
 using ReactiveUI.Primitives.Concurrency;
 using ReactiveUI.SourceGenerators;
 
+[assembly: System.Windows.Markup.XmlnsDefinition("urn:peer-smoke", "NativeReactiveUiPeerSmoke")]
+
 namespace NativeReactiveUiPeerSmoke;
 
 internal static class Program
@@ -24,6 +26,10 @@ internal static class Program
         var view = new PeerView { DataContext = model };
         Pump();
 
+        Require(view.SaveButton.Background is System.Windows.Media.SolidColorBrush { Color: var accent } &&
+            accent == System.Windows.Media.Colors.DarkOrange &&
+            ReferenceEquals(view.SaveButton.Background, view.FindResource(ThemeKeys.Accent)),
+            "Mapped x:Static and C# did not find the same brush in the dictionary using the peer namespace.");
         var expectedLabel = args.Length == 0 ? "From peer metadata" : args.Single();
         Require(view.MetadataLabel.Text == expectedLabel && view.MetadataLabel.Text == model.MetadataLabel,
             "The binding did not read the property supplied by additional-file metadata.");

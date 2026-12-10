@@ -57,12 +57,9 @@ internal static class WpfNativeDesignTimeSupport
                 if (parser.Parse(input.Input).Document is not { } document) continue;
                 documents.Add(document);
                 // The companion analyzer reports invalid declarations against their authored XAML.
-                if (document.IsValid && document.RootObject.PropertyAssignments.Any(WpfNativeResourceKeyClass.IsDeclaration))
-                {
-                    var source = WpfNativeResourceKeyClass.Emit(document, ImmutableArray.CreateBuilder<DiagnosticInfo>(), production.CancellationToken);
-                    if (source.Length != 0)
-                        production.AddSource(WpfNativeResourceKeyClass.HintName(document), SourceText.From(source, Encoding.UTF8));
-                }
+                var source = WpfNativeResourceKeyClass.GetDeclarations(document, production.CancellationToken);
+                if (source.Length != 0)
+                    production.AddSource(WpfNativeResourceKeyClass.HintName(document), SourceText.From(source, Encoding.UTF8));
             }
             catch (Exception error) when (WpfCompilerCallback.IsRecoverable(error))
             {

@@ -600,8 +600,9 @@ Give a Native dictionary a class name to expose its direct string keys as C# con
 
 Code-behind can now use `FindResource(ThemeKeys.Accent)`. Stock WPF XAML can use
 `Foreground="{StaticResource {x:Static local:ThemeKeys.Accent}}"` with
-`xmlns:local="clr-namespace:Checkout"`. Renaming `Accent` in the dictionary
-makes existing references to the old constant fail at build time.
+`xmlns:local="clr-namespace:Checkout"`. If your app maps a shared XAML namespace
+to `Checkout` with `XmlnsDefinition`, its prefix works in Native views too.
+Renaming `Accent` in the dictionary makes references to the old constant fail at build time.
 Keys such as `AccentBrush` keep their spelling. A keyword such as `class` is
 available as `ThemeKeys.@class`. For punctuation or name collisions, IntelliSense
 lists an encoded field name whose value is the original WPF key.

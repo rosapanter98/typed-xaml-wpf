@@ -19,6 +19,12 @@ public static class WpfNativeResourceKeyClass
     public static string HintName(XamlDocumentModel document) =>
         "TypedXaml.ResourceKeys." + WpfNativeBindingCompiler.Identity(document) + ".g.cs";
 
+    /// <summary>Returns the declarations visible while compiling other views in this project.</summary>
+    public static string GetDeclarations(XamlDocumentModel document, CancellationToken cancellationToken) =>
+        document.IsValid && document.RootObject.PropertyAssignments.Any(IsDeclaration)
+            ? Emit(document, ImmutableArray.CreateBuilder<DiagnosticInfo>(), cancellationToken)
+            : string.Empty;
+
     /// <summary>Generates a class when the root declares a valid marker. Invalid declarations produce diagnostics.</summary>
     public static string Emit(XamlDocumentModel document, ImmutableArray<DiagnosticInfo>.Builder diagnostics,
         CancellationToken cancellationToken)

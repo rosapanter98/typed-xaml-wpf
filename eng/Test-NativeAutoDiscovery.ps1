@@ -154,6 +154,8 @@ using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Threading;
 
+[assembly: System.Windows.Markup.XmlnsDefinition("urn:auto-discovery-app", "NativeAutoDiscoverySmoke")]
+
 namespace NativeAutoDiscoverySmoke;
 
 public sealed class Model : INotifyPropertyChanged
@@ -272,8 +274,8 @@ internal static class Program
         CheckBinding(new StockView(), typed: false);
         var discovered = new DiscoveredView();
         CheckBinding(discovered, typed);
-        if (args is ["classic", var expectedTag] && !Equals(discovered.Tag, expectedTag))
-            throw new InvalidOperationException("Stock WPF did not load the edited view.");
+        if (args.Length == 2 && !Equals(discovered.Tag, args[1]))
+            throw new InvalidOperationException("WPF did not load the expected view tag.");
         if (typed && (((DataGrid)discovered.FindName("Rows")).Columns[0] is not DataGridTextColumn column ||
                 column.Binding is not Binding rowBinding || rowBinding.Path.Path != "(0)"))
             throw new InvalidOperationException("The editor-visible row type did not supply the compiled column source type.");
@@ -560,7 +562,7 @@ function Run-DotNet([string]$Step, [string[]]$Arguments) {
     }
 }
 
-function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [string]$ExpectedStockTag) {
+function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [string]$ExpectedTag, [int]$ExpectedSources = 1) {
     $arguments = @('build', $project, '-c', 'Release', '--disable-build-servers', '--artifacts-path', $artifacts) + $common
     if (-not $Restore) { $arguments += '--no-restore' }
     Run-DotNet $Name $arguments
@@ -571,7 +573,7 @@ function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [stri
         $prepared = @($pages | ForEach-Object { $_.GetAttribute('TargetPath') } | Sort-Object)
         if (($prepared -join ',') -cne 'DiscoveredView.xaml,Theme.xaml' -or
             @($pages | Where-Object { $_.GetAttribute('NamespaceOnly') -ceq 'true' -and
-                    $_.GetAttribute('TargetPath') -ceq 'Theme.xaml' }).Count -ne 1 -or $factories.Count -ne 1) {
+                    $_.GetAttribute('TargetPath') -ceq 'Theme.xaml' }).Count -ne 1 -or $factories.Count -ne $ExpectedSources) {
             throw 'Expected one prepared classed view and one namespace-only dictionary.'
         }
     } elseif ($pages.Count -ne 0 -or $publication.Document.SelectNodes('/NativeOutputs/Source').Count -ne 0) {
@@ -583,7 +585,7 @@ function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [stri
         Where-Object FullName -ine $application)
     if ($extraAssemblies.Count) { throw 'The package-only application has unexpected runtime assemblies.' }
     $runtimeArguments = @($application, $mode)
-    if ($ExpectedStockTag) { $runtimeArguments += $ExpectedStockTag }
+    if ($ExpectedTag) { $runtimeArguments += $ExpectedTag }
     Run-DotNet "$Name-runtime" $runtimeArguments
     return $publication
 }
@@ -847,6 +849,11 @@ try {
             [IO.File]::WriteAllText($theme, $markedTheme)
             Assert-DesignTimeSelection '01-clr-dictionary-marked-design-time' $true -File $theme -Kind ResourceDictionary
 
+            $keyView = $projectAliasView.Replace('x:Class=', 'xmlns:app="urn:auto-discovery-app" Tag="{x:Static app:ThemeKeys.Accent}" x:Class=')
+            [IO.File]::WriteAllText($view, $keyView)
+            $typed = Build-Phase '01-mapped-resource-key' $true -ExpectedTag 'Accent' -ExpectedSources 2
+            [IO.File]::WriteAllText($view, $projectAliasView)
+
             [IO.File]::WriteAllText($theme, $markedTheme.Replace('assembly=PresentationFramework', 'assembly=Foreign'))
             Assert-DesignTimeSelection '01-clr-dictionary-foreign-design-time' $false -File $theme -Kind ResourceDictionary
         } finally {
@@ -934,7 +941,7 @@ try {
     try {
         $editedXaml = $stockXaml.Replace($rootTag, $rootTag + ' Tag="' + $stockTag + '"')
         [IO.File]::WriteAllBytes($view, $encoding.GetBytes($editedXaml))
-        $afterEdit = Build-Phase '02-stock-content-edit' $false -ExpectedStockTag $stockTag
+        $afterEdit = Build-Phase '02-stock-content-edit' $false -ExpectedTag $stockTag
         if ($afterEdit.InputSignature -cne $empty.InputSignature -or $afterEdit.ManifestPath -cne $empty.ManifestPath -or
             $afterEdit.InputsPath -cne $empty.InputsPath -or $afterEdit.ContextPath -cne $empty.ContextPath -or
             ($afterEdit.RecordPaths -join '|') -cne ($empty.RecordPaths -join '|')) {

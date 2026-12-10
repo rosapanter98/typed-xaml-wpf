@@ -42,7 +42,7 @@ $intermediate = Join-Path $obj 'release'
 $config = Join-Path $OutputRoot 'NuGet.Config'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 New-Item -ItemType Directory -Path $source, $analyzerSource, $feed | Out-Null
-foreach ($name in @("$fixtureName.csproj", 'PeerView.xaml', 'Program.cs', 'PeerLabel.cs.txt')) {
+foreach ($name in @("$fixtureName.csproj", 'PeerView.xaml', 'Theme.xaml', 'Program.cs', 'PeerLabel.cs.txt')) {
     Copy-Item -LiteralPath (Join-Path $repo "tests/$fixtureName/$name") -Destination $source
 }
 foreach ($name in "$analyzerName.csproj", 'ProbeLabelAnalyzer.cs') {

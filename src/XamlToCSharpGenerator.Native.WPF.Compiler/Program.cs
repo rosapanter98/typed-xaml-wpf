@@ -306,14 +306,33 @@ internal static class Program
         if (ReportConfigurationIssues(configurationIssues, reportedConfigurationIssues, manifestPath)) return false;
         var validateBindings = optionsProvider.GlobalOptions.TryGetValue("build_property.TypedXamlValidateBindings", out var validationText) &&
             bool.TryParse(validationText, out var validationEnabled) && validationEnabled;
-        SimpleXamlDocumentParser? validationParser = null;
-        if (validateBindings)
+        // Peer generators may supply XmlnsPrefix attributes used in the dictionary itself.
+        // Reuse the original models when the effective namespace bindings stayed the same.
+        var finalSettings = profile.BuildParserSettings(compilation, generatorOptions);
+        var selectedPaths = inputs.Select(input => input.Page.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var keyDocuments = documents.Where(document => selectedPaths.Contains(document.FilePath));
+        if (finalSettings.ImplicitDefaultXmlns != parserSettings.ImplicitDefaultXmlns ||
+            finalSettings.AllowImplicitDefaultXmlns != parserSettings.AllowImplicitDefaultXmlns ||
+            finalSettings.GlobalXmlnsPrefixes.Count != parserSettings.GlobalXmlnsPrefixes.Count ||
+            !parserSettings.GlobalXmlnsPrefixes.All(pair =>
+                finalSettings.GlobalXmlnsPrefixes.TryGetValue(pair.Key, out var uri) && uri == pair.Value))
         {
-            var postGenerationSettings = profile.BuildParserSettings(compilation, generatorOptions);
-            validationParser = new SimpleXamlDocumentParser(postGenerationSettings.GlobalXmlnsPrefixes,
-                postGenerationSettings.AllowImplicitDefaultXmlns, postGenerationSettings.ImplicitDefaultXmlns,
-                profile.CreateNativeDocumentEnrichers());
+            parser = new SimpleXamlDocumentParser(finalSettings.GlobalXmlnsPrefixes, finalSettings.AllowImplicitDefaultXmlns,
+                finalSettings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
+            keyDocuments = inputs.Select(input => parser.Parse(input.Input).Document).OfType<XamlDocumentModel>();
         }
+        // Context-only dictionaries do not publish constants. Normal preparation owns
+        // authored diagnostics; the trees here supply symbols for mapped x:Static and expressions.
+        var keyDeclarations = new List<SyntaxTree>();
+        foreach (var document in keyDocuments)
+        {
+            var source = WpfNativeResourceKeyClass.GetDeclarations(document, cancellationToken);
+            if (source.Length != 0)
+                keyDeclarations.Add(CSharpSyntaxTree.ParseText(source, manifest.Arguments.ParseOptions,
+                    WpfNativeResourceKeyClass.HintName(document), Encoding.UTF8, cancellationToken));
+        }
+        if (keyDeclarations.Count != 0) compilation = compilation.AddSyntaxTrees(keyDeclarations);
+        var validationParser = validateBindings ? parser : null;
         timings?.BeginPhase("prepare-and-validate-bindings");
         var preparations = new List<(ManifestItem Page, WpfNativeBindingCompilation Result, bool NamespaceOnly)>();
         var referencedResources = ImmutableArray.CreateBuilder<WpfNativeReferencedResourceDictionary>();

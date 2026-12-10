@@ -225,7 +225,8 @@ scope:DataType="vm:CheckoutViewModel"
 
 Add `scope` to the existing `mc:Ignorable` list if the view already uses one.
 Use one type declaration per object. WPF skips the annotation and Native
-uses it to check binding paths.
+uses it to check binding paths. The development build also uses this annotation to discover the view.
+With NuGet 0.2.0, include `xmlns:tx="urn:typed-xaml"` or explicitly select the page in the project.
 
 | Scenario | Current evidence |
 | --- | --- |

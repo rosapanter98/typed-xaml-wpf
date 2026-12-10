@@ -10,6 +10,7 @@ using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
+using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.MiniLanguageParsing.Bindings;
 using XamlToCSharpGenerator.MiniLanguageParsing.Text;
@@ -154,6 +155,23 @@ internal sealed class WpfBindingMigrationEdits
 
     internal TextSpan? FindPathMemberSpan(int line, int column, string originalValue, int segmentIndex, string member)
         => TryGetVerifiedPathMember(line, column, originalValue, segmentIndex, member, out var span, out _, out _) ? span : null;
+
+    internal TextSpan? FindResourceKeySpan(XamlPropertyAssignment assignment, string token)
+    {
+        if (!attributes.TryGetValue((assignment.Line, assignment.Column), out var attribute) ||
+            !string.Equals(attribute.Value, assignment.Value, StringComparison.Ordinal) ||
+            !TryGetValueSpan(attribute, out var valueStart, out var valueEnd)) return null;
+
+        // The resource reader proved that this token is the only argument. Anchor it
+        // against the closing brace so Key=Key cannot select the named argument label.
+        var value = assignment.Value.TrimEnd();
+        if (!value.EndsWith("}", StringComparison.Ordinal)) return null;
+        var beforeClose = value.Substring(0, value.Length - 1).TrimEnd();
+        if (!beforeClose.EndsWith(token, StringComparison.Ordinal)) return null;
+        var quoteWidth = XamlQuotedValueSemantics.IsWrapped(token) ? 1 : 0;
+        var key = TextSpan.FromBounds(beforeClose.Length - token.Length + quoteWidth, beforeClose.Length - quoteWidth);
+        return TryMapXmlValueSpan(valueStart, valueEnd, assignment.Value, key, out var span) ? span : null;
+    }
 
     internal TextSpan? FindOrdinaryPathMemberSpan(int line, int column, string originalValue, int segmentIndex, string member)
         => TryGetVerifiedPathMember(line, column, originalValue, segmentIndex, member, out var span, out _, out _,

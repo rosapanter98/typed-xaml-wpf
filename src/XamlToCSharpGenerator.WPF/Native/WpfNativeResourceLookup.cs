@@ -24,6 +24,7 @@ internal sealed partial class WpfNativeResourceLookup
     private readonly IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources;
     private readonly Dictionary<XamlObjectNode, (XamlObjectNode Parent, XamlPropertyElement? Property)> parents = new();
     private string? presentationPrefix;
+    internal Action<DiagnosticInfo, XamlPropertyAssignment, string>? RecordLiteralKey { get; init; }
 
     internal WpfNativeResourceLookup(BindingContext context, IReadOnlyList<XamlDocumentModel> documents,
         IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources)
@@ -37,6 +38,7 @@ internal sealed partial class WpfNativeResourceLookup
         BindingContext valueContext, WpfNativeStyleScope? setterScope, out string? replacement)
     {
         replacement = null;
+        string? verifiedToken = null;
         var raw = assignment.Value.Trim();
         if (!IsResourceHead(raw, valueContext))
         {
@@ -59,6 +61,7 @@ internal sealed partial class WpfNativeResourceLookup
             return true;
         }
 
+        verifiedToken = token;
         var requestingDocument = context.Document;
         var isSetterValue = WpfNativeStyleScope.IsSetterProperty(assignment.PropertyName, assignment.XmlNamespace,
             node, nodeType, valueContext, "Value");
@@ -101,8 +104,12 @@ internal sealed partial class WpfNativeResourceLookup
 
         void Report(string message) => AddDiagnostic("TX0227", message, true);
         void Warn(string message) => AddDiagnostic("TX0228", message, false);
-        void AddDiagnostic(string id, string message, bool error) => valueContext.Diagnostics.Add(new DiagnosticInfo(
-            id, message, valueContext.Document.FilePath, assignment.Line, assignment.Column, error));
+        void AddDiagnostic(string id, string message, bool error)
+        {
+            var diagnostic = new DiagnosticInfo(id, message, valueContext.Document.FilePath, assignment.Line, assignment.Column, error);
+            valueContext.Diagnostics.Add(diagnostic);
+            if (verifiedToken is not null) RecordLiteralKey?.Invoke(diagnostic, assignment, verifiedToken);
+        }
     }
 
     private bool ContainsNestedResource(string raw, BindingContext valueContext)

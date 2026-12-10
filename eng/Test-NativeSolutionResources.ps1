@@ -256,8 +256,8 @@ function Assert-EditorResourceDiagnostics([string]$Project, [string]$Artifacts) 
     if (!$authored.Contains($background) -or $arguments.Count -lt 20) {
         throw 'The fixture no longer has the resource assignment and full compiler arguments needed for editor replay.'
     }
-    $missing = 'AppView\.xaml\(15,31\): error TX0227:.*MissingSharedAccent.*was not found'
-    $incompatible = 'AppView\.xaml\(15,31\): error TX0227:.*SharedAccent.*SolidColorBrush.*Thickness'
+    $missing = 'AppView\.xaml\(15,56\): error TX0227:.*MissingSharedAccent.*was not found'
+    $incompatible = 'AppView\.xaml\(15,53\): error TX0227:.*SharedAccent.*SolidColorBrush.*Thickness'
     Push-Location (Split-Path -Parent $Project)
     try {
         Invoke-EditorResourceReplay $compiler $arguments $assemblyName 'editor-reference-valid'

@@ -34,6 +34,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
     private const string SourceIdentifier = "TypedXaml.Wpf.VisualStudio.XamlDiagnostics";
     private const string DiagnosticCode = "TX0215";
     private const string OrdinaryDiagnosticCode = "TX0210";
+    private const string ResourceTypeDiagnosticCode = "TX0227";
+    private const string ResourceTypeMessage = "which cannot be assigned";
     private const string DiagnosticHelp = "https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Diagnostics.md#";
 
     private readonly ITextDocumentFactoryService documents;
@@ -183,6 +185,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         AssertBuffer(initial, "Ordinary binding cleanup");
         Write(run, "OrdinaryBinding.Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
 
+        await ObserveResourceKeyAsync();
+
         await ObserveMigrationAsync("Migration", stockMember, stock, "Text=\"{tx:Bind StockName, Mode=OneWay}\"");
         await ObserveMigrationAsync("Migration.EditableDefault", "EditableName",
             "Text=\"{Binding EditableName}\"", "Text=\"{tx:Bind EditableName}\"");
@@ -205,6 +209,47 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             await CheckCompletionAsync("VisibleExtension", "{tx:Vis}", "Visible", property: "Visibility");
             await CheckCompletionAsync("VisibleOption", "{tx:Visible true, Anc}", "AncestorType", property: "Visibility");
             Write(run, "Completion.Passed=True");
+        }
+
+        async Task ObserveResourceKeyAsync()
+        {
+            const string validKey = "SafeBrush";
+            const string invalidKey = "Accent";
+            const string attribute = "Background=\"{tx:Resource Key='" + validKey + "'}\"";
+            var keyOffset = AttributeStart(attribute) + attribute.IndexOf(validKey, StringComparison.Ordinal);
+            try
+            {
+                Replace(buffer, keyOffset, validKey, invalidKey);
+                await WaitForDiagnosticAsync("ResourceKey", ResourceTypeDiagnosticCode, "EC_ERROR", PredefinedErrorTypeNames.OtherError,
+                    keyOffset, invalidKey, ResourceTypeMessage);
+                AssertBuffer(initial.Remove(keyOffset, validKey.Length).Insert(keyOffset, invalidKey), "Resource key type error");
+                Capture(run, "after-unsaved-resource-key", view);
+
+                // The binding warning proves that the analyzer processed the repaired resource in the same snapshot.
+                using (var edit = buffer.CreateEdit())
+                {
+                    if (!edit.Replace(keyOffset, invalidKey.Length, validKey) ||
+                        !edit.Replace(barrierOffset, stockMember.Length, barrierTypo))
+                        throw new InvalidOperationException("The fixture buffer refused the resource key recovery edit.");
+                    edit.Apply();
+                }
+                await WaitForDiagnosticAsync("ResourceKey.Reanalysis", OrdinaryDiagnosticCode, "EC_WARNING",
+                    PredefinedErrorTypeNames.Warning, barrierOffset, barrierTypo, "is not an instance property");
+                if (table.Find(fixture, ResourceTypeDiagnosticCode).Any() ||
+                    GetDiagnosticTags(tags, buffer.CurrentSnapshot).Any(tag => IsResourceTypeTag(tag.Tooltip)))
+                    throw new InvalidOperationException("The resource type diagnostic survived reanalysis.");
+            }
+            finally
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                RestoreTypo(keyOffset, invalidKey, validKey);
+                RestoreTypo(barrierOffset, barrierTypo, stockMember);
+            }
+
+            await WaitUntilAsync(view, "resource key: cleared TX0227 row and underline",
+                () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+            AssertBuffer(initial, "Resource key cleanup");
+            Write(run, "ResourceKey.Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
         }
 
         async Task ObserveMigrationAsync(string scenario, string member, string before, string after)
@@ -437,11 +482,17 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
     private static bool IsClear(ErrorListObserver table, string fixture, ITagAggregator<IErrorTag> tags,
         ITextSnapshot snapshot) =>
         !table.Find(fixture, DiagnosticCode).Any() && !table.Find(fixture, OrdinaryDiagnosticCode).Any() &&
+        !table.Find(fixture, ResourceTypeDiagnosticCode).Any() &&
         !GetDiagnosticTags(tags, snapshot).Any(tag =>
+            IsResourceTypeTag(tag.Tooltip) ||
             tag.Tooltip.IndexOf(DiagnosticCode, StringComparison.Ordinal) >= 0 ||
             tag.Tooltip.IndexOf(OrdinaryDiagnosticCode, StringComparison.Ordinal) >= 0 ||
             tag.Tooltip.IndexOf("Compiled binding:", StringComparison.Ordinal) >= 0 ||
             tag.Tooltip.IndexOf("Binding path '", StringComparison.Ordinal) >= 0);
+
+    private static bool IsResourceTypeTag(string tooltip) =>
+        tooltip.IndexOf(ResourceTypeDiagnosticCode, StringComparison.Ordinal) >= 0 ||
+        tooltip.StartsWith("Resource '", StringComparison.Ordinal) && tooltip.IndexOf(ResourceTypeMessage, StringComparison.Ordinal) >= 0;
 
     private static (SnapshotSpan Span, string Type, string Tooltip)[] GetDiagnosticTags(
         ITagAggregator<IErrorTag> tags, ITextSnapshot snapshot)

@@ -555,7 +555,9 @@ cell template of a stock GridViewColumn under its inline GridView.
 ~~~
 
 Native checks the literal key against the XAML resources it can inspect and
-checks the resource's type against the target property. For a known WPF style
+checks the resource's type against the target property. In the development build,
+editor diagnostics underline the authored key, including XML escapes within its name.
+For a known WPF style
 applied to a control, it also checks `Style.TargetType`. For `Style.BasedOn`,
 the base style's target must accept the derived style's target when both types
 are known. On the stock `Control.Template` property, a known `ControlTemplate`

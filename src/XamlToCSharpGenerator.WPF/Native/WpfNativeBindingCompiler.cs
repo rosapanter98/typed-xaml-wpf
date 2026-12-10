@@ -247,7 +247,7 @@ public sealed class WpfNativeBindingCompiler
         var nativeBindingArguments = new Dictionary<(int Line, int Column), ImmutableArray<(string Name, string Value)>>();
         var nativeStockBindings = preferStockBindings ? new Dictionary<(int Line, int Column), string>() : null;
         ImmutableDictionary<DiagnosticInfo, TextSpan>.Builder? diagnosticSpans = null;
-        WpfBindingMigrationEdits? authoredPaths = null;
+        WpfBindingMigrationEdits? authoredValues = null;
         var sharedDescriptors = sharedDescriptorOwner is not null && !includeDiagnosticSpans
             ? new PropertyDescriptorEmitter.SharedScope(sharedDescriptorOwner)
             : null;
@@ -297,22 +297,31 @@ public sealed class WpfNativeBindingCompiler
         var nativeMarkup = new WpfNativeMarkupRewriter(capture.Document.Root, settings.GlobalXmlnsPrefixes.Keys)
         {
             TypedResources = new WpfNativeResourceLookup(context, resourceDocuments, referencedResources)
+            {
+                RecordLiteralKey = includeDiagnosticSpans ? RecordResourceKey : null
+            }
         };
         var boundItemsSourceTypes = ImmutableDictionary.CreateBuilder<(int Line, int Column), INamedTypeSymbol>();
         Visit(document.RootObject, context, bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
             eventReceivers, boundItemsSourceTypes);
         if (validationSession?.HasPending == true)
             throw new WpfPendingBindingValidationException(validationSession);
-        if (HasErrors(diagnostics))
+        if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
+
+        WpfNativeBindingCompilation WithDiagnosticSpans(WpfNativeBindingCompilation result) =>
+            diagnosticSpans is null ? result : result with { DiagnosticSpans = diagnosticSpans.ToImmutable() };
+
+        void RecordResourceKey(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment, string token)
         {
-            var failure = Failure(diagnostics);
-            return diagnosticSpans is null ? failure : failure with { DiagnosticSpans = diagnosticSpans.ToImmutable() };
+            authoredValues ??= new WpfBindingMigrationEdits(input.Text, capture.Document.Root);
+            if (authoredValues.FindResourceKeySpan(assignment, token) is { } span)
+                (diagnosticSpans ??= ImmutableDictionary.CreateBuilder<DiagnosticInfo, TextSpan>())[diagnostic] = span;
         }
 
         void RecordMissingBindingMember(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment, int segmentIndex, string member)
         {
-            authoredPaths ??= new WpfBindingMigrationEdits(input.Text, capture.Document.Root);
-            if (authoredPaths.FindPathMemberSpan(assignment.Line, assignment.Column, assignment.Value, segmentIndex, member) is { } span)
+            authoredValues ??= new WpfBindingMigrationEdits(input.Text, capture.Document.Root);
+            if (authoredValues.FindPathMemberSpan(assignment.Line, assignment.Column, assignment.Value, segmentIndex, member) is { } span)
                 (diagnosticSpans ??= ImmutableDictionary.CreateBuilder<DiagnosticInfo, TextSpan>())[diagnostic] = span;
         }
 
@@ -328,7 +337,7 @@ public sealed class WpfNativeBindingCompiler
             Report(diagnostics, input, location.Line, location.Column,
                 "Conditional XML namespaces need a native preparation transform and are not yet supported by this backend.");
         }
-        if (HasErrors(diagnostics)) return Failure(diagnostics);
+        if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
 
         var ordered = bindings.OrderBy(binding => binding.Line).ThenBy(binding => binding.Column).ToImmutableArray();
         var xml = capture.Document;
@@ -380,7 +389,7 @@ public sealed class WpfNativeBindingCompiler
             adapterAssignments?.Add(binding);
             markupBindings.Add(markupBinding);
         }
-        if (HasErrors(diagnostics)) return Failure(diagnostics);
+        if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
 
         // Namespace context supplied to the parser is semantic metadata, not physical xmlns declarations.
         foreach (var mapping in document.XmlNamespaces.OrderBy(mapping => mapping.Key, StringComparer.Ordinal))
@@ -406,7 +415,7 @@ public sealed class WpfNativeBindingCompiler
             }
             matches[0].Value = rewrite.Value;
         }
-        if (HasErrors(diagnostics)) return Failure(diagnostics);
+        if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
         if (stockTargets is not null)
             foreach (var (attribute, markup) in stockTargets)
                 attribute.Value = markup;
@@ -445,7 +454,7 @@ public sealed class WpfNativeBindingCompiler
 
         spacing.Apply();
         nativeMarkup.ApplyPropertyAttributeNames();
-        if (HasErrors(diagnostics)) return Failure(diagnostics);
+        if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
 
         // Structural lowering adds attributes only after all original-source
         // coordinate matching and binding/value replacements have completed.
@@ -465,13 +474,13 @@ public sealed class WpfNativeBindingCompiler
             var dictionaryHint = dictionarySource.Length == 0
                 ? "dictionary_" + Identity(document) + ".native-dictionary.xaml"
                 : factoryOwner + ".native-bindings.g.cs";
-            return new WpfNativeBindingCompilation(true, prepared,
+            return WithDiagnosticSpans(new WpfNativeBindingCompilation(true, prepared,
                 dictionarySource, dictionaryHint, ordered.Length, diagnostics.ToImmutable())
             {
                 SourceMap = sourceMap,
                 DescriptorUsage = descriptorUsage,
                 BoundItemsSourceTypes = preparedItemTypes
-            };
+            });
         }
 
         // Blend markup is excluded from the semantic model. Only the package-free
@@ -494,14 +503,14 @@ public sealed class WpfNativeBindingCompiler
             markupBindings.ToImmutable(), includeLocalDescriptors: sharedDescriptors is null) + resourceKeySource;
         var hint = document.ClassFullName!.Replace('.', '_').Replace('+', '_') + ".native-bindings.g.cs";
         var (preparedXaml, preparedSourceMap) = NativeXamlSourceMap.SerializeWithSourceMap(input.FilePath, input.Text, xml);
-        return new WpfNativeBindingCompilation(true, preparedXaml,
+        return WithDiagnosticSpans(new WpfNativeBindingCompilation(true, preparedXaml,
             generated, hint, ordered.Length, diagnostics.ToImmutable())
         {
             SourceMap = preparedSourceMap,
             EventReceivers = eventReceivers!.Surviving(),
             DescriptorUsage = descriptorUsage,
             BoundItemsSourceTypes = preparedItemTypes
-        };
+        });
     }
 
     private static bool IsDesignElement(XElement element) => element.Name.Namespace == DesignNamespace;

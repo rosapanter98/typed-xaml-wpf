@@ -337,6 +337,40 @@ public sealed class WpfXamlInputFailureTests
     }
 
     [Theory]
+    [InlineData("""{wx:Resource Accent}""", "Accent", "TX0228")]
+    [InlineData("""{wx:Resource Key = 'Key'}""", "Key", "TX0228")]
+    [InlineData("""{wx:Resource Key = 'R&#x1F4A1;&amp; Accent'}""", "R&#x1F4A1;&amp; Accent", "TX0228")]
+    [InlineData("""{wx:Resource &quot;Accent, primary&quot;}""", "Accent, primary", "TX0228")]
+    [InlineData("""{wx:Resource Key=A, Key=B}""", null, "TX0227")]
+    [InlineData("""{Binding Converter={wx:Resource Accent}}""", null, "TX0227")]
+    [InlineData("""{wx:Resource Key=Key}""", "Key", "TX0228", true)]
+    public async Task Native_resource_editor_marks_only_the_verified_authored_key(string value, string? key, string id, bool dictionary = false)
+    {
+        var markup = "<Border x:Key=\"Preview\" Tag=\"Accent\" Background=\"" + value + "\" />";
+        var fixture = NativeTestSchema.Prepare(markup);
+        var text = dictionary ? $$"""
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                                xmlns:wx="urn:typed-xaml">
+              {{markup}}
+            </ResourceDictionary>
+            """ : fixture.Input.Text;
+        var source = SourceText.From(text);
+        var input = new XamlText(fixture.Input.FilePath, _ => source);
+        var analyzer = new WpfNativeDesignTimeAnalyzer();
+        var group = dictionary ? "WxsgNativeResourceDictionary" : "WxsgNativePage";
+        var provider = new OptionsProvider(native: true, groups: new Dictionary<string, string> { [input.Path] = group });
+        var analysis = fixture.Compilation.WithAnalyzers([analyzer], new AnalyzerOptions([input], provider));
+        var result = await analysis.GetAnalysisResultAsync(input, TestContext.Current.CancellationToken);
+        var diagnostic = Assert.Single(result.AdditionalFileDiagnostics[input][analyzer], item => item.Id == id);
+        var offset = key is null ? text.IndexOf("Background=", StringComparison.Ordinal)
+            : text.LastIndexOf(key, StringComparison.Ordinal);
+        var expected = new TextSpan(offset, key?.Length ?? 1);
+        Assert.Equal(expected, diagnostic.Location.SourceSpan);
+        Assert.Equal(source.Lines.GetLinePositionSpan(expected), diagnostic.Location.GetLineSpan().Span);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
@@ -374,7 +408,7 @@ public sealed class WpfXamlInputFailureTests
         var incompatible = await Analyze(_ => ResourceDictionary("""<Color x:Key="Accent">Green</Color>"""));
         var mismatch = Assert.Single(incompatible, diagnostic => diagnostic.Id == "TX0227");
         Assert.Equal(view.Path, mismatch.Location.GetLineSpan().Path);
-        Assert.Equal(new LinePosition(1, markup.IndexOf("Background=", StringComparison.Ordinal)),
+        Assert.Equal(new LinePosition(1, markup.IndexOf("Accent}", StringComparison.Ordinal)),
             mismatch.Location.GetLineSpan().StartLinePosition);
         Assert.Contains("cannot be assigned", mismatch.GetMessage(), StringComparison.Ordinal);
 

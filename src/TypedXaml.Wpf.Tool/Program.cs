@@ -71,7 +71,7 @@ internal static partial class Program
 
             MigrationAnalysis analysis;
             using (var run = new ToolRun(scratch))
-                analysis = await run.BuildAndReadAsync(input, cancellation.Token);
+                analysis = await run.BuildAndReadAsync(input, args[0] == "analyze", cancellation.Token);
             PrintReport(analysis.Reports);
             if (args[0] == "migrate")
                 await MigrateAsync(input, analysis, apply, cancellation.Token);
@@ -175,7 +175,7 @@ internal static partial class Program
             Directory.CreateDirectory(workspace);
         }
 
-        public async Task<MigrationAnalysis> BuildAndReadAsync(string project, CancellationToken token)
+        public async Task<MigrationAnalysis> BuildAndReadAsync(string project, bool allowNative, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if (workspace.Contains(',') || workspace.Contains(';'))
@@ -200,7 +200,8 @@ internal static partial class Program
             {
                 "build", project, "--artifacts-path", Path.Combine(workspace, "build"),
                 "--disable-build-servers", "--verbosity", "quiet", "-nr:false",
-                $"-p:CustomAfterMicrosoftCommonTargets={targets}"
+                $"-p:CustomAfterMicrosoftCommonTargets={targets}",
+                allowNative ? "-p:TypedXamlMigrationAllowNative=true" : "-p:TypedXamlMigrationAllowNative=false"
             })
                 start.ArgumentList.Add(argument);
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the .NET SDK.");

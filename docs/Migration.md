@@ -31,10 +31,17 @@ Runs use the regular .NET SDK build, so project build tasks and NuGet restore
 can run. The tool stages SDK build artifacts in its scratch directory and
 leaves the authored XAML and project files alone. Projects with custom build
 output settings can write to their configured locations. The tool needs the C#
-compiler's error-log slot and an MSBuild import for the scan. Existing
-TypedXaml.Wpf analyzer imports, a project-controlled C# error log, or a custom
-Microsoft Common Targets import in the evaluated project graph are reported as
-conflicts.
+compiler's error-log slot and an MSBuild import for the scan. A
+project-controlled C# error log or a custom Microsoft Common Targets import
+in the evaluated graph is a conflict.
+
+In the development build of `TypedXaml.Wpf.Tool`, `analyze` also supports
+projects using the active `TypedXaml.Wpf` Native
+package. It reuses the installed analyzer and reports the remaining ordinary
+bindings in the authored XAML. Generated C# such as resource-key classes
+stays available to the build. `migrate` requires a stock WPF project; use the
+[Visual Studio Quick Action](#convert-a-binding-from-visual-studio) to convert a
+binding in an existing Native project.
 
 ## Install the tool from a workflow build
 

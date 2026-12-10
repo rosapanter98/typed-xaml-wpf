@@ -285,6 +285,7 @@ try {
     }
 
     $runtimeChecked = $false
+    $nativeAnalysisChecked = $false
     $ejectionChecked = $false
     $libraryHash = $null
     if ($LibraryPackage) {
@@ -336,6 +337,7 @@ try {
         $runtimeXaml = $runtimeXaml.Replace('<TextBlock Text="{tx:Bind Name, Mode=OneWay}"', '<TextBlock x:Name="NameDisplay" Text="{tx:Bind Name, Mode=OneWay}"')
         $runtimeXaml = $runtimeXaml.Replace('mc:Ignorable="d"', 'mc:Ignorable="d" mc:ProcessContent="d:StackPanel"')
         $extraControls = @(
+            '        <TextBlock x:Name="RemainingStock" Text="{Binding Name, Mode=OneWay}" />',
             '        <TextBlock x:Name="VisibilityMarker" Visibility="{tx:Visible IsBusy, Hidden=True}" />',
             '        <TextBlock x:Name="ExpressionMarker" Text=''{= Name + " checkout"}'' d:Text="Preview &amp; checkout" />',
             '        <d:TextBlock x:Name="DesignOnlyPreview" Text="Designer layout guide" />',
@@ -461,6 +463,20 @@ internal static class Program
             $runtime = Run-DotNet 'run-migrated' @($runtimeDll)
             if ($runtime -notmatch 'WPF binding, visibility, and expression updated through MVVM Toolkit') { throw $runtime }
             $beforeEjection = Read-SourceSnapshot
+            $nativeReport = Run-DotNet 'analyze-migrated-native' @('typed-xaml','analyze',$primaryProject,'--scratch',$scratch)
+            $remaining = Select-String -LiteralPath $primaryXaml -SimpleMatch 'x:Name="RemainingStock"'
+            $authoredFinding = '(?m)^' + [regex]::Escape($primaryXaml) + '\(' + $remaining.LineNumber + ',\d+\).*Convertible . Name:'
+            if ($nativeReport -notmatch $authoredFinding -or $nativeReport -notmatch '2 XAML file\(s\)' -or
+                [regex]::Matches($nativeReport, '(?m)^.+ Convertible . Name:').Count -ne 1 -or
+                (Read-SourceSnapshot) -cne $beforeEjection) {
+                throw "Analysis of a partially migrated Native project did not report its authored stock binding. $nativeReport"
+            }
+            $blockedMigration = Run-DotNet 'reject-migrate-native' @('typed-xaml','migrate',$primaryProject,'--apply','--scratch',$scratch) 1
+            if ($blockedMigration -notmatch 'Migration edits require a stock WPF project\.' -or
+                (Read-SourceSnapshot) -cne $beforeEjection) {
+                throw "Migration of an active Native project must leave its sources unchanged. $blockedMigration"
+            }
+            $nativeAnalysisChecked = $true
             $preview = Run-DotNet 'eject-preview' @('typed-xaml','eject',$primaryProject,'--scratch',$scratch)
             if ($preview -notmatch 'Add TypedXaml\.Ejected\.' -or $preview -notmatch 'Update Editor\.xaml' -or
                 $preview -notmatch 'Use eject --apply' -or (Read-SourceSnapshot) -cne $beforeEjection) {
@@ -598,7 +614,8 @@ internal static class Program
 
     $result = [pscustomobject]@{ Passed = $true; PackageVersion = $PackageVersion; PackageSHA256 = $hash
         ToolPackage = $archive; LibraryPackageSHA256 = $libraryHash
-        ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; GeneratedCompileItemsVerified = $ejectionChecked; ImportedCompileMetadataPreserved = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
+        ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; NativeProjectAnalysis = $nativeAnalysisChecked
+        PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; GeneratedCompileItemsVerified = $ejectionChecked; ImportedCompileMetadataPreserved = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
     if ($consumerDotNet) {
         $result | Add-Member -NotePropertyName ConsumerDotNet -NotePropertyValue $consumerDotNet
     }

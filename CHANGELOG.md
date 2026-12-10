@@ -9,6 +9,10 @@
   design model in the WPF Designer. An explicit `d:Text` still takes precedence.
 - Native dictionaries can expose their direct string keys as C# constants with
   `tx:ResourceKeys.Class`. Use them in code-behind or in stock WPF `x:Static` markup.
+  Native views can reference these classes through an application-defined XAML namespace.
+- SourceGen reports an unresolved `x:TypeArguments` type at its XAML element (`TX0101`).
+- The migration tool's `analyze` command can find ordinary WPF bindings in projects
+  that already use Native typed views.
 
 - Native checks generic command arguments on stock WPF controls when a named
   element or typed ancestor supplies a statically known command or parameter.

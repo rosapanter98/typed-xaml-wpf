@@ -545,12 +545,13 @@ internal static class WpfCompiledBinding
             if (hasIndexers || mode is not ("Default" or "OneWay" or "OneTime")) return false;
             if (targetProperty == "ItemsSource")
             {
-                // ItemsSource capture is requested for named sources and exact
-                // Self targets. Subsequent receivers still need stable lookup.
-                var sourceName = sourceOption == WpfExplicitBindingSource.SelfOption ? "RelativeSource" : "ElementName";
+                // The ItemsSource visitor requests Self capture only for exact targets.
+                // A named page root can still be supplied as a derived instance.
+                var isSelf = sourceOption == WpfExplicitBindingSource.SelfOption;
+                var sourceName = isSelf ? "RelativeSource" : "ElementName";
                 return markup.NamedArguments.ContainsKey(sourceName) &&
                     names.All(name => name == sourceName || name is "Path" or "Mode") &&
-                    HasStableExplicitSourcePath(steps, pathCompilation, exactRoot: true, allowValueReceivers: true);
+                    HasStableExplicitSourcePath(steps, pathCompilation, exactNamedSource || isSelf, allowValueReceivers: true);
             }
 
             return targetProperty is "Command" or "CommandParameter" && targetObjectType is not null &&

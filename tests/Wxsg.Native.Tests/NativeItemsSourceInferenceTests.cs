@@ -91,6 +91,32 @@ public sealed class NativeItemsSourceInferenceTests
     }
 
     [Theory]
+    [InlineData("", "AlternateOnly", false)]
+    [InlineData("x:DataType='local:ItemsRow'", "RowOnly", true)]
+    public void An_unsealed_named_root_requires_an_explicit_row_scope(string declaration, string member, bool explicitScope)
+    {
+        var fixture = PrepareNamedItems($$"""
+            <ComboBox ItemsSource="{tx:Bind Rows, ElementName=Root}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate {{declaration}}><TextBlock Text="{tx:Bind {{member}}}" /></DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            """, sealedRoot: false);
+
+        if (explicitScope)
+        {
+            fixture.AssertSuccess(2);
+            Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+            return;
+        }
+
+        fixture.AssertFailure("TX0215");
+        var error = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Equal(4, error.Line);
+        Assert.Contains("This scope requires an explicit, resolvable x:DataType", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("RowInfo.Rows", "RowInfo.Rows")]
     [InlineData("RowInfo . @event", "RowInfo.event")]
     [InlineData("MutableRowInfo.Rows", "MutableRowInfo.Rows")]
@@ -148,7 +174,7 @@ public sealed class NativeItemsSourceInferenceTests
                 </ComboBox.ItemTemplate>
               </ComboBox>
             </StackPanel>
-            """);
+            """, sealedRoot: false);
 
         fixture.AssertSuccess(2);
         Assert.Contains("global::NativePrepareFixture." + rowType, fixture.Result.GeneratedSource, StringComparison.Ordinal);
@@ -844,8 +870,9 @@ public sealed class NativeItemsSourceInferenceTests
     private static NativeFixture Prepare(string markup, string declarations = "") =>
         NativeTestSchema.Prepare(markup, dataType: "local:ItemsHost", declarations: declarations, extraSource: Models);
 
-    private static NativeFixture PrepareNamedItems(string markup, string? dataType = null) =>
-        NativeTestSchema.Prepare(markup, dataType, """xmlns:tx="urn:typed-xaml" x:Name="Root" """, extraSource: Models);
+    private static NativeFixture PrepareNamedItems(string markup, string? dataType = null, bool sealedRoot = true) =>
+        NativeTestSchema.Prepare(markup, dataType, """xmlns:tx="urn:typed-xaml" x:Name="Root" """,
+            extraSource: sealedRoot ? Models + "\nnamespace NativePrepareFixture { public sealed partial class View { } }" : Models);
 
     private const string IgnorableOwnerDeclaration = """
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"

@@ -496,8 +496,9 @@ bindings on stock text, checkbox, hyperlink, and combo box columns.
 Only stock WPF property elements provide `ItemsSource` or `ItemTemplate`
 evidence. Ignorable wrappers in a different XML namespace stay in the markup.
 
-In the development version after 0.2.0, a typed `ElementName` source can also provide the row type. For example, name
-the owning `UserControl` with `x:Name="Root"` and expose a public
+In development builds after 0.2.0, a typed `ElementName` source can also
+provide the row type. For example, name the owning `UserControl` with
+`x:Name="Root"`, seal its code-behind class, and expose a public
 `IReadOnlyList<EquipmentItem> Equipment` property on its code-behind. Native
 can then check `DisplayName` against `EquipmentItem` without a type annotation
 on the template or a change to the parent view model.
@@ -512,10 +513,11 @@ on the template or a change to the parent view model.
 </ComboBox>
 ~~~
 
-The element name must resolve in the binding's WPF namescope. For a named
-page root, inference uses its declared code-behind type. For a path such as
-`Catalog.Rows`, a runtime subclass of `Catalog` can hide `Rows` with a
-different collection. If all possible rows share a type, declare it on the
+The element name must resolve in the binding's WPF namescope. Inline objects
+have their authored type. A named page root needs a sealed code-behind class
+for inference because WPF can load its XAML into a derived instance that
+hides the collection property. A subclass can also hide a property later in
+a path such as `Catalog.Rows`. If all possible rows share a type, declare it on the
 template, for example `<DataTemplate x:DataType="local:EquipmentItem">`.
 For unrelated row types, use WPF templates selected by `DataType` or an
 ordinary binding. The same choices apply when a converter or fallback can

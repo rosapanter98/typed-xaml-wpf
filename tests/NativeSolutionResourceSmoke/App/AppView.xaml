@@ -25,6 +25,12 @@
           </Grid.ColumnDefinitions>
         </Grid>
       </Border>
+      <Border>
+        <Border.Resources>
+          <Thickness x:Key="{x:Static feature:FeatureResourceKeys.EditorPadding}">2,4,6,8</Thickness>
+        </Border.Resources>
+        <Border x:Name="EditorSurface" Padding="{tx:Resource EditorPadding}" />
+      </Border>
       <feature:FeatureView x:Name="FeaturePanel" />
     </StackPanel>
   </Border>

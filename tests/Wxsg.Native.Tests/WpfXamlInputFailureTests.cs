@@ -303,6 +303,46 @@ public sealed class WpfXamlInputFailureTests
     }
 
     [Theory]
+    [InlineData("Accent", "SharedKeys", "Key", "TX0227")]
+    [InlineData("Different", "SharedKeys", "Key", "TX0228")]
+    [InlineData("Accent", "OtherAssembly", "Key", "TX0228")]
+    [InlineData("Accent", "SharedKeys", "OtherField", "TX0228")]
+    public async Task A_referenced_key_needs_matching_implementation_and_compilation_evidence(
+        string runtimeValue, string runtimeAssembly, string runtimeField, string diagnosticId)
+    {
+        var reference = NativeTestSchema.ControlReference("SharedKeys", """
+            namespace Theme;
+            public static class Keys { public const string Key = "Accent"; }
+            """);
+        var fixture = NativeTestSchema.Prepare("""
+            <UserControl.Resources>
+              <Color x:Key="{x:Static ext:Keys.Key}">Red</Color>
+            </UserControl.Resources>
+            <Border Background="{wx:Resource Accent}" />
+            """, declarations: """xmlns:ext="clr-namespace:Theme;assembly=SharedKeys" """, reference: reference);
+        var file = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text));
+        var identity = new AssemblyIdentity(runtimeAssembly).GetDisplayName();
+        using var hash = System.Security.Cryptography.SHA256.Create();
+        var fingerprint = WpfResourceConstantFingerprint.Compute(hash, identity, "Theme.Keys", runtimeField, runtimeValue);
+        var global = new Dictionary<string, string> { ["build_property._TypedXamlDesignTimeResourceConstants"] = fingerprint! };
+        var options = new AnalyzerOptions([file], new OptionsProvider(native: true, globalOverrides: global));
+        var analyzer = new WpfNativeDesignTimeAnalyzer();
+        var analysis = fixture.Compilation.WithAnalyzers([analyzer], options);
+        var result = await analysis.GetAnalysisResultAsync(file, TestContext.Current.CancellationToken);
+        var diagnostics = result.AdditionalFileDiagnostics[file][analyzer];
+        Assert.Equal(diagnosticId, Assert.Single(diagnostics).Id);
+    }
+
+    [Fact]
+    public void Distinct_unpaired_utf16_code_units_keep_distinct_constant_fingerprints()
+    {
+        using var hash = System.Security.Cryptography.SHA256.Create();
+        string? Compute(string value) => WpfResourceConstantFingerprint.Compute(hash, "Keys", "Theme.Keys", "Key", value);
+        Assert.NotEqual(Compute("\uD800"), Compute("\uD801"));
+        Assert.NotEqual(Compute("\uD800"), Compute("\uFFFD"));
+    }
+
+    [Theory]
     [InlineData(false, "N&#109;ae")]
     [InlineData(false, "CannotResolveThisMember")]
     [InlineData(true, "N&#109;ae")]

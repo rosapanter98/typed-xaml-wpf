@@ -29,6 +29,8 @@ internal static class Program
         var componentKey = new ComponentResourceKey(typeof(ThemeMarker), "ComponentAccent");
         CheckComponentAccent(dictionary[componentKey], "direct WPF component key");
         CheckComponentAccent(Named<Border>(view, "ComponentAccentSurface").Background, "style component resource");
+        Require(Named<Border>(view, "EditorSurface").Padding == new Thickness(2, 4, 6, 8),
+            "app-local resource keyed by a constant from FeatureLib");
         var layout = Named<Border>(view, "ComponentAccentSurface");
         Require(layout.Padding == new Thickness(4, 8, 4, 8), "pack dictionary thickness");
         Require(layout.CornerRadius == new CornerRadius(3), "pack dictionary corner radius");
@@ -49,7 +51,7 @@ internal static class Program
         CheckFramework(typeof(ThemeMarker), ".NETCoreApp,Version=v8.0");
 
         application.Shutdown();
-        Console.WriteLine("Native solution resources: 17 runtime checks passed.");
+        Console.WriteLine("Native solution resources: 18 runtime checks passed.");
     }
 
     private static T Named<T>(FrameworkElement owner, string name) where T : DependencyObject =>

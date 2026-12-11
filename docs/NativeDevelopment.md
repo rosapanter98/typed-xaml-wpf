@@ -519,8 +519,12 @@ and compiled bindings through an internal feature model. The two views share
 a CLR namespace across separate assemblies and each gets its own generated
 binding helper. The fixture treats CS0436 type conflicts as errors.
 The editor replay keeps the app assembly
-identity and checks authored diagnostics for a missing key and an
-incompatible resource type.
+identity and checks authored diagnostics for a missing key and incompatible
+resource types. One app-local dictionary uses a public string constant from
+the feature library as its key. The runtime checks its `Thickness` value and
+the editor replay rejects assigning it to `Border.CornerRadius`. Replaying the
+saved compiler inputs separately defers this key to WPF. Only the live MSBuild
+request carries the matching runtime assembly evidence.
 When an imported file derives `AssemblyName` from `MSBuildProjectName`, let the
 assignment run only in the parent project. WPF's temporary project already
 receives the evaluated parent name. An unguarded import can overwrite it with the

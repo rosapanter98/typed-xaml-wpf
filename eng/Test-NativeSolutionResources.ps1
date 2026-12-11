@@ -53,7 +53,7 @@ $projectGraph = [ordered]@{
     SharedThemesLib = @{ Framework = 'net8.0-windows'; Reference = ''; DirectPackage = $false }
     IndirectConsumer = @{ Framework = 'net10.0-windows'; Reference = 'FeatureLib'; DirectPackage = $false; TransitivePackage = $true }
 }
-$runtimeCheckCount = 17
+$runtimeCheckCount = 18
 New-Item -ItemType Directory -Path $OutputRoot | Out-Null
 foreach ($file in Get-ChildItem -LiteralPath $fixtureSource -File -Recurse) {
     $relative = [IO.Path]::GetRelativePath($fixtureSource, $file.FullName)
@@ -265,6 +265,8 @@ function Assert-EditorResourceDiagnostics([string]$Project, [string]$Artifacts) 
     Push-Location (Split-Path -Parent $Project)
     try {
         Invoke-EditorResourceReplay $compiler $arguments $assemblyName 'editor-reference-valid'
+        [IO.File]::WriteAllText($view, $authored.Replace('Padding="{tx:Resource EditorPadding}"', 'CornerRadius="{tx:Resource EditorPadding}"'))
+        Invoke-EditorResourceReplay $compiler $arguments $assemblyName 'editor-reference-key-type' 'AppView\.xaml\(\d+,\d+\): error TX0227:.*EditorPadding.*Thickness.*CornerRadius'
         [IO.File]::WriteAllText($view, $authored.Replace($literal, '{tx:Resource MissingSharedAccent}'))
         Invoke-EditorResourceReplay $compiler $arguments $assemblyName 'editor-reference-missing' $missing
         [IO.File]::WriteAllText($view, $authored.Replace($background, 'Padding="' + $literal + '"'))
@@ -325,7 +327,23 @@ try {
     $themeAssembly = Join-Path $positive 'bin/SharedThemesLib/release/Wxsg.SolutionResources.SharedThemesLib.dll'
     $themeHash = (Get-FileHash -LiteralPath $themeAssembly -Algorithm SHA256).Hash
     $publicationRoot = Join-Path $positive 'obj/App/release/wxsg'
-    $priorInput = (Read-WxsgPublication $publicationRoot).Document.DocumentElement.GetAttribute('InputSignature')
+    $publication = Read-WxsgPublication $publicationRoot
+    $priorInput = $publication.Document.DocumentElement.GetAttribute('InputSignature')
+    [xml]$savedInputs = Get-Content -LiteralPath $publication.InputsPath -Raw
+    if (!$savedInputs.DocumentElement.GetAttribute('ResourceConstantDigest') -or
+        $savedInputs.SelectNodes('//@*[local-name()="ResourceConstantFingerprints"]').Count) {
+        throw 'Saved inputs must retain only a digest of the direct project resource constants.'
+    }
+    $compiler = Join-Path $packages "$cacheId/$cacheVersion/buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll"
+    $replay = Join-Path $publicationRoot 'native-staging/standalone-resource-replay/candidate'
+    $replayLog = Join-Path $OutputRoot 'standalone-resource-replay.log'
+    & dotnet $compiler $publication.InputsPath --candidate $replay *> $replayLog
+    if ($LASTEXITCODE -ne 0 -or !(Select-String -LiteralPath $replayLog -Pattern 'warning TX0228:.*EditorPadding' -Quiet)) {
+        throw 'A detached replay must defer a shared constant whose runtime assembly it cannot verify.'
+    }
+    if ((Read-WxsgPublication $publicationRoot).ManifestPath -cne $publication.ManifestPath) {
+        throw 'The detached replay changed the active Native publication.'
+    }
     $palette = Join-Path $fixture 'SharedThemesLib/Themes/Generic.xaml'
     $original = [IO.File]::ReadAllBytes($palette)
     $originalText = [IO.File]::ReadAllText($palette)

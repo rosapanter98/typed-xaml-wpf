@@ -50,6 +50,7 @@ public sealed class WpfNativeBindingCompiler
 
     private readonly IReadOnlyList<XamlDocumentModel> resourceDocuments;
     private readonly IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources;
+    private readonly ImmutableHashSet<string> resourceConstants = ImmutableHashSet<string>.Empty;
 
     public WpfNativeBindingCompiler(bool useBatchedValidation) : this(useBatchedValidation, Array.Empty<XamlDocumentModel>()) { }
 
@@ -71,10 +72,13 @@ public sealed class WpfNativeBindingCompiler
     }
 
     internal WpfNativeBindingCompiler(bool useBatchedValidation, IReadOnlyList<XamlDocumentModel> resourceDocuments,
-        IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources, string sharedDescriptorOwner)
-        : this(useBatchedValidation, resourceDocuments, referencedResources, preferStockBindings: false)
+        IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources, bool preferStockBindings,
+        string? sharedDescriptorOwner, string? constantFingerprints)
+        : this(useBatchedValidation, resourceDocuments, referencedResources, preferStockBindings)
     {
         this.sharedDescriptorOwner = sharedDescriptorOwner;
+        if (constantFingerprints is { Length: > 0 } && constantFingerprints.Length <= WpfResourceConstantFingerprint.MaxEntries * 45)
+            resourceConstants = constantFingerprints.Split(',').ToImmutableHashSet(StringComparer.Ordinal);
     }
 
     internal static string EmitSharedDescriptors(string descriptorOwner, WpfNativeDescriptorUsage usage)
@@ -120,7 +124,7 @@ public sealed class WpfNativeBindingCompiler
         var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
         var context = new BindingContext(document, compilation, XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(compilation),
             diagnostics, strictMode: false, csharpExpressionsEnabled: false, implicitCSharpExpressionsEnabled: false);
-        new WpfNativeResourceLookup(context, resourceDocuments, referencedResources).ValidateKeys(cancellationToken);
+        new WpfNativeResourceLookup(context, resourceDocuments, referencedResources, resourceConstants).ValidateKeys(cancellationToken);
         return diagnostics.ToImmutable();
     }
 
@@ -298,7 +302,7 @@ public sealed class WpfNativeBindingCompiler
             includeDiagnosticSpans ? RecordMarkupArgument : null;
         var nativeMarkup = new WpfNativeMarkupRewriter(capture.Document.Root, settings.GlobalXmlnsPrefixes.Keys)
         {
-            TypedResources = new WpfNativeResourceLookup(context, resourceDocuments, referencedResources)
+            TypedResources = new WpfNativeResourceLookup(context, resourceDocuments, referencedResources, resourceConstants)
             {
                 RecordLiteralKey = recordMarkupArgument
             }

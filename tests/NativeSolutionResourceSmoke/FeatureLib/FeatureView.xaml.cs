@@ -2,6 +2,11 @@ using System.Windows.Controls;
 
 namespace Wxsg.SolutionResources.App
 {
+    public static class FeatureResourceKeys
+    {
+        public const string EditorPadding = "EditorPadding";
+    }
+
     public sealed partial class FeatureView : UserControl
     {
         public FeatureView()

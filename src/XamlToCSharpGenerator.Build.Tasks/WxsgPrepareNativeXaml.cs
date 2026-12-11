@@ -19,6 +19,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     public ITaskItem[] ContextPages { get; set; } = Array.Empty<ITaskItem>();
     public bool ValidateResourceKeys { get; set; }
     public ITaskItem[] ResourceProjectReferences { get; set; } = Array.Empty<ITaskItem>();
+    public ITaskItem[] ResourceDirectProjects { get; set; } = Array.Empty<ITaskItem>();
+    public ITaskItem[] ResourceCopyLocalFiles { get; set; } = Array.Empty<ITaskItem>();
     public ITaskItem[] ResourceAssemblyCandidates { get; set; } = Array.Empty<ITaskItem>();
     public ITaskItem[] ResourceSatelliteReferences { get; set; } = Array.Empty<ITaskItem>();
     public ITaskItem[] Sources { get; set; } = Array.Empty<ITaskItem>();
@@ -102,13 +104,18 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             }
             store = new NativePublicationStore(IntermediateDirectory);
             var snapshotHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var referencedResources = ResourceProjectReferences.Length != 0 && runCompiler &&
+            var referencedResources = Array.Empty<ITaskItem>();
+            var constantEvidence = string.Empty;
+            if (ResourceProjectReferences.Length != 0 && runCompiler &&
                 (ValidateResourceKeys || Pages.Select(page => FullPath(page.ItemSpec)).Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Any(path => PageMayUseTypedResources(path, snapshotHashes)))
-                ? NativeProjectResourceCatalog.Read(ResourceProjectReferences, ResourceAssemblyCandidates,
-                    ResourceSatelliteReferences, ThrowIfCancelled)
-                : Array.Empty<ITaskItem>();
-            var manifest = CreateManifest(referencedResources);
+                    .Any(path => PageMayUseTypedResources(path, snapshotHashes))))
+            {
+                var constants = new NativeProjectResourceConstants(ResourceDirectProjects, ResourceCopyLocalFiles);
+                referencedResources = NativeProjectResourceCatalog.Read(ResourceProjectReferences, ResourceAssemblyCandidates,
+                    ResourceSatelliteReferences, ThrowIfCancelled, constants);
+                constantEvidence = constants.Snapshot;
+            }
+            var manifest = CreateManifest(referencedResources, constantEvidence);
             var signature = InputSignature(manifest, launch, snapshotHashes);
             NativePublication? publication;
             using (store.AcquireMutation(ThrowIfCancelled))
@@ -137,7 +144,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 else
                 {
                     var inputs = Path.Combine(staging, NativeTemporaryContext.ManifestFileName);
-                    WriteIfChanged(inputs, CompilerRequest(manifest, referencedResources, snapshotHashes));
+                    WriteIfChanged(inputs, CompilerRequest(manifest, referencedResources, constantEvidence, snapshotHashes));
                     var warnings = new List<BuildWarningEventArgs>();
                     if (!RunCompiler(launch, inputs, candidateRoot, warnings)) return false;
                     candidate = LoadXml(Path.Combine(candidateRoot, "outputs.xml"));
@@ -222,7 +229,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         return false;
     }
 
-    private static string CompilerRequest(XmlDocument manifest, ITaskItem[] referencedResources,
+    private static string CompilerRequest(XmlDocument manifest, ITaskItem[] referencedResources, string constantEvidence,
         Dictionary<string, string> snapshotHashes)
     {
         var request = (XmlDocument)manifest.CloneNode(deep: true);
@@ -232,6 +239,10 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             if (snapshotHashes.TryGetValue(item.GetAttribute("Path"), out var digest))
                 item.SetAttribute(NativeInputFile.SnapshotHashAttribute, NativeInputFile.SnapshotNamespace, digest);
 
+        // Runtime constants and BAML are observations of the current resolved implementation.
+        // A later standalone replay of the retained manifest cannot reuse that observation.
+        if (constantEvidence.Length != 0)
+            request.DocumentElement!.SetAttribute("ResourceConstantFingerprints", NativeInputFile.SnapshotNamespace, constantEvidence);
         // Pass referenced resource snapshots without asking the compiler to reopen them.
         var entries = request.SelectNodes("/NativeCompilation/ReferencedResourcePages/Item")!;
         for (int i = 0; i < referencedResources.Length; i++)
@@ -239,7 +250,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         return request.OuterXml;
     }
 
-    private XmlDocument CreateManifest(ITaskItem[] referencedResources)
+    private XmlDocument CreateManifest(ITaskItem[] referencedResources, string constantEvidence)
     {
         var xml = new XmlDocument { XmlResolver = null };
         var root = xml.CreateElement("NativeCompilation");
@@ -268,6 +279,11 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             ("RuleSet", RuleSet),
             ("PlatformTarget", PlatformTarget), ("OutputType", OutputType)
         }) root.SetAttribute(pair.Item1, pair.Item2 ?? string.Empty);
+        if (constantEvidence.Length != 0)
+        {
+            using var hash = SHA256.Create();
+            root.SetAttribute("ResourceConstantDigest", HashText(hash, constantEvidence));
+        }
         if (ValidateResourceKeys) root.SetAttribute("ValidateResourceKeys", "true");
         Add("Sources", Sources);
         Add("References", References, "Aliases", "EmbedInteropTypes");

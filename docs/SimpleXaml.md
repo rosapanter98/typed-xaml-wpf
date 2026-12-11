@@ -693,8 +693,25 @@ A local dictionary in the development build can also use
 `x:Key="{x:Static local:ThemeKeys.Accent}"` where `local` maps to the project's
 CLR namespace and `Accent` is a public string constant. A lookup such as
 `Background="{tx:Resource Accent}"` checks the winning entry's type when the
-constant's value is `"Accent"`. Keys supplied by a static getter are evaluated
-by WPF at runtime.
+constant's value is `"Accent"`. A key class can also live in a project your
+app references directly. For example, a shared library named `Checkout.Themes`
+can declare `public const string EditorPadding = "EditorPadding"` on
+`Checkout.Themes.Keys`. The app can use that key in its layout.
+
+~~~xml
+<Border xmlns:keys="clr-namespace:Checkout.Themes;assembly=Checkout.Themes"
+        xmlns:tx="urn:typed-xaml">
+    <Border.Resources>
+        <Thickness x:Key="{x:Static keys:Keys.EditorPadding}">2,4,6,8</Thickness>
+    </Border.Resources>
+    <Border Padding="{tx:Resource EditorPadding}" />
+</Border>
+~~~
+
+The development build checks that the compiler reference and the assembly
+supplied to the app agree on the constant. Using this thickness for
+`Border.CornerRadius` reports `TX0227`. When that agreement cannot be
+established, or the key comes from a static getter, WPF resolves it at runtime.
 [WPF dictionary precedence](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/systems/xaml-resources-merged-dictionaries#merged-dictionary-behavior)
 
 When a custom dictionary or an object-form markup extension supplies the

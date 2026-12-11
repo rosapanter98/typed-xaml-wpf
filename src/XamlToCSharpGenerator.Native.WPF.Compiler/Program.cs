@@ -405,9 +405,8 @@ internal static class Program
             bool.TryParse(ejectionText, out var ejectionEnabled) && ejectionEnabled;
         var resources = referencedResources.ToImmutable();
         var descriptorOwner = preferStockBindings ? null : GetSharedDescriptorOwner(compilation);
-        var compiler = descriptorOwner is null
-            ? new WpfNativeBindingCompiler(useBatchedValidation, documents, resources, preferStockBindings)
-            : new WpfNativeBindingCompiler(useBatchedValidation, documents, resources, descriptorOwner);
+        var compiler = new WpfNativeBindingCompiler(useBatchedValidation, documents, resources, preferStockBindings,
+            descriptorOwner, manifest.ResourceConstantFingerprints);
         if (manifest.ValidateResourceKeys)
         {
             foreach (var diagnostic in compiler.ValidateResourceKeys(compilation, cancellationToken))

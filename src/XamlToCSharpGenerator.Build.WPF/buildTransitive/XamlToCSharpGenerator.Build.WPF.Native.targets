@@ -234,6 +234,13 @@
       <ApplicationDefinition Remove="@(_WxsgNativeDesignTimeApplication)" />
     </ItemGroup>
   </Target>
+  <!-- Snapshot authored/imported project references before the SDK adds transitive references. -->
+  <Target Name="_WxsgRememberDirectResourceProjects" BeforeTargets="IncludeTransitiveProjectReferences;ResolveProjectReferences"
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native'">
+    <ItemGroup>
+      <_WxsgDirectResourceProject Include="@(ProjectReference)" />
+    </ItemGroup>
+  </Target>
   <!-- Use the resolved implementation paths from the normal design-time Compile target.
        Markup-only and standalone editorconfig requests need no reference resolution. -->
   <Target Name="_TypedXamlCollectEditorResourceCatalog" BeforeTargets="GenerateMSBuildEditorConfigFileCore"
@@ -242,11 +249,14 @@
                      '@(ReferencePath->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference'))' != ''">
     <XamlToCSharpGenerator.Build.Tasks.WxsgCollectEditorResourceCatalog
         ProjectReferences="@(ReferencePath->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference'))"
+        DirectProjects="@(_WxsgDirectResourceProject)" CopyLocalFiles="@(ReferenceCopyLocalPaths)"
         ResolvedAssemblies="@(ReferencePath)" Satellites="@(ReferenceSatellitePaths);@(ReferenceCopyLocalPaths)">
       <Output TaskParameter="Catalog" PropertyName="_TypedXamlDesignTimeResourceCatalog" />
+      <Output TaskParameter="Constants" PropertyName="_TypedXamlDesignTimeResourceConstants" />
     </XamlToCSharpGenerator.Build.Tasks.WxsgCollectEditorResourceCatalog>
-    <ItemGroup Condition="'$(_TypedXamlDesignTimeResourceCatalog)' != ''">
-      <CompilerVisibleProperty Include="_TypedXamlDesignTimeResourceCatalog" />
+    <ItemGroup>
+      <CompilerVisibleProperty Include="_TypedXamlDesignTimeResourceCatalog" Condition="'$(_TypedXamlDesignTimeResourceCatalog)' != ''" />
+      <CompilerVisibleProperty Include="_TypedXamlDesignTimeResourceConstants" Condition="'$(_TypedXamlDesignTimeResourceConstants)' != ''" />
     </ItemGroup>
   </Target>
 
@@ -334,6 +344,7 @@
 
         Pages="@(_WxsgNativeOriginal)" ContextPages="@(_WxsgNativeCompilationContext)" Sources="@(Compile)" References="@(ReferencePathWithRefAssemblies)"
         ResourceProjectReferences="@(ReferencePath->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference'))"
+        ResourceDirectProjects="@(_WxsgDirectResourceProject)" ResourceCopyLocalFiles="@(ReferenceCopyLocalPaths)"
         ResourceAssemblyCandidates="@(ReferencePath)" ResourceSatelliteReferences="@(ReferenceSatellitePaths);@(ReferenceCopyLocalPaths)"
         Analyzers="@(Analyzer)" AdditionalFiles="@(AdditionalFiles)" AnalyzerConfigs="@(EditorConfigFiles)"
         CompilerAssembly="$(_WxsgNativeCompilerAssembly)" ProjectDirectory="$(MSBuildProjectDirectory)"

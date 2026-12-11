@@ -9,6 +9,7 @@ namespace XamlToCSharpGenerator.Native.WPF.Compiler;
 internal sealed class CompilationManifest
 {
     internal required string AssemblyName { get; init; }
+    internal string? ResourceConstantFingerprints { get; init; }
     internal bool ValidateResourceKeys { get; init; }
     internal required string ProjectDirectory { get; init; }
     internal required string IntermediateDirectory { get; init; }
@@ -21,6 +22,14 @@ internal sealed class CompilationManifest
     internal required ImmutableArray<ManifestItem> Pages { get; init; }
     internal required ImmutableArray<ManifestItem> ContextPages { get; init; }
     internal required ImmutableArray<ManifestItem> ReferencedResourcePages { get; init; }
+
+    private static string? ReadResourceConstantSnapshot(XElement root)
+    {
+        var snapshot = (string?)root.Attribute(XName.Get("ResourceConstantFingerprints", NativeInputFile.SnapshotNamespace));
+        if (string.IsNullOrEmpty(snapshot)) return null;
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(snapshot)));
+        return string.Equals(digest, (string?)root.Attribute("ResourceConstantDigest"), StringComparison.Ordinal) ? snapshot : null;
+    }
 
     internal static CompilationManifest Read(string path)
     {
@@ -53,6 +62,7 @@ internal sealed class CompilationManifest
             Arguments = CSharpCommandLineParser.Default.Parse(arguments, project, sdkDirectory: null, additionalReferenceDirectories: null),
             Sources = sources, References = Items(root, "References", project), Analyzers = Items(root, "Analyzers", project),
             AdditionalFiles = Items(root, "AdditionalFiles", project), AnalyzerConfigs = Items(root, "AnalyzerConfigs", project),
+            ResourceConstantFingerprints = ReadResourceConstantSnapshot(root),
             ValidateResourceKeys = (bool?)root.Attribute("ValidateResourceKeys") ?? false,
             Pages = Items(root, "Pages", project),
             ContextPages = Items(root, "ContextPages", project),

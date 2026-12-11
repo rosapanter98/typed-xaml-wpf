@@ -15,8 +15,9 @@
   before you save it.
 - Native checks public constants and enum members passed to typed commands through
   an `x:Static` attribute or property element. An incompatible value reports `TX0225`.
-- The optional resource-key audit recognizes public string constants from the
-  current project. It catches duplicate keys spelled literally and through `x:Static`.
+- Typed resource lookups and the optional duplicate-key audit recognize
+  public string constants declared in the current project or a verified direct
+  project reference, including keys used through `x:Static` in app-local XAML.
 - Native defers a typed resource lookup to WPF when a merged dictionary can
   replace the entry in code. Known entries in closer dictionaries still receive
   compile-time type checks. Ignored design markup in a nested dictionary no longer

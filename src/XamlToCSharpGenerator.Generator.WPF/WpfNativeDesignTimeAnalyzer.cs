@@ -122,7 +122,9 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         }
 
         var referenced = ReadReferencedResources(compilation, parser, provider.GlobalOptions, cancellationToken);
-        var bindings = new WpfNativeBindingCompiler(useBatchedValidation: true, documents.Values.ToImmutableArray(), referenced);
+        provider.GlobalOptions.TryGetValue("build_property._TypedXamlDesignTimeResourceConstants", out var constantFingerprints);
+        var bindings = new WpfNativeBindingCompiler(useBatchedValidation: true, documents.Values.ToImmutableArray(), referenced,
+            preferStockBindings: false, sharedDescriptorOwner: null, constantFingerprints);
         return new AnalysisSnapshot(files, documents, bindings, options, validatePaths);
     }
 

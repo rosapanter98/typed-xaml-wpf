@@ -23,14 +23,16 @@ internal sealed partial class WpfNativeResourceLookup
     private readonly BindingContext context;
     private readonly IReadOnlyList<XamlDocumentModel> documents;
     private readonly IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources;
+    private readonly ImmutableHashSet<string> resourceConstants;
     private readonly Dictionary<XamlObjectNode, (XamlObjectNode Parent, XamlPropertyElement? Property)> parents = new();
     private string? presentationPrefix;
     private bool? applicationResourcesCanChange;
     internal Action<DiagnosticInfo, XamlPropertyAssignment, string>? RecordLiteralKey { get; init; }
 
     internal WpfNativeResourceLookup(BindingContext context, IReadOnlyList<XamlDocumentModel> documents,
-        IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources)
+        IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources, ImmutableHashSet<string>? resourceConstants = null)
     {
+        this.resourceConstants = resourceConstants ?? ImmutableHashSet<string>.Empty;
         this.context = context;
         this.documents = documents;
         this.referencedResources = referencedResources;
@@ -774,7 +776,7 @@ internal sealed partial class WpfNativeResourceLookup
         if (ReadStaticMember(markup, scoped) is { } member)
         {
             if (IsSystemColorResourceKey(member.Owner, member.Name, scoped)) return (null, false);
-            if (assemblyName is null && ReadLocalStaticKey(member.Owner, member.Name, scoped) is { } constant)
+            if (assemblyName is null && ReadStaticStringConstant(member.Owner, member.Name, scoped) is { } constant)
                 return (constant, false);
         }
         return (null, !IsNonStringKey(markup.Name, scoped));
@@ -812,22 +814,37 @@ internal sealed partial class WpfNativeResourceLookup
             SymbolEqualityComparer.Default.Equals(property.Type, keyType));
     }
 
-    private static string? ReadLocalStaticKey(string owner, string fieldName, BindingContext context)
+    private string? ReadStaticStringConstant(string owner, string fieldName, BindingContext context)
     {
         if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(owner, ':', out var ownerAlias, out var ownerName) ||
             !context.XmlNamespaces.TryGetValue(ownerAlias, out var ownerNamespace) ||
             !ownerNamespace.StartsWith("clr-namespace:", StringComparison.Ordinal) ||
-            !XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(ownerNamespace, out var clrNamespace, out var assembly) ||
-            (assembly is not null && !string.Equals(assembly, context.Compilation.Assembly.Name, StringComparison.OrdinalIgnoreCase)) ||
-            context.Compilation.Assembly.GetTypeByMetadataName(clrNamespace + "." + ownerName) is not
-                { DeclaredAccessibility: Accessibility.Public, Arity: 0 } ownerType)
+            !XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(ownerNamespace, out var clrNamespace, out var assembly))
             return null;
 
+        var ownerAssembly = context.Compilation.Assembly;
+        var external = assembly is not null && !string.Equals(assembly, ownerAssembly.Name, StringComparison.OrdinalIgnoreCase);
+        if (external)
+        {
+            if (resourceConstants.IsEmpty) return null;
+            var references = context.Compilation.SourceModule.ReferencedAssemblySymbols
+                .Where(reference => string.Equals(reference.Name, assembly, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            if (references.Length != 1) return null;
+            ownerAssembly = references[0];
+        }
+
+        var metadataName = clrNamespace + "." + ownerName;
+        if (ownerAssembly.GetTypeByMetadataName(metadataName) is not { DeclaredAccessibility: Accessibility.Public, Arity: 0 } ownerType ||
+            !SymbolEqualityComparer.Default.Equals(ownerAssembly, ownerType.ContainingAssembly)) return null;
         var members = ownerType.GetMembers(fieldName);
-        return members.Length == 1 && members[0] is
-            IFieldSymbol { DeclaredAccessibility: Accessibility.Public, IsConst: true, ConstantValue: string value }
-            ? value
-            : null;
+        if (members.Length != 1 || members[0] is not IFieldSymbol
+            { DeclaredAccessibility: Accessibility.Public, IsConst: true, Type.SpecialType: SpecialType.System_String, ConstantValue: string value }) return null;
+        if (!external) return value;
+
+        using var hash = System.Security.Cryptography.SHA256.Create();
+        return ownerType.ContainingType is null &&
+            WpfResourceConstantFingerprint.Compute(hash, ownerAssembly.Identity.GetDisplayName(), metadataName, fieldName, value) is { } proof &&
+            resourceConstants.Contains(proof) ? value : null;
     }
 
     private static bool IsNonStringKey(string extensionName, BindingContext context)

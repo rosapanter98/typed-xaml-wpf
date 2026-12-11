@@ -68,6 +68,10 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         return common;
     }
 
+    internal static bool OwnsCommit(uint command, CompletionSet? selectedSet, CompletionSet typedSet) =>
+        ReferenceEquals(selectedSet, typedSet) &&
+        command is (uint)VSConstants.VSStd2KCmdID.TAB or (uint)VSConstants.VSStd2KCmdID.RETURN;
+
     private sealed class Source(ITextBuffer buffer) : ICompletionSource
     {
         public void AugmentCompletionSession(ICompletionSession session, IList<CompletionSet> sets)
@@ -113,8 +117,9 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             pending?.Cancel();
             if (group == VSConstants.VSStd2K && active is { } list && !list.Session.IsDismissed)
             {
-                var commit = id is (uint)VSConstants.VSStd2KCmdID.TAB or (uint)VSConstants.VSStd2KCmdID.RETURN;
-                if (commit && ReferenceEquals(list.Session.SelectedCompletionSet, list.Set) &&
+                // This session can also contain completion sets supplied by the WPF editor.
+                var commit = OwnsCommit(id, list.Session.SelectedCompletionSet, list.Set);
+                if (commit &&
                     list.Set.SelectionStatus is { Completion: not null } selection &&
                     (selection.IsSelected || id == (uint)VSConstants.VSStd2KCmdID.TAB) &&
                     ReferenceEquals(list.Snapshot.TextBuffer.CurrentSnapshot, list.Snapshot) &&
@@ -151,6 +156,31 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             return hr;
         }
 
+        private static bool TrySelectSet(ICompletionSession session, CompletionSet set, bool startSession)
+        {
+            var selected = false;
+            session.Properties[typeof(Source)] = set;
+            try
+            {
+                if (startSession) session.Start();
+                else session.Recalculate();
+                if (session.IsDismissed || !session.CompletionSets.Contains(set)) return false;
+                session.SelectedCompletionSet = set;
+                selected = !session.IsDismissed && ReferenceEquals(session.SelectedCompletionSet, set);
+                return selected;
+            }
+            finally
+            {
+                if (!selected) RemoveOwnedSet(session, set);
+            }
+        }
+
+        private static void RemoveOwnedSet(ICompletionSession session, CompletionSet set)
+        {
+            if (session.Properties.TryGetProperty(typeof(Source), out CompletionSet owned) && ReferenceEquals(owned, set))
+                session.Properties.RemoveProperty(typeof(Source));
+        }
+
         private async Task ShowAsync(string path, SnapshotPoint caret, CancellationTokenSource request)
         {
             var token = request.Token;
@@ -179,24 +209,22 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 // Reuse an active editor session when it admits supplemental sources.
                 var session = provider.Completion.GetSessions(view).FirstOrDefault(s =>
                     !s.IsDismissed && s.GetTriggerPoint(snapshot) == caret);
-                if (session is not null)
-                {
-                    session.Properties[typeof(Source)] = set;
-                    session.Recalculate();
-                }
-                if (session is null || session.IsDismissed || !session.CompletionSets.Contains(set))
+                if (session is null || !TrySelectSet(session, set, startSession: false))
                 {
                     session = provider.Completion.CreateCompletionSession(view, point, true);
-                    session.Properties.AddProperty(typeof(Source), set);
-                    session.Start();
+                    if (!TrySelectSet(session, set, startSession: true)) return;
                 }
-                if (session.IsDismissed || !session.CompletionSets.Contains(set)) return;
-                session.SelectedCompletionSet = set;
                 active = (session, set, snapshot, solution, path, owners);
-                session.Dismissed += (sender, _) =>
+                session.Dismissed += OnDismissed;
+
+                void OnDismissed(object sender, EventArgs args)
                 {
-                    if (ReferenceEquals(active?.Session, sender)) active = null;
-                };
+                    session.Dismissed -= OnDismissed;
+                    RemoveOwnedSet(session, set);
+                    if (active is { } current && ReferenceEquals(current.Session, session) &&
+                        ReferenceEquals(current.Set, set))
+                        active = null;
+                }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or

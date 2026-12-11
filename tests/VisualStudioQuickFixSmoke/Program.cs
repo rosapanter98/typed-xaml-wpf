@@ -15,6 +15,8 @@ using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Host;
 using Microsoft.CodeAnalysis.Host.Mef;
 using Microsoft.CodeAnalysis.Text;
+using Microsoft.VisualStudio;
+using Microsoft.VisualStudio.Language.Intellisense;
 using TypedXaml.Wpf.VisualStudio;
 
 using XamlToCSharpGenerator.WPF.Binding;
@@ -78,6 +80,7 @@ internal static class Program
                 .GetType("XamlToCSharpGenerator.Generator.WPF.WpfNativeDesignTimeAnalyzer", throwOnError: true)!;
             var analyzer = (DiagnosticAnalyzer)Activator.CreateInstance(analyzerType)!;
             var reference = new AnalyzerImageReference(ImmutableArray.Create(analyzer));
+            VerifyCompletionCommitOwnership();
             await VerifyProjectFixAsync(reference).ConfigureAwait(false);
             Console.WriteLine("Visual Studio quick-fix smoke passed.");
             return 0;
@@ -86,6 +89,19 @@ internal static class Program
         {
             Console.Error.WriteLine(error);
             return 1;
+        }
+    }
+
+    private static void VerifyCompletionCommitOwnership()
+    {
+        var typedSet = new CompletionSet();
+        var stockSet = new CompletionSet();
+        foreach (var command in new[] { VSConstants.VSStd2KCmdID.TAB, VSConstants.VSStd2KCmdID.RETURN })
+        {
+            Require(XamlBindingMemberCompletionProvider.OwnsCommit((uint)command, typedSet, typedSet),
+                "The typed completion set did not handle its commit command.");
+            Require(!XamlBindingMemberCompletionProvider.OwnsCommit((uint)command, stockSet, typedSet),
+                "A stock completion set in a shared session must be handled by the WPF editor.");
         }
     }
 

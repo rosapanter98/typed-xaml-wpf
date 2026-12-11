@@ -489,7 +489,12 @@ The `windows-2022` job uses Visual Studio 2022 17.14 and pins the .NET 8 WPF
 fixture to the installed .NET 10.0.1xx SDK. It downloads the verified package
 and VSIX and uploads the editor and Designer results and captures. The receipt
 records the installed IDE and confirms the exact SDK selected by both the CLI
-and desktop MSBuild.
+and desktop MSBuild. To run the same checks on the minimum IDE, select
+**Install Visual Studio 2022 17.8 and verify the minimum IDE with SDK 8.0.100**
+in the Windows CI dispatch form. That job installs Visual Studio 2022
+Professional LTSC 17.8.23 on a disposable Windows runner and tests the
+package and VSIX produced by that run. It uploads the setup and test
+receipts with the captures. [Fixed Microsoft installers](https://learn.microsoft.com/en-us/visualstudio/releases/2022/release-history#fixed-version-bootstrappers)
 
 To verify the minimum IDE locally, install SDK 8.0.100 and run the live probe
 with `-VisualStudio 2022 -RequireVisualStudioFloor -IncludeCompletion -IncludeDesigner`.

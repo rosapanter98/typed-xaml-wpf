@@ -11,6 +11,10 @@ on:
         description: Run the live XAML editor and Designer smoke in Visual Studio 2022
         type: boolean
         default: false
+      qualify-visual-studio-2022-floor:
+        description: Install Visual Studio 2022 17.8 and verify the minimum IDE with SDK 8.0.100
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -244,7 +248,7 @@ jobs:
           "vsix-sha256=$($result.VsixSHA256)" >> $env:GITHUB_OUTPUT
 
       - name: Stage the exact artifacts for Visual Studio 2022
-        if: github.event_name == 'workflow_dispatch' && inputs.qualify-visual-studio-2022
+        if: github.event_name == 'workflow_dispatch' && (inputs.qualify-visual-studio-2022 || inputs.qualify-visual-studio-2022-floor)
         shell: pwsh
         run: |
           $bundle = Join-Path $env:RUNNER_TEMP 'typed-xaml-live-inputs'
@@ -254,7 +258,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: live-editor-artifact
-        if: github.event_name == 'workflow_dispatch' && inputs.qualify-visual-studio-2022
+        if: github.event_name == 'workflow_dispatch' && (inputs.qualify-visual-studio-2022 || inputs.qualify-visual-studio-2022-floor)
         with:
           name: typed-xaml-live-inputs-${{ github.run_attempt }}
           path: ${{ runner.temp }}/typed-xaml-live-inputs
@@ -271,6 +275,17 @@ jobs:
       vsix-sha256: ${{ needs.native-package.outputs.vsix-sha256 }}
       visual-studio: '2022'
 
+  visual-studio-2022-floor:
+    name: Live Visual Studio 2022 17.8 XAML editor and Designer
+    if: github.event_name == 'workflow_dispatch' && inputs.qualify-visual-studio-2022-floor
+    needs: native-package
+    uses: ./.github/workflows/verify-live-visual-studio.yml
+    with:
+      artifact-id: ${{ needs.native-package.outputs.live-editor-artifact-id }}
+      package-sha256: ${{ needs.native-package.outputs.sha256 }}
+      vsix-sha256: ${{ needs.native-package.outputs.vsix-sha256 }}
+      visual-studio: '2022'
+      require-visual-studio-floor: true
 
   native-package-arm64:
     needs: native-package

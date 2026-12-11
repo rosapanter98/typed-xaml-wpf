@@ -15,7 +15,7 @@ internal static class WpfNativeCommandParameterValidation
 {
     private static readonly MarkupExpressionParser Parser = new();
 
-    internal readonly record struct ElementParameter(int Line, int Column, SpecialType BoxedType);
+    internal readonly record struct ElementParameter(int Line, int Column, ITypeSymbol? BoxedType);
 
     internal sealed class BindingCapture(XamlPropertyAssignment command, XamlPropertyAssignment? parameter,
         ElementParameter? elementParameter)
@@ -89,12 +89,15 @@ internal static class WpfNativeCommandParameterValidation
         string? markupArgument = null;
         if (literalElement is { } literal)
         {
-            if (literal.BoxedType == SpecialType.None)
+            if (literal.BoxedType is not { } boxedType)
             {
                 ValidateNull();
                 return;
             }
-            actual = compilation.GetSpecialType(literal.BoxedType);
+            actual = boxedType;
+            if (!ReferenceEquals(context.Compilation, compilation) &&
+                !WpfValidationTargetTypes.TryMap(actual, context.Compilation, compilation, out actual))
+                return;
         }
         else
         {
@@ -211,18 +214,38 @@ internal static class WpfNativeCommandParameterValidation
         if (markup.Arguments.Length != 1) return null;
         var member = markup.Arguments[0];
         if ((member.IsNamed && member.Name != "Member") ||
-            !XamlTokenSplitSemantics.TrySplitAtFirstSeparator(
-                XamlQuotedValueSemantics.TrimAndUnquote(member.Value), '.', out var ownerToken, out _) ||
-            !WpfNativeMarkupRewriter.TryResolveTypeQName(ownerToken, context, out var xmlNamespace, out _, out var selected) ||
-            (ownerToken.IndexOf(':') < 0 && xmlNamespace != WpfXmlNamespaces.Presentation) ||
-            selected is null)
+            !WpfStaticMemberBinder.TryResolveReference(markup, QuietStaticLookup(context),
+                parameter.Line, parameter.Column, out var owner, out var name))
             return null;
 
-        // A failed probe belongs to the usual x:Static/WPF validation.
-        var quiet = new BindingContext(context.Document, context.Compilation, context.XmlnsMap,
-            ImmutableArray.CreateBuilder<DiagnosticInfo>(), context.StrictMode, context.CSharpExpressionsEnabled,
-            context.ImplicitCSharpExpressionsEnabled, xmlNamespaces: context.XmlNamespaces);
-        if (!WpfStaticMemberBinder.TryResolveReference(markup, quiet, parameter.Line, parameter.Column, out var owner, out var name) ||
+        return ProveStaticConstantField(XamlQuotedValueSemantics.TrimAndUnquote(member.Value), owner, name, context);
+    }
+
+    private static IFieldSymbol? ResolveStaticConstantField(XamlObjectNode value, BindingContext context)
+    {
+        if (!WpfNativeMarkupRewriter.IsBareLanguageObject(value, "Static") || value.PropertyAssignments.Length != 1)
+            return null;
+
+        var member = value.PropertyAssignments[0];
+        if (!IsDirectAttribute(member) || member.PropertyName != "Member") return null;
+
+        var scoped = context.WithXmlNamespaces(value.XmlNamespaces);
+        return WpfStaticMemberBinder.TryResolveReference(value, QuietStaticLookup(scoped), out var owner, out var name)
+            ? ProveStaticConstantField(member.Value.Trim(), owner, name, scoped)
+            : null;
+    }
+
+    // A failed probe belongs to the usual x:Static/WPF validation.
+    private static BindingContext QuietStaticLookup(BindingContext context) =>
+        new(context.Document, context.Compilation, context.XmlnsMap, ImmutableArray.CreateBuilder<DiagnosticInfo>(),
+            context.StrictMode, context.CSharpExpressionsEnabled, context.ImplicitCSharpExpressionsEnabled,
+            xmlNamespaces: context.XmlNamespaces);
+
+    private static IFieldSymbol? ProveStaticConstantField(string member, INamedTypeSymbol owner, string name, BindingContext context)
+    {
+        if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(member, '.', out var ownerToken, out _) ||
+            !WpfNativeMarkupRewriter.TryResolveTypeQName(ownerToken, context, out var xmlNamespace, out _, out var selected) ||
+            (ownerToken.IndexOf(':') < 0 && xmlNamespace != WpfXmlNamespaces.Presentation) ||
             !SymbolEqualityComparer.Default.Equals(owner, selected))
             return null;
 
@@ -250,13 +273,14 @@ internal static class WpfNativeCommandParameterValidation
             !string.IsNullOrWhiteSpace(element.RawTextContent ?? element.TextContent)) return null;
 
         var value = element.ObjectValues[0];
-        if (!value.PropertyAssignments.IsDefaultOrEmpty) return null;
-        if (WpfNativeMarkupRewriter.IsBareLanguageObject(value, "Null"))
-            return new ElementParameter(element.Line, element.Column, SpecialType.None);
+        if (value.PropertyAssignments.IsDefaultOrEmpty && WpfNativeMarkupRewriter.IsBareLanguageObject(value, "Null"))
+            return new ElementParameter(element.Line, element.Column, null);
+        if (ResolveStaticConstantField(value, context) is { } field)
+            return new ElementParameter(element.Line, element.Column, field.ConstantValue is null ? null : field.Type);
 
         // Keep the check on simple stock CLR literals. A custom object, unresolved alias,
         // or markup extension may supply a different value at runtime.
-        if (value.XmlTypeName is not ("String" or "Int32" or "Boolean") ||
+        if (!value.PropertyAssignments.IsDefaultOrEmpty || value.XmlTypeName is not ("String" or "Int32" or "Boolean") ||
             !XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(value.XmlNamespace, out var clrNamespace, out var assembly) ||
             clrNamespace != "System" || assembly is not ("mscorlib" or "System.Runtime" or "System.Private.CoreLib") ||
             value.Condition is not null || value.Key is not null || value.Name is not null || value.FieldModifier is not null ||
@@ -267,8 +291,8 @@ internal static class WpfNativeCommandParameterValidation
             text.TrimStart().StartsWith("{", StringComparison.Ordinal)) return null;
 
         var boxedType = TypeResolver.ResolveTypeSymbol(value.XmlNamespace, value.XmlTypeName, value.TypeArguments,
-            context.WithXmlNamespaces(value.XmlNamespaces))?.SpecialType ?? SpecialType.None;
-        var isLiteral = boxedType switch
+            context.WithXmlNamespaces(value.XmlNamespaces));
+        var isLiteral = boxedType?.SpecialType switch
         {
             SpecialType.System_String => true,
             SpecialType.System_Int32 => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out _),

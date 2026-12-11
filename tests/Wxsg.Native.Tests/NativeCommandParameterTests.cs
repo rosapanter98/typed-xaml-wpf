@@ -173,6 +173,10 @@ public sealed class NativeCommandParameterTests
     [InlineData("CheckoutLong", "<sys:Int32>42</sys:Int32>", "'int'", "long")]
     [InlineData("Checkout", "<sys:Boolean>True</sys:Boolean>", "'bool'", "int")]
     [InlineData("CheckoutText", "<sys:Boolean>  fAlSe  </sys:Boolean>", "'bool'", "string")]
+    [InlineData("CheckoutNullableState", "<x:Static Member='local:OtherState.Returned' />", "'NativePrepareFixture.OtherState'", "NativePrepareFixture.CheckoutState?")]
+    [InlineData("Checkout", "<x:Static Member='Visibility.Hidden' />", "'System.Windows.Visibility'", "int")]
+    [InlineData("Checkout", "<x:Static Member='local:CommandParameterValues.Caption' />", "'string'", "int")]
+    [InlineData("Checkout", "<x:Static Member='local:CommandParameterValues.NoSelection' />", "null", "int")]
     public void Reports_definite_mismatch_on_the_parameter_property_element(
         string command, string parameter, string actual, string expected)
     {
@@ -200,6 +204,12 @@ public sealed class NativeCommandParameterTests
     [InlineData("Checkout", "<Binding Path='Name' />", "Binding", "")]
     [InlineData("Checkout", "<local:Null />", "Null", "")]
     [InlineData("CheckoutLong", "<sys:Int32>Invalid</sys:Int32>", "Int32", "Invalid")]
+    [InlineData("CheckoutNullableState", "<x:Static xmlns:state='clr-namespace:NativePrepareFixture' Member='state:CheckoutState.Returned' />", "Static", "")]
+    [InlineData("CheckoutObject", "<x:Static Member='Visibility.Hidden' />", "Static", "")]
+    [InlineData("CheckoutNullable", "<x:Static Member='local:CommandParameterValues.NoSelection' />", "Static", "")]
+    [InlineData("Checkout", "<x:Static Member='local:CommandParameterValues.RuntimeText' />", "Static", "")]
+    [InlineData("Checkout", "<x:Static Member='local:CheckoutState.Missing' />", "Static", "")]
+    [InlineData("Checkout", "<x:Static xmlns:local='clr-namespace:Missing' Member='local:CheckoutState.Returned' />", "Static", "")]
     public void Preserves_compatible_or_unproven_parameter_property_elements(
         string command, string parameter, string expectedName, string expectedText)
     {

@@ -801,11 +801,12 @@ With `sys` mapped to `clr-namespace:System;assembly=mscorlib`,
 `True` and `False` case-insensitively with surrounding whitespace.
 Bare attributes such as `CommandParameter="True"` pass a string.
 
-The development build checks stock `x:Static` attributes that name public
-constants and enum members. For example, a `const string` passed to an integer
-command reports `TX0225`. `CommandParameter="{x:Static local:CheckoutState.Returned}"`
-passes a boxed `CheckoutState` value. A WPF enum can use the default
-presentation namespace, as in `{x:Static Visibility.Hidden}`. A resolved `x:Type`
+The development build checks stock `x:Static` values that name public constants
+and enum members. For example, a `const string` passed to an integer command
+reports `TX0225`. Both `CommandParameter="{x:Static local:CheckoutState.Returned}"`
+and `<x:Static Member="local:CheckoutState.Returned" />` in a `CommandParameter`
+property element pass a boxed `CheckoutState` value. A WPF enum can use the
+default presentation namespace, as in `{x:Static Visibility.Hidden}`. A resolved `x:Type`
 attribute passes `System.Type`, so `CommandParameter="{x:Type Button}"`
 works with a command that accepts `System.Type`. Native leaves unresolved
 type names to WPF.

@@ -421,8 +421,8 @@ that spelling. Rebuild to apply a change to the spacing value itself.
 
 ### Load a view section when it is needed
 
-Use a stock `ContentControl` with its own inline template and a typed
-Boolean property to control when WPF creates its contents.
+Inside a class-backed Native view, use a stock `ContentControl` with its own
+inline template. Bind its load guard to one Boolean property on the view model.
 
 ~~~xml
 <ContentControl Grid.Row="1" tx:ContentControl.Load="{tx:Bind ShowDetails}">
@@ -896,8 +896,8 @@ update stage. A binding that needs custom converter options can use WPF's
 
 ### Call a view-model method from a WPF event
 
-In v1.0, `tx:Call` connects a WPF event on a class-backed Native view to an
-instance method on its declared view model. Declare the model with
+Starting with 0.3.0, `tx:Call` connects a WPF event on a class-backed Native
+view to an instance method on its declared view model. Declare the model with
 `tx:Scope.DataType` and supply the `DataContext` as usual.
 
 ~~~xml
@@ -920,12 +920,15 @@ use that guard as the element's enabled rule. For a reusable command with
 shared execution state, keep using WPF's `Command` binding.
 
 The [Equipment Checkout lookup view](../samples/EquipmentCheckout/Views/CheckoutLookup.xaml)
-uses both events. To open it with the v1.0 package, run from the repository root.
+uses both events. Set `$version` to an available package version from 0.3.0
+onward, then run from the repository root.
 
 ~~~powershell
 Set-Location samples/EquipmentCheckout
-dotnet run -p:CheckoutIncludeCall=true -p:CheckoutPackageVersion=1.0.0 -- --call-demo
+dotnet run -p:CheckoutIncludeCall=true "-p:CheckoutPackageVersion=$version" -- --call-demo
 ~~~
+
+For a locally packed version, also pass `-p:CheckoutLocalFeed` with its feed folder.
 
 ### Check a command parameter
 

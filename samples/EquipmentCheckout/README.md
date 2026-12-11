@@ -39,8 +39,8 @@ built app for Typed XAML tooling DLLs. [Package smoke script](../../eng/Test-Equ
 ## Open the typed checkout lookup
 
 The checkout history lookup uses `tx:Call` for keyboard and button events.
-Enable it with `CheckoutIncludeCall=true` and a v1.0 package, then run the
-app with `--call-demo`. [Typed event example and command](../../docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event)
+Enable it with `CheckoutIncludeCall=true` and a 0.3.0 or later build, then run
+the app with `--call-demo`. [Typed event example and command](../../docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event)
 
 ## Try a local library build
 

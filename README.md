@@ -35,7 +35,7 @@ dotnet run
 | A converter resource for Boolean visibility | `Visibility="{tx:Visible IsEmpty}"` |
 | An editable field with a formatting and parsing converter | [`{tx:Bind FormatKm(DistanceMeters), BindBack=ParseKm, Mode=TwoWay}`](docs/SimpleXaml.md#write-an-edited-value-back-through-a-method) in the development build. |
 | A converter or a calculated view-model property for a display label | `{tx:Expression Code="ItemCount > 0"}` checks the expression at build time. |
-| An event handler that forwards to the view model | From v1.0, [`{tx:Call SearchAsync()}`](docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) checks the method and its arguments. |
+| An event handler that forwards to the view model | [`{tx:Call SearchAsync()}`](docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) checks the method and its arguments. It requires a 0.3.0 or later build. |
 | Standard XAML namespace headers on each view | Selected pages can omit the standard headers. Assembly mappings can share app namespaces too. |
 | Untyped bindings in templates, styles, and grid columns | Use `tx:Scope.DataType` for a scope and `tx:Grid.RowType` for DataGrid columns. |
 | Repeated child margins in a stack panel | Set `tx:StackPanel.Spacing="8"` on the panel. |
@@ -139,8 +139,9 @@ XAML schema understands and labels the shortcuts Native accepts at build time.
 
 ## Optional migration and editor tools
 
-Starting with v1.0, install the migration CLI with
-`dotnet tool install --global TypedXaml.Wpf.Tool`.
+Install the migration CLI with `dotnet tool install --global TypedXaml.Wpf.Tool`
+when the CLI package is published. For a candidate build, use the
+[workflow artifact install](docs/Migration.md#install-the-tool-from-a-workflow-build).
 
 For Visual Studio 17.8 or later, download and open
 `TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).

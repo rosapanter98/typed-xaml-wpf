@@ -72,7 +72,7 @@ runtime lookups can still use a resource listed here.
 
 ## Install the CLI and Visual Studio extension
 
-Starting with v1.0, install the CLI from NuGet.org with
+Install a published CLI from NuGet.org with
 `dotnet tool install --global TypedXaml.Wpf.Tool`.
 
 For Visual Studio 17.8 or later, download and open

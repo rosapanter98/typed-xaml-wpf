@@ -244,6 +244,11 @@ keeps a different task pending and verifies that an abandoned view,
 its bound element, the binding converter, and a marker from the observation
 context can all be collected while the model still owns that task.
 
+The validation probe measures error reads when controls share a binding and
+when one control hosts distinct validation bindings. It also checks explicit
+`UpdateTarget()`, reentrant error notifications, and a dispatcher shutdown
+while another dispatcher still has an active binding.
+
 Expressions use readable property chains, supported operators, and composite
 formatting with `string.Format`. Other calls, assignments, and indexing report
 TX0201. Explicit binding sources, styles, templates, and DataGrid columns have

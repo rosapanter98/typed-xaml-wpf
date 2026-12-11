@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Validation notifications refresh the bindings that observe the changed
+  errors, including shared templates and multiple bindings on one element.
+
 - Async task completions refresh bindings on the affected element even
   when a template shares the binding across many elements.
 

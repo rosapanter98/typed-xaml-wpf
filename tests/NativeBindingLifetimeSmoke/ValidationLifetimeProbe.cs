@@ -55,6 +55,7 @@ internal static class ValidationLifetimeProbe
         RaiseInBackground(current, nameof(ValidationLifetimeModel.Email));
         Expect(caption, "", Visibility.Collapsed);
 
+        VerifyTargetIsolation();
         VerifyReentrantBroadcasts();
         VerifySharedBindingDispatcherShutdown();
 
@@ -72,6 +73,103 @@ internal static class ValidationLifetimeProbe
         Require(source.OffDispatcherReads == 0 && current.OffDispatcherReads == 0 && longLived.OffDispatcherReads == 0,
             "All validation reads must run on the view's dispatcher.");
         GC.KeepAlive(longLived);
+    }
+
+    private static void VerifyTargetIsolation()
+    {
+        var view = new TypedValidationLifetimeView();
+        var caption = (TextBlock)view.FindName("Caption");
+        var otherCaption = (TextBlock)view.FindName("OtherCaption");
+        var shared = BindingOperations.GetMultiBindingExpression(caption, TextBlock.TextProperty)!.ParentMultiBinding;
+        var other = BindingOperations.GetMultiBindingExpression(otherCaption, TextBlock.TextProperty)!.ParentMultiBinding;
+        var first = new ValidationLifetimeModel();
+        first.Store("First email error");
+        first.StoreOther("First other error");
+        var second = new ValidationLifetimeModel();
+        second.Store("Second email error");
+
+        var firstTarget = new TextBlock { DataContext = first };
+        var secondTarget = new TextBlock { DataContext = second };
+        var firstBinding = (MultiBindingExpression)BindingOperations.SetBinding(firstTarget, TextBlock.TextProperty, shared);
+        var otherBinding = (MultiBindingExpression)BindingOperations.SetBinding(firstTarget, FrameworkElement.TagProperty, other);
+        var secondBinding = (MultiBindingExpression)BindingOperations.SetBinding(secondTarget, TextBlock.TextProperty, shared);
+        Pump();
+        Require(firstBinding.Status == BindingStatus.Active && otherBinding.Status == BindingStatus.Active &&
+                secondBinding.Status == BindingStatus.Active && ReferenceEquals(firstBinding.ParentMultiBinding, secondBinding.ParentMultiBinding) &&
+                firstTarget.Text == "First email error" && Equals(firstTarget.Tag, "First other error") &&
+                secondTarget.Text == "Second email error",
+            "The targets must share the packaged email binding and the first target must also have an active other binding.");
+
+        var otherReads = 0;
+        first.AfterRead = name =>
+        {
+            if (name == nameof(ValidationLifetimeModel.Other)) otherReads++;
+        };
+        var firstReads = first.Reads;
+        var secondReads = second.Reads;
+        first.Store("Revised first email error");
+        RaiseInBackground(first, nameof(ValidationLifetimeModel.Email));
+        Pump();
+        Require(firstTarget.Text == "Revised first email error" && first.Reads - firstReads == 1,
+            "The changed email binding must read the new error once.");
+        Require(secondTarget.Text == "Second email error" && second.Reads == secondReads,
+            "A validation event reread a different target that shares the binding.");
+        Require(Equals(firstTarget.Tag, "First other error") && otherReads == 0,
+            "A validation event reread a different binding on the same element.");
+
+        firstReads = first.Reads;
+        first.StoreOther("Revised first other error");
+        RaiseInBackground(first, nameof(ValidationLifetimeModel.Other));
+        Pump();
+        Require(Equals(firstTarget.Tag, "Revised first other error") && otherReads == 1 &&
+                first.Reads == firstReads && second.Reads == secondReads,
+            "The second binding must refresh without rereading either email binding.");
+
+        first.Store("Explicit first email read");
+        firstBinding.UpdateTarget();
+        Require(firstTarget.Text == "Explicit first email read" && first.Reads - firstReads == 1 &&
+                otherReads == 1 && second.Reads == secondReads,
+            "UpdateTarget must still reread only its own binding after another binding has published a refresh.");
+
+        BindingOperations.ClearBinding(firstTarget, TextBlock.TextProperty);
+        first.Store("Email read on reattach");
+        var reattached = (MultiBindingExpression)BindingOperations.SetBinding(firstTarget, TextBlock.TextProperty, shared);
+        Pump();
+        Require(reattached.Status == BindingStatus.Active && firstTarget.Text == "Email read on reattach",
+            "Attaching the email binding must read its value even when the target holds another binding's refresh.");
+
+        var retired = ClearSharedBindingAndAbandonSource(secondTarget, shared);
+        for (var attempt = 0; attempt < 8 && retired.IsAlive; attempt++)
+        {
+            Pump();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+        Require(!retired.IsAlive, "The live target retained the cleared binding's retired source after processing a queued refresh.");
+        GC.KeepAlive(firstTarget);
+        GC.KeepAlive(secondTarget);
+        GC.KeepAlive(view);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference ClearSharedBindingAndAbandonSource(TextBlock target, MultiBinding shared)
+    {
+        BindingOperations.ClearBinding(target, TextBlock.TextProperty);
+        var source = new ValidationLifetimeModel();
+        source.Store("Temporary error");
+        target.DataContext = source;
+        BindingOperations.SetBinding(target, TextBlock.TextProperty, shared);
+        Pump();
+        Require(target.Text == "Temporary error", "The retired source must be read by the shared binding first.");
+        source.Store("Published error");
+        source.Raise(nameof(ValidationLifetimeModel.Email));
+        Pump();
+        Require(target.Text == "Published error", "The retired source must leave a published refresh on the target.");
+        source.Raise(nameof(ValidationLifetimeModel.Email));
+        BindingOperations.ClearBinding(target, TextBlock.TextProperty);
+        target.ClearValue(FrameworkElement.DataContextProperty);
+        return new WeakReference(source);
     }
 
     private static void VerifyReentrantBroadcasts()

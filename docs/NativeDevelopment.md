@@ -393,6 +393,10 @@ running process against that architecture. The resulting `result.json`
 records the package SHA-256, SDK version, and the single-file runtime
 identifier when that check runs.
 
+To see the files the compiler produced for your views, build with
+`-p:TypedXamlEmitGeneratedFiles=true`. The Native build prints the path of each
+authored page beside its prepared XAML and lists the generated C# files.
+
 For changes to the compiler or test harness, see the
 [generated file protocol](NativePublication.md) and
 [sample regression conventions](regression-infra.md).

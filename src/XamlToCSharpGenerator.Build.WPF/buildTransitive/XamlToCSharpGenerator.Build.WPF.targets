@@ -29,9 +29,8 @@
     <TypedXamlTargetLanguage Condition="'$(TypedXamlTargetLanguage)' == ''">CSharp</TypedXamlTargetLanguage>
 
     <!--
-      Set TypedXamlEmitGeneratedFiles=true to write WXSG-generated .cs files to disk under
-      obj/{config}/{tfm}/generated/ so they can be inspected after compilation.
-      Equivalent to setting EmitCompilerGeneratedFiles=true but scoped to WXSG projects.
+      Enables Roslyn compiler-generated files for this project. Native also lists
+      the prepared XAML and generated binding C# paths in the build output.
     -->
     <TypedXamlEmitGeneratedFiles Condition="'$(TypedXamlEmitGeneratedFiles)' == ''">false</TypedXamlEmitGeneratedFiles>
 

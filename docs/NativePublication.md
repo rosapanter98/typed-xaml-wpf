@@ -62,7 +62,17 @@ settings or deselecting the last typed page updates the publication.
 
 ### Inspect the output of a normal build
 
-Open the publication under the consuming project's `IntermediateOutputPath`.
+Use this command in a project that references the development package.
+
+~~~powershell
+dotnet build -p:TypedXamlEmitGeneratedFiles=true
+~~~
+
+The build output lists each selected XAML page beside its prepared file, followed
+by the generated C# paths. These paths also work when the build reuses its
+previous output. In a multi-target project, the framework appears on each line.
+
+For an earlier package, open the publication under the consuming project's `IntermediateOutputPath`.
 For example, a Debug `net8.0-windows` build normally uses
 `obj/Debug/net8.0-windows/wxsg/`. In the newest complete publication, find
 the `Page` whose `OriginalPath` names your XAML file. Its `Path` points to
@@ -99,9 +109,8 @@ SourceGen supplies its generated C# to Roslyn. Set `EmitCompilerGeneratedFiles`
 to `true` to write that output to disk. For an enabled Typed XAML project,
 `TypedXamlEmitGeneratedFiles=true` enables the same Roslyn setting and defaults
 `CompilerGeneratedFilesOutputPath` to `$(IntermediateOutputPath)generated`
-when no path is configured. This setting controls Roslyn output. A normal
-Native build writes its prepared XAML and binding C# through publication
-regardless of that setting. Native design-time declarations support IntelliSense
+when no path is configured. A normal Native build writes its prepared XAML
+and binding C# through publication regardless of that setting. Native design-time declarations support IntelliSense
 and are outside the normal publication.
 
 ### Read a generated binding

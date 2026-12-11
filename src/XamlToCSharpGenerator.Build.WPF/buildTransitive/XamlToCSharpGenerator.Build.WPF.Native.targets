@@ -367,6 +367,10 @@
       <Output TaskParameter="ResolvedCompilerAssembly" PropertyName="_WxsgNativeResolvedCompilerAssembly" />
       <Output TaskParameter="ResolvedDotNetHost" PropertyName="_WxsgNativeResolvedDotNetHost" />
     </XamlToCSharpGenerator.Build.Tasks.WxsgPrepareNativeXaml>
+    <Message Condition="'$(TypedXamlEmitGeneratedFiles)' == 'true' and '@(_WxsgNativePrepared)' != ''"
+             Importance="high" Text="Typed XAML ($(TargetFramework)) prepared %(_WxsgNativePrepared.WxsgOriginalPath) -> %(_WxsgNativePrepared.FullPath)" />
+    <Message Condition="'$(TypedXamlEmitGeneratedFiles)' == 'true' and '@(_WxsgNativeBindingCode)' != ''"
+             Importance="high" Text="Typed XAML ($(TargetFramework)) generated C# -> %(_WxsgNativeBindingCode.FullPath)" />
     <ItemGroup>
       <Page Remove="@(_WxsgNativeSelectedPage);@(_WxsgNativeSelectedResourceDictionary)" />
       <ApplicationDefinition Remove="@(_WxsgNativeSelectedApplication)" />

@@ -412,6 +412,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 throw new InvalidOperationException("Native output does not match a selected original Page.");
             var item = new TaskItem(CheckedOutput(entry.GetAttribute("Path"), nativeRoot));
             input.CopyMetadataTo(item);
+            item.SetMetadata("WxsgOriginalPath", original);
             item.SetMetadata("TargetPath", input.GetMetadata("WxsgOriginalTargetPath"));
             item.SetMetadata("Link", input.GetMetadata("WxsgPhysicalTargetPath"));
             item.SetMetadata("SourceItemGroup", input.GetMetadata("SourceItemGroup"));

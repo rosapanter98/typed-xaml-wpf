@@ -135,6 +135,35 @@ internal static class Program
         Require(typedFix is { SuggestedMember: "Name" } && typedFix.TryApply(typedXaml, out var repaired) &&
             repaired == typedXaml.Replace("Path=Naem", "Path=Name"),
             "The editor did not offer the Native compiler's exact binding correction.");
+        var vendorConfig = CreateConfig(path, itemGroup: "VendorOwned", migrationSidecar: "TypedXamlMigrationPage")
+            .Replace("AdditionalFiles.TargetPath = Editor.xaml", "AdditionalFiles.TargetPath = Vendor/Analyzer.input")
+            .Replace("_TypedXamlMigrationContext.TargetPath = Editor.xaml", "_TypedXamlMigrationContext.TargetPath = Linked/CustomerView.xaml");
+        var vendorProject = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(vendorConfig)).GetProject(projectId)!;
+        var vendorConversion = await XamlBindingQuickFixProvider.FindProjectFixAsync(vendorProject, path, EditorXaml,
+            editorSelection, token).ConfigureAwait(false);
+        Require(vendorConversion is not null && vendorConversion.TryApply(EditorXaml, out var vendorEdit) && vendorEdit == expected,
+            "A linked WPF page already owned by another analyzer lost its stock binding conversion.");
+        var vendorTypo = await XamlBindingQuickFixProvider.FindProjectFixAsync(vendorProject, path, typedXaml,
+            typedSelection, token).ConfigureAwait(false);
+        Require(vendorTypo is { SuggestedMember: "Name" } && vendorTypo.TryApply(typedXaml, out var vendorRepair) &&
+            vendorRepair == typedXaml.Replace("Path=Naem", "Path=Name"),
+            "The first typed marker in an analyzer-owned page lost its binding correction.");
+        await RequireUnavailable(solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "VendorOwned"))), path, "vendor file without WPF participation").ConfigureAwait(false);
+        await RequireUnavailable(solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(vendorConfig.Replace(
+            "_TypedXamlMigrationContext.TargetPath = Linked/CustomerView.xaml", "_TypedXamlMigrationContext.TargetPath ="))),
+            path, "migration sidecar missing its own logical path").ConfigureAwait(false);
+
+        var dictionaryContext = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "VendorOwned", migrationSidecar: "TypedXamlMigrationResourceDictionary")));
+        await RequireUnavailable(dictionaryContext, path, "classless dictionary role").ConfigureAwait(false);
+        var selectedPage = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", migrationSidecar: "TypedXamlMigrationResourceDictionary")))
+            .GetProject(projectId)!;
+        Require(await XamlBindingQuickFixProvider.FindProjectFixAsync(selectedPage, path, typedXaml,
+                typedSelection, token).ConfigureAwait(false) is { SuggestedMember: "Name" },
+            "A migration role shadowed an explicitly selected Native page.");
+
         var partialXaml = typedXaml.Replace("Path=Naem", "Path=Stoc");
         var partialSelection = new TextSpan(partialXaml.IndexOf("Stoc", StringComparison.Ordinal) + "Stoc".Length, 0);
         var completion = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { typedContext },
@@ -292,9 +321,14 @@ internal static class Program
         var typedTargets = bothTargets.WithAnalyzerConfigDocumentText(firstConfigId,
                 SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage", targetFramework: "net48", targetFrameworks: frameworks)))
             .WithAnalyzerConfigDocumentText(secondConfigId,
-                SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage", targetFramework: "net481", targetFrameworks: frameworks)));
+                SourceText.From(CreateConfig(path, itemGroup: "VendorOwned", migrationSidecar: "TypedXamlMigrationPage",
+                    targetFramework: "net481", targetFrameworks: frameworks)));
         Require(await FindAgreedTypedAsync(typedTargets).ConfigureAwait(false) is { SuggestedMember: "Name" },
             "The complete target framework set did not offer the same typed binding correction.");
+        var optedOutTarget = typedTargets.WithAnalyzerConfigDocumentText(secondConfigId,
+            SourceText.From(CreateConfig(path, itemGroup: "VendorOwned", targetFramework: "net481", targetFrameworks: frameworks)));
+        Require(await FindAgreedTypedAsync(optedOutTarget).ConfigureAwait(false) is null,
+            "A linked file opted out by one target framework received a typed correction.");
         var differingTargets = typedTargets.WithDocumentText(secondSourceId, SourceText.From(ModelSource.Replace(" Name ", " Neam ")));
         Require(await XamlBindingQuickFixProvider.FindProjectFixAsync(differingTargets.GetProject(secondProjectId)!,
                     path, typedXaml, typedSelection, CancellationToken.None).ConfigureAwait(false) is { SuggestedMember: "Neam" },

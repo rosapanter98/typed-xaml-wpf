@@ -119,35 +119,15 @@ internal static class WpfNativeDesignTimeSupport
             try
             {
                 var metadata = provider.GetOptions(file);
-                metadata.TryGetValue("build_metadata.AdditionalFiles.SourceItemGroup", out var group);
-                var application = string.Equals(group, "WxsgNativeApplicationDefinition", StringComparison.OrdinalIgnoreCase);
-                var dictionary = string.Equals(group, "WxsgNativeResourceDictionary", StringComparison.OrdinalIgnoreCase);
-                var selected = application || dictionary || string.Equals(group, "WxsgNativePage", StringComparison.OrdinalIgnoreCase);
-                var useMigrationSidecar = false;
-                if (discovery is not null && !selected &&
-                    metadata.TryGetValue("build_metadata._TypedXamlMigrationContext.SourceItemGroup", out var migrationGroup) && !string.IsNullOrWhiteSpace(migrationGroup))
-                {
-                    group = migrationGroup;
-                    useMigrationSidecar = true;
-                }
-                var migrationApplication = discovery is not null &&
-                    string.Equals(group, "TypedXamlMigrationApplicationDefinition", StringComparison.OrdinalIgnoreCase);
-                var migration = migrationApplication || discovery is not null &&
-                    (string.Equals(group, "TypedXamlMigrationPage", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(group, "TypedXamlMigrationResourceDictionary", StringComparison.OrdinalIgnoreCase));
-                var automatic = migration || discovery is not null && selected &&
+                var item = WpfNativeDesignTimeItem.Read(metadata, includeMigration: discovery is not null);
+                var selected = item?.Selected == true;
+                var application = item?.Application == true;
+                var dictionary = item is { Selected: true, Dictionary: true };
+                var automatic = item is not null && discovery is not null && (!selected ||
                     metadata.TryGetValue("build_metadata.AdditionalFiles.TypedXamlAutomaticSelection", out var automaticSelection) &&
-                    bool.TryParse(automaticSelection, out var runDiscovery) && runDiscovery;
-                application |= migrationApplication;
-                string? target;
-                if (selected || migration)
-                {
-                    var key = useMigrationSidecar
-                        ? "build_metadata._TypedXamlMigrationContext.TargetPath"
-                        : "build_metadata.AdditionalFiles.TargetPath";
-                    metadata.TryGetValue(key, out target);
-                }
-                else
+                    bool.TryParse(automaticSelection, out var runDiscovery) && runDiscovery);
+                var target = item?.TargetPath;
+                if (item is null)
                 {
                     if (!includeResourceContext ||
                         !metadata.TryGetValue("build_metadata._TypedXamlResourceContext.TargetPath", out target) ||

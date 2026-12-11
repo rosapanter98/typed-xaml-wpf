@@ -24,6 +24,7 @@ using XamlToCSharpGenerator.Compiler;
 using XamlToCSharpGenerator.Core.Configuration;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.WPF.Binding;
+using XamlToCSharpGenerator.Generator.WPF;
 using XamlToCSharpGenerator.WPF.Framework;
 
 namespace TypedXaml.Wpf.VisualStudio;
@@ -136,17 +137,9 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var matchingFiles = options.AdditionalFiles.Where(file => PathsEqual(file.Path, path)).ToArray();
         if (matchingFiles.Length != 1) return null;
         var metadata = provider.GetOptions(matchingFiles[0]);
-        if (!metadata.TryGetValue("build_metadata.AdditionalFiles.SourceItemGroup", out var itemGroup) ||
-            !metadata.TryGetValue("build_metadata.AdditionalFiles.TargetPath", out var targetPath) ||
-            string.IsNullOrWhiteSpace(targetPath))
-            return null;
-        var sourceItemGroup = itemGroup switch
-        {
-            "WxsgNativePage" or "TypedXamlMigrationPage" => "Page",
-            "WxsgNativeApplicationDefinition" or "TypedXamlMigrationApplicationDefinition" => "ApplicationDefinition",
-            _ => null
-        };
-        if (sourceItemGroup is null) return null;
+        var item = WpfNativeDesignTimeItem.Read(metadata, includeMigration: true);
+        // Migration and binding repair both require a class-backed document.
+        if (item is not { Dictionary: false } page || string.IsNullOrWhiteSpace(page.TargetPath)) return null;
 
         var compilation = await project.GetCompilationAsync(token).ConfigureAwait(false);
         if (compilation is null) return null;
@@ -154,7 +147,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
             options.AdditionalFiles, WpfFrameworkProfile.Instance, out var issues, token);
         if (issues.Any(issue => issue.Severity == XamlSourceGenConfigurationIssueSeverity.Error))
             return null;
-        var input = new XamlFileInput(path, targetPath!, sourceItemGroup, text);
+        var input = new XamlFileInput(path, page.TargetPath!, page.Application ? "ApplicationDefinition" : "Page", text);
         return WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, token) ??
             WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions, token);
     }

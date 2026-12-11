@@ -228,6 +228,11 @@ On Visual Studio 2026 18.12 with development package `0.2.1-alpha.135`, the
 editor underlined `Nmae` in `{tx:Bind Nmae}` before the file was saved. One
 undo restored the stock binding and cleared the error.
 
+The development extension also recognizes a linked WPF page when another
+analyzer includes the same file as an `AdditionalFile`. On Visual Studio
+18.12, the editor could repair the unsaved typo or convert a stock binding
+on that page. Each action could be undone in one step.
+
 To let eligible typed bindings display an existing design model, set
 `tx:Scope.PreviewBindings="True"` on the root of a Native view. Use a design
 model whose getters are safe to evaluate in the Designer.

@@ -174,19 +174,27 @@ try {
         $candidate.Count -ne 1 -or $candidate[0].Filename -cne 'Eligible' -or
         $candidate[0].TargetPath.Replace('\','/') -cne 'Views/Eligible.xaml' -or $external.Count -ne 1 -or
         $external[0].VendorMetadata -cne 'preserved' -or $external[0].SourceItemGroup -or
+        $external[0].TargetPath -cne 'Vendor/AnalyzerInput.data' -or
         $additional.Count -ne 4 -or
         @($metadata.Items._TypedXamlMigrationContext | Where-Object {
-            $_.Filename -ceq 'AnalyzerInput' -and $_.SourceItemGroup -ceq 'TypedXamlMigrationPage'
+            $_.Filename -ceq 'AnalyzerInput' -and $_.SourceItemGroup -ceq 'TypedXamlMigrationPage' -and
+            $_.TargetPath.Replace('\','/') -ceq 'Views/LinkedAnalyzerInput.xaml'
         }).Count -ne 1) {
         throw 'The design-time target changed stock Page membership, ignored opt-outs, or replaced analyzer metadata.'
     }
     $configPath = $metadata.Properties.GeneratedMSBuildEditorConfigFile
     if (![IO.Path]::IsPathFullyQualified($configPath)) { $configPath = Join-Path $fixture $configPath }
     $config = Get-Content -LiteralPath $configPath -Raw
+    $vendorHeader = '[' + $external[0].FullPath.Replace('\','/') + ']'
+    $vendorSections = [regex]::Matches($config, '(?ms)^' + [regex]::Escape($vendorHeader) + '\r?\n(?<body>.*?)(?=^\[|\z)')
+    if ($vendorSections.Count -ne 1) { throw "Expected one editorconfig section for $vendorHeader." }
+    $vendorLines = $vendorSections[0].Groups['body'].Value -split '\r?\n'
     if ($config -notmatch '(?m)^build_property\.TypedXamlDesignTimeTargetFramework = net8\.0-windows\s*$' -or
         $config -notmatch '(?m)^build_property\.TypedXamlDesignTimeTargetFrameworks = net8\.0-windows,net10\.0-windows\s*$' -or
-        $config -notmatch '(?m)^build_metadata\._TypedXamlMigrationContext\.SourceItemGroup = TypedXamlMigrationPage\s*$') {
-        throw 'The real design-time editorconfig did not preserve the full target framework list.'
+        $vendorLines -cnotcontains 'build_metadata.AdditionalFiles.TargetPath = Vendor/AnalyzerInput.data' -or
+        $vendorLines -cnotcontains 'build_metadata._TypedXamlMigrationContext.SourceItemGroup = TypedXamlMigrationPage' -or
+        $vendorLines -cnotcontains 'build_metadata._TypedXamlMigrationContext.TargetPath = Views/LinkedAnalyzerInput.xaml') {
+        throw 'The design-time editorconfig lost a target framework or linked Page metadata.'
     }
 
     $eligiblePath = Join-Path $fixture 'Eligible.xaml'

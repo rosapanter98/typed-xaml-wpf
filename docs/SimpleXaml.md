@@ -503,6 +503,12 @@ on the runtime object, where a derived type can hide a property with a different
 collection. Use `{tx:Bind}` when the declared path is the intended source, or
 declare the row type if every runtime collection supplies that type.
 
+For a tree or menu's inline `HierarchicalDataTemplate`, declare the type of
+the header with `x:DataType` or WPF `DataType="{x:Type ...}"`. WPF can reuse
+the header template for descendants, and a container style can replace
+`Header` even when children have a separate template. Use a shared interface
+if every header implements it, or give each template its own row type.
+
 In development builds, a sealed `DependencyObject` can expose its rows through
 a registered dependency property. For example, if `Picker.Rows` is registered as
 `ObservableCollection<CheckoutRow>`, `ItemsSource="{tx:Bind Rows}"` supplies

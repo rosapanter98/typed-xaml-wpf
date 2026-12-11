@@ -3,12 +3,15 @@
 ## Unreleased
 
 - Inline `DataGrid.RowDetailsTemplate` bindings can use the stock grid's inferred
-  row type. A template with its own declared data type keeps that scope.
+  row type. For hierarchical templates in trees and menus, declare the header
+  type. WPF can reuse the template for children with a different type.
 - With automatic page selection, editor diagnostics follow unsaved XAML edits.
   Adding the first typed binding to a stock page can now flag a misspelled path
   before you save it.
-- Native checks public constants passed through `{x:Static}` to typed commands.
-  An incompatible constant now reports `TX0225` at build time.
+- Native checks public constants and enum members passed to typed commands through
+  an `x:Static` attribute or property element. An incompatible value reports `TX0225`.
+- The optional resource-key audit recognizes public string constants from the
+  current project. It catches duplicate keys spelled literally and through `x:Static`.
 - Native defers a typed resource lookup to WPF when a merged dictionary can
   replace the entry in code. Known entries in closer dictionaries still receive
   compile-time type checks. Ignored design markup in a nested dictionary no longer

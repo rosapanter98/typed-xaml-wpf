@@ -26,14 +26,21 @@ internal static class WpfExpressionBinding
         INamedTypeSymbol templateParentType, out string expression, INamedTypeSymbol? targetOwner = null, string? targetProperty = null) =>
         TryBind(assignment, targetType, context, out expression, targetOwner, targetProperty, templateParentType: templateParentType);
 
+    internal static bool TryBindDeclarativeTrigger(XamlPropertyAssignment assignment, BindingContext context,
+        string code, out string expression) =>
+        TryBind(assignment, context.Compilation.GetSpecialType(SpecialType.System_Boolean), context.WithoutElementNames(),
+            out expression, declarativeTriggerCode: code);
+
     public static bool TryBind(XamlPropertyAssignment assignment, ITypeSymbol targetType, BindingContext context, out string expression,
         INamedTypeSymbol? targetOwner = null, string? targetProperty = null, ITypeSymbol? provenTargetType = null,
         Action<WpfCompiledBinding.BoundValueType>? captureBoxedResult = null, bool eventGuard = false,
-        INamedTypeSymbol? templateParentType = null)
+        INamedTypeSymbol? templateParentType = null, string? declarativeTriggerCode = null)
     {
         expression = string.Empty;
         var templateParent = templateParentType is not null;
-        var options = templateParent
+        var declarativeTrigger = declarativeTriggerCode is not null;
+        var guard = eventGuard || declarativeTrigger;
+        var options = declarativeTrigger ? null : templateParent
             ? WpfExpressionOptions.ParseTemplateParent(assignment.Value, context)
             : WpfExpressionOptions.Parse(assignment.Value, context);
         if (templateParentType is not null)
@@ -44,13 +51,14 @@ internal static class WpfExpressionBinding
         ITypeSymbol? literalTargetType = null;
         string code;
         bool explicitExpression;
-        if (options is not null)
+        if (declarativeTrigger || options is not null)
         {
             var failure = context.Compilation.Language != LanguageNames.CSharp ||
                 !context.Document.IsClassBacked && context.NativeTemplateFactoryOwner is null
                 ? "Explicit expressions require a C# binding factory."
-                : !context.CSharpExpressionsEnabled ? "Reactive expressions are disabled for this project." : options.Error;
-            if (failure is null && (options.Fallback is not null || options.TargetNullValue is not null))
+                : !context.CSharpExpressionsEnabled ? "Reactive expressions are disabled for this project." : options?.Error;
+            if (failure is null && options is not null &&
+                (options.Fallback is not null || options.TargetNullValue is not null))
             {
                 literalTargetType = provenTargetType ?? (targetOwner is not null && targetProperty is not null
                     ? WpfBindingLiteral.ResolveTargetType(targetOwner, targetProperty, context) : null);
@@ -63,7 +71,7 @@ internal static class WpfExpressionBinding
                 expression = "new global::System.Windows.Data.Binding()";
                 return true;
             }
-            code = CSharpExpressionTextSemantics.NormalizeExpressionCode(options.Code);
+            code = CSharpExpressionTextSemantics.NormalizeExpressionCode(declarativeTriggerCode ?? options!.Code);
             explicitExpression = true;
         }
         else if (!TryGetExpressionCode(assignment.Value, context, out code, out explicitExpression)) return false;
@@ -111,8 +119,10 @@ internal static class WpfExpressionBinding
             }
             if (explicitExpression || context.MissingTypeReason == MissingDataTypeReason.ScopeBoundary && hasModelReference)
             {
-                Report(context, assignment, "This scope requires an explicit x:DataType for reactive expressions; " +
-                    "use a normal Binding for a dynamic DataContext or a qualified markup extension name.");
+                Report(context, assignment, declarativeTrigger
+                    ? "A tx:Trigger When condition requires a declared DataContext type."
+                    : "This scope requires an explicit x:DataType for reactive expressions; " +
+                      "use a normal Binding for a dynamic DataContext or a qualified markup extension name.");
                 expression = "new global::System.Windows.Data.Binding()";
                 return true;
             }
@@ -148,12 +158,12 @@ internal static class WpfExpressionBinding
         {
             var diagnostic = Report(context, assignment.Line, assignment.Column, rewriter.Error);
             if (context.RecordAttributeValueSpan is { } record && rewriter.MissingModelMember is { } member &&
-                FindMemberInMarkup(assignment.Value, code, member, context, templateParent) is { } span)
+                FindMemberInMarkup(assignment.Value, code, member, context, templateParent, declarativeTrigger) is { } span)
                 record(diagnostic, assignment, span);
             expression = "new global::System.Windows.Data.Binding()";
             return true;
         }
-        if (!eventGuard && !rewriter.HasModelProperty && rewriter.Elements.Count == 0)
+        if (!guard && !rewriter.HasModelProperty && rewriter.Elements.Count == 0)
         {
             if (options is null) return false;
             Report(context, assignment, templateParent
@@ -208,6 +218,12 @@ internal static class WpfExpressionBinding
         var resultSyntax = ((CastExpressionSyntax)validationTree.GetRoot().DescendantNodes()
             .OfType<ArrowExpressionClauseSyntax>().Single().Expression).Expression;
         var resultType = semanticModel.GetTypeInfo(resultSyntax).Type;
+        if (declarativeTrigger && resultType?.SpecialType != SpecialType.System_Boolean)
+        {
+            Report(context, assignment, "A tx:Trigger When condition must evaluate to Boolean.");
+            expression = "new global::System.Windows.Data.Binding()";
+            return true;
+        }
         if (visibilityWhenFalse is not null)
         {
             var conditional = resultSyntax.DescendantNodesAndSelf().OfType<ConditionalExpressionSyntax>().First();
@@ -341,7 +357,7 @@ internal static class WpfExpressionBinding
 
         var evaluate = new StringBuilder().AppendLine("{");
         var rootBindings = new List<string>();
-        if (rewriter.HasModelProperty || eventGuard)
+        if (rewriter.HasModelProperty || guard)
         {
             var source = templateParent ? " { " + WpfExpressionPaths.TemplateParentSource + " }" : "";
             AddRoot("new global::System.Windows.Data.Binding(\".\")" + source, modelName, "__context",
@@ -372,7 +388,7 @@ internal static class WpfExpressionBinding
         }
         var observers = string.Join(", ", observerBindings);
         expression = "new global::System.Windows.Data.MultiBinding { Mode = global::System.Windows.Data.BindingMode.OneWay, " +
-            (eventGuard ? "FallbackValue = false, " :
+            (guard ? "FallbackValue = false, " :
                 options?.Fallback is { } fallback ? "FallbackValue = " + fallback.Expression + ", " : string.Empty) +
             (options?.TargetNullValue is { } targetNull ? "TargetNullValue = " + targetNull.Expression + ", " : string.Empty) +
             (options?.StringFormatExpression is { } format ? "StringFormat = " + format + ", " : string.Empty) +
@@ -542,7 +558,7 @@ internal static class WpfExpressionBinding
     }
 
     private static TextSpan? FindMemberInMarkup(string value, string code, SyntaxToken member, BindingContext context,
-        bool templateParent)
+        bool templateParent, bool declarativeTrigger)
     {
         // Mark the same occurrence in the markup and parse it again to prove the exact
         // token position after quote removal, escape decoding and expression normalization.
@@ -561,7 +577,11 @@ internal static class WpfExpressionBinding
             WpfExpressionOptions.Parse(marked, context);
         if (markedOptions is { Error: null } options)
             markedCode = CSharpExpressionTextSemantics.NormalizeExpressionCode(options.Code);
-        else if (!TryGetExpressionCode(marked, context, out markedCode, out _)) return null;
+        else if (!TryGetExpressionCode(marked, context, out markedCode, out _))
+        {
+            if (!declarativeTrigger) return null;
+            markedCode = CSharpExpressionTextSemantics.NormalizeExpressionCode(marked.Trim());
+        }
         return markedCode == code.Insert(member.Span.End, marker) ? new TextSpan(rawIndex, token.Length) : null;
     }
 

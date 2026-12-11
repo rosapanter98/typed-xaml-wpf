@@ -1,0 +1,72 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:tx="urn:typed-xaml"
+                    xmlns:local="clr-namespace:Wxsg.NativePackageSmoke">
+  <SolidColorBrush x:Key="RoadmapTriggerIdleBrush" Color="SlateGray" />
+  <SolidColorBrush x:Key="RoadmapTriggerActiveBrush" Color="Teal" />
+
+  <Style x:Key="RoadmapDeclarativeTriggerStyle" TargetType="Border" tx:Scope.DataType="local:RoadmapTriggerState">
+    <Setter Property="Background" Value="{StaticResource RoadmapTriggerIdleBrush}" />
+    <Setter Property="Tag" Value="idle" />
+    <Style.Triggers>
+      <tx:Trigger When="IsSelected &amp;&amp; !IsBusy">
+        <Setter Property="Background" Value="{tx:Resource RoadmapTriggerActiveBrush}" />
+        <Setter Property="Tag" Value="active" />
+      </tx:Trigger>
+      <tx:Trigger When="{= IsSelected &amp;&amp; IsBusy}">
+        <Setter Property="Tag" Value="busy" />
+      </tx:Trigger>
+      <tx:Trigger When="IsSelected &amp;&amp; IsPriority">
+        <Setter Property="Tag" Value="priority" />
+      </tx:Trigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style x:Key="RoadmapStockTriggerStyle" TargetType="Border">
+    <Setter Property="Background" Value="{StaticResource RoadmapTriggerIdleBrush}" />
+    <Setter Property="Tag" Value="idle" />
+    <Style.Triggers>
+      <MultiDataTrigger>
+        <MultiDataTrigger.Conditions>
+          <Condition Binding="{Binding IsSelected}" Value="True" />
+          <Condition Binding="{Binding IsBusy}" Value="False" />
+        </MultiDataTrigger.Conditions>
+        <Setter Property="Background" Value="{StaticResource RoadmapTriggerActiveBrush}" />
+        <Setter Property="Tag" Value="active" />
+      </MultiDataTrigger>
+      <MultiDataTrigger>
+        <MultiDataTrigger.Conditions>
+          <Condition Binding="{Binding IsSelected}" Value="True" />
+          <Condition Binding="{Binding IsBusy}" Value="True" />
+        </MultiDataTrigger.Conditions>
+        <Setter Property="Tag" Value="busy" />
+      </MultiDataTrigger>
+      <MultiDataTrigger>
+        <MultiDataTrigger.Conditions>
+          <Condition Binding="{Binding IsSelected}" Value="True" />
+          <Condition Binding="{Binding IsPriority}" Value="True" />
+        </MultiDataTrigger.Conditions>
+        <Setter Property="Tag" Value="priority" />
+      </MultiDataTrigger>
+    </Style.Triggers>
+  </Style>
+
+  <DataTemplate x:Key="RoadmapDeclarativeDataTemplate" DataType="{x:Type local:RoadmapTriggerState}">
+    <Border x:Name="DataBorder" Tag="idle" />
+    <DataTemplate.Triggers>
+      <tx:Trigger When="IsSelected &amp;&amp; !IsBusy">
+        <Setter TargetName="DataBorder" Property="Tag" Value="active" />
+      </tx:Trigger>
+    </DataTemplate.Triggers>
+  </DataTemplate>
+
+  <ControlTemplate x:Key="RoadmapDeclarativeControlTemplate" TargetType="ContentControl"
+                   tx:Scope.DataType="local:RoadmapTriggerState">
+    <Border x:Name="ControlBorder" Tag="idle" />
+    <ControlTemplate.Triggers>
+      <tx:Trigger When="IsSelected &amp;&amp; !IsBusy">
+        <Setter TargetName="ControlBorder" Property="Tag" Value="active" />
+      </tx:Trigger>
+    </ControlTemplate.Triggers>
+  </ControlTemplate>
+</ResourceDictionary>

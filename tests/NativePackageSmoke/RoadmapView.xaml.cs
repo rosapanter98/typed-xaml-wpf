@@ -106,6 +106,7 @@ internal static partial class Program
 
         VerifyOwningControl();
         RunTypedTemplateBindings(view);
+        RunDeclarativeTriggers(view);
 
         void VerifyOwningControl()
         {

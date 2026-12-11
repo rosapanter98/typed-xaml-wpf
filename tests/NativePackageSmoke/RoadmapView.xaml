@@ -9,6 +9,7 @@
     <ResourceDictionary>
       <ResourceDictionary.MergedDictionaries>
         <ResourceDictionary Source="RoadmapTemplates.xaml" />
+        <ResourceDictionary Source="RoadmapTriggers.xaml" />
       </ResourceDictionary.MergedDictionaries>
       <BooleanToVisibilityConverter x:Key="BooleanVisibility" />
       <local:RoadmapDistanceConverter x:Key="Distance" />

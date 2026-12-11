@@ -1089,6 +1089,31 @@ Runtime traces identify the authored XAML attribute when a generated CLR
 getter or expression evaluator fails. Stock WPF paths use WPF's own binding
 diagnostics. [Runtime binding traces](Diagnostics.md#runtime-binding-traces)
 
+### Apply setters with a typed trigger
+
+Use `tx:Trigger` to put a checked Boolean condition directly above the
+setters it controls.
+
+~~~xml
+<Style TargetType="Border" tx:Scope.DataType="vm:CheckoutViewModel">
+    <Style.Triggers>
+        <tx:Trigger When="HasSelection &amp;&amp; !IsBusy">
+            <Setter Property="BorderThickness" Value="2" />
+            <Setter Property="BorderBrush" Value="{tx:Resource AccentBrush}" />
+        </tx:Trigger>
+    </Style.Triggers>
+</Style>
+~~~
+
+The condition reads the style or template's typed data context. Native
+lowers it to a WPF data trigger that matches `True`, so WPF controls
+setter precedence and restores the underlying values when the condition clears.
+Declare `AccentBrush` in a resource dictionary in scope.
+
+Use the same form in `DataTemplate.Triggers` and `ControlTemplate.Triggers`.
+The Native build also accepts `When="{= HasSelection &amp;&amp; !IsBusy}"`
+as shorthand. The plain `When` attribute works with the stock editor schema.
+
 ### Bind to the current control or its template owner
 
 ~~~xml

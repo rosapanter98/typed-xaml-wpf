@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native `tx:Trigger` checks a Boolean condition in a style or template and
+  applies its setters through an ordinary WPF data trigger.
+
 - Native `tx:TemplateBind` checks bindings against a control template's target
   type. It supports nested paths, converters, two-way edits, and read-only
   expressions.

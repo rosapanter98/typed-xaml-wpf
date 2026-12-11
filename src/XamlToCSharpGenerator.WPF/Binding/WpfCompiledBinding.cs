@@ -82,7 +82,7 @@ internal static class WpfCompiledBinding
             // ClipboardContentBinding is independent of a column's display and sort path.
             return TryBindCore(assignment, columnType!, "ClipboardContentBinding", false, columnType, context,
                 requiresDependencyPropertyTarget: false, allowTwoWay: true, out expression, out _, out bindingKind,
-                columnUse: ColumnUse.Clipboard);
+                columnUse: ColumnUse.Clipboard, allowDeferredPathCorrection: true);
         }
 
         if (WpfDataGridRowType.IsHyperlinkContentBindingProperty(assignment.PropertyName, assignment.XmlNamespace,
@@ -91,7 +91,7 @@ internal static class WpfCompiledBinding
             // WPF uses the label only for display. Sort and the URI editor use Binding.
             return TryBindCore(assignment, columnType!, "ContentBinding", false, columnType, context,
                 requiresDependencyPropertyTarget: false, allowTwoWay: true, out expression, out _, out bindingKind,
-                columnUse: ColumnUse.HyperlinkLabel);
+                columnUse: ColumnUse.HyperlinkLabel, allowDeferredPathCorrection: true);
         }
 
         var bindingMember = WpfDataGridRowType.GetPrimaryBindingMember(assignment.PropertyName, assignment.XmlNamespace,
@@ -101,7 +101,7 @@ internal static class WpfCompiledBinding
         // WPF stores this BindingBase and applies it to each generated cell.
         if (!TryBindCore(assignment, columnType!, bindingMember,
                 false, columnType, context, requiresDependencyPropertyTarget: false, allowTwoWay: true,
-                out expression, out sortPath, out bindingKind, columnUse: ColumnUse.Primary))
+                out expression, out sortPath, out bindingKind, columnUse: ColumnUse.Primary, allowDeferredPathCorrection: true))
             return false;
 
         // WPF sorts by the effective binding. A subclass can supply a virtual binding at runtime.

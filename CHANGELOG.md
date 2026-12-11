@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Visual Studio Quick Action can fix misspelled row properties in typed
+  DataGrid column bindings, clipboard bindings, and hyperlink labels.
 - Computed `CommandParameter` values are checked against typed commands. For
   example, passing a Boolean expression to `IRelayCommand<int>` reports `TX0225`.
 - Automatic migration keeps stock display bindings when a derived view model

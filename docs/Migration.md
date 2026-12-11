@@ -198,7 +198,10 @@ The action changes just the misspelled identifier. If the compiler cannot
 verify a unique repair, use the diagnostic to inspect the path manually.
 The development extension also offers this repair in typed data templates in
 classless resource dictionaries. Place the caret on the underlined member in
-the dictionary itself.
+the dictionary itself. In a `DataGridTextColumn`, the action checks the row
+that supplies the cell. For example, if the grid's rows expose `Equipment`,
+it can correct `Binding="{tx:Bind Equipemnt, Mode=OneWay}"` to `Equipment`
+and preserve the binding mode.
 
 In the development VSIX, use **Edit → IntelliSense → List Members** (typically
 `Ctrl+Space`) with the caret at a property in a `tx:Bind` attribute. For example,

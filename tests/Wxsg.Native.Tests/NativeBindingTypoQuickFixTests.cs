@@ -91,6 +91,56 @@ public sealed class NativeBindingTypoQuickFixTests
         (fixture with { Result = repaired }).AssertSuccess(1);
     }
 
+    [Theory]
+    [InlineData("ItemsSource=\"{Binding Rows}\"", "DataGridTextColumn", "Binding", "Equipmnt", "OneWay", "Equipment")]
+    [InlineData("wx:Grid.RowType=\"local:CheckoutRow\"", "DataGridTextColumn", "Binding", "AssetCdoe", "TwoWay", "AssetCode")]
+    [InlineData("ItemsSource=\"{Binding Rows}\"", "DataGridTextColumn", "ClipboardContentBinding", "AssetCdoe", "TwoWay", "AssetCode")]
+    [InlineData("ItemsSource=\"{Binding Rows}\"", "DataGridHyperlinkColumn", "ContentBinding", "Equipmnt", "OneWay", "Equipment")]
+    [InlineData("ItemsSource=\"{Binding Rows}\"", "DataGridTextColumn", "Binding", "Equipmnt", "TwoWay", null)]
+    [InlineData("ItemsSource=\"{Binding Rows}\"", "DataGridTextColumn", "Binding", "Equipmnt.Missing", "OneWay", null)]
+    [InlineData("ItemsSource=\"{Binding UnknownRows}\"", "DataGridTextColumn", "Binding", "Equipmnt", "OneWay", null)]
+    public void Repairs_direct_datagrid_column_paths_only_when_the_row_and_mode_support_them(
+        string scope, string column, string property, string path, string mode, string? member)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <DataGrid {{scope}}>
+              <DataGrid.Columns>
+                <{{column}} {{property}}="{wx:Bind Path='{{path}}', Mode={{mode}}}" />
+              </DataGrid.Columns>
+            </DataGrid>
+            """, dataType: "local:GridModel", extraSource: """
+            namespace NativePrepareFixture;
+            public sealed class GridModel : Model
+            {
+                public CheckoutRow[] Rows => [];
+                public System.Collections.IEnumerable UnknownRows => Rows;
+                public string Equipmnt => "";
+            }
+            public sealed class CheckoutRow : Model
+            {
+                public string Equipment => "";
+                public string AssetCode { get; set; } = "";
+            }
+            """);
+        fixture.AssertFailure("TX0215");
+        var source = fixture.Input.Text;
+        var start = source.IndexOf(path, StringComparison.Ordinal);
+        var fix = Find(fixture, new TextSpan(start, 0));
+        if (member is null)
+        {
+            Assert.Null(fix);
+            return;
+        }
+
+        Assert.NotNull(fix);
+        Assert.Equal(new WpfBindingMigrationEdit(start, path, member), Assert.Single(fix.Edits));
+        Assert.True(fix.TryApply(source, out var updated));
+        Assert.Equal(source.Remove(start, path.Length).Insert(start, member), updated);
+        var repaired = new WpfNativeBindingCompiler().Prepare(fixture.Input with { Text = updated },
+            fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken);
+        (fixture with { Result = repaired }).AssertSuccess(1);
+    }
+
     [Fact]
     public void Does_not_offer_a_row_member_fix_for_an_unproven_stock_collection()
     {

@@ -749,7 +749,7 @@ public sealed class WpfNativeBindingCompiler
 
     private readonly record struct TriggerBindingScope(string BindingOwner, INamedTypeSymbol? SourceType);
     private readonly record struct BindingCollectionScope(INamedTypeSymbol? DeferredSourceType, bool AllowTwoWay,
-        bool IsPrimaryColumn = false);
+        bool IsPrimaryColumn = false, ITypeSymbol? DeferredLiteralTarget = null);
 
     private static void Visit(XamlObjectNode node, BindingContext inherited,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, WpfNativeMarkupRewriter nativeMarkup,
@@ -786,7 +786,8 @@ public sealed class WpfNativeBindingCompiler
                     parentBindingCollection, nativeMarkup,
                     allowTwoWay: bindingCollectionScope?.AllowTwoWay ?? !namespaceOnly,
                     retainClipboardWriter: bindingCollectionScope is { IsPrimaryColumn: true } &&
-                        parentBindingCollection == "MultiBinding");
+                        parentBindingCollection == "MultiBinding",
+                    deferredLiteralTarget: parentBindingCollection == "PriorityBinding" ? bindingCollectionScope?.DeferredLiteralTarget : null);
                 return;
             }
             var message = "Compiler-only " + node.XmlTypeName +
@@ -1018,9 +1019,10 @@ public sealed class WpfNativeBindingCompiler
                 }
                 else if (!namespaceOnly && property.ObjectValues.Length == 1 &&
                          WpfDataGridRowType.GetPrimaryBindingMember(
-                             property.PropertyName, property.XmlNamespace, node.XmlNamespace, scope.Type, valueContext) is not null &&
+                             property.PropertyName, property.XmlNamespace, node.XmlNamespace, scope.Type, valueContext) is { } columnMember &&
                          (useColumnHint ? columnRowType : context.DataType) is { } rowType)
-                    collectionScope = new BindingCollectionScope(rowType, AllowTwoWay: true, IsPrimaryColumn: true);
+                    collectionScope = new BindingCollectionScope(rowType, AllowTwoWay: true, IsPrimaryColumn: true,
+                        DeferredLiteralTarget: WpfDataGridRowType.GetCheckBoxCellLiteralTarget(node, scope.Type, columnMember, valueContext));
                 else if (namespaceOnly && IsClasslessBindingCollectionWriteTarget(node, scope.Type, property, valueContext))
                     collectionScope = new BindingCollectionScope(DeferredSourceType: null, AllowTwoWay: true);
             }
@@ -1064,7 +1066,7 @@ public sealed class WpfNativeBindingCompiler
 
     private static void BindBindingCollectionChild(XamlObjectNode node, BindingContext context,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, string collectionOwner,
-        WpfNativeMarkupRewriter nativeMarkup, bool allowTwoWay, bool retainClipboardWriter)
+        WpfNativeMarkupRewriter nativeMarkup, bool allowTwoWay, bool retainClipboardWriter, ITypeSymbol? deferredLiteralTarget)
     {
         var path = node.PropertyAssignments.FirstOrDefault(assignment => assignment.PropertyName == "Path");
         if (path is null || node.Condition is not null || !string.IsNullOrWhiteSpace(node.TextContent) ||
@@ -1100,7 +1102,7 @@ public sealed class WpfNativeBindingCompiler
         try
         {
             WpfCompiledBinding.BindNativeCollectionChild(path, node.PropertyAssignments, context, allowTwoWay,
-                retainClipboardWriter, out var expression, out var bindingKind);
+                retainClipboardWriter, deferredLiteralTarget, out var expression, out var bindingKind);
             RewriteNativeBindingArguments(context, (path.Line, path.Column), nativeMarkup);
             bindings.Add(new ResolvedPropertyAssignment("Bindings", expression, null, null, path.Line, path.Column,
                 FrameworkPayload: new ResolvedFrameworkPropertyPayload("WPF", null, null, BindingKind: bindingKind)));

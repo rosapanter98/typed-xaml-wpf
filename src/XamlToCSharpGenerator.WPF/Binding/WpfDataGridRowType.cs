@@ -179,6 +179,22 @@ internal static class WpfDataGridRowType
         return IsCanonicalProperty(property, "DataGridComboBoxColumn", property.Name, context) ? property.Name : null;
     }
 
+    internal static ITypeSymbol? GetCheckBoxCellLiteralTarget(XamlObjectNode node, INamedTypeSymbol? columnType,
+        string bindingMember, BindingContext context)
+    {
+        if (bindingMember != "Binding" || columnType is not { Name: "DataGridCheckBoxColumn" } ||
+            !SymbolEqualityComparer.Default.Equals(columnType, FrameworkType("DataGridCheckBoxColumn", context)) ||
+            node is not { Condition: null, FactoryMethod: null } || !node.ConstructorArguments.IsDefaultOrEmpty ||
+            context.Document.IsClassBacked && ReferenceEquals(node, context.Document.RootObject))
+            return null;
+
+        // Stock display and editing cells both use ToggleButton.IsChecked.
+        return WpfKnownTypeResolver.TryResolve("System.Windows.Controls.Primitives", "ToggleButton",
+                context.Compilation, out var toggleButton) && toggleButton is not null
+            ? WpfBindingLiteral.ResolveTargetType(toggleButton, "IsChecked", context)
+            : null;
+    }
+
     internal static bool IsExactComboBoxColumn(INamedTypeSymbol? columnType, BindingContext context) =>
         columnType is not null && SymbolEqualityComparer.Default.Equals(columnType, FrameworkType("DataGridComboBoxColumn", context));
 

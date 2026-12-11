@@ -104,7 +104,8 @@ internal static class WpfCompiledBinding
         // WPF stores this BindingBase and applies it to each generated cell.
         if (!TryBindCore(assignment, columnType!, bindingMember,
                 false, columnType, context, requiresDependencyPropertyTarget: false, allowTwoWay: true,
-                out expression, out sortPath, out bindingKind, columnUse: ColumnUse.Primary, allowDeferredPathCorrection: true))
+                out expression, out sortPath, out bindingKind, columnUse: ColumnUse.Primary, allowDeferredPathCorrection: true,
+                deferredLiteralTarget: WpfDataGridRowType.GetCheckBoxCellLiteralTarget(node, columnType, bindingMember, context)))
             return false;
 
         // WPF sorts by the effective binding. A subclass can supply a virtual binding at runtime.
@@ -179,7 +180,8 @@ internal static class WpfCompiledBinding
 
     internal static void BindNativeCollectionChild(XamlPropertyAssignment path,
         ImmutableArray<XamlPropertyAssignment> assignments, BindingContext context,
-        bool allowTwoWay, bool retainClipboardWriter, out string expression, out string bindingKind)
+        bool allowTwoWay, bool retainClipboardWriter, ITypeSymbol? deferredLiteralTarget,
+        out string expression, out string bindingKind)
     {
         // Pass object attributes as structured values so XML text is never reparsed as markup arguments.
         var arguments = assignments.Select((assignment, index) =>
@@ -190,20 +192,21 @@ internal static class WpfCompiledBinding
         BindCore(markup, path, null, "Bindings", false, null, context, requiresDependencyPropertyTarget: false,
             allowTwoWay, out expression, out _, out bindingKind,
             columnUse: retainClipboardWriter ? ColumnUse.PrimaryMultiBindingChild : ColumnUse.None,
-            objectForm: true);
+            objectForm: true, deferredLiteralTarget: deferredLiteralTarget);
     }
 
     private static bool TryBindCore(XamlPropertyAssignment assignment, INamedTypeSymbol targetOwner, string targetProperty,
         bool attached, INamedTypeSymbol? targetObjectType, BindingContext context, bool requiresDependencyPropertyTarget,
         bool allowTwoWay, out string expression, out string sortPath, out string bindingKind,
         ColumnUse columnUse = ColumnUse.None, Action<BoundValueType>? captureValueType = null,
-        bool allowDeferredPathCorrection = false)
+        bool allowDeferredPathCorrection = false, ITypeSymbol? deferredLiteralTarget = null)
     {
         if (Parser.TryParseMarkupExtension(assignment.Value.Trim(), out var markup) &&
             IsMarker(markup, context))
             return BindCore(markup, assignment, targetOwner, targetProperty, attached, targetObjectType, context,
                 requiresDependencyPropertyTarget, allowTwoWay, out expression, out sortPath, out bindingKind,
-                columnUse, captureValueType: captureValueType, allowDeferredPathCorrection: allowDeferredPathCorrection);
+                columnUse, captureValueType: captureValueType, allowDeferredPathCorrection: allowDeferredPathCorrection,
+                deferredLiteralTarget: deferredLiteralTarget);
         expression = string.Empty;
         sortPath = string.Empty;
         bindingKind = BindingKind;
@@ -214,7 +217,7 @@ internal static class WpfCompiledBinding
         string targetProperty, bool attached, INamedTypeSymbol? targetObjectType, BindingContext context,
         bool requiresDependencyPropertyTarget, bool allowTwoWay, out string expression, out string sortPath, out string bindingKind,
         ColumnUse columnUse = ColumnUse.None, bool objectForm = false, Action<BoundValueType>? captureValueType = null,
-        bool allowDeferredPathCorrection = false)
+        bool allowDeferredPathCorrection = false, ITypeSymbol? deferredLiteralTarget = null)
     {
         sortPath = string.Empty;
         bindingKind = BindingKind;
@@ -331,7 +334,7 @@ internal static class WpfCompiledBinding
         List<(int Position, string Name, string Value)>? nativeArguments = null;
         var fallbackTarget = requiresDependencyPropertyTarget && targetOwner is not null &&
             (markup.NamedArguments.ContainsKey("FallbackValue") || markup.NamedArguments.ContainsKey("TargetNullValue"))
-            ? WpfBindingLiteral.ResolveTargetType(targetOwner, targetProperty, context) : null;
+            ? WpfBindingLiteral.ResolveTargetType(targetOwner, targetProperty, context) : deferredLiteralTarget;
         // ImmutableDictionary enumeration can differ across compiler processes.
         // Options are literals; emit a stable order without changing evaluation.
         foreach (var option in markup.Arguments.Where(option => option.IsNamed).OrderBy(option => option.Name, StringComparer.Ordinal))

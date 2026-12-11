@@ -40,6 +40,7 @@ public sealed class NativeColumnCompiledBindingTests
           }
           public static class ConverterParameters { public static object Marker { get; } = new object(); }
           public class DerivedTextColumn : System.Windows.Controls.DataGridTextColumn { }
+          public class DerivedCheckBoxColumn : System.Windows.Controls.DataGridCheckBoxColumn { }
           public class HiddenHyperlinkContentColumn : System.Windows.Controls.DataGridHyperlinkColumn {
             public new System.Windows.Data.BindingBase? ContentBinding { get; set; }
           }
@@ -361,6 +362,59 @@ public sealed class NativeColumnCompiledBindingTests
               </{{type}}.{{member}}>
             </{{type}}>
             """, "local:EditableColumnRow").AssertFailure("TX0215");
+
+    [Theory]
+    [InlineData(false, "FallbackValue", "Maybe", false, null)]
+    [InlineData(false, "TargetNullValue", "Maybe", false, null)]
+    [InlineData(true, "FallbackValue", "Maybe", false, null)]
+    [InlineData(true, "TargetNullValue", "Maybe", false, null)]
+    [InlineData(false, "FallbackValue", "True", true, "True")]
+    [InlineData(true, "TargetNullValue", "False", true, "False")]
+    [InlineData(false, "TargetNullValue", "{x:Null}", true, null)]
+    [InlineData(true, "FallbackValue", "{x:Null}", true, null)]
+    public void Exact_checkbox_cell_replacements_are_checked_as_nullable_booleans(
+        bool priorityChild, string option, string value, bool valid, string? emitted)
+    {
+        var markup = priorityChild
+            ? $$"""
+                <DataGridCheckBoxColumn>
+                  <DataGridCheckBoxColumn.Binding>
+                    <PriorityBinding><wx:Bind Path="Inspected" Mode="OneWay" {{option}}="{{value}}" /></PriorityBinding>
+                  </DataGridCheckBoxColumn.Binding>
+                </DataGridCheckBoxColumn>
+                """
+            : Column("{wx:Bind Inspected, Mode=OneWay, " + option + "=" + value + "}", "DataGridCheckBoxColumn");
+        var fixture = Prepare(markup, "local:EditableColumnRow");
+        if (!valid)
+        {
+            fixture.AssertFailure("TX0215");
+            var error = Assert.Single(fixture.Result.Diagnostics);
+            Assert.Contains(option + " cannot be converted to target property type 'bool'", error.Message, StringComparison.Ordinal);
+            return;
+        }
+
+        var (_, binding) = Factory(fixture);
+        Assert.Equal(emitted, option == "FallbackValue" ? binding.FallbackValue : binding.TargetNullValue);
+    }
+
+    [Theory]
+    [InlineData("""<DataGridCheckBoxColumn ClipboardContentBinding="{wx:Bind Inspected, Mode=OneWay, FallbackValue=Maybe}" />""")]
+    [InlineData("""<local:DerivedCheckBoxColumn Binding="{wx:Bind Inspected, Mode=OneWay, FallbackValue=Maybe}" />""")]
+    [InlineData("""
+        <DataGridCheckBoxColumn>
+          <DataGridCheckBoxColumn.Binding>
+            <MultiBinding Converter="{StaticResource Aggregate}">
+                <wx:Bind Path="Inspected" Mode="OneWay" FallbackValue="Maybe" />
+            </MultiBinding>
+          </DataGridCheckBoxColumn.Binding>
+        </DataGridCheckBoxColumn>
+        """)]
+    public void Checkbox_clipboard_custom_and_multi_children_keep_their_own_replacements(string column)
+    {
+        var fixture = Prepare(column, "local:EditableColumnRow");
+        fixture.AssertSuccess(1);
+        Assert.Contains("FallbackValue = \"Maybe\"", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
 
     [Theory]
     [InlineData("DataGridTextColumn", "Binding", "Quantity", BindingMode.OneTime)]

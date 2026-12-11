@@ -100,9 +100,10 @@ jobs:
           $env:DeterministicTimestamp = $timestamp
 
           $output = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-Native.ps1 -OutputRoot $output -IncludeSingleFile
+          & ./eng/Test-Native.ps1 -OutputRoot $output -IncludeSingleFile -IncludeElementSources
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-          if (-not $result.Passed -or $result.PackageId -cne 'TypedXaml.Wpf' -or $result.PackageVersion -cne $version) {
+          if ($result.Passed -ne $true -or $result.ElementSourceResult.Passed -ne $true -or
+              $result.PackageId -cne 'TypedXaml.Wpf' -or $result.PackageVersion -cne $version) {
               throw 'Verification did not produce the expected TypedXaml.Wpf package.'
           }
           $archive = Join-Path $output "feed/TypedXaml.Wpf.$version.nupkg"
@@ -192,6 +193,22 @@ jobs:
           & ./eng/Test-NativeBuildLoop.ps1 -VerificationRoot $verified -OutputRoot $output
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           if ($result.Passed -ne $true) { throw "Native incremental-build verification failed. See $output." }
+          exit 0
+
+      - name: Test installed Native atomic publication
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
+          $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-atomic-publication-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeAtomicPublication.ps1 -VerificationRoot $verified -OutputRoot $output
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true -or $result.ProtectedInputsUnchanged -ne $true -or
+              $result.MaintainedFixtureUnchanged -ne $true -or $result.PackageVersion -cne $candidate.PackageVersion -or
+              $result.PackageSHA256 -cne $candidate.PackageSHA256) {
+              throw "Installed Native atomic publication failed for the verified package. See $output."
+          }
           exit 0
 
       - name: Test multi-project WPF resources

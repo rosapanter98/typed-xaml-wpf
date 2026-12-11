@@ -357,6 +357,12 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         System.Threading.CancellationToken cancellationToken = default)
         => WpfBindingPathValidator.ValidateNativeDocument(document, compilation, authoredXaml, resourceDictionary, cancellationToken);
 
+    /// <summary>Validate ordinary Native paths with the item scopes proved by preparation of the same source.</summary>
+    public static ImmutableArray<(DiagnosticInfo Diagnostic, TextSpan? Span)> ValidateNativeBindingPaths(
+        XamlDocumentModel document, Compilation compilation, string authoredXaml, bool resourceDictionary,
+        WpfNativeBindingCompilation preparation, System.Threading.CancellationToken cancellationToken)
+        => WpfBindingPathValidator.ValidateNativeDocument(document, compilation, authoredXaml, resourceDictionary, cancellationToken, preparation);
+
     /// <summary>Inspect ordinary binding paths and conversion candidates against the authored source declarations.</summary>
     /// <remarks>The authored text must match the parsed document. Design hints apply only to this report.</remarks>
     public static ImmutableArray<WpfBindingMigrationFinding> ClassifyMigrationBindings(XamlDocumentModel document,

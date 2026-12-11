@@ -135,7 +135,7 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
             if (dictionary.Success && prepared.ValidatePaths &&
                 prepared.Documents.TryGetValue(input.FilePath, out var parsedDictionary) && parsedDictionary.IsValid)
             {
-                ReportOrdinaryBindingDiagnostics(parsedDictionary, resourceDictionary: true);
+                ReportOrdinaryBindingDiagnostics(parsedDictionary, dictionary, resourceDictionary: true);
             }
             return;
         }
@@ -150,12 +150,12 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
             ReportBindingDiagnostic(result, diagnostic);
         if (!prepared.ValidatePaths || !result.Success) return;
         if (!prepared.Documents.TryGetValue(input.FilePath, out var document) || !document.IsValid || !document.IsClassBacked) return;
-        ReportOrdinaryBindingDiagnostics(document, resourceDictionary: false);
+        ReportOrdinaryBindingDiagnostics(document, result, resourceDictionary: false);
 
-        void ReportOrdinaryBindingDiagnostics(XamlDocumentModel parsed, bool resourceDictionary)
+        void ReportOrdinaryBindingDiagnostics(XamlDocumentModel parsed, WpfNativeBindingCompilation preparation, bool resourceDictionary)
         {
             foreach (var (diagnostic, span) in WpfSemanticBinder.ValidateNativeBindingPaths(
-                         parsed, context.Compilation, input.Text, resourceDictionary, context.CancellationToken))
+                         parsed, context.Compilation, input.Text, resourceDictionary, preparation, context.CancellationToken))
                 context.ReportDiagnostic(WpfNativeDesignTimeSupport.CreateDiagnostic(diagnostic, input.FilePath, text, span));
         }
 

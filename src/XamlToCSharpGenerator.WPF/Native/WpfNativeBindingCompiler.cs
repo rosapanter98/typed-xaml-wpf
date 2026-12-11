@@ -289,7 +289,10 @@ public sealed class WpfNativeBindingCompiler
         {
             TypedResources = new WpfNativeResourceLookup(context, resourceDocuments, referencedResources)
         };
-        Visit(document.RootObject, context, bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly, eventReceivers);
+        var namedItemsSourceTypes = context.NativeElementNamesAllowed
+            ? ImmutableDictionary.CreateBuilder<(int Line, int Column), INamedTypeSymbol>() : null;
+        Visit(document.RootObject, context, bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
+            eventReceivers, namedItemsSourceTypes);
         if (validationSession?.HasPending == true)
             throw new WpfPendingBindingValidationException(validationSession);
         if (HasErrors(diagnostics))
@@ -485,7 +488,9 @@ public sealed class WpfNativeBindingCompiler
         {
             SourceMap = preparedSourceMap,
             EventReceivers = eventReceivers!.Surviving(),
-            DescriptorUsage = descriptorUsage
+            DescriptorUsage = descriptorUsage,
+            NamedItemsSourceTypes = namedItemsSourceTypes is { Count: > 0 }
+                ? (namedItemsSourceTypes.ToImmutable(), compilation) : null
         };
     }
 
@@ -708,7 +713,9 @@ public sealed class WpfNativeBindingCompiler
     private static void Visit(XamlObjectNode node, BindingContext inherited,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, WpfNativeMarkupRewriter nativeMarkup,
         Dictionary<(int Line, int Column), string> nativeValues, CancellationToken cancellationToken, bool namespaceOnly,
-        WpfNativeEventReceiverCollector? eventReceivers, WpfNativeStyleScope? setterScope = null, WpfNativeStyleScope? styleScope = null,
+        WpfNativeEventReceiverCollector? eventReceivers,
+        ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>.Builder? namedItemsSourceTypes,
+        WpfNativeStyleScope? setterScope = null, WpfNativeStyleScope? styleScope = null,
         bool inlineStyle = false, INamedTypeSymbol? columnRowType = null, TriggerBindingScope? triggerScope = null,
         ResourcePlacement resourcePlacement = ResourcePlacement.None, string? parentBindingCollection = null,
         BindingCollectionScope? bindingCollectionScope = null, INamedTypeSymbol? itemTemplateSource = null,
@@ -781,8 +788,7 @@ public sealed class WpfNativeBindingCompiler
         else if (WpfCompiledBinding.IsDeferredScope(scope.Type, context) ||
             scope.Type is not null && WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkTemplate", context.Compilation, out var templateType) &&
             templateType is not null && TypeMemberFinder.IsSameOrDerivedFrom(scope.Type, templateType)) styleScope = null;
-        var itemsSourceType = WpfNativeItemsSourceType.Infer(node, scope.Type, context);
-        var effectiveRowType = WpfDataGridRowType.ResolveEffectiveType(node, scope.Type, context, itemsSourceType);
+        var itemsSourceType = WpfNativeItemsSourceType.Infer(node, scope.Type, context, out var namedItemsSource);
         var useColumnHint = columnRowType is not null && node.DataType is null &&
             WpfDataGridRowType.IsDataGridColumn(scope.Type, context);
         var gridViewColumnRowType = WpfNativeGridViewRowType.GetColumnRowType(node, scope.Type, gridViewRowType, context);
@@ -825,8 +831,11 @@ public sealed class WpfNativeBindingCompiler
                 continue;
             }
             var count = bindings.Count;
+            Action<WpfCompiledBinding.BoundValueType>? captureValueType =
+                namedItemsSource is not null && ReferenceEquals(assignment, namedItemsSource.Assignment)
+                    ? namedItemsSource.Record : commandBindings?.For(assignment);
             var evaluated = BindAttribute(node, scope.Type, assignment, valueContext, bindings, namespaceOnly,
-                setterScope, nativeMarkup, triggerScope, typedResource, commandBindings?.For(assignment), gridViewColumnRowType);
+                setterScope, nativeMarkup, triggerScope, typedResource, captureValueType, gridViewColumnRowType);
             attributesEvaluated &= evaluated;
             var location = (assignment.Line, assignment.Column);
             if (evaluated)
@@ -840,8 +849,15 @@ public sealed class WpfNativeBindingCompiler
         }
         if (attributesEvaluated)
             WpfNativeCommandParameterValidation.Validate(commandBindings, context, firstAttributeDiagnostic);
+        if (namedItemsSource?.ItemType is { } namedItemType)
+        {
+            itemsSourceType = namedItemType;
+            namedItemsSourceTypes![(node.Line, node.Column)] = namedItemType;
+        }
+        var effectiveRowType = WpfDataGridRowType.ResolveEffectiveType(node, scope.Type, context, itemsSourceType);
         nativeMarkup.RewriteKey(node, context, nativeValues);
-        foreach (var argument in node.ConstructorArguments) Visit(argument, context, bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly, eventReceivers);
+        foreach (var argument in node.ConstructorArguments) Visit(argument, context, bindings, nativeMarkup, nativeValues,
+            cancellationToken, namespaceOnly, eventReceivers, namedItemsSourceTypes);
         var implicitSetterScope = ownStyleScope is not null && scope.Type is not null &&
             TypeMemberFinder.FindContentPropertyName(scope.Type) == "Setters" && WpfNativeStyleScope.IsStyleProperty(
                 "Setters", string.Empty, node, scope.Type, context, "Setters") ? ownStyleScope : null;
@@ -863,7 +879,7 @@ public sealed class WpfNativeBindingCompiler
         var directGridViewChildRow = gridViewRowType is not null && WpfNativeGridViewRowType.HasDirectColumns(node, scope.Type, context)
             ? gridViewRowType : null;
         foreach (var child in node.ChildObjects) Visit(child, childContext, bindings, nativeMarkup, nativeValues,
-            cancellationToken, namespaceOnly, eventReceivers, implicitSetterScope, styleScope,
+            cancellationToken, namespaceOnly, eventReceivers, namedItemsSourceTypes, implicitSetterScope, styleScope,
             resourcePlacement: childResourcePlacement, parentBindingCollection: bindingCollectionOwner,
             bindingCollectionScope: bindingCollectionOwner is not null ? bindingCollectionScope : null,
             gridViewRowType: directGridViewChildRow);
@@ -958,7 +974,7 @@ public sealed class WpfNativeBindingCompiler
                     collectionScope = new BindingCollectionScope(DeferredSourceType: null, AllowTwoWay: true);
             }
             foreach (var value in property.ObjectValues) Visit(value, valueContext, bindings, nativeMarkup, nativeValues,
-                cancellationToken, namespaceOnly, eventReceivers, directSetterScope, nestedStyleScope, isInlineStyle,
+                cancellationToken, namespaceOnly, eventReceivers, namedItemsSourceTypes, directSetterScope, nestedStyleScope, isInlineStyle,
                 directColumnHint, directTriggerScope, valueResourcePlacement,
                 isBindingCollection ? bindingCollectionOwner : null, collectionScope, directItemTemplateSource, directGridViewRowType);
         }
@@ -1401,6 +1417,9 @@ public sealed record WpfNativeBindingCompilation(bool Success, string PreparedXa
     string HintName, int BindingCount, ImmutableArray<DiagnosticInfo> Diagnostics)
 {
     internal WpfNativeDescriptorUsage DescriptorUsage { get; init; }
+
+    // Advisory validation consumes the same named row types that preparation proved.
+    internal (ImmutableDictionary<(int Line, int Column), INamedTypeSymbol> Types, Compilation Compilation)? NamedItemsSourceTypes { get; init; }
 
     /// <summary>Exact authored UTF-16 spans for editor diagnostics whose original token was verified.</summary>
     public ImmutableDictionary<DiagnosticInfo, TextSpan> DiagnosticSpans { get; init; } =

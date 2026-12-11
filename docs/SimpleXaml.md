@@ -464,6 +464,25 @@ bindings on stock text, checkbox, hyperlink, and combo box columns.
 Only stock WPF property elements provide `ItemsSource` or `ItemTemplate`
 evidence. Ignorable wrappers in a different XML namespace stay in the markup.
 
+In the development version after 0.2.0, a typed `ElementName` source can also provide the row type. For example, name
+the owning `UserControl` with `x:Name="Root"` and expose a public
+`IReadOnlyList<EquipmentItem> Equipment` property on its code-behind. Native
+can then check `DisplayName` against `EquipmentItem` without a type annotation
+on the template or a change to the parent view model.
+
+~~~xml
+<ComboBox ItemsSource="{tx:Bind Equipment, ElementName=Root}">
+    <ComboBox.ItemTemplate>
+        <DataTemplate>
+            <TextBlock Text="{tx:Bind DisplayName}" />
+        </DataTemplate>
+    </ComboBox.ItemTemplate>
+</ComboBox>
+~~~
+
+The element name must resolve in the binding's WPF namescope. Declare the
+template type explicitly if a converter or fallback can supply other items.
+
 Inline `CellTemplate` and `CellEditingTemplate` on a stock `DataGridTemplateColumn`
 pick up the owning grid's row type. Explicit `tx:Grid.RowType`, `x:DataType`,
 and WPF `DataType` declarations take precedence in their respective scopes.

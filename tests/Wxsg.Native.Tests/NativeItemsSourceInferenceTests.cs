@@ -67,6 +67,155 @@ public sealed class NativeItemsSourceInferenceTests
             fixture.Result.GeneratedSource, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("local:ItemsHost")]
+    public void Named_root_items_source_types_the_inline_template_in_its_own_namescope(string? dataType)
+    {
+        var fixture = PrepareNamedItems("""
+            <ComboBox ItemsSource="{tx:Bind Rows, ElementName=Root}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate><TextBlock x:Name="Root" Text="{tx:Bind AlternateOnly}" /></DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            """, dataType);
+
+        fixture.AssertSuccess(2);
+        Assert.Contains("global::NativePrepareFixture.AlternateItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("ElementName = \"Root\"", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("RowInfo.Rows", "RowInfo.Rows")]
+    [InlineData("RowInfo . @event", "RowInfo.event")]
+    public void Named_items_source_reuses_validated_read_only_path(string path, string stockPath)
+    {
+        var fixture = PrepareNamedItems($$"""
+            <ComboBox ItemsSource="{tx:Bind {{path}}, ElementName=Root, Mode=OneWay}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate><TextBlock Text="{tx:Bind AlternateOnly}" /></DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            """);
+
+        fixture.AssertSuccess(2);
+        Assert.Contains($"PropertyPath(\"{stockPath}\", (object[])null)", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("global::NativePrepareFixture.AlternateItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Hidden.Rows", "must be a public readable instance property")]
+    [InlineData("Ambiguous.Rows", "Ambiguity between")]
+    public void A_rejected_named_source_path_does_not_type_the_template(string path, string pathError)
+    {
+        var fixture = PrepareNamedItems($$"""
+            <ComboBox ItemsSource="{tx:Bind {{path}}, ElementName=Root}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate><TextBlock Text="{tx:Bind AlternateOnly}" /></DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            """);
+
+        fixture.AssertFailure("TX0215");
+        var errors = fixture.Result.Diagnostics.Where(item => item.IsError).ToArray();
+        Assert.Equal(2, errors.Length);
+        Assert.Contains(errors, item => item.Line == 2 && item.Message.Contains(pathError, StringComparison.Ordinal));
+        Assert.Contains(errors, item => item.Line == 4 && item.Message.Contains(
+            "This scope requires an explicit, resolvable x:DataType", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData(", Converter={x:Null}", false)]
+    public void Ordinary_item_binding_advice_uses_the_prepared_named_row_type(string options, bool expectsWarning)
+    {
+        var fixture = PrepareNamedItems($$"""
+            <ComboBox ItemsSource="{tx:Bind RowInfo . @event, ElementName=Root{{options}}}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate>
+                  <StackPanel>
+                    <TextBlock Text="{Binding AlternateOnly}" />
+                    <TextBlock Text="{Binding RowOnly}" />
+                  </StackPanel>
+                </DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            """, "local:ItemsHost");
+        fixture.AssertSuccess(1);
+
+        var diagnostics = WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation,
+            fixture.Input.Text, resourceDictionary: false, fixture.Result, TestContext.Current.CancellationToken);
+        if (!expectsWarning)
+        {
+            Assert.Empty(diagnostics);
+            return;
+        }
+
+        var warning = Assert.Single(diagnostics);
+        Assert.Equal("TX0210", warning.Diagnostic.Id);
+        Assert.Contains("AlternateItemsRow", warning.Diagnostic.Message, StringComparison.Ordinal);
+        var span = Assert.IsType<Microsoft.CodeAnalysis.Text.TextSpan>(warning.Span);
+        Assert.Equal("RowOnly", fixture.Input.Text.Substring(span.Start, span.Length));
+    }
+
+    [Fact]
+    public void Named_root_items_source_types_direct_data_grid_rows()
+    {
+        var fixture = PrepareNamedItems("""
+            <DataGrid ItemsSource="{tx:Bind Rows, ElementName=Root}">
+              <DataGrid.Columns>
+                <DataGridTextColumn Binding="{tx:Bind AlternateOnly}" />
+              </DataGrid.Columns>
+            </DataGrid>
+            """);
+
+        fixture.AssertSuccess(2);
+        Assert.Contains("global::NativePrepareFixture.AlternateItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        var column = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "DataGridTextColumn"));
+        Assert.Equal("AlternateOnly", (string?)column.Attribute("SortMemberPath"));
+    }
+
+    [Theory]
+    [InlineData("Root", "<Border x:Name='Root' />")]
+    [InlineData("Hidden", "")]
+    public void Ambiguous_or_deferred_named_items_source_does_not_infer_a_type(string elementName, string extra)
+    {
+        var fixture = PrepareNamedItems($$"""
+            <StackPanel>
+              {{extra}}
+              <ComboBox ItemsSource="{tx:Bind Rows, ElementName={{elementName}}}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate><TextBlock x:Name="Hidden" Text="{tx:Bind AlternateOnly}" /></DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
+            """);
+
+        fixture.AssertFailure("TX0215");
+        Assert.Contains(fixture.Result.Diagnostics, item => item.Message.Contains(
+            "ElementName '" + elementName + "' must identify one unconditional named object", StringComparison.Ordinal));
+        Assert.Contains(fixture.Result.Diagnostics, item => item.Message.Contains(
+            "This scope requires an explicit, resolvable x:DataType", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(", Converter={x:Null}")]
+    [InlineData(", FallbackValue={x:Null}")]
+    public void Named_items_source_with_runtime_replacement_options_does_not_infer_a_type(string option)
+    {
+        var fixture = PrepareNamedItems($$"""
+            <ComboBox ItemsSource="{tx:Bind Rows, ElementName=Root{{option}}}">
+              <ComboBox.ItemTemplate>
+                <DataTemplate><TextBlock Text="{tx:Bind AlternateOnly}" /></DataTemplate>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
+            """);
+
+        fixture.AssertFailure("TX0215");
+        var error = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Contains("This scope requires an explicit, resolvable x:DataType", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void An_ignorable_foreign_items_source_does_not_conflict_with_the_stock_source()
     {
@@ -475,6 +624,9 @@ public sealed class NativeItemsSourceInferenceTests
     private static NativeFixture Prepare(string markup, string declarations = "") =>
         NativeTestSchema.Prepare(markup, dataType: "local:ItemsHost", declarations: declarations, extraSource: Models);
 
+    private static NativeFixture PrepareNamedItems(string markup, string? dataType = null) =>
+        NativeTestSchema.Prepare(markup, dataType, """xmlns:tx="urn:typed-xaml" x:Name="Root" """, extraSource: Models);
+
     private const string IgnorableOwnerDeclaration = """
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:fake="urn:ignored-owner" mc:Ignorable="fake"
@@ -489,6 +641,42 @@ public sealed class NativeItemsSourceInferenceTests
 
         namespace NativePrepareFixture
         {
+            public partial class View
+            {
+                public IEnumerable<AlternateItemsRow> Rows { get; } = [];
+                public NamedRowInfo RowInfo => default;
+                public HidingRows Hidden { get; } = new();
+                public IAmbiguousRows Ambiguous => throw new NotImplementedException();
+            }
+
+            public readonly struct NamedRowInfo
+            {
+                public IEnumerable<AlternateItemsRow> Rows => [];
+                public IEnumerable<AlternateItemsRow> @event => [];
+            }
+
+            public class BaseRows
+            {
+                public IEnumerable<AlternateItemsRow> Rows { get; } = [];
+            }
+
+            public sealed class HidingRows : BaseRows
+            {
+                public new readonly IEnumerable<AlternateItemsRow> Rows = [];
+            }
+
+            public interface IAlternateRows
+            {
+                IEnumerable<AlternateItemsRow> Rows { get; }
+            }
+
+            public interface IOrdinaryRows
+            {
+                IEnumerable<ItemsRow> Rows { get; }
+            }
+
+            public interface IAmbiguousRows : IAlternateRows, IOrdinaryRows { }
+
             public sealed class ItemsHost : INotifyPropertyChanged
             {
                 public ObservableCollection<ItemsRow> Rows { get; } = new();

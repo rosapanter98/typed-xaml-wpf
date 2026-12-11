@@ -5,12 +5,9 @@ bindings path that uses standard WPF XAML compilation, start with the [README](.
 
 ## Enable SourceGen
 
-Reference the package in a C# or Visual Basic WPF project. In the 0.2
-development package, select SourceGen with
+Reference the package in a C# or Visual Basic WPF project. Select SourceGen with
 `<TypedXamlBackend>SourceGen</TypedXamlBackend>`. See the
 [WPF feature coverage guide](WpfCompatibility.md) for backend differences.
-
-Use these settings with the 0.2 development package.
 
 ```xml
 <PropertyGroup>

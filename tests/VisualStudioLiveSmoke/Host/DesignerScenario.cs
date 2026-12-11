@@ -153,6 +153,7 @@ internal static partial class Program
             return false;
         return error.Description.Trim().TrimEnd('.') is
             "DataType is only valid in the XAML 2009 namespace" or
+            "The attribute 'DataType' from the XAML namespace is not defined" or
             "The property \"DataType\" does not exist in the \"http://schemas.microsoft.com/winfx/2006/xaml\" namespace";
     }
 

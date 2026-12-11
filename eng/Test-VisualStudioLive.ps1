@@ -321,10 +321,11 @@ try {
     $observerProject = Join-Path $toolSource 'Observer/VisualStudioLiveObserver.csproj'
     Invoke-Logged $msbuild 'build-observer' @($observerProject,'-restore','-t:Build','-m:1','-nr:false','-nologo',
         '-p:Configuration=Release',"-p:ArtifactsPath=$build",'-p:UseArtifactsOutput=true','-p:DeployExtension=false',
-        '-p:UseSharedCompilation=false') | Out-Null
+        "-p:LiveObserverVisualStudio=$VisualStudio",'-p:UseSharedCompilation=false') | Out-Null
     $observer = @(Get-ChildItem -LiteralPath (Join-Path $build 'bin') -File -Recurse -Filter 'VisualStudioLiveObserver.vsix')
-    $tasks = @(Get-ChildItem -LiteralPath (Join-Path $packages 'microsoft.vssdk.buildtools') -File -Recurse -Filter 'Microsoft.VisualStudio.Sdk.BuildTasks.17.0.dll' |
-        Where-Object { $_.Directory.Name -eq 'vssdk' })
+    $deploymentSdk = if ($VisualStudio -eq '2022') { '17.*' } else { '18.*' }
+    $tasks = @(Get-ChildItem -LiteralPath (Join-Path $packages 'microsoft.vssdk.buildtools') -Directory -Filter $deploymentSdk |
+        ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'tools/vssdk/Microsoft.VisualStudio.Sdk.BuildTasks.17.0.dll') })
     if ($observer.Count -ne 1 -or $tasks.Count -ne 1) { throw 'The private observer VSIX or expected deployment task DLL was not found uniquely.' }
     $deploymentTasks = $tasks[0].FullName
 

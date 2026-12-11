@@ -207,11 +207,14 @@ try {
     $sdk = (Get-Content -LiteralPath (Join-Path $OutputRoot 'sdk.log') -Raw).Trim()
     if ($sdk -notmatch '^11\.\d+\.\d+$') { throw "Expected the sample's .NET 11 SDK, found $sdk." }
 
+    $restoreSources = if ($Published) { $nugetOrg } else { '' }
     $common = @("--artifacts-path", $artifacts, '--disable-build-servers', '--verbosity', 'quiet',
-        "-p:RestorePackagesPath=$packages", '-p:RestoreSources=',
+        "-p:RestorePackagesPath=$packages", "-p:RestoreSources=$restoreSources",
         '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=', '-p:RestoreAdditionalProjectSources=',
         '-p:NuGetAudit=false', '-p:UseSharedCompilation=false')
     if ($Published) {
+        # The SDK otherwise appends its installed workload feed even when RestoreSources is explicit.
+        $common += '-p:DisableImplicitLibraryPacksFolder=true'
         Invoke-CheckoutStep 'package-settings' @('msbuild', $project,
             '-getProperty:CheckoutPackageVersion,CheckoutUsesPublishedSettings')
         $properties = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-settings.log') -Raw | ConvertFrom-Json).Properties

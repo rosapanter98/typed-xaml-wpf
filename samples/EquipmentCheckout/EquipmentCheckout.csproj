@@ -6,13 +6,12 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- An explicit -p:WxsgReleaseVersion still works for older sample scripts. -->
-    <WxsgReleaseVersion>0.1.0</WxsgReleaseVersion>
+    <WxsgReleaseVersion>0.2.0</WxsgReleaseVersion>
     <CheckoutPackageVersion Condition="'$(CheckoutPackageVersion)' == ''">$(WxsgReleaseVersion)</CheckoutPackageVersion>
     <CheckoutUsesPublishedSettings Condition="'$(CheckoutPackageVersion)' == '0.1.0'">true</CheckoutUsesPublishedSettings>
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
     <RunAnalyzersDuringLiveAnalysis>true</RunAnalyzersDuringLiveAnalysis>
-    <CheckoutLocalFeed>$(MSBuildThisFileDirectory)..\..\artifacts\local-packages</CheckoutLocalFeed>
-    <RestoreAdditionalProjectSources Condition="'$(CheckoutUsesPublishedSettings)' != 'true' and Exists('$(CheckoutLocalFeed)')">$(RestoreAdditionalProjectSources);$(CheckoutLocalFeed)</RestoreAdditionalProjectSources>
+    <RestoreAdditionalProjectSources Condition="'$(CheckoutLocalFeed)' != ''">$(RestoreAdditionalProjectSources);$(CheckoutLocalFeed)</RestoreAdditionalProjectSources>
   </PropertyGroup>
   <!-- The shared sample still runs with the published 0.1.0 package. -->
   <PropertyGroup Condition="'$(CheckoutUsesPublishedSettings)' == 'true'">

@@ -2,37 +2,32 @@
 
 ## Tested compatibility
 
-Use the .NET 10.0.4xx or .NET 11 SDK on Windows for the Native backend in the
-published 0.1.0 package.
+TypedXaml.Wpf 0.2.0 supports the .NET 8 through 11 SDKs on Windows. The release
+workflow exercised Native on x64 and ARM64 and tested desktop MSBuild signing
+for Native and SourceGen. [Release verification](https://github.com/rosapanter98/typed-xaml-wpf/actions/runs/48530756963)
 
 | Backend | App targets checked |
 | --- | --- |
 | Native | `net8.0-windows`, `net9.0-windows`, `net10.0-windows`, and `net11.0-windows` |
 | SourceGen | `net8.0-windows`, `net10.0-windows`, and an SDK-style `net48` smoke project using the .NET 10.0.4xx SDK |
 
-An app's target framework can be older than its build SDK. The .NET 8 SDK
-and early .NET 10 SDKs lack the Roslyn version needed to load the packaged
-analyzer. Use a [Microsoft-supported .NET runtime](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
-for new deployments. The Native sample was checked with Visual Studio 18.12
-MSBuild. The [editor and Hot Reload matrix](#editor-and-hot-reload-coverage)
-covers the 0.2 development build.
+An app's target framework can be older than its build SDK. Version 0.1.0
+required the .NET 10.0.4xx or .NET 11 SDK to load its analyzer. Version 0.2.0
+uses the Roslyn 4.8 baseline. For interactive IDE results, see the
+[editor and Hot Reload matrix](#editor-and-hot-reload-coverage).
 
-## Try the 0.2 development build
+<a name="try-the-02-development-build"></a>
 
-Use a local 0.2 package to try typed bindings on Windows with the .NET 8 SDK
-or later. For the version on NuGet, follow the [stable quickstart](../README.md#quickstart).
+## Set up Typed XAML 0.2
 
 ### Start with one typed view
 
-Set `$feed` to the absolute folder that contains a local 0.2 package and
-`$version` to its package version. In a directory using the .NET 8 SDK or
-later, create a WPF app and install Typed XAML.
+On Windows, create a WPF project and install the package from NuGet.org.
 
 ~~~powershell
 dotnet new wpf -n NameDemo
 Set-Location NameDemo
-dotnet add package TypedXaml.Wpf --version $version --no-restore
-dotnet restore --source $feed
+dotnet add package TypedXaml.Wpf --version 0.2.0
 ~~~
 
 Replace `MainWindow.xaml` with:
@@ -124,7 +119,9 @@ The package-only smoke test reuses a verified archive and runs against one
 pinned SDK at a time. It checks compiled and stock views, live updates,
 a resource dictionary, removal of the last discovery signal, and explicit opt-out.
 
-### Development build compatibility and settings
+<a name="development-build-compatibility-and-settings"></a>
+
+### Compatibility and build settings
 
 The same `0.2.0-alpha.82` archive passed the package-only Native smoke with
 x64 .NET SDKs 8.0.100, 9.0.321, 10.0.405, 11.0.100, and 11.0.101. The
@@ -166,7 +163,7 @@ key lets Typed XAML sign the rewritten assembly. Delay and public signing keep
 their original signature reservation and CLR flag. Unsupported signing settings
 report TX0312. Native uses WPF's own BAML and signing pipeline.
 
-Installing the development package in a C# WPF project enables the Native
+Installing TypedXaml.Wpf 0.2.0 in a C# WPF project enables the Native
 backend. It prepares class-backed pages and applications or genuine WPF
 resource dictionaries when saved XAML declares the Typed XAML namespace
 or uses `x:DataType`. Existing stock WPF markup stays in the normal WPF build.
@@ -182,7 +179,7 @@ controls whether Typed XAML runs in the project.
 
 ## Editor and Hot Reload coverage
 
-The development package supplies the `urn:typed-xaml` markup-extension schema
+TypedXaml.Wpf 0.2.0 supplies the `urn:typed-xaml` markup-extension schema
 for direct C# WPF consumers in non-compiling design-time builds. The package
 selects the schema for the project's target framework, including
 `net8.0-windows` and .NET Framework 4.8. Its XML documentation accompanies the
@@ -245,7 +242,8 @@ uses it to check binding paths.
 | Visual Studio 2026 XAML Designer 18.12 | With package 0.2.0-alpha.82 and SDK 10.0.405, the private Designer loaded stock and Typed XAML views with their expected design text and models. The view without design data loaded with blank text and a null model. Those three cases had no scoped Designer errors. The legacy x:DataType case loaded with the two expected XDG0032 entries. All four views passed the off-screen preview check. The captures showed the expected stock title, typed and legacy labels, and blank view. The alpha.82 and alpha.86 archives each passed live diagnostics, completion, and all four Designer captures with their matching VSIX and SDK 8.0.100 in both CLI and desktop MSBuild. |
 | Visual Studio 2026 Quick Actions | The extension built with `0.2.0-alpha.82` offered typo repairs in the root view, an inferred GridView display binding, and an inferred GridView cell template. Each action cleared its `TX0215` row and underline. One undo restored the unsaved typo. The migration action converted an ordinary `Binding` to `tx:Bind` with `Mode=OneWay`, and one undo restored the original binding. The fixture stayed unchanged on disk. Earlier alpha.59 testing also qualified adding `tx:Scope.DataType` alongside authored design data. |
 | Expression spelling in Visual Studio 2026 | With alpha.82 and SDK 8.0.428, both `{= ...}` and the fully quoted `tx:Expression` example built. In the stock editor, each shorthand use raised parser diagnostics. The named examples had zero editor tags and Error List rows. |
-| Visual Studio 2022 XAML Designer | Interactive qualification pending. |
+| Visual Studio 2022 editor and Quick Actions | On 17.8.36227.8 with SDK 8.0.100 and alpha.86, the editor reported binding errors at the authored locations. Typo repairs and the binding migration action each supported a single undo. Individual completion sessions offered stock and typed names and options, but the automated List Members sequence was intermittent even for stock WPF. |
+| Visual Studio 2022 XAML Designer | On the same 17.8 installation the Designer reported the expected values for the stock control and typed views with and without design data. A separate run confirmed the legacy view rendered its expected label, with only the two stock diagnostics on its authored `x:DataType` attribute. The locked guest exposed live Designer values but could not supply screenshots. |
 | JetBrains XAML inspections | [InspectCode 2026.3.1](https://www.jetbrains.com/help/rider/InspectCode.html) inspected four stock and Typed XAML fixture pages from package 0.2.0-alpha.82 with .NET SDK 10.0.405 in a disposable Windows Sandbox. The valid pages had zero XAML errors or warnings. The negative control reported the unknown stock markup extension. |
 | Rider XAML editor and Designer | Interactive qualification pending. |
 | Debug BAML source locations | The `0.2.0-alpha.55` package reports the authored file URI and line in stock and selected views on SDK 8.0.100. The smoke includes generated StackPanel margins and an inferred DataGrid sort path. It reads WPF source information from the loaded controls. |

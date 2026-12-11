@@ -335,12 +335,15 @@ try {
     Run-DotNet 'binding-lifetime-views' @($lifetimeDll, 'views')
     Run-DotNet 'binding-lifetime-recycling' @($lifetimeDll, 'recycling')
     Run-DotNet 'binding-lifetime-async' @($lifetimeDll, 'async')
+    Run-DotNet 'binding-lifetime-validation' @($lifetimeDll, 'validation')
     $viewLifetimeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'binding-lifetime-views.log') -Tail 1).Trim()
     $recyclingLifetimeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'binding-lifetime-recycling.log') -Tail 1).Trim()
     $asyncLifetimeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'binding-lifetime-async.log') -Tail 1).Trim()
+    $validationLifetimeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'binding-lifetime-validation.log') -Tail 1).Trim()
     if ($viewLifetimeResult -cne 'WPF view binding lifetime checks passed.' -or
         $recyclingLifetimeResult -cne 'WPF recycled row binding lifetime checks passed.' -or
-        $asyncLifetimeResult -cne 'WPF async binding lifetime checks passed.') {
+        $asyncLifetimeResult -cne 'WPF async binding lifetime checks passed.' -or
+        $validationLifetimeResult -cne 'WPF validation binding lifetime checks passed.') {
         throw 'The stock and Native binding lifetime checks did not pass.'
     }
 
@@ -535,6 +538,7 @@ try {
         ViewLifetimeResult = $viewLifetimeResult
         RecyclingLifetimeResult = $recyclingLifetimeResult
         AsyncLifetimeResult = $asyncLifetimeResult
+        ValidationLifetimeResult = $validationLifetimeResult
         IsolatedPackages = $packages; IsolatedCliHome = $cliHome
         PortableCompilerPayload = $portableCompilerPayload
         CompilerFolderPublish = $compilerFolderPublish

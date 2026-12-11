@@ -1,0 +1,261 @@
+using System.Collections;
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Threading;
+
+namespace Wxsg.NativeBindingLifetimeSmoke;
+
+internal static class ValidationLifetimeProbe
+{
+    internal static void Run()
+    {
+        var source = new ValidationLifetimeModel();
+        source.Store(null, "Initial email error", "Another error");
+        var view = new TypedValidationLifetimeView { DataContext = source };
+        var caption = (TextBlock)view.FindName("Caption");
+        Expect(caption, "Initial email error", Visibility.Visible);
+        Require(source.Subscribers > 0 &&
+                BindingOperations.GetMultiBindingExpression(caption, TextBlock.TextProperty) is not null &&
+                BindingOperations.GetMultiBindingExpression(caption, UIElement.VisibilityProperty) is not null,
+            "The test must exercise both compiled validation bindings and a real ErrorsChanged subscription.");
+
+        source.Store("Background email error");
+        var reads = source.Reads;
+        RaiseInBackground(source, nameof(ValidationLifetimeModel.Other));
+        Expect(caption, "Initial email error", Visibility.Visible);
+        Require(source.Reads == reads, "An unrelated property notification refreshed the email validation.");
+
+        RaiseInBackground(source, nameof(ValidationLifetimeModel.Email));
+        Expect(caption, "Background email error", Visibility.Visible);
+
+        source.Store();
+        RaiseInBackground(source, "");
+        Expect(caption, "", Visibility.Collapsed);
+
+        source.Store("Obsolete queued error");
+        RaiseInBackground(source, nameof(ValidationLifetimeModel.Email));
+        Require(caption.Text == "" && caption.Visibility == Visibility.Collapsed,
+            "The obsolete event must still be queued when the context changes.");
+        var current = new ValidationLifetimeModel();
+        current.Store("Replacement error");
+        view.DataContext = current;
+        Expect(caption, "Replacement error", Visibility.Visible);
+        Require(source.Subscribers == 0 && current.Subscribers > 0,
+            "The validation subscription must move to the replacement context.");
+
+        reads = current.Reads;
+        source.Store("Obsolete later error");
+        RaiseInBackground(source, "");
+        Expect(caption, "Replacement error", Visibility.Visible);
+        Require(current.Reads == reads, "A retired source triggered a read of the replacement validation errors.");
+        current.Store();
+        RaiseInBackground(current, nameof(ValidationLifetimeModel.Email));
+        Expect(caption, "", Visibility.Collapsed);
+
+        VerifyReentrantBroadcasts();
+
+        var longLived = new ValidationLifetimeModel();
+        longLived.Store("Long-lived error");
+        var abandoned = BindAndAbandon(longLived);
+        for (var attempt = 0; attempt < 8 && abandoned.IsAlive; attempt++)
+        {
+            Pump();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+        Require(!abandoned.IsAlive, "A long-lived validation source retained an abandoned view.");
+        Require(source.OffDispatcherReads == 0 && current.OffDispatcherReads == 0 && longLived.OffDispatcherReads == 0,
+            "All validation reads must run on the view's dispatcher.");
+        GC.KeepAlive(longLived);
+    }
+
+    private static void VerifyReentrantBroadcasts()
+    {
+        const int maximumReadsPerWave = 24;
+        var model = new ValidationLifetimeModel();
+        model.Store("Initial email error");
+        model.StoreOther("Initial sibling error");
+        var view = new TypedValidationLifetimeView { DataContext = model };
+        var caption = (TextBlock)view.FindName("Caption");
+        var sibling = (TextBlock)view.FindName("OtherCaption");
+        var trigger = (TextBlock)view.FindName("TriggerCaption");
+        Expect(caption, "Initial email error", Visibility.Visible);
+        Require(sibling.Text == "Initial sibling error" &&
+                BindingOperations.GetMultiBindingExpression(sibling, TextBlock.TextProperty) is not null,
+            "The sibling validation binding must be active before the first update.");
+
+        var independent = new ValidationLifetimeModel();
+        independent.StoreOther("Independent error");
+        var otherView = new TypedValidationLifetimeView { DataContext = independent };
+        var otherCaption = (TextBlock)otherView.FindName("OtherCaption");
+        Pump();
+        Require(otherCaption.Text == "Independent error", "The independent context must be bound.");
+        var independentReads = 0;
+        independent.AfterRead = _ => independentReads++;
+
+        Require(RunWave("Named email update", "Named sibling update", nameof(ValidationLifetimeModel.Other)),
+            "A named event raised during the email read must refresh the sibling.");
+        var nullBroadcast = RunWave("First email update", "First sibling update", null);
+        var emptyBroadcast = RunWave("Second email update", "Second sibling update", "");
+        Require(nullBroadcast && emptyBroadcast,
+            $"Nested broadcasts must refresh the sibling on both updates. null={nullBroadcast}, empty={emptyBroadcast}.");
+        var namedReturn = RunReturningCascade(overlap: false, nameof(ValidationLifetimeModel.Email));
+        var overlappingReturn = RunReturningCascade(overlap: true, "");
+        Require(namedReturn && overlappingReturn,
+            $"A finite cascade must refresh its original observation. named={namedReturn}, overlapping={overlappingReturn}.");
+        Require(independentReads == 0 && otherCaption.Text == "Independent error",
+            "Reentrant validation broadcasts must stay with their source.");
+        Require(model.OffDispatcherReads == 0 && independent.OffDispatcherReads == 0,
+            "Reentrant validation must be read on the view's dispatcher.");
+
+        bool RunWave(string emailError, string siblingError, string? eventName)
+        {
+            var reads = 0;
+            var siblingUpdated = false;
+            model.AfterRead = propertyName =>
+            {
+                // Let both getters announce the broadcast on every read. Stop emitting
+                // beyond the limit so a cyclic implementation cannot hang this check.
+                if (++reads > maximumReadsPerWave) return;
+                var changesSibling = !siblingUpdated && propertyName == nameof(ValidationLifetimeModel.Email);
+                if (changesSibling)
+                {
+                    model.StoreOther(siblingError);
+                    siblingUpdated = true;
+                }
+                if (changesSibling || string.IsNullOrEmpty(eventName)) model.Raise(eventName);
+            };
+            try
+            {
+                model.Store(emailError);
+                model.Raise(nameof(ValidationLifetimeModel.Email));
+                Expect(caption, emailError, Visibility.Visible);
+                Require(siblingUpdated && reads <= maximumReadsPerWave,
+                    $"The reentrant validation wave did not settle within {maximumReadsPerWave} reads.");
+                return sibling.Text == siblingError;
+            }
+            finally { model.AfterRead = null; }
+        }
+
+        bool RunReturningCascade(bool overlap, string returnEvent)
+        {
+            var firstRead = false;
+            var triggerRead = false;
+            var siblingRead = false;
+            model.AfterRead = name =>
+            {
+                switch (name)
+                {
+                    case nameof(ValidationLifetimeModel.Email) when !firstRead:
+                        firstRead = true;
+                        model.Raise(nameof(ValidationLifetimeModel.Other));
+                        break;
+                    case nameof(ValidationLifetimeModel.Trigger) when overlap && !triggerRead:
+                        triggerRead = true;
+                        model.Raise(nameof(ValidationLifetimeModel.Other));
+                        break;
+                    case nameof(ValidationLifetimeModel.Other) when !siblingRead:
+                        siblingRead = true;
+                        model.Store("Returned email update");
+                        model.Raise(returnEvent);
+                        break;
+                }
+            };
+            try
+            {
+                model.Store("Starting email update");
+                BindingOperations.GetMultiBindingExpression(caption, TextBlock.TextProperty)!.UpdateTarget();
+                if (overlap)
+                    BindingOperations.GetMultiBindingExpression(trigger, TextBlock.TextProperty)!.UpdateTarget();
+                Require(firstRead && triggerRead == overlap && !siblingRead && caption.Text == "Starting email update",
+                    "The original read and optional independent read must run before the queued sibling read.");
+                Pump();
+                Require(siblingRead, "The cascade must read the sibling and update the original model value.");
+                return caption.Text == "Returned email update";
+            }
+            finally { model.AfterRead = null; }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference BindAndAbandon(ValidationLifetimeModel model)
+    {
+        var view = new TypedValidationLifetimeView { DataContext = model };
+        Expect((TextBlock)view.FindName("Caption"), "Long-lived error", Visibility.Visible);
+        Require(model.Subscribers > 0, "The abandoned view never subscribed to validation errors.");
+        return new WeakReference(view);
+    }
+
+    private static void RaiseInBackground(ValidationLifetimeModel model, string? name) =>
+        Task.Run(() => model.Raise(name)).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+
+    private static void Expect(TextBlock caption, string text, Visibility visibility)
+    {
+        Pump();
+        Require(caption.Text == text && caption.Visibility == visibility,
+            $"Expected validation text '{text}' and {visibility}, got '{caption.Text}' and {caption.Visibility}.");
+    }
+
+    private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle,
+        CancellationToken.None, TimeSpan.FromSeconds(5));
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}
+
+public partial class TypedValidationLifetimeView : UserControl
+{
+    public TypedValidationLifetimeView() => InitializeComponent();
+}
+
+public sealed class ValidationLifetimeModel : INotifyDataErrorInfo
+{
+    private readonly int dispatcherThread = Environment.CurrentManagedThreadId;
+    private object?[] errors = [];
+    private object?[] otherErrors = [];
+    private int offDispatcherReads;
+
+    public string Email => "sample@example.invalid";
+    public string Other => "";
+    public string Trigger => "";
+    public bool HasErrors => errors.Length != 0 || otherErrors.Length != 0;
+    internal int Reads { get; private set; }
+    internal Action<string>? AfterRead { get; set; }
+    internal int OffDispatcherReads => Volatile.Read(ref offDispatcherReads);
+    internal int Subscribers => ErrorsChanged?.GetInvocationList().Length ?? 0;
+
+    public event EventHandler<DataErrorsChangedEventArgs>? ErrorsChanged;
+
+    public IEnumerable GetErrors(string? propertyName)
+    {
+        if (Environment.CurrentManagedThreadId != dispatcherThread)
+        {
+            Interlocked.Increment(ref offDispatcherReads);
+            throw new InvalidOperationException("Validation was read off the view's dispatcher.");
+        }
+        if (propertyName == nameof(Email))
+        {
+            Reads++;
+            AfterRead?.Invoke(propertyName);
+            return errors;
+        }
+        if (propertyName == nameof(Other))
+        {
+            AfterRead?.Invoke(propertyName);
+            return otherErrors;
+        }
+        if (propertyName == nameof(Trigger))
+            AfterRead?.Invoke(propertyName);
+        return Array.Empty<object>();
+    }
+
+    internal void Store(params object?[] entries) => errors = entries;
+    internal void StoreOther(string error) => otherErrors = [error];
+    internal void Raise(string? name) => ErrorsChanged?.Invoke(this, new DataErrorsChangedEventArgs(name));
+}

@@ -877,9 +877,11 @@ The current `x:DataType` must implement `INotifyDataErrorInfo` and declare the
 named readable property. `tx:Error` shows the first non-null error for that
 property as text. `HasError(Email)` shows the element while that property has
 an error. Add `Hidden=True` to keep the element's layout space when the
-property has no errors. The bindings refresh on matching `ErrorsChanged`
-events, on an event with an empty property name, and when the data context
-changes.
+property has no errors. Raise `ErrorsChanged(nameof(Email))` after changing
+that field's errors. A null or empty property name refreshes validation for
+all fields. In development builds this also works when `GetErrors` for one
+field updates another field and raises the notification. Changing the view's
+data context switches both bindings to the new model.
 
 ### Show an async result and command state
 

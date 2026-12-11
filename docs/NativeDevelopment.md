@@ -222,6 +222,12 @@ Typed XAML reads the hint and removes it before WPF compiles the view.
 WPF can resolve the attached property in the editor. Set the runtime
 `DataContext` and any `d:DataContext` preview data as usual.
 
+With automatic page selection and the optional Visual Studio extension, you can
+add the first typed binding to a stock page and see path errors before saving.
+On Visual Studio 2026 18.12 with development package `0.2.1-alpha.135`, the
+editor underlined `Nmae` in `{tx:Bind Nmae}` before the file was saved. One
+undo restored the stock binding and cleared the error.
+
 To let eligible typed bindings display an existing design model, set
 `tx:Scope.PreviewBindings="True"` on the root of a Native view. Use a design
 model whose getters are safe to evaluate in the Designer.

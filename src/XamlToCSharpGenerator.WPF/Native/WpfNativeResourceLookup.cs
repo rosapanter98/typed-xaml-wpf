@@ -354,7 +354,7 @@ internal sealed partial class WpfNativeResourceLookup
             var dictionary = GetDictionaryKind(type);
             var fromMergedChild = dictionary == DictionaryKind.Stock && childProperty is not null &&
                 IsDictionaryProperty(current, type, childProperty.PropertyName, childProperty.XmlNamespace,
-                    childProperty.XmlNamespaces, "MergedDictionaries", respectExplicitOwner: true);
+                    childProperty.XmlNamespaces, "MergedDictionaries");
             var result = dictionary switch
             {
                 // Template expansion can choose a resource after the containing
@@ -931,9 +931,9 @@ internal sealed partial class WpfNativeResourceLookup
     }
 
     private bool IsDictionaryProperty(XamlObjectNode node, INamedTypeSymbol? type, string name, string xmlNamespace,
-        ImmutableDictionary<string, string>? namespaces, string member, bool respectExplicitOwner = false) =>
+        ImmutableDictionary<string, string>? namespaces, string member) =>
         WpfNativeMarkupRewriter.IsCanonicalProperty(name, xmlNamespace, node.XmlNamespace, type,
-            context.WithXmlNamespaces(namespaces), "System.Windows", "ResourceDictionary", member, respectExplicitOwner);
+            context.WithXmlNamespaces(namespaces), "System.Windows", "ResourceDictionary", member, respectExplicitOwner: true);
 
     private bool IsResourceDictionary(XamlObjectNode node) => GetDictionaryKind(ResolveType(node)) == DictionaryKind.Stock;
 

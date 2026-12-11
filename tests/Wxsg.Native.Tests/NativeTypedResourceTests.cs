@@ -1633,6 +1633,41 @@ public sealed class NativeTypedResourceTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Ignorable_foreign_merge_does_not_mask_a_nested_stock_merge(bool brush)
+    {
+        var dictionary = new XamlFileInput("Themes/Wrapper.xaml", "Themes/Wrapper.xaml", "Page", $$"""
+            <ResourceDictionary xmlns="{{NativeTestSchema.Presentation}}" xmlns:x="{{NativeTestSchema.Xaml}}"
+                                xmlns:p="{{NativeTestSchema.Presentation}}" xmlns:notes="urn:checkout-notes"
+                                xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="notes">
+              <notes:ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary><Color x:Key="Accent">Red</Color></ResourceDictionary>
+              </notes:ResourceDictionary.MergedDictionaries>
+              <p:ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Leaf.xaml" />
+              </p:ResourceDictionary.MergedDictionaries>
+            </ResourceDictionary>
+            """);
+        var leaf = Dictionary("Themes/Leaf.xaml", brush
+            ? """<SolidColorBrush x:Key="Accent" Color="Gold" />"""
+            : """<Color x:Key="Accent">Red</Color>""");
+        var fixture = Prepare(ResourceFromMergedDictionary("../Themes/Wrapper.xaml"), "urn:typed-xaml",
+            App(""), dictionary, leaf);
+
+        if (brush)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains("cannot be assigned", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void A_primary_dictionary_key_takes_precedence_over_an_unavailable_merge()
     {

@@ -45,7 +45,13 @@ your app relies on the earlier automatic merge. Set
 The SourceGen sample suite runs on Windows with the .NET 10.0.4xx SDK.
 The [desktop MSBuild results](NativeDevelopment.md#development-build-compatibility-and-settings)
 include SDK-style .NET Framework 4.8 projects. Classic projects using
-`packages.config` get the package imports from its `build` directory.
+`packages.config` get the NuGet imports from the package's `build` directory.
+
+A classic .NET Framework 4.8 WPF project built and ran with
+`0.3.0-rc.4` using desktop MSBuild 17.8.43 and Roslyn 4.8. With no
+`LangVersion` in the project, the imported targets selected C# 9. The
+generated view exercised an inline switch with `FallbackValue` and
+`TargetNullValue`. The app output contained only its executable.
 
 SourceGen's deferred BAML rewrite records when publication starts. If the
 build stops during the rewrite, the next ordinary build recompiles the

@@ -330,6 +330,12 @@ The archive also passed Native automatic discovery and single-file publish
 on x64 with SDK 8.0.100. The bundled WPF app ran its binding and resource
 checks, and the ordinary build contained zero added runtime DLLs.
 
+The `0.3.0-rc.4` archive passed the signed Native quickstart on desktop
+MSBuild 17.8.43 with SDK 8.0.100 and Roslyn 4.8. The MVVM Toolkit fixture
+used the source generator in Native preparation and both WPF C# passes.
+The running view wrote back to a generated property, updated a typed
+expression, and executed a generated command.
+
 ## Skip peer generators in Native preparation
 
 Native runs the project's source generators before checking typed XAML so

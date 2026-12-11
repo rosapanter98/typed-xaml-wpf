@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A typed inline item template requires an explicit type when an inline
+  container style redirects its content or a container style selector can run.
+
+- Native checks literal `FallbackValue` and `TargetNullValue` entries on
+  stock DataGrid checkbox-column bindings against the cell's nullable
+  Boolean type.
+
 - Native catches get-only source paths for more stock WPF properties that
   default to two-way binding, including popup `IsOpen` and window state.
 - A typed switch expression with an explicit `FallbackValue` uses it when no

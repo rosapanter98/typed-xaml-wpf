@@ -367,8 +367,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         {
             var start = AttributeStart(before);
             var memberOffset = start + before.IndexOf(member, StringComparison.Ordinal);
-            await ApplyQuickActionAsync(view, buffer, release, memberOffset, "Convert to {tx:Bind}");
-            AssertBuffer(initial.Remove(start, before.Length).Insert(start, after), scenario);
+            await ApplyQuickActionAsync(memberOffset, "Convert to {tx:Bind}",
+                initial.Remove(start, before.Length).Insert(start, after), scenario);
             await WaitUntilAsync(view, scenario + ": clean migrated binding", () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
             UndoTo(initial, scenario);
             Write(run, $"{scenario}.QuickAction.Applied=True; EditorClean=True; OneUndoRestoredBinding=True; DiskIntact=True");
@@ -676,8 +676,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 Capture(run, scenario == "Root" ? "after-unsaved-typo" : "after-unsaved-typo-" + scenario, view);
 
                 var broken = buffer.CurrentSnapshot.GetText();
-                await ApplyQuickActionAsync(view, buffer, release, offset, "Replace binding property with '" + member + "'");
-                AssertBuffer(initial, scenario + " Quick Action");
+                await ApplyQuickActionAsync(offset, "Replace binding property with '" + member + "'", initial, scenario);
 
                 await WaitUntilAsync(view, $"{scenario}: Quick Action cleared TX0215", () =>
                     IsClear(table, fixture, tags, buffer.CurrentSnapshot));
@@ -697,38 +696,93 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
 
             Write(run, $"{scenario}.Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True");
         }
-    }
 
-    private async Task ApplyQuickActionAsync(IWpfTextView view, ITextBuffer buffer, Assembly release, int offset, string actionLabel)
-    {
-        var time = Stopwatch.StartNew();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(18));
-        while (time.Elapsed < TimeSpan.FromSeconds(18))
+        async Task ApplyQuickActionAsync(int offset, string actionLabel, string expected, string scenario)
         {
-            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(timeout.Token);
-            if (view.IsClosed) throw new InvalidOperationException("The disposable fixture editor closed.");
+            var time = Stopwatch.StartNew();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(18));
+            var original = buffer.CurrentSnapshot;
+            var originalText = original.GetText();
+            var declined = ImmutableArray.CreateBuilder<ISuggestedAction>();
+            if (string.Equals(originalText, expected, StringComparison.Ordinal))
+                throw new InvalidOperationException($"{scenario}: the Quick Action has no expected edit.");
 
-            var product = broker.GetSuggestedActionsSources(view, buffer).OfType<IAsyncSuggestedActionsSource>()
-                .SingleOrDefault(candidate => ReferenceEquals(candidate.GetType().Assembly, release));
-            if (product is not null)
+            try
             {
-                var range = new SnapshotSpan(buffer.CurrentSnapshot, offset, 0);
-                var collector = new ActionCollector();
-                await product.GetSuggestedActionsAsync(codeFixCategory, range,
-                    ImmutableArray.Create<ISuggestedActionSetCollector>(collector), timeout.Token);
-                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(timeout.Token);
-                var action = collector.Sets.SelectMany(set => set.Actions).SingleOrDefault(item => item.DisplayText == actionLabel);
-                if (action is not null)
+                while (time.Elapsed < TimeSpan.FromSeconds(18))
                 {
-                    action.Invoke(timeout.Token);
-                    return;
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(timeout.Token);
+                    AssertUnchanged();
+                    var product = broker.GetSuggestedActionsSources(view, buffer).OfType<IAsyncSuggestedActionsSource>()
+                        .SingleOrDefault(candidate => ReferenceEquals(candidate.GetType().Assembly, release));
+                    if (product is not null)
+                    {
+                        var range = new SnapshotSpan(original, offset, 0);
+                        var collector = new ActionCollector();
+                        await product.GetSuggestedActionsAsync(codeFixCategory, range,
+                            ImmutableArray.Create<ISuggestedActionSetCollector>(collector), timeout.Token);
+                        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(timeout.Token);
+                        AssertUnchanged();
+                        var action = collector.Sets.SelectMany(set => set.Actions)
+                            .SingleOrDefault(item => item.DisplayText == actionLabel);
+                        if (action is not null && !declined.Any(previous => ReferenceEquals(previous, action)))
+                        {
+                            if (!ReferenceEquals(action.GetType().Assembly, release))
+                                throw new InvalidOperationException($"{scenario}: the suggested action did not come from the verified extension.");
+                            action.Invoke(timeout.Token);
+                            AssertDiskIntact();
+                            var current = buffer.CurrentSnapshot;
+                            if (!IsOriginalSnapshot(current))
+                            {
+                                if (current.Version.VersionNumber == original.Version.VersionNumber ||
+                                    !string.Equals(current.GetText(), expected, StringComparison.Ordinal))
+                                {
+                                    Write(run, $"{scenario}.QuickAction.Outcome=UnexpectedEdit; NoOpRetries={declined.Count}; InitialVersion={original.Version.VersionNumber}; CurrentVersion={current.Version.VersionNumber}");
+                                    throw new InvalidOperationException($"{scenario}: the Quick Action produced an unexpected buffer edit.");
+                                }
+
+                                Write(run, $"{scenario}.QuickAction.Outcome=Applied; NoOpRetries={declined.Count}; DiskIntact=True");
+                                return;
+                            }
+
+                            // The product can decline an action when its workspace changed while rechecking it.
+                            // Query again only while the original snapshot and the authored file both remain intact.
+                            declined.Add(action);
+                            Write(run, $"{scenario}.QuickAction.Outcome=NoEdit; NoOpRetries={declined.Count}; SnapshotVersion={original.Version.VersionNumber}; DiskIntact=True");
+                        }
+                    }
+
+                    await Task.Delay(250, timeout.Token);
                 }
             }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+            }
 
-            await Task.Delay(250);
+            Write(run, $"{scenario}.QuickAction.Outcome=TimedOut; NoOpRetries={declined.Count}");
+            throw new TimeoutException($"{scenario}: no verified edit for '{actionLabel}' within the deadline ({declined.Count} no-op invocations).");
+
+            bool IsOriginalSnapshot(ITextSnapshot snapshot) =>
+                ReferenceEquals(snapshot, original) && snapshot.Version.VersionNumber == original.Version.VersionNumber &&
+                string.Equals(snapshot.GetText(), originalText, StringComparison.Ordinal);
+
+            void AssertUnchanged()
+            {
+                if (view.IsClosed) throw new InvalidOperationException("The disposable fixture editor closed.");
+                AssertDiskIntact();
+                var current = buffer.CurrentSnapshot;
+                if (IsOriginalSnapshot(current)) return;
+                Write(run, $"{scenario}.QuickAction.Outcome=SnapshotChangedWhileWaiting; NoOpRetries={declined.Count}; InitialVersion={original.Version.VersionNumber}; CurrentVersion={current.Version.VersionNumber}");
+                throw new InvalidOperationException($"{scenario}: the editor buffer changed while waiting for a fresh Quick Action.");
+            }
+
+            void AssertDiskIntact()
+            {
+                if (File.Exists(fixture) && HashFile(fixture) == initialHash) return;
+                Write(run, $"{scenario}.QuickAction.Outcome=DiskChanged; NoOpRetries={declined.Count}");
+                throw new InvalidOperationException($"{scenario}: the on-disk fixture changed during the Quick Action.");
+            }
         }
-
-        throw new TimeoutException($"The installed extension did not offer {actionLabel}.");
     }
 
     private sealed class ActionCollector : ISuggestedActionSetCollector

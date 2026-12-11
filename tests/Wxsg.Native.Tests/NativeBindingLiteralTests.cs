@@ -9,6 +9,8 @@ public sealed class NativeBindingLiteralTests
     [InlineData("<Border Grid.Row='{wx:Bind Count, FallbackValue=missing}' />", "TX0215", "FallbackValue", "int")]
     [InlineData("<Border Grid.Row='{wx:Bind Count, TargetNullValue={x:Null}}' />", "TX0215", "TargetNullValue", "int")]
     [InlineData("<Border Grid.Row='{wx:Expression Count, TargetNullValue=missing}' />", "TX0201", "TargetNullValue", "int")]
+    [InlineData("""<CheckBox IsChecked="{wx:Bind Flag, Mode=OneWay, FallbackValue=\'True\'}" />""", "TX0215", "FallbackValue", "bool")]
+    [InlineData("""<Border Visibility="{wx:Visible Flag, FallbackValue=\'Visible\'}" />""", "TX0201", "FallbackValue", "Visibility")]
     [InlineData("<Slider Value='{wx:Bind Count, FallbackValue=missing}' />", "TX0215", "FallbackValue", "double")]
     [InlineData("<CheckBox IsChecked='{wx:Bind Flag, FallbackValue=missing}' />", "TX0215", "FallbackValue", "bool")]
     [InlineData("<Border Visibility='{wx:Visible Flag, FallbackValue=missing}' />", "TX0201", "FallbackValue", "System.Windows.Visibility")]
@@ -29,6 +31,8 @@ public sealed class NativeBindingLiteralTests
     [InlineData("<CheckBox IsChecked='{wx:Bind Flag, Mode=OneWay, TargetNullValue={x:Null}}' />", "TargetNullValue = null")]
     [InlineData("<CheckBox IsChecked='{wx:Expression Flag, TargetNullValue=&quot;{x:Null}&quot;}' />", "TargetNullValue = null")]
     [InlineData("<Border Visibility='{wx:Visible Flag, FallbackValue=collapsed}' />", "FallbackValue = \"collapsed\"")]
+    [InlineData("""<TextBlock Text="{wx:Bind Name, TargetNullValue=\'pending\'}" />""", "TargetNullValue = \"'pending'\"")]
+    [InlineData("""<TextBlock Text="{wx:Expression Name, FallbackValue=\&quot;pending\&quot;}" />""", "FallbackValue = \"\\\"pending\\\"\"")]
     [InlineData("<Border Background='{wx:Bind Name, FallbackValue=LightBlue}' />", "FallbackValue = \"LightBlue\"")]
     public void Supported_literals_remain_WPF_values(string markup, string assignment)
     {

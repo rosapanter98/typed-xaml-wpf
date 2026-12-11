@@ -340,7 +340,9 @@ internal static class WpfCompiledBinding
             // Quotes inside an XML attribute are data. Only markup-extension
             // arguments use quotes to delimit a literal value.
             var preserveXmlValue = objectForm && (isConversionOption || isLiteralOption);
-            var value = preserveXmlValue ? option.Value : XamlQuotedValueSemantics.TrimAndUnquote(option.Value);
+            var value = preserveXmlValue ? option.Value :
+                isFallbackOption ? WpfBindingLiteral.ReadMarkupText(option) :
+                XamlQuotedValueSemantics.TrimAndUnquote(option.Value);
             if (name is "Path" or "Mode" or "ElementName" or "RelativeSource") continue;
             if (allowsSourceOptions && name == "UpdateSourceTrigger")
             {

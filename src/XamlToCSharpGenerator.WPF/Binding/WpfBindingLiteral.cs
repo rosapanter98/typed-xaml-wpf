@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
+using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Emission;
 
 namespace XamlToCSharpGenerator.WPF.Binding;
@@ -11,6 +13,14 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 internal readonly record struct WpfBindingLiteral(string? Value)
 {
     internal string Expression => Value is null ? "null" : CodeGenUtilities.EscapeStringLiteral(Value);
+
+    internal static string ReadMarkupText(MarkupExtensionArgument argument)
+    {
+        // The parser preserves delimiters in Value but has already decoded escaped quotes.
+        return XamlQuotedValueSemantics.IsWrapped(argument.RawValue ?? argument.Value)
+            ? XamlQuotedValueSemantics.UnquoteWrapped(argument.Value)
+            : argument.Value;
+    }
 
     internal string? Validate(string option, ITypeSymbol? targetType, Compilation compilation)
     {

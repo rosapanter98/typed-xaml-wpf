@@ -1,0 +1,157 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Threading.Tasks;
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace Wxsg.Tests;
+
+public sealed class NativePreparationTaskTests
+{
+    [Fact]
+    public async Task AnIncompleteCandidatePreservesBothPreparedPagesUntilACompleteRetry()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml native preparation ");
+        try
+        {
+            var root = directory.FullName;
+            var intermediate = Path.Combine(root, "obj");
+            var store = Path.Combine(intermediate, "wxsg");
+            var records = Path.Combine(store, "native");
+            var staging = Path.Combine(store, "native-staging");
+            var omitted = Path.Combine(root, "omit second page");
+            var first = Path.Combine(root, "Loan colors.xaml");
+            var second = Path.Combine(root, "Return colors.xaml");
+            File.WriteAllText(first, Dictionary("Loan", "Gold"));
+            File.WriteAllText(second, Dictionary("Return", "Coral"));
+            var worker = CreateCandidateWorker(root);
+            var taskAssembly = Path.Combine(AppContext.BaseDirectory, "XamlToCSharpGenerator.Build.Tasks.dll");
+            var project = Path.Combine(root, "Prepare.proj");
+            new XElement("Project",
+                new XElement("UsingTask", new XAttribute("TaskName", "WxsgPrepareNativeXaml"), new XAttribute("AssemblyFile", taskAssembly)),
+                new XElement("ItemGroup", Selected(first, "Themes/Loan.xaml"), Selected(second, "Themes/Return.xaml")),
+                new XElement("Target", new XAttribute("Name", "Prepare"),
+                    new XElement("WxsgPrepareNativeXaml", new XAttribute("Pages", "@(SelectedPage)"),
+                        new XAttribute("CompilerAssembly", worker), new XAttribute("ProjectDirectory", root),
+                        new XAttribute("IntermediateDirectory", intermediate), new XAttribute("AssemblyName", "Prepare"),
+                        new XAttribute("ProjectName", "Prepare"),
+                        new XElement("Output", new XAttribute("TaskParameter", "PreparationSkipped"), new XAttribute("PropertyName", "Reused")),
+                        new XElement("Output", new XAttribute("TaskParameter", "PreparedPages"), new XAttribute("ItemName", "Prepared"))),
+                    new XElement("Message", new XAttribute("Importance", "high"),
+                        new XAttribute("Text", "Reused=$(Reused), originals=[@(Prepared->'%(WxsgOriginalPath)')]")))).Save(project);
+
+            var baseline = await BuildTaskTestHost.Run(project, "Prepare");
+            Assert.True(baseline.ExitCode == 0, baseline.Text);
+            Assert.Contains($"Reused=False, originals=[{first};{second}]", baseline.Text, StringComparison.OrdinalIgnoreCase);
+            var baselineRecord = Assert.Single(Directory.GetFiles(records, "publication_*.xml"));
+            var originalPages = ReadPages(baselineRecord);
+            Assert.Equal(Dictionary("Loan", "Gold"), File.ReadAllText(originalPages[0]));
+            Assert.Equal(Dictionary("Return", "Coral"), File.ReadAllText(originalPages[1]));
+            var lastGood = Snapshot(store);
+
+            // Request a new publication, then simulate an otherwise complete worker response
+            // whose page list silently omits the second original.
+            File.WriteAllText(first, Dictionary("Loan", "OrangeRed"));
+            File.WriteAllText(omitted, "");
+            var failed = await BuildTaskTestHost.Run(project, "Prepare");
+            Assert.NotEqual(0, failed.ExitCode);
+            Assert.Contains("error TX0306: Native output omitted a selected Page.", failed.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("MSB4018", failed.Text);
+            Assert.Equal(lastGood, Snapshot(store));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(staging));
+
+            File.Delete(omitted);
+            var retry = await BuildTaskTestHost.Run(project, "Prepare");
+            Assert.True(retry.ExitCode == 0, retry.Text);
+            Assert.Contains($"Reused=False, originals=[{first};{second}]", retry.Text, StringComparison.OrdinalIgnoreCase);
+            var publications = Directory.GetFiles(records, "publication_*.xml").Order(StringComparer.Ordinal).ToArray();
+            Assert.Equal(2, publications.Length);
+            Assert.Equal(baselineRecord, publications[0]);
+            var nextPages = ReadPages(publications[1]);
+            Assert.Equal(Dictionary("Loan", "OrangeRed"), File.ReadAllText(nextPages[0]));
+            Assert.Equal(originalPages[1], nextPages[1]);
+            Assert.Equal(Dictionary("Return", "Coral"), File.ReadAllText(nextPages[1]));
+            var latest = Snapshot(store);
+
+            var reuse = await BuildTaskTestHost.Run(project, "Prepare");
+            Assert.True(reuse.ExitCode == 0, reuse.Text);
+            Assert.Contains($"Reused=True, originals=[{first};{second}]", reuse.Text, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(latest, Snapshot(store));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static XElement Selected(string path, string targetPath) =>
+        new("SelectedPage", new XAttribute("Include", path), new XElement("TargetPath", targetPath),
+            new XElement("WxsgOriginalTargetPath", targetPath), new XElement("WxsgPhysicalTargetPath", targetPath),
+            new XElement("SourceItemGroup", "Page"), new XElement("WxsgNamespaceOnly", "true"));
+
+    private static string Dictionary(string key, string color) =>
+        $"""
+        <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+          <SolidColorBrush x:Key="{key}" Color="{color}" />
+        </ResourceDictionary>
+        """;
+
+    private static string[] ReadPages(string publication)
+    {
+        var pages = XDocument.Load(publication).Root!.Elements("Page").Select(e => (string)e.Attribute("Path")!).ToArray();
+        Assert.Equal(2, pages.Length);
+        return pages;
+    }
+
+    private static (string Path, string Hash, long Timestamp)[] Snapshot(string root) =>
+        Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
+            .Select(path => (path, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))), File.GetLastWriteTimeUtc(path).Ticks))
+            .ToArray();
+
+    private static string CreateCandidateWorker(string root)
+    {
+        // Only the output protocol is faked. MSBuild sends its normal private request and owns the publication.
+        const string source = """
+            using System.IO;
+            using System.Linq;
+            using System.Xml.Linq;
+
+            var request = XDocument.Load(args[0]).Root!;
+            var omit = File.Exists(Path.Combine((string)request.Attribute("ProjectDirectory")!, "omit second page"));
+            var originals = request.Element("Pages")!.Elements("Item").ToArray();
+            if (originals.Length != 2) return 5;
+            var candidate = args[2];
+            Directory.CreateDirectory(candidate);
+            var result = new XElement("NativeOutputs");
+            foreach (var original in originals.Take(omit ? 1 : originals.Length))
+            {
+                var input = (string)original.Attribute("Path")!;
+                var path = Path.Combine(candidate, Path.GetFileName(input));
+                File.Copy(input, path);
+                result.Add(new XElement("Page", new XAttribute("Path", path), new XAttribute("OriginalPath", input),
+                    original.Attribute("TargetPath")!, original.Attribute("PhysicalTargetPath")!,
+                    original.Attribute("SourceItemGroup")!, original.Attribute("NamespaceOnly")!));
+                result.Add(new XElement("File", new XAttribute("Path", path)));
+            }
+            var manifest = Path.Combine(candidate, "outputs.xml");
+            result.Add(new XElement("File", new XAttribute("Path", manifest)));
+            result.Save(manifest);
+            return 0;
+            """;
+
+        var worker = Path.Combine(root, "Candidate worker.dll");
+        var runtime = (string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!;
+        var references = runtime.Split(Path.PathSeparator).Select(path => MetadataReference.CreateFromFile(path));
+        var compilation = CSharpCompilation.Create("Candidate worker", [CSharpSyntaxTree.ParseText(source)], references,
+            new CSharpCompilationOptions(OutputKind.ConsoleApplication));
+        var emit = compilation.Emit(worker);
+        Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
+        File.Copy(Path.ChangeExtension(typeof(NativePreparationTaskTests).Assembly.Location, ".runtimeconfig.json"),
+            Path.ChangeExtension(worker, ".runtimeconfig.json"));
+        return worker;
+    }
+}

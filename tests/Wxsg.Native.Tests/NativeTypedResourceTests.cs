@@ -1705,12 +1705,11 @@ public sealed class NativeTypedResourceTests
     }
 
     [Theory]
-    [InlineData("<Thickness x:Key=\"EditorPadding\">4</Thickness>", "", "Padding", null)]
-    [InlineData("<Color x:Key=\"EditorPadding\">Red</Color>", "", "Padding", "System.Windows.Media.Color")]
-    [InlineData("", "", "Tag", null)]
-    [InlineData("<Thickness x:Key=\"EditorPadding\">4</Thickness>", "<x:Null x:Key=\"EditorPadding\" />", "Padding", "null")]
+    [InlineData("<Thickness x:Key=\"EditorPadding\">4</Thickness>", "Padding", null)]
+    [InlineData("<Color x:Key=\"EditorPadding\">Red</Color>", "Padding", "System.Windows.Media.Color")]
+    [InlineData("", "Tag", null)]
     public void A_null_merge_does_not_hide_an_earlier_non_null_value(
-        string earlier, string primary, string property, string? invalidValueType)
+        string earlier, string property, string? invalidValueType)
     {
         var fixture = Prepare($$"""
             <UserControl.Resources>
@@ -1719,7 +1718,6 @@ public sealed class NativeTypedResourceTests
                   <ResourceDictionary>{{earlier}}</ResourceDictionary>
                   <ResourceDictionary><x:Null x:Key="EditorPadding" /></ResourceDictionary>
                 </ResourceDictionary.MergedDictionaries>
-                {{primary}}
               </ResourceDictionary>
             </UserControl.Resources>
             <Border {{property}}="{tx:Resource EditorPadding}" />
@@ -1737,6 +1735,69 @@ public sealed class NativeTypedResourceTests
             Assert.Contains("has value type '" + invalidValueType + "'",
                 Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
         }
+    }
+
+    [Theory]
+    [InlineData("", true, false)]
+    [InlineData("<ResourceDictionary><Thickness x:Key=\"Other\">4</Thickness></ResourceDictionary>", true, false)]
+    [InlineData("<ResourceDictionary><x:Null x:Key=\"EditorPadding\" /></ResourceDictionary>", true, false)]
+    [InlineData("<ResourceDictionary><Thickness x:Key=\"EditorPadding\">4</Thickness></ResourceDictionary>", true, true)]
+    [InlineData("<ResourceDictionary Source=\"Unavailable.xaml\" />", true, true)]
+    [InlineData("<ResourceDictionary><Thickness x:Key=\"EditorPadding\">4</Thickness></ResourceDictionary>", false, false)]
+    public void Primary_null_remains_strict_only_when_a_merge_cannot_supply_another_value(string merges, bool shared, bool defer)
+    {
+        var sharing = shared ? "" : " x:Shared=\"False\"";
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+              <ResourceDictionary>
+                <ResourceDictionary.MergedDictionaries>{{merges}}</ResourceDictionary.MergedDictionaries>
+                <x:Null x:Key="EditorPadding"{{sharing}} />
+              </ResourceDictionary>
+            </UserControl.Resources>
+            <StackPanel>
+              <Border Tag="{tx:Resource EditorPadding}" />
+              <Border Padding="{tx:Resource EditorPadding}" />
+            </StackPanel>
+            """);
+
+        if (defer)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Collection(fixture.Result.Diagnostics, AssertCacheOrderWarning, AssertCacheOrderWarning);
+            Assert.Contains("Padding=\"{StaticResource ResourceKey=EditorPadding}\"", fixture.Result.PreparedXaml,
+                StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains("has value type 'null'", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void A_sourced_primary_null_can_reveal_an_appended_merge_after_it_is_read()
+    {
+        var fixture = Prepare("""
+            <UserControl.Resources>
+              <ResourceDictionary Source="../Themes/Base.xaml">
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary><Thickness x:Key="EditorPadding">4</Thickness></ResourceDictionary>
+                </ResourceDictionary.MergedDictionaries>
+              </ResourceDictionary>
+            </UserControl.Resources>
+            <Border Padding="{tx:Resource EditorPadding}" />
+            """, "urn:typed-xaml",
+            Dictionary("Themes/Base.xaml", """<x:Null x:Key="EditorPadding" />"""));
+
+        fixture.AssertSuccess(0);
+        AssertCacheOrderWarning(Assert.Single(fixture.Result.Diagnostics));
+    }
+
+    private static void AssertCacheOrderWarning(DiagnosticInfo diagnostic)
+    {
+        Assert.Equal("TX0228", diagnostic.Id);
+        Assert.False(diagnostic.IsError);
+        Assert.Contains("caches its primary null", diagnostic.Message, StringComparison.Ordinal);
     }
 
     [Fact]

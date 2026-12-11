@@ -87,6 +87,8 @@ internal sealed partial class WpfNativeResourceLookup
             Warn("Resource key '" + key + "' was not found in the XAML dictionaries in scope. " +
                 "Application initialization can supply the key. WPF resolves it at load time.");
         }
+        else if (result.State == LookupState.CacheDependentNull)
+            Warn("Resource '" + key + "' may resolve to a merged value after WPF caches its primary null. The result depends on lookup order.");
         else if (result.State == LookupState.Unknown)
             Warn("Resource key '" + key + "' could not be verified because a higher-priority dictionary or the application's resources are unavailable at build time. WPF resolves it at load time.");
         else
@@ -680,14 +682,13 @@ internal sealed partial class WpfNativeResourceLookup
             var local = FindEntry(dictionary.ChildObjects, key, before, assemblyName);
             if (local.State != LookupState.Missing)
             {
-                // WPF can realize a deferred primary null on the first read and
-                // search its own merges only on a later read. A leaf has no such alternative.
-                if (local.Entry is { } entry && IsNullResource(entry) &&
-                    entry.FactoryMethod is null && entry.ConstructorArguments.IsDefaultOrEmpty &&
-                    TryGetDictionaryLinks(dictionary, out var localMerges, out var localSource) &&
-                    localMerges.IsEmpty && localSource is null)
-                    return local with { StableNull = true };
-                return local;
+                if (part == DictionaryPart.Primary || !IsLiteralNullResource(local))
+                    return local;
+                var fallback = TryGetDictionaryLinks(dictionary, out var localMerges, out var localSource) &&
+                    localSource is null
+                    ? FindInMergedDictionaries(document, localMerges, key, before, visited, assemblyName)
+                    : Lookup.Unknown;
+                return ResolvePrimaryNull(local, fallback);
             }
         }
 
@@ -708,15 +709,21 @@ internal sealed partial class WpfNativeResourceLookup
         if (part == DictionaryPart.All)
         {
             var primary = FindInSource(DictionaryPart.Primary);
-            if (primary.State != LookupState.Missing) return primary with { StableNull = false };
+            if (primary.State != LookupState.Missing)
+                return IsLiteralNullResource(primary) ? ResolvePrimaryNull(primary, FindMergedValues()) : primary;
         }
 
-        // The sourced primary search has finished. An appended sibling can load
-        // that same file again without being in a recursive dictionary cycle.
-        var appended = FindInMergedDictionaries(document, merges, key, before, visited, assemblyName);
-        if (appended.State != LookupState.Missing && !appended.StableNull) return appended;
-        var sourcedMerges = FindInSource(DictionaryPart.Merges);
-        return sourcedMerges.State == LookupState.Missing ? appended : sourcedMerges;
+        return FindMergedValues();
+
+        Lookup FindMergedValues()
+        {
+            // The sourced primary search has finished. An appended sibling can load
+            // that same file again without being in a recursive dictionary cycle.
+            var appended = FindInMergedDictionaries(document, merges, key, before, visited, assemblyName);
+            if (appended.State != LookupState.Missing && !appended.StableNull) return appended;
+            var sourcedMerges = FindInSource(DictionaryPart.Merges);
+            return sourcedMerges.State == LookupState.Missing ? appended : sourcedMerges;
+        }
 
         Lookup FindInSource(DictionaryPart sourcePart)
         {
@@ -726,6 +733,19 @@ internal sealed partial class WpfNativeResourceLookup
             visited.Remove(identity);
             return result;
         }
+    }
+
+    private static bool IsLiteralNullResource(Lookup lookup) =>
+        lookup.Entry is { FactoryMethod: null } entry && IsNullResource(entry) &&
+        entry.ConstructorArguments.IsDefaultOrEmpty;
+
+    private static Lookup ResolvePrimaryNull(Lookup primary, Lookup merged)
+    {
+        // The first read can inflate a deferred primary entry to null. Once
+        // it is cached as null, WPF may continue the search through the merges.
+        return primary.Entry?.IsShared == false || merged.State == LookupState.Missing || merged.StableNull
+            ? primary with { StableNull = true }
+            : Lookup.CacheDependentNull;
     }
 
     private bool HasKnownSourcedEntries(XamlDocumentModel document, string? assemblyName)
@@ -1124,12 +1144,13 @@ internal sealed partial class WpfNativeResourceLookup
 
     private enum TargetKind { Property, Style, BasedOn, ControlTemplate }
 
-    private enum LookupState { Missing, Found, Unknown }
+    private enum LookupState { Missing, Found, Unknown, CacheDependentNull }
 
     private readonly record struct Lookup(LookupState State, XamlObjectNode? Entry, string? AssemblyName = null,
         XamlDocumentModel? Application = null, bool StableNull = false)
     {
         internal static Lookup Missing => new(LookupState.Missing, null);
         internal static Lookup Unknown => new(LookupState.Unknown, null);
+        internal static Lookup CacheDependentNull => new(LookupState.CacheDependentNull, null);
     }
 }

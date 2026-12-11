@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Shared `tx:Error` and `HasError` bindings keep refreshing on live UI
+  dispatchers when another dispatcher shuts down.
+
 - SourceGen resolves inline `x:Type` through the declared XAML namespace even
   when the view contains another CLR type with the same name.
 

@@ -56,6 +56,7 @@ internal static class ValidationLifetimeProbe
         Expect(caption, "", Visibility.Collapsed);
 
         VerifyReentrantBroadcasts();
+        VerifySharedBindingDispatcherShutdown();
 
         var longLived = new ValidationLifetimeModel();
         longLived.Store("Long-lived error");
@@ -178,6 +179,107 @@ internal static class ValidationLifetimeProbe
                 return caption.Text == "Returned email update";
             }
             finally { model.AfterRead = null; }
+        }
+    }
+
+    private static void VerifySharedBindingDispatcherShutdown()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        var ready = new TaskCompletionSource<(Dispatcher Dispatcher, ValidationLifetimeModel Source, MultiBinding Binding)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var notificationThread = Environment.CurrentManagedThreadId;
+        var collectLeadOperations = false;
+        var leadOperations = new List<DispatcherOperation>();
+        Exception? leadFailure = null;
+        var leadThread = new Thread(() =>
+        {
+            try
+            {
+                var dispatcher = Dispatcher.CurrentDispatcher;
+                var source = new ValidationLifetimeModel();
+                source.Store("Lead initial error");
+                var view = new TypedValidationLifetimeView();
+                var caption = (TextBlock)view.FindName("Caption");
+                BindingOperations.ClearBinding(caption, UIElement.VisibilityProperty);
+                view.DataContext = source;
+                Pump();
+                var binding = BindingOperations.GetMultiBindingExpression(caption, TextBlock.TextProperty)
+                    ?? throw new InvalidOperationException("The lead target has no packaged validation binding.");
+                Require(binding.Status == BindingStatus.Active && caption.Text == "Lead initial error",
+                    "The lead validation binding must be active before notifying it.");
+                dispatcher.Hooks.OperationPosted += (_, args) =>
+                {
+                    if (Environment.CurrentManagedThreadId == notificationThread && collectLeadOperations &&
+                        args.Operation.Priority == DispatcherPriority.DataBind)
+                        leadOperations.Add(args.Operation);
+                };
+                ready.SetResult((dispatcher, source, binding.ParentMultiBinding));
+                Dispatcher.Run();
+                GC.KeepAlive(view);
+            }
+            catch (Exception error)
+            {
+                leadFailure = error;
+                ready.TrySetException(error);
+            }
+        }) { IsBackground = true };
+        leadThread.SetApartmentState(ApartmentState.STA);
+        leadThread.Start();
+
+        var lead = ready.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            var source = new ValidationLifetimeModel();
+            source.Store("Live initial error");
+            var caption = new TextBlock { DataContext = source };
+            BindingOperations.SetBinding(caption, TextBlock.TextProperty, lead.Binding);
+            Pump();
+            var binding = BindingOperations.GetMultiBindingExpression(caption, TextBlock.TextProperty);
+            Require(!ReferenceEquals(lead.Dispatcher, caption.Dispatcher) &&
+                    ReferenceEquals(binding?.ParentMultiBinding, lead.Binding) && lead.Binding.Converter is not null &&
+                    source.Subscribers > 0 && caption.Text == "Live initial error",
+                "Both STA dispatchers must use the same active packaged validation binding.");
+
+            var pause = lead.Dispatcher.InvokeAsync(() =>
+            {
+                entered.Set();
+                if (!release.Wait(timeout))
+                    throw new TimeoutException("The lead dispatcher was not released.");
+            }, DispatcherPriority.Send);
+            Require(entered.Wait(timeout), "The lead dispatcher did not enter the notification barrier.");
+
+            lead.Source.Store("Lead queued error");
+            collectLeadOperations = true;
+            try { lead.Source.Raise(nameof(ValidationLifetimeModel.Email)); }
+            finally { collectLeadOperations = false; }
+            Require(leadOperations.Count == 1 && leadOperations[0].Status == DispatcherOperationStatus.Pending,
+                "The lead notification must queue exactly one pending DataBind refresh.");
+            source.Store("Live queued error");
+            source.Raise(nameof(ValidationLifetimeModel.Email));
+            Pump();
+            var textWhileLeadPaused = caption.Text;
+
+            lead.Dispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
+            release.Set();
+            Require(leadThread.Join(timeout), "The lead dispatcher did not shut down.");
+            pause.Task.GetAwaiter().GetResult();
+            if (leadFailure is not null)
+                throw new InvalidOperationException("The lead dispatcher failed.", leadFailure);
+            Require(leadOperations[0].Status == DispatcherOperationStatus.Aborted,
+                "The lead dispatcher must abort the captured refresh.");
+            Pump();
+            Require(textWhileLeadPaused == "Live queued error" && caption.Text == "Live queued error" &&
+                    source.OffDispatcherReads == 0,
+                $"The surviving dispatcher lost its validation refresh. Text was '{caption.Text}'.");
+        }
+        finally
+        {
+            if (!lead.Dispatcher.HasShutdownStarted)
+                lead.Dispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
+            release.Set();
+            Require(leadThread.Join(timeout), "The lead dispatcher did not finish cleanup.");
         }
     }
 

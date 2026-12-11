@@ -45,6 +45,7 @@ jobs:
     outputs:
       artifact-id: ${{ steps.native-artifact.outputs.artifact-id }}
       verified-artifact-id: ${{ steps.native-verified-artifact.outputs.artifact-id }}
+      cache-artifact-id: ${{ steps.native-cache-artifact.outputs.artifact-id }}
       archive: ${{ steps.native-verify.outputs.archive-name }}
       sha256: ${{ steps.native-verify.outputs.sha256 }}
     steps:
@@ -86,6 +87,15 @@ jobs:
             ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}/feed/*.nupkg
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: native-cache-artifact
+        with:
+          name: typed-xaml-native-cache-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}/Consumer.NuGet.Config
+            ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}/packages
+          if-no-files-found: error
+
   native-samples:
     name: Native samples, quickstart, and Hot Reload
     needs: native-package
@@ -107,6 +117,11 @@ jobs:
           artifact-ids: ${{ needs.native-package.outputs.verified-artifact-id }}
           path: ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.native-package.outputs.cache-artifact-id }}
+          path: ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}
+
       - name: Normalize verified receipt path
         shell: pwsh
         run: |
@@ -115,10 +130,11 @@ jobs:
           $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
           $archiveName = Split-Path -Leaf $receipt.PackagePath
           $localArchive = Join-Path $verified "feed/$archiveName"
-          if ($receipt.PackagePath -cne $localArchive) {
-              $receipt.PackagePath = $localArchive
-              $receipt | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $receiptPath
-          }
+          $localPackages = Join-Path $verified 'packages'
+          $changed = $false
+          if ($receipt.PackagePath -cne $localArchive) { $receipt.PackagePath = $localArchive; $changed = $true }
+          if ($receipt.IsolatedPackages -cne $localPackages) { $receipt.IsolatedPackages = $localPackages; $changed = $true }
+          if ($changed) { $receipt | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $receiptPath }
 
       - name: Test Equipment Checkout with the verified package
         shell: pwsh
@@ -190,6 +206,11 @@ jobs:
           artifact-ids: ${{ needs.native-package.outputs.verified-artifact-id }}
           path: ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.native-package.outputs.cache-artifact-id }}
+          path: ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}
+
       - name: Normalize verified receipt path
         shell: pwsh
         run: |
@@ -198,10 +219,11 @@ jobs:
           $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
           $archiveName = Split-Path -Leaf $receipt.PackagePath
           $localArchive = Join-Path $verified "feed/$archiveName"
-          if ($receipt.PackagePath -cne $localArchive) {
-              $receipt.PackagePath = $localArchive
-              $receipt | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $receiptPath
-          }
+          $localPackages = Join-Path $verified 'packages'
+          $changed = $false
+          if ($receipt.PackagePath -cne $localArchive) { $receipt.PackagePath = $localArchive; $changed = $true }
+          if ($receipt.IsolatedPackages -cne $localPackages) { $receipt.IsolatedPackages = $localPackages; $changed = $true }
+          if ($changed) { $receipt | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $receiptPath }
 
       - name: Test Native incremental builds and warning replay
         shell: pwsh
@@ -358,6 +380,11 @@ jobs:
           artifact-ids: ${{ needs.native-package.outputs.verified-artifact-id }}
           path: ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.native-package.outputs.cache-artifact-id }}
+          path: ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}
+
       - name: Normalize verified receipt path
         shell: pwsh
         run: |
@@ -366,10 +393,11 @@ jobs:
           $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
           $archiveName = Split-Path -Leaf $receipt.PackagePath
           $localArchive = Join-Path $verified "feed/$archiveName"
-          if ($receipt.PackagePath -cne $localArchive) {
-              $receipt.PackagePath = $localArchive
-              $receipt | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $receiptPath
-          }
+          $localPackages = Join-Path $verified 'packages'
+          $changed = $false
+          if ($receipt.PackagePath -cne $localArchive) { $receipt.PackagePath = $localArchive; $changed = $true }
+          if ($receipt.IsolatedPackages -cne $localPackages) { $receipt.IsolatedPackages = $localPackages; $changed = $true }
+          if ($changed) { $receipt | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $receiptPath }
 
       - name: Test WPF migration and package-free ejection
         shell: pwsh

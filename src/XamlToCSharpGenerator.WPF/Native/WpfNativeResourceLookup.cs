@@ -271,13 +271,16 @@ internal sealed partial class WpfNativeResourceLookup
     private bool TryGetResourceType(XamlObjectNode entry, string? assemblyName, out ITypeSymbol? symbol)
     {
         symbol = null;
-        if (entry.XmlNamespace == WpfXmlNamespaces.Xaml && entry.XmlTypeName == "Null") return true;
+        if (IsNullResource(entry)) return true;
         if (entry.FactoryMethod is not null) return false;
         symbol = ResolveType(entry, assemblyName);
         if (symbol is not INamedTypeSymbol resourceType || symbol.TypeKind == TypeKind.Error || IsMarkupExtensionType(resourceType))
             return false;
         return true;
     }
+
+    private static bool IsNullResource(XamlObjectNode? entry) =>
+        entry is { XmlNamespace: WpfXmlNamespaces.Xaml, XmlTypeName: "Null" };
 
     private TargetKind GetTargetKind(XamlObjectNode node, INamedTypeSymbol? nodeType,
         XamlPropertyAssignment assignment, BindingContext valueContext)
@@ -675,7 +678,17 @@ internal sealed partial class WpfNativeResourceLookup
         if (!beforePrimaryEntries && part != DictionaryPart.Merges)
         {
             var local = FindEntry(dictionary.ChildObjects, key, before, assemblyName);
-            if (local.State != LookupState.Missing) return local;
+            if (local.State != LookupState.Missing)
+            {
+                // WPF can realize a deferred primary null on the first read and
+                // search its own merges only on a later read. A leaf has no such alternative.
+                if (local.Entry is { } entry && IsNullResource(entry) &&
+                    entry.FactoryMethod is null && entry.ConstructorArguments.IsDefaultOrEmpty &&
+                    TryGetDictionaryLinks(dictionary, out var localMerges, out var localSource) &&
+                    localMerges.IsEmpty && localSource is null)
+                    return local with { StableNull = true };
+                return local;
+            }
         }
 
         if (!TryGetDictionaryLinks(dictionary, out var merges, out var source))
@@ -695,13 +708,15 @@ internal sealed partial class WpfNativeResourceLookup
         if (part == DictionaryPart.All)
         {
             var primary = FindInSource(DictionaryPart.Primary);
-            if (primary.State != LookupState.Missing) return primary;
+            if (primary.State != LookupState.Missing) return primary with { StableNull = false };
         }
 
         // The sourced primary search has finished. An appended sibling can load
         // that same file again without being in a recursive dictionary cycle.
         var appended = FindInMergedDictionaries(document, merges, key, before, visited, assemblyName);
-        return appended.State != LookupState.Missing ? appended : FindInSource(DictionaryPart.Merges);
+        if (appended.State != LookupState.Missing && !appended.StableNull) return appended;
+        var sourcedMerges = FindInSource(DictionaryPart.Merges);
+        return sourcedMerges.State == LookupState.Missing ? appended : sourcedMerges;
 
         Lookup FindInSource(DictionaryPart sourcePart)
         {
@@ -733,15 +748,21 @@ internal sealed partial class WpfNativeResourceLookup
     private Lookup FindInMergedDictionaries(XamlDocumentModel document, ImmutableArray<XamlObjectNode> merges, string key,
         XamlObjectNode? before, HashSet<string> visited, string? assemblyName)
     {
+        var nullMatch = Lookup.Missing;
         for (var i = merges.Length - 1; i >= 0; i--)
         {
             var child = merges[i];
             if (!IsBefore(child, before)) continue;
             if (!IsResourceDictionary(child)) return Lookup.Unknown;
             var found = FindInDictionary(document, child, key, null, visited, assemblyName);
-            if (found.State != LookupState.Missing) return found;
+            if (found.State == LookupState.Missing) continue;
+            if (!found.StableNull) return IsNullResource(found.Entry) ? Lookup.Unknown : found;
+
+            // A merged value of null does not stop WPF's search, but the key
+            // still belongs to this dictionary if no non-null sibling supplies it.
+            nullMatch = found;
         }
-        return Lookup.Missing;
+        return nullMatch;
     }
 
     private bool TryGetDictionaryLinks(XamlObjectNode dictionary, out ImmutableArray<XamlObjectNode> merged,
@@ -1106,7 +1127,7 @@ internal sealed partial class WpfNativeResourceLookup
     private enum LookupState { Missing, Found, Unknown }
 
     private readonly record struct Lookup(LookupState State, XamlObjectNode? Entry, string? AssemblyName = null,
-        XamlDocumentModel? Application = null)
+        XamlDocumentModel? Application = null, bool StableNull = false)
     {
         internal static Lookup Missing => new(LookupState.Missing, null);
         internal static Lookup Unknown => new(LookupState.Unknown, null);

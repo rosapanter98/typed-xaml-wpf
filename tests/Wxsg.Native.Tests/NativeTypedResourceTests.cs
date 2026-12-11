@@ -1704,6 +1704,41 @@ public sealed class NativeTypedResourceTests
         Assert.Contains("{StaticResource ResourceKey=Accent}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("<Thickness x:Key=\"EditorPadding\">4</Thickness>", "", "Padding", null)]
+    [InlineData("<Color x:Key=\"EditorPadding\">Red</Color>", "", "Padding", "System.Windows.Media.Color")]
+    [InlineData("", "", "Tag", null)]
+    [InlineData("<Thickness x:Key=\"EditorPadding\">4</Thickness>", "<x:Null x:Key=\"EditorPadding\" />", "Padding", "null")]
+    public void A_null_merge_does_not_hide_an_earlier_non_null_value(
+        string earlier, string primary, string property, string? invalidValueType)
+    {
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+              <ResourceDictionary>
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary>{{earlier}}</ResourceDictionary>
+                  <ResourceDictionary><x:Null x:Key="EditorPadding" /></ResourceDictionary>
+                </ResourceDictionary.MergedDictionaries>
+                {{primary}}
+              </ResourceDictionary>
+            </UserControl.Resources>
+            <Border {{property}}="{tx:Resource EditorPadding}" />
+            """);
+
+        if (invalidValueType is null)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+            Assert.Contains("{StaticResource ResourceKey=EditorPadding}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains("has value type '" + invalidValueType + "'",
+                Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void Complete_catalog_reports_a_missing_case_sensitive_key()
     {

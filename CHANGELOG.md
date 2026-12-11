@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Typed resource checks follow WPF fallback when a null merged entry
+  yields to an earlier dictionary's value.
+
 - Default compiled children in direct MultiBinding and PriorityBinding
   collections require a writable source when WPF would write to it.
 

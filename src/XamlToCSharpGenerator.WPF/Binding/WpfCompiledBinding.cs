@@ -76,6 +76,13 @@ internal static class WpfCompiledBinding
             requiresDependencyPropertyTarget: true, allowTwoWay: true, out expression, out _, out bindingKind,
             owningViewSource: source);
 
+    internal static void BindTemplatedParent(MarkupExtensionInfo markup, XamlPropertyAssignment assignment,
+        INamedTypeSymbol targetOwner, string targetProperty, bool attached, INamedTypeSymbol targetObjectType,
+        BindingContext context, INamedTypeSymbol templateParentType, out string expression, out string bindingKind) =>
+        BindCore(markup, assignment, targetOwner, targetProperty, attached, targetObjectType, context,
+            requiresDependencyPropertyTarget: true, allowTwoWay: true, out expression, out _, out bindingKind,
+            templateParentType: templateParentType);
+
     internal static bool TryBindNativeColumn(XamlPropertyAssignment assignment, XamlObjectNode node,
         INamedTypeSymbol? columnType, BindingContext context, out string expression, out string sortPath, out string bindingKind)
     {
@@ -228,7 +235,7 @@ internal static class WpfCompiledBinding
         ColumnUse columnUse = ColumnUse.None, ImmutableArray<XamlPropertyAssignment> objectAttributes = default,
         Action<BoundValueType>? captureValueType = null, bool allowDeferredPathCorrection = false,
         ITypeSymbol? deferredLiteralTarget = null, bool defaultChildWritesSource = false,
-        WpfNativeOwningViewBindings.Source? owningViewSource = null)
+        WpfNativeOwningViewBindings.Source? owningViewSource = null, INamedTypeSymbol? templateParentType = null)
     {
         var objectForm = !objectAttributes.IsDefault;
         sortPath = string.Empty;
@@ -268,6 +275,12 @@ internal static class WpfCompiledBinding
         {
             explicitSource = true;
             sourceType = lexicalSource.Receiver;
+        }
+        else if (templateParentType is not null)
+        {
+            explicitSource = true;
+            sourceType = templateParentType;
+            sourceOption = WpfExplicitBindingSource.TemplatedParentOption;
         }
         if (explicitSource)
         {
@@ -357,6 +370,8 @@ internal static class WpfCompiledBinding
             }
             else if (sourceOption == WpfExplicitBindingSource.SelfOption)
                 stockOptions.Add("RelativeSource={RelativeSource Self}");
+            else if (sourceOption == WpfExplicitBindingSource.TemplatedParentOption)
+                stockOptions.Add("RelativeSource={RelativeSource TemplatedParent}");
             else
                 stockOptions = null;
         }

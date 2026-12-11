@@ -251,7 +251,8 @@ the source at runtime and observes its properties.
 </StackPanel>
 ```
 
-Use ordinary `Binding` for `TemplatedParent`, `PreviousData`, style setters,
+Use `tx:TemplateBind` for a checked templated-parent path. Use ordinary
+`Binding` for `PreviousData`, style setters,
 and named sources across independent namescopes. If a nested control
 creates its own namescope at runtime, WPF can resolve an internal name
 before the page's name.
@@ -1128,8 +1129,30 @@ namescope. WPF's target metadata supplies the default binding direction
 unless the view sets `tx:Scope.DefaultBindMode`. Set `Mode=OneWay` when
 displaying a read-only owner property in an editable child control.
 
-Inside a control template, use `tx:TemplatedParent` to select the control
-that the template is applied to.
+Inside a control template, use `tx:TemplateBind` to check a property on
+the control that the template is applied to.
+
+### Bind to a typed template owner
+
+Declare the `ControlTemplate.TargetType` so the compiler can resolve the
+source properties on the control. In this example, `Details` has a typed
+`Description` property.
+
+~~~xml
+<ControlTemplate TargetType="{x:Type local:InvoiceEditor}">
+    <StackPanel>
+        <TextBox Text="{tx:TemplateBind Caption, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock Text="{tx:TemplateBind Details.Description}" />
+        <TextBlock Text='{tx:TemplateBind Code="IsReadOnly ? \"Locked\" : Caption"}' />
+    </StackPanel>
+</ControlTemplate>
+~~~
+
+Path bindings accept WPF converters and source update options. WPF uses its
+templated-parent source, and ordinary bindings still read the inherited data
+context. The `Code` form reads from the same owner and updates the target
+one way. The compiler checks these bindings in inline templates and
+control templates declared in resource dictionaries.
 
 ### Check ordinary bindings that read from another control
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Native `tx:TemplateBind` checks bindings against a control template's target
+  type. It supports nested paths, converters, two-way edits, and read-only
+  expressions.
+
 - Native `tx:Control` binds a child to a checked dependency property on its
   owning `UserControl` while preserving the inherited data context.
 

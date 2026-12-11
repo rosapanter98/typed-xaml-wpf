@@ -105,6 +105,7 @@ internal static partial class Program
             "Reloading must create a fresh subtree with the replacement data context.");
 
         VerifyOwningControl();
+        RunTypedTemplateBindings(view);
 
         void VerifyOwningControl()
         {

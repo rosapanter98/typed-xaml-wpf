@@ -12,6 +12,7 @@ internal static class WpfExplicitBindingSource
 {
     private const string RelativeSource = "global::System.Windows.Data.RelativeSource";
     internal const string SelfOption = "RelativeSource = " + RelativeSource + ".Self";
+    internal const string TemplatedParentOption = "RelativeSource = " + RelativeSource + ".TemplatedParent";
     private static readonly MarkupExpressionParser Parser = new();
 
     // Returns true when an explicit source was requested, even if it could not be resolved.

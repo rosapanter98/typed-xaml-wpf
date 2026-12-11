@@ -12,6 +12,8 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 /// <summary>Compile-time resolved observation paths. Evaluation retains the original C# tree.</summary>
 internal static class WpfExpressionPaths
 {
+    internal const string TemplateParentSource = "RelativeSource = global::System.Windows.Data.RelativeSource.TemplatedParent";
+
     internal sealed record ObservedPath(string Root, List<IPropertySymbol> Properties);
 
     // Called before rewriting for syntax that cannot produce reliable observation paths.
@@ -273,11 +275,12 @@ internal static class WpfExpressionPaths
         return false;
     }
 
-    public static string EmitBinding(ObservedPath observed, string? elementName, WpfAuthoredLocation location, BindingContext context) =>
-        EmitBinding(observed.Properties.Select(property => EmitProperty(property, location, context)), elementName);
+    public static string EmitBinding(ObservedPath observed, string? elementName, WpfAuthoredLocation location,
+        BindingContext context, bool templateParent = false) =>
+        EmitBinding(observed.Properties.Select(property => EmitProperty(property, location, context)), elementName, templateParent);
 
     public static string? EmitCollectionCountBinding(ObservedPath observed, ITypeSymbol rootType,
-        string? elementName, WpfAuthoredLocation location, BindingContext context)
+        string? elementName, WpfAuthoredLocation location, BindingContext context, bool templateParent = false)
     {
         var path = observed.Properties;
         var count = path[path.Count - 1];
@@ -297,7 +300,7 @@ internal static class WpfExpressionPaths
             PropertyDescriptorEmitter.EmitAccessor(signal, "long", "nameof(" + signal + ".Version)", "__source => __source.Version",
                 shared: context.SharedDescriptors)
         });
-        return EmitBinding(parameters, elementName);
+        return EmitBinding(parameters, elementName, templateParent);
 
         bool IsCollection(INamedTypeSymbol candidate) =>
             candidate.SpecialType == SpecialType.System_Collections_IEnumerable ||
@@ -321,12 +324,13 @@ internal static class WpfExpressionPaths
             location: location, changeEvent: changeEvent, shared: context.SharedDescriptors);
     }
 
-    private static string EmitBinding(IEnumerable<string> parameters, string? elementName)
+    private static string EmitBinding(IEnumerable<string> parameters, string? elementName, bool templateParent)
     {
         var descriptors = parameters.ToArray();
         var format = string.Join(".", descriptors.Select((_, index) => "(" + index + ")"));
-        return "new global::System.Windows.Data.Binding { " +
-            (elementName is not null ? "ElementName = " + CodeGenUtilities.EscapeStringLiteral(elementName) + ", " : "") +
+        var source = templateParent ? TemplateParentSource + ", " :
+            elementName is not null ? "ElementName = " + CodeGenUtilities.EscapeStringLiteral(elementName) + ", " : "";
+        return "new global::System.Windows.Data.Binding { " + source +
             "Path = new global::System.Windows.PropertyPath(" +
             CodeGenUtilities.EscapeStringLiteral(format) + ", " + string.Join(", ", descriptors) + ") }";
     }

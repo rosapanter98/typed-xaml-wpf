@@ -50,7 +50,7 @@ internal sealed class WpfExpressionOptions
 
     internal static bool IsMarker(string value, BindingContext context) => TryGetMarker(value, context, out _);
 
-    private static bool TryGetMarker(string value, BindingContext context, out string marker)
+    private static bool TryGetMarker(string value, BindingContext context, out string marker, bool templateParent = false)
     {
         marker = string.Empty;
         var raw = value.Trim();
@@ -59,7 +59,8 @@ internal sealed class WpfExpressionOptions
             raw.StartsWith("{}", StringComparison.Ordinal) ||
             !XamlMarkupArgumentSemantics.TryParseHead(raw.Substring(1, raw.Length - 2), out var name, out _) ||
             !XamlTokenSplitSemantics.TrySplitAtFirstSeparator(name, ':', out var prefix, out var local) ||
-            !IsExpressionName(local) || !context.XmlNamespaces.TryGetValue(prefix, out var uri) || !WpfXmlNamespaces.IsTypedXaml(uri))
+            !(templateParent ? local == "TemplateBind" : IsExpressionName(local)) ||
+            !context.XmlNamespaces.TryGetValue(prefix, out var uri) || !WpfXmlNamespaces.IsTypedXaml(uri))
             return false;
         marker = local;
         return true;
@@ -83,9 +84,15 @@ internal sealed class WpfExpressionOptions
         return false;
     }
 
-    internal static WpfExpressionOptions? Parse(string value, BindingContext context)
+    internal static WpfExpressionOptions? Parse(string value, BindingContext context) =>
+        Parse(value, context, templateParent: false);
+
+    internal static WpfExpressionOptions? ParseTemplateParent(string value, BindingContext context) =>
+        Parse(value, context, templateParent: true);
+
+    private static WpfExpressionOptions? Parse(string value, BindingContext context, bool templateParent)
     {
-        if (!TryGetMarker(value, context, out var marker)) return null;
+        if (!TryGetMarker(value, context, out var marker, templateParent)) return null;
         if (!Parser.TryParseMarkupExtension(value.Trim(), out var markup)) return Failure("Invalid expression markup arguments.");
         string? code = null;
         WpfBindingLiteral? fallback = null;
@@ -104,6 +111,7 @@ internal sealed class WpfExpressionOptions
         {
             "Async" => "Specify one task property path, positionally or with Path.",
             "Error" => "Specify one property name, positionally or with Path.",
+            "TemplateBind" => "Specify Code once and omit the binding path.",
             _ => "Specify one expression, positionally or with Code, not both."
         };
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -111,7 +119,7 @@ internal sealed class WpfExpressionOptions
         {
             if (!argument.IsNamed)
             {
-                if (code is not null) return Failure(duplicateExpressionMessage);
+                if (templateParent || code is not null) return Failure(duplicateExpressionMessage);
                 code = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value).Trim();
                 continue;
             }
@@ -123,7 +131,7 @@ internal sealed class WpfExpressionOptions
             }
             else if (argument.Name is "FallbackValue" or "TargetNullValue")
             {
-                if (argument.Name == "TargetNullValue" && marker is not ("Expression" or "Async"))
+                if (argument.Name == "TargetNullValue" && marker is not ("Expression" or "Async" or "TemplateBind"))
                     return Failure("TargetNullValue requires an Expression or Async result that can produce null.");
                 string? literal = WpfBindingLiteral.ReadMarkupText(argument);
                 var raw = XamlQuotedValueSemantics.UnquoteWrapped((argument.RawValue ?? argument.Value).Trim());
@@ -164,7 +172,7 @@ internal sealed class WpfExpressionOptions
                 stringFormat = CodeGenUtilities.EscapeStringLiteral(literal);
                 hasNonEmptyStringFormat = literal.Length != 0;
             }
-            else if (!readsValidationError && !observesTask && argument.Name == "ElementName")
+            else if (!templateParent && !readsValidationError && !observesTask && argument.Name == "ElementName")
             {
                 var literal = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value).Trim();
                 if (literal.Length == 0 || literal.IndexOfAny(new[] { '{', '}' }) >= 0 ||
@@ -199,12 +207,16 @@ internal sealed class WpfExpressionOptions
                 "Error" => "Error supports Path and FallbackValue.",
                 "Visible" => "Visible supports Code, FallbackValue, StringFormat, ElementName, Hidden, and AncestorType with DataType or x:DataType.",
                 "Expression" => "Only canonical Code, FallbackValue, TargetNullValue, StringFormat and ElementName options are supported.",
+                "TemplateBind" => "TemplateBind expressions are read-only and use the templated parent. Use Code, FallbackValue, TargetNullValue, or StringFormat.",
                 _ => "Only canonical Code, FallbackValue, StringFormat and ElementName options are supported."
             });
         }
-        return string.IsNullOrWhiteSpace(code) ? Failure(observesTask || readsValidationError
-            ? duplicateExpressionMessage
-            : "Specify one nonempty expression, positionally or with Code.") :
+        return string.IsNullOrWhiteSpace(code) ? Failure(marker switch
+        {
+            "TemplateBind" => "Specify a nonempty Code expression.",
+            "Async" or "Error" => duplicateExpressionMessage,
+            _ => "Specify one nonempty expression, positionally or with Code."
+        }) :
             new WpfExpressionOptions(code!, fallback, targetNullValue, stringFormat, hasNonEmptyStringFormat,
                 null, visibilityWhenFalse, marker == "Not", elementName, ancestorType, ancestorDataType,
                 readsValidationError, observesTask, readsTaskStatus);

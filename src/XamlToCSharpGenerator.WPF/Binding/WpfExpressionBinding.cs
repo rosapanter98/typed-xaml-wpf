@@ -22,12 +22,25 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 /// </summary>
 internal static class WpfExpressionBinding
 {
+    internal static bool TryBindTemplateParent(XamlPropertyAssignment assignment, ITypeSymbol targetType, BindingContext context,
+        INamedTypeSymbol templateParentType, out string expression, INamedTypeSymbol? targetOwner = null, string? targetProperty = null) =>
+        TryBind(assignment, targetType, context, out expression, targetOwner, targetProperty, templateParentType: templateParentType);
+
     public static bool TryBind(XamlPropertyAssignment assignment, ITypeSymbol targetType, BindingContext context, out string expression,
         INamedTypeSymbol? targetOwner = null, string? targetProperty = null, ITypeSymbol? provenTargetType = null,
-        Action<WpfCompiledBinding.BoundValueType>? captureBoxedResult = null, bool eventGuard = false)
+        Action<WpfCompiledBinding.BoundValueType>? captureBoxedResult = null, bool eventGuard = false,
+        INamedTypeSymbol? templateParentType = null)
     {
         expression = string.Empty;
-        var options = WpfExpressionOptions.Parse(assignment.Value, context);
+        var templateParent = templateParentType is not null;
+        var options = templateParent
+            ? WpfExpressionOptions.ParseTemplateParent(assignment.Value, context)
+            : WpfExpressionOptions.Parse(assignment.Value, context);
+        if (templateParentType is not null)
+        {
+            if (options is null) return false;
+            context = context.WithDataType(templateParentType).WithoutElementNames();
+        }
         ITypeSymbol? literalTargetType = null;
         string code;
         bool explicitExpression;
@@ -135,7 +148,7 @@ internal static class WpfExpressionBinding
         {
             var diagnostic = Report(context, assignment.Line, assignment.Column, rewriter.Error);
             if (context.RecordAttributeValueSpan is { } record && rewriter.MissingModelMember is { } member &&
-                FindMemberInMarkup(assignment.Value, code, member, context) is { } span)
+                FindMemberInMarkup(assignment.Value, code, member, context, templateParent) is { } span)
                 record(diagnostic, assignment, span);
             expression = "new global::System.Windows.Data.Binding()";
             return true;
@@ -143,7 +156,9 @@ internal static class WpfExpressionBinding
         if (!eventGuard && !rewriter.HasModelProperty && rewriter.Elements.Count == 0)
         {
             if (options is null) return false;
-            Report(context, assignment, "An explicit expression must read at least one ViewModel property.");
+            Report(context, assignment, templateParent
+                ? "A TemplateBind expression must read at least one templated-parent property."
+                : "An explicit expression must read at least one ViewModel property.");
             expression = "new global::System.Windows.Data.Binding()";
             return true;
         }
@@ -327,7 +342,11 @@ internal static class WpfExpressionBinding
         var evaluate = new StringBuilder().AppendLine("{");
         var rootBindings = new List<string>();
         if (rewriter.HasModelProperty || eventGuard)
-            AddRoot("new global::System.Windows.Data.Binding(\".\")", modelName, "__context", "DataContext");
+        {
+            var source = templateParent ? " { " + WpfExpressionPaths.TemplateParentSource + " }" : "";
+            AddRoot("new global::System.Windows.Data.Binding(\".\")" + source, modelName, "__context",
+                templateParent ? "TemplatedParent" : "DataContext");
+        }
         foreach (var element in rewriter.Elements)
             AddRoot("new global::System.Windows.Data.Binding { ElementName = " +
                 CodeGenUtilities.EscapeStringLiteral(element.Name) + " }",
@@ -346,9 +365,9 @@ internal static class WpfExpressionBinding
         foreach (var path in observedPaths)
         {
             var element = rewriter.Elements.FirstOrDefault(candidate => candidate.Variable == path.Root);
-            observerBindings.Add(WpfExpressionPaths.EmitBinding(path, element?.Name, authored, context));
+            observerBindings.Add(WpfExpressionPaths.EmitBinding(path, element?.Name, authored, context, templateParent));
             if (WpfExpressionPaths.EmitCollectionCountBinding(path, element?.Type ?? context.DataType,
-                    element?.Name, authored, context) is { } collectionBinding)
+                    element?.Name, authored, context, templateParent) is { } collectionBinding)
                 observerBindings.Add(collectionBinding);
         }
         var observers = string.Join(", ", observerBindings);
@@ -522,7 +541,8 @@ internal static class WpfExpressionBinding
         return diagnostic;
     }
 
-    private static TextSpan? FindMemberInMarkup(string value, string code, SyntaxToken member, BindingContext context)
+    private static TextSpan? FindMemberInMarkup(string value, string code, SyntaxToken member, BindingContext context,
+        bool templateParent)
     {
         // Mark the same occurrence in the markup and parse it again to prove the exact
         // token position after quote removal, escape decoding and expression normalization.
@@ -537,7 +557,9 @@ internal static class WpfExpressionBinding
         const string marker = "/**/";
         var marked = value.Insert(rawIndex + token.Length, marker);
         string markedCode;
-        if (WpfExpressionOptions.Parse(marked, context) is { Error: null } options)
+        var markedOptions = templateParent ? WpfExpressionOptions.ParseTemplateParent(marked, context) :
+            WpfExpressionOptions.Parse(marked, context);
+        if (markedOptions is { Error: null } options)
             markedCode = CSharpExpressionTextSemantics.NormalizeExpressionCode(options.Code);
         else if (!TryGetExpressionCode(marked, context, out markedCode, out _)) return null;
         return markedCode == code.Insert(member.Span.End, marker) ? new TextSpan(rawIndex, token.Length) : null;

@@ -6,8 +6,13 @@
              tx:Scope.DataType="local:RoadmapSmokeModel"
              tx:Scope.DefaultBindMode="OneTime">
   <UserControl.Resources>
-    <BooleanToVisibilityConverter x:Key="BooleanVisibility" />
-    <local:RoadmapDistanceConverter x:Key="Distance" />
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="RoadmapTemplates.xaml" />
+      </ResourceDictionary.MergedDictionaries>
+      <BooleanToVisibilityConverter x:Key="BooleanVisibility" />
+      <local:RoadmapDistanceConverter x:Key="Distance" />
+    </ResourceDictionary>
   </UserControl.Resources>
   <StackPanel x:Name="RoadmapPanel">
     <TextBlock x:Name="Snapshot" Text="{tx:Bind Name}" />
@@ -36,5 +41,13 @@
         </ControlTemplate>
       </ContentControl.Template>
     </ContentControl>
+    <local:RoadmapTemplateHost x:Name="InlineTemplateOwner">
+      <local:RoadmapTemplateHost.Template>
+        <ControlTemplate TargetType="{x:Type local:RoadmapTemplateHost}">
+          <TextBox x:Name="InlineEditor"
+                   Text="{tx:TemplateBind Caption, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        </ControlTemplate>
+      </local:RoadmapTemplateHost.Template>
+    </local:RoadmapTemplateHost>
   </StackPanel>
 </UserControl>

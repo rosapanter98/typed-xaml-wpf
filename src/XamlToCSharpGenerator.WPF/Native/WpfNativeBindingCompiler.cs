@@ -815,12 +815,18 @@ public sealed class WpfNativeBindingCompiler
         bool inlineStyle = false, INamedTypeSymbol? columnRowType = null, TriggerBindingScope? triggerScope = null,
         ResourcePlacement resourcePlacement = ResourcePlacement.None, string? parentBindingCollection = null,
         BindingCollectionScope? bindingCollectionScope = null, INamedTypeSymbol? itemTemplateSource = null,
-        INamedTypeSymbol? gridViewRowType = null, bool deferredCallScope = false)
+        INamedTypeSymbol? gridViewRowType = null, bool deferredCallScope = false,
+        INamedTypeSymbol? templateParentType = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (WpfNativeOwningViewBindings.IsObject(node))
         {
             WpfCompiledBinding.Report(inherited, node.Line, node.Column, "Use tx:Control directly on a writable dependency-property attribute.");
+            return;
+        }
+        if (WpfNativeTemplateBindings.IsObject(node))
+        {
+            WpfCompiledBinding.Report(inherited, node.Line, node.Column, "Use tx:TemplateBind directly on a writable dependency-property attribute.");
             return;
         }
         if (node.XmlTypeName == "Call" && WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace))
@@ -894,6 +900,9 @@ public sealed class WpfNativeBindingCompiler
         var inTemplate = scope.Type is not null &&
             WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkTemplate", context.Compilation, out var templateType) &&
             templateType is not null && TypeMemberFinder.IsSameOrDerivedFrom(scope.Type, templateType);
+        var activeTemplateParent = templateParentType is not null && !inTemplate &&
+            node is { Condition: null, FactoryMethod: null } && node.ConstructorArguments.IsDefaultOrEmpty &&
+            WpfNativeTemplateBindings.IsVisualElement(scope.Type, context) ? templateParentType : null;
         var deferredCalls = deferredCallScope || resourcePlacement != ResourcePlacement.None || inTemplate ||
             WpfCompiledBinding.IsDeferredScope(scope.Type, context);
         var sourceStyleScope = allowStyleScope ? WpfNativeStyleScope.Create(node, scope.Type, context, objectStyleTarget) : null;
@@ -991,6 +1000,28 @@ public sealed class WpfNativeBindingCompiler
                 }
                 continue;
             }
+            if (assignment.Value.IndexOf(":TemplateBind", StringComparison.Ordinal) >= 0)
+            {
+                try
+                {
+                    if (WpfNativeTemplateBindings.TryBind(node, scope.Type, assignment, valueContext,
+                            activeTemplateParent, out var templateBinding))
+                    {
+                        if (templateBinding is not null)
+                        {
+                            bindings.Add(templateBinding);
+                            RewriteNativeBindingArguments(valueContext, (assignment.Line, assignment.Column), nativeMarkup);
+                        }
+                        continue;
+                    }
+                }
+                catch (WpfPendingBindingValidationException pending) when (
+                    ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
+                {
+                    attributesEvaluated = false;
+                    continue;
+                }
+            }
             if (nativeMarkup.TryRewriteTypedResource(node, scope.Type, assignment, valueContext, setterScope, out var resourceValue))
             {
                 if (resourceValue is not null) nativeValues.Add((assignment.Line, assignment.Column), resourceValue);
@@ -1043,6 +1074,8 @@ public sealed class WpfNativeBindingCompiler
         // Its bindings still need a source contract at the template or inside it.
         var childContext = isControlTemplate
             ? context.WithCompiledBindings() : context;
+        var visualBodyParent = isControlTemplate
+            ? WpfNativeTemplateBindings.ResolveParent(node, scope.Type, context) : activeTemplateParent;
         var directGridViewChildRow = gridViewRowType is not null && WpfNativeGridViewRowType.HasDirectColumns(node, scope.Type, context)
             ? gridViewRowType : null;
         foreach (var child in node.ChildObjects) Visit(child, childContext, bindings, nativeMarkup, nativeValues,
@@ -1051,7 +1084,7 @@ public sealed class WpfNativeBindingCompiler
             resourcePlacement: childResourcePlacement, parentBindingCollection: bindingCollectionOwner,
             bindingCollectionScope: bindingCollectionOwner is not null ? bindingCollectionScope : null,
             gridViewRowType: directGridViewChildRow,
-            deferredCallScope: deferredCalls);
+            deferredCallScope: deferredCalls, templateParentType: visualBodyParent);
         foreach (var property in node.PropertyElements)
         {
             nativeMarkup.RewritePropertyElement(property, node.XmlNamespace, context.WithXmlNamespaces(property.XmlNamespaces));
@@ -1144,12 +1177,16 @@ public sealed class WpfNativeBindingCompiler
                 else
                     collectionScope = ResolveDirectBindingCollectionScope(node, scope.Type, property, valueContext, namespaceOnly);
             }
+            var propertyTemplateParent = activeTemplateParent is not null && !isElementResources && !isTemplateResources &&
+                WpfNativeTemplateBindings.IsContentProperty(node, scope.Type, property, valueContext)
+                ? activeTemplateParent : null;
             foreach (var value in property.ObjectValues) Visit(value, valueContext, bindings, nativeMarkup, nativeValues,
                 cancellationToken, namespaceOnly, eventReceivers, eventCalls, deferredLoad, owningViewBindings, boundItemsSourceTypes, recordMarkupArgument,
                 directSetterScope, nestedStyleScope, isInlineStyle,
                 directColumnHint, directTriggerScope, valueResourcePlacement,
                 isBindingCollection ? bindingCollectionOwner : null, collectionScope, directItemTemplateSource, directGridViewRowType,
-                deferredCallScope: deferredCalls || isElementResources || isTemplateResources || directSetterScope is not null);
+                deferredCallScope: deferredCalls || isElementResources || isTemplateResources || directSetterScope is not null,
+                templateParentType: propertyTemplateParent);
         }
     }
 

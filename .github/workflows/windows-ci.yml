@@ -94,6 +94,7 @@ jobs:
           path: |
             ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}/Consumer.NuGet.Config
             ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}/packages
+            ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}/smoke/obj/NativePackageSmoke
           if-no-files-found: error
 
   native-samples:

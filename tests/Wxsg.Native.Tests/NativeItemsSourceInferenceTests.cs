@@ -122,6 +122,90 @@ public sealed class NativeItemsSourceInferenceTests
     }
 
     [Theory]
+    [InlineData("ListBox", "ListBoxItem", "Content", "Direct")]
+    [InlineData("ComboBox", "ComboBoxItem", "ContentControl.Content", "Setters")]
+    [InlineData("ListView", "ListViewItem", "Content", "Trigger")]
+    [InlineData("ListBox", "ListBoxItem", "Content", "BasedOn")]
+    [InlineData("TreeView", "TreeViewItem", "Header", "Direct")]
+    public void A_container_style_can_replace_the_source_for_its_inline_item_template(
+        string control, string container, string content, string placement)
+    {
+        var setter = $"<Setter Property=\"{content}\" Value=\"{{Binding Detail}}\" />";
+        var style = placement switch
+        {
+            "Setters" => $"<Style.Setters>{setter}</Style.Setters>",
+            "Trigger" => $$"""
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding Approved}" Value="True">
+                    <DataTrigger.Setters>{{setter}}</DataTrigger.Setters>
+                  </DataTrigger>
+                </Style.Triggers>
+                """,
+            "BasedOn" => $"<Style.BasedOn><Style TargetType=\"{container}\">{setter}</Style></Style.BasedOn>",
+            _ => setter
+        };
+        var markup = $$"""
+            <{{control}} ItemsSource="{Binding Rows}">
+              <{{control}}.ItemContainerStyle><Style TargetType="{{container}}">{{style}}</Style></{{control}}.ItemContainerStyle>
+              <{{control}}.ItemTemplate>
+                <DataTemplate><TextBlock Text="{wx:Bind AlternateOnly}" /></DataTemplate>
+              </{{control}}.ItemTemplate>
+            </{{control}}>
+            """;
+
+        var inferred = Prepare(markup.Replace("AlternateOnly", "RowOnly", StringComparison.Ordinal));
+        inferred.AssertFailure("TX0215");
+        Assert.Contains(inferred.Result.Diagnostics, issue => issue.Message.Contains("explicit, resolvable x:DataType", StringComparison.Ordinal));
+        Prepare(markup.Replace("<DataTemplate>", "<DataTemplate x:DataType='local:AlternateItemsRow'>", StringComparison.Ordinal))
+            .AssertSuccess(1);
+
+        var stock = Prepare(markup.Replace("{wx:Bind AlternateOnly}", "{Binding AlternateOnly}", StringComparison.Ordinal));
+        stock.AssertSuccess(0);
+        Assert.Empty(WpfSemanticBinder.ValidateNativeBindingPaths(stock.ParseOriginal(), stock.Compilation,
+            TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("ItemContainerStyleSelector='{StaticResource ContainerStyleSelector}'", "")]
+    [InlineData("", "<ListBox.ItemContainerStyleSelector><StaticResource ResourceKey='ContainerStyleSelector' /></ListBox.ItemContainerStyleSelector>")]
+    public void A_container_style_selector_can_replace_the_inferred_source(string selectorAttribute, string selectorElement)
+    {
+        Prepare($$"""
+            <ListBox ItemsSource="{Binding Rows}" {{selectorAttribute}}>
+              {{selectorElement}}
+              <ListBox.ItemTemplate>
+                <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            """).AssertFailure("TX0215");
+    }
+
+    [Theory]
+    [InlineData("<ListBox.ItemContainerStyle><Style TargetType='ListBoxItem'><Setter Property='Margin' Value='4'/></Style></ListBox.ItemContainerStyle>", "")]
+    [InlineData("<ListBox.ItemContainerStyle><Style TargetType='ListBoxItem'><Style.Triggers><Trigger Property='IsSelected' Value='True'><Setter Property='Background' Value='Red'/></Trigger></Style.Triggers></Style></ListBox.ItemContainerStyle>", "")]
+    [InlineData("", "ItemContainerStyle='{StaticResource Styling}'")]
+    [InlineData("<ListBox.ItemContainerStyle><Style TargetType='ListBoxItem'><Setter Property='Margin' Value='4'/></Style></ListBox.ItemContainerStyle>", "ItemContainerStyleSelector='{StaticResource ContainerStyleSelector}'")]
+    [InlineData("", "ItemContainerStyleSelector='{x:Null}'")]
+    [InlineData("<ListBox.ItemContainerStyleSelector><x:Null /></ListBox.ItemContainerStyleSelector>", "")]
+    public void A_non_redirecting_container_style_keeps_item_inference(string style, string styleAttribute)
+    {
+        Prepare($$"""
+            <StackPanel>
+              <StackPanel.Resources>
+                <Style x:Key="Styling" TargetType="ListBoxItem"><Setter Property="Background" Value="Red"/></Style>
+                <local:ContainerStyleSelector x:Key="ContainerStyleSelector" />
+              </StackPanel.Resources>
+              <ListBox ItemsSource="{Binding Rows}" {{styleAttribute}}>
+                {{style}}
+                <ListBox.ItemTemplate>
+                  <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
+            """).AssertSuccess(1);
+    }
+
+    [Theory]
     [InlineData("local:OpenItemGroup", "{Binding}")]
     [InlineData("local:ItemGroup", "{Binding Converter={StaticResource Other}}")]
     [InlineData("local:MixedItems", "{Binding}")]
@@ -1469,11 +1553,14 @@ public sealed class NativeItemsSourceInferenceTests
 
             public interface IHeaderRow : INotifyPropertyChanged { string Label { get; } }
 
+            public sealed class ContainerStyleSelector : System.Windows.Controls.StyleSelector { }
+
             public sealed class ItemsRow : IHeaderRow
             {
                 public string Label => RowOnly;
                 public ItemsRow[] Peers => [];
                 public AlternateItemsRow[] Children => [];
+                public AlternateItemsRow Detail { get; } = new();
                 public string RowOnly => "row";
                 public string EditableName { get; set; } = "";
                 public bool Approved { get; set; }

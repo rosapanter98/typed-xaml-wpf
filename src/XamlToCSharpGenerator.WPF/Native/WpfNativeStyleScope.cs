@@ -214,6 +214,19 @@ internal sealed class WpfNativeStyleScope
         ResolveProperty(setter, setterType, context, out _, out var member) is not null ||
         member == expectedName;
 
+    internal bool MaySetItemTemplateContent(XamlObjectNode setter, INamedTypeSymbol? setterType, BindingContext context)
+    {
+        if (ResolveProperty(setter, setterType, context, out var identifier, out _) is not null ||
+            !WpfDependencyPropertyRegistrationResolver.TryResolve(identifier!, context, out var registration, out _))
+            return true;
+        var owner = registration.OwnerTypes[0];
+        return owner.ContainingAssembly.Name == "PresentationFramework" &&
+            (owner.Name, registration.Name) is
+                ("ContentControl" or "ContentPresenter", "Content") or
+                ("HeaderedItemsControl" or "HeaderedContentControl", "Header") or
+                ("Control", "Template") or ("ContentPresenter", "ContentSource");
+    }
+
     private string? ResolveProperty(XamlObjectNode setter, INamedTypeSymbol? setterType,
         BindingContext context, out IFieldSymbol? identifier, out string member)
     {

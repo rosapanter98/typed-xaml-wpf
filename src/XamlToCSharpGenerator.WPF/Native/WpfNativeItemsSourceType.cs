@@ -110,6 +110,7 @@ internal static class WpfNativeItemsSourceType
     {
         if (property.Condition is not null || property.ObjectValues.Length != 1 || ownerType is null ||
             !IsStockPropertyElement(property, owner, ownerType, context, "ItemTemplate")) return false;
+        if (MayRedirectItemTemplate(owner, ownerType, context)) return false;
 
         var template = property.ObjectValues[0];
         if (!WpfKnownTypeResolver.TryResolve("System.Windows", "HierarchicalDataTemplate", context.Compilation, out var hierarchy) ||
@@ -125,6 +126,91 @@ internal static class WpfNativeItemsSourceType
         bool IsControl(string name) =>
             WpfKnownTypeResolver.TryResolve("System.Windows.Controls", name, context.Compilation, out var type) &&
             type is not null && TypeMemberFinder.IsSameOrDerivedFrom(ownerType, type);
+    }
+
+    private static bool MayRedirectItemTemplate(XamlObjectNode owner, INamedTypeSymbol ownerType, BindingContext context)
+    {
+        // WPF applies the container style before assigning the collection item and its template.
+        // A style can provide the content or header that the template actually displays.
+        var ownerContext = context.WithXmlNamespaces(owner.XmlNamespaces);
+        var styleProperty = owner.PropertyElements.FirstOrDefault(property =>
+            IsStockPropertyElement(property, owner, ownerType, ownerContext, "ItemContainerStyle"));
+        if (!WpfKnownTypeResolver.TryResolve("System.Windows", "Style", context.Compilation, out var stockStyle) ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows", "Setter", context.Compilation, out var stockSetter))
+            return MayUseStyleSelector();
+
+        // An explicit, unconditional Style takes precedence over the selector.
+        return ReadInlineStyle(styleProperty, ownerContext) is { } style
+            ? MayRedirectThroughStyle(style, ownerContext)
+            : MayUseStyleSelector();
+
+        bool MayUseStyleSelector()
+        {
+            const string selector = "ItemContainerStyleSelector";
+            return owner.PropertyAssignments.Any(assignment => WpfNativeMarkupRewriter.IsCanonicalProperty(
+                    assignment.PropertyName, assignment.XmlNamespace, owner.XmlNamespace, ownerType, ownerContext,
+                    "System.Windows.Controls", "ItemsControl", selector, respectExplicitOwner: true) &&
+                    (assignment.Condition is not null || !IsNullSelector(assignment.Value))) ||
+                owner.PropertyElements.Any(property => IsStockPropertyElement(property, owner, ownerType, ownerContext, selector) &&
+                    !(property is { Condition: null, ObjectValues.Length: 1 } &&
+                        WpfNativeMarkupRewriter.IsBareLanguageObject(property.ObjectValues[0], "Null")));
+        }
+
+        bool IsNullSelector(string value) =>
+            Parser.TryParseMarkupExtension(value, out var marker) && marker.Arguments.IsDefaultOrEmpty &&
+            WpfMarkupExtensionSemantics.Classify(marker.Name, ownerContext) == XamlMarkupExtensionKind.Null;
+
+        XamlObjectNode? ReadInlineStyle(XamlPropertyElement? property, BindingContext parentContext)
+        {
+            if (property is not { Condition: null, ObjectValues.Length: 1 }) return null;
+            var value = property.ObjectValues[0];
+            var valueContext = parentContext.WithXmlNamespaces(value.XmlNamespaces);
+            return value.Condition is null && value.FactoryMethod is null && value.ConstructorArguments.IsDefaultOrEmpty &&
+                SymbolEqualityComparer.Default.Equals(ResolveType(value, valueContext), stockStyle) ? value : null;
+        }
+
+        bool MayRedirectThroughStyle(XamlObjectNode current, BindingContext parentContext)
+        {
+            var styleContext = parentContext.WithXmlNamespaces(current.XmlNamespaces);
+            if (WpfNativeStyleScope.Create(current, stockStyle, styleContext, normalizedObjectTarget: null) is not { } styleScope)
+                return false;
+            return current.ChildObjects.Any(MayRedirectThroughSetter) ||
+                current.PropertyElements.Any(MayRedirectThroughStyleProperty);
+
+            bool MayRedirectThroughStyleProperty(XamlPropertyElement property)
+            {
+                var propertyContext = styleContext.WithXmlNamespaces(property.XmlNamespaces);
+                bool IsStyleProperty(string member) => WpfNativeStyleScope.IsStyleProperty(
+                    property.PropertyName, property.XmlNamespace, current, stockStyle, propertyContext, member);
+                if (IsStyleProperty("Setters")) return property.ObjectValues.Any(MayRedirectThroughSetter);
+                if (IsStyleProperty("Triggers")) return property.ObjectValues.Any(MayRedirectThroughTrigger);
+                return IsStyleProperty("BasedOn") && ReadInlineStyle(property, propertyContext) is { } basedOn &&
+                    MayRedirectThroughStyle(basedOn, propertyContext);
+            }
+
+            bool MayRedirectThroughSetter(XamlObjectNode setter)
+            {
+                var setterContext = styleContext.WithXmlNamespaces(setter.XmlNamespaces);
+                return SymbolEqualityComparer.Default.Equals(ResolveType(setter, setterContext), stockSetter) &&
+                    styleScope.MaySetItemTemplateContent(setter, stockSetter, setterContext);
+            }
+
+            bool MayRedirectThroughTrigger(XamlObjectNode trigger)
+            {
+                var triggerContext = styleContext.WithXmlNamespaces(trigger.XmlNamespaces);
+                var triggerType = ResolveType(trigger, triggerContext);
+                if (triggerType is null || !SymbolEqualityComparer.Default.Equals(triggerType.ContainingAssembly, stockStyle?.ContainingAssembly) ||
+                    triggerType.Name is not ("Trigger" or "DataTrigger" or "MultiTrigger" or "MultiDataTrigger")) return false;
+                return trigger.ChildObjects.Any(MayRedirectThroughSetter) ||
+                    trigger.PropertyElements.Any(property =>
+                        WpfNativeStyleScope.IsTriggerProperty(property.PropertyName, property.XmlNamespace, trigger, triggerType,
+                            triggerContext.WithXmlNamespaces(property.XmlNamespaces), triggerType.Name, "Setters") &&
+                        property.ObjectValues.Any(MayRedirectThroughSetter));
+            }
+        }
+
+        static INamedTypeSymbol? ResolveType(XamlObjectNode node, BindingContext activeContext) =>
+            TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, activeContext);
     }
 
     private static bool IsStockPropertyElement(XamlPropertyElement property, XamlObjectNode owner,

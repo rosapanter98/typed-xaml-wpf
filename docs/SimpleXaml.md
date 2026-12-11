@@ -521,6 +521,12 @@ on the runtime object, where a derived type can hide a property with a different
 collection. Use `{tx:Bind}` when the declared path is the intended source, or
 declare the row type if every runtime collection supplies that type.
 
+If an item container style replaces `Content` or `Header`, give the inline
+template the type it actually receives. For example, set
+`x:DataType="local:DetailRow"` when the container displays the item's
+`Detail` property. Native asks for an explicit type when it can see an
+inline style redirect the content or when a container style selector can run.
+
 For a tree or menu's inline `HierarchicalDataTemplate`, declare the type of
 the header with `x:DataType` or WPF `DataType="{x:Type ...}"`. WPF can reuse
 the header template for descendants, and a container style can replace

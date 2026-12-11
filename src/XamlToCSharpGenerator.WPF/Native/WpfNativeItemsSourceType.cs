@@ -106,11 +106,11 @@ internal static class WpfNativeItemsSourceType
     }
 
     internal static bool IsInlineItemTemplate(XamlPropertyElement property, XamlObjectNode owner,
-        INamedTypeSymbol? ownerType, BindingContext context)
+        INamedTypeSymbol? ownerType, BindingContext context, WpfNativeResourceLookup? resources)
     {
         if (property.Condition is not null || property.ObjectValues.Length != 1 || ownerType is null ||
             !IsStockPropertyElement(property, owner, ownerType, context, "ItemTemplate")) return false;
-        if (MayRedirectItemTemplate(owner, ownerType, context)) return false;
+        if (MayRedirectItemTemplate(owner, ownerType, context, resources)) return false;
 
         var template = property.ObjectValues[0];
         if (!WpfKnownTypeResolver.TryResolve("System.Windows", "HierarchicalDataTemplate", context.Compilation, out var hierarchy) ||
@@ -128,21 +128,62 @@ internal static class WpfNativeItemsSourceType
             type is not null && TypeMemberFinder.IsSameOrDerivedFrom(ownerType, type);
     }
 
-    private static bool MayRedirectItemTemplate(XamlObjectNode owner, INamedTypeSymbol ownerType, BindingContext context)
+    private static bool MayRedirectItemTemplate(XamlObjectNode owner, INamedTypeSymbol ownerType, BindingContext context,
+        WpfNativeResourceLookup? resources)
     {
         // WPF applies the container style before assigning the collection item and its template.
         // A style can provide the content or header that the template actually displays.
         var ownerContext = context.WithXmlNamespaces(owner.XmlNamespaces);
+        const string member = "ItemContainerStyle";
         var styleProperty = owner.PropertyElements.FirstOrDefault(property =>
-            IsStockPropertyElement(property, owner, ownerType, ownerContext, "ItemContainerStyle"));
+            IsStockPropertyElement(property, owner, ownerType, ownerContext, member));
         if (!WpfKnownTypeResolver.TryResolve("System.Windows", "Style", context.Compilation, out var stockStyle) ||
             !WpfKnownTypeResolver.TryResolve("System.Windows", "Setter", context.Compilation, out var stockSetter))
             return MayUseStyleSelector();
 
-        // An explicit, unconditional Style takes precedence over the selector.
-        return ReadInlineStyle(styleProperty, ownerContext) is { } style
-            ? MayRedirectThroughStyle(style, ownerContext)
-            : MayUseStyleSelector();
+        // An inline Style takes precedence. For keyed styles use only evidence
+        // of a redirect and leave the existing selector safeguard in place.
+        if (ReadInlineStyle(styleProperty, ownerContext) is { } style)
+            return MayRedirectThroughStyle(style, ownerContext);
+        return ReadKeyedStyle() is { } keyedStyle && MayRedirectThroughStyle(keyedStyle, ownerContext) || MayUseStyleSelector();
+
+        XamlObjectNode? ReadKeyedStyle()
+        {
+            if (resources is null) return null;
+            string? key;
+            XamlPropertyAssignment position;
+            if (styleProperty is null)
+            {
+                var attribute = owner.PropertyAssignments.FirstOrDefault(assignment => WpfNativeMarkupRewriter.IsCanonicalProperty(
+                    assignment.PropertyName, assignment.XmlNamespace, owner.XmlNamespace, ownerType, ownerContext,
+                    "System.Windows.Controls", "ItemsControl", member, respectExplicitOwner: true));
+                if (attribute is not { Condition: null } || !WpfMarkupExtensionSemantics.IsMarkupAttribute(attribute.Value) ||
+                    !Parser.TryParseMarkupExtension(attribute.Value, out var markup) ||
+                    WpfMarkupExtensionSemantics.Classify(markup.Name, ownerContext) != XamlMarkupExtensionKind.StaticResource ||
+                    markup.Arguments.Length != 1 || markup.Arguments[0] is { IsNamed: true, Name: not "ResourceKey" }) return null;
+                var token = markup.Arguments[0];
+                key = WpfNativeResourceLookup.ReadLiteralKey(XamlQuotedValueSemantics.TrimAndUnquote(token.RawValue ?? token.Value));
+                position = attribute;
+            }
+            else
+            {
+                if (styleProperty is not { Condition: null, ObjectValues.Length: 1 }) return null;
+                var value = styleProperty.ObjectValues[0];
+                if (value is not { Condition: null, Name: null, Key: null, FactoryMethod: null,
+                        ConstructorArguments.IsEmpty: true, ChildObjects.IsEmpty: true, PropertyElements.IsEmpty: true } ||
+                    !string.IsNullOrWhiteSpace(value.TextContent) ||
+                    value.PropertyAssignments.Length != 1 ||
+                    value.PropertyAssignments[0] is not { PropertyName: "ResourceKey", XmlNamespace.Length: 0,
+                        Condition: null, IsAttached: false } resourceKey ||
+                    !WpfKnownTypeResolver.TryResolve("System.Windows", "StaticResourceExtension", context.Compilation, out var staticResource) ||
+                    staticResource is null || !SymbolEqualityComparer.Default.Equals(staticResource,
+                        WpfMarkupExtensionSemantics.ResolveObjectExtension(value, ownerContext.WithXmlNamespaces(value.XmlNamespaces)))) return null;
+                key = WpfNativeResourceLookup.ReadLiteralKey(resourceKey.Value);
+                position = resourceKey;
+            }
+
+            return key is not null ? ReadStockStyle(resources.FindAuthoredStaticResource(owner, key, position), ownerContext) : null;
+        }
 
         bool MayUseStyleSelector()
         {
@@ -160,14 +201,13 @@ internal static class WpfNativeItemsSourceType
             Parser.TryParseMarkupExtension(value, out var marker) && marker.Arguments.IsDefaultOrEmpty &&
             WpfMarkupExtensionSemantics.Classify(marker.Name, ownerContext) == XamlMarkupExtensionKind.Null;
 
-        XamlObjectNode? ReadInlineStyle(XamlPropertyElement? property, BindingContext parentContext)
-        {
-            if (property is not { Condition: null, ObjectValues.Length: 1 }) return null;
-            var value = property.ObjectValues[0];
-            var valueContext = parentContext.WithXmlNamespaces(value.XmlNamespaces);
-            return value.Condition is null && value.FactoryMethod is null && value.ConstructorArguments.IsDefaultOrEmpty &&
-                SymbolEqualityComparer.Default.Equals(ResolveType(value, valueContext), stockStyle) ? value : null;
-        }
+        XamlObjectNode? ReadInlineStyle(XamlPropertyElement? property, BindingContext parentContext) =>
+            property is { Condition: null, ObjectValues.Length: 1 } ? ReadStockStyle(property.ObjectValues[0], parentContext) : null;
+
+        XamlObjectNode? ReadStockStyle(XamlObjectNode? value, BindingContext parentContext) =>
+            value is { Condition: null, FactoryMethod: null, ConstructorArguments.IsDefaultOrEmpty: true } &&
+            SymbolEqualityComparer.Default.Equals(ResolveType(value, parentContext.WithXmlNamespaces(value.XmlNamespaces)), stockStyle)
+                ? value : null;
 
         bool MayRedirectThroughStyle(XamlObjectNode current, BindingContext parentContext)
         {

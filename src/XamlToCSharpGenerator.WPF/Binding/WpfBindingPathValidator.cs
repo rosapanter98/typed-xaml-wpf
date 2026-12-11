@@ -109,6 +109,7 @@ internal static partial class WpfBindingPathValidator
         }
         var allowedDeclarations = resourceDictionary
             ? WpfNativeDictionaryTypeScopes.CollectAllowedDeclarations(document, context, cancellationToken) : null;
+        var resources = resourceDictionary || nativeRowTypes ? new WpfNativeResourceLookup(context) : null;
         var designTypeHints = migrationEdits is null ? null : ReadDesignTypeHints(migrationEdits.Root, cancellationToken);
         var pageNames = nativeRowTypes && findings is null
             ? new Lazy<PageNames>(() => CollectPageNames(context, cancellationToken)) : null;
@@ -271,7 +272,7 @@ internal static partial class WpfBindingPathValidator
                     : gridViewRowType is not null && WpfNativeGridViewRowType.IsColumnsProperty(property, node, type, valueContext)
                         ? gridViewRowType : null;
                 var directItemTemplateSource = itemsSourceType is not null &&
-                    WpfNativeItemsSourceType.IsInlineItemTemplate(property, node, type, valueContext)
+                    WpfNativeItemsSourceType.IsInlineItemTemplate(property, node, type, valueContext, resources)
                     ? itemsSourceType
                     : WpfDataGridRowType.InferInlineRowDetailsTemplate(property, node, type, valueContext, effectiveRowType) ??
                         WpfDataGridRowType.InferInlineCellTemplate(property, node, type, valueContext, columnRowType) ??

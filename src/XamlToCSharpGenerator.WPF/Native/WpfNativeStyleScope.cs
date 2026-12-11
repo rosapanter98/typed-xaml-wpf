@@ -216,7 +216,7 @@ internal sealed class WpfNativeStyleScope
 
     internal bool MaySetItemTemplateContent(XamlObjectNode setter, INamedTypeSymbol? setterType, BindingContext context)
     {
-        if (ResolveProperty(setter, setterType, context, out var identifier, out _) is not null ||
+        if (ResolveProperty(setter, setterType, context, out var identifier, out _, requireTargetType: false) is not null ||
             !WpfDependencyPropertyRegistrationResolver.TryResolve(identifier!, context, out var registration, out _))
             return true;
         var owner = registration.OwnerTypes[0];
@@ -228,12 +228,12 @@ internal sealed class WpfNativeStyleScope
     }
 
     private string? ResolveProperty(XamlObjectNode setter, INamedTypeSymbol? setterType,
-        BindingContext context, out IFieldSymbol? identifier, out string member)
+        BindingContext context, out IFieldSymbol? identifier, out string member, bool requireTargetType = true)
     {
+        const string missingTarget = "A reactive Style setter requires one statically resolved Style.TargetType; BasedOn and dynamic target values cannot supply it.";
         identifier = null;
         member = string.Empty;
-        if (targetType is null)
-            return "A reactive Style setter requires one statically resolved Style.TargetType; BasedOn and dynamic target values cannot supply it.";
+        if (targetType is null && requireTargetType) return missingTarget;
         if (setter.PropertyAssignments.Any(property => IsSetterProperty(property.PropertyName, property.XmlNamespace,
                 setter, setterType, context, "TargetName")) ||
             setter.PropertyElements.Any(property => IsSetterProperty(property.PropertyName, property.XmlNamespace,
@@ -254,6 +254,7 @@ internal sealed class WpfNativeStyleScope
             if (!WpfNativeMarkupRewriter.TryResolveTypeQName(ownerToken, context, out _, out _, out owner) || owner is null)
                 return "Cannot resolve the owner of Setter.Property '" + token + "'.";
         }
+        if (owner is null) return missingTarget;
         identifier = FindDependencyProperty(owner, member, context);
         return identifier is null ? "Cannot resolve a public dependency property for Setter.Property '" + token + "'." : null;
     }

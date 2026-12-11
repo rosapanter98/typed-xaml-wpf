@@ -525,9 +525,10 @@ declare the row type if every runtime collection supplies that type.
 
 If an item container style replaces `Content` or `Header`, give the inline
 template the type it actually receives. For example, set
-`x:DataType="local:DetailRow"` when the container displays the item's
+`tx:Scope.DataType="local:DetailRow"` when the container displays the item's
 `Detail` property. Native asks for an explicit type when it can see an
-inline style redirect the content or when a container style selector can run.
+inline style or a static style resource in the same XAML file redirect the
+content, or when a container style selector can run.
 
 For a tree or menu's inline `HierarchicalDataTemplate`, declare the type of
 the header with `x:DataType` or WPF `DataType="{x:Type ...}"`. WPF can reuse

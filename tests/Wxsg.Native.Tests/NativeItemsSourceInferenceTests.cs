@@ -166,6 +166,109 @@ public sealed class NativeItemsSourceInferenceTests
     }
 
     [Theory]
+    [InlineData("ItemContainerStyle='{StaticResource Styling}'", "")]
+    [InlineData("ItemContainerStyle='{StaticResource ResourceKey=Styling}'", "")]
+    [InlineData("", "<ListBox.ItemContainerStyle><StaticResource ResourceKey='Styling' /></ListBox.ItemContainerStyle>")]
+    public void A_keyed_container_style_can_replace_the_source_for_its_inline_item_template(string attribute, string property)
+    {
+        var markup = $$"""
+            <StackPanel>
+              <StackPanel.Resources>
+                <Style x:Key="Styling" TargetType="ListBoxItem"><Setter Property="Content" Value="{Binding Detail}" /></Style>
+              </StackPanel.Resources>
+              <ListBox ItemsSource="{Binding Rows}" {{attribute}}>
+                {{property}}
+                <ListBox.ItemTemplate>
+                  <DataTemplate><TextBlock Text="{wx:Bind AlternateOnly}" /></DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
+            """;
+
+        var inferred = Prepare(markup.Replace("AlternateOnly", "RowOnly", StringComparison.Ordinal));
+        inferred.AssertFailure("TX0215");
+        Assert.Contains(inferred.Result.Diagnostics, issue =>
+            issue.Message.Contains("explicit, resolvable x:DataType", StringComparison.Ordinal));
+
+        var explicitScope = Prepare(markup.Replace("<DataTemplate>", "<DataTemplate wx:Scope.DataType='local:AlternateItemsRow'>", StringComparison.Ordinal));
+        explicitScope.AssertSuccess(1);
+        Assert.Contains("global::NativePrepareFixture.AlternateItemsRow", explicitScope.Result.GeneratedSource, StringComparison.Ordinal);
+
+        var stock = Prepare(markup.Replace("{wx:Bind AlternateOnly}", "{Binding AlternateOnly}", StringComparison.Ordinal));
+        stock.AssertSuccess(0);
+        Assert.Empty(WpfSemanticBinder.ValidateNativeBindingPaths(stock.ParseOriginal(), stock.Compilation,
+            TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("FrameworkElement.Margin", "4", false)]
+    [InlineData("ContentControl.Content", "{Binding Detail}", true)]
+    public void A_keyed_style_without_target_type_can_name_the_setter_owner(string property, string value, bool redirects)
+    {
+        var fixture = Prepare($$"""
+            <StackPanel>
+              <StackPanel.Resources>
+                <Style x:Key="Styling"><Setter Property="{{property}}" Value="{{value}}" /></Style>
+              </StackPanel.Resources>
+              <ListBox ItemsSource="{Binding Rows}" ItemContainerStyle="{StaticResource Styling}">
+                <ListBox.ItemTemplate>
+                  <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
+            """);
+
+        if (redirects) fixture.AssertFailure("TX0215");
+        else fixture.AssertSuccess(1);
+    }
+
+    [Fact]
+    public void A_keyed_style_with_an_unresolved_base_does_not_remove_the_style_selector_safeguard()
+    {
+        Prepare("""
+            <StackPanel>
+              <StackPanel.Resources>
+                <Style x:Key="BaseStyling" TargetType="ListBoxItem"><Setter Property="Content" Value="{Binding Detail}" /></Style>
+                <Style x:Key="Styling" TargetType="ListBoxItem" BasedOn="{StaticResource BaseStyling}" />
+                <local:ContainerStyleSelector x:Key="ContainerStyleSelector" />
+              </StackPanel.Resources>
+              <ListBox ItemsSource="{Binding Rows}" ItemContainerStyle="{StaticResource Styling}"
+                       ItemContainerStyleSelector="{StaticResource ContainerStyleSelector}">
+                <ListBox.ItemTemplate>
+                  <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
+            """).AssertFailure("TX0215");
+    }
+
+    [Theory]
+    [InlineData("ItemContainerStyle='{StaticResource Styling}'", "", false)]
+    [InlineData("", "<ListBox.ItemContainerStyle><StaticResource ResourceKey='Styling' /></ListBox.ItemContainerStyle>", true)]
+    public void A_keyed_container_style_lookup_respects_resource_order(string attribute, string property, bool redirects)
+    {
+        var fixture = Prepare($$"""
+            <StackPanel>
+              <StackPanel.Resources>
+                <Style x:Key="Styling" TargetType="ListBoxItem"><Setter Property="Padding" Value="4" /></Style>
+              </StackPanel.Resources>
+              <ListBox ItemsSource="{Binding Rows}" {{attribute}}>
+                <ListBox.Resources>
+                  <Style x:Key="Styling" TargetType="ListBoxItem"><Setter Property="Content" Value="{Binding Detail}" /></Style>
+                </ListBox.Resources>
+                {{property}}
+                <ListBox.ItemTemplate>
+                  <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
+            """);
+
+        if (redirects) fixture.AssertFailure("TX0215");
+        else fixture.AssertSuccess(1);
+    }
+
+    [Theory]
     [InlineData("ItemContainerStyleSelector='{StaticResource ContainerStyleSelector}'", "")]
     [InlineData("", "<ListBox.ItemContainerStyleSelector><StaticResource ResourceKey='ContainerStyleSelector' /></ListBox.ItemContainerStyleSelector>")]
     public void A_container_style_selector_can_replace_the_inferred_source(string selectorAttribute, string selectorElement)

@@ -983,7 +983,7 @@ public sealed class WpfNativeBindingCompiler
                 : gridViewRowType is not null && WpfNativeGridViewRowType.IsColumnsProperty(property, node, scope.Type, valueContext)
                     ? gridViewRowType : null;
             var directItemTemplateSource = itemsSourceType is not null &&
-                WpfNativeItemsSourceType.IsInlineItemTemplate(property, node, scope.Type, valueContext)
+                WpfNativeItemsSourceType.IsInlineItemTemplate(property, node, scope.Type, valueContext, nativeMarkup.TypedResources)
                 ? itemsSourceType
                 : WpfDataGridRowType.InferInlineRowDetailsTemplate(property, node, scope.Type, valueContext, effectiveRowType) ??
                     WpfDataGridRowType.InferInlineCellTemplate(property, node, scope.Type, valueContext, columnRowType) ??

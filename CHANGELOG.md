@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native asks for the inline item template's actual source type when a
+  keyed container style in the same XAML file redirects its content.
+
 - `tx:Resource` reports `TX0228` when WPF can use a merged value after
   caching a primary `x:Null`. A resource that is always null still gets a
   strict type check.

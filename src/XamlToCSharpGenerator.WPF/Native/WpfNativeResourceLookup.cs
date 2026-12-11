@@ -28,7 +28,13 @@ internal sealed partial class WpfNativeResourceLookup
     private readonly Dictionary<XamlObjectNode, (XamlObjectNode Parent, XamlPropertyElement? Property)> parents = new();
     private string? presentationPrefix;
     private bool? applicationResourcesCanChange;
+    private WpfNativeResourceLookup? authoredDocumentOnly;
     internal Action<DiagnosticInfo, XamlPropertyAssignment, string>? RecordLiteralKey { get; init; }
+
+    internal WpfNativeResourceLookup(BindingContext context)
+        : this(context, Array.Empty<XamlDocumentModel>(), Array.Empty<WpfNativeReferencedResourceDictionary>())
+    {
+    }
 
     internal WpfNativeResourceLookup(BindingContext context, IReadOnlyList<XamlDocumentModel> documents,
         IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources, ImmutableHashSet<string>? resourceConstants = null)
@@ -37,6 +43,16 @@ internal sealed partial class WpfNativeResourceLookup
         this.context = context;
         this.documents = documents;
         this.referencedResources = referencedResources;
+    }
+
+    internal XamlObjectNode? FindAuthoredStaticResource(XamlObjectNode requester, string key, XamlPropertyAssignment position)
+    {
+        // Ordinary binding diagnostics and migration can see the current document
+        // even when the project or referenced dictionary catalog is unavailable.
+        var lookup = documents.Count == 0 && referencedResources.Count == 0
+            ? this : authoredDocumentOnly ??= new WpfNativeResourceLookup(context);
+        var result = lookup.FindResource(requester, key, context.Document, position, TargetKind.Property, requestingSetterStyle: null);
+        return result.State == LookupState.Found ? result.Entry : null;
     }
 
     internal bool TryRewrite(XElement root, XamlObjectNode node, INamedTypeSymbol? nodeType, XamlPropertyAssignment assignment,

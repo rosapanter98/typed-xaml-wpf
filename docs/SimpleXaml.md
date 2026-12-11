@@ -685,8 +685,12 @@ In the development build, Native also checks a dictionary that sets
 directly in `Base.xaml` wins. If the key comes from one of its merges, a
 later merge on the outer dictionary can override it. Each relative URI is
 resolved from the file that declares it.
-Dictionary paths can contain literal spaces or URI-escaped spaces, for example
-`Source="Checkout%20Themes/Status%20Colors.xaml"`.
+Dictionary paths and assembly names can contain URI-escaped spaces. For example,
+`Source="/Checkout%20Themes;v2.3.4.0;component/Themes/Palette.xaml"` loads a
+dictionary from the `Checkout Themes` assembly. In development builds, Native
+checks this lookup when the version and any public key token match the assembly
+known at build time. If the identity differs, Native reports `TX0228` and
+leaves assembly resolution to WPF.
 
 In the development build, a merged dictionary loaded with `Source` can
 replace its entries in code. For example, its XAML might declare a `Color`

@@ -1797,7 +1797,7 @@ public sealed class NativeTypedResourceTests
     }
 
     [Fact]
-    public void A_space_escape_does_not_decode_the_catalog_path_or_the_component_assembly_name()
+    public void Escaped_spaces_in_pack_URIs_do_not_decode_literal_percent_in_catalog_paths()
     {
         var brush = Dictionary("Themes/Status Colors.xaml", """<SolidColorBrush x:Key="Accent" Color="Coral" />""");
         var sameSpellingWithPercent = Dictionary("Themes/Status%20Colors.xaml", """<Color x:Key="Accent" />""");
@@ -1809,7 +1809,56 @@ public sealed class NativeTypedResourceTests
         var escapedAssembly = Prepare(ResourceFromMergedDictionary("/Theme%20Library;component/Themes/Status%20Colors.xaml"),
             "urn:typed-xaml", [], [("Theme Library", brush)]);
         escapedAssembly.AssertSuccess(0);
-        Assert.Equal("TX0228", Assert.Single(escapedAssembly.Result.Diagnostics).Id);
+        Assert.Empty(escapedAssembly.Result.Diagnostics);
+    }
+
+    [Theory]
+    [InlineData("/Checkout%20Themes;v2.3.4.0;component/Themes/Palette.xaml", "TX0227")]
+    [InlineData("pack://application:,,,/Checkout%20Themes;V2.3.4.0;component/Themes/Palette.xaml", "TX0227")]
+    [InlineData("/Checkout%20Themes;v2.3.5.0;component/Themes/Palette.xaml", "TX0228")]
+    [InlineData("/Checkout%20Themes;v2.3.4.0;0000000000000000;component/Themes/Palette.xaml", "TX0228")]
+    [InlineData("/Checkout%20Themes;v2.3.4.0;v2.3.4.0;component/Themes/Palette.xaml", "TX0228")]
+    [InlineData("/Checkout%2520Themes;v2.3.4.0;component/Themes/Palette.xaml", "TX0228")]
+    public void Versioned_pack_URI_requires_matching_theme_assembly(string source, string diagnostic)
+    {
+        var reference = NativeTestSchema.ControlReference("Checkout Themes",
+            """[assembly: System.Reflection.AssemblyVersion("2.3.4.0")]""");
+        var palette = Dictionary("Themes/Palette.xaml", """<Color x:Key="Accent" />""");
+        var fixture = Prepare(ResourceFromMergedDictionary(source), "urn:typed-xaml", [],
+            [("Checkout Themes", palette)], reference: reference);
+
+        var actual = Assert.Single(fixture.Result.Diagnostics);
+        Assert.Equal(diagnostic, actual.Id);
+        Assert.Equal(diagnostic == "TX0227", actual.IsError);
+    }
+
+    [Fact]
+    public void Qualified_pack_URI_cannot_use_a_non_neutral_theme_assembly_as_proof()
+    {
+        var reference = NativeTestSchema.ControlReference("RegionalThemes", """
+            [assembly: System.Reflection.AssemblyVersion("2.3.4.0")]
+            [assembly: System.Reflection.AssemblyCulture("fr-FR")]
+            """);
+        var fixture = Prepare(ResourceFromMergedDictionary("/RegionalThemes;v2.3.4.0;component/Themes/Palette.xaml"),
+            "urn:typed-xaml", [], [("RegionalThemes", Dictionary("Themes/Palette.xaml", """<Color x:Key="Accent" />"""))],
+            reference: reference);
+        fixture.AssertSuccess(0);
+        Assert.Equal("TX0228", Assert.Single(fixture.Result.Diagnostics).Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Signed_pack_URI_matches_the_reference_token_and_version_in_either_order(bool versionFirst)
+    {
+        var identity = typeof(System.Windows.Media.Brush).Assembly.GetName();
+        var token = Convert.ToHexString(identity.GetPublicKeyToken()!);
+        var qualifiers = versionFirst ? $"v{identity.Version};{token}" : $"{token};v{identity.Version}";
+        var palette = Dictionary("Themes/Palette.xaml", """<SolidColorBrush x:Key="Accent" Color="Coral" />""");
+        var source = $"/{identity.Name};{qualifiers};component/Themes/Palette.xaml";
+        var fixture = Prepare(ResourceFromMergedDictionary(source), "urn:typed-xaml", [], [(identity.Name!, palette)]);
+        fixture.AssertSuccess(0);
+        Assert.Empty(fixture.Result.Diagnostics);
     }
 
     private static string ResourceFromMergedDictionary(string source) => $$"""
@@ -2140,9 +2189,10 @@ public sealed class NativeTypedResourceTests
 
     private static NativeFixture Prepare(string body, string xmlNamespace, XamlFileInput[] context,
         (string AssemblyName, XamlFileInput Input)[] referenced, string extraSource = "",
-        string rootType = "UserControl", string className = "NativePrepareFixture.View", SyntaxTree? preMarkupSource = null)
+        string rootType = "UserControl", string className = "NativePrepareFixture.View", SyntaxTree? preMarkupSource = null,
+        MetadataReference? reference = null)
     {
-        var schema = NativeTestSchema.Prepare("", dataType: null, extraSource: extraSource);
+        var schema = NativeTestSchema.Prepare("", dataType: null, extraSource: extraSource, reference: reference);
         // Before WPF generates the partial class, InitializeComponent may be unresolved in authored code.
         if (preMarkupSource is not null)
             schema = schema with { Compilation = schema.Compilation.AddSyntaxTrees(preMarkupSource) };

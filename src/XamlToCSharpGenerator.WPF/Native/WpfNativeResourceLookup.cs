@@ -893,12 +893,9 @@ internal sealed partial class WpfNativeResourceLookup
         int component = value.IndexOf(";component/", StringComparison.OrdinalIgnoreCase);
         if (component >= 0)
         {
-            var componentName = value.Substring(0, component);
             // With a relative Source, WPF retains the directory of the containing
             // pack URI. An embedded ;component segment is not an assembly root.
-            if (!rooted || componentName.Length == 0 || componentName.IndexOfAny(new[] { '/', ';', '%' }) >= 0) return false;
-            assembly = string.Equals(componentName, context.Compilation.AssemblyName, StringComparison.OrdinalIgnoreCase)
-                ? null : componentName;
+            if (!rooted || !TryResolveComponentAssembly(value.Substring(0, component), out assembly)) return false;
             rooted = true;
             value = value.Substring(component + ";component/".Length);
         }
@@ -931,6 +928,44 @@ internal sealed partial class WpfNativeResourceLookup
         }
         path = string.Join("/", segments);
         return path.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool TryResolveComponentAssembly(string segment, out string? assembly)
+    {
+        assembly = null;
+        var parts = segment.Split(';');
+        var name = parts[0].Replace("%20", " ");
+        if (name.Length == 0 || name.IndexOfAny(new[] { '/', '%' }) >= 0 || parts.Length > 3) return false;
+
+        bool local = string.Equals(name, context.Compilation.AssemblyName, StringComparison.OrdinalIgnoreCase);
+        assembly = local ? null : name;
+        if (parts.Length == 1) return true;
+
+        var matches = context.Compilation.SourceModule.ReferencedAssemblySymbols
+            .Where(reference => string.Equals(reference.Name, name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if (local ? matches.Length != 0 : matches.Length != 1) return false;
+        var identity = (local ? context.Compilation.Assembly : matches[0]).Identity;
+        // Pack component URIs request the neutral assembly, even for localized resource dictionaries.
+        if (!string.IsNullOrEmpty(identity.CultureName)) return false;
+
+        bool hasVersion = false, hasToken = false;
+        foreach (var qualifier in parts.Skip(1))
+        {
+            if (qualifier.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+            {
+                if (hasVersion || !Version.TryParse(qualifier.Substring(1), out var version) || !identity.Version.Equals(version))
+                    return false;
+                hasVersion = true;
+            }
+            else
+            {
+                if (hasToken || identity.PublicKeyToken.IsDefaultOrEmpty || !string.Equals(qualifier,
+                    BitConverter.ToString(identity.PublicKeyToken.ToArray()).Replace("-", ""), StringComparison.OrdinalIgnoreCase))
+                    return false;
+                hasToken = true;
+            }
+        }
+        return true;
     }
 
     private bool IsResources(XamlObjectNode node, INamedTypeSymbol? type, string name, string xmlNamespace,

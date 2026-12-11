@@ -50,6 +50,75 @@ public sealed class NativeItemsSourceInferenceTests
     }
 
     [Theory]
+    [InlineData("TreeView", "Children", false, false)]
+    [InlineData("TreeViewItem", "Children", false, false)]
+    [InlineData("Menu", "Children", false, false)]
+    [InlineData("MenuItem", "Children", false, false)]
+    [InlineData("ContextMenu", "Children", false, false)]
+    [InlineData("TreeView", "Peers", false, false)]
+    [InlineData("TreeView", "Children", true, false)]
+    [InlineData("ListBox", "Children", false, true)]
+    public void A_hierarchical_header_needs_a_row_contract_for_every_level_that_reuses_it(
+        string host, string path, bool separateChildTemplate, bool inferred)
+    {
+        var child = separateChildTemplate
+            ? """<HierarchicalDataTemplate.ItemTemplate><DataTemplate x:DataType="local:AlternateItemsRow"><TextBlock Text="{wx:Bind AlternateOnly}" /></DataTemplate></HierarchicalDataTemplate.ItemTemplate>"""
+            : "";
+        var fixture = NativeTestSchema.Prepare($$"""
+            <{{host}} ItemsSource="{Binding Rows}">
+              <{{host}}.ItemTemplate>
+                <HierarchicalDataTemplate ItemsSource="{Binding {{path}}}">
+                  {{child}}
+                  <TextBlock Text="{wx:Bind RowOnly}" />
+                </HierarchicalDataTemplate>
+              </{{host}}.ItemTemplate>
+            </{{host}}>
+            """, dataType: "local:ItemsHost", extraSource: Models);
+        if (inferred) fixture.AssertSuccess(separateChildTemplate ? 2 : 1);
+        else
+        {
+            fixture.AssertFailure("TX0215");
+            Assert.Contains(fixture.Result.Diagnostics, diagnostic =>
+                diagnostic.Message.Contains("explicit, resolvable x:DataType", StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData("x:DataType='local:IHeaderRow'")]
+    [InlineData("DataType='{x:Type local:IHeaderRow}'")]
+    public void A_reused_tree_header_accepts_an_explicit_shared_row_type(string scope)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <TreeView ItemsSource="{Binding Rows}">
+              <TreeView.ItemTemplate>
+                <HierarchicalDataTemplate {{scope}} ItemsSource="{Binding Children}">
+                  <TextBlock Text="{wx:Bind Label}" />
+                </HierarchicalDataTemplate>
+              </TreeView.ItemTemplate>
+            </TreeView>
+            """, dataType: "local:ItemsHost", extraSource: Models);
+        fixture.AssertSuccess(1);
+        Assert.Contains("global::NativePrepareFixture.IHeaderRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_reused_tree_header_leaves_ordinary_binding_to_the_runtime_row()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <TreeView ItemsSource="{Binding Rows}">
+              <TreeView.ItemTemplate>
+                <HierarchicalDataTemplate ItemsSource="{Binding Children}">
+                  <TextBlock Text="{Binding AlternateOnly}" />
+                </HierarchicalDataTemplate>
+              </TreeView.ItemTemplate>
+            </TreeView>
+            """, dataType: "local:ItemsHost", extraSource: Models);
+        fixture.AssertSuccess(0);
+        Assert.Empty(WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation,
+            TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
     [InlineData("local:OpenItemGroup", "{Binding}")]
     [InlineData("local:ItemGroup", "{Binding Converter={StaticResource Other}}")]
     [InlineData("local:MixedItems", "{Binding}")]
@@ -1381,16 +1450,22 @@ public sealed class NativeItemsSourceInferenceTests
                 IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
             }
 
-            public sealed class ItemsRow : INotifyPropertyChanged
+            public interface IHeaderRow : INotifyPropertyChanged { string Label { get; } }
+
+            public sealed class ItemsRow : IHeaderRow
             {
+                public string Label => RowOnly;
+                public ItemsRow[] Peers => [];
+                public AlternateItemsRow[] Children => [];
                 public string RowOnly => "row";
                 public string EditableName { get; set; } = "";
                 public bool Approved { get; set; }
                 public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
             }
 
-            public sealed class AlternateItemsRow : INotifyPropertyChanged
+            public sealed class AlternateItemsRow : IHeaderRow
             {
+                public string Label => AlternateOnly;
                 public string AlternateOnly => "alternate";
                 public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
             }

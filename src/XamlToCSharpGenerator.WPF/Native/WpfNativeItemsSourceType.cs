@@ -105,9 +105,26 @@ internal static class WpfNativeItemsSourceType
     }
 
     internal static bool IsInlineItemTemplate(XamlPropertyElement property, XamlObjectNode owner,
-        INamedTypeSymbol? ownerType, BindingContext context) =>
-        property.Condition is null && property.ObjectValues.Length == 1 &&
-        IsStockPropertyElement(property, owner, ownerType, context, "ItemTemplate");
+        INamedTypeSymbol? ownerType, BindingContext context)
+    {
+        if (property.Condition is not null || property.ObjectValues.Length != 1 || ownerType is null ||
+            !IsStockPropertyElement(property, owner, ownerType, context, "ItemTemplate")) return false;
+
+        var template = property.ObjectValues[0];
+        if (!WpfKnownTypeResolver.TryResolve("System.Windows", "HierarchicalDataTemplate", context.Compilation, out var hierarchy) ||
+            hierarchy is null || TypeResolver.ResolveTypeSymbol(template.XmlNamespace, template.XmlTypeName,
+                template.TypeArguments, context.WithXmlNamespaces(template.XmlNamespaces)) is not { } templateType ||
+            !TypeMemberFinder.IsSameOrDerivedFrom(templateType, hierarchy)) return true;
+
+        // Stock tree and menu containers reuse hierarchical templates for descendants. Their
+        // styles can also replace Header independently of the parent collection's item type.
+        return !(IsControl("TreeView") || IsControl("TreeViewItem") || IsControl("Menu") ||
+            IsControl("MenuItem") || IsControl("ContextMenu"));
+
+        bool IsControl(string name) =>
+            WpfKnownTypeResolver.TryResolve("System.Windows.Controls", name, context.Compilation, out var type) &&
+            type is not null && TypeMemberFinder.IsSameOrDerivedFrom(ownerType, type);
+    }
 
     private static bool IsStockPropertyElement(XamlPropertyElement property, XamlObjectNode owner,
         INamedTypeSymbol? ownerType, BindingContext context, string member) =>

@@ -23,9 +23,10 @@ Set-Location samples/EquipmentCheckout
 dotnet run
 ~~~
 
-The sample consumes the published `TypedXaml.Wpf` 0.2.0 package. Checkout and
-its database providers live in the sample project. A normal build compiles the
-dashboard, both editors, and their shared theme.
+Installing `TypedXaml.Wpf` in your own project adds the build tooling. The checkout
+app, EF Core, and database providers belong to this sample. Here, `dotnet run`
+builds the dashboard, both editors, and their shared theme. To build and run the
+sample's verification views in one command, see [Compare both editors](#compare-both-editors).
 
 The app seeds a local SQLite database on first run at
 `%LOCALAPPDATA%\TypedXaml\EquipmentCheckout\checkout.sqlite`.

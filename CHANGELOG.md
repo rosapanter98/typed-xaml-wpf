@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Async task completions refresh bindings on the affected element even
+  when a template shares the binding across many elements.
+
 - Native projects generate a single copy of each validation and async
   binding helper used by the assembly.
 

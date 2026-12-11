@@ -238,8 +238,9 @@ item's row container. The DataGrid exercises both a text column and a cell
 template. The retired row loses its property-change subscriptions and is
 collected while the control and source collection stay alive.
 
-The async probe checks background task completion through a live binding.
-It then keeps a different task pending and verifies that an abandoned view,
+The async probe checks background completion for two tasks bound to the same
+element. Completion refreshes async bindings on that element. The probe also
+keeps a different task pending and verifies that an abandoned view,
 its bound element, the binding converter, and a marker from the observation
 context can all be collected while the model still owns that task.
 

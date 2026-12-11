@@ -9,5 +9,9 @@
             <TextBlock Text="{tx:Error Email}" />
         </DataTemplate>
     </UserControl.Resources>
-    <TextBlock x:Name="Caption" Text="{tx:Async Lookup, FallbackValue=Loading}" />
+    <StackPanel>
+        <TextBlock x:Name="Caption" Text="{tx:Async Lookup, FallbackValue=Loading}"
+                   Tag="{tx:Async AlternateLookup, FallbackValue=Waiting}" />
+        <TextBlock x:Name="CountedCaption" Text="{tx:Async CountedLookup, FallbackValue=Loading}" />
+    </StackPanel>
 </UserControl>

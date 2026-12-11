@@ -11,6 +11,11 @@ internal static class AsyncBindingEmitter
         builder.AppendLine(indent + (shared ? "internal" : "private") + " static class " + HelperName);
         foreach (var line in """
             {
+                // Each element stores only a pulse shared by its async bindings.
+                private static readonly global::System.Windows.DependencyPropertyKey RefreshProperty =
+                    global::System.Windows.DependencyProperty.RegisterAttachedReadOnly("Refresh", typeof(int),
+                        typeof(__WXSG_AsyncBinding), new global::System.Windows.PropertyMetadata(0));
+
                 internal static global::System.Windows.Data.MultiBinding Create(
                     global::System.Windows.Data.Binding taskBinding,
                     global::System.Func<global::System.Threading.Tasks.Task, object> read,
@@ -34,15 +39,18 @@ internal static class AsyncBindingEmitter
                     taskBinding.Mode = global::System.Windows.Data.BindingMode.OneWay;
                     taskBinding.ValidatesOnNotifyDataErrors = false;
                     binding.Bindings.Add(taskBinding);
-                    binding.Bindings.Add(new global::System.Windows.Data.Binding(nameof(Observer.Revision))
-                        { Source = observer, ValidatesOnNotifyDataErrors = false });
+                    binding.Bindings.Add(new global::System.Windows.Data.Binding
+                    {
+                        Path = new global::System.Windows.PropertyPath(RefreshProperty.DependencyProperty),
+                        RelativeSource = global::System.Windows.Data.RelativeSource.Self,
+                        ValidatesOnNotifyDataErrors = false
+                    });
                     binding.Bindings.Add(new global::System.Windows.Data.Binding
                         { RelativeSource = global::System.Windows.Data.RelativeSource.Self, ValidatesOnNotifyDataErrors = false });
                     return binding;
                 }
 
-                private sealed class Observer : global::System.Windows.Data.IMultiValueConverter,
-                    global::System.ComponentModel.INotifyPropertyChanged
+                private sealed class Observer : global::System.Windows.Data.IMultiValueConverter
                 {
                     private readonly global::System.Func<global::System.Threading.Tasks.Task, object> read;
                     private readonly bool status;
@@ -53,11 +61,6 @@ internal static class AsyncBindingEmitter
                         global::System.Windows.DependencyObject, Observation> targets =
                         new global::System.Runtime.CompilerServices.ConditionalWeakTable<
                             global::System.Windows.DependencyObject, Observation>();
-                    private readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<
-                        global::System.Windows.Threading.Dispatcher, Refresh> refreshes =
-                        new global::System.Runtime.CompilerServices.ConditionalWeakTable<
-                            global::System.Windows.Threading.Dispatcher, Refresh>();
-                    private int revision;
 
                     public Observer(global::System.Func<global::System.Threading.Tasks.Task, object> read,
                         bool status, string location, bool preserveNull)
@@ -67,9 +70,6 @@ internal static class AsyncBindingEmitter
                         this.location = location;
                         this.preserveNull = preserveNull;
                     }
-
-                    public event global::System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
-                    public int Revision => global::System.Threading.Volatile.Read(ref revision);
 
                     public object Convert(object[] values, global::System.Type targetType, object parameter,
                         global::System.Globalization.CultureInfo culture)
@@ -85,7 +85,7 @@ internal static class AsyncBindingEmitter
                             return global::System.Windows.DependencyProperty.UnsetValue;
                         }
 
-                        var observation = targets.GetValue(target, Observe);
+                        var observation = targets.GetValue(target, static element => new Observation(element));
                         observation.SetTask(task);
                         var taskStatus = task.Status;
                         if (!status && taskStatus != global::System.Threading.Tasks.TaskStatus.RanToCompletion)
@@ -113,15 +113,6 @@ internal static class AsyncBindingEmitter
                         }
                     }
 
-                    private Observation Observe(global::System.Windows.DependencyObject target) =>
-                        new Observation(refreshes.GetValue(target.Dispatcher, dispatcher => new Refresh(this, dispatcher)));
-
-                    private void PublishRevision()
-                    {
-                        global::System.Threading.Interlocked.Increment(ref revision);
-                        PropertyChanged?.Invoke(this, new global::System.ComponentModel.PropertyChangedEventArgs(nameof(Revision)));
-                    }
-
                     private void TraceFailure(string reason) =>
                         global::System.Diagnostics.PresentationTraceSources.DataBindingSource.TraceEvent(
                             global::System.Diagnostics.TraceEventType.Warning, 403,
@@ -133,7 +124,7 @@ internal static class AsyncBindingEmitter
                     private sealed class Observation
                     {
                         private static readonly object RegisteredTask = new object();
-                        private readonly Refresh refresh;
+                        private readonly global::System.WeakReference<global::System.Windows.DependencyObject> target;
                         private readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<
                             global::System.Threading.Tasks.Task, object> registrations =
                             new global::System.Runtime.CompilerServices.ConditionalWeakTable<
@@ -141,7 +132,8 @@ internal static class AsyncBindingEmitter
                         private volatile global::System.WeakReference<global::System.Threading.Tasks.Task> currentTask;
                         private global::System.WeakReference<global::System.Threading.Tasks.Task> reportedFault;
 
-                        public Observation(Refresh refresh) => this.refresh = refresh;
+                        public Observation(global::System.Windows.DependencyObject target) =>
+                            this.target = new global::System.WeakReference<global::System.Windows.DependencyObject>(target);
 
                         public void SetTask(global::System.Threading.Tasks.Task task)
                         {
@@ -165,8 +157,8 @@ internal static class AsyncBindingEmitter
                                 task.ContinueWith(static (completed, state) =>
                                 {
                                     var reference = (global::System.WeakReference<Observation>)state;
-                                    if (reference.TryGetTarget(out var observer) && observer.IsCurrent(completed))
-                                        observer.refresh.Queue();
+                                    if (reference.TryGetTarget(out var observation))
+                                        observation.QueueRefresh(completed);
                                 }, new global::System.WeakReference<Observation>(this),
                                     global::System.Threading.CancellationToken.None,
                                     global::System.Threading.Tasks.TaskContinuationOptions.ExecuteSynchronously,
@@ -178,11 +170,43 @@ internal static class AsyncBindingEmitter
                             }
                         }
 
-                        private bool IsCurrent(global::System.Threading.Tasks.Task task)
+                        private bool IsCurrent(global::System.Threading.Tasks.Task task) => MatchesTask(currentTask, task);
+
+                        private static bool MatchesTask(global::System.WeakReference<global::System.Threading.Tasks.Task> observed,
+                            global::System.Threading.Tasks.Task task) =>
+                            observed is not null && observed.TryGetTarget(out var candidate) &&
+                            global::System.Object.ReferenceEquals(candidate, task);
+
+                        private void QueueRefresh(global::System.Threading.Tasks.Task completed)
                         {
-                            var current = currentTask;
-                            return current is not null && current.TryGetTarget(out var observed) &&
-                                global::System.Object.ReferenceEquals(observed, task);
+                            var expected = currentTask;
+                            if (!MatchesTask(expected, completed) || !target.TryGetTarget(out var element)) return;
+                            var dispatcher = element.Dispatcher;
+                            if (dispatcher is null || dispatcher.HasShutdownStarted) return;
+
+                            // Completion may run inline on a caller's thread. Do not flow its context to WPF.
+                            var suppressFlow = !global::System.Threading.ExecutionContext.IsFlowSuppressed();
+                            var flow = suppressFlow ? global::System.Threading.ExecutionContext.SuppressFlow() : default;
+                            try
+                            {
+                                dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.DataBind,
+                                    new global::System.Action(() => Publish(expected)));
+                            }
+                            finally
+                            {
+                                if (suppressFlow) flow.Undo();
+                            }
+                        }
+
+                        private void Publish(global::System.WeakReference<global::System.Threading.Tasks.Task> expected)
+                        {
+                            // A target can replace the task between queuing and dispatching the pulse.
+                            if (!global::System.Object.ReferenceEquals(expected, currentTask) || !expected.TryGetTarget(out _) ||
+                                !target.TryGetTarget(out var element) || element.IsSealed)
+                                return;
+
+                            var refresh = (int)element.GetValue(RefreshProperty.DependencyProperty);
+                            element.SetValue(RefreshProperty, unchecked(refresh + 1));
                         }
 
                         public bool MarkFaultReported(global::System.Threading.Tasks.Task task)
@@ -193,41 +217,6 @@ internal static class AsyncBindingEmitter
                             reportedFault = new global::System.WeakReference<global::System.Threading.Tasks.Task>(task);
                             return true;
                         }
-                    }
-
-                    private sealed class Refresh
-                    {
-                        private readonly global::System.WeakReference<Observer> owner;
-                        private readonly global::System.Windows.Threading.Dispatcher dispatcher;
-                        private int queued;
-
-                        public Refresh(Observer owner, global::System.Windows.Threading.Dispatcher dispatcher)
-                        {
-                            this.owner = new global::System.WeakReference<Observer>(owner);
-                            this.dispatcher = dispatcher;
-                        }
-
-                        public void Queue()
-                        {
-                            if (dispatcher.HasShutdownStarted ||
-                                global::System.Threading.Interlocked.Exchange(ref queued, 1) != 0)
-                                return;
-                            // Completion can race with conversion, so publish only when WPF can re-evaluate safely.
-                            var operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.DataBind,
-                                new global::System.Action(Publish));
-                            operation.Aborted += OnAborted;
-                            if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
-                                OnAborted(null, null);
-                        }
-
-                        private void Publish()
-                        {
-                            global::System.Threading.Interlocked.Exchange(ref queued, 0);
-                            if (owner.TryGetTarget(out var observer)) observer.PublishRevision();
-                        }
-
-                        private void OnAborted(object sender, global::System.EventArgs args) =>
-                            global::System.Threading.Interlocked.Exchange(ref queued, 0);
                     }
                 }
             }

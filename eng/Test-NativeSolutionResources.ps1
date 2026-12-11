@@ -27,19 +27,16 @@ $version = [string]$receipt.PackageVersion
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid verified package version.' }
 $packageId = Get-WxsgVerifiedPackageId $receipt
 $archive = [IO.Path]::GetFullPath([string]$receipt.PackagePath)
-$packages = [IO.Path]::GetFullPath([string]$receipt.IsolatedPackages)
-$feed = Join-Path $VerificationRoot 'feed'
-$config = Join-Path $VerificationRoot 'Consumer.NuGet.Config'
-foreach ($path in @($archive, $packages, $feed, $config)) {
-    if (-not $path.StartsWith($verificationPrefix, [StringComparison]::OrdinalIgnoreCase) -or
-        -not (Test-Path -LiteralPath $path)) { throw 'The archive, package cache and feed must belong to VerificationRoot.' }
-}
+$packages = Join-Path $OutputRoot 'packages'
+$feed = Join-Path $OutputRoot 'feed'
+$config = Join-Path $OutputRoot 'NuGet.Config'
+if (-not $archive.StartsWith($verificationPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+    -not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'The verified archive must belong to VerificationRoot.' }
 $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 $cacheId = $packageId.ToLowerInvariant()
 $cacheVersion = $version.ToLowerInvariant()
 $cached = Join-Path $packages "$cacheId/$cacheVersion/$cacheId.$cacheVersion.nupkg"
-if ($hash -cne $receipt.PackageSHA256 -or -not (Test-Path -LiteralPath $cached) -or
-    (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $hash) { throw 'Exact verified package archive required.' }
+if ($hash -cne $receipt.PackageSHA256) { throw 'Exact verified package archive required.' }
 
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $fixtureSource = Join-Path $repo 'tests/NativeSolutionResourceSmoke'
@@ -143,7 +140,7 @@ function Assert-ProjectGraphAndIsolation([string]$Artifacts, [string]$Project, [
     if ($resolved) {
         $folders = @($assets.packageFolders.PSObject.Properties.Name)
         if ($folders.Count -ne 1 -or [IO.Path]::GetFullPath($folders[0]).TrimEnd('\','/') -ine $packages.TrimEnd('\','/')) {
-            throw "$Project resolved packages outside VerificationRoot."
+            throw "$Project resolved packages outside this run's isolated cache."
         }
     }
     if (-not $direct -and (Test-Path -LiteralPath (Join-Path $obj 'release/wxsg'))) {
@@ -290,6 +287,15 @@ try {
     foreach ($name in $settings.Keys) {
         [Environment]::SetEnvironmentVariable($name, $settings[$name], 'Process')
     }
+    New-Item -ItemType Directory -Path $feed | Out-Null
+    Copy-Item -LiteralPath $archive -Destination $feed
+    $escapedFeed = [Security.SecurityElement]::Escape($feed)
+    @"
+<configuration>
+  <packageSources><clear /><add key="candidate" value="$escapedFeed" /></packageSources>
+  <fallbackPackageFolders><clear /></fallbackPackageFolders>
+</configuration>
+"@ | Set-Content -LiteralPath $config
     $positive = Join-Path $OutputRoot 'positive'
     # A cold build reads the authored resource marker and the implicit project-root configuration.
     $authoredView = Join-Path $fixture 'App/AppView.xaml'
@@ -305,6 +311,9 @@ try {
     finally {
         if ($configWriter) { $configWriter.Dispose() }
         $viewWriter.Dispose()
+    }
+    if ((Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $hash) {
+        throw 'The restored package differs from the verified archive.'
     }
     Build-Fixture $stock $positive 'build-indirect-consumer'
     if (!(Test-Path -LiteralPath (Join-Path $positive 'obj/IndirectConsumer/release/StockView.baml'))) {

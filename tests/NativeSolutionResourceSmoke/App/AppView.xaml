@@ -8,7 +8,7 @@
   <UserControl.Resources>
     <ResourceDictionary>
       <ResourceDictionary.MergedDictionaries>
-        <ResourceDictionary Source="/Wxsg.SolutionResources.SharedThemesLib;component/Themes/Generic.xaml" />
+        <ResourceDictionary Source="/Wxsg.SolutionResources.SharedThemesLib;v2.3.4.0;component/Themes/Generic.xaml" />
       </ResourceDictionary.MergedDictionaries>
     </ResourceDictionary>
   </UserControl.Resources>

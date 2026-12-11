@@ -4,6 +4,11 @@
              xmlns:tx="urn:typed-xaml"
              xmlns:local="clr-namespace:Wxsg.NativeBindingLifetimeSmoke"
              x:DataType="local:ValidationLifetimeModel">
+    <UserControl.Resources>
+        <DataTemplate x:Key="AsyncCaption" x:DataType="local:AsyncLifetimeModel">
+            <TextBlock Text="{tx:Async Lookup, FallbackValue=Loading}" />
+        </DataTemplate>
+    </UserControl.Resources>
     <StackPanel>
         <TextBlock x:Name="Caption" Text="{tx:Error Email}" Visibility="{tx:Visible HasError(Email)}" />
         <TextBlock x:Name="OtherCaption" Text="{tx:Error Other}" />

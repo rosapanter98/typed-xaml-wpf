@@ -6,10 +6,10 @@ internal static class ValidationBindingEmitter
 {
     internal const string HelperName = "__WXSG_ValidationBinding";
 
-    internal static void EmitHelpers(StringBuilder builder, string indent)
+    internal static void EmitHelpers(StringBuilder builder, string indent, bool shared = false)
     {
+        builder.AppendLine(indent + (shared ? "internal" : "private") + " static class " + HelperName);
         foreach (var line in """
-            private static class __WXSG_ValidationBinding
             {
                 internal static global::System.Windows.Data.MultiBinding Create<TModel>(
                     string propertyName, bool visibility, bool hidden, object fallback, string location)

@@ -6,10 +6,10 @@ internal static class AsyncBindingEmitter
 {
     internal const string HelperName = "__WXSG_AsyncBinding";
 
-    internal static void EmitHelpers(StringBuilder builder, string indent)
+    internal static void EmitHelpers(StringBuilder builder, string indent, bool shared = false)
     {
+        builder.AppendLine(indent + (shared ? "internal" : "private") + " static class " + HelperName);
         foreach (var line in """
-            private static class __WXSG_AsyncBinding
             {
                 internal static global::System.Windows.Data.MultiBinding Create(
                     global::System.Windows.Data.Binding taskBinding,

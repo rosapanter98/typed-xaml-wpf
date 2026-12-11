@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native projects generate a single copy of each validation and async
+  binding helper used by the assembly.
+
 - Shared `tx:Error` and `HasError` bindings keep refreshing on live UI
   dispatchers when another dispatcher shuts down.
 

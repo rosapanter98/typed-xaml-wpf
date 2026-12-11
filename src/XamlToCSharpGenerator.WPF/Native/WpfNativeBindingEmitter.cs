@@ -20,19 +20,21 @@ internal static class WpfNativeBindingEmitter
 
     private const string BindingParameter = "__wxsgBinding";
 
-    internal readonly record struct MarkupBinding(string BaseType, ImmutableArray<string> Statements);
+    internal readonly record struct MarkupBinding(string BaseType, ImmutableArray<string> Statements,
+        WpfNativeBindingSupport Support = WpfNativeBindingSupport.None);
 
     internal static string ExtensionTypeName(string name, string baseType)
         => name + (baseType == MultiBindingType ? "MultiExtension" : "Extension");
 
     // Native XAML applies the compiler's binding initialization to the object created by BAML.
-    internal static bool TryLower(string valueExpression, CSharpParseOptions? parseOptions, out MarkupBinding binding)
+    internal static bool TryLower(string valueExpression, CSharpParseOptions? parseOptions, string? sharedSupportOwner,
+        out MarkupBinding binding)
     {
         binding = default;
         var syntax = SyntaxFactory.ParseExpression(valueExpression, options: parseOptions);
         if (syntax.ContainsDiagnostics)
             return false;
-        if (TryLowerBindingFactory(syntax, out binding))
+        if (TryLowerBindingFactory(syntax, sharedSupportOwner, out binding))
             return true;
         if (syntax is not ObjectCreationExpressionSyntax creation)
             return false;
@@ -79,7 +81,7 @@ internal static class WpfNativeBindingEmitter
         return true;
     }
 
-    private static bool TryLowerBindingFactory(ExpressionSyntax syntax, out MarkupBinding binding)
+    private static bool TryLowerBindingFactory(ExpressionSyntax syntax, string? sharedSupportOwner, out MarkupBinding binding)
     {
         binding = default;
         if (syntax is not InvocationExpressionSyntax
@@ -90,18 +92,18 @@ internal static class WpfNativeBindingEmitter
             return false;
 
         var helper = owner.Identifier.ValueText;
-        var typeArguments = (helper, factory, invocation.ArgumentList.Arguments.Count) switch
+        var (support, typeArguments) = (helper, factory, invocation.ArgumentList.Arguments.Count) switch
         {
             (ValidationBindingEmitter.HelperName, GenericNameSyntax generic, 5)
-                when generic.TypeArgumentList.Arguments.Count == 1 => generic.TypeArgumentList.ToString(),
-            (AsyncBindingEmitter.HelperName, IdentifierNameSyntax, 6) => string.Empty,
-            _ => null
+                when generic.TypeArgumentList.Arguments.Count == 1 => (WpfNativeBindingSupport.Validation, generic.TypeArgumentList.ToString()),
+            (AsyncBindingEmitter.HelperName, IdentifierNameSyntax, 6) => (WpfNativeBindingSupport.Async, string.Empty),
+            _ => (WpfNativeBindingSupport.None, null)
         };
-        if (typeArguments is null) return false;
+        if (support == WpfNativeBindingSupport.None) return false;
 
-        var initialize = helper + ".Initialize" + typeArguments + "(";
+        var initialize = (sharedSupportOwner is null ? "" : sharedSupportOwner + ".") + helper + ".Initialize" + typeArguments + "(";
         binding = new MarkupBinding(MultiBindingType, ImmutableArray.Create(
-            initialize + BindingParameter + ", " + invocation.ArgumentList.Arguments + ");"));
+            initialize + BindingParameter + ", " + invocation.ArgumentList.Arguments + ");"), support);
         return true;
     }
 
@@ -111,8 +113,9 @@ internal static class WpfNativeBindingEmitter
         string factoryMethodName,
         ImmutableArray<ResolvedPropertyAssignment> bindings,
         ImmutableArray<MarkupBinding> markupBindings,
+        WpfNativeBindingSupport support,
         string? factoryOwnerName = null,
-        bool includeLocalDescriptors = true)
+        bool includeLocalSupport = true)
     {
         if (bindings.IsDefaultOrEmpty)
         {
@@ -180,7 +183,7 @@ internal static class WpfNativeBindingEmitter
             builder.AppendLine();
         }
 
-        if (includeLocalDescriptors)
+        if (includeLocalSupport)
         {
             var hasTwoWay = bindings.Any(binding => binding.FrameworkPayload is
                 { FrameworkId: "WPF", BindingKind: WpfCompiledBinding.TwoWayBindingKind });
@@ -198,14 +201,12 @@ internal static class WpfNativeBindingEmitter
             builder.AppendLine();
             CollectionCountSignalEmitter.EmitHelpers(builder, memberIndent);
         }
-        if (markupBindings.Any(binding => binding.Statements.Any(statement =>
-                statement.StartsWith(ValidationBindingEmitter.HelperName + ".Initialize<", StringComparison.Ordinal))))
+        if (includeLocalSupport && (support & WpfNativeBindingSupport.Validation) != 0)
         {
             builder.AppendLine();
             ValidationBindingEmitter.EmitHelpers(builder, memberIndent);
         }
-        if (markupBindings.Any(binding => binding.Statements.Any(statement =>
-                statement.StartsWith(AsyncBindingEmitter.HelperName + ".Initialize(", StringComparison.Ordinal))))
+        if (includeLocalSupport && (support & WpfNativeBindingSupport.Async) != 0)
         {
             builder.AppendLine();
             AsyncBindingEmitter.EmitHelpers(builder, memberIndent);

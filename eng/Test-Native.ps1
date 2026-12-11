@@ -331,6 +331,20 @@ try {
     Run-DotNet 'build-binding-lifetime' (@('build', 'tests/NativeBindingLifetimeSmoke/NativeBindingLifetimeSmoke.csproj',
         '-c', 'Release', '-f', 'net8.0-windows', '--artifacts-path', $lifetimeArtifacts,
         "-p:WxsgPackageVersion=$PackageVersion", "-p:RestoreConfigFile=$consumerConfig") + $common)
+    $lifetimePublication = Read-WxsgPublication (Join-Path $lifetimeArtifacts 'obj/NativeBindingLifetimeSmoke/release/wxsg')
+    $lifetimeSupport = @($lifetimePublication.Document.SelectNodes("/NativeOutputs/Source[@Kind='BindingSupport']"))
+    if ($lifetimeSupport.Count -ne 1) { throw 'The lifetime fixture must publish one shared binding support source.' }
+    $lifetimeSupportPath = $lifetimeSupport[0].GetAttribute('Path')
+    $sharedSource = [IO.File]::ReadAllText($lifetimeSupportPath)
+    $viewSources = @($lifetimePublication.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]") |
+        ForEach-Object { [IO.File]::ReadAllText($_.GetAttribute('Path')) })
+    foreach ($helper in '__WXSG_ValidationBinding', '__WXSG_AsyncBinding') {
+        if ([regex]::Matches($sharedSource, "internal static class $helper\b").Count -ne 1 -or
+            @($viewSources | Where-Object { $_ -match "static class $helper\b" }).Count -ne 0 -or
+            @($viewSources | Where-Object { $_ -match "global::\w+\.$helper\.Initialize[<(]" }).Count -ne 2) {
+            throw "Both lifetime views must use the same shared $helper helper."
+        }
+    }
     $lifetimeDll = Join-Path $lifetimeArtifacts 'bin/NativeBindingLifetimeSmoke/release/NativeBindingLifetimeSmoke.dll'
     Run-DotNet 'binding-lifetime-views' @($lifetimeDll, 'views')
     Run-DotNet 'binding-lifetime-recycling' @($lifetimeDll, 'recycling')

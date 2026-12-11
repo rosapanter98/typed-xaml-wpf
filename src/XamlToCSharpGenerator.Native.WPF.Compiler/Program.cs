@@ -404,9 +404,9 @@ internal static class Program
         var preferStockBindings = optionsProvider.GlobalOptions.TryGetValue("build_property.TypedXamlStockEjection", out var ejectionText) &&
             bool.TryParse(ejectionText, out var ejectionEnabled) && ejectionEnabled;
         var resources = referencedResources.ToImmutable();
-        var descriptorOwner = preferStockBindings ? null : GetSharedDescriptorOwner(compilation);
+        var supportOwner = preferStockBindings ? null : GetSharedBindingSupportOwner(compilation);
         var compiler = new WpfNativeBindingCompiler(useBatchedValidation, documents, resources, preferStockBindings,
-            descriptorOwner, manifest.ResourceConstantFingerprints);
+            supportOwner, manifest.ResourceConstantFingerprints);
         if (manifest.ValidateResourceKeys)
         {
             foreach (var diagnostic in compiler.ValidateResourceKeys(compilation, cancellationToken))
@@ -549,7 +549,7 @@ internal static class Program
         var outputManifestPath = Confined(outputRoot, "outputs.xml");
         var output = new XElement("NativeOutputs");
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var descriptorUsage = WpfNativeDescriptorUsage.None;
+        var bindingSupport = WpfNativeBindingSupport.None;
         for (var index = 0; index < preparations.Count; index++)
         {
             var (page, result, namespaceOnly) = preparations[index];
@@ -570,15 +570,15 @@ internal static class Program
                 new XAttribute("SourceMap", result.SourceMap),
                 new XAttribute("CSharpEventProof", eventProofs[index].Proof)));
             if (result.GeneratedSource.Length == 0) continue;
-            descriptorUsage |= result.DescriptorUsage;
+            bindingSupport |= result.BindingSupport;
             var sourcePath = Confined(outputRoot, Path.Combine("bindings", Relative(result.HintName)));
             if (!files.TryAdd(sourcePath, result.GeneratedSource)) throw new InvalidDataException("Duplicate binding source output: " + result.HintName);
             output.Add(new XElement("Source", new XAttribute("Path", sourcePath)));
         }
-        if (descriptorOwner is not null && descriptorUsage != WpfNativeDescriptorUsage.None)
+        if (supportOwner is not null && bindingSupport != WpfNativeBindingSupport.None)
         {
             var supportPath = Confined(outputRoot, Path.Combine("bindings", "typed-xaml.binding-support.g.cs"));
-            files.Add(supportPath, WpfNativeBindingCompiler.EmitSharedDescriptors(descriptorOwner, descriptorUsage));
+            files.Add(supportPath, WpfNativeBindingCompiler.EmitSharedBindingSupport(supportOwner, bindingSupport));
             output.Add(new XElement("Source", new XAttribute("Path", supportPath), new XAttribute("Kind", "BindingSupport")));
         }
         foreach (var path in files.Keys) output.Add(new XElement("File", new XAttribute("Path", path)));
@@ -597,7 +597,7 @@ internal static class Program
         return true;
     }
 
-    private static string GetSharedDescriptorOwner(Compilation compilation)
+    private static string GetSharedBindingSupportOwner(Compilation compilation)
     {
         var digest = Convert.ToHexString(SHA256.HashData(
             Encoding.UTF8.GetBytes(compilation.AssemblyName ?? string.Empty))).Substring(0, 24);

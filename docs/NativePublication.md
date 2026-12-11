@@ -187,10 +187,10 @@ __wxsgBinding.Converter = new global::System.Windows.Controls.BooleanToVisibilit
 __wxsgBinding.FallbackValue = "Collapsed";
 ~~~
 
-Native shares the internal descriptor implementation across the consuming
-assembly in `typed-xaml.binding-support.g.cs`. Each binding creates its own
-descriptor with its typed getter, optional setter, and authored location.
-Both WPF C# passes use the same support source.
+Native emits the property descriptor, validation, and async helpers the
+consuming assembly uses into one `typed-xaml.binding-support.g.cs` file.
+Both WPF C# passes use the same support source. Each binding owns its
+descriptor or observer, including its authored location and runtime state.
 
 ### Binding lifetime and threads
 

@@ -92,11 +92,26 @@ namespace and use `prefix:Type.Property` in the format argument.
            Text='{= string.Format(DisplayCulture, res:Strings.ItemsSummary, Count, Total)}' />
 ```
 
-Set the resource culture before raising `PropertyChanged` for the
-ViewModel's `DisplayCulture` property. The expression reads the resource
-again when the culture, count, or total changes. Pass `DisplayCulture`
-as the first argument to control number and date formatting. A malformed
-format string or a null array passed as the explicit `params` argument uses
+For a generated `.resx` class, set its culture and notify the binding from
+the view model's language-switch command.
+
+```csharp
+public CultureInfo DisplayCulture => Strings.Culture ?? CultureInfo.CurrentUICulture;
+
+public void ChangeLanguage(CultureInfo culture)
+{
+    Strings.Culture = culture;
+    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DisplayCulture)));
+}
+```
+
+The notification makes the expression read the translated format again.
+The explicit `DisplayCulture` argument also controls the number and date
+formatting. Changes to `Count` or `Total` refresh the label independently.
+With the shorter `string.Format(res:Strings.ItemsSummary, Count, Total)`,
+changing the thread culture takes effect on the next binding update.
+
+A malformed format string or a null array passed as the explicit `params` argument uses
 the binding fallback and reports [TX0401](Diagnostics.md#tx0401) when tracing
 is enabled. A valid argument array can contain null elements.
 

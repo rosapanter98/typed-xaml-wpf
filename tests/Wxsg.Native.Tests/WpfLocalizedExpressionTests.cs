@@ -137,10 +137,14 @@ public sealed class WpfLocalizedExpressionTests
         {
             Assert.Equal("2 widgets at 10.25", target.Text);
 
+            // A .resx culture selector is static. The model's notification refreshes both
+            // the translated resource and the number format without changing Count or Total.
+            summary.SetValue(null, "{0} Artikel zu {1:F2}");
+            Assert.Equal("2 widgets at 10.25", target.Text);
             Set(model, "Culture", CultureInfo.GetCultureInfo("de-DE"));
-            Assert.Equal("2 widgets at 10,25", target.Text);
+            Assert.Equal("2 Artikel zu 10,25", target.Text);
             Set(model, "Count", 3);
-            Assert.Equal("3 widgets at 10,25", target.Text);
+            Assert.Equal("3 Artikel zu 10,25", target.Text);
 
             summary.SetValue(null, "count={0}; total={1:F1}");
             Set(model, "Total", 12.5m);

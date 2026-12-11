@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -298,8 +299,7 @@ internal sealed partial class WpfNativeResourceLookup
     private string? FindTargetMismatch(XamlObjectNode node, INamedTypeSymbol? nodeType, BindingContext valueContext,
         TargetKind kind, Lookup result, INamedTypeSymbol? sourceType, string key, TemplateSetterTarget? templateSetter)
     {
-        // Referenced BAML catalogs preserve resource CLR types but do not carry TargetType.
-        if (result.AssemblyName is not null || nodeType is null || sourceType is null) return null;
+        if (nodeType is null || sourceType is null) return null;
         var (sourceNamespace, sourceName) = kind == TargetKind.ControlTemplate || templateSetter is not null
             ? ("System.Windows.Controls", "ControlTemplate")
             : ("System.Windows", "Style");
@@ -327,7 +327,9 @@ internal sealed partial class WpfNativeResourceLookup
 
         var entry = result.Entry!;
         var entryContext = context.WithXmlNamespaces(entry.XmlNamespaces);
-        var required = WpfNativeMarkupRewriter.ResolveTargetType(entry, sourceType, entryContext, sourceNamespace, sourceName);
+        var required = result.AssemblyName is null
+            ? WpfNativeMarkupRewriter.ResolveTargetType(entry, sourceType, entryContext, sourceNamespace, sourceName)
+            : ResolveReferencedTargetType(entry);
         // A missing or runtime TargetType is not evidence of a mismatch. WPF also treats
         // its default IFrameworkInputElement target specially, so only enforce proven element types.
         if (receiver is null || required is null || !IsFrameworkElementType(receiver) || !IsFrameworkElementType(required) ||
@@ -346,6 +348,18 @@ internal sealed partial class WpfNativeResourceLookup
             templateSetter is not null ? "cannot be used by a Template setter in a Style targeting " : "cannot be applied to ";
         return "Resource '" + key + "' is a " + sourceName + " targeting '" + required.ToDisplayString() + "', which " +
             detail + "'" + receiver.ToDisplayString() + "'.";
+    }
+
+    private INamedTypeSymbol? ResolveReferencedTargetType(XamlObjectNode entry)
+    {
+        var metadata = entry.PropertyAssignments.FirstOrDefault(assignment =>
+            assignment is { XmlNamespace: WpfBamlResourceMetadata.XmlNamespace, PropertyName: WpfBamlResourceMetadata.TargetTypeId, Condition: null });
+        if (metadata is null || !short.TryParse(metadata.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id) ||
+            WpfKnownTypeCatalog.GetBamlTypeName(id) is not { } name)
+            return null;
+
+        var known = WpfKnownTypeCatalog.Entries[name];
+        return WpfKnownTypeResolver.TryResolve(known.ClrNamespace, name, context.Compilation, out var type) ? type : null;
     }
 
     private bool IsFrameworkElementType(INamedTypeSymbol type)

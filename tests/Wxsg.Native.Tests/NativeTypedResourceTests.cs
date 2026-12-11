@@ -2038,6 +2038,48 @@ public sealed class NativeTypedResourceTests
         }
     }
 
+    [Theory]
+    [InlineData("<Style x:Key='Shared' baml:TargetTypeId='-55' />", "<Border Style='{tx:Resource Shared}' />", true)]
+    [InlineData("<Style x:Key='Shared' baml:TargetTypeId='-55' />", "<Button Style='{tx:Resource Shared}' />", false)]
+    [InlineData("<ControlTemplate x:Key='Shared' baml:TargetTypeId='-55' />", "<ToggleButton Template='{tx:Resource Shared}' />", true)]
+    [InlineData("<ControlTemplate x:Key='Shared' baml:TargetTypeId='-107' />", "<Button Template='{tx:Resource Shared}' />", false)]
+    [InlineData("<Style x:Key='Shared' baml:TargetTypeId='-55' />",
+        "<UserControl.Resources><Style x:Key='Derived' TargetType='Border' BasedOn='{tx:Resource Shared}' /></UserControl.Resources>", true)]
+    [InlineData("<Style x:Key='Shared' baml:TargetTypeId='-226' />",
+        "<UserControl.Resources><Style x:Key='Derived' TargetType='Button' BasedOn='{tx:Resource Shared}' /></UserControl.Resources>", false)]
+    [InlineData("<Style x:Key='Shared' baml:TargetTypeId='-9999' />", "<Border Style='{tx:Resource Shared}' />", false)]
+    [InlineData("<Style x:Key='Shared' />", "<Border Style='{tx:Resource Shared}' />", false)]
+    public void Referenced_BAML_uses_known_targets_without_resolving_consumer_XML_names(
+        string resource, string consumer, bool incompatible)
+    {
+        var app = App("""
+            <ResourceDictionary>
+              <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/External.Themes;component/Themes/Generic.xaml" />
+              </ResourceDictionary.MergedDictionaries>
+            </ResourceDictionary>
+            """);
+        var theme = Dictionary("Themes/Generic.xaml", resource.Replace("x:Key",
+            "xmlns:baml='urn:typed-xaml:opaque-baml-resource' x:Key", StringComparison.Ordinal));
+        var fixture = Prepare(consumer, "urn:typed-xaml", [app], [("External.Themes", theme)], extraSource: """
+            [assembly: System.Windows.Markup.XmlnsDefinition("http://schemas.microsoft.com/winfx/2006/xaml/presentation", "NativePrepareFixture.Shadows")]
+            namespace NativePrepareFixture.Shadows;
+            public class Button : System.Windows.Controls.Border { }
+            """);
+
+        if (incompatible)
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains("targeting 'System.Windows.Controls.Button'", Assert.Single(fixture.Result.Diagnostics).Message,
+                StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+    }
+
     [Fact]
     public void Missing_reference_evidence_defers_even_if_another_assembly_has_the_path()
     {

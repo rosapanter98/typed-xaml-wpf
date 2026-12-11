@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -33,11 +34,36 @@ public sealed class NativeResourceCatalogTests
                 """);
             File.WriteAllText(Path.Combine(root, "Palette.xaml"), """
                 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                                    xmlns:local="clr-namespace:Fixture">
                   <Color x:Key="Accent">Coral</Color>
+                  <Style x:Key="ButtonStyle" TargetType="Button">
+                    <Style.Resources>
+                      <Style x:Key="NestedStyle" TargetType="Border" />
+                    </Style.Resources>
+                  </Style>
+                  <Style x:Key="DefaultStyle">
+                    <Style.Resources>
+                      <Style x:Key="NestedStyle" TargetType="Border" />
+                    </Style.Resources>
+                  </Style>
+                  <Style x:Key="RuntimeStyle" TargetType="{x:Static local:Keys.StyleType}" />
+                  <Style x:Key="CustomStyle" TargetType="{x:Type local:CustomButton}" />
+                  <Style x:Key="PropertyElementStyle">
+                    <Style.TargetType><x:Type TypeName="Button" /></Style.TargetType>
+                  </Style>
+                  <ControlTemplate x:Key="BaseTemplate" TargetType="{x:Type Control}"><Border /></ControlTemplate>
                 </ResourceDictionary>
                 """);
-            const string declarations = """namespace Fixture; public static class Keys { public const string Accent = "Accent"; }""";
+            const string declarations = """
+                namespace Fixture;
+                public class CustomButton : System.Windows.Controls.Button { }
+                public static class Keys
+                {
+                    public const string Accent = "Accent";
+                    public static System.Type StyleType => typeof(System.Windows.Controls.Button);
+                }
+                """;
             File.WriteAllText(keys, declarations);
             var restore = await BuildTaskTestHost.Run(themeProject, "Restore");
             Assert.True(restore.ExitCode == 0, restore.Text);
@@ -46,9 +72,16 @@ public sealed class NativeResourceCatalogTests
             Assert.Equal(4, catalog.Length);
             Assert.Equal("palette.xaml", Encoding.UTF8.GetString(Convert.FromBase64String(catalog[1])));
             var dictionary = XElement.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(catalog[3])));
-            var keyedColor = Assert.Single(dictionary.Elements());
-            Assert.Equal("Color", keyedColor.Name.LocalName);
-            Assert.Equal("Accent", (string?)keyedColor.Attribute(XName.Get("Key", "http://schemas.microsoft.com/winfx/2006/xaml")));
+            var keyAttribute = XName.Get("Key", "http://schemas.microsoft.com/winfx/2006/xaml");
+            var targetAttribute = XName.Get("TargetTypeId", "urn:typed-xaml:opaque-baml-resource");
+            var entries = dictionary.Elements().ToDictionary(element => (string)element.Attribute(keyAttribute)!, StringComparer.Ordinal);
+            Assert.Equal("Color", entries["Accent"].Name.LocalName);
+            Assert.Equal("-55", (string?)entries["ButtonStyle"].Attribute(targetAttribute));
+            Assert.Equal("-107", (string?)entries["BaseTemplate"].Attribute(targetAttribute));
+            Assert.Null(entries["DefaultStyle"].Attribute(targetAttribute));
+            Assert.Null(entries["RuntimeStyle"].Attribute(targetAttribute));
+            Assert.Null(entries["CustomStyle"].Attribute(targetAttribute));
+            Assert.Null(entries["PropertyElementStyle"].Attribute(targetAttribute));
             Assert.Equal(32, Convert.FromBase64String(neutral.Constants).Length);
 
             File.WriteAllText(keys, """[assembly: System.Reflection.AssemblyCulture("fr-FR")]""" + Environment.NewLine + declarations);

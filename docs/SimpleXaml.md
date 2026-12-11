@@ -678,7 +678,11 @@ can participate in lookup. For stock WPF project references, Native reads the
 compiled BAML in the resolved reference assembly. The development build checks
 layout values such as `Thickness`, `CornerRadius`, and `GridLength` from a shared
 theme. For example, a `Thickness` can supply `Border.Padding`. Using that key for
-`Border.CornerRadius` produces `TX0227` at the assignment.
+`Border.CornerRadius` produces `TX0227` at the assignment. Native also checks
+`Style.TargetType` and `ControlTemplate.TargetType` when WPF stores the target as
+a direct reference to a built-in type in the referenced BAML. Custom target
+types and targets supplied by markup extensions or property elements resolve
+at run time when their BAML does not provide that direct reference.
 
 Local and referenced theme
 dictionaries can mix literal string keys with WPF `ComponentResourceKey`

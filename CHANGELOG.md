@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native checks built-in WPF style and control template targets carried in
+  a referenced project's compiled resource dictionary.
+
 - A typed inline item template requires an explicit type when an inline
   container style redirects its content or a container style selector can run.
 

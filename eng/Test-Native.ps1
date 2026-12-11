@@ -236,13 +236,17 @@ try {
     Add-Source $consumer 'nuget.org' 'https://api.nuget.org/v3/index.json'
     $consumerConfig = Join-Path $OutputRoot 'Consumer.NuGet.Config'
     $consumer.Save($consumerConfig)
+    # The interruption and CLI gates replay this publication with the base fixture's source files.
     $smokeArtifacts = Join-Path $OutputRoot 'smoke'
-    Run-DotNet 'build-package-smoke' (@('build', 'tests/NativePackageSmoke/NativePackageSmoke.csproj',
-        '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $smokeArtifacts,
-        '-p:NativePackageIncludeRoadmap=true', "-p:WxsgPackageVersion=$PackageVersion",
-        "-p:RestoreConfigFile=$consumerConfig") + $common)
+    $smokeBuild = @('build', 'tests/NativePackageSmoke/NativePackageSmoke.csproj', '-c', 'Release', '-f', 'net10.0-windows',
+        "-p:WxsgPackageVersion=$PackageVersion", "-p:RestoreConfigFile=$consumerConfig") + $common
+    Run-DotNet 'build-package-smoke' ($smokeBuild + @('--artifacts-path', $smokeArtifacts, '-p:NativePackageIncludeRoadmap=false'))
     . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
     $packaged = Read-WxsgPublication (Join-Path $smokeArtifacts 'obj/NativePackageSmoke/release/wxsg')
+    $smokePages = @($packaged.Document.SelectNodes('/NativeOutputs/Page') | ForEach-Object { $_.GetAttribute('TargetPath') })
+    if ($smokePages.Count -ne 2 -or $smokePages -cnotcontains 'SelectedView.xaml' -or $smokePages -cnotcontains 'Resources.xaml') {
+        throw 'The publication replay fixture must prepare exactly SelectedView.xaml and Resources.xaml.'
+    }
     $bindingSupport = @($packaged.Document.SelectNodes("/NativeOutputs/Source[@Kind='BindingSupport']"))
     if ($packaged.Version -ne 2 -or $bindingSupport.Count -ne 1 -or
         $packaged.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]").Count -lt 1) {
@@ -255,6 +259,19 @@ try {
     }
     $smokeDll = Join-Path $smokeArtifacts 'bin/NativePackageSmoke/release/NativePackageSmoke.dll'
     Run-DotNet 'package-smoke' @($smokeDll)
+
+    $roadmapArtifacts = Join-Path $OutputRoot 'roadmap-smoke'
+    Run-DotNet 'build-roadmap-smoke' ($smokeBuild + @('--artifacts-path', $roadmapArtifacts, '-p:NativePackageIncludeRoadmap=true'))
+    $roadmapPublication = Read-WxsgPublication (Join-Path $roadmapArtifacts 'obj/NativePackageSmoke/release/wxsg')
+    if ($null -eq $roadmapPublication.Document.SelectSingleNode("/NativeOutputs/Page[@TargetPath='RoadmapView.xaml']")) {
+        throw 'The roadmap smoke build did not prepare the roadmap view.'
+    }
+    Run-DotNet 'roadmap-smoke' @((Join-Path $roadmapArtifacts 'bin/NativePackageSmoke/release/NativePackageSmoke.dll'))
+    $roadmapSmokeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'roadmap-smoke.log') -Raw).Trim()
+    if ($roadmapSmokeResult -cne 'Native package smoke: 12 checks passed.') {
+        throw 'The detached roadmap smoke tests did not pass.'
+    }
+
     $diagnosticView = Join-Path $repo 'tests/NativePackageSmoke/SelectedView.xaml'
     Run-DotNet 'package-runtime-diagnostics' @($smokeDll, '--runtime-diagnostics', $diagnosticView)
     $runtimeDiagnosticResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-runtime-diagnostics.log') -Raw).Trim()
@@ -501,7 +518,7 @@ try {
                 throw "Native compiler folder publish is missing runtime file: $name"
             }
         }
-        $request = Read-WxsgPublicationXml ([IO.File]::ReadAllBytes($packaged.InputsPath))
+        $request = Read-WxsgPublicationXml ([IO.File]::ReadAllBytes($roadmapPublication.InputsPath))
         $publishCheck = Join-Path $OutputRoot 'compiler-publish-check'
         New-Item -ItemType Directory -Path $publishCheck | Out-Null
         $request.DocumentElement.SetAttribute('IntermediateDirectory', $publishCheck)
@@ -510,7 +527,7 @@ try {
         $candidate = Join-Path $publishCheck 'wxsg/native-staging/one/candidate'
         Run-DotNet 'published-compiler-smoke' @((Join-Path $compilerPublish "$compilerName.dll"), $requestPath, '--candidate', $candidate)
         $output = Read-WxsgPublicationXml ([IO.File]::ReadAllBytes((Join-Path $candidate 'outputs.xml')))
-        $expected = @($packaged.Document.SelectNodes('/NativeOutputs/Page | /NativeOutputs/Source'))
+        $expected = @($roadmapPublication.Document.SelectNodes('/NativeOutputs/Page | /NativeOutputs/Source'))
         $actual = @($output.SelectNodes('/NativeOutputs/Page | /NativeOutputs/Source'))
         if ($output.SelectNodes('/NativeOutputs/Page').Count -lt 1 -or $output.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]").Count -lt 1) {
             throw 'The folder-published compiler smoke must prepare a page and a binding factory.'
@@ -543,6 +560,7 @@ try {
         PackageSizeBytes = (Get-Item -LiteralPath $archive).Length
         PackageSHA256 = $archiveHash; NativeTests = $testCount; NativePassed = $passedCount; NativeSkipped = $skippedCount
         SmokeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-smoke.log') -Raw).Trim()
+        RoadmapSmokeResult = $roadmapSmokeResult
         NativeCompilerProcessProbeResult = $processProbeResult
         StackPanelSpacingResult = $spacingResult
         BackgroundNotificationResult = $backgroundResult

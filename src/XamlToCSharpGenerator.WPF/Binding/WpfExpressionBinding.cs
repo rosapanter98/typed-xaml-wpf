@@ -28,6 +28,7 @@ internal static class WpfExpressionBinding
     {
         expression = string.Empty;
         var options = WpfExpressionOptions.Parse(assignment.Value, context);
+        ITypeSymbol? literalTargetType = null;
         string code;
         bool explicitExpression;
         if (options is not null)
@@ -38,7 +39,7 @@ internal static class WpfExpressionBinding
                 : !context.CSharpExpressionsEnabled ? "Reactive expressions are disabled for this project." : options.Error;
             if (failure is null && (options.Fallback is not null || options.TargetNullValue is not null))
             {
-                var literalTargetType = provenTargetType ?? (targetOwner is not null && targetProperty is not null
+                literalTargetType = provenTargetType ?? (targetOwner is not null && targetProperty is not null
                     ? WpfBindingLiteral.ResolveTargetType(targetOwner, targetProperty, context) : null);
                 failure = options.Fallback?.Validate("FallbackValue", literalTargetType, context.Compilation) ??
                     options.TargetNullValue?.Validate("TargetNullValue", literalTargetType, context.Compilation);
@@ -238,7 +239,13 @@ internal static class WpfExpressionBinding
             if (resultType is not null)
             {
                 var conversion = ((CSharpCompilation)validationCompilation).ClassifyConversion(resultType, validationTarget);
-                if (!conversion.IsImplicit)
+                // Nullable<T> boxes as T or null. WPF applies TargetNullValue before
+                // checking the boxed result against the dependency property's type.
+                var preservesNullableResult = options?.TargetNullValue is WpfBindingLiteral { Value: not null } &&
+                    SymbolEqualityComparer.Default.Equals(literalTargetType, targetType) &&
+                    resultType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable &&
+                    SymbolEqualityComparer.Default.Equals(nullable.TypeArguments[0], validationTarget);
+                if (!conversion.IsImplicit && !preservesNullableResult)
                 {
                     Report(context, assignment, "Result type '" + resultType.Name + "' cannot be assigned to '" + targetType.Name + "'.");
                     expression = "new global::System.Windows.Data.Binding()";
@@ -246,7 +253,7 @@ internal static class WpfExpressionBinding
                 }
                 // MultiBinding does not apply C# value conversions after a converter
                 // returns a boxed result. Preserve implicit assignment before boxing.
-                convertResult = !conversion.IsIdentity && !conversion.IsReference && !conversion.IsBoxing;
+                convertResult = !preservesNullableResult && !conversion.IsIdentity && !conversion.IsReference && !conversion.IsBoxing;
             }
             if (convertResult)
             {

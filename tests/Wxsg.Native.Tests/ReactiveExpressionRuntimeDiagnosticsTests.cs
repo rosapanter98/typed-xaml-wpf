@@ -45,6 +45,17 @@ public sealed class ReactiveExpressionRuntimeDiagnosticsTests
             private readonly int[] values = { 7 };
             private int index;
             private int divisor = 1;
+            private bool? isReady;
+            public bool? IsReady
+            {
+                get => isReady;
+                set
+                {
+                    isReady = value;
+                    PropertyChanged?.Invoke(this, new(nameof(IsReady)));
+                }
+            }
+            public int? NullableCount => Divisor;
             public bool Cancel { get; set; }
             public bool FailUnexpectedly { get; set; }
             public System.Exception? ObservationFailure { get; set; }
@@ -70,6 +81,53 @@ public sealed class ReactiveExpressionRuntimeDiagnosticsTests
             public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
         }
         """;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Nullable_value_expression_uses_the_Wpf_target_null_replacement(bool native)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <Border x:Name="RuntimeProbe" IsEnabled="{wx:Expression IsReady, TargetNullValue=False, FallbackValue=True}" />
+            """, dataType: "local:RuntimeModel", extraSource: Models);
+        var parseOptions = (CSharpParseOptions)fixture.Compilation.SyntaxTrees.First().Options;
+        var generated = Generate(fixture, fixture.Input, parseOptions, native);
+
+        using var image = new MemoryStream();
+        var emitted = fixture.Compilation.AddSyntaxTrees(generated).Emit(image, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
+        var assembly = Assembly.Load(image.ToArray());
+
+        InSta(() =>
+        {
+            var target = CreateTarget(assembly, native, UIElement.IsEnabledProperty);
+            var model = Activator.CreateInstance(assembly.GetType(ModelName, throwOnError: true)!)!;
+            var isReady = model.GetType().GetProperty("IsReady")!;
+            target.DataContext = model;
+            foreach (var state in new bool?[] { null, true, false, null })
+            {
+                isReady.SetValue(model, state);
+                Pump();
+                Assert.Equal(state ?? false, target.IsEnabled);
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData("IsReady", "cannot be assigned")]
+    [InlineData("IsReady, FallbackValue=False", "cannot be assigned")]
+    [InlineData("IsReady, TargetNullValue={x:Null}", "TargetNullValue cannot be converted")]
+    [InlineData("IsReady, TargetNullValue=maybe", "TargetNullValue cannot be converted")]
+    [InlineData("NullableCount, TargetNullValue=False", "cannot be assigned")]
+    public void Nullable_value_expression_requires_a_valid_replacement_and_compatible_value(string expression, string message)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <Border IsEnabled="{wx:Expression {{expression}}}" />
+            """, dataType: "local:RuntimeModel", extraSource: Models);
+        fixture.AssertFailure("TX0201");
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Contains(message, diagnostic.Message, StringComparison.Ordinal);
+    }
 
     [Theory]
     [InlineData(true)]

@@ -936,6 +936,14 @@ the fallback, and a null leaf uses the null replacement. Use `?.` or
 missing receiver produces null, so the binding shows `Unnamed`. WPF applies
 an explicit expression `StringFormat` before it considers `TargetNullValue`.
 
+When an expression returns `T?` and the target property takes `T`,
+an explicit `TargetNullValue` handles the null case. For example, a
+`bool?` property can drive `IsEnabled`.
+
+~~~xml
+<Border IsEnabled="{tx:Expression IsReady, TargetNullValue=False}" />
+~~~
+
 The compiler checks literal replacements when it can prove the target
 dependency-property type and the conversion uses a known primitive, a
 `Guid`, a `TimeSpan` (development build), or an enum without a custom converter.

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A typed expression returning `T?` can bind to a target of type `T`
+  when it supplies an explicit `TargetNullValue`.
+
 - Native asks for the inline item template's actual source type when a
   keyed container style in the same XAML file redirects its content.
 

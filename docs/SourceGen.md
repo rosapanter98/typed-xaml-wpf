@@ -43,6 +43,9 @@ your app relies on the earlier automatic merge. Set
 `TypedXamlAppendPoweredBy` to `true` if you want the earlier window-title suffix.
 
 The SourceGen sample suite runs on Windows with the .NET 10.0.4xx SDK.
+Windows CI also restores the built package into a detached Visual Basic WPF
+sample on SDK 8.0.100. The check runs both click handlers and the resource
+lifetime tests, and verifies that the app ships no tooling DLLs.
 The [desktop MSBuild results](NativeDevelopment.md#development-build-compatibility-and-settings)
 include SDK-style .NET Framework 4.8 projects. Classic projects using
 `packages.config` get the NuGet imports from the package's `build` directory.

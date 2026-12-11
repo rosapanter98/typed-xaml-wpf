@@ -145,6 +145,13 @@ jobs:
           "symbols-name=$([IO.Path]::GetFileName($symbols))" >> $env:GITHUB_OUTPUT
           "symbols-sha256=$((Get-FileHash -LiteralPath $symbols).Hash)" >> $env:GITHUB_OUTPUT
 
+      - name: Test the packaged Visual Basic SourceGen sample on SDK 8.0.100
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-vb-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-SourceGenVisualBasic.ps1 -VerificationRoot $verified -OutputRoot $output
+
       - name: Test Equipment Checkout with the verified package
         shell: pwsh
         run: |

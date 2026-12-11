@@ -82,6 +82,13 @@ jobs:
           path: ${{ steps.native-verify.outputs.archive-path }}
           if-no-files-found: error
 
+      - name: Test the packaged Visual Basic SourceGen sample on SDK 8.0.100
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-vb-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-SourceGenVisualBasic.ps1 -VerificationRoot $verified -OutputRoot $output
+
       - name: Test Equipment Checkout with the verified package
         shell: pwsh
         run: |

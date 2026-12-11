@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `tx:Resource` reports `TX0228` when WPF can use a merged value after
+  caching a primary `x:Null`. A resource that is always null still gets a
+  strict type check.
+
 - Typed resource checks follow WPF fallback when a null merged entry
   yields to an earlier dictionary's value.
 

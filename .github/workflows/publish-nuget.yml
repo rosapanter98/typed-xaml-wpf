@@ -401,13 +401,34 @@ jobs:
           "vsix=$($result.Vsix)" >> $env:GITHUB_OUTPUT
           "vsix-sha256=$($result.VsixSHA256)" >> $env:GITHUB_OUTPUT
 
+      - name: Stage verified tooling at the artifact root
+        id: stage-tooling
+        shell: pwsh
+        env:
+          TOOL_PACKAGE: ${{ steps.migration.outputs.tool-package }}
+          TOOL_ARCHIVE: ${{ steps.migration.outputs.tool-archive }}
+          TOOL_HASH: ${{ steps.migration.outputs.tool-sha256 }}
+          VSIX: ${{ steps.quick-action.outputs.vsix }}
+          VSIX_HASH: ${{ steps.quick-action.outputs.vsix-sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $directory = Join-Path $env:RUNNER_TEMP "typed-xaml-release-tooling-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $directory | Out-Null
+          $tool = Join-Path $directory $env:TOOL_ARCHIVE
+          $vsix = Join-Path $directory 'TypedXaml.Wpf.VisualStudio.vsix'
+          Copy-Item -LiteralPath $env:TOOL_PACKAGE -Destination $tool
+          Copy-Item -LiteralPath $env:VSIX -Destination $vsix
+          if ((Get-FileHash -LiteralPath $tool).Hash -cne $env:TOOL_HASH -or
+              (Get-FileHash -LiteralPath $vsix).Hash -cne $env:VSIX_HASH) {
+            throw 'The staged tooling differs from the verified archives.'
+          }
+          "path=$directory" >> $env:GITHUB_OUTPUT
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: tooling-artifact
         with:
           name: typed-xaml-wpf-tooling-${{ github.run_attempt }}
-          path: |
-            ${{ steps.migration.outputs.tool-package }}
-            ${{ steps.quick-action.outputs.vsix }}
+          path: ${{ steps.stage-tooling.outputs.path }}
           if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

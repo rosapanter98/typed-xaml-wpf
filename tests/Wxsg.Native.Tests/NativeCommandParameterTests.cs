@@ -69,6 +69,8 @@ public sealed class NativeCommandParameterTests
     [InlineData("CheckoutRow", "{= Count + 1}", "'int'", "NativePrepareFixture.CommandModel")]
     [InlineData("CheckoutLong", "{tx:Expression Count + 1}", "'int'", "long")]
     [InlineData("Checkout", "{tx:Bind Selected.Name}", "'string'", "int")]
+    [InlineData("Checkout, NotifyOnSourceUpdated=True", "{tx:Bind Selected.Name}", "'string'", "int")]
+    [InlineData("Checkout", "{tx:Bind Selected.Name, NotifyOnTargetUpdated=True}", "'string'", "int")]
     [InlineData("Checkout", "{tx:Bind Slots[0].Name}", "'string'", "int")]
     [InlineData("Checkout", "{tx:Bind 'Bins[\"current\"].Name'}", "'string'", "int")]
     [InlineData("CheckoutRow", "{tx:Bind Slots[0].Name}", "'string'", "NativePrepareFixture.CommandModel")]
@@ -118,6 +120,8 @@ public sealed class NativeCommandParameterTests
     [InlineData("CheckoutRow", "{tx:Expression MaybeCount, TargetNullValue=unknown}", 2)]
     [InlineData("CheckoutRow", "{tx:Expression Count + 1, StringFormat='{}{0:D3}'}", 2)]
     [InlineData("Checkout", "{tx:Bind Selected.Count}", 2)]
+    [InlineData("Checkout, NotifyOnSourceUpdated=False", "{tx:Bind Selected.Count, NotifyOnTargetUpdated=True}", 2)]
+    [InlineData("Checkout", "{tx:Bind Slots[0].Name, NotifyOnTargetUpdated=True, FallbackValue=Unavailable}", 2)]
     [InlineData("Checkout", "{tx:Bind Slots[0].Count}", 2)]
     [InlineData("Checkout", "{tx:Bind 'Bins[\"current\"].Count'}", 2)]
     [InlineData("CheckoutRow", "{tx:Bind Slots[0]}", 2)]
@@ -367,15 +371,18 @@ public sealed class NativeCommandParameterTests
         Prepare(markup.Replace("Selected.Name", "Selected.Count", StringComparison.Ordinal), dataType: null).AssertSuccess(2);
     }
 
-    [Fact]
-    public void Two_named_bindings_supply_the_contract_without_a_data_type()
+    [Theory]
+    [InlineData("", "")]
+    [InlineData(", NotifyOnTargetUpdated=True", "")]
+    [InlineData("", ", NotifyOnSourceUpdated=False")]
+    public void Two_named_bindings_supply_the_contract_without_a_data_type(string commandOption, string parameterOption)
     {
-        const string markup = """
+        var markup = $$"""
             <StackPanel>
               <local:CommandHost x:Name="Owner" />
               <local:CommandHost x:Name="Argument" />
-              <Button CommandParameter="{tx:Bind WrongRow, ElementName=Argument}"
-                      Command="{tx:Bind CheckoutRow, ElementName=Owner}" />
+              <Button CommandParameter="{tx:Bind WrongRow, ElementName=Argument{{parameterOption}}}"
+                      Command="{tx:Bind CheckoutRow, ElementName=Owner{{commandOption}}}" />
             </StackPanel>
             """;
 
@@ -441,6 +448,7 @@ public sealed class NativeCommandParameterTests
     [InlineData("{tx:Bind Opaque.Value, ElementName=Host}")]
     [InlineData("{tx:Bind Misnamed.Value, ElementName=Host}")]
     [InlineData("{tx:Bind Label, ElementName=Host, Converter={x:Null}}")]
+    [InlineData("{tx:Bind Label, ElementName=Host, NotifyOnSourceUpdated=True, Converter={x:Null}}")]
     [InlineData("{tx:Bind Label, ElementName=Host, FallbackValue=runtime}")]
     [InlineData("{tx:Bind Label, ElementName=Host, TargetNullValue={x:Null}}")]
     [InlineData("{Binding Label, ElementName=Host}")]

@@ -588,12 +588,12 @@ internal static class WpfCompiledBinding
             }
 
             return targetProperty is "Command" or "CommandParameter" &&
-                names.All(name => name is "Path" or "Mode" or "ElementName" or "RelativeSource") &&
+                names.All(name => name is "ElementName" or "RelativeSource" || IsTypePreservingPathOption(name)) &&
                 HasStableExplicitSourcePath(steps, pathCompilation, exactNamedSource || sourceOption == WpfExplicitBindingSource.SelfOption);
         }
 
         bool IsTypePreservingPathOption(string name) => name is "Path" or "Mode" ||
-            targetProperty == "ItemsSource" && IsTransferNotificationOption(name);
+            (targetProperty is "ItemsSource" or "Command" or "CommandParameter") && IsTransferNotificationOption(name);
 
         void AddPathParameter(string parameter)
         {

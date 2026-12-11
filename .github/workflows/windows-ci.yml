@@ -94,8 +94,31 @@ jobs:
           path: |
             ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}/Consumer.NuGet.Config
             ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}/packages
-            ${{ runner.temp }}/wxsg-native-${{ github.run_attempt }}/smoke/obj/NativePackageSmoke
           if-no-files-found: error
+
+      - name: Test Native host interruption and CLI publication concurrency
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
+          $cancellation = Join-Path $env:RUNNER_TEMP "typed-xaml-cancel-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeHostInterruption.ps1 -VerificationRoot $verified -OutputRoot $cancellation -Mode Cancel
+          $compilerTimeout = Join-Path $env:RUNNER_TEMP "typed-xaml-compiler-timeout-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeHostInterruption.ps1 -VerificationRoot $verified -OutputRoot $compilerTimeout -Mode Timeout
+          $boundary = Join-Path $env:RUNNER_TEMP "typed-xaml-publication-boundary-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeHostInterruption.ps1 -VerificationRoot $verified -OutputRoot $boundary -Mode Boundary
+          $concurrency = Join-Path $env:RUNNER_TEMP "typed-xaml-cli-concurrency-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeCliConcurrency.ps1 -VerificationRoot $verified -OutputRoot $concurrency
+          $cliCancellation = Join-Path $env:RUNNER_TEMP "typed-xaml-cli-cancellation-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeCliCancellation.ps1 -VerificationRoot $verified -OutputRoot $cliCancellation
+          foreach ($output in $concurrency, $cliCancellation) {
+              $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+              if ($result.Passed -ne $true -or $result.ProtectedInputsUnchanged -ne $true -or
+                  $result.PackageVersion -cne $candidate.PackageVersion -or $result.PackageSHA256 -cne $candidate.PackageSHA256) {
+                  throw "Native CLI verification failed for the candidate package. See $output."
+              }
+          }
+          exit 0
 
   native-samples:
     name: Native samples, quickstart, and Hot Reload
@@ -244,7 +267,7 @@ jobs:
           & ./eng/Test-NativeSolutionResources.ps1 -VerificationRoot $verified -OutputRoot $output
           exit 0
 
-      - name: Test Native multitarget builds, peer generation, and interruption
+      - name: Test Native multitarget builds and peer generation
         shell: pwsh
         run: |
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
@@ -254,30 +277,6 @@ jobs:
           & ./eng/Test-NativeReactiveUiPeer.ps1 -VerificationRoot $verified -OutputRoot $peer
           $prism = Join-Path $env:RUNNER_TEMP "typed-xaml-prism-$env:GITHUB_RUN_ATTEMPT"
           & ./eng/Test-NativePrismCommand.ps1 -VerificationRoot $verified -OutputRoot $prism
-          $cancellation = Join-Path $env:RUNNER_TEMP "typed-xaml-cancel-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeHostInterruption.ps1 -VerificationRoot $verified -OutputRoot $cancellation -Mode Cancel
-          $compilerTimeout = Join-Path $env:RUNNER_TEMP "typed-xaml-compiler-timeout-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeHostInterruption.ps1 -VerificationRoot $verified -OutputRoot $compilerTimeout -Mode Timeout
-          $boundary = Join-Path $env:RUNNER_TEMP "typed-xaml-publication-boundary-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeHostInterruption.ps1 -VerificationRoot $verified -OutputRoot $boundary -Mode Boundary
-
-      - name: Test standalone Native publication concurrency and cancellation
-        shell: pwsh
-        run: |
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
-          $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
-          $concurrency = Join-Path $env:RUNNER_TEMP "typed-xaml-cli-concurrency-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeCliConcurrency.ps1 -VerificationRoot $verified -OutputRoot $concurrency
-          $cancellation = Join-Path $env:RUNNER_TEMP "typed-xaml-cli-cancellation-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeCliCancellation.ps1 -VerificationRoot $verified -OutputRoot $cancellation
-          foreach ($output in $concurrency, $cancellation) {
-              $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
-              if ($result.Passed -ne $true -or $result.ProtectedInputsUnchanged -ne $true -or
-                  $result.PackageVersion -cne $candidate.PackageVersion -or $result.PackageSHA256 -cne $candidate.PackageSHA256) {
-                  throw "Native CLI verification failed for the candidate package. See $output."
-              }
-          }
-          exit 0
 
   native-sdk-matrix:
     name: Native consumer SDK ${{ matrix.label }}

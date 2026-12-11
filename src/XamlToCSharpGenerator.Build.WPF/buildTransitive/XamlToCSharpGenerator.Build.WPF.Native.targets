@@ -165,7 +165,7 @@
     <Error Code="TX0304" Condition="'$(TypedXamlBackend)' != 'SourceGen' and '$(TypedXamlBackend)' != 'Native'"
            Text="TypedXamlBackend requires SourceGen or Native." />
     <Error Code="TX0304" Condition="'$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' != 'true'"
-           Text="The experimental native preparation backend currently supports C# only." />
+           Text="The Native backend requires a C# WPF project. In C#, omit TypedXamlTargetLanguage or use CSharp. For Visual Basic, set TypedXamlBackend to SourceGen and TypedXamlTargetLanguage to VisualBasic." />
   </Target>
 
   <!-- IntelliSense reads the original AdditionalText, including unsaved editor changes.

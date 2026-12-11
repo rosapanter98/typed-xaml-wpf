@@ -88,7 +88,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             if (runCompiler && !File.Exists(CompilerAssembly))
             {
                 Log.LogError(null, "TX0304", null, null, 0, 0, 0, 0,
-                    "Native WXSG compiler host was not found: {0}", CompilerAssembly);
+                    "TypedXaml.Wpf could not find its Native compiler at '{0}'. Check the package installation.", CompilerAssembly);
                 return false;
             }
             var launch = runCompiler

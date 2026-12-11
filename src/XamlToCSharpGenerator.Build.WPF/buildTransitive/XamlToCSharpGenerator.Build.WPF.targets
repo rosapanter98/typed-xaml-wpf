@@ -278,7 +278,7 @@
   <Target Name="_WxsgCaptureNativeMarkupReferences" AfterTargets="MarkupCompilePass1"
           Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgCSharpMode)' == 'true' and '$(_WxsgHasGeneratedXaml)' == 'true'">
     <Error Code="TX0304" Condition="'$(UICulture)' != '' and ('@(_WxsgNativeClassedPage)' != '' or '@(_WxsgNativeApplication)' != '')"
-           Text="Hybrid WXSG/native XAML with UICulture is not qualified. Keep this project native or omit per-view selection." />
+           Text="SourceGen does not support mixing selected and stock WPF views with UICulture. Use stock WPF compilation throughout, or remove UICulture to keep per-view selection." />
     <ItemGroup>
       <Compile Remove="@(_WxsgSelectedGeneratedCode)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
       <_GeneratedCodeFiles Remove="@(_WxsgSelectedGeneratedCode)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
@@ -697,16 +697,16 @@
 
   <Target Name="_WxsgWarnUnsupportedLanguage"
           BeforeTargets="PrepareForBuild"
-          Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgLanguageSupported)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'SourceGen' and '$(WpfXsgLanguageSupported)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <Message Importance="High"
-             Text="WXSG target language '$(TypedXamlTargetLanguage)' is not currently supported for project language '$(Language)'. The build will fall back to the default WPF markup compiler." />
+             Text="TypedXamlTargetLanguage '$(TypedXamlTargetLanguage)' does not support project language '$(Language)'. WPF will compile the markup." />
   </Target>
 
   <Target Name="_WxsgWarnFSharpGeneratorLimitation"
           BeforeTargets="PrepareForBuild"
-          Condition="'$(TypedXamlEnabled)' == 'true' and '$(Language)' == 'F#' and '$(_TargetAssemblyProjectName)' == ''">
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'SourceGen' and '$(WpfXsgFSharpMode)' == 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <Message Importance="High"
-             Text="WXSG F# mode uses an MSBuild prototype path (generated .g.fs + loose XAML copy). Roslyn source generators are unavailable in F# compilation." />
+             Text="Typed XAML uses an experimental MSBuild path for F# that generates .g.fs files and copies loose XAML." />
   </Target>
 
   <!-- Complete native local-type BAML after the final C# assembly exists.

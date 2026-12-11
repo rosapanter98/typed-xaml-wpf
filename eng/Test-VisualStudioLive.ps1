@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory)][string]$OutputRoot,
     [switch]$IncludeDesigner,
     [switch]$IncludeCompletion,
+    [switch]$IncludeMemberCompletion,
     [ValidatePattern('^(?:8|10)\.[0-9]+\.[0-9]+$')][string]$FixtureSdkVersion,
     [switch]$RequireVisualStudioFloor
 )
@@ -313,6 +314,7 @@ $environment = @{
     NUGET_PLUGINS_CACHE_PATH = (Join-Path $OutputRoot 'plugin-cache')
     NUGET_SCRATCH = (Join-Path $OutputRoot 'nuget-scratch')
     TYPED_XAML_LIVE_COMPLETION = $(if ($IncludeCompletion) { '1' } else { '0' })
+    TYPED_XAML_LIVE_MEMBER_COMPLETION = $(if ($IncludeMemberCompletion) { '1' } else { '0' })
     TYPED_XAML_LIVE_VS_FLOOR = $(if ($RequireVisualStudioFloor) { '1' } else { '0' })
     TYPED_XAML_RELEASE_VSIX_VERSION = $vsix.VsixVersion
     TYPED_XAML_RELEASE_ASSEMBLY_SHA = ''
@@ -408,6 +410,16 @@ try {
         $result | Add-Member -NotePropertyName CompletionPassed -NotePropertyValue $completionPassed
         if (!$completionPassed) {
             $qualificationFailures.Add("The live XAML completion checks did not pass. See $completionReport.")
+        }
+    }
+    if ($IncludeMemberCompletion) {
+        $memberReport = Join-Path $ideOutput 'diagnostics.log'
+        $memberPassed = (Test-Path -LiteralPath $memberReport -PathType Leaf) -and
+            (Select-String -LiteralPath $memberReport -Pattern ' MemberCompletion\.Passed=True$' -CaseSensitive -Quiet)
+        $result | Add-Member -NotePropertyName MemberCompletionReport -NotePropertyValue $memberReport
+        $result | Add-Member -NotePropertyName MemberCompletionPassed -NotePropertyValue $memberPassed
+        if (!$memberPassed) {
+            $qualificationFailures.Add("The live typed binding member completion did not pass. See $memberReport.")
         }
     }
     if ($IncludeDesigner) {

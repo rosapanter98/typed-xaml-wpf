@@ -221,6 +221,12 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             Write(run, $"Completion.Passed={passed}");
         }
 
+        if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_MEMBER_COMPLETION") == "1")
+        {
+            var passed = await CheckCompletionAsync("TypedMembers", "{tx:Bind Path='Sto', Mode=OneWay}", "StockName", commitPrefix: "Sto");
+            Write(run, $"MemberCompletion.Passed={passed}");
+        }
+
         async Task ObserveCommandParameterAsync(string scenario, string extension, string operand, string actualType, string captureName, string repairWitness)
         {
             const string valid = "x:Static Visibility.Visible";
@@ -336,7 +342,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             Write(run, $"{scenario}.QuickAction.Applied=True; EditorClean=True; OneUndoRestoredBinding=True; DiskIntact=True");
         }
 
-        async Task<bool> CheckCompletionAsync(string scenario, string expression, string expectedItem, string property = "Text")
+        async Task<bool> CheckCompletionAsync(string scenario, string expression, string expectedItem,
+            string property = "Text", string? commitPrefix = null)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             var completion = completionBroker ?? throw new InvalidOperationException("The editor did not supply ICompletionBroker.");
@@ -344,6 +351,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 throw new InvalidOperationException("The private XAML view did not supply IOleCommandTarget.");
             var originalCaret = view.Caret.Position.VirtualBufferPosition;
             var replacement = $"{property}=\"{expression}\"";
+            var triggerOffset = commitPrefix is null ? replacement.Length - 2 :
+                replacement.IndexOf(commitPrefix, StringComparison.Ordinal) + commitPrefix.Length;
             Replace(buffer, stockOffset, stock, replacement);
             var commandResult = VSConstants.E_FAIL;
             try
@@ -353,7 +362,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 {
                     await Task.Delay(400);
                     await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-                    var trigger = new SnapshotPoint(buffer.CurrentSnapshot, stockOffset + replacement.Length - 2);
+                    var trigger = new SnapshotPoint(buffer.CurrentSnapshot, stockOffset + triggerOffset);
                     var viewPoint = trigger.Snapshot == view.TextSnapshot ? trigger :
                         view.BufferGraph.MapUpToSnapshot(trigger, PointTrackingMode.Positive, PositionAffinity.Successor, view.TextSnapshot) ??
                         throw new InvalidOperationException("Unable to map the authored completion position to the private editor view.");
@@ -362,6 +371,32 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     var commandGroup = VSConstants.VSStd2K;
                     commandResult = commandTarget.Exec(ref commandGroup, (uint)VSConstants.VSStd2KCmdID.SHOWMEMBERLIST,
                         (uint)OLECMDEXECOPT.OLECMDEXECOPT_DODEFAULT, IntPtr.Zero, IntPtr.Zero);
+
+                    if (commitPrefix is not null)
+                    {
+                        if (commandResult != VSConstants.S_OK) return false;
+                        ICompletionSession? memberSession = null;
+                        await WaitUntilAsync(view, "typed binding members in List Members", () =>
+                        {
+                            memberSession = completion.GetSessions(view).FirstOrDefault(session => !session.IsDismissed &&
+                                session.SelectedCompletionSet?.Moniker == "TypedXamlMembers");
+                            return memberSession is not null;
+                        });
+                        var set = memberSession!.SelectedCompletionSet;
+                        var span = set.ApplicableTo.GetSpan(buffer.CurrentSnapshot);
+                        var segment = triggerOffset - commitPrefix.Length;
+                        if (span.Start.Position != stockOffset + segment || span.GetText() != commitPrefix)
+                            throw new InvalidOperationException("Typed member completion selected an unexpected path segment.");
+                        var member = set.Completions.Single(item => item.InsertionText == expectedItem);
+                        set.SelectionStatus = new CompletionSelectionStatus(member, true, true);
+                        var tabResult = commandTarget.Exec(ref commandGroup, (uint)VSConstants.VSStd2KCmdID.TAB,
+                            (uint)OLECMDEXECOPT.OLECMDEXECOPT_DODEFAULT, IntPtr.Zero, IntPtr.Zero);
+                        if (tabResult != VSConstants.S_OK) return false;
+                        var completedBinding = replacement.Remove(segment, span.Length).Insert(segment, expectedItem);
+                        AssertBuffer(initial.Remove(stockOffset, stock.Length).Insert(stockOffset, completedBinding), scenario);
+                        Write(run, $"Completion.{scenario}=True; TabCommitted={expectedItem}; PathSegmentOnly=True; DiskIntact=True");
+                        return true;
+                    }
 
                     await Task.Delay(150);
                     await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
@@ -391,7 +426,10 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 foreach (var session in completion.GetSessions(view).Where(session => !session.IsDismissed).ToArray())
                     session.Dismiss();
-                Replace(buffer, stockOffset, replacement, stock);
+                if (commitPrefix is null)
+                    Replace(buffer, stockOffset, replacement, stock);
+                else
+                    Replace(buffer, 0, buffer.CurrentSnapshot.GetText(), initial);
                 AssertBuffer(initial, $"Completion.{scenario}");
                 var restored = new VirtualSnapshotPoint(new SnapshotPoint(view.TextSnapshot, originalCaret.Position.Position),
                     originalCaret.VirtualSpaces);

@@ -30,6 +30,7 @@ internal sealed partial class WpfNativeResourceLookup
     private bool? applicationResourcesCanChange;
     private WpfNativeResourceLookup? authoredDocumentOnly;
     internal Action<DiagnosticInfo, XamlPropertyAssignment, string>? RecordLiteralKey { get; init; }
+    internal Func<XamlPropertyAssignment, bool>? RequiresNonNullValue { get; init; }
 
     internal WpfNativeResourceLookup(BindingContext context)
         : this(context, Array.Empty<XamlDocumentModel>(), Array.Empty<WpfNativeReferencedResourceDictionary>())
@@ -115,7 +116,9 @@ internal sealed partial class WpfNativeResourceLookup
             else
             {
                 string? mismatch = null;
-                if (!IsAssignable(sourceType, targetType))
+                if (sourceType is null && RequiresNonNullValue?.Invoke(assignment) == true)
+                    mismatch = "Resource '" + key + "' is null. A tx:Match branch requires a DataTemplate.";
+                else if (!IsAssignable(sourceType, targetType))
                     mismatch = "Resource '" + key + "' has value type '" + (sourceType?.ToDisplayString() ?? "null") +
                         "', which cannot be assigned to '" + targetType.ToDisplayString() + "'.";
                 else if (kind != TargetKind.Property || templateSetter is not null)

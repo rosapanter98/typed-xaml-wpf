@@ -10,6 +10,7 @@
       <ResourceDictionary.MergedDictionaries>
         <ResourceDictionary Source="RoadmapTemplates.xaml" />
         <ResourceDictionary Source="RoadmapTriggers.xaml" />
+        <ResourceDictionary Source="RoadmapMatches.xaml" />
       </ResourceDictionary.MergedDictionaries>
       <BooleanToVisibilityConverter x:Key="BooleanVisibility" />
       <local:RoadmapDistanceConverter x:Key="Distance" />
@@ -50,5 +51,10 @@
         </ControlTemplate>
       </local:RoadmapTemplateHost.Template>
     </local:RoadmapTemplateHost>
+    <ContentControl x:Name="NoFallbackMatch" tx:Scope.DataType="local:RoadmapMatchState">
+      <tx:Match.Cases>
+        <tx:Case When="HasError" Template="{tx:Resource RoadmapErrorTemplate}" />
+      </tx:Match.Cases>
+    </ContentControl>
   </StackPanel>
 </UserControl>

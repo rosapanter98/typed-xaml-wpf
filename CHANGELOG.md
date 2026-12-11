@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native `tx:Match.Cases` selects the first content template whose checked
+  condition is true. Supply a default template for the remaining states.
+
 - Native `tx:Trigger` checks a Boolean condition in a style or template and
   applies its setters through an ordinary WPF data trigger.
 

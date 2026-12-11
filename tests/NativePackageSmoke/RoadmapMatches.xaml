@@ -1,0 +1,51 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:tx="urn:typed-xaml"
+                    xmlns:local="clr-namespace:Wxsg.NativePackageSmoke">
+  <DataTemplate x:Key="RoadmapLoadingTemplate">
+    <local:RoadmapMatchText Tag="loading" Text="{Binding Message}" />
+  </DataTemplate>
+  <DataTemplate x:Key="RoadmapErrorTemplate">
+    <local:RoadmapMatchText Tag="error" Text="{Binding Message}" />
+  </DataTemplate>
+  <DataTemplate x:Key="RoadmapReadyTemplate">
+    <local:RoadmapMatchText Tag="ready" Text="{Binding Message}" />
+  </DataTemplate>
+
+  <DataTemplate x:Key="RoadmapTypedMatchHost" DataType="{x:Type local:RoadmapMatchState}">
+    <ContentControl>
+      <ContentControl.Resources>
+        <DataTemplate x:Key="RoadmapLocalLoadingTemplate">
+          <local:RoadmapMatchText Tag="loading" Text="{Binding Message}" />
+        </DataTemplate>
+      </ContentControl.Resources>
+      <tx:Match.Cases>
+        <tx:Case When="IsLoading" Template="{tx:Resource RoadmapLocalLoadingTemplate}" />
+        <tx:Case When="HasError">
+          <DataTemplate DataType="{x:Type local:RoadmapMatchState}">
+            <local:RoadmapMatchText Tag="error" Text="{tx:Bind Message, Mode=OneWay}" />
+          </DataTemplate>
+        </tx:Case>
+        <tx:Default Template="{tx:Resource RoadmapReadyTemplate}" />
+      </tx:Match.Cases>
+    </ContentControl>
+  </DataTemplate>
+
+  <DataTemplate x:Key="RoadmapStockMatchHost" DataType="{x:Type local:RoadmapMatchState}">
+    <ContentControl Content="{Binding}">
+      <ContentControl.Style>
+        <Style TargetType="ContentControl">
+          <Setter Property="ContentTemplate" Value="{StaticResource RoadmapReadyTemplate}" />
+          <Style.Triggers>
+            <DataTrigger Binding="{Binding HasError}" Value="True">
+              <Setter Property="ContentTemplate" Value="{StaticResource RoadmapErrorTemplate}" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsLoading}" Value="True">
+              <Setter Property="ContentTemplate" Value="{StaticResource RoadmapLoadingTemplate}" />
+            </DataTrigger>
+          </Style.Triggers>
+        </Style>
+      </ContentControl.Style>
+    </ContentControl>
+  </DataTemplate>
+</ResourceDictionary>

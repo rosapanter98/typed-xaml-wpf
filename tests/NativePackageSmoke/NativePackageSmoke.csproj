@@ -32,9 +32,10 @@
     <Page Include="RoadmapView.xaml" TypedXamlCompile="true" />
     <Page Include="RoadmapTemplates.xaml" TypedXamlCompile="true" />
     <Page Include="RoadmapTriggers.xaml" TypedXamlCompile="true" />
+    <Page Include="RoadmapMatches.xaml" TypedXamlCompile="true" />
   </ItemGroup>
   <ItemGroup Condition="'$(NativePackageIncludeRoadmap)' != 'true'">
-    <Compile Remove="RoadmapView.xaml.cs;RoadmapTemplateProbe.cs;RoadmapTriggerProbe.cs" />
+    <Compile Remove="RoadmapView.xaml.cs;RoadmapTemplateProbe.cs;RoadmapTriggerProbe.cs;RoadmapMatchProbe.cs" />
   </ItemGroup>
   <Target Name="RequireWxsgPackageVersion" BeforeTargets="CollectPackageReferences;PrepareForBuild">
     <Error Condition="'$(WxsgPackageVersion)' == ''"

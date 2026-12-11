@@ -1114,6 +1114,37 @@ Use the same form in `DataTemplate.Triggers` and `ControlTemplate.Triggers`.
 The Native build also accepts `When="{= HasSelection &amp;&amp; !IsBusy}"`
 as shorthand. The plain `When` attribute works with the stock editor schema.
 
+### Show a different template for each state
+
+Use `tx:Match.Cases` on a stock `ContentControl` when several states need
+different views of the same data context.
+
+~~~xml
+<ContentControl tx:Scope.DataType="vm:CheckoutViewModel">
+    <tx:Match.Cases>
+        <tx:Case When="IsLoading" Template="{tx:Resource LoadingTemplate}" />
+        <tx:Case When="HasError">
+            <DataTemplate DataType="{x:Type vm:CheckoutViewModel}">
+                <TextBlock Text="{tx:Bind ErrorMessage}" />
+            </DataTemplate>
+        </tx:Case>
+        <tx:Default Template="{tx:Resource CheckoutTemplate}" />
+    </tx:Match.Cases>
+</ContentControl>
+~~~
+
+The build checks each Boolean condition and verifies template resources it
+can resolve. The first true case wins, and WPF reevaluates the selection
+when an observed property changes. The selected template receives the
+current data context as its content. Put the optional `tx:Default` after
+the cases. The control shows an empty template when no case matches and
+there is no default.
+
+The match supplies the control's style, content, and template selection.
+Put layout settings such as `Margin` on the control. Declare referenced
+templates in its resources or another dictionary in scope. The stock XAML
+editor recognizes the case collection. Branch selection runs in the app.
+
 ### Bind to the current control or its template owner
 
 ~~~xml

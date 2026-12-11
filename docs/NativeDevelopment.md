@@ -326,6 +326,9 @@ dictionary before and after an interrupted rewrite. No tooling assembly
 entered the app output. In Visual Studio 2026 18.12, the RC3 editor probe
 also reported `TX0227` at the resource key inside an unsaved style trigger.
 Correcting the key cleared both the underline and Error List entry.
+The archive also passed Native automatic discovery and single-file publish
+on x64 with SDK 8.0.100. The bundled WPF app ran its binding and resource
+checks, and the ordinary build contained zero added runtime DLLs.
 
 ## Skip peer generators in Native preparation
 

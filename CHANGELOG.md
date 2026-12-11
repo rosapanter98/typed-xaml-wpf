@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Native catches get-only source paths for more stock WPF properties that
+  default to two-way binding, including popup `IsOpen` and window state.
+- A typed switch expression with an explicit `FallbackValue` uses it when no
+  arm matches. A matched null value still uses the configured `TargetNullValue`.
+
 - Native checks `tx:Resource` values in stock style trigger setters against
   the style target's property type.
 - Typed command-parameter checks still run when the command or parameter

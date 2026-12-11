@@ -98,6 +98,9 @@ public sealed class NativeBindingLiteralTests
     [InlineData("Border", "CornerRadius", "wx:Bind Radii", "FallbackValue", "\"3 4\"", "TX0215", "CornerRadius")]
     [InlineData("Border", "Margin", "wx:Expression Edges", "TargetNullValue", "\"1, 2 3\"", "TX0201", "Thickness")]
     [InlineData("Border", "CornerRadius", "wx:Expression Radii", "TargetNullValue", "\"1,,2,3,4\"", "TX0201", "CornerRadius")]
+    [InlineData("Border", "Background", "wx:Bind Paint", "FallbackValue", "CornflowerBlu", "TX0215", "Brush")]
+    [InlineData("SolidColorBrush", "Color", "wx:Expression Tint", "TargetNullValue", "#ff0xz0", "TX0201", "Color")]
+    [InlineData("Border", "Background", "wx:Bind Paint", "TargetNullValue", "\"sc#0,,0,0\"", "TX0215", "Brush")]
     [InlineData("Border", "Margin", "wx:Bind Edges", "FallbackValue", "thin", "TX0215", "Thickness")]
     [InlineData("Border", "Margin", "wx:Expression Edges", "TargetNullValue", "\"1PX 2mm\"", "TX0201", "Thickness")]
     [InlineData("Border", "Margin", "wx:Bind Edges", "FallbackValue", "AutoPX", "TX0215", "Thickness")]
@@ -120,6 +123,10 @@ public sealed class NativeBindingLiteralTests
     }
 
     [Theory]
+    [InlineData("Border", "Background", "wx:Bind Paint", "FallbackValue", "cOrNfLoWeRbLuE")]
+    [InlineData("Border", "Background", "wx:Bind Paint", "FallbackValue", "\u017Filver")]
+    [InlineData("SolidColorBrush", "Color", "wx:Expression Tint", "TargetNullValue", "#8f03")]
+    [InlineData("Border", "Background", "wx:Bind Paint", "TargetNullValue", "sc#0.2, 0.3, 0.4")]
     [InlineData("ColumnDefinition", "Width", "wx:Bind Size", "FallbackValue", "aUtO")]
     [InlineData("RowDefinition", "Height", "wx:Expression Size", "TargetNullValue", "*")]
     [InlineData("ColumnDefinition", "Width", "wx:Bind Size", "FallbackValue", "2,5*")]
@@ -174,6 +181,8 @@ public sealed class NativeBindingLiteralTests
     [Theory]
     [InlineData("System", "Guid", "application-format")]
     [InlineData("System", "TimeSpan", "application-format")]
+    [InlineData("System.Windows.Media", "Color", "application-color")]
+    [InlineData("System.Windows.Media", "Brush", "application-brush")]
     [InlineData("System.Windows", "GridLength", "2**")]
     [InlineData("System.Windows", "CornerRadius", "1 2 3")]
     [InlineData("System.Windows", "Thickness", "1 2 3")]
@@ -223,6 +232,8 @@ public sealed class NativeBindingLiteralTests
         {
             public sealed class LiteralModel : Model
             {
+                public System.Windows.Media.Brush? Paint => null;
+                public System.Windows.Media.Color Tint => default;
                 public System.Windows.GridLength Size => default;
                 public System.Windows.CornerRadius Radii => default;
                 public System.Windows.Thickness Edges => default;

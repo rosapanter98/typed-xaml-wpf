@@ -853,6 +853,11 @@ On a `GridLength` target such as `ColumnDefinition.Width`, `FallbackValue=2*`
 supplies two star units. A typo such as `FallbackValue=2**` produces a build
 error. The same check applies to `TargetNullValue`.
 
+The development compiler also checks `Brush` and `Color` replacements. For example,
+`FallbackValue=CornflowerBlue` works on `Border.Background`, while a misspelling
+such as `CornflowerBlu` produces a build error. Hex and `sc#` colors are checked
+too. WPF resolves ICC profiles for `ContextColor` values at runtime.
+
 Runtime traces identify the authored XAML attribute when a generated CLR
 getter or expression evaluator fails. Stock WPF paths use WPF's own binding
 diagnostics. [Runtime binding traces](Diagnostics.md#runtime-binding-traces)

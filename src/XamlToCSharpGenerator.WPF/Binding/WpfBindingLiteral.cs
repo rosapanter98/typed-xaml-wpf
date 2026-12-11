@@ -29,6 +29,11 @@ internal readonly record struct WpfBindingLiteral(string? Value)
                 "System.ComponentModel.TypeConverterAttribute" or "System.ComponentModel.TypeDescriptionProviderAttribute"))
             return WpfBindingEnumLiteral.CanConvert(Value, enumType) ? null : Invalid();
 
+        if (targetType.Name is "Brush" or "Color" &&
+            WpfKnownTypeResolver.TryResolve("System.Windows.Media", targetType.Name, compilation, out var mediaType) &&
+            SymbolEqualityComparer.Default.Equals(targetType, mediaType))
+            return CanConvertColor(Value, targetType.ContainingAssembly) ? null : Invalid();
+
         if (targetType.Name is "Thickness" or "CornerRadius" or "GridLength" &&
             WpfKnownTypeResolver.TryResolve("System.Windows", targetType.Name, compilation, out var layoutType) &&
             SymbolEqualityComparer.Default.Equals(targetType, layoutType))
@@ -90,6 +95,27 @@ internal readonly record struct WpfBindingLiteral(string? Value)
         string Invalid() => option + " cannot be converted to target property type '" + targetType.ToDisplayString() + "'.";
     }
 
+    private static bool CanConvertColor(string value, IAssemblySymbol presentationCore)
+    {
+        var color = value.Trim();
+        if (color.StartsWith("#", StringComparison.Ordinal))
+            return color.Length is 4 or 5 or 7 or 9 && color.Skip(1).All(Uri.IsHexDigit);
+        if (color.StartsWith("sc#", StringComparison.Ordinal))
+        {
+            var components = Regex.Split(color.Substring(3).Trim(), @"\s*,\s*|\s+");
+            return components.Length is 3 or 4 && components.All(CanParseFloatingPoint);
+        }
+        // ICC profile availability and channel count are resolved by WPF at runtime.
+        if (color.StartsWith("ContextColor ", StringComparison.OrdinalIgnoreCase)) return true;
+
+        // WPF uppercases input with the invariant culture before matching its ASCII color names.
+        var name = color.ToUpperInvariant();
+        var colors = presentationCore.GetTypeByMetadataName("System.Windows.Media.Colors");
+        return colors is null || colors.GetMembers().OfType<IPropertySymbol>().Any(property =>
+            property.IsStatic && property.DeclaredAccessibility == Accessibility.Public &&
+            string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase));
+    }
+
     private static bool CanConvertGridLength(string value)
     {
         var number = value.Trim();
@@ -145,8 +171,12 @@ internal readonly record struct WpfBindingLiteral(string? Value)
             if (TryStripPixelUnit(ref component, out _) && component.Length == 0) return true;
         }
 
-        // WPF converts replacements using invariant double.Parse. The DP validates the
-        // result, so negative lengths and nonfinite values must reach the target intact.
+        return CanParseFloatingPoint(component);
+    }
+
+    private static bool CanParseFloatingPoint(string component)
+    {
+        // WPF uses invariant numeric components. Range and finiteness depend on the target.
         try
         {
             _ = double.Parse(component, CultureInfo.InvariantCulture);

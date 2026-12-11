@@ -49,7 +49,14 @@ public sealed partial class CommandProbeModel : ObservableObject
     public partial CommandProbeDraft? Draft { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedCheckoutId))]
     public partial CommandProbeSelection? Selection { get; set; }
+
+    public int SelectedCheckoutId => Selection?.CheckoutId ?? 0;
+    internal int OpenedCheckoutId { get; private set; }
+
+    [RelayCommand]
+    private void OpenCheckout(int id) => OpenedCheckoutId = id;
 
     internal CheckoutFilter Filter { get; private set; }
 
@@ -224,6 +231,8 @@ internal static class CheckoutCommandSmoke
             ?? throw new InvalidOperationException("The shortcut input requires a presentation source.");
 
         CheckTarget(first, selection);
+        var openShortcut = FindShortcut(Key.F6);
+        OpenSelectedCheckout(selection.CheckoutId);
         var filterShortcut = FindShortcut(Key.F7);
         Require(filterShortcut.CommandParameter is CheckoutFilter.Returned && PressShortcut(filterShortcut) &&
                 model.Filter == CheckoutFilter.Returned,
@@ -249,6 +258,7 @@ internal static class CheckoutCommandSmoke
         first.CanSubmitDraft = true;
         Refresh();
         CheckTarget(replacement, current);
+        OpenSelectedCheckout(current.CheckoutId);
         Require(PressShortcut(shortcut) && replacement.Submitted is [var firstReplacement] &&
             ReferenceEquals(current, firstReplacement) && first.Submitted.Count == 1,
             "The shortcut follows draft replacement and never returns to the previous draft.");
@@ -277,6 +287,12 @@ internal static class CheckoutCommandSmoke
             ReferenceEquals(namedSelection, selection) && final.Submitted.Count == 1,
             "The named F8 command receives the exact selection and does not invoke the F9 draft.");
         Console.WriteLine($"{variant}: routed F8 and F9, named command, CanExecute, and data context changes passed.");
+
+        void OpenSelectedCheckout(int expectedId)
+        {
+            Require(openShortcut.CommandParameter is int id && id == expectedId && PressShortcut(openShortcut) &&
+                model.OpenedCheckoutId == expectedId, "F6 must open the selected checkout using its current integer ID.");
+        }
 
         KeyBinding FindShortcut(Key key) => view.InputBindings.OfType<KeyBinding>().Single(binding =>
             binding.Gesture is KeyGesture { Modifiers: ModifierKeys.None } gesture && gesture.Key == key);

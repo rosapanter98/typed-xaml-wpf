@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Computed `CommandParameter` values are checked against typed commands. For
+  example, passing a Boolean expression to `IRelayCommand<int>` reports `TX0225`.
 - Typed bindings preserve escaped quote characters in `FallbackValue`,
   `TargetNullValue`, `StringFormat`, and `ConverterParameter`.
 - Resource checks follow versioned and signed WPF pack URIs when the assembly

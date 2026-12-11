@@ -66,6 +66,8 @@ public sealed class NativeCommandParameterTests
     }
 
     [Theory]
+    [InlineData("CheckoutRow", "{= Count + 1}", "'int'", "NativePrepareFixture.CommandModel")]
+    [InlineData("CheckoutLong", "{tx:Expression Count + 1}", "'int'", "long")]
     [InlineData("Checkout", "{tx:Bind Selected.Name}", "'string'", "int")]
     [InlineData("Checkout", "{tx:Bind Slots[0].Name}", "'string'", "int")]
     [InlineData("Checkout", "{tx:Bind 'Bins[\"current\"].Name'}", "'string'", "int")]
@@ -109,6 +111,12 @@ public sealed class NativeCommandParameterTests
     }
 
     [Theory]
+    [InlineData("Checkout", "{= Count + 1}", 2)]
+    [InlineData("CheckoutNullable", "{tx:Expression MaybeCount + 1}", 2)]
+    [InlineData("Checkout", "{tx:Expression Unknown}", 2)]
+    [InlineData("CheckoutRow", "{tx:Expression Count + 1, FallbackValue=unknown}", 2)]
+    [InlineData("CheckoutRow", "{tx:Expression MaybeCount, TargetNullValue=unknown}", 2)]
+    [InlineData("CheckoutRow", "{tx:Expression Count + 1, StringFormat='{}{0:D3}'}", 2)]
     [InlineData("Checkout", "{tx:Bind Selected.Count}", 2)]
     [InlineData("Checkout", "{tx:Bind Slots[0].Count}", 2)]
     [InlineData("Checkout", "{tx:Bind 'Bins[\"current\"].Count'}", 2)]
@@ -140,24 +148,26 @@ public sealed class NativeCommandParameterTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Indexed_command_compares_app_types_from_both_binding_snapshots(bool useBatchedValidation)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void Indexed_command_compares_app_types_from_both_binding_snapshots(bool useBatchedValidation, bool expressionParameter)
     {
-        var compatible = PreparePair("DerivedRows[0]");
+        var compatible = PreparePair(expressionParameter ? "{= Selected}" : "{tx:Bind DerivedRows[0]}");
         compatible.AssertSuccess(2);
 
-        var incompatible = PreparePair("OtherRows[0]");
+        var incompatible = PreparePair(expressionParameter ? "{tx:Expression Alternate}" : "{tx:Bind OtherRows[0]}");
         incompatible.AssertFailure("TX0225");
         var issue = Assert.Single(incompatible.Result.Diagnostics, item => item.IsError);
         Assert.Contains("AlternateCommandModel", issue.Message, StringComparison.Ordinal);
         Assert.Contains("expecting 'NativePrepareFixture.CommandModel'", issue.Message, StringComparison.Ordinal);
 
-        NativeFixture PreparePair(string path)
+        NativeFixture PreparePair(string parameter)
         {
             // Put the parameter first to exercise independent binding proof for both attributes.
             var fixture = Prepare($$"""
-                <Button CommandParameter="{tx:Bind {{path}}}" Command="{tx:Bind RowCommands[0]}" />
+                <Button CommandParameter="{{parameter}}" Command="{tx:Bind RowCommands[0]}" />
                 """);
             return useBatchedValidation ? fixture : fixture with
             {
@@ -724,6 +734,7 @@ public sealed class NativeCommandParameterTests
                 public Dictionary<string, CommandModel> Bins => new() { ["current"] = this };
                 public IAmbiguousCommand AmbiguousCommand => throw new System.NotImplementedException();
                 public CommandModel Selected => this;
+                public AlternateCommandModel Alternate => new();
                 public int Count => 42;
                 public int? MaybeCount => 42;
                 public object Unknown => 42;

@@ -830,6 +830,15 @@ typed ancestor when the compiler can establish which members WPF will read.
 In the development build this also covers stock `KeyBinding` and `MouseBinding`.
 The [checkout shortcut example](../samples/EquipmentCheckout/Verification/CompiledCommandProbe.xaml)
 gets its F8 command from a named control and passes the current selection.
+The development build also checks inline expression parameters. The sample's
+F6 shortcut passes an integer checkout ID. If `OpenCheckoutCommand` expects a
+checkout object, the build reports `TX0225` on the parameter.
+
+~~~xml
+<KeyBinding Key="F6" Command="{tx:Bind OpenCheckoutCommand}"
+            CommandParameter="{= Selection?.CheckoutId ?? 0}" />
+~~~
+
 The check assumes stock WPF property metadata. A custom button or input
 binding can coerce its parameter before the command receives it, so Native
 leaves that check to WPF. This also applies to a button declared with

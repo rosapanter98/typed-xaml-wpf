@@ -885,7 +885,8 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         var compiled = WpfCompiledBinding.TryBind(assignment, bindingOwner, propertyName, attached, targetObjectType,
             context, out var binding, out var bindingKind, allowTwoWay: allowNativeWrites, captureValueType: captureValueType);
         if (!compiled && !WpfExpressionBinding.TryBind(assignment, expressionTargetType ?? effectivePropertyType ?? propertyType,
-                context, out binding, bindingOwner, propertyName, registeredStyleTargetType ?? effectivePropertyType)) return false;
+                context, out binding, bindingOwner, propertyName, registeredStyleTargetType ?? effectivePropertyType,
+                captureBoxedResult: propertyName == "CommandParameter" ? captureValueType : null)) return false;
         var ownerName = propertyOwner.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var propertyFieldName = FindDependencyPropertyFieldName(propertyOwner, propertyName);
         assignments.Add(new ResolvedPropertyAssignment(

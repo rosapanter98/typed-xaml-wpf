@@ -22,7 +22,8 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 internal static class WpfExpressionBinding
 {
     public static bool TryBind(XamlPropertyAssignment assignment, ITypeSymbol targetType, BindingContext context, out string expression,
-        INamedTypeSymbol? targetOwner = null, string? targetProperty = null, ITypeSymbol? provenTargetType = null)
+        INamedTypeSymbol? targetOwner = null, string? targetProperty = null, ITypeSymbol? provenTargetType = null,
+        Action<WpfCompiledBinding.BoundValueType>? captureBoxedResult = null)
     {
         expression = string.Empty;
         var options = WpfExpressionOptions.Parse(assignment.Value, context);
@@ -349,6 +350,11 @@ internal static class WpfExpressionBinding
             (options?.HasNonEmptyStringFormat == true ? ", preserveResult: true" : "") +
             (options?.TargetNullValue is not null ? ", preserveNull: true" : "") + "), " +
             "Bindings = { " + string.Join(", ", rootBindings) + (observers.Length == 0 ? "" : ", " + observers) + " } }";
+        // An object target receives the evaluated value directly when no replacement or format intervenes.
+        if (captureBoxedResult is not null && targetType.SpecialType == SpecialType.System_Object && !convertResult &&
+            resultType is { TypeKind: not (TypeKind.Dynamic or TypeKind.TypeParameter or TypeKind.Error) } &&
+            options?.Fallback is null && options?.TargetNullValue is null && options?.StringFormatExpression is null)
+            captureBoxedResult(new WpfCompiledBinding.BoundValueType(resultType, (CSharpCompilation)validationCompilation));
         return true;
 
         void AddRoot(string binding, string type, string variable, string sourceName)

@@ -15,6 +15,9 @@ public sealed class NativeItemsSourceInferenceTests
 
     [Theory]
     [InlineData("{Binding Rows}")]
+    [InlineData("{Binding Rows, NotifyOnTargetUpdated=True}")]
+    [InlineData("{wx:Bind Rows, NotifyOnTargetUpdated=True}")]
+    [InlineData("{wx:Bind Groups[0].Rows, NotifyOnTargetUpdated=True}")]
     [InlineData("{Binding Path=Child.Rows, Mode=OneWay}")]
     [InlineData("{Binding Path=ValueCatalog.Rows, Mode=OneWay}")]
     [InlineData("{Binding ArrayRows}")]
@@ -247,12 +250,13 @@ public sealed class NativeItemsSourceInferenceTests
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("local:ItemsHost")]
-    public void Named_root_items_source_types_the_inline_template_in_its_own_namescope(string? dataType)
+    [InlineData(null, "")]
+    [InlineData("local:ItemsHost", "")]
+    [InlineData("local:ItemsHost", ", NotifyOnTargetUpdated=True")]
+    public void Named_root_items_source_types_the_inline_template_in_its_own_namescope(string? dataType, string options)
     {
-        var fixture = PrepareNamedItems("""
-            <ComboBox ItemsSource="{tx:Bind Rows, ElementName=Root}">
+        var fixture = PrepareNamedItems($$"""
+            <ComboBox ItemsSource="{tx:Bind Rows, ElementName=Root{{options}}}">
               <ComboBox.ItemTemplate>
                 <DataTemplate><TextBlock x:Name="Root" Text="{tx:Bind AlternateOnly}" /></DataTemplate>
               </ComboBox.ItemTemplate>
@@ -262,6 +266,8 @@ public sealed class NativeItemsSourceInferenceTests
         fixture.AssertSuccess(2);
         Assert.Contains("global::NativePrepareFixture.AlternateItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
         Assert.Contains("ElementName = \"Root\"", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        if (options.Length != 0)
+            Assert.Contains("NotifyOnTargetUpdated = true", fixture.Result.GeneratedSource, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -498,6 +504,8 @@ public sealed class NativeItemsSourceInferenceTests
     [Theory]
     [InlineData("Rows", ", Converter={x:Null}")]
     [InlineData("Rows", ", FallbackValue={x:Null}")]
+    [InlineData("Rows", ", NotifyOnTargetUpdated=True, Converter={x:Null}")]
+    [InlineData("Rows", ", NotifyOnTargetUpdated=True, FallbackValue={x:Null}")]
     [InlineData("Catalog.Rows", "")]
     public void Self_items_source_requires_an_unmodified_stable_path_to_infer_the_row_type(string path, string options)
     {
@@ -649,13 +657,17 @@ public sealed class NativeItemsSourceInferenceTests
         Prepare(markup.Replace("Binding Rows", "Binding PrivateCatalog.Rows", StringComparison.Ordinal)).AssertFailure("TX0215");
     }
 
-    [Fact]
-    public void A_plain_Binding_object_on_ItemsSource_supplies_an_inline_template()
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("NotifyOnTargetUpdated", "True")]
+    [InlineData("NotifyOnSourceUpdated", "False")]
+    public void A_plain_Binding_object_on_ItemsSource_supplies_an_inline_template(string option, string value)
     {
-        var fixture = Prepare("""
+        var notification = option.Length == 0 ? "" : option + "='" + value + "'";
+        var fixture = Prepare($$"""
             <ItemsControl>
               <ItemsControl.ItemsSource>
-                <Binding Path="Rows" Mode="OneTime" />
+                <Binding Path="Rows" Mode="OneTime" {{notification}} />
               </ItemsControl.ItemsSource>
               <ItemsControl.ItemTemplate>
                 <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
@@ -665,6 +677,8 @@ public sealed class NativeItemsSourceInferenceTests
         fixture.AssertSuccess(1);
         var binding = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "Binding"));
         Assert.Equal("Rows", (string?)binding.Attribute("Path"));
+        if (option.Length != 0)
+            Assert.Equal(value, (string?)binding.Attribute(option));
     }
 
     [Theory]
@@ -677,6 +691,9 @@ public sealed class NativeItemsSourceInferenceTests
     [InlineData("{Binding Rows, ElementName=Other}")]
     [InlineData("{Binding Rows, Converter={StaticResource Other}}")]
     [InlineData("{Binding Rows, FallbackValue={StaticResource Other}}")]
+    [InlineData("{Binding Rows, Mode=OneWayToSource, NotifyOnTargetUpdated=True}")]
+    [InlineData("{Binding Rows, NotifyOnTargetUpdated=Maybe}")]
+    [InlineData("{Binding Rows, NotifyOnTargetUpdated=True, NotifyOnTargetUpdated=False}")]
     [InlineData("{Binding Rows[0]}")]
     [InlineData("{Binding Groups[0].Rows}")]
     public void Unsupported_or_nondeterministic_sources_do_not_infer_a_row_type(string items)

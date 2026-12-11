@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.CodeAnalysis;
 using XamlToCSharpGenerator.Core.Models;
@@ -144,6 +145,7 @@ internal static class WpfNativeItemsSourceType
 
         string? path = null;
         var sawMode = false;
+        HashSet<string>? transferOptions = null;
         foreach (var argument in markup.Arguments)
         {
             if (!argument.IsNamed || argument.Name == "Path")
@@ -151,12 +153,15 @@ internal static class WpfNativeItemsSourceType
                 if (path is not null) return null;
                 path = argument.Value;
             }
-            else
+            else if (argument.Name == "Mode")
             {
-                if (argument.Name != "Mode" || sawMode ||
-                    !IsReadMode(XamlQuotedValueSemantics.TrimAndUnquote(argument.Value))) return null;
+                if (sawMode || !IsReadMode(XamlQuotedValueSemantics.TrimAndUnquote(argument.Value))) return null;
                 sawMode = true;
             }
+            else if (argument.Name is not { } option || !WpfCompiledBinding.IsTransferNotificationOption(option) ||
+                !bool.TryParse(XamlQuotedValueSemantics.TrimAndUnquote(argument.Value), out _) ||
+                !(transferOptions ??= new HashSet<string>(StringComparer.Ordinal)).Add(option))
+                return null;
         }
         if (path is null) return usesStockLookup ? string.Empty : null;
         return XamlQuotedValueSemantics.TrimAndUnquote(path).Trim();
@@ -187,11 +192,14 @@ internal static class WpfNativeItemsSourceType
                 if (path is not null || assignment.Value.TrimStart().StartsWith("{", StringComparison.Ordinal)) return null;
                 path = assignment.Value;
             }
-            else
+            else if (assignment.PropertyName == "Mode")
             {
-                if (assignment.PropertyName != "Mode" || sawMode || !IsReadMode(assignment.Value)) return null;
+                if (sawMode || !IsReadMode(assignment.Value)) return null;
                 sawMode = true;
             }
+            else if (!WpfCompiledBinding.IsTransferNotificationOption(assignment.PropertyName) ||
+                !bool.TryParse(assignment.Value, out _))
+                return null;
         }
         return path?.Trim() ?? string.Empty;
     }

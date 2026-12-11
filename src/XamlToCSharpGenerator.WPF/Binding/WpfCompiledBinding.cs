@@ -49,6 +49,9 @@ internal static class WpfCompiledBinding
         => Parser.TryParseMarkupExtension(raw.Trim(), out var markup) && IsMarker(markup, context) &&
             (markup.NamedArguments.ContainsKey("ElementName") || markup.NamedArguments.ContainsKey("RelativeSource"));
 
+    internal static bool IsTransferNotificationOption(string? name)
+        => name is "NotifyOnSourceUpdated" or "NotifyOnTargetUpdated";
+
     internal static bool ContainsMarker(string raw, BindingContext context)
         => Parser.TryParseMarkupExtension(raw.Trim(), out var markup) &&
             (IsMarker(markup, context) || markup.Arguments.Any(argument => ContainsMarker(argument.RawValue ?? argument.Value, context)));
@@ -388,7 +391,7 @@ internal static class WpfCompiledBinding
                 stockOptions?.Add("Delay=" + literalDelay);
                 continue;
             }
-            if (name is ("NotifyOnSourceUpdated" or "NotifyOnTargetUpdated") ||
+            if (IsTransferNotificationOption(name) ||
                 name == "IsAsync" && context.NativeBindingArguments is not null ||
                 name is ("ValidatesOnDataErrors" or "ValidatesOnNotifyDataErrors" or "NotifyOnValidationError") &&
                     (allowsSourceOptions || context.NativeBindingArguments is not null) ||
@@ -570,7 +573,7 @@ internal static class WpfCompiledBinding
         bool CanCaptureValueType()
         {
             var names = markup.NamedArguments.Keys;
-            if (!explicitSource) return names.All(name => name is "Path" or "Mode") &&
+            if (!explicitSource) return names.All(IsTypePreservingPathOption) &&
                 (!ambientDependencyPath || HasStableExplicitSourcePath(steps, pathCompilation, exactRoot: false));
             if (hasIndexers || mode is not ("Default" or "OneWay" or "OneTime")) return false;
             if (targetProperty == "ItemsSource")
@@ -580,7 +583,7 @@ internal static class WpfCompiledBinding
                 var isSelf = sourceOption == WpfExplicitBindingSource.SelfOption;
                 var sourceName = isSelf ? "RelativeSource" : "ElementName";
                 return markup.NamedArguments.ContainsKey(sourceName) &&
-                    names.All(name => name == sourceName || name is "Path" or "Mode") &&
+                    names.All(name => name == sourceName || IsTypePreservingPathOption(name)) &&
                     HasStableExplicitSourcePath(steps, pathCompilation, exactNamedSource || isSelf, allowValueReceivers: true);
             }
 
@@ -588,6 +591,9 @@ internal static class WpfCompiledBinding
                 names.All(name => name is "Path" or "Mode" or "ElementName" or "RelativeSource") &&
                 HasStableExplicitSourcePath(steps, pathCompilation, exactNamedSource || sourceOption == WpfExplicitBindingSource.SelfOption);
         }
+
+        bool IsTypePreservingPathOption(string name) => name is "Path" or "Mode" ||
+            targetProperty == "ItemsSource" && IsTransferNotificationOption(name);
 
         void AddPathParameter(string parameter)
         {

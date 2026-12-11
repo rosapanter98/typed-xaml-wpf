@@ -101,13 +101,14 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 ResolvedDotNetHost = launch.Executable;
             }
             store = new NativePublicationStore(IntermediateDirectory);
+            var snapshotHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var referencedResources = ResourceProjectReferences.Length != 0 && runCompiler &&
-                (ValidateResourceKeys || Pages.Any(page => NativeInputFile.ReadAllText(FullPath(page.ItemSpec)).Contains(":Resource")))
+                (ValidateResourceKeys || Pages.Select(page => FullPath(page.ItemSpec)).Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Any(path => PageMayUseTypedResources(path, snapshotHashes)))
                 ? NativeProjectResourceCatalog.Read(ResourceProjectReferences, ResourceAssemblyCandidates,
                     ResourceSatelliteReferences, ThrowIfCancelled)
                 : Array.Empty<ITaskItem>();
             var manifest = CreateManifest(referencedResources);
-            var snapshotHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var signature = InputSignature(manifest, launch, snapshotHashes);
             NativePublication? publication;
             using (store.AcquireMutation(ThrowIfCancelled))
@@ -182,6 +183,43 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 }
             }
         }
+    }
+
+    private bool PageMayUseTypedResources(string path, Dictionary<string, string> snapshotHashes)
+    {
+        ThrowIfCancelled();
+        var bytes = NativeInputFile.ReadAllBytes(path);
+        using var hash = SHA256.Create();
+        // Record the exact page examined here for both the cache signature and the worker's snapshot check.
+        snapshotHashes.Add(path, BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", string.Empty));
+        using var stream = new MemoryStream(bytes, writable: false);
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        var text = reader.ReadToEnd();
+        if (text.Contains(":Resource")) return true;
+        if (!text.Contains("&#")) return false;
+
+        // Numeric XML references are decoded before the compiler sees a markup extension head.
+        // Project-level XAML prefixes may be implicit, as in the page selection pass.
+        using var xml = new XmlTextReader(new StringReader(text))
+            { Namespaces = false, DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+        try
+        {
+            while (xml.Read())
+            {
+                if (xml.NodeType != XmlNodeType.Element || !xml.MoveToFirstAttribute()) continue;
+                do
+                {
+                    if (xml.Value.Contains(":Resource")) return true;
+                } while (xml.MoveToNextAttribute());
+                xml.MoveToElement();
+            }
+        }
+        catch (XmlException)
+        {
+            // Let the compiler diagnose malformed selected XAML with the full project context.
+            return true;
+        }
+        return false;
     }
 
     private static string CompilerRequest(XmlDocument manifest, ITaskItem[] referencedResources,
@@ -311,13 +349,16 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             if (!contentPaths.Contains(path)) continue;
             if (metadataSignature == NativeInputFile.MissingSnapshot)
             {
-                if (snapshotPaths.Contains(path)) snapshotHashes.Add(path, NativeInputFile.MissingSnapshot);
+                if (snapshotPaths.Contains(path)) snapshotHashes[path] = NativeInputFile.MissingSnapshot;
                 continue;
             }
-            using var stream = NativeInputFile.OpenRead(path);
-            var digest = BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", string.Empty);
+            if (!snapshotHashes.TryGetValue(path, out var digest))
+            {
+                using var stream = NativeInputFile.OpenRead(path);
+                digest = BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", string.Empty);
+                if (snapshotPaths.Contains(path)) snapshotHashes.Add(path, digest);
+            }
             text.Append('|').Append(digest);
-            if (snapshotPaths.Contains(path)) snapshotHashes.Add(path, digest);
         }
         return HashText(hash, text.ToString());
     }

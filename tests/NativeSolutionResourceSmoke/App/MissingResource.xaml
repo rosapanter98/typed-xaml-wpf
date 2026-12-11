@@ -9,5 +9,5 @@
       </ResourceDictionary.MergedDictionaries>
     </ResourceDictionary>
   </UserControl.Resources>
-  <Border Background="{tx:Resource MissingSharedAccent}" />
+  <Border Background="{tx&#x3A;R&#101;source MissingSharedAccent}" />
 </UserControl>

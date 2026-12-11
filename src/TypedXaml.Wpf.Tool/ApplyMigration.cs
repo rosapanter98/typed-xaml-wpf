@@ -177,10 +177,16 @@ internal static partial class Program
         return new PreparedMigration(file, input.Bytes, input.Encode(updated));
     }
 
-    private static SourceDocument ReadSourceDocument(string file)
+    private static byte[] ReadSourceBytes(string file)
     {
         EnsureOrdinaryFile(file);
-        var bytes = File.ReadAllBytes(file);
+        return File.ReadAllBytes(file);
+    }
+
+    private static SourceDocument ReadSourceDocument(string file) => DecodeSourceDocument(file, ReadSourceBytes(file));
+
+    private static SourceDocument DecodeSourceDocument(string file, byte[] bytes)
+    {
         using var reader = new StreamReader(new MemoryStream(bytes, writable: false),
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
             detectEncodingFromByteOrderMarks: true);

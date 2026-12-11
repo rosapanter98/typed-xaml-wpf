@@ -12,9 +12,11 @@ internal static partial class Program
         var stockProject = PrepareEjectedProject(project, authoredProject.Text);
         var graph = new ProjectHookChecks(project);
         await graph.CheckGraphAsync(token);
+        // Snapshot before the build so concurrent edits can be detected. Stock WPF
+        // pages may use a different encoding and do not need to be decoded here.
         var authored = graph.KnownSources.Where(source => PathEquals(project, source.Project))
             .Select(source => source.File).Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(file => file, ReadSourceDocument, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(file => file, ReadSourceBytes, StringComparer.OrdinalIgnoreCase);
         if (authored.Count == 0)
             throw new InvalidOperationException("The project has no evaluated WPF Page or ApplicationDefinition items.");
 
@@ -116,8 +118,9 @@ internal static partial class Program
                 var relative = Path.GetRelativePath(root, page.OriginalPath);
                 if (Path.IsPathRooted(relative) || relative.StartsWith(@"..\", StringComparison.Ordinal) || relative == "..")
                     throw new InvalidOperationException($"The Native page {page.OriginalPath} is linked from outside the project directory.");
-                if (!authored.TryGetValue(page.OriginalPath, out var original))
+                if (!authored.TryGetValue(page.OriginalPath, out var originalBytes))
                     throw new InvalidDataException($"The Native page {page.OriginalPath} was not in the evaluated project before the build.");
+                var original = DecodeSourceDocument(page.OriginalPath, originalBytes);
                 var prepared = ReadSourceDocument(page.PreparedPath);
                 if (!page.Provenance.MatchesSnapshots(original.Text, prepared.Text))
                     throw new InvalidDataException($"Native compiled a different XAML snapshot for {page.OriginalPath}. Run eject again.");

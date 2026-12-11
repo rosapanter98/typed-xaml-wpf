@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Native checks `tx:Resource` values in stock style trigger setters against
+  the style target's property type.
+- Typed command-parameter checks still run when the command or parameter
+  binding enables WPF source or target update notifications.
+- Ejection preserves the original bytes of stock WPF pages, including pages
+  authored in Windows-1252.
+
 - The Visual Studio extension completes typed binding properties in List
   Members. Pressing Tab replaces the property segment under the caret.
   Tab and Enter keep stock WPF completion available in the same session.

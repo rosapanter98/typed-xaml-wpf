@@ -525,7 +525,7 @@ try {
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:tx="urn:typed-xaml"
              xmlns:local="clr-namespace:WpfMigrationSmoke"
-             mc:Ignorable="tx" tx:Scope.DataType="local:EditorModel">
+             mc:Ignorable="tx" tx:Scope.DataType="local:EditorModel" Tag="Café">
     <TextBlock Text="{Binding Name, Mode=OneWay}" />
 </UserControl>
 '@ | Set-Content -LiteralPath $optedOut
@@ -589,6 +589,10 @@ internal static class Program
     private static int Main(string[] args)
     {
         var editor = new Editor();
+        var stock = new OptedOut();
+        stock.InitializeComponent();
+        if (!Equals(stock.Tag, "Caf\u00e9"))
+            throw new InvalidOperationException("The stock WPF view lost its authored text.");
         if (editor.FindName("DesignOnlyPreview") is not null ||
             editor.FindName("ScopedDesignerChild") is not null ||
             editor.FindName("PromotedDesignerChild") is not null)
@@ -797,6 +801,11 @@ internal static class Program
             }
             # Remove the fixture link so the remaining cases can eject the now-private page.
             [IO.File]::WriteAllText($hiddenProject, $hiddenXml.Replace($link, ''))
+            # Legacy WPF pages can use a code page without any Typed XAML processing.
+            [Text.Encoding]::RegisterProvider([Text.CodePagesEncodingProvider]::Instance)
+            $stockMarkup = '<?xml version="1.0" encoding="windows-1252"?>' + [Environment]::NewLine + [IO.File]::ReadAllText($optedOut)
+            [IO.File]::WriteAllText($optedOut, $stockMarkup, [Text.Encoding]::GetEncoding(1252))
+            $stockMarkupHash = (Get-FileHash -LiteralPath $optedOut).Hash
             $beforeEjection = Read-SourceSnapshot
             $nativeMigrationChecked = $true
             $preview = Run-DotNet 'eject-preview' @('typed-xaml','eject',$primaryProject,'--scratch',$scratch)
@@ -873,6 +882,9 @@ public sealed class OptionalCardModel : INotifyPropertyChanged
                 [IO.File]::ReadAllText($primaryProject) -match 'PackageReference\s+Include=.TypedXaml\.Wpf' -or
                 [IO.File]::ReadAllText($primaryXaml) -match '\{(?:tx|wx):|\{=') {
                 throw "The applied project still requires typed authoring. $ejected"
+            }
+            if ((Get-FileHash -LiteralPath $optedOut).Hash -cne $stockMarkupHash) {
+                throw 'Ejection changed the bytes of the opted-out Windows-1252 page.'
             }
             [xml]$ejectedMarkup = [IO.File]::ReadAllText($primaryXaml)
             if ($ejectedMarkup.DocumentElement.GetAttribute('DataContext', 'http://schemas.microsoft.com/expression/blend/2008') -cnotmatch 'DesignInstance Type=local:EditorModel') {

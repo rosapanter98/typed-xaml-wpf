@@ -9,6 +9,8 @@
 - Set `tx:Scope.DefaultBindMode` on a Native view to share a binding mode
   across its typed bindings. An explicit binding mode overrides the view.
 
+## [0.3.0] · 2026-12-11
+
 - Native uses up to eight page preparation workers for projects with at least
   256 selected XAML pages and 16 available logical processors.
 
@@ -301,6 +303,7 @@
 - First preview of `TypedXaml.Wpf` with Native compiled bindings, inline C#
   expressions, visibility helpers, and the SourceGen backend.
 
+[0.3.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.3.0
 [0.2.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.2.0
 [0.1.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.1.0
 [0.1.0-preview.2]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.1.0-preview.2

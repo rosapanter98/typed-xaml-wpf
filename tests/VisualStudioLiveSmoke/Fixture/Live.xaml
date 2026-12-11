@@ -19,7 +19,7 @@
     <StackPanel tx:StackPanel.Spacing="7">
         <TextBlock Text="{tx:Bind Name}" Tag="{Binding StockName}" d:Text="Attached-scope design preview" />
         <TextBlock Text="{Binding StockName}" />
-        <TextBlock Text='{tx:Expression Code="Name.Length > 0 ? \"Ready\" : \"Empty\""}' />
+        <TextBlock Text="{tx:Expression Code='Name.Length > 0 ? &quot;Ready&quot; : &quot;Empty&quot;'}" />
         <TextBox Text="{Binding EditableName}" />
         <TextBox Text="{Binding EditableName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         <Border Background="{tx:Resource Key='SafeBrush'}" />

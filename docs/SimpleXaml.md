@@ -74,19 +74,20 @@ that property current when `ItemCount` changes. The calculated property could be
 view, you can put the rule there instead.
 
 ```xml
-<TextBlock Text='{tx:Expression Code="ItemCount is > 0 ? \"Items ready\" : \"No items\""}' />
+<TextBlock Text="{tx:Expression Code='ItemCount is > 0 ? &quot;Items ready&quot; : &quot;No items&quot;'}" />
 ```
 
-Single quotes delimit the XML attribute. Inside the double-quoted `Code`
-argument, write each C# string delimiter as `\"`. Simple patterns such as `ItemCount is > 0` and `Child is { }` work on values the
-compiler can observe. The [development build](#match-properties-in-an-expression)
-also observes readable members in property patterns. Keep a named view-model
-property when the rule is shared or reads better there.
+Use single quotes around `Code` and write C# double quotes as `&quot;`
+inside a double-quoted XML attribute. In Visual Studio 2026 18.12, this
+spelling avoids a stock XAML underline that can persist after a valid edit
+to a backslash-quoted expression. Keep a named view-model property when the
+label is reused or the
+expression is easier to read in C#.
 
-The stock Visual Studio XAML editor accepts the fully quoted `tx:Expression`
-spelling in the [0.2 quickstart](NativeDevelopment.md#start-with-one-typed-view).
-Native also compiles the shorter spelling below. The stock editor flags
-`{= ...}` as a markup syntax error.
+Simple patterns such as `ItemCount is > 0` and `Child is { }` work on values
+the compiler can observe. The [development build](#match-properties-in-an-expression)
+also observes readable members in property patterns. Native compiles the
+shorter spelling below. The stock editor flags `{= ...}` as a markup syntax error.
 
 ```xml
 <TextBlock Text='{= ItemCount is > 0 ? "Items ready" : "No items"}' />
@@ -481,12 +482,12 @@ Native also accepts the older `x:DataType` spelling inside this extension.
 ### Format a label or choose a brush
 
 ~~~xml
-<TextBlock Text='{tx:Expression Code="$\"Showing {VisibleCount} of {TotalCount} items\""}' />
+<TextBlock Text="{tx:Expression Code='$&quot;Showing {VisibleCount} of {TotalCount} items&quot;'}" />
 <Border Background='{tx:Expression Code="Status switch { LoanStatus.Overdue => Brushes.IndianRed, _ => Brushes.Transparent }"}' />
 ~~~
 
-Use a single-quoted XML attribute and escape C# double quotes inside `Code`
-as `\"`. The switch uses an enum in the view's C# namespace and the standard WPF brushes.
+The interpolation uses `&quot;` for the C# double quotes. The switch uses an
+enum in the view's C# namespace and the standard WPF brushes.
 If no switch arm matches, the binding uses its explicit `FallbackValue` and
 reports `TX0401` in WPF's binding trace. A matching arm that returns null still
 uses the configured `TargetNullValue`.
@@ -509,7 +510,7 @@ A model member with the same name takes precedence. Use the explicit
 ### Match properties in an expression
 
 ~~~xml
-<TextBlock Text='{tx:Expression Code="Item is { IsOverdue: true, DaysLate: > 7 } ? \"Follow up\" : \"\""}' />
+<TextBlock Text="{tx:Expression Code='Item is { IsOverdue: true, DaysLate: > 7 } ? &quot;Follow up&quot; : &quot;&quot;'}" />
 <Border Visibility="{tx:Visible 'Item is { Schedule.DaysLate: > 7 }'}" />
 ~~~
 
@@ -522,7 +523,7 @@ patterns, list patterns, and variable captures report `TX0201`.
 ### React to changes in a collection count
 
 ~~~xml
-<TextBlock Text='{tx:Expression Code="Items?.Count > 0 ? \"Items ready\" : \"No items\""}' />
+<TextBlock Text="{tx:Expression Code='Items?.Count > 0 ? &quot;Items ready&quot; : &quot;No items&quot;'}" />
 ~~~
 
 A collection's `Count` participates in expression updates from both
@@ -533,7 +534,7 @@ A collection replacement moves the observer to the new instance.
 ### Compare an enum by member name
 
 ~~~xml
-<TextBlock Text='{tx:Expression Code="Status == Overdue ? \"Overdue\" : \"On time\""}' />
+<TextBlock Text="{tx:Expression Code='Status == Overdue ? &quot;Overdue&quot; : &quot;On time&quot;'}" />
 <Border Visibility="{tx:Visible 'Status == Overdue'}" />
 ~~~
 
@@ -1237,7 +1238,7 @@ source properties on the control. In this example, `Details` has a typed
     <StackPanel>
         <TextBox Text="{tx:TemplateBind Caption, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
         <TextBlock Text="{tx:TemplateBind Details.Description}" />
-        <TextBlock Text='{tx:TemplateBind Code="IsReadOnly ? \"Locked\" : Caption"}' />
+        <TextBlock Text="{tx:TemplateBind Code='IsReadOnly ? &quot;Locked&quot; : Caption'}" />
     </StackPanel>
 </ControlTemplate>
 ~~~

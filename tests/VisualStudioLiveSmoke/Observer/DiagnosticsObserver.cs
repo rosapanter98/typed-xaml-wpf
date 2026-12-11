@@ -139,7 +139,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         const string stockMember = "StockName";
         const string stockTypo = "StcokName";
         const string stock = "Text=\"{Binding " + stockMember + "}\"";
-        const string quotedExpression = "Text='{tx:Expression Code=\"Name.Length > 0 ? \\\"Ready\\\" : \\\"Empty\\\"\"}'";
+        const string quotedExpression = "Text=\"{tx:Expression Code='Name.Length > 0 ? &quot;Ready&quot; : &quot;Empty&quot;'}\"";
         const string originalCondition = "Name.Length > 0";
         const string invalidCondition = "Nmae != null";
         var expressionOffset = AttributeStart(quotedExpression) + quotedExpression.IndexOf(originalCondition, StringComparison.Ordinal);

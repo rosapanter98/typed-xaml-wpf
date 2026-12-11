@@ -29,7 +29,7 @@ Native is enabled by default. Replace `MainWindow.xaml` with:
         Title="Name demo" Width="320" Height="160">
     <StackPanel Margin="16" tx:StackPanel.Spacing="8">
         <TextBox Text="{tx:Bind Name, UpdateSourceTrigger=PropertyChanged}" />
-        <TextBlock Text='{tx:Expression Code="Name.Length is > 0 ? \"Ready\" : \"Enter a name\""}' />
+        <TextBlock Text="{tx:Expression Code='Name.Length is > 0 ? &quot;Ready&quot; : &quot;Enter a name&quot;'}" />
     </StackPanel>
 </Window>
 ~~~

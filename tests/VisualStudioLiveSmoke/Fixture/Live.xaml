@@ -8,6 +8,13 @@
     <UserControl.Resources>
         <Color x:Key="Accent">Coral</Color>
         <SolidColorBrush x:Key="SafeBrush" Color="Coral" />
+        <Style x:Key="TriggeredButton" TargetType="Button">
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="True">
+                    <Setter Property="Background" Value="{tx:Resource Key='SafeBrush'}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
     </UserControl.Resources>
     <StackPanel tx:StackPanel.Spacing="7">
         <TextBlock Text="{tx:Bind Name}" Tag="{Binding StockName}" d:Text="Attached-scope design preview" />

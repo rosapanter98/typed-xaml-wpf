@@ -320,6 +320,13 @@ design model and reported the expected diagnostics for the legacy markup.
 The same archive passed the SourceGen validation runtime probe on .NET
 Framework 4.8 with desktop MSBuild 17.8.43 and SDK 8.0.100.
 
+The `0.3.0-rc.3` archive used the same desktop MSBuild and SDK for the
+SourceGen signing checks. The fully signed WPF app loaded its deferred
+dictionary before and after an interrupted rewrite. No tooling assembly
+entered the app output. In Visual Studio 2026 18.12, the RC3 editor probe
+also reported `TX0227` at the resource key inside an unsaved style trigger.
+Correcting the key cleared both the underline and Error List entry.
+
 ## Skip peer generators in Native preparation
 
 Native runs the project's source generators before checking typed XAML so

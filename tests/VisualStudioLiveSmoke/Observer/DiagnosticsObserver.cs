@@ -216,7 +216,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         AssertBuffer(initial, "Ordinary binding cleanup");
         Write(run, "OrdinaryBinding.Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
 
-        await ObserveResourceKeyAsync();
+        await ObserveResourceKeyAsync("ResourceKey", "Background=\"{tx:Resource Key='SafeBrush'}\"", "after-unsaved-resource-key");
+        await ObserveResourceKeyAsync("StyleTriggerResource", "Value=\"{tx:Resource Key='SafeBrush'}\"", "after-unsaved-trigger-resource-key");
         await ObserveCommandParameterAsync("CommandParameter", "x:Static ", "HorizontalAlignment.Right",
             "System.Windows.HorizontalAlignment", "after-unsaved-command-parameter", barrierTypo);
         await ObserveCommandParameterAsync("TypeCommandParameter", "x:Type TypeName=", "Button",
@@ -316,29 +317,31 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             if (!exactSpan) throw new InvalidOperationException("TX0225 must underline the authored command parameter operand: " + operand);
         }
 
-        async Task ObserveResourceKeyAsync()
+        async Task ObserveResourceKeyAsync(string scenario, string attribute, string capture)
         {
             const string validKey = "SafeBrush";
             const string invalidKey = "Accent";
-            const string attribute = "Background=\"{tx:Resource Key='" + validKey + "'}\"";
             var keyOffset = AttributeStart(attribute) + attribute.IndexOf(validKey, StringComparison.Ordinal);
             try
             {
                 Replace(buffer, keyOffset, validKey, invalidKey);
-                await WaitForDiagnosticAsync("ResourceKey", ResourceTypeDiagnosticCode, "EC_ERROR", PredefinedErrorTypeNames.OtherError,
+                await WaitForDiagnosticAsync(scenario, ResourceTypeDiagnosticCode, "EC_ERROR", PredefinedErrorTypeNames.OtherError,
                     keyOffset, invalidKey, ResourceTypeMessage);
                 AssertBuffer(initial.Remove(keyOffset, validKey.Length).Insert(keyOffset, invalidKey), "Resource key type error");
-                Capture(run, "after-unsaved-resource-key", view);
+                Capture(run, capture, view);
 
                 // The binding warning proves that the analyzer processed the repaired resource in the same snapshot.
+                var currentBarrierOffset = keyOffset < barrierOffset
+                    ? barrierOffset + invalidKey.Length - validKey.Length
+                    : barrierOffset;
                 using (var edit = buffer.CreateEdit())
                 {
                     if (!edit.Replace(keyOffset, invalidKey.Length, validKey) ||
-                        !edit.Replace(barrierOffset, stockMember.Length, barrierTypo))
+                        !edit.Replace(currentBarrierOffset, stockMember.Length, barrierTypo))
                         throw new InvalidOperationException("The fixture buffer refused the resource key recovery edit.");
                     edit.Apply();
                 }
-                await WaitForDiagnosticAsync("ResourceKey.Reanalysis", OrdinaryDiagnosticCode, "EC_WARNING",
+                await WaitForDiagnosticAsync(scenario + ".Reanalysis", OrdinaryDiagnosticCode, "EC_WARNING",
                     PredefinedErrorTypeNames.Warning, barrierOffset, barrierTypo, "is not an instance property");
                 if (table.Find(fixture, ResourceTypeDiagnosticCode).Any() ||
                     GetDiagnosticTags(tags, buffer.CurrentSnapshot).Any(tag => IsResourceTypeTag(tag.Tooltip)))
@@ -351,10 +354,10 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 RestoreTypo(barrierOffset, barrierTypo, stockMember);
             }
 
-            await WaitUntilAsync(view, "resource key: cleared TX0227 row and underline",
+            await WaitUntilAsync(view, scenario + ": cleared TX0227 row and underline",
                 () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
             AssertBuffer(initial, "Resource key cleanup");
-            Write(run, "ResourceKey.Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
+            Write(run, scenario + ".Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True; ReanalysisVerified=True");
         }
 
         async Task ObserveMigrationAsync(string scenario, string member, string before, string after)

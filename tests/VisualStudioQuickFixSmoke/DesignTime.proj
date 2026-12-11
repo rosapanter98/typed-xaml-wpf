@@ -13,6 +13,8 @@
     <Page Include="Eligible.xaml" Link="Views/Eligible.xaml" />
     <Page Include="OptedOut.xaml" TypedXamlCompile="false" />
     <Page Include="AnalyzerInput.xaml" />
+    <Page Include="ExplicitSelected.xaml" TypedXamlCompile="true" />
+    <Page Include="StockDictionary.xaml" />
     <AdditionalFiles Include="$(MSBuildProjectDirectory)\AnalyzerInput.xaml" VendorMetadata="preserved" />
     <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="SourceItemGroup" />
     <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TargetPath" />

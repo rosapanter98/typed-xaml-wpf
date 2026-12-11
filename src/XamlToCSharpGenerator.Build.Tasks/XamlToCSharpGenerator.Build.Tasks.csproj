@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <Compile Include="..\XamlToCSharpGenerator.WPF\Framework\WpfGlobalXmlnsPrefixes.cs" Link="WpfGlobalXmlnsPrefixes.cs" />
+    <Compile Include="..\XamlToCSharpGenerator.WPF\Framework\WpfNativeXamlDiscovery.cs" Link="WpfNativeXamlDiscovery.cs" />
   </ItemGroup>
 
   <ItemGroup>

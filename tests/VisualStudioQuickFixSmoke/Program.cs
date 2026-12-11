@@ -149,6 +149,8 @@ internal static class Program
             new[] { projectPath }, path, typedXaml, typedSelection, token).ConfigureAwait(false);
         Require(staleSuggestion is null, "An unchanged typed view retained a correction after a model rename.");
 
+        await VerifyAutomaticSelectionAsync(solution, projectId, configId, projectPath, path, typedXaml, reference)
+            .ConfigureAwait(false);
         await VerifyFrameworkAgreementAsync(solution, projectId, configId, projectPath, path, storedXaml, editorSelection,
             expected, typedXaml, typedSelection, reference)
             .ConfigureAwait(false);
@@ -159,6 +161,90 @@ internal static class Program
                 EditorXaml, editorSelection, token).ConfigureAwait(false);
             Require(rejected is null, $"Unexpected conversion for {reason}.");
         }
+    }
+
+    private static async Task VerifyAutomaticSelectionAsync(Solution solution, ProjectId projectId, DocumentId configId,
+        string projectPath, string path, string typedXaml, AnalyzerReference reference)
+    {
+        var brokenText = SourceText.From(typedXaml.Replace("x:DataType=", "tx:Scope.DataType="));
+        var xamlId = solution.GetProject(projectId)!.AdditionalDocumentIds.Single();
+        var opened = solution.AddAnalyzerReference(projectId, reference);
+        var findings = await AnalyzeAsync(opened, brokenText).ConfigureAwait(false);
+        Require(findings.Length == 1 && findings[0].Diagnostic.Id == "TX0215" &&
+            brokenText.ToString(findings[0].Diagnostic.Location.SourceSpan) == "Naem",
+            "An unsaved first typed binding in an automatic migration candidate should underline the missing property.");
+
+        var aliasOnly = SourceText.From(brokenText.ToString().Replace("xmlns:tx=\"urn:typed-xaml\" ", ""));
+        var configuredAlias = opened.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, projectAliases: "tx=urn:typed-xaml")));
+        var projectDiagnostics = await AnalyzeAsync(configuredAlias, aliasOnly).ConfigureAwait(false);
+        Require(projectDiagnostics.Any(diagnostic => diagnostic.Diagnostic.Id == "TX0215"),
+            "An alias supplied by the MSBuild project property should participate in live selection. " +
+            string.Join("; ", projectDiagnostics.Select(diagnostic => diagnostic.Message)));
+
+        var configurationId = DocumentId.CreateNewId(projectId);
+        var jsonOnly = opened.AddAdditionalDocument(configurationId, "xaml-sourcegen.config.json",
+            SourceText.From("""{ "parser": { "globalXmlnsPrefixes": { "tx": "urn:typed-xaml" } } }"""),
+            filePath: Path.Combine(Path.GetDirectoryName(path)!, "xaml-sourcegen.config.json"));
+        Require((await AnalyzeAsync(jsonOnly, aliasOnly).ConfigureAwait(false)).IsEmpty,
+            "A JSON-only alias must not change which buffers are eligible for automatic Native selection.");
+
+        var vendorFile = opened.WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path,
+            itemGroup: "VendorAnalyzerInput", migrationSidecar: "TypedXamlMigrationPage")));
+        Require((await AnalyzeAsync(vendorFile, brokenText).ConfigureAwait(false))
+            .Any(diagnostic => diagnostic.Diagnostic.Id == "TX0215"),
+            "An existing user analyzer file should receive live diagnostics via its separate migration metadata.");
+
+        var repaired = SourceText.From(brokenText.ToString().Replace("Path=Naem", "Path=Name"));
+        Require((await AnalyzeAsync(opened, repaired).ConfigureAwait(false)).IsEmpty,
+            "An unsaved repair should clear the new diagnostic.");
+
+        const string ordinaryWithNoMarker = """
+            <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="QuickFixFixture.View" xmlns:local="clr-namespace:QuickFixFixture">
+                <ContentControl>
+                    <ContentControl.ContentTemplate>
+                        <DataTemplate DataType="{x:Type local:ViewModel}">
+                            <TextBlock Text="{Binding Naem}" />
+                        </DataTemplate>
+                    </ContentControl.ContentTemplate>
+                </ContentControl>
+            </UserControl>
+            """;
+        var ordinary = SourceText.From(ordinaryWithNoMarker);
+        var automatic = opened.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage", automaticSelection: true, validateBindings: true)));
+        Require((await AnalyzeAsync(automatic, ordinary).ConfigureAwait(false)).IsEmpty,
+            "Removing the last automatic selection marker should clear typed diagnostics.");
+
+        var explicitSelection = opened.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage", validateBindings: true)));
+        Require((await AnalyzeAsync(explicitSelection, ordinary).ConfigureAwait(false))
+            .Any(diagnostic => diagnostic.Diagnostic.Id == "TX0210"),
+            "A page explicitly selected for compilation should still diagnose an ordinary binding.");
+        var excluded = opened.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, itemGroup: "Resource")));
+        Require((await AnalyzeAsync(excluded, brokenText).ConfigureAwait(false)).IsEmpty,
+            "An XAML buffer outside the project selection must not become a typed view.");
+
+        var dictionary = SourceText.From("""
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                                xmlns:tx="urn:typed-xaml">
+                <SolidColorBrush x:Key="Accent" Color="Coral" />
+                <TextBlock x:Key="Sample" FontSize="{tx:Resource Accent}" />
+            </ResourceDictionary>
+            """);
+        var stockDictionary = opened.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, itemGroup: "TypedXamlMigrationResourceDictionary")));
+        var dictionaryErrors = await AnalyzeAsync(stockDictionary, dictionary).ConfigureAwait(false);
+        Require(dictionaryErrors.Length == 1 && dictionaryErrors[0].Diagnostic.Id == "TX0227" &&
+            dictionary.ToString(dictionaryErrors[0].Diagnostic.Location.SourceSpan) == "Accent",
+            "A classless dictionary with its first unsaved marker should use Native dictionary diagnostics.");
+
+        Task<ImmutableArray<XamlEditorDiagnostic>> AnalyzeAsync(Solution state, SourceText text) =>
+            XamlEditorDiagnostics.AnalyzeAsync(state.WithAdditionalDocumentText(xamlId, text).Projects.ToArray(),
+                new[] { projectPath }, path, text, CancellationToken.None);
     }
 
     private static async Task VerifyFrameworkAgreementAsync(Solution singleTarget, ProjectId firstProjectId,
@@ -335,11 +421,14 @@ internal static class Program
 
     private static string CreateConfig(string path, bool enabled = true, string backend = "Native",
         string itemGroup = "TypedXamlMigrationPage", bool designTime = true, string targetFramework = "net48",
-        string targetFrameworks = "") =>
+        string targetFrameworks = "", bool automaticSelection = false, bool validateBindings = false, string projectAliases = "",
+        string migrationSidecar = "") =>
         $"""
         is_global = true
         build_property.TypedXamlEnabled = {enabled}
         build_property.DesignTimeBuild = {designTime}
+        build_property.TypedXamlValidateBindings = {validateBindings}
+        build_property._TypedXamlCompilerXmlnsPrefixes = {projectAliases}
         build_property.SkipCompilerExecution = true
         build_property.TypedXamlBackend = {backend}
         build_property.TypedXamlDesignTimeTargetFramework = {targetFramework}
@@ -347,7 +436,10 @@ internal static class Program
 
         [{path.Replace('\\', '/')}]
         build_metadata.AdditionalFiles.SourceItemGroup = {itemGroup}
+        build_metadata.AdditionalFiles.TypedXamlAutomaticSelection = {automaticSelection}
         build_metadata.AdditionalFiles.TargetPath = Editor.xaml
+        build_metadata._TypedXamlMigrationContext.SourceItemGroup = {migrationSidecar}
+        build_metadata._TypedXamlMigrationContext.TargetPath = Editor.xaml
         """;
 
     private sealed class FaultedAnalyzerReference : AnalyzerReference

@@ -105,7 +105,8 @@ internal static class WpfNativeDesignTimeSupport
 
     internal static IEnumerable<DesignTimeInput> GetInputs(
         ImmutableArray<AdditionalText> files, AnalyzerConfigOptionsProvider provider, CancellationToken cancellationToken,
-        Action<AdditionalText, Diagnostic> reportFailure, bool reportReadFailures = true, bool includeResourceContext = false)
+        Action<AdditionalText, Diagnostic> reportFailure, bool reportReadFailures = true, bool includeResourceContext = false,
+        WpfNativeXamlDiscovery? discovery = null)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files.OrderBy(file => file.Path, StringComparer.Ordinal))
@@ -122,10 +123,29 @@ internal static class WpfNativeDesignTimeSupport
                 var application = string.Equals(group, "WxsgNativeApplicationDefinition", StringComparison.OrdinalIgnoreCase);
                 var dictionary = string.Equals(group, "WxsgNativeResourceDictionary", StringComparison.OrdinalIgnoreCase);
                 var selected = application || dictionary || string.Equals(group, "WxsgNativePage", StringComparison.OrdinalIgnoreCase);
-                string? target;
-                if (selected)
+                var useMigrationSidecar = false;
+                if (discovery is not null && !selected &&
+                    metadata.TryGetValue("build_metadata._TypedXamlMigrationContext.SourceItemGroup", out var migrationGroup) && !string.IsNullOrWhiteSpace(migrationGroup))
                 {
-                    metadata.TryGetValue("build_metadata.AdditionalFiles.TargetPath", out target);
+                    group = migrationGroup;
+                    useMigrationSidecar = true;
+                }
+                var migrationApplication = discovery is not null &&
+                    string.Equals(group, "TypedXamlMigrationApplicationDefinition", StringComparison.OrdinalIgnoreCase);
+                var migration = migrationApplication || discovery is not null &&
+                    (string.Equals(group, "TypedXamlMigrationPage", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(group, "TypedXamlMigrationResourceDictionary", StringComparison.OrdinalIgnoreCase));
+                var automatic = migration || discovery is not null && selected &&
+                    metadata.TryGetValue("build_metadata.AdditionalFiles.TypedXamlAutomaticSelection", out var automaticSelection) &&
+                    bool.TryParse(automaticSelection, out var runDiscovery) && runDiscovery;
+                application |= migrationApplication;
+                string? target;
+                if (selected || migration)
+                {
+                    var key = useMigrationSidecar
+                        ? "build_metadata._TypedXamlMigrationContext.TargetPath"
+                        : "build_metadata.AdditionalFiles.TargetPath";
+                    metadata.TryGetValue(key, out target);
                 }
                 else
                 {
@@ -137,11 +157,27 @@ internal static class WpfNativeDesignTimeSupport
 
                 if (!seen.Add(path.Replace('\\', '/'))) continue;
                 var text = ReadXamlText(file, cancellationToken,
-                    reportReadFailures && !contextOnly ? diagnostic => reportFailure(file, diagnostic) : null);
+                    reportReadFailures && !contextOnly && selected ? diagnostic => reportFailure(file, diagnostic) : null);
                 if (text is null) continue;
+
+                var source = text.ToString();
+                // Selection for executable builds and editor declarations still follows the saved file.
+                // Recheck only diagnostics against the live buffer so the first or last marker takes effect immediately.
+                if (automatic)
+                {
+                    if (discovery!.IsAutomaticCandidate(source, application, out var isResourceDictionary, out var hasClass))
+                    {
+                        dictionary = isResourceDictionary && !hasClass;
+                    }
+                    else
+                    {
+                        if (!application && !isResourceDictionary) continue;
+                        contextOnly = true;
+                    }
+                }
                 input = new DesignTimeInput(file, text, new XamlFileInput(path,
                     string.IsNullOrWhiteSpace(target) ? Path.GetFileName(path) : target!,
-                    application ? "ApplicationDefinition" : "Page", text.ToString()), dictionary, contextOnly);
+                    application ? "ApplicationDefinition" : "Page", source), dictionary, contextOnly);
             }
             catch (Exception error) when (WpfCompilerCallback.IsRecoverable(error))
             {

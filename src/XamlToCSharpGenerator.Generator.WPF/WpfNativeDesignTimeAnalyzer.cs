@@ -96,11 +96,15 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         var settings = profile.BuildParserSettings(compilation, options);
         var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
             settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
+        // Design-time discovery follows the project property used by MSBuild.
+        // The actual parser above still receives the merged compiler settings.
+        new WpfAnalyzerConfigOptions(provider.GlobalOptions)
+            .TryGetValue("build_property.AvaloniaSourceGenGlobalXmlnsPrefixes", out var projectAliases);
         var files = new ConditionalWeakTable<AdditionalText, FileSnapshot>();
         var documents = new Dictionary<string, XamlDocumentModel>(StringComparer.OrdinalIgnoreCase);
         foreach (var input in WpfNativeDesignTimeSupport.GetInputs(analyzerOptions.AdditionalFiles, provider,
                      cancellationToken, (file, diagnostic) => files.GetValue(file, _ => new FileSnapshot(null, diagnostic)),
-                     includeResourceContext: true))
+                     includeResourceContext: true, discovery: new WpfNativeXamlDiscovery(projectAliases)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!input.ContextOnly)

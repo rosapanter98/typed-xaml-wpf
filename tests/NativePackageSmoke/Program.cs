@@ -24,6 +24,10 @@ internal static partial class Program
     {
         try
         {
+#if NATIVE_PACKAGE_ROADMAP_PROBE
+            if (args is ["--focus-private", string desktop, string receipt])
+                return RunPrivateFocus(desktop, receipt);
+#endif
             if (args.Length == 1 && args[0] == "--background-notifications")
             {
                 RunBackgroundNotifications();

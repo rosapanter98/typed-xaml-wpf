@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native `tx:Focus.When` requests keyboard focus once when a checked
+  Boolean becomes true and its control is ready in the active window.
+
 - Native `tx:Call` can connect a stock `KeyBinding.Command` to a checked
   view-model method. It supports a Boolean guard and blocks repeat
   execution while an async method is running.

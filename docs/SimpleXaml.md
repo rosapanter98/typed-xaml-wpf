@@ -950,6 +950,23 @@ matching and input routing. Use the view-model arguments in the call;
 the shortcut has no event `sender` or `args`, `CommandParameter`, or
 `CommandTarget`.
 
+### Focus a control when editing starts
+
+~~~xml
+<TextBox Text="{tx:Bind SearchQuery}"
+         tx:Focus.When="{tx:Bind IsEditing}" />
+~~~
+
+Use a readable Boolean property on the notifying data context of a
+class-backed Native view. An initially true value or a change to true
+requests keyboard focus once. The request waits until the control is
+loaded, visible, enabled, and focusable in its active WPF window.
+
+Set the property to false to cancel a pending request. After WPF attempts
+focus, set it to false and back to true to request again. Raise
+`PropertyChanged` when the Boolean changes. `tx:Focus.When` is the
+editor-facing spelling, and `tx:FocusWhen` is a Native build alias.
+
 ### Check a command parameter
 
 ~~~xml

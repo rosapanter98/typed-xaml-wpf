@@ -35,7 +35,7 @@
     <Page Include="RoadmapMatches.xaml" TypedXamlCompile="true" />
   </ItemGroup>
   <ItemGroup Condition="'$(NativePackageIncludeRoadmap)' != 'true'">
-    <Compile Remove="RoadmapView.xaml.cs;RoadmapTemplateProbe.cs;RoadmapTriggerProbe.cs;RoadmapMatchProbe.cs;RoadmapShortcutProbe.cs" />
+    <Compile Remove="RoadmapView.xaml.cs;RoadmapTemplateProbe.cs;RoadmapTriggerProbe.cs;RoadmapMatchProbe.cs;RoadmapShortcutProbe.cs;RoadmapFocusProbe.cs" />
   </ItemGroup>
   <Target Name="RequireWxsgPackageVersion" BeforeTargets="CollectPackageReferences;PrepareForBuild">
     <Error Condition="'$(WxsgPackageVersion)' == ''"

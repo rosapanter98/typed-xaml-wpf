@@ -109,6 +109,7 @@ internal static partial class Program
         RunDeclarativeTriggers(view);
         RunTypedStateMatches(view);
         RunTypedShortcuts(view);
+        RunTypedFocus(view);
 
         void VerifyOwningControl()
         {

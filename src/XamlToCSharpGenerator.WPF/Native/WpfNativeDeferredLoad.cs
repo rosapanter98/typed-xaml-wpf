@@ -22,7 +22,6 @@ internal sealed class WpfNativeDeferredLoad
     private const string GuardRequirement = "tx:ContentControl.Load requires a direct tx:Bind to one public Boolean property on a typed, notifying DataContext.";
     private static readonly XNamespace Wpf = WpfXmlNamespaces.Presentation;
     private static readonly XNamespace Xaml = WpfXmlNamespaces.Xaml;
-    private static readonly MarkupExpressionParser Parser = new();
     private readonly Dictionary<(int Line, int Column), Load> pending = new();
     private readonly List<Load> admitted = new();
     private readonly BindingContext context;
@@ -101,7 +100,7 @@ internal sealed class WpfNativeDeferredLoad
         }
 
         var value = load.Directive.Value.Trim();
-        if (!TryReadGuard(value, scope, out var compiledMarkup))
+        if (!WpfNativeBooleanGuard.TryRead(value, scope, out var compiledMarkup))
         {
             Report(load.Directive, GuardRequirement);
             return null;
@@ -153,28 +152,6 @@ internal sealed class WpfNativeDeferredLoad
 
         static XElement VisibilitySetter(string value) =>
             new(Wpf + "Setter", new XAttribute("Property", "Visibility"), new XAttribute("Value", value));
-    }
-
-    private static bool TryReadGuard(string value, BindingContext scope, out string compiledMarkup)
-    {
-        compiledMarkup = string.Empty;
-        if (scope.DataType is not { } model || !scope.CompiledBindingsAllowed ||
-            !WpfCompiledBinding.IsReadSource(model, requiresNotifications: true, explicitSource: false) ||
-            !WpfCompiledBinding.IsDirectMarker(value, scope) ||
-            !Parser.TryParseMarkupExtension(value, out var markup) || markup.Arguments.Length != 1 ||
-            markup.Arguments[0] is { IsNamed: true, Name: not "Path" })
-            return false;
-
-        var argument = markup.Arguments[0];
-        var path = XamlQuotedValueSemantics.TrimAndUnquote(argument.RawValue ?? argument.Value).Trim();
-        if (!WpfCompiledBinding.TryParsePath(path, out var names) || names.Length != 1 ||
-            TypeMemberFinder.FindProperty(model, names[0]) is not { Type.SpecialType: SpecialType.System_Boolean } property ||
-            !WpfCompiledBinding.IsSupportedPathProperty(property, allowSetterOnly: false))
-            return false;
-
-        // The generated trigger observes the guard even on a TwoWay or OneTime page.
-        compiledMarkup = "{" + markup.Name + " " + path + ", Mode=OneWay}";
-        return true;
     }
 
     private static bool HasDirectText(XElement element) =>

@@ -69,5 +69,11 @@
         <KeyBinding Key="F7" Command="{Binding RecordCommand}" />
       </Border.InputBindings>
     </Border>
+    <StackPanel x:Name="FocusSection" tx:Scope.DataType="local:RoadmapFocusModel">
+      <TextBox x:Name="StockFocusEditor" Tag="{Binding IsEditing}" />
+      <TextBox x:Name="TypedFocusEditor" Focusable="True" tx:Focus.When="{tx:Bind IsEditing}" />
+      <TextBox x:Name="AliasFocusEditor" IsEnabled="False" Visibility="Collapsed"
+               tx:FocusWhen="{tx:Bind IsAliasEditing}" />
+    </StackPanel>
   </StackPanel>
 </UserControl>

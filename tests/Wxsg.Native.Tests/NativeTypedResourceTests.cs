@@ -1940,6 +1940,72 @@ public sealed class NativeTypedResourceTests
         Assert.Contains(dark.FilePath, diagnostic.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Resource_key_audit_checks_both_sourced_layers_against_appended_merges(bool forwardedSource)
+    {
+        var source = forwardedSource ? "Forwarded.xaml" : "Base.xaml";
+        var app = App($$"""
+            <ResourceDictionary Source="../Themes/{{source}}">
+              <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="../Themes/Overrides.xaml" />
+              </ResourceDictionary.MergedDictionaries>
+            </ResourceDictionary>
+            """);
+        var foundation = Dictionary("Themes/Base.xaml", """
+            <ResourceDictionary.MergedDictionaries>
+              <ResourceDictionary Source="Fallback.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <SolidColorBrush x:Key="PrimaryAccent" Color="Gold" />
+            """);
+        var fallback = Dictionary("Themes/Fallback.xaml", """
+            <SolidColorBrush x:Key="MergedAccent" Color="SteelBlue" />
+            """);
+        var overrides = Dictionary("Themes/Overrides.xaml", """
+            <SolidColorBrush x:Key="PrimaryAccent" Color="Purple" />
+            <SolidColorBrush x:Key="MergedAccent" Color="Coral" />
+            """);
+        var forwarded = Dictionary("Themes/Forwarded.xaml", "");
+        forwarded = forwarded with
+        {
+            Text = forwarded.Text.Replace("<ResourceDictionary ", "<ResourceDictionary Source=\"Base.xaml\" ",
+                StringComparison.Ordinal)
+        };
+
+        var warnings = AuditKeys([app, foundation, fallback, overrides, forwarded]);
+        Assert.Equal(2, warnings.Length);
+        Assert.All(warnings, warning =>
+        {
+            Assert.Equal("TX0231", warning.Id);
+            Assert.False(warning.IsError);
+            Assert.Equal(app.FilePath, warning.FilePath);
+        });
+        var primary = Assert.Single(warnings, warning => warning.Message.Contains("'PrimaryAccent'", StringComparison.Ordinal));
+        Assert.Contains(foundation.FilePath, primary.Message, StringComparison.Ordinal);
+        Assert.Contains(overrides.FilePath, primary.Message, StringComparison.Ordinal);
+        Assert.Contains("Local entries take precedence", primary.Message, StringComparison.Ordinal);
+        var merged = Assert.Single(warnings, warning => warning.Message.Contains("'MergedAccent'", StringComparison.Ordinal));
+        Assert.Contains(fallback.FilePath, merged.Message, StringComparison.Ordinal);
+        Assert.Contains(overrides.FilePath, merged.Message, StringComparison.Ordinal);
+        Assert.Contains("reverse order", merged.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Resource_key_audit_does_not_duplicate_a_sourced_primary_loaded_again_as_a_merge()
+    {
+        var app = App("""
+            <ResourceDictionary Source="../Themes/Base.xaml">
+              <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="../Themes/Base.xaml" />
+              </ResourceDictionary.MergedDictionaries>
+            </ResourceDictionary>
+            """);
+        var foundation = Dictionary("Themes/Base.xaml", """<SolidColorBrush x:Key="Accent" Color="Gold" />""");
+
+        Assert.Empty(AuditKeys([app, foundation]));
+    }
+
     [Fact]
     public void Resource_key_audit_finds_an_overlap_with_a_referenced_dictionaries_relative_source()
     {

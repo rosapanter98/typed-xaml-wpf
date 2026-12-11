@@ -211,7 +211,10 @@ the property names along that path. This advisory is part of
 
 Two available dictionaries contribute distinct declarations of the same string
 key to one merge. The message identifies both declarations. Check that
-the higher-priority declaration is the intended override.
+the higher-priority declaration is the intended override. When a dictionary
+loads a `Source` and appends `MergedDictionaries`, keys defined directly in
+the source win first, followed by appended merges and then the source's own
+merges.
 
 ### TX0232
 

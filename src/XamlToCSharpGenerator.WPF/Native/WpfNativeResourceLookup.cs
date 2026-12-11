@@ -627,7 +627,7 @@ internal sealed partial class WpfNativeResourceLookup
             if (local.State != LookupState.Missing) return local;
         }
 
-        if (!TryGetDictionaryLinks(dictionary, out var merges, out var source, allowAppendedMerges: true))
+        if (!TryGetDictionaryLinks(dictionary, out var merges, out var source))
             return Lookup.Unknown;
         if (source is null)
             return part == DictionaryPart.Primary ? Lookup.Missing :
@@ -694,7 +694,7 @@ internal sealed partial class WpfNativeResourceLookup
     }
 
     private bool TryGetDictionaryLinks(XamlObjectNode dictionary, out ImmutableArray<XamlObjectNode> merged,
-        out string? source, bool allowAppendedMerges = false)
+        out string? source)
     {
         merged = ImmutableArray<XamlObjectNode>.Empty;
         source = null;
@@ -706,7 +706,7 @@ internal sealed partial class WpfNativeResourceLookup
         var sourceElements = dictionary.PropertyElements.Where(value => IsDictionaryProperty(dictionary, type,
             value.PropertyName, value.XmlNamespace, value.XmlNamespaces, "Source")).ToArray();
         if (merges.Length > 1 || sources.Length + sourceElements.Length > 1 ||
-            merges.Length != 0 && (sourceElements.Length != 0 || sources.Length != 0 && !allowAppendedMerges))
+            merges.Length != 0 && sourceElements.Length != 0)
             return false;
         if (merges.Length == 1)
         {

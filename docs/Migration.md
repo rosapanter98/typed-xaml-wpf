@@ -80,7 +80,7 @@ the build. The check uses projects and frameworks evaluated from the requested
 entry point with the SDK's default build configuration.
 
 Run the migration while the project still builds as stock WPF. After applying,
-reference the 0.2 development package and follow the [development setup](NativeDevelopment.md#try-the-02-development-build).
+install `TypedXaml.Wpf` and follow the [0.2 setup guide](NativeDevelopment.md#set-up-typed-xaml-02).
 The tool edits XAML files under the project or solution directory.
 
 ## Convert a binding from Visual Studio

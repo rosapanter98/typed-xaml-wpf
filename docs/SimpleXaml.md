@@ -1,6 +1,6 @@
 # WPF before and after
 
-The [0.2 setup guide](NativeDevelopment.md#try-the-02-development-build) covers installation and project settings. These examples use
+The [0.2 setup guide](NativeDevelopment.md#set-up-typed-xaml-02) covers installation and project settings. These examples use
 `xmlns:tx="urn:typed-xaml"` and declare a source type where Native needs a typed scope.
 
 ## Check the same binding at build time
@@ -68,8 +68,7 @@ view, you can put the rule there instead.
 
 Quote the expression in `Code` and escape C# double quotes as `&quot;` in the XML
 attribute. Simple patterns such as `ItemCount is > 0` and `Child is { }` work on values the
-compiler can observe. The [development build](#match-properties-in-an-expression)
-also observes readable members in property patterns. Keep a named view-model
+compiler can observe. [Property patterns](#match-properties-in-an-expression) can also observe readable members. Keep a named view-model
 property when the rule is shared or reads better there.
 
 The stock Visual Studio XAML editor accepts the fully quoted `tx:Expression`
@@ -290,9 +289,9 @@ from the control named `Editor`.
   layout edits can apply through XAML Hot Reload. See the
   [editor and Hot Reload matrix](NativeDevelopment.md#editor-and-hot-reload-coverage).
 
-## Use the development build
+## Native XAML features
 
-Use `xmlns:tx="urn:typed-xaml"` with the [0.2 development package](NativeDevelopment.md#try-the-02-development-build).
+Use `xmlns:tx="urn:typed-xaml"` with the [0.2 package](NativeDevelopment.md#set-up-typed-xaml-02).
 The following features use Native preparation.
 
 ### Shorten Grid layout
@@ -702,5 +701,5 @@ For a built-in target with a known TwoWay default, a read-only data-context path
 [TX0215](Diagnostics.md#tx0215) at build time. Set `Mode=OneWay` when the control
 should display a get-only property. Read-only sinks
 such as trigger conditions and backends without `Mode=Default` support keep a
-one-way default. See the [0.2 upgrade notes](NativeDevelopment.md#try-the-02-development-build)
+one-way default. See the [0.2 upgrade notes](NativeDevelopment.md#set-up-typed-xaml-02)
 for preserving direction when updating a 0.1 view.

@@ -57,6 +57,7 @@ $temp = Join-Path $OutputRoot 'tmp'
 $cliHome = Join-Path $OutputRoot 'dotnet-home'
 New-Item -ItemType Directory -Path $feed,$packages,$temp,$cliHome | Out-Null
 $archive = Join-Path $feed "$packageId.$PackageVersion.nupkg"
+$symbols = Join-Path $feed "$packageId.$PackageVersion.snupkg"
 $repoConfig = Join-Path $repo 'NuGet.Config'
 $common = @("-p:WxsgPackageId=$packageId", "-p:RestorePackagesPath=$packages",
     '-p:UseSharedCompilation=false', '-nr:false',
@@ -115,6 +116,19 @@ function Test-PortableCompilerArchive([string]$Path) {
         [pscustomobject]@{ Path = $portable; Files = $files.Count; AnyCpuDlls = $anyCpuDlls }
     } finally { $zip.Dispose() }
 }
+function Assert-BranchlessPackageManifest([string]$Path) {
+    $zip = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        $entry = $zip.GetEntry("$packageId.nuspec")
+        if ($null -eq $entry) { throw "Missing package manifest in $Path." }
+        $reader = [IO.StreamReader]::new($entry.Open())
+        try { [xml]$spec = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        $repository = $spec.package.metadata.repository
+        if ($null -eq $repository -or $repository.HasAttribute('branch')) {
+            throw "The deterministic package must record repository information without a branch: $Path"
+        }
+    } finally { $zip.Dispose() }
+}
 function Run-DotNet([string]$Step, [string[]]$Arguments) {
     Write-Host $Step
     $log = Join-Path $OutputRoot ($Step + '.log')
@@ -153,16 +167,24 @@ try {
         Copy-Item -LiteralPath $ExistingPackage -Destination $archive
     } else {
         $normalizeDebugPaths = Join-Path $PSScriptRoot 'NormalizeReleaseDebugPaths.targets'
+        $releasePackOptions = @()
+        if ($env:DeterministicTimestamp) {
+            # Keep the project's explicit public URL, but do not infer a branch from the checkout's HEAD.
+            $releasePackOptions += '-p:PublishRepositoryUrl=false'
+        }
         Run-DotNet 'pack' (@('pack', 'src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj',
             "-p:CustomAfterMicrosoftCommonTargets=$normalizeDebugPaths",
             '-c', 'Release', '--artifacts-path', (Join-Path $OutputRoot 'pack'), '-o', $feed,
-            "-p:Version=$PackageVersion", "-p:PackageVersion=$PackageVersion", "-p:RestoreConfigFile=$repoConfig") + $common)
+            "-p:Version=$PackageVersion", "-p:PackageVersion=$PackageVersion", "-p:RestoreConfigFile=$repoConfig") + $common + $releasePackOptions)
+        if ($env:DeterministicTimestamp) {
+            Assert-BranchlessPackageManifest $archive
+            Assert-BranchlessPackageManifest $symbols
+        }
     }
     if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'The requested local package was not produced.' }
     $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
     $portableCompilerPayload = Test-PortableCompilerArchive $archive
     if ($PackOnly) {
-        $symbols = Join-Path $feed "$packageId.$PackageVersion.snupkg"
         if (-not (Test-Path -LiteralPath $symbols -PathType Leaf)) { throw 'The requested local symbol archive was not produced.' }
         $receipt = Join-Path $OutputRoot 'result.json'
         [pscustomobject]@{

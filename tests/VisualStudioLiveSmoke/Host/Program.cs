@@ -263,7 +263,7 @@ internal static partial class Program
             RequireOwned(worker.Handle, job);
 
             started = Native.Start(inputs.Devenv, Path.GetDirectoryName(inputs.Solution)!, inputs.Suffix, false, 0,
-                inputs.Solution, "/RootSuffix", inputs.Suffix, "/NoSplash", "/Log", activityLog);
+                inputs.Solution, "/RootSuffix", inputs.Suffix, "/ResetSettings", "General", "/NoSplash", "/Log", activityLog);
             RequireOwned(started.Process, job);
             if (!inputs.Designer)
             {

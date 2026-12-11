@@ -25,16 +25,16 @@ Set-Location samples/EquipmentCheckout
 dotnet run
 ~~~
 
-The demo restores the published `TypedXaml.Wpf` package from NuGet. A plain
+The demo defaults to the published `TypedXaml.Wpf` 0.2.0 package. A plain
 clone and the .NET 11 SDK are enough to run it.
 
 The app seeds a local SQLite database on first run at
 `%LOCALAPPDATA%\TypedXaml\EquipmentCheckout\checkout.sqlite`.
 Run `dotnet run -- --stock` to open the stock editor against the same records.
 
-Windows CI runs the published demo against fresh SQLite. Candidate verification
-also runs the library's extended binding probes. Both check the built app
-for Typed XAML tooling DLLs. [Package smoke script](../../eng/Test-EquipmentCheckoutPackage.ps1)
+Windows CI runs the checkout workflow and extended binding probes against
+fresh SQLite using both the published and candidate packages. It checks the
+built app for Typed XAML tooling DLLs. [Package smoke script](../../eng/Test-EquipmentCheckoutPackage.ps1)
 
 ## Try a local library build
 
@@ -43,11 +43,12 @@ Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The reposi
 ~~~powershell
 git submodule update --init
 $version = '0.2.0-dev'
-dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o artifacts/local-packages -p:Version=$version -p:PackageVersion=$version
+$feed = Join-Path (Get-Location).Path 'artifacts/local-packages'
+dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o $feed -p:Version=$version -p:PackageVersion=$version
 $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'
 
 Set-Location samples/EquipmentCheckout
-dotnet restore --packages $packages -p:CheckoutPackageVersion=$version
+dotnet restore --packages $packages -p:CheckoutPackageVersion=$version "-p:CheckoutLocalFeed=$feed"
 dotnet build --no-restore -p:CheckoutPackageVersion=$version
 dotnet run --no-build -- --verify-grid
 ~~~

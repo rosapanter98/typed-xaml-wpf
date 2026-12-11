@@ -446,11 +446,18 @@ internal static class Program
             var (prepared, namespaceOnly, preparationError) = preparedPages is null ? PreparePage(input) : preparedPages[index];
             preparationError?.Throw();
             var result = prepared!;
+            SourceText? authoredText = null;
             foreach (var diagnostic in result.Diagnostics)
             {
                 var error = diagnostic.IsError || WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id)?.DefaultSeverity == DiagnosticSeverity.Error;
+                LinePositionSpan? range = null;
+                if (error && result.DiagnosticSpans.TryGetValue(diagnostic, out var span))
+                {
+                    authoredText ??= SourceText.From(input.Input.Text);
+                    range = authoredText.Lines.GetLinePositionSpan(span);
+                }
                 Write(diagnostic.FilePath, diagnostic.Line, diagnostic.Column, error ? "error" : "warning",
-                    WpfDiagnosticCatalog.MapDiagnosticId(diagnostic.Id), diagnostic.Message);
+                    WpfDiagnosticCatalog.MapDiagnosticId(diagnostic.Id), diagnostic.Message, range);
             }
             if (result.Success && validationParser is not null)
             {
@@ -646,9 +653,14 @@ internal static class Program
         return failed;
     }
 
-    private static void Write(string path, int line, int column, string severity, string code, string message) =>
-        Console.Error.WriteLine(path + "(" + Math.Max(1, line) + "," + Math.Max(1, column) + "): " + severity + " " + code + ": " +
-            message.Replace('\r', ' ').Replace('\n', ' '));
+    private static void Write(string path, int line, int column, string severity, string code, string message,
+        LinePositionSpan? range = null)
+    {
+        var location = range is { } span
+            ? FormattableString.Invariant($"{span.Start.Line + 1},{span.Start.Character + 1},{span.End.Line + 1},{span.End.Character + 1}")
+            : FormattableString.Invariant($"{Math.Max(1, line)},{Math.Max(1, column)}");
+        Console.Error.WriteLine($"{path}({location}): {severity} {code}: " + message.Replace('\r', ' ').Replace('\n', ' '));
+    }
 
     private static string Relative(string path)
     {

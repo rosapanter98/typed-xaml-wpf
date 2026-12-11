@@ -139,6 +139,22 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         const string stockMember = "StockName";
         const string stockTypo = "StcokName";
         const string stock = "Text=\"{Binding " + stockMember + "}\"";
+        const string quotedExpression = "Text='{tx:Expression Code=\"Name.Length > 0 ? \\\"Ready\\\" : \\\"Empty\\\"\"}'";
+        const string originalCondition = "Name.Length > 0";
+        const string invalidCondition = "Nmae != null";
+        var expressionOffset = AttributeStart(quotedExpression) + quotedExpression.IndexOf(originalCondition, StringComparison.Ordinal);
+        try
+        {
+            Replace(buffer, expressionOffset, originalCondition, invalidCondition);
+            await WaitForDiagnosticAsync("QuotedExpression", "TX0201", "EC_ERROR", PredefinedErrorTypeNames.OtherError,
+                expressionOffset, "Nmae", "Did you mean 'Name'?");
+            Capture(run, "after-unsaved-expression-typo", view);
+        }
+        finally
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            RestoreTypo(expressionOffset, invalidCondition, originalCondition);
+        }
         var stockOffset = AttributeStart(stock);
         var stockMemberOffset = stockOffset + stock.IndexOf(stockMember, StringComparison.Ordinal);
         const string barrier = "Tag=\"{Binding " + stockMember + "}\"";
@@ -180,7 +196,6 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     string.Equals(tag.Type, PredefinedErrorTypeNames.Warning, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("The original ordinary binding warning survived reanalysis.");
 
-            const string quotedExpression = "Text='{tx:Expression Code=\"Name.Length > 0 ? \\\"Ready\\\" : \\\"Empty\\\"\"}'";
             var expressionLine = snapshot.GetLineFromPosition(AttributeStart(quotedExpression));
             var expressionRows = table.Find(fixture, "TX0201").Where(row => row.Line == expressionLine.LineNumber).ToArray();
             var expressionTags = tags.GetTags(expressionLine.Extent).Select(tag =>

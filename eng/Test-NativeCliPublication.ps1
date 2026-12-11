@@ -2,7 +2,9 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$VerificationRoot,
-    [Parameter(Mandatory)][string]$OutputRoot
+    [Parameter(Mandatory)][string]$OutputRoot,
+    # For archived packages that reported a TX0201 point at the attribute name.
+    [switch]$LegacyExpressionPoint
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Native WPF verification requires Windows.' }
@@ -307,10 +309,25 @@ try {
     $phase = Invoke-Cli '06-invalid-expression'; $errors = Require-Error $phase 'TX0201'; $retained = Current-Publication
     $lines = $bad -split "`n"; $row = @(0..($lines.Length - 1) | Where-Object { $lines[$_].Contains('!NoSuchBusy') })
     if ($row.Count -ne 1) { throw 'Expected one invalid expression attribute.' }
-    $line = $row[0] + 1; $column = $lines[$row[0]].IndexOf('Tag="',[StringComparison]::Ordinal) + 1
-    $owner = [regex]::Escape($selected) + '\(' + $line + ',' + $column + '\):\s+error ' + (Get-TypedXamlDiagnosticCodePattern 'TX0201') + ':'
-    $phase.Evidence = [pscustomobject]@{ Errors = $errors; Before = $changed; After = $retained; OriginalPath = $selected; Line = $line; Column = $column }; Save-Receipt
-    if (-not [regex]::IsMatch([IO.File]::ReadAllText($phase.Log),$owner)) { throw 'Expression error lost the copied original XAML attribute coordinates.' }
+    $line = $row[0] + 1
+    $evidence = [ordered]@{ Errors = $errors; Before = $changed; After = $retained; OriginalPath = $selected; Line = $line }
+    if ($LegacyExpressionPoint) {
+        $column = $lines[$row[0]].IndexOf('Tag="', [StringComparison]::Ordinal) + 1
+        $evidence.Column = $column
+        $location = "$line,$column"
+    } else {
+        $column = $lines[$row[0]].IndexOf('!NoSuchBusy', [StringComparison]::Ordinal) + 2
+        $endColumn = $column + 'NoSuchBusy'.Length
+        $evidence.Column = $column
+        $evidence.EndLine = $line
+        $evidence.EndColumn = $endColumn
+        # The standalone worker emits start and end coordinates as four fields.
+        $location = "$line,$column,$line,$endColumn"
+    }
+    $owner = '^' + [regex]::Escape($selected) + "\($location\):\s+error " + (Get-TypedXamlDiagnosticCodePattern 'TX0201') + ':'
+    $phase.Evidence = [pscustomobject]$evidence
+    Save-Receipt
+    if (-not ($errors -cmatch $owner)) { throw "Missing TX0201 at the copied original XAML location ($location)." }
     Assert-Same $changed $retained 'Invalid expression changed the authoritative publication.'
     [IO.File]::WriteAllText($selected,$edited,[Text.UTF8Encoding]::new($false)); (Get-Item -LiteralPath $selected).LastWriteTimeUtc = $goodTime
 

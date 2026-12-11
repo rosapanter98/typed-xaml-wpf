@@ -6,6 +6,7 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Abstractions;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
@@ -131,7 +132,10 @@ internal static class WpfExpressionBinding
         var rewritten = rewriter.Visit(syntax)!;
         if (rewriter.Error is not null)
         {
-            Report(context, assignment, rewriter.Error);
+            var diagnostic = Report(context, assignment.Line, assignment.Column, rewriter.Error);
+            if (context.RecordExpressionMember is { } record && rewriter.MissingModelMember is { } member &&
+                FindMemberInMarkup(assignment.Value, code, member, context) is { } span)
+                record(diagnostic, assignment, span);
             expression = "new global::System.Windows.Data.Binding()";
             return true;
         }
@@ -510,9 +514,33 @@ internal static class WpfExpressionBinding
     private static void Report(BindingContext context, XamlPropertyAssignment assignment, string message)
         => Report(context, assignment.Line, assignment.Column, message);
 
-    internal static void Report(BindingContext context, int line, int column, string message)
-        => context.Diagnostics.Add(new DiagnosticInfo("TX0201", "Reactive expression: " + message,
-            context.Document.FilePath, line, column, true));
+    internal static DiagnosticInfo Report(BindingContext context, int line, int column, string message)
+    {
+        var diagnostic = new DiagnosticInfo("TX0201", "Reactive expression: " + message, context.Document.FilePath, line, column, true);
+        context.Diagnostics.Add(diagnostic);
+        return diagnostic;
+    }
+
+    private static TextSpan? FindMemberInMarkup(string value, string code, SyntaxToken member, BindingContext context)
+    {
+        // Mark the same occurrence in the markup and parse it again to prove the exact
+        // token position after quote removal, escape decoding and expression normalization.
+        var token = member.Text;
+        var rawIndex = value.IndexOf(token, StringComparison.Ordinal);
+        for (var index = code.IndexOf(token, StringComparison.Ordinal);
+             rawIndex >= 0 && index >= 0 && index < member.SpanStart;
+             index = code.IndexOf(token, index + token.Length, StringComparison.Ordinal))
+            rawIndex = value.IndexOf(token, rawIndex + token.Length, StringComparison.Ordinal);
+        if (rawIndex < 0) return null;
+
+        const string marker = "/**/";
+        var marked = value.Insert(rawIndex + token.Length, marker);
+        string markedCode;
+        if (WpfExpressionOptions.Parse(marked, context) is { Error: null } options)
+            markedCode = CSharpExpressionTextSemantics.NormalizeExpressionCode(options.Code);
+        else if (!TryGetExpressionCode(marked, context, out markedCode, out _)) return null;
+        return markedCode == code.Insert(member.Span.End, marker) ? new TextSpan(rawIndex, token.Length) : null;
+    }
 
     internal static bool IsCandidate(XamlPropertyAssignment assignment, BindingContext context) =>
         WpfExpressionOptions.IsMarker(assignment.Value, context) ||
@@ -574,6 +602,7 @@ internal static class WpfExpressionBinding
         public bool HasKnownValues => knownValueProviders is not null;
         public bool UsesKnownValueProvider(string provider) => knownValueProviders?.Contains(provider) == true;
         public string? Error { get; private set; }
+        public SyntaxToken? MissingModelMember { get; private set; }
 
         public override SyntaxNode? Visit(SyntaxNode? node)
         {
@@ -828,6 +857,20 @@ internal static class WpfExpressionBinding
                 { IsStatic: false, IsIndexer: false, GetMethod.DeclaredAccessibility: Accessibility.Public } property
                 ? property : null;
 
+        private string? SuggestReadableProperty(string name)
+        {
+            if (compilation.SyntaxTrees.FirstOrDefault() is not { } tree) return null;
+            var spelling = new WpfPropertySpelling(name);
+            var model = compilation.GetSemanticModel(tree);
+            foreach (var candidate in model.LookupSymbols(0, dataType).OfType<IPropertySymbol>())
+            {
+                if (candidate.CanBeReferencedByName && WpfCompiledBinding.IsSupportedPathProperty(candidate, allowSetterOnly: false))
+                    spelling.Consider(candidate.Name);
+            }
+            if (spelling.IsAmbiguous || spelling.Best is not { } best) return null;
+            return SyntaxFacts.GetKeywordKind(best) == SyntaxKind.None ? best : "@" + best;
+        }
+
         private SyntaxNode ReadElement(IdentifierNameSyntax node, ElementInput input)
         {
             elements ??= new List<ElementInput>();
@@ -860,7 +903,16 @@ internal static class WpfExpressionBinding
                 Error ??= error;
                 return node;
             }
-            Error ??= "'" + name + "' is not a public readable property on " + dataType.Name + ".";
+            if (Error is null)
+            {
+                Error = "'" + name + "' is not a public readable property on " + dataType.Name + ".";
+                if (context.RecordExpressionMember is not null)
+                {
+                    MissingModelMember = node.Identifier;
+                    if (SuggestReadableProperty(name) is { } suggestion)
+                        Error += " Did you mean '" + suggestion + "'?";
+                }
+            }
             return node;
         }
     }

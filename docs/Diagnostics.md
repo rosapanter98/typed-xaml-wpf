@@ -73,7 +73,7 @@ A runtime name could not be used. Check the reported name, its syntax, and other
 
 ### TX0201
 
-Typed XAML could not compile a reactive expression. Check the syntax, source members, and supported operations. See [display expressions](SimpleXaml.md#put-small-display-expressions-in-xaml).
+Typed XAML could not compile a reactive expression. Check its syntax and the properties on the declared model. In development builds, a misspelled model property such as `ItemCoutn` in `ItemCoutn > 0` is underlined when the compiler can locate it in the original XAML. The diagnostic suggests `ItemCount` if it is the only close match among readable properties. See [display expressions](SimpleXaml.md#put-small-display-expressions-in-xaml).
 
 ### TX0202
 

@@ -71,7 +71,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     private const string SnapshotItems = "/NativeCompilation/Sources/Item | /NativeCompilation/Pages/Item | " +
         "/NativeCompilation/ContextPages/Item | /NativeCompilation/AdditionalFiles/Item | /NativeCompilation/AnalyzerConfigs/Item";
     private static readonly Regex DiagnosticLine = new(
-        @"^(.*)\((\d+),(\d+)\): (error|warning) ([^:]+): (.*)$", RegexOptions.CultureInvariant);
+        @"^(?<file>.*)\((?<line>\d+),(?<column>\d+)(?:,(?<endLine>\d+),(?<endColumn>\d+))?\): (?<severity>error|warning) (?<code>[^:]+): (?<message>.*)$", RegexOptions.CultureInvariant);
 
     public override bool Execute()
     {
@@ -475,20 +475,26 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     private bool TryLogDiagnostic(string line, List<BuildWarningEventArgs> warnings)
     {
         var match = DiagnosticLine.Match(line);
-        if (!match.Success || !int.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var row) ||
-            !int.TryParse(match.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var column))
+        var endLine = 0;
+        var endColumn = 0;
+        if (!match.Success || !TryParseCoordinate("line", out var row) || !TryParseCoordinate("column", out var column) ||
+            match.Groups["endLine"].Success && (match.Groups["severity"].Value != "error" ||
+                !TryParseCoordinate("endLine", out endLine) || !TryParseCoordinate("endColumn", out endColumn)))
             return false;
-        var file = match.Groups[1].Value;
-        var code = match.Groups[5].Value;
-        var message = match.Groups[6].Value;
-        if (match.Groups[4].Value == "error")
-            Log.LogError(null, code, null, file, row, column, 0, 0, "{0}", message);
+        var file = match.Groups["file"].Value;
+        var code = match.Groups["code"].Value;
+        var message = match.Groups["message"].Value;
+        if (match.Groups["severity"].Value == "error")
+            Log.LogError(null, code, null, file, row, column, endLine, endColumn, "{0}", message);
         else
         {
             warnings.Add(new BuildWarningEventArgs(null, code, file, row, column, 0, 0, message, null, null));
             LogPreparationWarning(code, file, row, column, message);
         }
         return true;
+
+        bool TryParseCoordinate(string group, out int value) =>
+            int.TryParse(match.Groups[group].Value, NumberStyles.None, CultureInfo.InvariantCulture, out value);
     }
 
     private static void RecordWarnings(XmlDocument document, IEnumerable<BuildWarningEventArgs> warnings)

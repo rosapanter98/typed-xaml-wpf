@@ -268,7 +268,8 @@ public sealed class WpfNativeBindingCompiler
             options.StrictMode, options.CSharpExpressionsEnabled, options.ImplicitCSharpExpressionsEnabled,
             nativeTemplateFactoryOwner: factoryOwner, validationSession: validationSession, nativeBindingArguments: nativeBindingArguments,
             nativeStockBindings: nativeStockBindings, nativePathQuery: pathQuery,
-            recordMissingBindingMember: includeDiagnosticSpans ? RecordMissingBindingMember : null, sharedDescriptors: sharedDescriptors);
+            recordMissingBindingMember: includeDiagnosticSpans ? RecordMissingBindingMember : null, sharedDescriptors: sharedDescriptors,
+            recordExpressionMember: RecordExpressionMember);
         if (!namespaceOnly && document.IsClassBacked && WpfElementSource.IsUsed(document.RootObject, context))
             context = context.WithElementNames();
         var keyClass = capture.Document.Root.Attribute(XName.Get("ResourceKeys.Class", WpfXmlNamespaces.TypedXaml));
@@ -329,6 +330,13 @@ public sealed class WpfNativeBindingCompiler
         {
             authoredValues ??= new WpfBindingMigrationEdits(input.Text, capture.Document.Root);
             if (authoredValues.FindSingleMarkupArgumentSpan(assignment, token) is { } span)
+                (diagnosticSpans ??= ImmutableDictionary.CreateBuilder<DiagnosticInfo, TextSpan>())[diagnostic] = span;
+        }
+
+        void RecordExpressionMember(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment, TextSpan decodedSpan)
+        {
+            authoredValues ??= new WpfBindingMigrationEdits(input.Text, capture.Document.Root);
+            if (authoredValues.FindAttributeValueSpan(assignment, decodedSpan) is { } span)
                 (diagnosticSpans ??= ImmutableDictionary.CreateBuilder<DiagnosticInfo, TextSpan>())[diagnostic] = span;
         }
 

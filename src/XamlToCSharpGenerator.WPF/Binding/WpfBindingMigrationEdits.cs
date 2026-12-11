@@ -173,6 +173,14 @@ internal sealed class WpfBindingMigrationEdits
         return TryMapXmlValueSpan(valueStart, valueEnd, assignment.Value, argument, out var span) ? span : null;
     }
 
+    internal TextSpan? FindAttributeValueSpan(XamlPropertyAssignment assignment, TextSpan decodedSpan)
+    {
+        if (!attributes.TryGetValue((assignment.Line, assignment.Column), out var attribute) ||
+            !string.Equals(attribute.Value, assignment.Value, StringComparison.Ordinal) ||
+            !TryGetValueSpan(attribute, out var start, out var end)) return null;
+        return TryMapXmlValueSpan(start, end, assignment.Value, decodedSpan, out var span) ? span : null;
+    }
+
     internal TextSpan? FindOrdinaryPathMemberSpan(int line, int column, string originalValue, int segmentIndex, string member)
         => TryGetVerifiedPathMember(line, column, originalValue, segmentIndex, member, out var span, out _, out _,
             ordinaryBinding: true) ? span : null;

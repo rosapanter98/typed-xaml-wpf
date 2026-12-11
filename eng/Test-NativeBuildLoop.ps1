@@ -2,7 +2,9 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$VerificationRoot,
-    [Parameter(Mandatory)][string]$OutputRoot
+    [Parameter(Mandatory)][string]$OutputRoot,
+    # For archived packages that reported a TX0201 point at the attribute name.
+    [switch]$LegacyExpressionPoint
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Native WPF verification requires Windows.' }
@@ -212,17 +214,28 @@ function Restore-Clean-RebuildOwner([string]$Name, [string]$Project, [string]$Re
     }
 }
 
-function Require-Diagnostic($Phase, [string]$Code, [int]$Line, [int]$Column, [string]$Severity = 'error') {
-    $matches = [regex]::Matches([IO.File]::ReadAllText($Phase.Log), '(?m)^\s*(?<path>[^\r\n]+?)\((?<line>\d+),(?<column>\d+)\):\s+(?<severity>error|warning)\s+(?<code>[A-Z]+\d+):')
+function Require-Diagnostic($Phase, [string]$Code, [int]$Line, [int]$Column, [string]$Severity = 'error',
+    [int]$EndLine = 0, [int]$EndColumn = 0) {
+    # Match MSBuild console point locations and both canonical spellings of a same-line range.
+    $pattern = '(?m)^[ \t]*(?<path>[^\r\n]+?)\((?<line>\d+),(?<column>\d+)(?:,(?<endLine>\d+),(?<endColumn>\d+)|-(?<sameLineEndColumn>\d+))?\):\s+(?<severity>error|warning)\s+(?<code>[A-Z]+\d+):'
+    $matches = [regex]::Matches([IO.File]::ReadAllText($Phase.Log), $pattern)
     $codePattern = '^' + (Get-TypedXamlDiagnosticCodePattern $Code) + '$'
     $found = @($matches | Where-Object {
+        $actualEndLine = if ($_.Groups['sameLineEndColumn'].Success) { [int]$_.Groups['line'].Value } else { [int]$_.Groups['endLine'].Value }
+        $actualEndColumn = if ($_.Groups['sameLineEndColumn'].Success) { [int]$_.Groups['sameLineEndColumn'].Value } else { [int]$_.Groups['endColumn'].Value }
         $_.Groups['severity'].Value -ceq $Severity -and $_.Groups['code'].Value -cmatch $codePattern -and
-        [int]$_.Groups['line'].Value -eq $Line -and
-        [int]$_.Groups['column'].Value -eq $Column -and
+        [int]$_.Groups['line'].Value -eq $Line -and [int]$_.Groups['column'].Value -eq $Column -and
+        $actualEndLine -eq $EndLine -and $actualEndColumn -eq $EndColumn -and
         [IO.Path]::GetFullPath($_.Groups['path'].Value.Trim(), $source) -ieq $selected
     })
-    if ($found.Count -eq 0) { throw "Missing $Code at original SelectedView.xaml($Line,$Column)." }
-    $Phase.Diagnostic = [pscustomobject]@{ Code = $found[0].Groups['code'].Value; Path = $selected; Line = $Line; Column = $Column }
+    $location = if ($EndLine -gt 0) { "$Line,$Column,$EndLine,$EndColumn" } else { "$Line,$Column" }
+    if ($found.Count -eq 0) { throw "Missing $Code at original SelectedView.xaml($location)." }
+    $diagnostic = [ordered]@{ Code = $found[0].Groups['code'].Value; Path = $selected; Line = $Line; Column = $Column }
+    if ($EndLine -gt 0) {
+        $diagnostic.EndLine = $EndLine
+        $diagnostic.EndColumn = $EndColumn
+    }
+    $Phase.Diagnostic = [pscustomobject]$diagnostic
 }
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
     'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
@@ -339,10 +352,15 @@ try {
     $expressionLines = @(0..($lines.Length - 1) | Where-Object { $lines[$_].Contains('!NoSuchBusy') })
     if ($expressionLines.Count -ne 1) { throw 'Expected one invalid expression.' }
     $line = $expressionLines[0] + 1
-    $column = $lines[$line - 1].IndexOf('Tag="', [StringComparison]::Ordinal) + 1
     [IO.File]::WriteAllText($selected, $bad, [Text.UTF8Encoding]::new($false))
     $invalid = Build-Phase '06-invalid-expression' -ExpectSuccess $false
-    Require-Diagnostic $invalid 'TX0201' $line $column
+    if ($LegacyExpressionPoint) {
+        $column = $lines[$line - 1].IndexOf('Tag="', [StringComparison]::Ordinal) + 1
+        Require-Diagnostic $invalid 'TX0201' $line $column
+    } else {
+        $column = $lines[$line - 1].IndexOf('!NoSuchBusy', [StringComparison]::Ordinal) + 2
+        Require-Diagnostic $invalid 'TX0201' $line $column -EndLine $line -EndColumn ($column + 'NoSuchBusy'.Length)
+    }
     Assert-Same $changed.Native $invalid.Native 'Invalid expression changed last-good native publication/state.'
     [IO.File]::WriteAllText($selected, $edited, [Text.UTF8Encoding]::new($false))
     (Get-Item -LiteralPath $selected).LastWriteTimeUtc = $sourceTime

@@ -955,9 +955,7 @@ internal static class WpfCompiledBinding
         var allowSetterOnly = endpoint && mode == "OneWayToSource";
         var requiresSetter = endpoint && mode is ("TwoWay" or "OneWayToSource");
         var misspelling = name.Identifier.ValueText;
-        string? best = null;
-        bool tied = false;
-        var bestDistance = 2;
+        var spelling = new WpfPropertySpelling(misspelling);
         string? prefixMatch = null;
         var prefixTied = false;
         foreach (var property in validation.Model.LookupSymbols(name.SpanStart, receiver).OfType<IPropertySymbol>())
@@ -977,45 +975,15 @@ internal static class WpfCompiledBinding
                 prefixMatch ??= property.Name;
             }
 
-            var distance = string.Equals(misspelling, property.Name, StringComparison.OrdinalIgnoreCase) ? 0 :
-                IsSingleEdit(misspelling, property.Name) ? 1 : 2;
-            if (distance < bestDistance)
-            {
-                best = property.Name;
-                bestDistance = distance;
-                tied = false;
-            }
-            else if (distance == bestDistance && best is not null && best != property.Name)
-                tied = true;
+            spelling.Consider(property.Name);
         }
-        if (tied) return null;
+        if (spelling.IsAmbiguous) return null;
+        var best = spelling.Best;
         var isPrefixCompletion = best is null;
         if (isPrefixCompletion && !prefixTied) best = prefixMatch;
         if (best is null) return null;
         var newMember = SyntaxFacts.GetKeywordKind(best) == SyntaxKind.None ? best : "@" + best;
         return new MissingPropertySuggestion(segmentIndex, misspelling, newMember, isPrefixCompletion);
-    }
-
-    private static bool IsSingleEdit(string shorter, string longer)
-    {
-        if (shorter.Length > longer.Length) (shorter, longer) = (longer, shorter);
-        // For very short names, one edit is too weak a signal unless only the case differs.
-        if (shorter.Length < 3 || longer.Length - shorter.Length > 1) return false;
-
-        var index = 0;
-        while (index < shorter.Length && SameCharacter(shorter[index], longer[index])) index++;
-        if (longer.Length != shorter.Length)
-            return string.Compare(shorter, index, longer, index + 1, shorter.Length - index, StringComparison.OrdinalIgnoreCase) == 0;
-        if (index == shorter.Length) return false;
-        if (string.Compare(shorter, index + 1, longer, index + 1, shorter.Length - index - 1, StringComparison.OrdinalIgnoreCase) == 0)
-            return true;
-
-        // Adjacent transpositions are a common typing error.
-        return index + 1 < shorter.Length && SameCharacter(shorter[index], longer[index + 1]) &&
-            SameCharacter(shorter[index + 1], longer[index]) &&
-            string.Compare(shorter, index + 2, longer, index + 2, shorter.Length - index - 2, StringComparison.OrdinalIgnoreCase) == 0;
-
-        static bool SameCharacter(char left, char right) => char.ToUpperInvariant(left) == char.ToUpperInvariant(right);
     }
 
     internal static bool IsAmbientDependencyObject(INamedTypeSymbol type, Compilation compilation) =>

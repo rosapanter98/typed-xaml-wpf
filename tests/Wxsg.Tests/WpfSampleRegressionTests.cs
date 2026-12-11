@@ -362,7 +362,7 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
         var generatedCode = artifact.ReadGeneratedCSharp();
 
         Assert.Contains(
-            "typeof(AncestorTypeNamespaceCollisionSample.Mapping.Mapping)",
+            "typeof(global::AncestorTypeNamespaceCollisionSample.Mapping.Mapping)",
             generatedCode,
             StringComparison.Ordinal);
         Assert.DoesNotContain(

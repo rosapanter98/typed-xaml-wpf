@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- SourceGen resolves inline `x:Type` through the declared XAML namespace even
+  when the view contains another CLR type with the same name.
+
 - Compiled bindings report `TX0402` with the authored XAML location when a
   getter throws `FormatException`. WPF continues to apply its normal
   fallback and retry behavior.

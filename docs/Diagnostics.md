@@ -247,7 +247,7 @@ The backend or build configuration cannot support the requested compilation. Ver
 
 ### TX0305
 
-WPF did not produce the BAML expected by SourceGen. Check preceding markup errors and the item's build action.
+SourceGen could not embed the expected compiled XAML (BAML). Check the preceding markup errors and the page's build action. If the diagnostic names a generated BAML file, check that the file exists and can be read, then rebuild. The task leaves the assembly and symbols intact when a resource cannot be read.
 
 ### TX0306
 

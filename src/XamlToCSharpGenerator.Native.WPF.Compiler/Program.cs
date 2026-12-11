@@ -425,7 +425,11 @@ internal static class Program
             }
             if (failed) return false;
         }
-        var maxWorkers = Math.Min(4, Environment.ProcessorCount);
+        var processors = Environment.ProcessorCount;
+        // Leave capacity for other projects and inner builds.
+        var maxWorkers = inputs.Length >= 256 && processors >= 16
+            ? 8
+            : Math.Min(4, processors);
         var preparedPages = maxWorkers > 1 && inputs.Length >= 3
             ? new (WpfNativeBindingCompilation? Result, bool NamespaceOnly, ExceptionDispatchInfo? Error)[inputs.Length]
             : null;

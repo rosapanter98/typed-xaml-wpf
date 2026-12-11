@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native uses up to eight page preparation workers for projects with at least
+  256 selected XAML pages and 16 available logical processors.
+
 - A typed expression returning `T?` can bind to a target of type `T`
   when it supplies an explicit `TargetNullValue`.
 

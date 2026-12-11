@@ -128,6 +128,27 @@ public sealed class NativeClasslessTemplateBindingTests
     }
 
     [Theory]
+    [InlineData("Maybe", false)]
+    [InlineData("True", true)]
+    public void Classless_template_priority_replacements_use_the_direct_target_type(string replacement, bool valid)
+    {
+        var fixture = Prepare(Template($$"""
+            <CheckBox>
+                <CheckBox.IsChecked>
+                    <PriorityBinding>
+                        <wx:Bind Path="Flag" Mode="OneWay" TargetNullValue="{{replacement}}" />
+                    </PriorityBinding>
+                </CheckBox.IsChecked>
+            </CheckBox>
+            """));
+
+        if (valid)
+            fixture.AssertSuccess(1);
+        else
+            fixture.AssertFailure("TX0215");
+    }
+
+    [Theory]
     [InlineData("""
         <local:DeferredSink>
             <local:DeferredSink.Binding>

@@ -227,6 +227,74 @@ public sealed class NativeBindingLiteralTests
         fixture.AssertSuccess(1);
     }
 
+    [Theory]
+    [InlineData("CheckBox", "CheckBox.IsChecked", "FallbackValue", "Maybe", "bool")]
+    [InlineData("CheckBox", "CheckBox.IsChecked", "TargetNullValue", "Maybe", "bool")]
+    [InlineData("Border", "Grid.Row", "FallbackValue", "missing", "int")]
+    [InlineData("CheckBox", "CheckBox.IsChecked", "FallbackValue", "True", null)]
+    [InlineData("CheckBox", "CheckBox.IsChecked", "TargetNullValue", "{x:Null}", null)]
+    [InlineData("Border", "Grid.Row", "FallbackValue", "5", null)]
+    public void A_direct_priority_child_replacement_uses_the_registered_target_type(
+        string control, string property, string option, string value, string? invalidType)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <{{control}}>
+              <{{property}}>
+                <PriorityBinding>
+                  <PriorityBinding.Bindings>
+                    <wx:Bind Path="Count" Mode="OneWay" {{option}}="{{value}}"
+                             Converter="{StaticResource ConvertValue}" StringFormat="{}{0}" />
+                  </PriorityBinding.Bindings>
+                </PriorityBinding>
+              </{{property}}>
+            </{{control}}>
+            """);
+        if (invalidType is not null)
+        {
+            fixture.AssertFailure("TX0215");
+            Assert.Contains(option + " cannot be converted to target property type '" + invalidType + "'",
+                Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertSuccess(1);
+            Assert.Contains(option + " = " + (value == "{x:Null}" ? "null" : "\"" + value + "\""),
+                fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void A_direct_multi_binding_child_keeps_its_replacement_for_WPF()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <CheckBox>
+              <CheckBox.IsChecked>
+                <MultiBinding Converter="{StaticResource CombineValues}">
+                  <wx:Bind Path="Count" Mode="OneWay" FallbackValue="Maybe" />
+                </MultiBinding>
+              </CheckBox.IsChecked>
+            </CheckBox>
+            """);
+        fixture.AssertSuccess(1);
+        Assert.Contains("FallbackValue = \"Maybe\"", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_priority_parent_replacement_stays_in_the_stock_markup()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <CheckBox>
+              <CheckBox.IsChecked>
+                <PriorityBinding FallbackValue="Maybe">
+                  <wx:Bind Path="Count" Mode="OneWay" />
+                </PriorityBinding>
+              </CheckBox.IsChecked>
+            </CheckBox>
+            """);
+        fixture.AssertSuccess(1);
+        Assert.Contains("FallbackValue=\"Maybe\"", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+    }
+
     private static NativeFixture PrepareLiteral(string control, string property, string binding, string option, string literal) =>
         NativeTestSchema.Prepare($"<{control} {property}='{{{binding}, {option}={literal}}}' />",
             dataType: "local:LiteralModel", extraSource: LiteralTypes);

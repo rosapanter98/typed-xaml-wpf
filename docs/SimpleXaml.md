@@ -317,8 +317,10 @@ Supported children can use `tx:Bind` alongside ordinary bindings.
 Object-form `tx:Bind` children also accept literal `BindingGroupName`,
 `ConverterCulture`, `FallbackValue`, `StringFormat`, and `TargetNullValue`
 attributes. Use the WPF `{}` escape for a literal value that starts with a
-brace, for example `StringFormat="{}{0:D3}"`. WPF still controls how each
-collection uses the child's options.
+brace, for example `StringFormat="{}{0:D3}"`. When a `PriorityBinding` is
+assigned directly to a known dependency property, Native checks its typed
+children's `FallbackValue` and `TargetNullValue` against that property. WPF
+still controls how each collection uses the child's options.
 
 See [editable DataGrid columns](WpfCompatibility.md#editable-datagrid-columns) for sorting, converters, and clipboard bindings.
 

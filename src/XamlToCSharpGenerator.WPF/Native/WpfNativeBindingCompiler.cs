@@ -1023,8 +1023,8 @@ public sealed class WpfNativeBindingCompiler
                          (useColumnHint ? columnRowType : context.DataType) is { } rowType)
                     collectionScope = new BindingCollectionScope(rowType, AllowTwoWay: true, IsPrimaryColumn: true,
                         DeferredLiteralTarget: WpfDataGridRowType.GetCheckBoxCellLiteralTarget(node, scope.Type, columnMember, valueContext));
-                else if (namespaceOnly && IsClasslessBindingCollectionWriteTarget(node, scope.Type, property, valueContext))
-                    collectionScope = new BindingCollectionScope(DeferredSourceType: null, AllowTwoWay: true);
+                else
+                    collectionScope = ResolveDirectBindingCollectionScope(node, scope.Type, property, valueContext, namespaceOnly);
             }
             foreach (var value in property.ObjectValues) Visit(value, valueContext, bindings, nativeMarkup, nativeValues,
                 cancellationToken, namespaceOnly, eventReceivers, boundItemsSourceTypes, recordMarkupArgument,
@@ -1034,25 +1034,31 @@ public sealed class WpfNativeBindingCompiler
         }
     }
 
-    private static bool IsClasslessBindingCollectionWriteTarget(XamlObjectNode node, INamedTypeSymbol? targetType,
-        XamlPropertyElement property, BindingContext context)
+    private static BindingCollectionScope? ResolveDirectBindingCollectionScope(XamlObjectNode node, INamedTypeSymbol? targetType,
+        XamlPropertyElement property, BindingContext context, bool namespaceOnly)
     {
-        // Typed templates can write only when WPF applies the collection to a
-        // real dependency property, rather than storing it in a deferred slot.
-        if (!context.CompiledBindingsAllowed || context.DataType is null ||
-            property.ObjectValues.Length != 1 ||
-            property.ObjectValues[0].XmlTypeName is not ("MultiBinding" or "PriorityBinding") ||
-            targetType is null ||
+        if (property.ObjectValues.Length != 1) return null;
+        var collection = property.ObjectValues[0].XmlTypeName;
+        if (collection != "PriorityBinding" && (!namespaceOnly || collection != "MultiBinding") ||
+            namespaceOnly && (!context.CompiledBindingsAllowed || context.DataType is null))
+            return null;
+
+        if (targetType is null ||
             context.Compilation.GetTypeByMetadataName("System.Windows.DependencyObject") is not { } dependencyObject ||
             !TypeMemberFinder.IsSameOrDerivedFrom(targetType, dependencyObject) ||
             !XamlPropertyTokenSemantics.TrySplitOwnerQualifiedProperty(property.PropertyName, out var ownerToken, out _) ||
-            TypeResolver.ResolveTypeSymbol(property.XmlNamespace, ownerToken, ImmutableArray<string>.Empty, context) is not { } authoredOwner)
-            return false;
+            TypeResolver.ResolveTypeSymbol(property.XmlNamespace, ownerToken, ImmutableArray<string>.Empty, context) is not { } authoredOwner ||
+            !TryResolveTarget(node, targetType, property.PropertyName, property.XmlNamespace, context,
+                out _, out var propertyName, out _, out var attached, out var lookupType) ||
+            !SymbolEqualityComparer.Default.Equals(authoredOwner, lookupType) ||
+            !WpfCompiledBinding.HasWritableDependencyProperty(authoredOwner, propertyName, attached, context))
+            return null;
 
-        return TryResolveTarget(node, targetType, property.PropertyName, property.XmlNamespace, context,
-                   out _, out var propertyName, out _, out var attached, out var lookupType) &&
-            SymbolEqualityComparer.Default.Equals(authoredOwner, lookupType) &&
-            WpfCompiledBinding.HasWritableDependencyProperty(authoredOwner, propertyName, attached, context);
+        // WPF attaches each priority child to the same dependency property as the collection.
+        // The caller passes this target only to immediate children of a stock PriorityBinding.
+        var literalTarget = collection == "PriorityBinding"
+            ? WpfBindingLiteral.ResolveTargetType(authoredOwner, propertyName, context) : null;
+        return new BindingCollectionScope(DeferredSourceType: null, AllowTwoWay: true, DeferredLiteralTarget: literalTarget);
     }
 
     private static void RewriteNativeBindingArguments(BindingContext context, (int Line, int Column) location,

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native checks literal replacements on typed `PriorityBinding` children
+  when the collection targets a known WPF dependency property directly.
+
 - Native checks built-in WPF style and control template targets carried in
   a referenced project's compiled resource dictionary.
 

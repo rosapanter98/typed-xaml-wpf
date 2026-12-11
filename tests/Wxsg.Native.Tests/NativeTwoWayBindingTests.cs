@@ -182,6 +182,11 @@ public sealed class NativeTwoWayBindingTests
                 public System.DateTime ReadOnlyDisplayDate => DisplayDate;
                 public System.DateTime? DueDate { get; set; }
                 public System.DateTime? ReadOnlyDueDate => DueDate;
+                public double ReadOnlyRatio => 1;
+                public string ReadOnlyText => "Caption";
+                public System.Windows.Controls.CalendarMode ReadOnlyCalendarMode => System.Windows.Controls.CalendarMode.Month;
+                public System.Windows.Controls.ExpandDirection ReadOnlyDirection => System.Windows.Controls.ExpandDirection.Down;
+                public System.Windows.WindowState ReadOnlyWindowState => System.Windows.WindowState.Normal;
                 public int PrivateSet { get; private set; }
                 public int ImportedCount
                 {
@@ -377,6 +382,12 @@ public sealed class NativeTwoWayBindingTests
     [InlineData("ScrollBar", "Value", "Child.ReadOnly", "")]
     [InlineData("MenuItem", "IsChecked", "Child.ReadOnlyFlag", "")]
     [InlineData("MenuItem", "IsChecked", "Child.ReadOnlyFlag", ", Mode=Default")]
+    [InlineData("Popup", "IsOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("Popup", "IsOpen", "Child.ReadOnlyFlag", ", Mode=Default")]
+    [InlineData("ContextMenu", "IsOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("ContextMenu", "IsOpen", "Child.ReadOnlyFlag", ", Mode=Default")]
+    [InlineData("ToolTip", "IsOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("ToolTip", "IsOpen", "Child.ReadOnlyFlag", ", Mode=Default")]
     [InlineData("ListBoxItem", "IsSelected", "Child.ReadOnlyFlag", "")]
     [InlineData("ListViewItem", "IsSelected", "Child.ReadOnlyFlag", "")]
     [InlineData("ComboBoxItem", "IsSelected", "Child.ReadOnlyFlag", "")]
@@ -385,6 +396,21 @@ public sealed class NativeTwoWayBindingTests
     [InlineData("Calendar", "DisplayDate", "Child.ReadOnlyDisplayDate", "")]
     [InlineData("DatePicker", "DisplayDate", "Child.ReadOnlyDisplayDate", "")]
     [InlineData("ProgressBar", "Value", "Child.ReadOnly", "")]
+    [InlineData("ComboBox", "IsDropDownOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("DatePicker", "IsDropDownOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("Calendar", "DisplayDateStart", "Child.ReadOnlyDueDate", "")]
+    [InlineData("DatePicker", "DisplayDateEnd", "Child.ReadOnlyDueDate", "")]
+    [InlineData("Calendar", "DisplayMode", "Child.ReadOnlyCalendarMode", "")]
+    [InlineData("Slider", "SelectionStart", "Child.ReadOnlyRatio", "")]
+    [InlineData("MenuItem", "IsSubmenuOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("ToolBar", "IsOverflowOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("Expander", "ExpandDirection", "Child.ReadOnlyDirection", "")]
+    [InlineData("DocumentViewer", "Zoom", "Child.ReadOnlyRatio", "")]
+    [InlineData("Run", "Text", "Child.ReadOnlyText", "")]
+    [InlineData("DatePickerTextBox", "Text", "Child.ReadOnlyText", "")]
+    [InlineData("Track", "Value", "Child.ReadOnlyRatio", "")]
+    [InlineData("Window", "WindowState", "Child.ReadOnlyWindowState", "")]
+    [InlineData("NavigationWindow", "WindowState", "Child.ReadOnlyWindowState", "")]
     public void A_stock_two_way_default_requires_a_writable_leaf(string control, string property, string path, string mode)
     {
         var fixture = Prepare($"<{control} {property}=\"{{wx:Bind {path}{mode}}}\" />");
@@ -403,9 +429,18 @@ public sealed class NativeTwoWayBindingTests
     [InlineData("TreeViewItem", "IsSelected", "Child.ReadOnlyFlag")]
     [InlineData("ScrollBar", "Value", "Child.ReadOnly")]
     [InlineData("MenuItem", "IsChecked", "Child.ReadOnlyFlag")]
+    [InlineData("Popup", "IsOpen", "Child.ReadOnlyFlag")]
+    [InlineData("ContextMenu", "IsOpen", "Child.ReadOnlyFlag")]
+    [InlineData("ToolTip", "IsOpen", "Child.ReadOnlyFlag")]
     [InlineData("Calendar", "DisplayDate", "Child.ReadOnlyDisplayDate")]
     [InlineData("ProgressBar", "Value", "Child.ReadOnly")]
     [InlineData("Border", "Selector.IsSelected", "Child.ReadOnlyFlag")]
+    [InlineData("ComboBox", "IsDropDownOpen", "Child.ReadOnlyFlag")]
+    [InlineData("Calendar", "DisplayMode", "Child.ReadOnlyCalendarMode")]
+    [InlineData("Slider", "SelectionStart", "Child.ReadOnlyRatio")]
+    [InlineData("DocumentViewer", "Zoom", "Child.ReadOnlyRatio")]
+    [InlineData("Run", "Text", "Child.ReadOnlyText")]
+    [InlineData("Window", "WindowState", "Child.ReadOnlyWindowState")]
     public void OneWay_allows_a_read_only_leaf_on_a_stock_editable_target(string control, string property, string path)
     {
         var fixture = Prepare($"<{control} {property}=\"{{wx:Bind {path}, Mode=OneWay}}\" />");

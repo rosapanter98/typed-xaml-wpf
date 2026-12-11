@@ -245,6 +245,12 @@ public class NativeOrdinaryBindingAdviceTests
     [InlineData("MenuItem", "IsChecked", "ReadOnlyFlag", ", Mode=TwoWay", "TX0210")]
     [InlineData("MenuItem", "IsChecked", "WritableFlag", "", null)]
     [InlineData("local:CustomMenuItem", "IsChecked", "ReadOnlyFlag", "", null)]
+    [InlineData("Popup", "IsOpen", "ReadOnlyFlag", "", "TX0224")]
+    [InlineData("ContextMenu", "IsOpen", "ReadOnlyFlag", ", Mode=Default", "TX0224")]
+    [InlineData("ToolTip", "IsOpen", "ReadOnlyFlag", "", "TX0224")]
+    [InlineData("Popup", "IsOpen", "ReadOnlyFlag", ", Mode=OneWay", null)]
+    [InlineData("ContextMenu", "IsOpen", "WritableFlag", "", null)]
+    [InlineData("local:CustomToolTip", "IsOpen", "ReadOnlyFlag", "", null)]
     [InlineData("DataGridRow", "IsSelected", "ReadOnlyFlag", "", "TX0224")]
     [InlineData("Border", "Selector.IsSelected", "ReadOnlyFlag", "", "TX0224")]
     [InlineData("Border", "Selector.IsSelected", "ReadOnlyFlag", ", Mode=Default", "TX0224")]
@@ -269,6 +275,7 @@ public class NativeOrdinaryBindingAdviceTests
                     public sealed class CustomCheckBox : System.Windows.Controls.CheckBox { }
                     public sealed class CustomToggleButton : System.Windows.Controls.Primitives.ToggleButton { }
                     public sealed class CustomMenuItem : System.Windows.Controls.MenuItem { }
+                    public sealed class CustomToolTip : System.Windows.Controls.ToolTip { }
                     public sealed class CustomBorder : System.Windows.Controls.Border { }
                     public class BaseSelectionModel
                     {

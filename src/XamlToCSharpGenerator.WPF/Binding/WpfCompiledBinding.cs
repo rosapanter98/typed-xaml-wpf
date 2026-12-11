@@ -694,21 +694,32 @@ internal static class WpfCompiledBinding
             return false;
         return (target.ToDisplayString(), property) switch
         {
-            ("System.Windows.Controls.TextBox", "Text") => true,
+            ("System.Windows.Controls.TextBox" or "System.Windows.Controls.Primitives.DatePickerTextBox" or
+             "System.Windows.Documents.Run", "Text") => true,
+            ("System.Windows.Window" or "System.Windows.Navigation.NavigationWindow", "WindowState") => true,
             ("System.Windows.Controls.CheckBox" or "System.Windows.Controls.MenuItem" or
              "System.Windows.Controls.RadioButton" or "System.Windows.Controls.Primitives.ToggleButton", "IsChecked") => true,
             ("System.Windows.Controls.ComboBox" or "System.Windows.Controls.ListBox" or
              "System.Windows.Controls.ListView" or "System.Windows.Controls.TabControl" or
              "System.Windows.Controls.DataGrid", "SelectedItem" or "SelectedValue" or "SelectedIndex") => true,
-            ("System.Windows.Controls.ComboBox", "Text") => true,
-            ("System.Windows.Controls.Expander", "IsExpanded") => true,
+            ("System.Windows.Controls.ComboBox", "Text" or "IsDropDownOpen") => true,
+            ("System.Windows.Controls.ContextMenu" or "System.Windows.Controls.ToolTip" or
+             "System.Windows.Controls.Primitives.Popup", "IsOpen") => true,
+            ("System.Windows.Controls.MenuItem", "IsSubmenuOpen") => true,
+            ("System.Windows.Controls.ToolBar", "IsOverflowOpen") => true,
+            ("System.Windows.Controls.Expander", "IsExpanded" or "ExpandDirection") => true,
             ("System.Windows.Controls.ComboBoxItem" or "System.Windows.Controls.DataGridRow" or
              "System.Windows.Controls.ListBoxItem" or "System.Windows.Controls.ListViewItem" or
              "System.Windows.Controls.TabItem" or "System.Windows.Controls.TreeViewItem", "IsSelected") => true,
             ("System.Windows.Controls.ProgressBar" or "System.Windows.Controls.Slider" or
-             "System.Windows.Controls.Primitives.ScrollBar", "Value") => true,
-            ("System.Windows.Controls.DatePicker" or "System.Windows.Controls.Calendar", "SelectedDate") => true,
-            ("System.Windows.Controls.DatePicker" or "System.Windows.Controls.Calendar", "DisplayDate") => true,
+             "System.Windows.Controls.Primitives.ScrollBar" or "System.Windows.Controls.Primitives.Track", "Value") => true,
+            ("System.Windows.Controls.Slider", "SelectionStart" or "SelectionEnd") => true,
+            ("System.Windows.Controls.DatePicker" or "System.Windows.Controls.Calendar",
+             "SelectedDate" or "DisplayDate" or "DisplayDateStart" or "DisplayDateEnd") => true,
+            ("System.Windows.Controls.DatePicker", "IsDropDownOpen") => true,
+            ("System.Windows.Controls.Calendar", "DisplayMode") => true,
+            ("System.Windows.Controls.DocumentViewer", "HorizontalOffset" or "VerticalOffset" or
+                "ShowPageBorders" or "Zoom" or "MaxPagesAcross") => true,
             _ => false
         };
     }

@@ -22,5 +22,16 @@
     <TextBox x:Name="StockDistance"
              Text="{Binding Meters, Converter={StaticResource Distance}, Mode=TwoWay,
                             UpdateSourceTrigger=PropertyChanged}" />
+    <ContentControl x:Name="DeferredInfo" Margin="3" tx:ContentControl.Load="{tx:Bind CanRun}">
+      <ContentControl.Resources>
+        <SolidColorBrush x:Key="DetailsForeground" Color="Crimson" />
+      </ContentControl.Resources>
+      <ContentControl.Template>
+        <ControlTemplate TargetType="ContentControl" tx:Scope.DataType="local:RoadmapSmokeModel">
+          <local:RoadmapDetailsText x:Name="Details" Foreground="{StaticResource DetailsForeground}"
+                                    Text="{tx:Bind Name, Mode=OneWay}" />
+        </ControlTemplate>
+      </ContentControl.Template>
+    </ContentControl>
   </StackPanel>
 </UserControl>

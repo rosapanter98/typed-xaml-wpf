@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Media;
 
 namespace Wxsg.NativePackageSmoke;
 
@@ -18,6 +19,7 @@ internal static partial class Program
     {
         var typed = new RoadmapSmokeModel { Name = "initial", Meters = 12 };
         var stock = new RoadmapSmokeModel { Meters = 12 };
+        var initialDetailsCount = RoadmapDetailsText.Constructions;
         var view = new RoadmapView { DataContext = typed };
         view.StockDistance.DataContext = stock;
         Pump();
@@ -32,6 +34,10 @@ internal static partial class Program
                 view.TypedVisibility.Visibility == Visibility.Collapsed &&
                 view.StockVisibility.Visibility == Visibility.Collapsed,
             "The guard must suppress an explicitly raised click and both visibility bindings must be collapsed.");
+        view.DeferredInfo.ApplyTemplate();
+        Require(view.DeferredInfo.Template is null && view.DeferredInfo.Visibility == Visibility.Collapsed &&
+                RoadmapDetailsText.Constructions == initialDetailsCount,
+            "A false load guard must leave the template unconstructed.");
 
         typed.Name = "updated";
         typed.CanRun = true;
@@ -46,6 +52,12 @@ internal static partial class Program
                 view.TypedVisibility.Visibility == Visibility.Visible &&
                 view.StockVisibility.Visibility == Visibility.Visible,
             "WPF must enable the event, call the model with the current argument, and show both matched controls.");
+        var details = RealizeDetails();
+        Require(details is { Text: "updated", Foreground: SolidColorBrush foreground } &&
+                foreground.Color == Colors.Crimson &&
+                view.DeferredInfo.Visibility == Visibility.Visible && view.DeferredInfo.Margin == new Thickness(3) &&
+                view.FindName("Details") is null && RoadmapDetailsText.Constructions == initialDetailsCount + 1,
+            "Loading must create one template root with the host's resource, data context and template namescope.");
 
         EditDistance("36 m");
         Require(typed.Meters == 36 && stock.Meters == 36,
@@ -71,6 +83,24 @@ internal static partial class Program
                 replacement.LastRecordedName is null && replacement.Meters == 72 && typed.Meters == 48 &&
                 PresentationSource.FromVisual(view) is null && !view.IsKeyboardFocusWithin,
             "A new DataContext must reset the snapshot and guard and receive subsequent edits without presenting a window.");
+        view.DeferredInfo.ApplyTemplate();
+        Require(view.DeferredInfo.Template is null && view.DeferredInfo.Visibility == Visibility.Collapsed &&
+                VisualTreeHelper.GetChildrenCount(view.DeferredInfo) == 0 &&
+                RoadmapDetailsText.Constructions == initialDetailsCount + 1,
+            "Replacing the model with a false load guard must remove the old subtree.");
+        replacement.CanRun = true;
+        Pump();
+        var freshDetails = RealizeDetails();
+        Require(freshDetails is { Text: "replacement" } && !ReferenceEquals(details, freshDetails) &&
+                RoadmapDetailsText.Constructions == initialDetailsCount + 2,
+            "Reloading must create a fresh subtree with the replacement data context.");
+
+        RoadmapDetailsText? RealizeDetails()
+        {
+            view.DeferredInfo.ApplyTemplate();
+            Pump();
+            return view.DeferredInfo.Template?.FindName("Details", view.DeferredInfo) as RoadmapDetailsText;
+        }
 
         void ClickRecord()
         {
@@ -91,6 +121,13 @@ internal static partial class Program
                 throw new InvalidOperationException(message);
         }
     }
+}
+
+public sealed class RoadmapDetailsText : TextBlock
+{
+    public RoadmapDetailsText() => Constructions++;
+
+    internal static int Constructions { get; private set; }
 }
 
 public sealed class RoadmapSmokeModel : INotifyPropertyChanged

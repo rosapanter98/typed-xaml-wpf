@@ -290,6 +290,7 @@ public sealed class WpfNativeBindingCompiler
         var rowTypeDeclarations = ValidateRowTypeDeclarations(document, capture.Document.Root, context, namespaceOnly, cancellationToken);
         var gridShorthand = new WpfNativeGridShorthand(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken);
         var spacing = new WpfNativeStackPanelSpacing(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken);
+        var deferredLoad = new WpfNativeDeferredLoad(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken);
         if (HasErrors(diagnostics)) return Failure(diagnostics);
         if (namespaceOnly)
         {
@@ -327,9 +328,10 @@ public sealed class WpfNativeBindingCompiler
         };
         var boundItemsSourceTypes = ImmutableDictionary.CreateBuilder<(int Line, int Column), INamedTypeSymbol>();
         Visit(document.RootObject, context, bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
-            eventReceivers, eventCalls, boundItemsSourceTypes, recordMarkupArgument);
+            eventReceivers, eventCalls, deferredLoad, boundItemsSourceTypes, recordMarkupArgument);
         if (validationSession?.HasPending == true)
             throw new WpfPendingBindingValidationException(validationSession);
+        deferredLoad.ReportUnbound();
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
 
         WpfNativeBindingCompilation WithDiagnosticSpans(WpfNativeBindingCompilation result) =>
@@ -498,6 +500,7 @@ public sealed class WpfNativeBindingCompiler
         nativeMarkup.ApplyTypeTargetObjects();
         nativeMarkup.ApplyColumnSortPaths();
         gridShorthand.Apply();
+        deferredLoad.Apply();
 
         (ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>, Compilation)? preparedItemTypes =
             boundItemsSourceTypes.Count == 0 ? null : (boundItemsSourceTypes.ToImmutable(), compilation);
@@ -800,7 +803,7 @@ public sealed class WpfNativeBindingCompiler
     private static void Visit(XamlObjectNode node, BindingContext inherited,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, WpfNativeMarkupRewriter nativeMarkup,
         Dictionary<(int Line, int Column), string> nativeValues, CancellationToken cancellationToken, bool namespaceOnly,
-        WpfNativeEventReceiverCollector? eventReceivers, WpfNativeEventCalls eventCalls,
+        WpfNativeEventReceiverCollector? eventReceivers, WpfNativeEventCalls eventCalls, WpfNativeDeferredLoad deferredLoad,
         ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>.Builder boundItemsSourceTypes,
         Action<DiagnosticInfo, XamlPropertyAssignment, string>? recordMarkupArgument,
         WpfNativeStyleScope? setterScope = null, WpfNativeStyleScope? styleScope = null,
@@ -901,6 +904,16 @@ public sealed class WpfNativeBindingCompiler
                 context.Document.FilePath, node.Line, node.Column, true));
         var firstAttributeDiagnostic = context.Diagnostics.Count;
         var attributesEvaluated = true;
+        try
+        {
+            if (deferredLoad.Bind(node, scope.Type, context) is { } guard)
+                bindings.Add(guard);
+        }
+        catch (WpfPendingBindingValidationException pending) when (
+            ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
+        {
+            attributesEvaluated = false;
+        }
         var commandBindings = WpfNativeCommandParameterValidation.TryCreateCapture(node, scope.Type, context);
         foreach (var assignment in node.PropertyAssignments)
         {
@@ -919,6 +932,7 @@ public sealed class WpfNativeBindingCompiler
                 continue;
             }
             if (WpfNativeStackPanelSpacing.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
+                WpfNativeDeferredLoad.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
                 assignment.PropertyName == WpfNativeTypeScopeEnricher.DefaultBindModeName &&
                 WpfXmlNamespaces.IsTypedXaml(assignment.XmlNamespace)) continue;
             nativeMarkup.RewritePropertyAttribute(assignment, node.XmlNamespace, context);
@@ -989,7 +1003,7 @@ public sealed class WpfNativeBindingCompiler
         var effectiveRowType = WpfDataGridRowType.ResolveEffectiveType(node, scope.Type, context, itemsSourceType);
         nativeMarkup.RewriteKey(node, context, nativeValues);
         foreach (var argument in node.ConstructorArguments) Visit(argument, context, bindings, nativeMarkup, nativeValues,
-            cancellationToken, namespaceOnly, eventReceivers, eventCalls, boundItemsSourceTypes, recordMarkupArgument,
+            cancellationToken, namespaceOnly, eventReceivers, eventCalls, deferredLoad, boundItemsSourceTypes, recordMarkupArgument,
             deferredCallScope: true);
         var implicitSetterScope = ownStyleScope is not null && scope.Type is not null &&
             TypeMemberFinder.FindContentPropertyName(scope.Type) == "Setters" && WpfNativeStyleScope.IsStyleProperty(
@@ -1012,7 +1026,7 @@ public sealed class WpfNativeBindingCompiler
         var directGridViewChildRow = gridViewRowType is not null && WpfNativeGridViewRowType.HasDirectColumns(node, scope.Type, context)
             ? gridViewRowType : null;
         foreach (var child in node.ChildObjects) Visit(child, childContext, bindings, nativeMarkup, nativeValues,
-            cancellationToken, namespaceOnly, eventReceivers, eventCalls, boundItemsSourceTypes, recordMarkupArgument,
+            cancellationToken, namespaceOnly, eventReceivers, eventCalls, deferredLoad, boundItemsSourceTypes, recordMarkupArgument,
             implicitSetterScope, styleScope,
             resourcePlacement: childResourcePlacement, parentBindingCollection: bindingCollectionOwner,
             bindingCollectionScope: bindingCollectionOwner is not null ? bindingCollectionScope : null,
@@ -1111,7 +1125,7 @@ public sealed class WpfNativeBindingCompiler
                     collectionScope = ResolveDirectBindingCollectionScope(node, scope.Type, property, valueContext, namespaceOnly);
             }
             foreach (var value in property.ObjectValues) Visit(value, valueContext, bindings, nativeMarkup, nativeValues,
-                cancellationToken, namespaceOnly, eventReceivers, eventCalls, boundItemsSourceTypes, recordMarkupArgument,
+                cancellationToken, namespaceOnly, eventReceivers, eventCalls, deferredLoad, boundItemsSourceTypes, recordMarkupArgument,
                 directSetterScope, nestedStyleScope, isInlineStyle,
                 directColumnHint, directTriggerScope, valueResourcePlacement,
                 isBindingCollection ? bindingCollectionOwner : null, collectionScope, directItemTemplateSource, directGridViewRowType,

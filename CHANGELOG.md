@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native `tx:ContentControl.Load` creates an inline template when its Boolean
+  binding becomes true and clears it when the condition becomes false.
+
 - Native `tx:Bind` maps a Boolean to `Visible` or `Collapsed` when the
   target is a WPF `Visibility` property.
 

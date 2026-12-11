@@ -419,6 +419,33 @@ Use `tx:StackPanel.Spacing` when you want Visual Studio XAML Hot Reload for
 ordinary child layout edits inside the panel. The stock schema recognizes
 that spelling. Rebuild to apply a change to the spacing value itself.
 
+### Load a view section when it is needed
+
+Use a stock `ContentControl` with its own inline template and a typed
+Boolean property to control when WPF creates its contents.
+
+~~~xml
+<ContentControl Grid.Row="1" tx:ContentControl.Load="{tx:Bind ShowDetails}">
+    <ContentControl.Template>
+        <ControlTemplate TargetType="ContentControl"
+                         tx:Scope.DataType="vm:CheckoutViewModel">
+            <TextBlock Text="{tx:Bind Details}" />
+        </ControlTemplate>
+    </ContentControl.Template>
+</ContentControl>
+~~~
+
+The host stays in its original layout slot. When the flag becomes true,
+WPF applies the template using the host's current data context. When it
+becomes false, WPF collapses the host and removes the template content.
+Turning the flag on again creates a fresh subtree. Keep state that should
+survive this in the view model.
+
+The host owns the inline template, visibility, and style. This includes
+implicit styles that would otherwise apply to the host. Names declared in
+the template belong to its template namescope. Use `tx:Load` as the Native
+build shorthand for `tx:ContentControl.Load`.
+
 ### Bind a Boolean without a converter
 
 The development build can use an ordinary typed Boolean binding on a

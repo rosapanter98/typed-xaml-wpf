@@ -357,68 +357,82 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             var commandResult = VSConstants.E_FAIL;
             try
             {
-                string[] candidates = Array.Empty<string>();
-                for (var attempt = 0; attempt < 6; attempt++)
-                {
-                    await Task.Delay(400);
-                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-                    var trigger = new SnapshotPoint(buffer.CurrentSnapshot, stockOffset + triggerOffset);
-                    var viewPoint = trigger.Snapshot == view.TextSnapshot ? trigger :
-                        view.BufferGraph.MapUpToSnapshot(trigger, PointTrackingMode.Positive, PositionAffinity.Successor, view.TextSnapshot) ??
-                        throw new InvalidOperationException("Unable to map the authored completion position to the private editor view.");
-                    view.Caret.MoveTo(viewPoint);
-                    completion.DismissAllSessions(view);
-                    var commandGroup = VSConstants.VSStd2K;
-                    commandResult = commandTarget.Exec(ref commandGroup, (uint)VSConstants.VSStd2KCmdID.SHOWMEMBERLIST,
-                        (uint)OLECMDEXECOPT.OLECMDEXECOPT_DODEFAULT, IntPtr.Zero, IntPtr.Zero);
+                await Task.Delay(400);
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                var trigger = new SnapshotPoint(buffer.CurrentSnapshot, stockOffset + triggerOffset);
+                var viewPoint = trigger.Snapshot == view.TextSnapshot ? trigger :
+                    view.BufferGraph.MapUpToSnapshot(trigger, PointTrackingMode.Positive, PositionAffinity.Successor, view.TextSnapshot) ??
+                    throw new InvalidOperationException("Unable to map the authored completion position to the private editor view.");
+                view.Caret.MoveTo(viewPoint);
+                completion.DismissAllSessions(view);
+                var commandGroup = VSConstants.VSStd2K;
+                int RequestCompletion() => commandTarget.Exec(ref commandGroup, (uint)VSConstants.VSStd2KCmdID.SHOWMEMBERLIST,
+                    (uint)OLECMDEXECOPT.OLECMDEXECOPT_DODEFAULT, IntPtr.Zero, IntPtr.Zero);
+                commandResult = RequestCompletion();
 
-                    if (commitPrefix is not null)
+                if (commitPrefix is not null)
+                {
+                    if (commandResult != VSConstants.S_OK) return false;
+                    ICompletionSession? memberSession = null;
+                    await WaitUntilAsync(view, "typed binding members in List Members", () =>
                     {
-                        if (commandResult != VSConstants.S_OK) return false;
-                        ICompletionSession? memberSession = null;
-                        await WaitUntilAsync(view, "typed binding members in List Members", () =>
+                        memberSession = completion.GetSessions(view).FirstOrDefault(session => !session.IsDismissed &&
+                            session.SelectedCompletionSet?.Moniker == "TypedXamlMembers");
+                        return memberSession is not null;
+                    });
+                    var set = memberSession!.SelectedCompletionSet;
+                    var span = set.ApplicableTo.GetSpan(buffer.CurrentSnapshot);
+                    var segment = triggerOffset - commitPrefix.Length;
+                    if (span.Start.Position != stockOffset + segment || span.GetText() != commitPrefix)
+                        throw new InvalidOperationException("Typed member completion selected an unexpected path segment.");
+                    var member = set.Completions.Single(item => item.InsertionText == expectedItem);
+                    set.SelectionStatus = new CompletionSelectionStatus(member, true, true);
+                    var tabResult = commandTarget.Exec(ref commandGroup, (uint)VSConstants.VSStd2KCmdID.TAB,
+                        (uint)OLECMDEXECOPT.OLECMDEXECOPT_DODEFAULT, IntPtr.Zero, IntPtr.Zero);
+                    if (tabResult != VSConstants.S_OK) return false;
+                    var completedBinding = replacement.Remove(segment, span.Length).Insert(segment, expectedItem);
+                    AssertBuffer(initial.Remove(stockOffset, stock.Length).Insert(stockOffset, completedBinding), scenario);
+                    Write(run, $"Completion.{scenario}=True; TabCommitted={expectedItem}; PathSegmentOnly=True; DiskIntact=True");
+                    return true;
+                }
+
+                // Keep the same session while the XAML language service populates its candidates.
+                var elapsed = Stopwatch.StartNew();
+                var nextRequest = TimeSpan.FromMilliseconds(500);
+                var requests = 1;
+                string[] candidates = Array.Empty<string>();
+                do
+                {
+                    await Task.Delay(100);
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                    if (view.IsClosed) throw new InvalidOperationException("The disposable fixture editor closed.");
+                    var sessions = completion.GetSessions(view).Where(session => !session.IsDismissed).ToArray();
+                    if (sessions.Length == 0)
+                    {
+                        if (elapsed.Elapsed >= nextRequest)
                         {
-                            memberSession = completion.GetSessions(view).FirstOrDefault(session => !session.IsDismissed &&
-                                session.SelectedCompletionSet?.Moniker == "TypedXamlMembers");
-                            return memberSession is not null;
-                        });
-                        var set = memberSession!.SelectedCompletionSet;
-                        var span = set.ApplicableTo.GetSpan(buffer.CurrentSnapshot);
-                        var segment = triggerOffset - commitPrefix.Length;
-                        if (span.Start.Position != stockOffset + segment || span.GetText() != commitPrefix)
-                            throw new InvalidOperationException("Typed member completion selected an unexpected path segment.");
-                        var member = set.Completions.Single(item => item.InsertionText == expectedItem);
-                        set.SelectionStatus = new CompletionSelectionStatus(member, true, true);
-                        var tabResult = commandTarget.Exec(ref commandGroup, (uint)VSConstants.VSStd2KCmdID.TAB,
-                            (uint)OLECMDEXECOPT.OLECMDEXECOPT_DODEFAULT, IntPtr.Zero, IntPtr.Zero);
-                        if (tabResult != VSConstants.S_OK) return false;
-                        var completedBinding = replacement.Remove(segment, span.Length).Insert(segment, expectedItem);
-                        AssertBuffer(initial.Remove(stockOffset, stock.Length).Insert(stockOffset, completedBinding), scenario);
-                        Write(run, $"Completion.{scenario}=True; TabCommitted={expectedItem}; PathSegmentOnly=True; DiskIntact=True");
-                        return true;
+                            commandResult = RequestCompletion();
+                            requests++;
+                            nextRequest = elapsed.Elapsed + TimeSpan.FromMilliseconds(500);
+                        }
+                        continue;
                     }
 
-                    await Task.Delay(150);
-                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-                    var sessions = completion.GetSessions(view).ToArray();
-                    candidates = sessions.Where(session => !session.IsDismissed)
-                        .SelectMany(session => session.CompletionSets).SelectMany(set => set.Completions)
+                    candidates = sessions.SelectMany(session => session.CompletionSets).SelectMany(set => set.Completions)
                         .SelectMany(item => new[] { item.InsertionText, item.DisplayText })
                         .Where(item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.Ordinal).ToArray();
-                    foreach (var session in sessions.Where(session => !session.IsDismissed))
-                        session.Dismiss();
-
                     var match = candidates.FirstOrDefault(MatchesExpectedItem);
                     if (commandResult == VSConstants.S_OK && match is not null)
                     {
-                        Write(run, $"Completion.{scenario}=True; Candidate={match}; CommandHRESULT=0x{commandResult:X8}; Markup={expression}");
+                        Write(run, $"Completion.{scenario}=True; Candidate={match}; CommandHRESULT=0x{commandResult:X8}; " +
+                            $"Markup={expression}; Requests={requests}; WaitMs={elapsed.ElapsedMilliseconds}");
                         return true;
                     }
-                }
+                } while (elapsed.Elapsed < TimeSpan.FromSeconds(3));
 
                 var observed = string.Join(", ", candidates.Take(25));
                 Write(run, $"Completion.{scenario}=False; Markup={expression}; Expected={expectedItem}; " +
-                    $"CommandHRESULT=0x{commandResult:X8}; observed {candidates.Length} candidates: {observed}");
+                    $"CommandHRESULT=0x{commandResult:X8}; Requests={requests}; WaitMs={elapsed.ElapsedMilliseconds}; observed {candidates.Length} candidates: {observed}");
                 return false;
             }
             finally

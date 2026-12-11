@@ -206,10 +206,12 @@ internal static partial class Program
             File.WriteAllText(Path.Combine(workspace, "scan-input.txt"), "");
 
             var start = CreateSdkStart(project);
+            // WPF temporary compiles can share one intermediate assembly across
+            // target frameworks even when the final assemblies use distinct paths.
             foreach (var argument in new[]
             {
                 "build", project, "--artifacts-path", Path.Combine(workspace, "build"),
-                "--disable-build-servers", "--verbosity", "quiet", "-nr:false",
+                "--disable-build-servers", "--verbosity", "quiet", "-m:1", "-nr:false",
                 $"-p:CustomAfterMicrosoftCommonTargets={targets}"
             })
                 start.ArgumentList.Add(argument);

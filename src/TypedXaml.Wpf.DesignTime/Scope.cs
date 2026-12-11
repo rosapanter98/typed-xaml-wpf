@@ -1,3 +1,4 @@
+using System.Windows.Data;
 using System.Xaml;
 
 namespace TypedXaml.Wpf.DesignTime;
@@ -10,6 +11,7 @@ namespace TypedXaml.Wpf.DesignTime;
 public static class Scope
 {
     private static readonly AttachableMemberIdentifier DataTypeMember = new(typeof(Scope), "DataType");
+    private static readonly AttachableMemberIdentifier DefaultBindModeMember = new(typeof(Scope), "DefaultBindMode");
     private static readonly AttachableMemberIdentifier PreviewBindingsMember = new(typeof(Scope), "PreviewBindings");
 
     /// <summary>Gets the authored source type token for the current scope.</summary>
@@ -23,6 +25,15 @@ public static class Scope
     /// <param name="value">The authored type token.</param>
     public static void SetDataType(object target, string? value)
         => AttachablePropertyServices.SetProperty(target, DataTypeMember, value);
+
+    /// <summary>Gets the compiler default mode declared on a Native view root.</summary>
+    public static BindingMode GetDefaultBindMode(object target)
+        => AttachablePropertyServices.TryGetProperty<BindingMode>(target, DefaultBindModeMember, out var value)
+            ? value : BindingMode.Default;
+
+    /// <summary>Stores the compiler default without changing preview bindings.</summary>
+    public static void SetDefaultBindMode(object target, BindingMode value)
+        => AttachablePropertyServices.SetProperty(target, DefaultBindModeMember, value);
 
     /// <summary>Gets whether a Designer view opts into read-only preview bindings.</summary>
     public static bool GetPreviewBindings(object target)

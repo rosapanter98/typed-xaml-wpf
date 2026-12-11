@@ -1051,11 +1051,37 @@ The optional checks also cover read-only models on stock default TwoWay
 targets and selector paths like `DisplayMemberPath` when the item type is
 known. See [binding advisories](Diagnostics.md#tx0219).
 
+### Set a default binding mode for a view
+
+Set `tx:Scope.DefaultBindMode` on the root of a class-backed Native view when
+most of its typed bindings use the same mode.
+
+~~~xml
+<UserControl x:Class="CheckoutDemo.CheckoutSummary"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:vm="clr-namespace:CheckoutDemo.ViewModels"
+             tx:Scope.DataType="vm:CheckoutSummaryViewModel"
+             tx:Scope.DefaultBindMode="OneTime">
+    <StackPanel>
+        <TextBlock Text="{tx:Bind EquipmentName}" />
+        <TextBlock Text="{tx:Bind Status, Mode=OneWay}" />
+    </StackPanel>
+</UserControl>
+~~~
+
+The equipment name is read once per data context. The status still observes
+changes. Use `OneTime`, `OneWay`, or `TwoWay` on the view, and set `Mode` on an
+individual binding to override it. An explicit `Mode=Default` asks WPF to
+use the target property's metadata on targets that support it. Stock
+`{Binding}` keeps its own mode.
+
 ### Follow WPF binding defaults
 
-In `urn:typed-xaml`, an omitted `Mode` on a supported Native binding uses
-`Mode=Default`. WPF chooses the effective direction from the target property's
-metadata. For example, a `TextBox.Text` binding can write to the source and a
+Without a view-level default, an omitted `Mode` on a supported Native
+binding uses `Mode=Default`. WPF chooses the effective direction from the
+target property's metadata. For example, a `TextBox.Text` binding can write to the source and a
 `TextBlock.Text` binding reads from it.
 
 ~~~xml

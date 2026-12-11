@@ -256,6 +256,9 @@ public sealed class WpfNativeBindingCompiler
             if (HasErrors(diagnostics)) return Failure(diagnostics);
         }
 
+        var defaultBindMode = ReadDefaultBindMode(capture.Document.Root, capture.IgnoredNamespaces, input, diagnostics, namespaceOnly);
+        if (HasErrors(diagnostics)) return Failure(diagnostics);
+
         cancellationToken.ThrowIfCancellationRequested();
         compilation = validationSession is null
             ? profile.PrepareCompilation(compilation, ImmutableArray.Create(document), cancellationToken)
@@ -274,7 +277,7 @@ public sealed class WpfNativeBindingCompiler
             nativeTemplateFactoryOwner: factoryOwner, validationSession: validationSession, nativeBindingArguments: nativeBindingArguments,
             nativeStockBindings: nativeStockBindings, nativePathQuery: pathQuery,
             recordMissingBindingMember: includeDiagnosticSpans ? RecordMissingBindingMember : null, sharedDescriptors: sharedDescriptors,
-            recordAttributeValueSpan: RecordAttributeValueSpan);
+            recordAttributeValueSpan: RecordAttributeValueSpan, nativeDefaultBindMode: defaultBindMode);
         if (!namespaceOnly && document.IsClassBacked && WpfElementSource.IsUsed(document.RootObject, context))
             context = context.WithElementNames();
         var keyClass = capture.Document.Root.Attribute(XName.Get("ResourceKeys.Class", WpfXmlNamespaces.TypedXaml));
@@ -692,6 +695,37 @@ public sealed class WpfNativeBindingCompiler
         }
     }
 
+    private static string? ReadDefaultBindMode(XElement root, ImmutableHashSet<string> ignoredNamespaces,
+        XamlFileInput input, ImmutableArray<DiagnosticInfo>.Builder diagnostics, bool namespaceOnly)
+    {
+        var name = WpfNativeTypeScopeEnricher.DefaultBindModeAttribute;
+        string? mode = null;
+        foreach (var element in root.Descendants(name))
+        {
+            var location = (IXmlLineInfo)element;
+            Report(diagnostics, input, location.LineNumber, location.LinePosition,
+                "Use tx:Scope.DefaultBindMode as a root attribute on a class-backed Native view.");
+        }
+        foreach (var attribute in root.DescendantsAndSelf().Attributes(name).ToArray())
+        {
+            if (WpfNativeTypeScopeEnricher.IsInIgnoredElement(attribute, ignoredNamespaces)) continue;
+            var location = Location(attribute);
+            if (namespaceOnly || attribute.Parent != root)
+            {
+                Report(diagnostics, input, location.Line, location.Column,
+                    "Use tx:Scope.DefaultBindMode as a root attribute on a class-backed Native view.");
+                continue;
+            }
+
+            mode = attribute.Value.Trim();
+            if (mode is not ("OneTime" or "OneWay" or "TwoWay"))
+                Report(diagnostics, input, location.Line, location.Column,
+                    "tx:Scope.DefaultBindMode requires OneTime, OneWay, or TwoWay.");
+            attribute.Remove();
+        }
+        return mode;
+    }
+
     private static XAttribute[] ValidateDictionaryTypeAnnotations(XamlDocumentModel document, XElement root,
         ImmutableHashSet<string> ignoredNamespaces, BindingContext context, CancellationToken cancellationToken)
     {
@@ -884,7 +918,9 @@ public sealed class WpfNativeBindingCompiler
                         context.Document.FilePath, assignment.Line, assignment.Column, true));
                 continue;
             }
-            if (WpfNativeStackPanelSpacing.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName)) continue;
+            if (WpfNativeStackPanelSpacing.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
+                assignment.PropertyName == WpfNativeTypeScopeEnricher.DefaultBindModeName &&
+                WpfXmlNamespaces.IsTypedXaml(assignment.XmlNamespace)) continue;
             nativeMarkup.RewritePropertyAttribute(assignment, node.XmlNamespace, context);
             var valueContext = WpfSemanticBinder.ResolvePropertyValueContext(assignment.PropertyName, assignment.XmlNamespace,
                 node.XmlNamespace, scope.Type, context, scope.InheritedContext);

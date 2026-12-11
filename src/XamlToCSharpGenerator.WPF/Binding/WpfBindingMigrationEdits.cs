@@ -124,6 +124,8 @@ internal sealed class WpfBindingMigrationEdits
 
         if (scopeEdit is not null) edits.Add(scopeEdit);
 
+        if (mode is null && Root.Attribute(WpfNativeTypeScopeEnricher.DefaultBindModeAttribute) is not null)
+            mode = "Default";
         var modeOption = mode is null ? "" : ", Mode=" + mode;
         var triggerOption = updateSourceTrigger is null ? "" : ", UpdateSourceTrigger=" + updateSourceTrigger;
         edits.Add(new WpfBindingMigrationEdit(valueStart, source.Substring(valueStart, valueEnd - valueStart),

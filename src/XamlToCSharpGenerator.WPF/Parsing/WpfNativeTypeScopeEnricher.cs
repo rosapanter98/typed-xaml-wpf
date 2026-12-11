@@ -19,6 +19,9 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
     private const string DataTypeName = "DataType";
     private const string DuplicateAnnotation = "Declare the source type once using x:DataType, tx:Scope.DataType, or a Native type annotation.";
 
+    internal const string DefaultBindModeName = "Scope.DefaultBindMode";
+    internal static readonly XName DefaultBindModeAttribute = XName.Get(DefaultBindModeName, WpfXmlNamespaces.TypedXaml);
+
     internal static WpfNativeTypeScopeEnricher Instance { get; } = new();
 
     private WpfNativeTypeScopeEnricher() { }

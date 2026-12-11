@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Set `tx:Scope.DefaultBindMode` on a Native view to share a binding mode
+  across its typed bindings. An explicit binding mode overrides the view.
+
 - Native uses up to eight page preparation workers for projects with at least
   256 selected XAML pages and 16 available logical processors.
 

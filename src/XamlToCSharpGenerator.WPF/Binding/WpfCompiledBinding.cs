@@ -226,7 +226,7 @@ internal static class WpfCompiledBinding
         sortPath = string.Empty;
         bindingKind = BindingKind;
         expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode.OneWay }";
-        var defaultMode = allowTwoWay ? "Default" : "OneWay";
+        var defaultMode = context.NativeDefaultBindMode ?? (allowTwoWay ? "Default" : "OneWay");
         var mode = markup.NamedArguments.TryGetValue("Mode", out var modeText)
             ? XamlQuotedValueSemantics.TrimAndUnquote(modeText).Trim() : defaultMode;
         var requiresNotifications = mode is not ("OneTime" or "OneWayToSource");

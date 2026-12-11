@@ -178,11 +178,13 @@ public sealed class WpfBindingMigrationTests
     [InlineData("{Binding Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}", "{wx:Bind Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}")]
     [InlineData("{Binding Name, UpdateSourceTrigger=LostFocus}", "{wx:Bind Name, UpdateSourceTrigger=LostFocus}")]
     [InlineData("{Binding Name, Mode=TwoWay, UpdateSourceTrigger=Explicit}", "{wx:Bind Name, Mode=TwoWay, UpdateSourceTrigger=Explicit}")]
-    public void Editable_stock_text_binding_preserves_mode_and_trigger_in_batch_and_quick_actions(string before, string after)
+    [InlineData("{Binding Name}", "{wx:Bind Name, Mode=Default}", "wx:Scope.DefaultBindMode='OneTime'")]
+    public void Editable_stock_text_binding_preserves_mode_and_trigger_in_batch_and_quick_actions(
+        string before, string after, string pageMode = "")
     {
         var fixture = NativeTestSchema.Prepare($$"""<wpf:TextBox Tag="unchanged" Text="{{before}}" />""",
             dataType: "local:SealedEjectionModel", extraSource: SealedEjectionModelSource,
-            declarations: """ xmlns:wpf="http://schemas.microsoft.com/winfx/2006/xaml/presentation" """);
+            declarations: """ xmlns:wpf="http://schemas.microsoft.com/winfx/2006/xaml/presentation" """ + pageMode);
         var token = TestContext.Current.CancellationToken;
         var original = fixture.Input.Text;
         var finding = Assert.Single(WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), original, fixture.Compilation, token));

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Xml;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Native;
@@ -15,7 +16,7 @@ public sealed class WpfBindingMigrationTests
     [Fact]
     public void Stock_bindings_distinguish_valid_paths_from_supported_conversions()
     {
-        var fixture = NativeTestSchema.Prepare("""
+        var fixture = PrepareDisplayMigration("""
             <StackPanel>
               <TextBlock Text="{Binding Name}" />
               <TextBlock Text="{Binding Child.Name}" />
@@ -63,8 +64,42 @@ public sealed class WpfBindingMigrationTests
             .Select(finding => (finding.Line, finding.Column)), warnings.Select(warning => (warning.Line, warning.Column)));
         Assert.All(warnings, warning => Assert.Equal("TX0210", warning.Id));
         Assert.Contains("requires a public setter", warnings[1].Message);
-        NativeTestSchema.Prepare("""<TextBlock Text="{wx:Bind Name, Mode=OneWay}" />""").AssertSuccess(1);
+        PrepareDisplayMigration("""<TextBlock Text="{wx:Bind Name, Mode=OneWay}" />""").AssertSuccess(1);
     }
+
+    [Theory]
+    [InlineData("{Binding Name}")]
+    [InlineData("{Binding Path=Name, Mode=OneWay}")]
+    public void Display_text_migration_requires_stable_runtime_property_identity(string binding)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <StackPanel>
+              <TextBlock Text="{{binding}}" />
+              <TextBlock x:DataType="local:SealedEjectionModel" Text="{{binding}}" />
+            </StackPanel>
+            """, extraSource: SealedEjectionModelSource + """
+
+            namespace NativePrepareFixture
+            {
+                public sealed class DerivedDisplayModel : Model
+                {
+                    public new string Name => "Derived";
+                }
+            }
+            """);
+        var token = TestContext.Current.CancellationToken;
+        var text = fixture.Input.Text;
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), text, fixture.Compilation, token);
+        Assert.Equal(new[] { WpfBindingMigrationKind.Valid, WpfBindingMigrationKind.Convertible }, findings.Select(finding => finding.Kind));
+        Assert.Empty(findings[0].Edits);
+        var first = new TextSpan(text.IndexOf(binding, StringComparison.Ordinal), 0);
+        var second = new TextSpan(text.LastIndexOf(binding, StringComparison.Ordinal), 0);
+        Assert.Null(WpfBindingMigrationService.FindQuickFix(fixture.Input, fixture.Compilation, first, fixture.Options, token));
+        var fix = WpfBindingMigrationService.FindQuickFix(fixture.Input, fixture.Compilation, second, fixture.Options, token);
+        Assert.NotNull(fix);
+        Assert.Equal(findings[1].Edits.ToArray(), fix.Edits.ToArray());
+    }
+
 
     [Fact]
     public void Migration_and_native_advice_respect_known_default_target_mode()
@@ -75,6 +110,14 @@ public sealed class WpfBindingMigrationTests
               <TextBox Text="{Binding Name, Mode=OneWay}" />
               <ui:SourceLabel Text="{Binding Name}" />
             </StackPanel>
+            """, dataType: "local:ReadOnlyModel", extraSource: """
+            namespace NativePrepareFixture
+            {
+                public sealed class ReadOnlyModel
+                {
+                    public string Name => "";
+                }
+            }
             """);
         var document = fixture.ParseOriginal();
         var token = TestContext.Current.CancellationToken;
@@ -95,17 +138,149 @@ public sealed class WpfBindingMigrationTests
     }
 
     [Fact]
-    public void DesignInstance_is_canonical_scoped_and_only_used_for_migration()
+    public void Migration_leaves_default_write_on_a_polymorphic_source_unverified()
     {
         var fixture = NativeTestSchema.Prepare("""
             <StackPanel>
+              <TextBox Text="{Binding Polymorphic.Name}" />
+              <TextBox Text="{Binding Polymorphic.Name, Mode=TwoWay}" />
+            </StackPanel>
+            """, dataType: "local:MigrationRoot", extraSource: """
+            namespace NativePrepareFixture
+            {
+                public sealed class MigrationRoot
+                {
+                    public ReadOnlyModel Polymorphic => new WritableModel();
+                }
+
+                public class ReadOnlyModel
+                {
+                    public string Name => "";
+                }
+
+                public sealed class WritableModel : ReadOnlyModel
+                {
+                    public new string Name { get; set; } = "";
+                }
+            }
+            """);
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), fixture.Input.Text,
+            fixture.Compilation, TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { WpfBindingMigrationKind.Unverified, WpfBindingMigrationKind.Broken },
+            findings.Select(finding => finding.Kind));
+        Assert.Contains("runtime source type", findings[0].Message, StringComparison.Ordinal);
+        Assert.All(findings, finding => Assert.Empty(finding.Edits));
+    }
+
+    [Theory]
+    [InlineData("{Binding Name}", "{wx:Bind Name}")]
+    [InlineData("{Binding Path=Name, Mode=Default, UpdateSourceTrigger=Default}", "{wx:Bind Name, Mode=Default, UpdateSourceTrigger=Default}")]
+    [InlineData("{Binding Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}", "{wx:Bind Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}")]
+    [InlineData("{Binding Name, UpdateSourceTrigger=LostFocus}", "{wx:Bind Name, UpdateSourceTrigger=LostFocus}")]
+    [InlineData("{Binding Name, Mode=TwoWay, UpdateSourceTrigger=Explicit}", "{wx:Bind Name, Mode=TwoWay, UpdateSourceTrigger=Explicit}")]
+    public void Editable_stock_text_binding_preserves_mode_and_trigger_in_batch_and_quick_actions(string before, string after)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""<wpf:TextBox Tag="unchanged" Text="{{before}}" />""",
+            dataType: "local:SealedEjectionModel", extraSource: SealedEjectionModelSource,
+            declarations: """ xmlns:wpf="http://schemas.microsoft.com/winfx/2006/xaml/presentation" """);
+        var token = TestContext.Current.CancellationToken;
+        var original = fixture.Input.Text;
+        var finding = Assert.Single(WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), original, fixture.Compilation, token));
+        Assert.Equal(WpfBindingMigrationKind.Convertible, finding.Kind);
+        Assert.Contains("TextBox.Text", finding.Message);
+        AssertLocations(fixture, [finding]);
+
+        var fix = WpfBindingMigrationService.FindQuickFix(fixture.Input, fixture.Compilation,
+            new TextSpan(original.IndexOf(before, StringComparison.Ordinal), 0), fixture.Options, token);
+        Assert.NotNull(fix);
+        Assert.Equal(finding.Edits.ToArray(), fix.Edits.ToArray());
+        Assert.True(fix.TryApply(original, out var migrated));
+        Assert.Equal(original.Replace(before, after, StringComparison.Ordinal), migrated);
+        Assert.Equal(migrated, Apply(original, finding.Edits));
+
+        var result = new WpfNativeBindingCompiler().Prepare(fixture.Input with { Text = migrated }, fixture.Compilation, fixture.Options, token);
+        (fixture with { Result = result }).AssertSuccess(1);
+    }
+
+    [Fact]
+    public void Editable_text_binding_leaves_unproven_receivers_writers_targets_and_options_manual()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBox Text="{Binding Name, Mode=OneTime}" />
+              <TextBox Text="{Binding Name, Mode=OneWayToSource}" />
+              <TextBox Text="{Binding Name, Mode=OneWay}" />
+              <TextBox Text="{Binding Name, UpdateSourceTrigger=Unknown}" />
+              <TextBox Text="{Binding Name, UpdateSourceTrigger=LostFocus, UpdateSourceTrigger=Explicit}" />
+              <TextBox Text="{Binding Name, Delay=100}" />
+              <TextBox Text="{Binding Name, ElementName=Other}" />
+              <TextBox Text="{Binding Child.Name}" />
+              <TextBox Text="{Binding InitOnly}" />
+              <TextBox Text="{Binding ReadOnly}" />
+              <TextBox Text="{Binding PrivateSetter}" />
+              <TextBox Text="{Binding Count}" />
+              <TextBox x:DataType="local:UnsealedEditorModel" Text="{Binding Name}" />
+              <TextBox x:DataType="local:ShadowedEditorModel" Text="{Binding Name}" />
+              <local:CustomEditor Text="{Binding Name}" />
+              <ComboBox IsEditable="True" Text="{Binding Name}" />
+            </StackPanel>
+            """, dataType: "local:SealedEjectionModel", extraSource: SealedEjectionModelSource + """
+
+            namespace NativePrepareFixture
+            {
+                public class UnsealedEditorModel : System.ComponentModel.INotifyPropertyChanged
+                {
+                    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+                    public string Name { get; set; } = "base";
+                }
+                public sealed class ShadowedEditorModel : UnsealedEditorModel
+                {
+                    public new string Name { get; set; } = "derived";
+                }
+                public sealed class CustomEditor : System.Windows.Controls.TextBox { }
+            }
+            """);
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), fixture.Input.Text,
+            fixture.Compilation, TestContext.Current.CancellationToken);
+        Assert.Equal(16, findings.Length);
+        Assert.All(findings, finding =>
+        {
+            Assert.NotEqual(WpfBindingMigrationKind.Convertible, finding.Kind);
+            Assert.Empty(finding.Edits);
+        });
+    }
+
+    [Fact]
+    public void Editable_text_binding_does_not_promote_a_design_only_source_contract()
+    {
+        var fixture = NativeTestSchema.Prepare("""<TextBox Text="{Binding Name}" />""",
+            dataType: null, extraSource: SealedEjectionModelSource,
+            declarations: """
+                xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+                d:DataContext="{d:DesignInstance local:SealedEjectionModel}"
+                """);
+        var token = TestContext.Current.CancellationToken;
+        var finding = Assert.Single(WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(),
+            fixture.Input.Text, fixture.Compilation, token));
+        Assert.Equal(WpfBindingMigrationKind.Valid, finding.Kind);
+        Assert.Empty(finding.Edits);
+        Assert.Null(WpfBindingMigrationService.FindQuickFix(fixture.Input, fixture.Compilation,
+            new TextSpan(fixture.Input.Text.IndexOf("{Binding Name}", StringComparison.Ordinal), 0),
+            fixture.Options, token));
+    }
+
+    [Fact]
+    public void DesignInstance_is_canonical_scoped_and_only_used_for_migration()
+    {
+        var fixture = PrepareDisplayMigration("""
+            <StackPanel>
               <TextBlock Text="{Binding Name, Mode=OneWay}" />
               <TextBlock Text="{Binding Missing}" />
-              <StackPanel design:DataContext="{design:DesignInstance local:ParentModel}">
+              <StackPanel design:DataContext="{design:DesignInstance local:MigrationParentModel}">
                 <TextBlock Text="{Binding ParentOnly}" />
-                <TextBlock Text="{Binding Name}" x:DataType="local:Model" />
+                <TextBlock Text="{Binding Name}" x:DataType="local:MigrationModel" />
               </StackPanel>
-              <StackPanel design:DataContext="{local:DesignInstance local:Model}">
+              <StackPanel design:DataContext="{local:DesignInstance local:MigrationModel}">
                 <TextBlock Text="{Binding Name}" />
               </StackPanel>
               <StackPanel DataContext="{Binding Child, Mode=OneWay}">
@@ -116,7 +291,7 @@ public sealed class WpfBindingMigrationTests
              xmlns:design="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              mc:Ignorable="design"
-             design:DataContext="{design:DesignInstance Type=local:Model, IsDesignTimeCreatable=False}"
+             design:DataContext="{design:DesignInstance Type=local:MigrationModel, IsDesignTimeCreatable=False}"
             """);
         var document = fixture.ParseOriginal();
         var findings = WpfSemanticBinder.ClassifyMigrationBindings(document, fixture.Input.Text, fixture.Compilation,
@@ -135,7 +310,7 @@ public sealed class WpfBindingMigrationTests
         Assert.Contains("Declare the design type with tx:Scope.DataType", findings[0].Message);
         Assert.Contains("d:DesignInstance", findings[1].Message);
         Assert.DoesNotContain("Declare the design type", findings[3].Message);
-        Assert.Contains("NativePrepareFixture.Model", findings[5].Message);
+        Assert.Contains("NativePrepareFixture.MigrationModel", findings[5].Message);
         AssertLocations(fixture, findings);
         Assert.Empty(WpfSemanticBinder.ValidateNativeBindingPaths(document, fixture.Compilation,
             TestContext.Current.CancellationToken));
@@ -144,10 +319,10 @@ public sealed class WpfBindingMigrationTests
     [Fact]
     public void Stock_data_template_source_does_not_depend_on_view_design_type()
     {
-        var fixture = NativeTestSchema.Prepare("""
+        var fixture = PrepareDisplayMigration("""
             <StackPanel>
               <StackPanel.Resources>
-                <DataTemplate DataType="{x:Type local:ParentModel}">
+                <DataTemplate DataType="{x:Type local:MigrationParentModel}">
                   <StackPanel>
                     <TextBlock Text="{Binding ParentOnly}" />
                     <TextBlock Text="{Binding Flag}" />
@@ -158,7 +333,7 @@ public sealed class WpfBindingMigrationTests
             </StackPanel>
             """, dataType: null, declarations: """
              xmlns:design="http://schemas.microsoft.com/expression/blend/2008"
-             design:DataContext="{design:DesignInstance local:Model}"
+             design:DataContext="{design:DesignInstance local:MigrationModel}"
             """);
         var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), fixture.Input.Text,
             fixture.Compilation, TestContext.Current.CancellationToken);
@@ -168,19 +343,19 @@ public sealed class WpfBindingMigrationTests
             WpfBindingMigrationKind.Convertible, WpfBindingMigrationKind.Broken, WpfBindingMigrationKind.Broken
         }, findings.Select(finding => finding.Kind));
         Assert.DoesNotContain("Declare the design type", findings[0].Message);
-        Assert.Contains("NativePrepareFixture.ParentModel", findings[1].Message);
-        Assert.Contains("NativePrepareFixture.Model", findings[2].Message);
+        Assert.Contains("NativePrepareFixture.MigrationParentModel", findings[1].Message);
+        Assert.Contains("NativePrepareFixture.MigrationModel", findings[2].Message);
         AssertLocations(fixture, findings);
     }
 
     [Fact]
     public void Migration_edits_quote_delimited_values_and_actual_type_owners_only()
     {
-        var fixture = NativeTestSchema.Prepare("""
+        var fixture = PrepareDisplayMigration("""
             <StackPanel>
               <TextBlock Tag='😀 &amp; keep' Text ='{Binding Name, Mode=Default}' />
               <TextBlock xmlns:wx="urn:shadow-wx" Text='{Binding Path=Name}' />
-              <StackPanel xmlns:x="urn:shadow-x" design:DataContext="{design:DesignInstance local:ParentModel}">
+              <StackPanel xmlns:x="urn:shadow-x" design:DataContext="{design:DesignInstance local:MigrationParentModel}">
                 <TextBlock Text="{Binding ParentOnly}" />
                 <TextBlock Text="{Binding ParentOnly, StringFormat='Name: {0}'}" />
               </StackPanel>
@@ -190,7 +365,7 @@ public sealed class WpfBindingMigrationTests
              xmlns:design="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              mc:Ignorable="design"
-             design:DataContext="{design:DesignInstance Type=local:Model}"
+             design:DataContext="{design:DesignInstance Type=local:MigrationModel}"
             """);
         fixture = fixture with { Input = fixture.Input with { Text = fixture.Input.Text.ReplaceLineEndings("\r\n") } };
         var token = TestContext.Current.CancellationToken;
@@ -203,11 +378,11 @@ public sealed class WpfBindingMigrationTests
         var migrated = Apply(fixture.Input.Text, findings.SelectMany(finding => finding.Edits));
         var expected = fixture.Input.Text
             .Replace("<UserControl ", "<UserControl xmlns:tx1=\"urn:typed-xaml\" ", StringComparison.Ordinal)
-            .Replace("design:DataContext=\"{design:DesignInstance Type=local:Model}\"",
-                "design:DataContext=\"{design:DesignInstance Type=local:Model}\" wx:Scope.DataType=\"local:Model\"", StringComparison.Ordinal)
-            .Replace("design:DataContext=\"{design:DesignInstance local:ParentModel}\"",
-                "design:DataContext=\"{design:DesignInstance local:ParentModel}\"" +
-                " wx:Scope.DataType=\"local:ParentModel\"", StringComparison.Ordinal)
+            .Replace("design:DataContext=\"{design:DesignInstance Type=local:MigrationModel}\"",
+                "design:DataContext=\"{design:DesignInstance Type=local:MigrationModel}\" wx:Scope.DataType=\"local:MigrationModel\"", StringComparison.Ordinal)
+            .Replace("design:DataContext=\"{design:DesignInstance local:MigrationParentModel}\"",
+                "design:DataContext=\"{design:DesignInstance local:MigrationParentModel}\"" +
+                " wx:Scope.DataType=\"local:MigrationParentModel\"", StringComparison.Ordinal)
             .Replace("{Binding Name, Mode=Default}", "{wx:Bind Name, Mode=OneWay}", StringComparison.Ordinal)
             .Replace("{Binding Path=Name}", "{tx1:Bind Name, Mode=OneWay}", StringComparison.Ordinal)
             .Replace("{Binding ParentOnly}", "{wx:Bind ParentOnly, Mode=OneWay}", StringComparison.Ordinal);
@@ -220,8 +395,8 @@ public sealed class WpfBindingMigrationTests
     [Fact]
     public void Migration_declares_a_prefix_for_the_owner_and_reuses_a_targets_local_alias()
     {
-        var fixture = NativeTestSchema.Prepare("""
-            <StackPanel design:DataContext="{design:DesignInstance local:ParentModel}">
+        var fixture = PrepareDisplayMigration("""
+            <StackPanel design:DataContext="{design:DesignInstance local:MigrationParentModel}">
               <TextBlock xmlns:typed="urn:typed-xaml" Text="{Binding ParentOnly}" />
               <TextBlock Text="{Binding ParentOnly}" />
             </StackPanel>
@@ -241,8 +416,8 @@ public sealed class WpfBindingMigrationTests
         var migrated = Apply(source, findings.SelectMany(finding => finding.Edits));
         var expected = source
             .Replace("<UserControl ", "<UserControl xmlns:tx1=\"urn:typed-xaml\" ", StringComparison.Ordinal)
-            .Replace("design:DataContext=\"{design:DesignInstance local:ParentModel}\"",
-                "design:DataContext=\"{design:DesignInstance local:ParentModel}\" tx1:Scope.DataType=\"local:ParentModel\"", StringComparison.Ordinal)
+            .Replace("design:DataContext=\"{design:DesignInstance local:MigrationParentModel}\"",
+                "design:DataContext=\"{design:DesignInstance local:MigrationParentModel}\" tx1:Scope.DataType=\"local:MigrationParentModel\"", StringComparison.Ordinal)
             .Replace("xmlns:typed=\"urn:typed-xaml\" Text=\"{Binding ParentOnly}\"",
                 "xmlns:typed=\"urn:typed-xaml\" Text=\"{typed:Bind ParentOnly, Mode=OneWay}\"", StringComparison.Ordinal)
             .Replace("Text=\"{Binding ParentOnly}\"", "Text=\"{tx1:Bind ParentOnly, Mode=OneWay}\"", StringComparison.Ordinal);
@@ -257,14 +432,14 @@ public sealed class WpfBindingMigrationTests
     [InlineData("scope:DataType")]
     public void Authored_type_overrides_the_design_type_without_an_extra_declaration(string annotation)
     {
-        var fixture = NativeTestSchema.Prepare($$"""
-            <StackPanel {{annotation}}="local:Model">
+        var fixture = PrepareDisplayMigration($$"""
+            <StackPanel {{annotation}}="local:MigrationModel">
               <TextBlock Text="{Binding Name}" />
             </StackPanel>
             """, dataType: null, declarations: """
              xmlns:scope="urn:typed-xaml:scope"
              xmlns:design="http://schemas.microsoft.com/expression/blend/2008"
-             design:DataContext="{design:DesignInstance local:ParentModel}"
+             design:DataContext="{design:DesignInstance local:MigrationParentModel}"
             """);
         var token = TestContext.Current.CancellationToken;
         var document = WpfBindingMigrationService.CreateParser(fixture.Compilation, fixture.Options).Parse(fixture.Input).Document!;
@@ -279,7 +454,7 @@ public sealed class WpfBindingMigrationTests
     [Fact]
     public void Migration_requires_the_authored_text_to_match_the_proven_binding()
     {
-        var fixture = NativeTestSchema.Prepare("""<TextBlock Text="{Binding Name}" />""");
+        var fixture = PrepareDisplayMigration("""<TextBlock Text="{Binding Name}" />""");
         var unrelatedText = fixture.Input.Text.Replace("{Binding Name}", "{Binding Fake}", StringComparison.Ordinal);
         var finding = Assert.Single(WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(),
             unrelatedText, fixture.Compilation, TestContext.Current.CancellationToken));
@@ -551,6 +726,25 @@ public sealed class WpfBindingMigrationTests
         Assert.Equal(fixture.Result.Diagnostics.ToArray(), ejected.Diagnostics.ToArray());
     }
 
+    internal static NativeFixture PrepareDisplayMigration(string body, string? dataType = "local:MigrationModel", string declarations = "") =>
+        NativeTestSchema.Prepare(body, dataType, declarations, extraSource: """
+            namespace NativePrepareFixture
+            {
+                public sealed class MigrationModel : System.ComponentModel.INotifyPropertyChanged
+                {
+                    public string Name => "Name";
+                    public ChildModel Child => new();
+                    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+                }
+
+                public sealed class MigrationParentModel : System.ComponentModel.INotifyPropertyChanged
+                {
+                    public string ParentOnly => "Parent";
+                    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+                }
+            }
+            """);
+
     private const string SealedEjectionModelSource = """
         namespace NativePrepareFixture
         {
@@ -559,6 +753,10 @@ public sealed class WpfBindingMigrationTests
                 public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
                 public string Name { get; set; } = "";
                 public SealedEjectionModel? Child { get; set; }
+                public string InitOnly { get; init; } = "";
+                public string ReadOnly { get; } = "";
+                public string PrivateSetter { get; private set; } = "";
+                public int Count { get; set; }
             }
         }
         """;

@@ -1,42 +1,87 @@
 <Project>
-  <!-- Keep the SDK's default custom hook in addition to this temporary import. -->
   <Import Project="$(MSBuildExtensionsPath)\v$(MSBuildToolsVersion)\Custom.After.Microsoft.Common.targets"
           Condition="Exists('$(MSBuildExtensionsPath)\v$(MSBuildToolsVersion)\Custom.After.Microsoft.Common.targets')" />
   <PropertyGroup>
     <_TypedXamlMigrationRoot>$(MSBuildThisFileDirectory)</_TypedXamlMigrationRoot>
   </PropertyGroup>
-
   <Target Name="_TypedXamlPrepareMigrationScan"
           BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun;_ComputeSkipAnalyzers;CoreCompile"
           Condition="'$(MSBuildProjectExtension)' == '.csproj' and '$(UseWPF)' == 'true' and
                      '$(IsCrossTargetingBuild)' != 'true' and '$(DesignTimeBuild)' != 'true' and
                      '$(_TargetAssemblyProjectName)' == ''">
     <Error Condition="'$(ErrorLog)' != ''" Text="Typed XAML migration analysis needs its own C# ErrorLog. Remove the project's ErrorLog override before scanning." />
-    <Error Condition="'@(Analyzer->AnyHaveMetadataValue('Filename', 'XamlToCSharpGenerator.Generator.WPF'))' == 'true'"
-           Text="The project already imports the Typed XAML compiler. Migration analysis expects stock WPF projects." />
+    <ItemGroup>
+      <_TypedXamlMigrationExistingAnalyzer Include="@(Analyzer->WithMetadataValue('Filename', 'XamlToCSharpGenerator.Generator.WPF'))" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_TypedXamlMigrationBackend>Stock</_TypedXamlMigrationBackend>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(_TypedXamlPackagedWpf)' == 'true'">
+      <_TypedXamlInstalledNative>true</_TypedXamlInstalledNative>
+      <_TypedXamlMigrationBackend>Native</_TypedXamlMigrationBackend>
+      <_TypedXamlMigrationNativeAnalyzer>$([MSBuild]::NormalizePath('$(_WxsgPackagedTaskAssembly)', '..\..\..\..\tools\netstandard2.0\XamlToCSharpGenerator.Generator.WPF.dll'))</_TypedXamlMigrationNativeAnalyzer>
+    </PropertyGroup>
+    <Error Condition="'@(_TypedXamlMigrationExistingAnalyzer)' != '' and '$(_TypedXamlInstalledNative)' != 'true'"
+           Text="This project imports an unsupported Typed XAML analyzer. Analysis requires stock WPF or an active TypedXaml.Wpf Native package." />
+    <Error Condition="'$(_TypedXamlInstalledNative)' == 'true' and
+                      '@(_TypedXamlMigrationExistingAnalyzer->'%(FullPath)')' != '$(_TypedXamlMigrationNativeAnalyzer)'"
+           Text="Could not identify the installed TypedXaml.Wpf Native analyzer. Analysis requires exactly one package-provided analyzer." />
     <PropertyGroup>
       <RunAnalyzers>true</RunAnalyzers>
       <TypedXamlAnalyzeMigration>true</TypedXamlAnalyzeMigration>
+      <TypedXamlAnalyzeResources Condition="'$(_TypedXamlRequestResourceInventory)' == 'true'">true</TypedXamlAnalyzeResources>
       <TypedXamlMigrationProject>$(MSBuildProjectFullPath)</TypedXamlMigrationProject>
       <_TypedXamlMigrationScanFile>$(_TypedXamlMigrationRoot)reports\$([System.Guid]::NewGuid().ToString('N'))</_TypedXamlMigrationScanFile>
       <ErrorLog>$(_TypedXamlMigrationScanFile).sarif,version=2.1</ErrorLog>
     </PropertyGroup>
-    <!-- The receipt is written after collecting the evaluated WPF items. -->
     <ItemGroup>
-      <Analyzer Include="$(_TypedXamlMigrationRoot)analyzers\*.dll" />
+      <Analyzer Include="$(_TypedXamlMigrationRoot)analyzers\*.dll" Condition="'@(_TypedXamlMigrationExistingAnalyzer)' == ''" />
+      <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlMigrationItem" />
+      <CompilerVisibleProperty Include="TypedXamlAnalyzeMigration;TypedXamlMigrationProject;TargetFramework" />
+      <CompilerVisibleProperty Include="TypedXamlAnalyzeResources" Condition="'$(_TypedXamlRequestResourceInventory)' == 'true'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Native selection adds its own AdditionalFiles before editorconfig collection.
+       Page and ApplicationDefinition still refer to authored XAML here. -->
+  <Target Name="_TypedXamlCollectMigrationSources"
+          BeforeTargets="GenerateMSBuildEditorConfigFileCore"
+          Condition="'$(_TypedXamlMigrationScanFile)' != ''">
+    <ItemGroup>
       <_TypedXamlMigrationPage Include="@(Page->'%(FullPath)')">
         <TypedXamlMigrationItem>Page</TypedXamlMigrationItem>
       </_TypedXamlMigrationPage>
-      <_TypedXamlMigrationPage Include="@(ApplicationDefinition->'%(FullPath)')">
+      <_TypedXamlMigrationApp Include="@(ApplicationDefinition->'%(FullPath)')">
         <TypedXamlMigrationItem>ApplicationDefinition</TypedXamlMigrationItem>
-      </_TypedXamlMigrationPage>
-      <AdditionalFiles Include="@(_TypedXamlMigrationPage)" />
-      <!-- This input changes on each run and keeps incremental Csc from reusing an old result. -->
+      </_TypedXamlMigrationApp>
+      <_TypedXamlMigrationInput Include="@(_TypedXamlMigrationPage);@(_TypedXamlMigrationApp)" />
+    </ItemGroup>
+    <!-- A pipe cannot occur in a Windows file name. Delimit full paths so
+         partial names do not match and existing analyzer item order stays intact. -->
+    <PropertyGroup>
+      <_TypedXamlMigrationPagePaths>|@(_TypedXamlMigrationPage->'%(FullPath)', '|')|</_TypedXamlMigrationPagePaths>
+      <_TypedXamlMigrationAppPaths>|@(_TypedXamlMigrationApp->'%(FullPath)', '|')|</_TypedXamlMigrationAppPaths>
+    </PropertyGroup>
+    <ItemGroup>
+      <AdditionalFiles>
+        <TypedXamlMigrationItem Condition="$([System.String]::Copy('$(_TypedXamlMigrationPagePaths)').IndexOf('|%(AdditionalFiles.FullPath)|', System.StringComparison.OrdinalIgnoreCase)) &gt;= 0">Page</TypedXamlMigrationItem>
+        <TypedXamlMigrationItem Condition="$([System.String]::Copy('$(_TypedXamlMigrationAppPaths)').IndexOf('|%(AdditionalFiles.FullPath)|', System.StringComparison.OrdinalIgnoreCase)) &gt;= 0">ApplicationDefinition</TypedXamlMigrationItem>
+      </AdditionalFiles>
+      <_TypedXamlMigrationNewInput Include="@(_TypedXamlMigrationInput)" />
+      <_TypedXamlMigrationNewInput Remove="@(AdditionalFiles)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
+      <AdditionalFiles Include="@(_TypedXamlMigrationNewInput)" />
       <AdditionalFiles Include="$(_TypedXamlMigrationRoot)scan-input.txt" />
-      <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlMigrationItem" />
-      <CompilerVisibleProperty Include="TypedXamlAnalyzeMigration;TypedXamlMigrationProject;TargetFramework" />
     </ItemGroup>
     <WriteLinesToFile File="$(_TypedXamlMigrationScanFile).scan"
-                      Lines="$([MSBuild]::Escape($(MSBuildProjectFullPath)));$(TargetFramework);@(_TypedXamlMigrationPage->Distinct()->Count())" />
+                      Lines="$([MSBuild]::Escape($(MSBuildProjectFullPath)));$(TargetFramework);@(_TypedXamlMigrationInput->Distinct()->Count());$(_TypedXamlMigrationBackend)" />
+  </Target>
+
+  <!-- Use the actual successful preparation's originals. A compiled project
+       can still have stock Pages, including per-framework opt-outs. -->
+  <Target Name="_TypedXamlRecordMigrationOwnership" AfterTargets="_WxsgPrepareNativeXamlCSharp"
+          Condition="'$(_TypedXamlMigrationBackend)' == 'Native' and '$(_TypedXamlMigrationScanFile)' != '' and
+                     '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
+    <WriteLinesToFile File="$(_TypedXamlMigrationScanFile).native" Overwrite="true"
+                      Lines="Native;@(_WxsgNativeSelectedPage->'%(FullPath)')" />
   </Target>
 </Project>

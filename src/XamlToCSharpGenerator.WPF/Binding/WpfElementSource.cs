@@ -36,24 +36,34 @@ internal static class WpfElementSource
              WpfCompiledBinding.HasElementName(value, context));
     }
 
-    internal static INamedTypeSymbol? Resolve(string name, BindingContext context, out string? error)
+    internal static INamedTypeSymbol? Resolve(string name, BindingContext context, out string? error) =>
+        Resolve(name, context, out _, out error);
+
+    internal static INamedTypeSymbol? Resolve(string name, BindingContext context, out bool isExactType, out string? error)
     {
+        isExactType = false;
         if (!context.NativeElementNamesAllowed)
         {
             error = "ElementName requires a class-backed Native page scope or its direct inline Style; use Binding in deferred or independent namescopes.";
             return null;
         }
 
-        if (TryResolveDirect(name, context, out var type, out error)) return type;
+        if (TryResolveDirect(name, context, out var type, out isExactType, out error)) return type;
         error = InvalidName(name);
         return null;
     }
 
-    internal static bool TryResolveDirect(string name, BindingContext context, out INamedTypeSymbol? type, out string? error)
+    internal static bool TryResolveDirect(string name, BindingContext context, out INamedTypeSymbol? type, out string? error) =>
+        TryResolveDirect(name, context, out type, out _, out error);
+
+    private static bool TryResolveDirect(string name, BindingContext context, out INamedTypeSymbol? type,
+        out bool isExactType, out string? error)
     {
         type = null;
         error = null;
-        if (context.NativeElementNames is not { } scope || !scope.TryGetType(name, out type)) return false;
+        isExactType = false;
+        if (context.NativeElementNames is not { } scope || !scope.TryGetType(name, out var named)) return false;
+        (type, isExactType) = named;
         if (type is null) error = InvalidName(name);
         return true;
     }
@@ -63,23 +73,28 @@ internal static class WpfElementSource
 
     internal sealed class PageScope
     {
-        private readonly Lazy<Dictionary<string, INamedTypeSymbol?>> names;
+        private readonly Lazy<Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)>> names;
 
         internal PageScope(BindingContext context) =>
-            names = new Lazy<Dictionary<string, INamedTypeSymbol?>>(() => BuildNameIndex(context));
+            names = new Lazy<Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)>>(() => BuildNameIndex(context));
 
-        internal bool TryGetType(string name, out INamedTypeSymbol? type) => names.Value.TryGetValue(name, out type);
+        internal bool TryGetType(string name, out (INamedTypeSymbol? Type, bool IsExactType) type) =>
+            names.Value.TryGetValue(name, out type);
 
-        private static Dictionary<string, INamedTypeSymbol?> BuildNameIndex(BindingContext context)
+        private static Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)> BuildNameIndex(BindingContext context)
         {
-            var result = new Dictionary<string, INamedTypeSymbol?>(StringComparer.Ordinal);
+            var result = new Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)>(StringComparer.Ordinal);
             VisitPageScope(context, (node, type, nodeContext, conditional) =>
             {
                 // Runtime-name metadata distinguishes Name aliases from ordinary CLR data.
                 if (WpfRuntimeNameSemantics.Resolve(node, type, nodeContext).Name is { } name)
-                    result[name] = result.ContainsKey(name) || conditional || node.FactoryMethod is not null ||
+                {
+                    var receiver = result.ContainsKey(name) || conditional || node.FactoryMethod is not null ||
                         node.PropertyAssignments.Any(property => property.Condition is not null)
                         ? null : WpfSemanticBinder.ResolveMemberReceiverType(node, type, nodeContext);
+                    // The caller can supply a subclass as a page's code-behind root.
+                    result[name] = (receiver, receiver is not null && !ReferenceEquals(node, context.Document.RootObject));
+                }
 
                 return true;
             });

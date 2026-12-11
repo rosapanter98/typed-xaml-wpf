@@ -19,6 +19,7 @@
   <ItemGroup>
     <Reference Include="System.ComponentModel.Composition" />
     <InternalsVisibleTo Include="VisualStudioQuickFixSmoke" />
+    <Compile Include="..\XamlToCSharpGenerator.Generator.WPF\WpfNativeDesignTimeItem.cs" Link="WpfNativeDesignTimeItem.cs" />
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.8.37222" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.VisualStudio.LanguageServices" Version="$(MicrosoftCodeAnalysisVersion)" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="18.5.38461" PrivateAssets="all" />

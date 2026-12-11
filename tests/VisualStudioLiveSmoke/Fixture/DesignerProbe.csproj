@@ -8,6 +8,9 @@
   <ItemGroup>
     <PackageReference Include="TypedXaml.Wpf" Version="__TYPED_XAML_PACKAGE_VERSION__" PrivateAssets="all" />
   </ItemGroup>
+  <ItemGroup Condition="Exists('CommandProbe.cs')">
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" ExcludeAssets="analyzers" />
+  </ItemGroup>
   <ItemGroup Condition="Exists('Designer/DesignerViews.cs')">
     <AssemblyMetadata Include="TypedXamlDesignerFixtureDirectory" Value="$(MSBuildProjectDirectory)" />
     <Page Update="Designer/WithData.xaml;Designer/WithoutData.xaml;Designer/Legacy.xaml" TypedXamlCompile="true" />

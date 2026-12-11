@@ -8,7 +8,7 @@ namespace TypedXaml.Wpf.Tool;
 internal static partial class Program
 {
     private const string Usage = """
-        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>]
+        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources]
         dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--apply]
         dotnet typed-xaml eject <project.csproj> [--scratch <directory>] [--apply]
         """;
@@ -21,7 +21,7 @@ internal static partial class Program
             return 0;
         }
 
-        if (!TryReadOptions(args, out var apply, out var scratchOption))
+        if (!TryReadOptions(args, out var apply, out var resources, out var scratchOption))
         {
             Console.Error.WriteLine(Usage);
             return 2;
@@ -71,10 +71,12 @@ internal static partial class Program
 
             MigrationAnalysis analysis;
             using (var run = new ToolRun(scratch))
-                analysis = await run.BuildAndReadAsync(input, cancellation.Token);
+                analysis = await run.BuildAndReadAsync(input, cancellation.Token, resources);
             PrintReport(analysis.Reports);
+            if (resources)
+                PrintResourceInventory(analysis);
             if (args[0] == "migrate")
-                await MigrateAsync(input, analysis, apply, cancellation.Token);
+                await MigrateAsync(input, analysis, apply, scratch, cancellation.Token);
             return 0;
         }
         catch (OperationCanceledException)
@@ -94,10 +96,10 @@ internal static partial class Program
         }
     }
 
-    private static bool TryReadOptions(string[] args, out bool apply, out string? scratch)
+    private static bool TryReadOptions(string[] args, out bool apply, out bool resources, out string? scratch)
     {
-
         apply = false;
+        resources = false;
         scratch = null;
         if (args.Length < 2 || args[0] is not ("analyze" or "migrate" or "eject") || args[1].StartsWith("-", StringComparison.Ordinal))
             return false;
@@ -109,6 +111,8 @@ internal static partial class Program
                 scratch = args[++index];
             else if (args[index] == "--apply" && args[0] != "analyze" && !apply)
                 apply = true;
+            else if (args[index] == "--resources" && args[0] == "analyze" && !resources)
+                resources = true;
             else
                 return false;
         }
@@ -125,7 +129,7 @@ internal static partial class Program
         // Count each source location once per project, using the most conservative
         // result when different target frameworks reach different conclusions.
         var sites = reports.SelectMany(scan => scan.Findings.Select(finding => (scan, finding)))
-            .GroupBy(item => (item.scan.Project, item.finding.File, item.finding.Line, item.finding.Column))
+            .GroupBy(item => new BindingLocation(item.scan.Project, item.finding.File, item.finding.Line, item.finding.Column))
             .Select(site => (Location: site.Key, State: site.Max(item => item.finding.State), Results: site))
             .OrderBy(site => site.Location.Project, StringComparer.OrdinalIgnoreCase)
             .ThenBy(site => site.Location.File, StringComparer.OrdinalIgnoreCase)
@@ -150,10 +154,20 @@ internal static partial class Program
     // Higher values take precedence when a source location differs across frameworks.
     private enum BindingState { Convertible, Valid, Unverified, Broken }
 
+    private readonly record struct BindingLocation(string Project, string File, int Line, int Column)
+    {
+        public bool Equals(BindingLocation other) => Line == other.Line && Column == other.Column &&
+            StringComparer.OrdinalIgnoreCase.Equals(Project, other.Project) &&
+            StringComparer.OrdinalIgnoreCase.Equals(File, other.File);
+
+        public override int GetHashCode() => HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(Project),
+            StringComparer.OrdinalIgnoreCase.GetHashCode(File), Line, Column);
+    }
+
     private sealed record BindingFinding(BindingState State, string Message, string File, int Line, int Column,
         EditPlan? Plan);
     private sealed record ProjectScan(string Project, string Framework, IReadOnlySet<string> Files,
-        IReadOnlyList<BindingFinding> Findings)
+        IReadOnlyList<BindingFinding> Findings, IReadOnlySet<string>? NativePages, ResourceInventory? Resources)
     {
         public int XamlFiles => Files.Count;
     }
@@ -175,7 +189,7 @@ internal static partial class Program
             Directory.CreateDirectory(workspace);
         }
 
-        public async Task<MigrationAnalysis> BuildAndReadAsync(string project, CancellationToken token)
+        public async Task<MigrationAnalysis> BuildAndReadAsync(string project, CancellationToken token, bool resources = false)
         {
             token.ThrowIfCancellationRequested();
             if (workspace.Contains(',') || workspace.Contains(';'))
@@ -196,19 +210,22 @@ internal static partial class Program
             File.WriteAllText(Path.Combine(workspace, "scan-input.txt"), "");
 
             var start = CreateSdkStart(project);
+            // WPF temporary compiles can share one intermediate assembly across
+            // target frameworks even when the final assemblies use distinct paths.
             foreach (var argument in new[]
             {
                 "build", project, "--artifacts-path", Path.Combine(workspace, "build"),
-                "--disable-build-servers", "--verbosity", "quiet", "-nr:false",
+                "--disable-build-servers", "--verbosity", "quiet", "-m:1", "-nr:false",
                 $"-p:CustomAfterMicrosoftCommonTargets={targets}"
             })
                 start.ArgumentList.Add(argument);
+            if (resources) start.ArgumentList.Add("-p:_TypedXamlRequestResourceInventory=true");
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the .NET SDK.");
             await WaitForSdkAsync(process, token);
             if (process.ExitCode != 0)
                 throw new InvalidOperationException("The build failed. A complete Typed XAML migration report is unavailable.");
 
-            var reports = ReadReports(Path.Combine(workspace, "reports"));
+            var reports = ReadReports(Path.Combine(workspace, "reports"), resources);
             await hookChecks.CheckReportedProjectsAsync(reports, token);
             return new MigrationAnalysis(reports, hookChecks.KnownSources);
         }
@@ -258,7 +275,7 @@ internal static partial class Program
         }
     }
 
-    private static IReadOnlyList<ProjectScan> ReadReports(string directory)
+    private static IReadOnlyList<ProjectScan> ReadReports(string directory, bool resources)
     {
         var receipts = Directory.GetFiles(directory, "*.scan");
         if (receipts.Length == 0)
@@ -266,7 +283,7 @@ internal static partial class Program
         var reports = new List<ProjectScan>(receipts.Length);
         foreach (var receipt in receipts)
         {
-            try { reports.Add(ReadReport(receipt)); }
+            try { reports.Add(ReadReport(receipt, resources)); }
             catch (Exception error) when (error is KeyNotFoundException or FormatException or
                                          OverflowException or IndexOutOfRangeException)
             {
@@ -276,11 +293,12 @@ internal static partial class Program
         return reports;
     }
 
-    private static ProjectScan ReadReport(string receipt)
+    private static ProjectScan ReadReport(string receipt, bool resources)
     {
         var context = File.ReadAllLines(receipt);
-        if (context.Length != 3 || !Path.IsPathFullyQualified(context[0]) || string.IsNullOrWhiteSpace(context[1]) ||
-            !int.TryParse(context[2], NumberStyles.None, CultureInfo.InvariantCulture, out var expectedFiles))
+        if (context.Length != 4 || !Path.IsPathFullyQualified(context[0]) || string.IsNullOrWhiteSpace(context[1]) ||
+            !int.TryParse(context[2], NumberStyles.None, CultureInfo.InvariantCulture, out var expectedFiles) ||
+            context[3] is not ("Native" or "Stock"))
             throw new InvalidDataException("A WPF migration scan did not identify its project and target framework.");
         var reportPath = Path.ChangeExtension(receipt, ".sarif");
         if (!File.Exists(reportPath))
@@ -290,6 +308,8 @@ internal static partial class Program
         using var report = JsonDocument.Parse(stream);
         Match? coverage = null;
         IReadOnlySet<string>? xamlFiles = null;
+        string? resourcesJson = null;
+        var hasStableEditProof = false;
         var findings = new List<BindingFinding>();
         foreach (var run in report.RootElement.GetProperty("runs").EnumerateArray())
         {
@@ -309,6 +329,8 @@ internal static partial class Program
                         throw IncompleteReport(context);
                     xamlFiles = files.Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
                     if (xamlFiles.Count != files.Length) throw IncompleteReport(context);
+                    hasStableEditProof = ReadCustomProperty(result, "TypedXamlMigrationEditProof") == "StableClrPropertyV1";
+                    if (resources) resourcesJson = ReadCustomProperty(result, "TypedXamlResourceInventory");
                     continue;
                 }
 
@@ -337,7 +359,56 @@ internal static partial class Program
             findings.Any(finding => !xamlFiles!.Contains(finding.File)) ||
             Enum.GetValues<BindingState>().Any(state => ReadCount(coverage.Groups[state.ToString()].Value) != findings.Count(finding => finding.State == state)))
             throw IncompleteReport(context);
-        return new ProjectScan(context[0], context[1], xamlFiles!, findings);
+        findings.RemoveAll(finding => finding.Plan is { } plan && plan.Edits.Any(edit =>
+            edit.OldText.Length > 0 && !StartsWithMarkupBrace(edit.OldText)));
+        if (!hasStableEditProof)
+        {
+            for (var index = 0; index < findings.Count; index++)
+            {
+                var finding = findings[index];
+                if (finding.State != BindingState.Convertible) continue;
+                findings[index] = finding with
+                {
+                    State = BindingState.Unverified,
+                    Message = "The installed TypedXaml.Wpf analyzer does not verify which CLR property WPF reads at runtime. Upgrade it to preview or apply this conversion.",
+                    Plan = null
+                };
+            }
+        }
+        var nativePages = context[3] == "Native" ? ReadNativeMigrationPages(receipt, context, xamlFiles!) : null;
+        var inventory = resources ? ReadResourceInventory(resourcesJson, xamlFiles!, context[0], context[1]) : null;
+        return new ProjectScan(context[0], context[1], xamlFiles!, findings, nativePages, inventory);
+    }
+
+    private static bool StartsWithMarkupBrace(string authoredValue)
+    {
+        // An installed Native analyzer can be older than this tool. Its edit
+        // replaces the entire raw value, so prove that WPF sees an opening brace
+        // as the first character, including when it is an XML character reference.
+        if (authoredValue[0] == '{') return true;
+        if (!authoredValue.StartsWith("&#", StringComparison.Ordinal)) return false;
+
+        var hex = authoredValue.Length > 2 && authoredValue[2] == 'x';
+        var start = hex ? 3 : 2;
+        var end = authoredValue.IndexOf(';');
+        return end > start &&
+            int.TryParse(authoredValue.AsSpan(start, end - start),
+                hex ? NumberStyles.AllowHexSpecifier : NumberStyles.None, CultureInfo.InvariantCulture, out var codePoint) &&
+            codePoint == '{';
+    }
+
+    private static IReadOnlySet<string> ReadNativeMigrationPages(string receipt, string[] context, IReadOnlySet<string> authoredFiles)
+    {
+        var ownership = Path.ChangeExtension(receipt, ".native");
+        if (!File.Exists(ownership)) return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var lines = File.ReadAllLines(ownership);
+        if (lines is not ["Native", ..] || lines.Skip(1).Any(path => !Path.IsPathFullyQualified(path)))
+            throw IncompleteReport(context);
+        var pages = lines.Skip(1).Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (pages.Count != lines.Length - 1 || !pages.IsSubsetOf(authoredFiles))
+            throw IncompleteReport(context);
+        return pages;
     }
 
     private static EditPlan ReadEditPlan(JsonElement result, string[] context)

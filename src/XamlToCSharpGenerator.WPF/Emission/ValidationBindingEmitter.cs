@@ -6,11 +6,15 @@ internal static class ValidationBindingEmitter
 {
     internal const string HelperName = "__WXSG_ValidationBinding";
 
-    internal static void EmitHelpers(StringBuilder builder, string indent)
+    internal static void EmitHelpers(StringBuilder builder, string indent, bool shared = false)
     {
+        builder.AppendLine(indent + (shared ? "internal" : "private") + " static class " + HelperName);
         foreach (var line in """
-            private static class __WXSG_ValidationBinding
             {
+                private static readonly global::System.Windows.DependencyPropertyKey RefreshProperty =
+                    global::System.Windows.DependencyProperty.RegisterAttachedReadOnly("Refresh", typeof(Pulse),
+                        typeof(__WXSG_ValidationBinding), new global::System.Windows.PropertyMetadata(null));
+
                 internal static global::System.Windows.Data.MultiBinding Create<TModel>(
                     string propertyName, bool visibility, bool hidden, object fallback, string location)
                     where TModel : class, global::System.ComponentModel.INotifyDataErrorInfo =>
@@ -27,15 +31,85 @@ internal static class ValidationBindingEmitter
                     if (!global::System.Object.ReferenceEquals(fallback, global::System.Windows.DependencyProperty.UnsetValue))
                         binding.FallbackValue = fallback;
                     binding.Bindings.Add(new global::System.Windows.Data.Binding(".") { ValidatesOnNotifyDataErrors = false });
-                    binding.Bindings.Add(new global::System.Windows.Data.Binding(nameof(Observer<TModel>.Revision))
-                        { Source = observer, ValidatesOnNotifyDataErrors = false });
+                    binding.Bindings.Add(new global::System.Windows.Data.Binding
+                    {
+                        Path = new global::System.Windows.PropertyPath(RefreshProperty.DependencyProperty),
+                        RelativeSource = global::System.Windows.Data.RelativeSource.Self,
+                        Converter = new PulseFilter(observer.Address),
+                        ValidatesOnNotifyDataErrors = false
+                    });
                     binding.Bindings.Add(new global::System.Windows.Data.Binding
                         { RelativeSource = global::System.Windows.Data.RelativeSource.Self, ValidatesOnNotifyDataErrors = false });
                     return binding;
                 }
 
-                private sealed class Observer<TModel> : global::System.Windows.Data.IMultiValueConverter,
-                    global::System.ComponentModel.INotifyPropertyChanged
+                // The named slot lets separately generated views share the current synchronous
+                // GetErrors callback. Both its signature and the histories it returns are BCL types.
+                private static readonly global::System.LocalDataStoreSlot readScope =
+                    global::System.Threading.Thread.GetNamedDataSlot("TypedXaml.Wpf.Validation.ReadScope.v2");
+                private static readonly global::System.Predicate<object>[] independent =
+                    global::System.Array.Empty<global::System.Predicate<object>>();
+
+                private sealed class BroadcastHistory
+                {
+                    private readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<object, object> readers =
+                        new global::System.Runtime.CompilerServices.ConditionalWeakTable<object, object>();
+
+                    internal bool FirstBroadcast(object reader)
+                    {
+                        lock (readers)
+                        {
+                            if (readers.TryGetValue(reader, out _)) return false;
+                            readers.Add(reader, readers);
+                            return true;
+                        }
+                    }
+                }
+
+                // The target keeps only an opaque address and pulse identity, never a
+                // binding observer, notification history, or validation source.
+                private sealed class Pulse
+                {
+                    internal readonly object Address;
+                    internal Pulse(object address) => Address = address;
+                }
+
+                private sealed class PulseFilter : global::System.Windows.Data.IValueConverter
+                {
+                    private readonly object address;
+                    internal PulseFilter(object address) => this.address = address;
+
+                    public object Convert(object value, global::System.Type targetType, object parameter,
+                        global::System.Globalization.CultureInfo culture) =>
+                        value is Pulse pulse && !global::System.Object.ReferenceEquals(pulse.Address, address)
+                            ? global::System.Windows.Data.Binding.DoNothing : value;
+
+                    public object ConvertBack(object value, global::System.Type targetType, object parameter,
+                        global::System.Globalization.CultureInfo culture) => throw new global::System.NotSupportedException();
+                }
+
+                private sealed class RevisionSignal
+                {
+                    internal readonly Pulse Notice;
+                    internal global::System.Predicate<object>[] Histories;
+
+                    internal RevisionSignal(object address, global::System.Predicate<object>[] histories)
+                    {
+                        Notice = new Pulse(address);
+                        Histories = histories;
+                    }
+
+                    internal void Include(global::System.Predicate<object>[] incoming)
+                    {
+                        // An independent notification refreshes from scratch. Two existing
+                        // cascades share one read, which must be able to notify both.
+                        if (incoming.Length == 0) Histories = independent;
+                        else if (Histories.Length != 0 && !global::System.Object.ReferenceEquals(Histories, incoming))
+                            Histories = global::System.Linq.Enumerable.ToArray(global::System.Linq.Enumerable.Union(Histories, incoming));
+                    }
+                }
+
+                private sealed class Observer<TModel> : global::System.Windows.Data.IMultiValueConverter
                     where TModel : class, global::System.ComponentModel.INotifyDataErrorInfo
                 {
                     private readonly string propertyName;
@@ -43,18 +117,12 @@ internal static class ValidationBindingEmitter
                     private readonly global::System.Windows.Visibility hidden;
                     private readonly object fallback;
                     private readonly string location;
-                    // Avoid a refresh loop when GetErrors raises a synchronous event during a read.
-                    [global::System.ThreadStatic]
-                    private static TModel readingSource;
-                    [global::System.ThreadStatic]
-                    private static string readingProperty;
                     // WPF can share a sealed binding across style or template targets.
                     private readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<
                         global::System.Windows.DependencyObject, Observation> targets =
                         new global::System.Runtime.CompilerServices.ConditionalWeakTable<
                             global::System.Windows.DependencyObject, Observation>();
-                    private int revision;
-                    private int refreshQueued;
+                    internal readonly object Address = new object();
 
                     public Observer(string propertyName, bool visibility, bool hidden, object fallback, string location)
                     {
@@ -65,26 +133,30 @@ internal static class ValidationBindingEmitter
                         this.location = location;
                     }
 
-                    public event global::System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
-                    public int Revision => global::System.Threading.Volatile.Read(ref revision);
+                    private Observation Observe(global::System.Windows.DependencyObject target) =>
+                        new Observation(this, target);
 
                     public object Convert(object[] values, global::System.Type targetType, object parameter,
                         global::System.Globalization.CultureInfo culture)
                     {
                         var model = values != null && values.Length > 0 ? values[0] as TModel : null;
+                        Observation observation = null;
                         if (values != null && values.Length > 2 && values[2] is global::System.Windows.DependencyObject target)
                         {
                             if (model != null)
-                                targets.GetValue(target, owner => new Observation(this, owner.Dispatcher)).SetSource(model);
-                            else if (targets.TryGetValue(target, out var observation))
+                                observation = targets.GetValue(target, Observe);
+                            else if (targets.TryGetValue(target, out observation))
                                 observation.SetSource(null);
                         }
 
                         if (model is null) return Unavailable();
-                        var previousSource = readingSource;
-                        var previousProperty = readingProperty;
-                        readingSource = model;
-                        readingProperty = propertyName;
+                        var previous = global::System.Threading.Thread.GetData(readScope);
+                        var previousRead = default(ReadState);
+                        if (observation != null)
+                        {
+                            previousRead = observation.EnterRead(model, values[1] as Pulse);
+                            global::System.Threading.Thread.SetData(readScope, observation.DuringRead);
+                        }
                         try
                         {
                             var errors = model.GetErrors(propertyName);
@@ -110,8 +182,11 @@ internal static class ValidationBindingEmitter
                         }
                         finally
                         {
-                            readingSource = previousSource;
-                            readingProperty = previousProperty;
+                            if (observation != null)
+                            {
+                                global::System.Threading.Thread.SetData(readScope, previous);
+                                observation.RestoreRead(previousRead);
+                            }
                         }
                     }
 
@@ -121,52 +196,146 @@ internal static class ValidationBindingEmitter
                         global::System.Object.ReferenceEquals(fallback, global::System.Windows.DependencyProperty.UnsetValue)
                             ? Empty() : global::System.Windows.DependencyProperty.UnsetValue;
 
-                    private void Invalidate(global::System.Windows.Threading.Dispatcher dispatcher)
-                    {
-                        if (dispatcher.HasShutdownStarted || global::System.Threading.Interlocked.Exchange(ref refreshQueued, 1) != 0)
-                            return;
-                        var operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.DataBind,
-                            new global::System.Action(PublishRevision));
-                        operation.Aborted += ResetPendingRefresh;
-                        if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
-                            ResetPendingRefresh(null, null);
-                    }
-
-                    private void PublishRevision()
-                    {
-                        global::System.Threading.Interlocked.Exchange(ref refreshQueued, 0);
-                        global::System.Threading.Interlocked.Increment(ref revision);
-                        PropertyChanged?.Invoke(this, new global::System.ComponentModel.PropertyChangedEventArgs(nameof(Revision)));
-                    }
-
-                    private void ResetPendingRefresh(object sender, global::System.EventArgs args) =>
-                        global::System.Threading.Interlocked.Exchange(ref refreshQueued, 0);
-
                     public object[] ConvertBack(object value, global::System.Type[] targetTypes, object parameter,
                         global::System.Globalization.CultureInfo culture) => throw new global::System.NotSupportedException();
+
+                    private struct ReadState
+                    {
+                        internal TModel Source;
+                        internal global::System.Predicate<object>[] Histories;
+                        internal bool? MayBroadcast;
+                    }
 
                     private sealed class Observation
                     {
                         private readonly Observer<TModel> owner;
-                        private readonly global::System.Windows.Threading.Dispatcher dispatcher;
+                        private readonly global::System.WeakReference<global::System.Windows.DependencyObject> target;
+                        private readonly object refreshLock = new object();
                         private volatile global::System.WeakReference<TModel> source;
+                        private RevisionSignal pending;
+                        private RevisionSignal ready;
+                        private ReadState read;
+                        internal readonly global::System.Func<object, string, object, global::System.Predicate<object>[]> DuringRead;
 
-                        public Observation(Observer<TModel> owner, global::System.Windows.Threading.Dispatcher dispatcher)
+                        public Observation(Observer<TModel> owner, global::System.Windows.DependencyObject target)
                         {
                             this.owner = owner;
-                            this.dispatcher = dispatcher;
+                            this.target = new global::System.WeakReference<global::System.Windows.DependencyObject>(target);
+                            DuringRead = RouteNotification;
                         }
 
-                        public void SetSource(TModel next)
+                        internal ReadState EnterRead(TModel model, Pulse notice)
+                        {
+                            var previous = read;
+                            SetSource(model);
+                            var histories = independent;
+                            lock (refreshLock)
+                            {
+                                if (ready != null && global::System.Object.ReferenceEquals(ready.Notice, notice))
+                                {
+                                    histories = ready.Histories;
+                                    ready = null;
+                                }
+                            }
+                            read = new ReadState { Source = model, Histories = histories };
+                            return previous;
+                        }
+
+                        internal void RestoreRead(ReadState previous) => read = previous;
+
+                        internal void SetSource(TModel next)
                         {
                             TModel previous = null;
-                            source?.TryGetTarget(out previous);
-                            if (global::System.Object.ReferenceEquals(previous, next)) return;
+                            lock (refreshLock)
+                            {
+                                source?.TryGetTarget(out previous);
+                                if (next is null ? source is null : global::System.Object.ReferenceEquals(previous, next)) return;
+                                // The weak reference also identifies the current observation of
+                                // this model, even if the target later returns to the same model.
+                                source = next is null ? null : new global::System.WeakReference<TModel>(next);
+                                pending = ready = null;
+                            }
                             if (previous != null)
                                 global::System.ComponentModel.ErrorsChangedEventManager.RemoveHandler(previous, OnErrorsChanged);
-                            source = next is null ? null : new global::System.WeakReference<TModel>(next);
                             if (next != null)
                                 global::System.ComponentModel.ErrorsChangedEventManager.AddHandler(next, OnErrorsChanged);
+                        }
+
+                        private void Queue(global::System.WeakReference<TModel> observed,
+                            global::System.Predicate<object>[] histories)
+                        {
+                            if (!target.TryGetTarget(out var element)) return;
+                            var dispatcher = element.Dispatcher;
+                            if (dispatcher is null || dispatcher.HasShutdownStarted) return;
+
+                            RevisionSignal next;
+                            lock (refreshLock)
+                            {
+                                if (!global::System.Object.ReferenceEquals(source, observed)) return;
+                                if (pending != null)
+                                {
+                                    pending.Include(histories);
+                                    return;
+                                }
+                                next = pending = new RevisionSignal(owner.Address, histories);
+                            }
+                            var observation = new global::System.WeakReference<Observation>(this);
+                            var operation = dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.DataBind,
+                                new global::System.Action(() =>
+                                {
+                                    if (observation.TryGetTarget(out var owner)) owner.Publish(next);
+                                }));
+                            operation.Aborted += (_, __) =>
+                            {
+                                if (observation.TryGetTarget(out var owner)) owner.Cancel(next);
+                            };
+                            if (operation.Status == global::System.Windows.Threading.DispatcherOperationStatus.Aborted)
+                                Cancel(next);
+                        }
+
+                        private void Publish(RevisionSignal next)
+                        {
+                            if (!target.TryGetTarget(out var element) || element.IsSealed)
+                            {
+                                Cancel(next);
+                                return;
+                            }
+                            lock (refreshLock)
+                            {
+                                if (!global::System.Object.ReferenceEquals(pending, next)) return;
+                                pending = null;
+                                if (ready != null) next.Include(ready.Histories);
+                                ready = next;
+                            }
+                            element.SetValue(RefreshProperty, next.Notice);
+                        }
+
+                        private void Cancel(RevisionSignal next)
+                        {
+                            lock (refreshLock)
+                                if (global::System.Object.ReferenceEquals(pending, next)) pending = null;
+                        }
+
+                        private global::System.Predicate<object>[] RouteNotification(object sender, string changedProperty, object recipient)
+                        {
+                            if (!global::System.Object.ReferenceEquals(read.Source, sender)) return independent;
+                            if (!string.IsNullOrEmpty(changedProperty))
+                                return string.Equals(changedProperty, owner.propertyName, global::System.StringComparison.Ordinal)
+                                    ? null : read.Histories;
+                            if (global::System.Object.ReferenceEquals(this, recipient)) return null;
+
+                            // Limit outgoing broadcasts from a read, not incoming updates to a
+                            // property. A sibling can change a property that has already been read.
+                            if (!read.MayBroadcast.HasValue)
+                            {
+                                if (read.Histories.Length == 0)
+                                    read.Histories = new global::System.Predicate<object>[] { new BroadcastHistory().FirstBroadcast };
+                                bool propagate = false;
+                                foreach (var firstBroadcast in read.Histories)
+                                    propagate |= firstBroadcast(this);
+                                read.MayBroadcast = propagate;
+                            }
+                            return read.MayBroadcast.Value ? read.Histories : null;
                         }
 
                         private void OnErrorsChanged(object sender, global::System.ComponentModel.DataErrorsChangedEventArgs args)
@@ -178,11 +347,13 @@ internal static class ValidationBindingEmitter
 
                             var changedProperty = args.PropertyName;
                             var broadcast = string.IsNullOrEmpty(changedProperty);
-                            if (global::System.Object.ReferenceEquals(current, readingSource) &&
-                                (broadcast || string.Equals(changedProperty, readingProperty, global::System.StringComparison.Ordinal)))
+                            if (!broadcast && !string.Equals(changedProperty, owner.propertyName, global::System.StringComparison.Ordinal))
                                 return;
-                            if (broadcast || string.Equals(changedProperty, owner.propertyName, global::System.StringComparison.Ordinal))
-                                owner.Invalidate(dispatcher);
+
+                            var route = global::System.Threading.Thread.GetData(readScope) as
+                                global::System.Func<object, string, object, global::System.Predicate<object>[]>;
+                            var histories = route is null ? independent : route(sender, changedProperty, this);
+                            if (histories != null) Queue(observed, histories);
                         }
                     }
                 }

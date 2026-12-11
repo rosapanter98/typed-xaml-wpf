@@ -134,17 +134,16 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
                     mappingFailed = true;
                     Log.LogWarning(null, "TX0311", null, null, 0, 0, 0, 0,
                         "Native generated C# mapping was skipped for the affected files. {0}", error.Message);
-                    foreach (var file in pending.Values)
-                    {
-                        var pristine = NativeCSharpLineEdits.Restore(file.Text, out _);
-                        if (pristine != file.Text) plans.Add(file.Path, pristine);
-                    }
+                    // No authored line maps are accepted without a validated helper response.
+                    foreach (var (file, pristine, _) in candidates)
+                        if (pristine != file.Text) plans[file.Path] = pristine;
                 }
             }
 
-            // Current source/prepared snapshots must still match before any generated file is replaced.
+            // Stock diagnostics use the prepared snapshot. Authored bytes are needed only when keeping line maps.
             foreach (XmlElement page in pages.DocumentElement!.ChildNodes)
-                if (Hash(NativeInputFile.ReadAllBytes(page.GetAttribute("OriginalPath"))) != page.GetAttribute("OriginalByteSHA256")
+                if ((!mappingFailed &&
+                     Hash(NativeInputFile.ReadAllBytes(page.GetAttribute("OriginalPath"))) != page.GetAttribute("OriginalByteSHA256"))
                     || HashFile(page.GetAttribute("PreparedPath")) != page.GetAttribute("PreparedByteSHA256"))
                     throw new IOException("Native XAML changed during generated C# line mapping.");
             if (publication != null && store.ReadCurrent()?.RecordPath != publication.RecordPath)

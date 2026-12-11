@@ -6,6 +6,7 @@ using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Emission;
@@ -49,6 +50,9 @@ internal static class WpfCompiledBinding
         => Parser.TryParseMarkupExtension(raw.Trim(), out var markup) && IsMarker(markup, context) &&
             (markup.NamedArguments.ContainsKey("ElementName") || markup.NamedArguments.ContainsKey("RelativeSource"));
 
+    internal static bool IsTransferNotificationOption(string? name)
+        => name is "NotifyOnSourceUpdated" or "NotifyOnTargetUpdated";
+
     internal static bool ContainsMarker(string raw, BindingContext context)
         => Parser.TryParseMarkupExtension(raw.Trim(), out var markup) &&
             (IsMarker(markup, context) || markup.Arguments.Any(argument => ContainsMarker(argument.RawValue ?? argument.Value, context)));
@@ -82,7 +86,7 @@ internal static class WpfCompiledBinding
             // ClipboardContentBinding is independent of a column's display and sort path.
             return TryBindCore(assignment, columnType!, "ClipboardContentBinding", false, columnType, context,
                 requiresDependencyPropertyTarget: false, allowTwoWay: true, out expression, out _, out bindingKind,
-                columnUse: ColumnUse.Clipboard);
+                columnUse: ColumnUse.Clipboard, allowDeferredPathCorrection: true);
         }
 
         if (WpfDataGridRowType.IsHyperlinkContentBindingProperty(assignment.PropertyName, assignment.XmlNamespace,
@@ -91,7 +95,7 @@ internal static class WpfCompiledBinding
             // WPF uses the label only for display. Sort and the URI editor use Binding.
             return TryBindCore(assignment, columnType!, "ContentBinding", false, columnType, context,
                 requiresDependencyPropertyTarget: false, allowTwoWay: true, out expression, out _, out bindingKind,
-                columnUse: ColumnUse.HyperlinkLabel);
+                columnUse: ColumnUse.HyperlinkLabel, allowDeferredPathCorrection: true);
         }
 
         var bindingMember = WpfDataGridRowType.GetPrimaryBindingMember(assignment.PropertyName, assignment.XmlNamespace,
@@ -101,7 +105,8 @@ internal static class WpfCompiledBinding
         // WPF stores this BindingBase and applies it to each generated cell.
         if (!TryBindCore(assignment, columnType!, bindingMember,
                 false, columnType, context, requiresDependencyPropertyTarget: false, allowTwoWay: true,
-                out expression, out sortPath, out bindingKind, columnUse: ColumnUse.Primary))
+                out expression, out sortPath, out bindingKind, columnUse: ColumnUse.Primary, allowDeferredPathCorrection: true,
+                deferredLiteralTarget: WpfDataGridRowType.GetCheckBoxCellLiteralTarget(node, columnType, bindingMember, context)))
             return false;
 
         // WPF sorts by the effective binding. A subclass can supply a virtual binding at runtime.
@@ -176,7 +181,8 @@ internal static class WpfCompiledBinding
 
     internal static void BindNativeCollectionChild(XamlPropertyAssignment path,
         ImmutableArray<XamlPropertyAssignment> assignments, BindingContext context,
-        bool allowTwoWay, bool retainClipboardWriter, out string expression, out string bindingKind)
+        bool allowTwoWay, bool retainClipboardWriter, ITypeSymbol? deferredLiteralTarget,
+        bool defaultChildWritesSource, out string expression, out string bindingKind)
     {
         // Pass object attributes as structured values so XML text is never reparsed as markup arguments.
         var arguments = assignments.Select((assignment, index) =>
@@ -187,20 +193,22 @@ internal static class WpfCompiledBinding
         BindCore(markup, path, null, "Bindings", false, null, context, requiresDependencyPropertyTarget: false,
             allowTwoWay, out expression, out _, out bindingKind,
             columnUse: retainClipboardWriter ? ColumnUse.PrimaryMultiBindingChild : ColumnUse.None,
-            objectForm: true);
+            objectAttributes: assignments, deferredLiteralTarget: deferredLiteralTarget,
+            defaultChildWritesSource: defaultChildWritesSource);
     }
 
     private static bool TryBindCore(XamlPropertyAssignment assignment, INamedTypeSymbol targetOwner, string targetProperty,
         bool attached, INamedTypeSymbol? targetObjectType, BindingContext context, bool requiresDependencyPropertyTarget,
         bool allowTwoWay, out string expression, out string sortPath, out string bindingKind,
         ColumnUse columnUse = ColumnUse.None, Action<BoundValueType>? captureValueType = null,
-        bool allowDeferredPathCorrection = false)
+        bool allowDeferredPathCorrection = false, ITypeSymbol? deferredLiteralTarget = null)
     {
         if (Parser.TryParseMarkupExtension(assignment.Value.Trim(), out var markup) &&
             IsMarker(markup, context))
             return BindCore(markup, assignment, targetOwner, targetProperty, attached, targetObjectType, context,
                 requiresDependencyPropertyTarget, allowTwoWay, out expression, out sortPath, out bindingKind,
-                columnUse, captureValueType: captureValueType, allowDeferredPathCorrection: allowDeferredPathCorrection);
+                columnUse, captureValueType: captureValueType, allowDeferredPathCorrection: allowDeferredPathCorrection,
+                deferredLiteralTarget: deferredLiteralTarget);
         expression = string.Empty;
         sortPath = string.Empty;
         bindingKind = BindingKind;
@@ -210,9 +218,11 @@ internal static class WpfCompiledBinding
     private static bool BindCore(MarkupExtensionInfo markup, XamlPropertyAssignment assignment, INamedTypeSymbol? targetOwner,
         string targetProperty, bool attached, INamedTypeSymbol? targetObjectType, BindingContext context,
         bool requiresDependencyPropertyTarget, bool allowTwoWay, out string expression, out string sortPath, out string bindingKind,
-        ColumnUse columnUse = ColumnUse.None, bool objectForm = false, Action<BoundValueType>? captureValueType = null,
-        bool allowDeferredPathCorrection = false)
+        ColumnUse columnUse = ColumnUse.None, ImmutableArray<XamlPropertyAssignment> objectAttributes = default,
+        Action<BoundValueType>? captureValueType = null, bool allowDeferredPathCorrection = false,
+        ITypeSymbol? deferredLiteralTarget = null, bool defaultChildWritesSource = false)
     {
+        var objectForm = !objectAttributes.IsDefault;
         sortPath = string.Empty;
         bindingKind = BindingKind;
         expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode.OneWay }";
@@ -221,9 +231,10 @@ internal static class WpfCompiledBinding
             ? XamlQuotedValueSemantics.TrimAndUnquote(modeText).Trim() : defaultMode;
         var requiresNotifications = mode is not ("OneTime" or "OneWayToSource");
         var writesSource = mode is "TwoWay" or "OneWayToSource";
-        var defaultWritesSource = mode == "Default" && allowTwoWay && requiresDependencyPropertyTarget &&
-            !attached && targetObjectType is not null && IsStockEditableTarget(targetObjectType, targetProperty, context.Compilation);
-        var requiresWriter = writesSource || defaultWritesSource;
+        var defaultWritesSource = mode == "Default" && allowTwoWay &&
+            (defaultChildWritesSource || requiresDependencyPropertyTarget && targetObjectType is not null && (attached
+                ? IsStockSelectorSelectionTarget(assignment, targetObjectType, context)
+                : IsStockEditableTarget(targetObjectType, targetProperty, context.Compilation)));
         // WPF clones the effective clipboard binding as TwoWay during paste.
         // A direct primary OneWay binding makes the cell read-only. An editable
         // MultiBinding is cloned with its children, including OneWay children.
@@ -244,7 +255,7 @@ internal static class WpfCompiledBinding
             _ => "Use Mode=Default, Mode=OneWay, Mode=OneTime, Mode=TwoWay, or Mode=OneWayToSource on a supported Native target."
         };
         var explicitSource = WpfExplicitBindingSource.TryResolve(markup, targetObjectType, context,
-            requiresDependencyPropertyTarget, out var sourceType, out var sourceOption, out var sourceError);
+            requiresDependencyPropertyTarget, out var sourceType, out var sourceOption, out var sourceError, out var exactNamedSource);
         if (explicitSource)
         {
             failure ??= sourceError;
@@ -258,6 +269,11 @@ internal static class WpfCompiledBinding
         var hasIndexers = path.IndexOf('[') >= 0;
         var startsWithIndexer = hasIndexers && path[0] == '[';
         var dataType = context.DataType;
+        var ambientDependencyPath = !explicitSource && !hasIndexers && requiresDependencyPropertyTarget &&
+            context.NativeBindingArguments is not null && dataType is not null &&
+            IsAmbientDependencyObject(dataType, context.Compilation);
+        var nativeSourcePath = explicitSource || ambientDependencyPath;
+        if (ambientDependencyPath) requiresNotifications = false;
         if (context.Compilation.Language != LanguageNames.CSharp ||
             !context.Document.IsClassBacked && context.NativeTemplateFactoryOwner is null)
             failure ??= "This prototype requires a C# class-backed generated view.";
@@ -265,7 +281,7 @@ internal static class WpfCompiledBinding
             failure ??= "This deferred resource, style or column target requires native Binding.";
         else if (dataType is null)
             failure ??= "This scope requires an explicit, resolvable x:DataType; use Binding for dynamic contexts.";
-        else if (!startsWithIndexer && !IsReadSource(dataType, requiresNotifications, explicitSource))
+        else if (!startsWithIndexer && !IsReadSource(dataType, requiresNotifications, nativeSourcePath))
             failure ??= explicitSource
                 ? "The selected WPF source must have a statically resolvable CLR type; use Binding for dynamic sources."
                 : "x:DataType must be an ordinary reference-type " +
@@ -314,7 +330,7 @@ internal static class WpfCompiledBinding
                 else
                     stockOptions = null;
             }
-            else if (sourceOption == "RelativeSource = global::System.Windows.Data.RelativeSource.Self")
+            else if (sourceOption == WpfExplicitBindingSource.SelfOption)
                 stockOptions.Add("RelativeSource={RelativeSource Self}");
             else
                 stockOptions = null;
@@ -322,7 +338,8 @@ internal static class WpfCompiledBinding
         List<(int Position, string Name, string Value)>? nativeArguments = null;
         var fallbackTarget = requiresDependencyPropertyTarget && targetOwner is not null &&
             (markup.NamedArguments.ContainsKey("FallbackValue") || markup.NamedArguments.ContainsKey("TargetNullValue"))
-            ? WpfBindingLiteral.ResolveTargetType(targetOwner, targetProperty, context) : null;
+            ? WpfBindingLiteral.ResolveTargetType(targetOwner, targetProperty, context) : deferredLiteralTarget;
+        XamlPropertyAssignment? failedReplacement = null;
         // ImmutableDictionary enumeration can differ across compiler processes.
         // Options are literals; emit a stable order without changing evaluation.
         foreach (var option in markup.Arguments.Where(option => option.IsNamed).OrderBy(option => option.Name, StringComparer.Ordinal))
@@ -334,7 +351,9 @@ internal static class WpfCompiledBinding
             // Quotes inside an XML attribute are data. Only markup-extension
             // arguments use quotes to delimit a literal value.
             var preserveXmlValue = objectForm && (isConversionOption || isLiteralOption);
-            var value = preserveXmlValue ? option.Value : XamlQuotedValueSemantics.TrimAndUnquote(option.Value);
+            var value = preserveXmlValue ? option.Value :
+                isFallbackOption || name is "StringFormat" or "ConverterParameter" ? WpfBindingLiteral.ReadMarkupText(option) :
+                XamlQuotedValueSemantics.TrimAndUnquote(option.Value);
             if (name is "Path" or "Mode" or "ElementName" or "RelativeSource") continue;
             if (allowsSourceOptions && name == "UpdateSourceTrigger")
             {
@@ -380,7 +399,7 @@ internal static class WpfCompiledBinding
                 stockOptions?.Add("Delay=" + literalDelay);
                 continue;
             }
-            if (name is ("NotifyOnSourceUpdated" or "NotifyOnTargetUpdated") ||
+            if (IsTransferNotificationOption(name) ||
                 name == "IsAsync" && context.NativeBindingArguments is not null ||
                 name is ("ValidatesOnDataErrors" or "ValidatesOnNotifyDataErrors" or "NotifyOnValidationError") &&
                     (allowsSourceOptions || context.NativeBindingArguments is not null) ||
@@ -412,7 +431,7 @@ internal static class WpfCompiledBinding
                     var kind = WpfMarkupExtensionSemantics.Classify(nested.Name, context);
                     if (kind == XamlMarkupExtensionKind.Null && nested.Arguments.IsEmpty)
                     {
-                        if (isFallbackOption) failure ??= new WpfBindingLiteral(null).Validate(name, fallbackTarget);
+                        if (isFallbackOption) ValidateReplacement(option, null);
                         options.Add(name + " = null");
                         continue;
                     }
@@ -422,17 +441,18 @@ internal static class WpfCompiledBinding
                         continue;
                     }
                 }
-                failure ??= name switch
-                {
-                    "Converter" => "Converter requires StaticResource, x:Static, or x:Null.",
-                    "ConverterParameter" => "ConverterParameter requires a literal, StaticResource, x:Static, or x:Null.",
-                    _ => "Option '" + name + "' accepts a literal or x:Null only in this prototype."
-                };
+                if (failure is null)
+                    SetOptionFailure(option, name switch
+                    {
+                        "Converter" => "Converter requires StaticResource, x:Static, or x:Null.",
+                        "ConverterParameter" => "ConverterParameter requires a literal, StaticResource, x:Static, or x:Null.",
+                        _ => "Option '" + name + "' accepts a literal or x:Null only in this prototype."
+                    });
                 continue;
             }
             if (name == "Converter")
             { failure ??= "Converter requires StaticResource, x:Static, or x:Null."; continue; }
-            if (isFallbackOption) failure ??= new WpfBindingLiteral(value).Validate(name, fallbackTarget);
+            if (isFallbackOption) ValidateReplacement(option, value);
             var literal = CodeGenUtilities.EscapeStringLiteral(value);
             var optionExpression = name == "ConverterCulture"
                 ? "global::System.Globalization.CultureInfo.GetCultureInfoByIetfLanguageTag(" + literal + ")"
@@ -444,62 +464,73 @@ internal static class WpfCompiledBinding
         var allowReadOnlyValues = explicitSource && mode is ("OneWay" or "OneTime" or "Default");
         (int SegmentIndex, string Name)? missingMember = null;
         Compilation pathCompilation = context.Compilation;
-        if (failure is null && !TryResolvePath(memberNames, indexedAccess, context, requiresNotifications, explicitSource,
+        // The member list describes a terminal property on an already supported ambient path.
+        // A successful C# member lookup alone would also accept unsupported intermediate receivers.
+        var memberQuery = context.NativePathQuery is { ProbeMember: { } probe } query && failure is null &&
+            !explicitSource && !ambientDependencyPath && !objectForm && !attached && indexedAccess is null &&
+            memberNames.Length > 0 && memberNames[memberNames.Length - 1] == probe &&
+            (memberNames.Length == 1 || TryResolvePath(memberNames.Take(memberNames.Length - 1).ToArray(), null,
+                context, requiresNotifications, false, false, "OneWay", false, out _, out _, out _, out _, out _, out _))
+            ? query : null;
+        if (failure is null && !TryResolvePath(memberNames, indexedAccess, context, requiresNotifications, nativeSourcePath, ambientDependencyPath,
                 mode, allowReadOnlyValues, out steps, out sourceRegistration, out var pathError, out var suggestion,
-                out missingMember, out pathCompilation))
+                out missingMember, out pathCompilation, memberQuery, defaultWritesSource))
         {
             failure = "Path '" + path + "': " + pathError;
-            if (context.NativePathCorrections is { } corrections && suggestion is { } fix &&
+            if (context.NativePathQuery?.Corrections is { } corrections && suggestion is { } fix &&
                 indexedAccess is null && (requiresDependencyPropertyTarget || allowDeferredPathCorrection) && !objectForm && !attached &&
                 assignment.XmlNamespace.Length == 0 && assignment.Condition is null &&
                 fix.SegmentIndex < memberNames.Length && memberNames[fix.SegmentIndex] == fix.OldMember)
             {
                 var repairedPath = (string[])memberNames.Clone();
                 repairedPath[fix.SegmentIndex] = fix.NewMember[0] == '@' ? fix.NewMember.Substring(1) : fix.NewMember;
-                if (TryResolvePath(repairedPath, null, context, requiresNotifications, explicitSource, mode,
-                        allowReadOnlyValues, out var repairedSteps, out var repairedSourceRegistration, out _, out _, out _, out _) &&
-                    (!requiresWriter || GetWriteFailure(context, repairedSteps[repairedSteps.Count - 1],
-                        string.Join(".", repairedPath), mode, repairedSourceRegistration, explicitSource) is null))
+                if (TryResolvePath(repairedPath, null, context, requiresNotifications, nativeSourcePath, ambientDependencyPath, mode,
+                        allowReadOnlyValues, out var repairedSteps, out var repairedSourceRegistration, out _, out _, out _,
+                        out var repairedCompilation) &&
+                    (!RequiresWriter(repairedSteps, repairedCompilation) || GetWriteFailure(context, repairedSteps[repairedSteps.Count - 1],
+                        string.Join(".", repairedPath), mode, repairedSourceRegistration, explicitSource, ambientDependencyPath) is null))
                 {
                     corrections.Add(new WpfNativePathCorrection(assignment.Line, assignment.Column, assignment.Value,
-                        fix.SegmentIndex, fix.OldMember, fix.NewMember));
+                        fix.SegmentIndex, fix.OldMember, fix.NewMember, fix.IsPrefixCompletion));
                 }
             }
         }
         var emitsWriter = false;
+        var requiresWriter = failure is null && RequiresWriter(steps, pathCompilation);
         if (failure is null && canWriteSource && (!explicitSource || requiresWriter || steps[steps.Count - 1].IndexArgument is not null))
         {
-            var writeFailure = GetWriteFailure(context, steps[steps.Count - 1], path, mode, sourceRegistration, explicitSource);
+            var writeFailure = GetWriteFailure(context, steps[steps.Count - 1], path, mode, sourceRegistration, explicitSource, ambientDependencyPath);
             emitsWriter = writeFailure is null;
             // Preserve Mode=Default for emission. Only require a writer when the
             // authored mode or a known stock target establishes TwoWay behavior.
             if (requiresWriter && writeFailure is not null)
                 failure = defaultWritesSource
-                    ? writeFailure + " This target uses TwoWay for Mode=Default. Use Mode=OneWay to display the value."
+                    ? writeFailure + (defaultChildWritesSource
+                        ? " This binding collection requires a writer for Mode=Default. Use Mode=OneWay to display the value."
+                        : " This target uses TwoWay for Mode=Default. Use Mode=OneWay to display the value.")
                     : writeFailure;
         }
         if (failure is not null)
         {
-            var diagnostic = Report(context, assignment.Line, assignment.Column, failure);
+            var failedAttribute = failedReplacement ?? assignment;
+            var diagnostic = Report(context, failedAttribute.Line, failedAttribute.Column, failure);
+            if (failedReplacement is { Value.Length: > 0 })
+                context.RecordAttributeValueSpan?.Invoke(diagnostic, failedAttribute, new TextSpan(0, failedAttribute.Value.Length));
             if (!objectForm && assignment.Condition is null && missingMember is { } missing)
                 context.RecordMissingBindingMember?.Invoke(diagnostic, assignment, missing.SegmentIndex, missing.Name);
             return true;
         }
         if (captureValueType is not null && requiresDependencyPropertyTarget && !objectForm && !attached &&
-            (explicitSource
-                ? targetProperty == "ItemsSource" && !hasIndexers && mode is ("Default" or "OneWay" or "OneTime") &&
-                    markup.NamedArguments.ContainsKey("ElementName") &&
-                    markup.NamedArguments.Keys.All(name => name is "Path" or "Mode" or "ElementName")
-                : mode != "OneWayToSource" && markup.NamedArguments.Keys.All(name => name is "Path" or "Mode")))
+            mode != "OneWayToSource" && CanCaptureValueType())
             captureValueType(new BoundValueType(steps[steps.Count - 1].ValueType, (CSharpCompilation)pathCompilation));
         if (nativeArguments is not null)
             context.NativeBindingArguments![(assignment.Line, assignment.Column)] = nativeArguments
                 .OrderBy(argument => argument.Position).Select(argument => (argument.Name, argument.Value)).ToImmutableArray();
-        var emitsDescriptorWriter = emitsWriter && (!explicitSource || steps[steps.Count - 1].IndexArgument is not null);
+        var emitsDescriptorWriter = emitsWriter && (!nativeSourcePath || steps[steps.Count - 1].IndexArgument is not null);
         if (emitsDescriptorWriter) bindingKind = TwoWayBindingKind;
         sortPath = string.Join(".", memberNames);
         if (stockOptions is not null &&
-            (explicitSource || (mode != "Default" || emitsWriter) && steps.All(HasStockPropertyIdentity)))
+            (nativeSourcePath || (mode != "Default" || emitsWriter) && steps.All(HasStockPropertyIdentity)))
         {
             context.NativeStockBindings![(assignment.Line, assignment.Column)] =
                 "{Binding Path=" + sortPath + ", Mode=" + mode +
@@ -530,7 +561,7 @@ internal static class WpfCompiledBinding
                 AddPathParameter(PropertyDescriptorEmitter.EmitAccessor(step.Receiver, step.ValueType, accessorName, "__source => " + access,
                     writable ? access + " = __value" : null, location, shared: context.SharedDescriptors));
             }
-            else if (explicitSource)
+            else if (nativeSourcePath)
                 pathParts.Add(step.Property!.Name);
             else
                 AddPathParameter(EmitObservedProperty((INamedTypeSymbol)step.Receiver, step.Property!, writable, location, context));
@@ -541,6 +572,58 @@ internal static class WpfCompiledBinding
             "Path = new global::System.Windows.PropertyPath(" + CodeGenUtilities.EscapeStringLiteral(pathFormat) + ", " +
             parameters + ")" + (options.Count == 0 ? "" : ", " + string.Join(", ", options)) + " }";
         return true;
+
+        void ValidateReplacement(MarkupExtensionArgument option, string? value)
+        {
+            if (failure is null)
+                SetOptionFailure(option, new WpfBindingLiteral(value).Validate(option.Name!, fallbackTarget, context.Compilation));
+        }
+
+        void SetOptionFailure(MarkupExtensionArgument option, string? message)
+        {
+            if (message is null) return;
+            failure = message;
+            // The synthetic argument's position is the object's original attribute index.
+            // Keep Path as the binding location for generation and source diagnostics.
+            if (objectForm && option.Name is ("FallbackValue" or "TargetNullValue"))
+                failedReplacement = objectAttributes[option.Position];
+        }
+
+        bool RequiresWriter(List<PathStep> resolvedSteps, Compilation resolvedCompilation)
+        {
+            // A native name path can resolve a different registration on a derived runtime receiver.
+            if (ambientDependencyPath)
+                return (writesSource || defaultWritesSource) && HasStableExplicitSourcePath(resolvedSteps, resolvedCompilation, exactRoot: false);
+            return writesSource || defaultWritesSource && (!explicitSource ||
+                resolvedSteps[resolvedSteps.Count - 1].IndexArgument is not null ||
+                HasStableExplicitSourcePath(resolvedSteps, resolvedCompilation, exactNamedSource,
+                    allowValueReceivers: true, allowStringLength: true));
+        }
+
+        bool CanCaptureValueType()
+        {
+            var names = markup.NamedArguments.Keys;
+            if (!explicitSource) return names.All(IsTypePreservingPathOption) &&
+                (!ambientDependencyPath || HasStableExplicitSourcePath(steps, pathCompilation, exactRoot: false));
+            if (hasIndexers || mode is not ("Default" or "OneWay" or "OneTime")) return false;
+            if (targetProperty == "ItemsSource")
+            {
+                // The ItemsSource visitor requests Self capture only for exact targets.
+                // A named page root can still be supplied as a derived instance.
+                var isSelf = sourceOption == WpfExplicitBindingSource.SelfOption;
+                var sourceName = isSelf ? "RelativeSource" : "ElementName";
+                return markup.NamedArguments.ContainsKey(sourceName) &&
+                    names.All(name => name == sourceName || IsTypePreservingPathOption(name)) &&
+                    HasStableExplicitSourcePath(steps, pathCompilation, exactNamedSource || isSelf, allowValueReceivers: true);
+            }
+
+            return targetProperty is "Command" or "CommandParameter" &&
+                names.All(name => name is "ElementName" or "RelativeSource" || IsTypePreservingPathOption(name)) &&
+                HasStableExplicitSourcePath(steps, pathCompilation, exactNamedSource || sourceOption == WpfExplicitBindingSource.SelfOption);
+        }
+
+        bool IsTypePreservingPathOption(string name) => name is "Path" or "Mode" ||
+            (targetProperty is "ItemsSource" or "Command" or "CommandParameter") && IsTransferNotificationOption(name);
 
         void AddPathParameter(string parameter)
         {
@@ -557,9 +640,38 @@ internal static class WpfCompiledBinding
                 GetMethod.DeclaredAccessibility: Accessibility.Public } property)
             return false;
 
-        var rootProperty = OverrideRoot(property);
         // WPF resolves path names against the runtime type. A sealed class rules
         // out derived members and INPC makes WPF try reflection before providers.
+        return HasUnambiguousPropertyIdentity(receiver, property);
+    }
+
+    private static bool HasStableExplicitSourcePath(List<PathStep> steps, Compilation compilation, bool exactRoot,
+        bool allowValueReceivers = false, bool allowStringLength = false)
+    {
+        var dependencyObject = compilation.GetTypeByMetadataName("System.Windows.DependencyObject");
+        for (var index = 0; index < steps.Count; index++)
+        {
+            var step = steps[index];
+            if (step.Receiver is not INamedTypeSymbol receiver || step.Property is not { } property) return false;
+            var isDependencyObject = dependencyObject is not null && TypeMemberFinder.IsSameOrDerivedFrom(receiver, dependencyObject);
+            var isValueReceiver = allowValueReceivers && receiver.IsValueType;
+            var isStringLength = allowStringLength && receiver.SpecialType == SpecialType.System_String &&
+                property.Name == "Length";
+            // WPF uses reflection before arbitrary TypeDescriptor providers for
+            // DependencyObject and INPC. A polymorphic hop can still hide a member.
+            if ((!receiver.IsSealed && !(index == 0 && exactRoot && isDependencyObject)) ||
+                (!isDependencyObject && !isValueReceiver && !isStringLength &&
+                    !IsReadSource(receiver, requiresNotifications: true, explicitSource: true)) ||
+                !HasUnambiguousPropertyIdentity(receiver, property) ||
+                isDependencyObject && !WpfExplicitBindingSource.HasProvenDependencyValueType(receiver, property, compilation))
+                return false;
+        }
+        return true;
+    }
+
+    internal static bool HasUnambiguousPropertyIdentity(INamedTypeSymbol receiver, IPropertySymbol property)
+    {
+        var rootProperty = OverrideRoot(property);
         // A member on the declared class can still hide one from a base class.
         for (var type = receiver; type is not null; type = type.BaseType)
         {
@@ -579,6 +691,30 @@ internal static class WpfCompiledBinding
         }
     }
 
+    internal static bool IsStockSelectorSelectionTarget(XamlPropertyAssignment assignment, INamedTypeSymbol target,
+        BindingContext context)
+    {
+        if (assignment is not { IsAttached: true, PropertyName: "Selector.IsSelected", Condition: null } ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows.Controls.Primitives", "Selector", context.Compilation, out var selector) ||
+            selector is null || !SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, selector.ContainingAssembly) ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement", context.Compilation, out var element) ||
+            element is null || !TypeMemberFinder.IsSameOrDerivedFrom(target, element))
+            return false;
+
+        // A class-backed root can supply its own metadata even if its tag is stock.
+        if (context.Document.IsClassBacked &&
+            context.Document.RootObject.PropertyAssignments.Any(candidate => ReferenceEquals(candidate, assignment)))
+            return false;
+
+        var xmlNamespace = assignment.XmlNamespace;
+        if (xmlNamespace.Length == 0 && !context.XmlNamespaces.TryGetValue(string.Empty, out xmlNamespace!)) return false;
+        // An unresolved or foreign owner must not inherit the stock metadata through namespace fallback.
+        return xmlNamespace == WpfXmlNamespaces.Presentation ||
+            (XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(xmlNamespace, out var clrNamespace, out var assembly) &&
+             clrNamespace == "System.Windows.Controls.Primitives" &&
+             string.Equals(assembly, selector.ContainingAssembly.Name, StringComparison.OrdinalIgnoreCase));
+    }
+
     internal static bool IsStockEditableTarget(INamedTypeSymbol target, string property, Compilation compilation)
     {
         // Match the WPF framework assembly as well as the name. A project can
@@ -588,17 +724,32 @@ internal static class WpfCompiledBinding
             return false;
         return (target.ToDisplayString(), property) switch
         {
-            ("System.Windows.Controls.TextBox", "Text") => true,
-            ("System.Windows.Controls.CheckBox" or "System.Windows.Controls.RadioButton" or
-             "System.Windows.Controls.Primitives.ToggleButton", "IsChecked") => true,
+            ("System.Windows.Controls.TextBox" or "System.Windows.Controls.Primitives.DatePickerTextBox" or
+             "System.Windows.Documents.Run", "Text") => true,
+            ("System.Windows.Window" or "System.Windows.Navigation.NavigationWindow", "WindowState") => true,
+            ("System.Windows.Controls.CheckBox" or "System.Windows.Controls.MenuItem" or
+             "System.Windows.Controls.RadioButton" or "System.Windows.Controls.Primitives.ToggleButton", "IsChecked") => true,
             ("System.Windows.Controls.ComboBox" or "System.Windows.Controls.ListBox" or
              "System.Windows.Controls.ListView" or "System.Windows.Controls.TabControl" or
              "System.Windows.Controls.DataGrid", "SelectedItem" or "SelectedValue" or "SelectedIndex") => true,
-            ("System.Windows.Controls.ComboBox", "Text") => true,
-            ("System.Windows.Controls.Expander", "IsExpanded") => true,
-            ("System.Windows.Controls.TreeViewItem", "IsSelected") => true,
-            ("System.Windows.Controls.Slider" or "System.Windows.Controls.Primitives.ScrollBar", "Value") => true,
-            ("System.Windows.Controls.DatePicker" or "System.Windows.Controls.Calendar", "SelectedDate") => true,
+            ("System.Windows.Controls.ComboBox", "Text" or "IsDropDownOpen") => true,
+            ("System.Windows.Controls.ContextMenu" or "System.Windows.Controls.ToolTip" or
+             "System.Windows.Controls.Primitives.Popup", "IsOpen") => true,
+            ("System.Windows.Controls.MenuItem", "IsSubmenuOpen") => true,
+            ("System.Windows.Controls.ToolBar", "IsOverflowOpen") => true,
+            ("System.Windows.Controls.Expander", "IsExpanded" or "ExpandDirection") => true,
+            ("System.Windows.Controls.ComboBoxItem" or "System.Windows.Controls.DataGridRow" or
+             "System.Windows.Controls.ListBoxItem" or "System.Windows.Controls.ListViewItem" or
+             "System.Windows.Controls.TabItem" or "System.Windows.Controls.TreeViewItem", "IsSelected") => true,
+            ("System.Windows.Controls.ProgressBar" or "System.Windows.Controls.Slider" or
+             "System.Windows.Controls.Primitives.ScrollBar" or "System.Windows.Controls.Primitives.Track", "Value") => true,
+            ("System.Windows.Controls.Slider", "SelectionStart" or "SelectionEnd") => true,
+            ("System.Windows.Controls.DatePicker" or "System.Windows.Controls.Calendar",
+             "SelectedDate" or "DisplayDate" or "DisplayDateStart" or "DisplayDateEnd") => true,
+            ("System.Windows.Controls.DatePicker", "IsDropDownOpen") => true,
+            ("System.Windows.Controls.Calendar", "DisplayMode") => true,
+            ("System.Windows.Controls.DocumentViewer", "HorizontalOffset" or "VerticalOffset" or
+                "ShowPageBorders" or "Zoom" or "MaxPagesAcross") => true,
             _ => false
         };
     }
@@ -655,8 +806,17 @@ internal static class WpfCompiledBinding
 
     private static string? GetWriteFailure(BindingContext context,
         PathStep destination, string path, string mode,
-        WpfDependencyPropertyRegistration? sourceRegistration, bool explicitSource)
+        WpfDependencyPropertyRegistration? sourceRegistration, bool explicitSource, bool ambientDependencyPath)
     {
+        if (ambientDependencyPath)
+        {
+            // Stock WPF writes the DP without calling its CLR setter. A field on a base class
+            // does not rule out a nearer registration under a different field name.
+            if (sourceRegistration is { IsReadOnly: true } &&
+                sourceRegistration.OwnerTypes.Any(owner => SymbolEqualityComparer.Default.Equals(owner, destination.Receiver)))
+                return "Path '" + path + "' ends at a read-only WPF dependency property for Mode=" + mode + ".";
+            return null;
+        }
         // A stock WPF path can resolve a dependency property by its registered
         // name and write it without using its CLR wrapper. A missing conventionally
         // named field does not establish that WPF will use the CLR setter.
@@ -701,11 +861,12 @@ internal static class WpfCompiledBinding
         return true;
     }
 
-    private static bool TryResolvePath(string[] names, string? indexedAccess, BindingContext context, bool requiresNotifications, bool explicitSource,
+    private static bool TryResolvePath(string[] names, string? indexedAccess, BindingContext context, bool requiresNotifications, bool nativeSourcePath, bool ambientDependencyPath,
         string mode, bool allowReadOnlyValues,
         out List<PathStep> steps,
         out WpfDependencyPropertyRegistration? sourceRegistration, out string? error, out MissingPropertySuggestion? suggestion,
-        out (int SegmentIndex, string Name)? missingMember, out Compilation pathCompilation)
+        out (int SegmentIndex, string Name)? missingMember, out Compilation pathCompilation,
+        WpfNativePathQuery? memberQuery = null, bool requireCompletionSetter = false)
     {
         pathCompilation = context.Compilation;
         steps = new List<PathStep>();
@@ -744,8 +905,9 @@ internal static class WpfCompiledBinding
                 if (indexedAccess is null && missing.Name.Span == diagnostic.Location.SourceSpan)
                     missingMember = (segmentIndex, missing.Name.Identifier.ValueText);
                 suggestion = SuggestMissingProperty(validation, missing.Name, missing.Access, segmentIndex, mode,
-                    requiresNotifications, explicitSource, allowReadOnlyValues);
-                if (suggestion is { } fix) error += " Did you mean '" + fix.NewMember + "'?";
+                    requiresNotifications, nativeSourcePath, allowReadOnlyValues, context.NativePathQuery?.Corrections is not null,
+                    memberQuery, requireCompletionSetter);
+                if (suggestion is { IsPrefixCompletion: false } fix) error += " Did you mean '" + fix.NewMember + "'?";
             }
             return false;
         }
@@ -777,9 +939,9 @@ internal static class WpfCompiledBinding
             }
             var member = (MemberAccessExpressionSyntax)step;
             var receiverType = model.GetTypeInfo(member.Expression).Type as INamedTypeSymbol;
-            if (receiverType is null || !IsReadSource(receiverType, requiresNotifications, explicitSource, allowReadOnlyValues))
+            if (receiverType is null || !IsReadSource(receiverType, requiresNotifications, nativeSourcePath, allowReadOnlyValues))
             {
-                error = explicitSource
+                error = nativeSourcePath
                     ? "Receiver of '" + member.Name + "' cannot be resolved by a statically checked WPF path; use Binding for this source."
                     : "Receiver of '" + member.Name + "' must be an ordinary reference-type " +
                       (requiresNotifications ? "INotifyPropertyChanged " : "") + "source; use Binding for providers, collections or value receivers.";
@@ -788,8 +950,9 @@ internal static class WpfCompiledBinding
             if (model.GetSymbolInfo(member).Symbol is not IPropertySymbol property ||
                 !IsSupportedPathProperty(property, allowSetterOnlyLeaf && ReferenceEquals(member, leaf)))
             { error = "'" + member.Name + "' must be a public readable instance property on '" + receiverType.ToDisplayString() + "'."; return false; }
-            if (explicitSource &&
-                WpfExplicitBindingSource.FindDependencyProperty(receiverType, property, validation.Compilation, out var registration) is { } field)
+            WpfDependencyPropertyRegistration? registration = null;
+            if (nativeSourcePath &&
+                WpfExplicitBindingSource.FindDependencyProperty(receiverType, property, validation.Compilation, out registration) is { } field)
             {
                 if (!SymbolEqualityComparer.Default.Equals(field.ContainingType, property.ContainingType) ||
                     registration is not null && !SymbolEqualityComparer.Default.Equals(registration.ValueType, property.Type))
@@ -798,6 +961,12 @@ internal static class WpfCompiledBinding
                     return false;
                 }
                 if (ReferenceEquals(member, leaf)) sourceRegistration = registration;
+            }
+            if (ambientDependencyPath && (registration is null || !IsAmbientDependencyObject(receiverType, validation.Compilation) ||
+                !WpfExplicitBindingSource.HasProvenDependencyValueType(receiverType, property, validation.Compilation)))
+            {
+                error = "'" + property.Name + "' must be a proven registered dependency property on the ambient source; use Binding for runtime lookup.";
+                return false;
             }
             // Receiver type, rather than declaring owner, retains x:DataType guards,
             // inherited/hidden member identity and explicit interface dispatch.
@@ -812,7 +981,7 @@ internal static class WpfCompiledBinding
             !property.ReturnsByRef && !property.ReturnsByRefReadonly &&
             !property.Type.IsRefLikeType && property.Type.TypeKind is not (TypeKind.Pointer or TypeKind.FunctionPointer);
 
-    private readonly record struct MissingPropertySuggestion(int SegmentIndex, string OldMember, string NewMember);
+    private readonly record struct MissingPropertySuggestion(int SegmentIndex, string OldMember, string NewMember, bool IsPrefixCompletion);
 
     private static (IdentifierNameSyntax Name, MemberAccessExpressionSyntax Access)? FindMissingMember(
         WpfBindingValidationContext.Snapshot validation, Diagnostic diagnostic)
@@ -823,7 +992,8 @@ internal static class WpfCompiledBinding
 
     private static MissingPropertySuggestion? SuggestMissingProperty(WpfBindingValidationContext.Snapshot validation,
         IdentifierNameSyntax name, MemberAccessExpressionSyntax member, int segmentIndex, string mode,
-        bool requiresNotifications, bool explicitSource, bool allowReadOnlyValues)
+        bool requiresNotifications, bool explicitSource, bool allowReadOnlyValues, bool allowPrefixCompletion,
+        WpfNativePathQuery? pathQuery, bool requireCompletionSetter)
     {
         if (validation.Model.GetTypeInfo(member.Expression).Type is not INamedTypeSymbol receiver ||
             !IsReadSource(receiver, requiresNotifications, explicitSource, allowReadOnlyValues)) return null;
@@ -832,52 +1002,41 @@ internal static class WpfCompiledBinding
         var allowSetterOnly = endpoint && mode == "OneWayToSource";
         var requiresSetter = endpoint && mode is ("TwoWay" or "OneWayToSource");
         var misspelling = name.Identifier.ValueText;
-        string? best = null;
-        bool tied = false;
-        var bestDistance = 2;
+        var spelling = new WpfPropertySpelling(misspelling);
+        string? prefixMatch = null;
+        var prefixTied = false;
         foreach (var property in validation.Model.LookupSymbols(name.SpanStart, receiver).OfType<IPropertySymbol>())
         {
             if (!property.CanBeReferencedByName || !IsSupportedPathProperty(property, allowSetterOnly) ||
                 requiresSetter && property.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
                 continue;
 
-            var distance = string.Equals(misspelling, property.Name, StringComparison.OrdinalIgnoreCase) ? 0 :
-                IsSingleEdit(misspelling, property.Name) ? 1 : 2;
-            if (distance < bestDistance)
+            if (misspelling == pathQuery?.ProbeMember && property.Name.StartsWith(pathQuery.Prefix, StringComparison.OrdinalIgnoreCase) &&
+                (!requireCompletionSetter || property.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false }))
+                pathQuery.Members!.Add(SyntaxFacts.GetKeywordKind(property.Name) == SyntaxKind.None ? property.Name : "@" + property.Name);
+
+            if (allowPrefixCompletion && misspelling.Length >= 2 && property.Name.Length > misspelling.Length &&
+                property.Name.StartsWith(misspelling, StringComparison.OrdinalIgnoreCase))
             {
-                best = property.Name;
-                bestDistance = distance;
-                tied = false;
+                prefixTied |= prefixMatch is not null && prefixMatch != property.Name;
+                prefixMatch ??= property.Name;
             }
-            else if (distance == bestDistance && best is not null && best != property.Name)
-                tied = true;
+
+            spelling.Consider(property.Name);
         }
-        if (best is null || tied) return null;
+        if (spelling.IsAmbiguous) return null;
+        var best = spelling.Best;
+        var isPrefixCompletion = best is null;
+        if (isPrefixCompletion && !prefixTied) best = prefixMatch;
+        if (best is null) return null;
         var newMember = SyntaxFacts.GetKeywordKind(best) == SyntaxKind.None ? best : "@" + best;
-        return new MissingPropertySuggestion(segmentIndex, misspelling, newMember);
+        return new MissingPropertySuggestion(segmentIndex, misspelling, newMember, isPrefixCompletion);
     }
 
-    private static bool IsSingleEdit(string shorter, string longer)
-    {
-        if (shorter.Length > longer.Length) (shorter, longer) = (longer, shorter);
-        // For very short names, one edit is too weak a signal unless only the case differs.
-        if (shorter.Length < 3 || longer.Length - shorter.Length > 1) return false;
-
-        var index = 0;
-        while (index < shorter.Length && SameCharacter(shorter[index], longer[index])) index++;
-        if (longer.Length != shorter.Length)
-            return string.Compare(shorter, index, longer, index + 1, shorter.Length - index, StringComparison.OrdinalIgnoreCase) == 0;
-        if (index == shorter.Length) return false;
-        if (string.Compare(shorter, index + 1, longer, index + 1, shorter.Length - index - 1, StringComparison.OrdinalIgnoreCase) == 0)
-            return true;
-
-        // Adjacent transpositions are a common typing error.
-        return index + 1 < shorter.Length && SameCharacter(shorter[index], longer[index + 1]) &&
-            SameCharacter(shorter[index + 1], longer[index]) &&
-            string.Compare(shorter, index + 2, longer, index + 2, shorter.Length - index - 2, StringComparison.OrdinalIgnoreCase) == 0;
-
-        static bool SameCharacter(char left, char right) => char.ToUpperInvariant(left) == char.ToUpperInvariant(right);
-    }
+    internal static bool IsAmbientDependencyObject(INamedTypeSymbol type, Compilation compilation) =>
+        WpfKnownTypeResolver.TryResolve("System.Windows", "DependencyObject", compilation, out var dependencyObject) &&
+        dependencyObject is not null && TypeMemberFinder.IsSameOrDerivedFrom(type, dependencyObject) &&
+        !type.AllInterfaces.Any(candidate => candidate.SpecialType == SpecialType.System_Collections_IEnumerable);
 
     internal static bool IsReadSource(INamedTypeSymbol type, bool requiresNotifications, bool explicitSource,
         bool allowReadOnlyValues = false)

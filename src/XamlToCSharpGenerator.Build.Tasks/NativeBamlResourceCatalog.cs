@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Xml.Linq;
+using XamlToCSharpGenerator.WPF.Framework;
 
 namespace XamlToCSharpGenerator.Build.Tasks;
 
@@ -11,8 +13,10 @@ internal sealed class NativeBamlResourceCatalog
 {
     private static readonly XNamespace Presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
     private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
-    private static readonly XNamespace Opaque = "urn:typed-xaml:opaque-baml-resource";
+    private static readonly XNamespace Opaque = WpfBamlResourceMetadata.XmlNamespace;
     private const short ComponentResourceKeyType = -95;
+    private const short ControlTemplateType = -108;
+    private const short StyleType = -620;
     private const short ResourceDictionaryType = -524;
     private readonly BinaryReader reader;
     private readonly Dictionary<short, string> strings = new();
@@ -87,7 +91,9 @@ internal sealed class NativeBamlResourceCatalog
                 case Record.ElementStart:
                     var type = reader.ReadInt16();
                     var flags = reader.ReadByte();
-                    AddValue(dictionary, keys, ReadValue((int)reader.BaseStream.Length, readKey: true), type, flags);
+                    var value = ReadValue((int)reader.BaseStream.Length, readKey: true,
+                        targetOwner: flags == 0 ? type : (short)0);
+                    AddValue(dictionary, keys, value.Key, type, flags, value.TargetTypeId);
                     break;
                 default:
                     throw new InvalidDataException("Unrecognized dictionary record.");
@@ -169,18 +175,23 @@ internal sealed class NativeBamlResourceCatalog
             Require(Next() == Record.ElementStart);
             var type = reader.ReadInt16();
             var flags = reader.ReadByte();
-            ReadValue(next, readKey: false);
+            var value = ReadValue(next, readKey: false, targetOwner: flags == 0 ? type : (short)0);
             // Debug WPF emits an optional line record after the closing element.
             while (Position < next) Require(SkipLineMetadata(Next()) && Position <= next);
-            if (!entry.IsNonStringKey) AddValue(dictionary, keys, entry.Key, type, flags);
+            if (!entry.IsNonStringKey) AddValue(dictionary, keys, entry.Key, type, flags, value.TargetTypeId);
         }
         Position = end;
     }
 
-    private string? ReadValue(int limit, bool readKey, Record closing = Record.ElementEnd)
+    private (string? Key, short? TargetTypeId) ReadValue(int limit, bool readKey,
+        Record closing = Record.ElementEnd, short targetOwner = 0)
     {
         int depth = 1;
+        int propertyDepth = 0;
         string? key = null;
+        short? targetTypeId = null;
+        var sawTargetType = false;
+        var readTargetType = targetOwner is StyleType or ControlTemplateType;
         while (true)
         {
             Require(Position < limit);
@@ -210,12 +221,20 @@ internal sealed class NativeBamlResourceCatalog
                     break;
                 case Record.Property:
                 case Record.PropertyCustom:
+                case Record.PropertyWithConverter:
+                    var propertyEnd = VariableEnd();
+                    if (readTargetType && depth == 1 && propertyDepth == 0)
+                    {
+                        Require(propertyEnd - Position >= sizeof(short));
+                        ReadTargetType(reader.ReadInt16());
+                    }
+                    Position = propertyEnd;
+                    break;
                 case Record.LiteralContent:
                 case Record.RoutedEvent:
                 case Record.Text:
                 case Record.TextWithId:
                 case Record.TextWithConverter:
-                case Record.PropertyWithConverter:
                 case Record.DefAttribute:
                 case Record.PresentationOption:
                     Position = VariableEnd();
@@ -224,6 +243,9 @@ internal sealed class NativeBamlResourceCatalog
                 case Record.ArrayStart:
                 case Record.ListStart:
                 case Record.DictionaryStart:
+                    ReadTargetType(reader.ReadInt16());
+                    propertyDepth++;
+                    break;
                 case Record.ContentProperty:
                 case Record.ConstructorType:
                 case Record.StaticResourceId:
@@ -233,17 +255,26 @@ internal sealed class NativeBamlResourceCatalog
                 case Record.ArrayEnd:
                 case Record.ListEnd:
                 case Record.DictionaryEnd:
+                    propertyDepth--;
+                    break;
                 case Record.ConstructorStart:
                 case Record.ConstructorEnd:
                     break;
-                case Record.PropertyStringReference:
                 case Record.PropertyTypeReference:
+                    var propertyId = reader.ReadInt16();
+                    ReadTargetType(propertyId, reader.ReadInt16());
+                    break;
+                case Record.PropertyStringReference:
                 case Record.PropertyWithStaticResourceId:
+                    ReadTargetType(reader.ReadInt16());
+                    Skip(2);
+                    break;
                 case Record.ConnectionId:
                     Skip(4);
                     break;
                 case Record.PropertyWithExtension:
-                    Skip(6);
+                    ReadTargetType(reader.ReadInt16());
+                    Skip(4);
                     break;
                 case Record.DeferredContent:
                     var length = reader.ReadInt32();
@@ -255,27 +286,44 @@ internal sealed class NativeBamlResourceCatalog
             }
         }
         Require(Position <= limit);
-        return key;
+        return (key, targetTypeId);
+
+        void ReadTargetType(short propertyId, short? typeId = null)
+        {
+            // Only one direct record on the actual style/template value proves
+            // its target. Compound values and non-negative custom IDs stay opaque.
+            if (!readTargetType || depth != 1 || propertyDepth != 0 ||
+                !IsProperty(propertyId, targetOwner, "TargetType")) return;
+            targetTypeId = !sawTargetType && typeId is < 0 ? typeId : null;
+            sawTargetType = true;
+        }
     }
 
-    private static void AddValue(XElement dictionary, HashSet<string> keys, string? key, short type, byte flags)
+    private static void AddValue(XElement dictionary, HashSet<string> keys, string? key, short type, byte flags,
+        short? targetTypeId)
     {
         // Preserve uncertainty for implicit/compound inline keys and runtime-produced values.
         if (key is not null) Require(keys.Add(key));
         XName name = flags <= 1 ? type switch
         {
             -81 => Presentation + "Color",
-            -108 when flags == 0 => Presentation + "ControlTemplate",
+            ControlTemplateType when flags == 0 => Presentation + "ControlTemplate",
+            -110 => Presentation + "CornerRadius",
             -120 when flags == 0 => Presentation + "DataTemplate",
+            -255 => Presentation + "GridLength",
             -358 when flags == 0 => Presentation + "LinearGradientBrush",
             -422 when flags == 0 => Xaml + "Null",
             -502 when flags == 0 => Presentation + "RadialGradientBrush",
             -578 => Presentation + "SolidColorBrush",
-            -620 when flags == 0 => Presentation + "Style",
+            StyleType when flags == 0 => Presentation + "Style",
+            -651 => Presentation + "Thickness",
             _ => Opaque + "Value"
         } : Opaque + "Value";
-        dictionary.Add(new XElement(name, new XAttribute(Xaml + "Key",
-            key is null ? "{OpaqueBamlKey}" : key.StartsWith("{", StringComparison.Ordinal) ? "{}" + key : key)));
+        var entry = new XElement(name, new XAttribute(Xaml + "Key",
+            key is null ? "{OpaqueBamlKey}" : key.StartsWith("{", StringComparison.Ordinal) ? "{}" + key : key));
+        if (targetTypeId is { } id)
+            entry.SetAttributeValue(Opaque + WpfBamlResourceMetadata.TargetTypeId, id.ToString(CultureInfo.InvariantCulture));
+        dictionary.Add(entry);
     }
 
     private bool SkipMetadata(Record record)
@@ -322,8 +370,10 @@ internal sealed class NativeBamlResourceCatalog
         }
     }
 
-    private bool IsDictionaryProperty(short id, string name) =>
-        properties.TryGetValue(id, out var property) && property.Owner == ResourceDictionaryType && property.Name == name;
+    private bool IsDictionaryProperty(short id, string name) => IsProperty(id, ResourceDictionaryType, name);
+
+    private bool IsProperty(short id, short owner, string name) =>
+        properties.TryGetValue(id, out var property) && property.Owner == owner && property.Name == name;
 
     private Record Next() => (Record)reader.ReadByte();
 

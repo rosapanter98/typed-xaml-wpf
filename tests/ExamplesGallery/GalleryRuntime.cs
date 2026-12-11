@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-namespace Gallery;
+namespace CheckoutDemo;
 
 internal static class GalleryRuntime
 {
@@ -63,9 +63,8 @@ internal static class GalleryRuntime
 
     private static void CheckRows()
     {
-        var row = new CheckoutRow { Equipment = "Camera" };
         var model = new CheckoutViewModel();
-        model.Rows.Add(row);
+        var row = model.Rows.Single();
         var stock = (DataGrid)new Rows_stock { DataContext = model }.Content;
         var typed = (DataGrid)new Rows_typed { DataContext = model }.Content;
 

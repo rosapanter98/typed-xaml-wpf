@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -13,6 +14,31 @@ namespace Wxsg.Native.Tests;
 
 public sealed class NativeTypedResourceTests
 {
+    [Fact]
+    public void Marks_up_only_resource_keys_starting_with_an_unescaped_opening_brace()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <UserControl.Resources>
+              <SolidColorBrush x:Key=" {Binding Source={x:Type ui:SourceLabel}}" />
+              <SolidColorBrush x:Key="&#32;{x:Type ui:SourceLabel}" />
+              <SolidColorBrush x:Key="{}{x:Type ui:SourceLabel}" />
+              <SolidColorBrush x:Key="&#123;x:Type ui:SourceLabel}" />
+            </UserControl.Resources>
+            """, declarations: """xmlns:ui="urn:native-tests:controls" """);
+        fixture.AssertSuccess(0);
+
+        var entries = XDocument.Parse(fixture.Result.PreparedXaml).Descendants(XName.Get("SolidColorBrush", NativeTestSchema.Presentation)).ToArray();
+        var key = XName.Get("Key", NativeTestSchema.Xaml);
+        Assert.Equal(" {Binding Source={x:Type ui:SourceLabel}}", (string?)entries[0].Attribute(key));
+        Assert.Equal(" {x:Type ui:SourceLabel}", (string?)entries[1].Attribute(key));
+        Assert.Equal("{}{x:Type ui:SourceLabel}", (string?)entries[2].Attribute(key));
+        var typeKey = entries[3].Attribute(key)!.Value;
+        Assert.StartsWith("{x:Type ", typeKey, StringComparison.Ordinal);
+        Assert.EndsWith(":SourceLabel}", typeKey, StringComparison.Ordinal);
+        var prefix = typeKey["{x:Type ".Length..typeKey.LastIndexOf(':')];
+        Assert.Equal("clr-namespace:NativePrepareFixture.Mapped", entries[3].GetNamespaceOfPrefix(prefix)?.NamespaceName);
+    }
+
     private const string DerivedDictionary = """
         namespace NativePrepareFixture;
         public sealed class ThemeDictionary : System.Windows.ResourceDictionary { }
@@ -286,6 +312,32 @@ public sealed class NativeTypedResourceTests
         if (expected == "TX0227") fixture.AssertFailure(expected);
         else fixture.AssertSuccess(0);
         Assert.Equal(expected, Assert.Single(fixture.Result.Diagnostics).Id);
+    }
+
+    [Theory]
+    [InlineData(true, "TX0227")]
+    [InlineData(false, "TX0228")]
+    public void Background_setter_only_trusts_a_style_resource_declared_before_it(bool resourcesFirst, string diagnostic)
+    {
+        const string resources = """<Style.Resources><Color x:Key="Accent">Blue</Color></Style.Resources>""";
+        const string setters = """<Style.Setters><Setter Property="Background" Value="{tx:Resource Accent}" /></Style.Setters>""";
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+                <SolidColorBrush x:Key="Accent" Color="Red" />
+                <Style x:Key="ButtonStyle" TargetType="Button">
+                    {{(resourcesFirst ? resources + setters : setters + resources)}}
+                </Style>
+            </UserControl.Resources>
+            """);
+
+        if (resourcesFirst)
+            fixture.AssertFailure(diagnostic);
+        else
+        {
+            fixture.AssertSuccess(0);
+            Assert.Contains("{StaticResource ResourceKey=Accent}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        }
+        Assert.Equal(diagnostic, Assert.Single(fixture.Result.Diagnostics).Id);
     }
 
     [Fact]
@@ -853,6 +905,91 @@ public sealed class NativeTypedResourceTests
         }
     }
 
+    [Theory]
+    [InlineData("public App() => Resources[\"Accent\"] = System.Windows.Media.Brushes.Red;", "", "")]
+    [InlineData("public App() { InitializeComponent(); Resources[\"Accent\"] = System.Windows.Media.Brushes.Red; }", "", "<Color x:Key='Accent'>Blue</Color>")]
+    [InlineData("protected override void OnStartup(System.Windows.StartupEventArgs e) { Resources[\"Accent\"] = System.Windows.Media.Brushes.Red; base.OnStartup(e); }", "", "<Color x:Key='Accent'>Blue</Color>")]
+    [InlineData("private void ApplyTheme(object sender, System.Windows.StartupEventArgs e) => Resources[\"Accent\"] = System.Windows.Media.Brushes.Red;", " Startup='ApplyTheme'", "")]
+    [InlineData("protected override void OnActivated(System.EventArgs e) => Resources[\"Accent\"] = System.Windows.Media.Brushes.Red;", "", "<Color x:Key='Accent'>Blue</Color>")]
+    [InlineData("private void ApplyTheme(object sender, System.EventArgs e) => Resources[\"Accent\"] = System.Windows.Media.Brushes.Red;", " Activated='ApplyTheme'", "")]
+    public void An_application_can_supply_or_replace_a_resource_before_a_later_view(
+        string appCode, string appAttributes, string resources)
+    {
+        var fixture = PrepareUsingClassBackedApp(appCode, appAttributes, resources);
+        AssertUnverifiedLookup(fixture);
+        Assert.Single(fixture.Result.Diagnostics);
+    }
+
+    [Fact]
+    public void An_application_can_replace_a_resource_from_inline_startup_code()
+    {
+        var app = new XamlFileInput("Shell/App.xaml", "Shell/App.xaml", "ApplicationDefinition", $$"""
+            <Application xmlns="{{NativeTestSchema.Presentation}}" xmlns:x="{{NativeTestSchema.Xaml}}" x:Class="NativePrepareFixture.App">
+                <x:Code><![CDATA[
+                    protected override void OnStartup(System.Windows.StartupEventArgs e)
+                    {
+                        Resources["Accent"] = System.Windows.Media.Brushes.Red;
+                        base.OnStartup(e);
+                    }
+                ]]></x:Code>
+                <Application.Resources><Color x:Key="Accent">Blue</Color></Application.Resources>
+            </Application>
+            """);
+        AssertUnverifiedLookup(Prepare("""<Border Background="{tx:Resource Accent}" />""", "urn:typed-xaml", app));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("public App() { }")]
+    [InlineData("public App() => InitializeComponent();")]
+    public void A_static_application_keeps_its_authored_type_check(string appCode)
+    {
+        var fixture = PrepareUsingClassBackedApp(appCode, "", "<Color x:Key='Accent'>Blue</Color>");
+        fixture.AssertFailure("TX0227");
+        Assert.Contains("System.Windows.Media.Color", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_compatible_application_key_does_not_warn_when_startup_is_authored()
+    {
+        var fixture = PrepareUsingClassBackedApp(
+            "protected override void OnStartup(System.Windows.StartupEventArgs e) => base.OnStartup(e);",
+            "", "<SolidColorBrush x:Key='Accent' Color='Blue' />");
+        fixture.AssertSuccess(0);
+        Assert.Empty(fixture.Result.Diagnostics);
+    }
+
+    [Fact]
+    public void A_view_resource_takes_precedence_over_an_application_startup_change()
+    {
+        var fixture = PrepareUsingClassBackedApp(
+            "public App() => Resources[\"Accent\"] = System.Windows.Media.Brushes.Red;",
+            "", "", """
+            <UserControl.Resources><Color x:Key="Accent">Blue</Color></UserControl.Resources>
+            <Border Background="{tx:Resource Accent}" />
+            """);
+        fixture.AssertFailure("TX0227");
+        Assert.Contains("System.Windows.Media.Color", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+    }
+
+    private static NativeFixture PrepareUsingClassBackedApp(string appCode, string appAttributes, string resources,
+        string body = """<Border Background="{tx:Resource Accent}" />""")
+    {
+        var app = App(resources);
+        app = app with
+        {
+            Text = app.Text.Replace("<Application ", "<Application x:Class='NativePrepareFixture.App'" + appAttributes + " ",
+                StringComparison.Ordinal)
+        };
+        return Prepare(body, "urn:typed-xaml", [app], [], preMarkupSource: CSharpSyntaxTree.ParseText($$"""
+            namespace NativePrepareFixture;
+            public partial class App : System.Windows.Application
+            {
+                {{appCode}}
+            }
+            """));
+    }
+
     [Fact]
     public void Class_backed_window_can_supply_resources_before_component_initialization()
     {
@@ -991,6 +1128,79 @@ public sealed class NativeTypedResourceTests
         Assert.Equal("TX0228", Assert.Single(fixture.Result.Diagnostics).Id);
     }
 
+    [Theory]
+    [InlineData(false, false, false, "TX0228")]
+    [InlineData(true, false, false, "TX0228")]
+    [InlineData(false, true, false, "TX0227")]
+    [InlineData(false, true, true, null)]
+    public void A_sourced_class_backed_dictionary_can_replace_its_authored_entries(
+        bool referenced, bool initializationOnly, bool authoredBrush, string? diagnostic)
+    {
+        var dictionary = Dictionary("Themes/Colors.xaml", authoredBrush
+            ? """<SolidColorBrush x:Key="Accent" Color="Blue" />"""
+            : """<Color x:Key="Accent">Blue</Color>""");
+        dictionary = dictionary with { Text = dictionary.Text.Replace("<ResourceDictionary ",
+            "<ResourceDictionary x:Class='NativePrepareFixture.Theme' ", StringComparison.Ordinal) };
+        var code = CSharpSyntaxTree.ParseText($$"""
+            namespace NativePrepareFixture;
+            public partial class Theme : System.Windows.ResourceDictionary
+            {
+                public Theme() { InitializeComponent(); {{(initializationOnly ? "" : """this["Accent"] = System.Windows.Media.Brushes.Gold;""")}} }
+            }
+            """);
+        var path = referenced ? "/ThemeLibrary;component/Themes/Colors.xaml" : "../Themes/Colors.xaml";
+        var fixture = Prepare(ResourceFromMergedDictionary(path), "urn:typed-xaml",
+            referenced ? [] : [dictionary], referenced ? [("ThemeLibrary", dictionary)] : [], preMarkupSource: code);
+
+        if (diagnostic == "TX0228") AssertUnverifiedLookup(fixture);
+        else if (diagnostic is not null) fixture.AssertFailure(diagnostic);
+        else
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+    }
+
+    [Fact]
+    public void A_sourced_dictionary_can_replace_a_value_in_its_initialization_callback()
+    {
+        var dictionary = Dictionary("Themes/Colors.xaml", """<Color x:Key="Accent">Red</Color>""");
+        dictionary = dictionary with { Text = dictionary.Text.Replace("<ResourceDictionary ",
+            "<ResourceDictionary x:Class='NativePrepareFixture.Theme' ", StringComparison.Ordinal) };
+        var code = CSharpSyntaxTree.ParseText("""
+            namespace NativePrepareFixture;
+            public partial class Theme : System.Windows.ResourceDictionary, System.ComponentModel.ISupportInitialize
+            {
+                public Theme() => InitializeComponent();
+                void System.ComponentModel.ISupportInitialize.BeginInit() { }
+                void System.ComponentModel.ISupportInitialize.EndInit() => this["Accent"] = System.Windows.Media.Brushes.Gold;
+            }
+            """);
+        AssertUnverifiedLookup(Prepare(ResourceFromMergedDictionary("../Themes/Colors.xaml"), "urn:typed-xaml",
+            [dictionary], [], preMarkupSource: code));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_later_merge_still_overrides_a_sourced_class_backed_dictionary(bool brush)
+    {
+        var dictionary = Dictionary("Themes/Colors.xaml", """<Color x:Key="Accent">Red</Color>""");
+        dictionary = dictionary with { Text = dictionary.Text.Replace("<ResourceDictionary ",
+            "<ResourceDictionary x:Class='Library.Theme' ", StringComparison.Ordinal) };
+        var winner = brush ? """<SolidColorBrush x:Key="Accent" Color="Blue" />""" : """<Color x:Key="Accent">Blue</Color>""";
+        var body = ResourceFromMergedDictionary("/ThemeLibrary;component/Themes/Colors.xaml").Replace(
+            "</ResourceDictionary.MergedDictionaries>", $"<ResourceDictionary>{winner}</ResourceDictionary></ResourceDictionary.MergedDictionaries>",
+            StringComparison.Ordinal);
+        var fixture = Prepare(body, "urn:typed-xaml", [], [("ThemeLibrary", dictionary)]);
+        if (!brush) fixture.AssertFailure("TX0227");
+        else
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+    }
+
     [Fact]
     public void Application_relative_and_local_pack_dictionaries_follow_reverse_merge_order()
     {
@@ -1033,8 +1243,65 @@ public sealed class NativeTypedResourceTests
     }
 
     [Theory]
+    [InlineData("{x:Static SystemColors.HighlightBrushKey}", "Accent", false, null)]
+    [InlineData("{x:Static Member=wpf:SystemColors.HighlightBrushKey}", "Accent", true, "cannot be assigned")]
+    [InlineData("{x:Static clr:SystemColors.WindowBrushKey}", "MissingAccent", false, "was not found")]
+    public void System_color_resource_keys_do_not_mask_earlier_string_keys(
+        string markupKey, string key, bool incompatible, string? expectedError)
+    {
+        var fixture = PrepareWithOverridingTheme(key, markupKey, incompatible);
+        if (expectedError is null)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains(expectedError, Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("{x:Static local:ThemeKeys.Accent}", "Accent", true, false, null)]
+    [InlineData("{x:Static local:ThemeKeys.Accent}", "Accent", false, true, "cannot be assigned")]
+    [InlineData("{x:Static Member=local:ThemeKeys.Other}", "Accent", true, false, "cannot be assigned")]
+    [InlineData("{x:Static Member=local:ThemeKeys.Other}", "MissingAccent", false, false, "was not found")]
+    public void Local_constant_string_keys_follow_wpf_merge_order(
+        string markupKey, string key, bool incompatible, bool overrideIncompatible, string? expectedError)
+    {
+        const string keys = """
+            namespace NativePrepareFixture;
+            public static class ThemeKeys
+            {
+                public const string Accent = "Accent";
+                public const string Other = "Other";
+            }
+            """;
+        var fixture = PrepareWithOverridingTheme(key, markupKey, incompatible, keys, overrideIncompatible);
+        if (expectedError is null)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+            Assert.Contains("{StaticResource ResourceKey=Accent}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains(expectedError, Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("{x:Static SystemColors.MissingBrushKey}")]
     [InlineData("{local:ComponentResourceKey}")]
     [InlineData("{x:Static local:ThemeKeys.Accent}")]
+    [InlineData("{x:Static local:ThemeKeys.ReadonlyAccent}")]
+    [InlineData("{local:Static local:ThemeKeys.ConstantAccent}")]
+    [InlineData("{x:Static foreign:ThemeKeys.ConstantAccent}")]
+    [InlineData("{x:Static local:ThemeKeys.PrivateAccent}")]
+    [InlineData("{x:Static local:ThemeKeys.MissingAccent}")]
+    [InlineData("{x:Static local:ThemeKeys.NullAccent}")]
     public void Runtime_string_keys_can_still_hide_earlier_merged_string_keys(string markupKey)
     {
         const string controls = """
@@ -1045,9 +1312,19 @@ public sealed class NativeTypedResourceTests
                 public override object ProvideValue(System.IServiceProvider services) => "Accent";
             }
 
+            public sealed class StaticExtension : System.Windows.Markup.MarkupExtension
+            {
+                public StaticExtension(string member) { }
+                public override object ProvideValue(System.IServiceProvider services) => "Accent";
+            }
+
             public static class ThemeKeys
             {
-                public const string Accent = "Accent";
+                public static string Accent => "Accent";
+                public static readonly string ReadonlyAccent = "Accent";
+                public const string ConstantAccent = "Accent";
+                private const string PrivateAccent = "Accent";
+                public const string? NullAccent = null;
             }
             """;
         var fixture = PrepareWithOverridingTheme("Accent", markupKey, incompatible: true, extraSource: controls);
@@ -1055,9 +1332,10 @@ public sealed class NativeTypedResourceTests
     }
 
     [Theory]
-    [InlineData("lookalike")]
-    [InlineData("redirected")]
-    public void A_local_key_in_the_stock_Clr_namespace_can_supply_a_string(string alias)
+    [InlineData("{lookalike:ComponentResourceKey}")]
+    [InlineData("{redirected:ComponentResourceKey}")]
+    [InlineData("{x:Static lookalike:SystemColors.HighlightBrushKey}")]
+    public void A_local_key_in_the_stock_Clr_namespace_can_supply_a_string(string key)
     {
         const string controls = """
             [assembly: System.Windows.Markup.XmlnsDefinition("urn:resource-test:redirected", "System.Windows",
@@ -1069,16 +1347,22 @@ public sealed class NativeTypedResourceTests
             {
                 public override object ProvideValue(System.IServiceProvider services) => "Accent";
             }
+            public static class SystemColors
+            {
+                public static string HighlightBrushKey => "Accent";
+            }
             """;
-        var fixture = PrepareWithOverridingTheme("Accent", "{" + alias + ":ComponentResourceKey}",
+        var fixture = PrepareWithOverridingTheme("Accent", key,
             incompatible: true, extraSource: controls);
         AssertUnverifiedLookup(fixture);
     }
 
     private static NativeFixture PrepareWithOverridingTheme(string key, string markupKey, bool incompatible,
-        string extraSource = "")
+        string extraSource = "", bool overrideIncompatible = false)
     {
         var palette = incompatible ? """<Color x:Key="Accent" />""" : """<SolidColorBrush x:Key="Accent" Color="Blue" />""";
+        var overrideType = overrideIncompatible ? "Color" : "SolidColorBrush";
+        var overrideValue = overrideIncompatible ? ">Red</Color>" : """ Color="Red" />""";
         return Prepare($$"""
             <UserControl.Resources>
               <ResourceDictionary>
@@ -1093,13 +1377,295 @@ public sealed class NativeTypedResourceTests
                 App(""),
                 Dictionary("Themes/Palette.xaml", palette),
                 Dictionary("Themes/Override.xaml", $$"""
-                    <SolidColorBrush xmlns:wpf="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    <{{overrideType}} xmlns:wpf="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                                      xmlns:clr="clr-namespace:System.Windows;assembly=PresentationFramework"
                                      xmlns:local="clr-namespace:NativePrepareFixture"
+                                     xmlns:foreign="clr-namespace:NativePrepareFixture;assembly=DifferentAssembly"
                                      xmlns:lookalike="clr-namespace:System.Windows"
                                      xmlns:redirected="urn:resource-test:redirected"
-                                     x:Key="{{markupKey}}" Color="Red" />
+                                     x:Key="{{markupKey}}"{{overrideValue}}
                     """)], [], extraSource);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, "Accent", null)]
+    [InlineData(true, true, false, "Accent", "cannot be assigned")]
+    [InlineData(false, false, false, "Accent", "cannot be assigned")]
+    [InlineData(false, true, false, "Accent", null)]
+    [InlineData(false, false, true, "Accent", "cannot be assigned")]
+    [InlineData(false, true, true, "Accent", null)]
+    [InlineData(false, true, false, "MissingAccent", "was not found")]
+    public void Sourced_primary_entries_win_and_appended_merges_precede_sourced_merges(
+        bool primary, bool sourceIsColor, bool chainedSource, string key, string? error)
+    {
+        const string brush = """<SolidColorBrush x:Key="Accent" Color="Blue" />""";
+        const string color = """<Color x:Key="Accent">Red</Color>""";
+        var sourceEntry = sourceIsColor ? color : brush;
+        var appended = sourceIsColor ? brush : color;
+        var palette = primary ? sourceEntry : """
+            <ResourceDictionary.MergedDictionaries>
+              <ResourceDictionary Source="Inherited.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            """;
+        var dictionaries = new List<XamlFileInput>
+        {
+            App(""),
+            Dictionary("Themes/Overrides.xaml", appended),
+            Dictionary("Themes/Base/Inherited.xaml", sourceEntry)
+        };
+        if (chainedSource)
+        {
+            dictionaries.Add(Dictionary("Themes/Base/Nested/Palette.xaml",
+                palette.Replace("Inherited.xaml", "../Inherited.xaml", StringComparison.Ordinal)));
+            var wrapper = Dictionary("Themes/Base/Palette.xaml", """
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary>
+                    <SolidColorBrush x:Key="Other" Color="Green" />
+                  </ResourceDictionary>
+                </ResourceDictionary.MergedDictionaries>
+                """);
+            wrapper = wrapper with
+            {
+                Text = wrapper.Text.Replace("<ResourceDictionary ", "<ResourceDictionary Source=\"Nested/Palette.xaml\" ",
+                    StringComparison.Ordinal)
+            };
+            dictionaries.Add(wrapper);
+        }
+        else
+            dictionaries.Add(Dictionary("Themes/Base/Palette.xaml", palette));
+
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+              <ResourceDictionary Source="../Themes/Base/Palette.xaml">
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary Source="../Themes/Overrides.xaml" />
+                </ResourceDictionary.MergedDictionaries>
+              </ResourceDictionary>
+            </UserControl.Resources>
+            <Border Background="{tx:Resource {{key}}}" />
+            """, "urn:typed-xaml", dictionaries.ToArray());
+
+        if (error is null)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+            Assert.Contains("{StaticResource ResourceKey=Accent}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            var diagnostic = Assert.Single(fixture.Result.Diagnostics);
+            var background = Assert.Single(Assert.Single(fixture.ParseOriginal().RootObject.ChildObjects).PropertyAssignments);
+            Assert.Equal((fixture.Input.FilePath, background.Line, background.Column),
+                (diagnostic.FilePath, diagnostic.Line, diagnostic.Column));
+            Assert.Contains(error, diagnostic.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("Missing")]
+    [InlineData("Cycle")]
+    [InlineData("PropertyElement")]
+    [InlineData("RuntimeKey")]
+    public void Unproven_sourced_primary_does_not_infer_the_appended_value_type(string caseName)
+    {
+        const string color = """<Color x:Key="Accent">Red</Color>""";
+        var context = new List<XamlFileInput> { App(color) };
+        if (caseName != "Missing")
+        {
+            var source = Dictionary("Themes/Palette.xaml", caseName == "RuntimeKey"
+                ? """<SolidColorBrush x:Key="{x:Static local:ThemeKeys.RuntimeAccent}" xmlns:local="clr-namespace:NativePrepareFixture" Color="Blue" />"""
+                : "");
+            context.Add(caseName == "Cycle" ? source with
+            {
+                Text = source.Text.Replace("<ResourceDictionary ", "<ResourceDictionary Source=\"Palette.xaml\" ", StringComparison.Ordinal)
+            } : source);
+        }
+
+        var sourceAttribute = caseName == "PropertyElement" ? "" : """ Source="../Themes/Palette.xaml" """;
+        var sourceElement = caseName == "PropertyElement"
+            ? "<ResourceDictionary.Source>../Themes/Palette.xaml</ResourceDictionary.Source>" : "";
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+              <ResourceDictionary{{sourceAttribute}}>
+                {{sourceElement}}
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary>
+                    {{color}}
+                  </ResourceDictionary>
+                </ResourceDictionary.MergedDictionaries>
+              </ResourceDictionary>
+            </UserControl.Resources>
+            <Border Background="{tx:Resource Accent}" />
+            """, "urn:typed-xaml", context.ToArray(), [], extraSource: """
+                namespace NativePrepareFixture;
+                public static class ThemeKeys
+                {
+                    public static string RuntimeAccent => "Accent";
+                }
+                """);
+        AssertUnverifiedLookup(fixture);
+    }
+
+    [Theory]
+    [InlineData("Palette.xaml")]
+    [InlineData("Wrapper.xaml")]
+    public void An_appended_merge_can_reuse_the_sourced_file_without_creating_a_cycle(string appended)
+    {
+        var wrapper = Dictionary("Themes/Wrapper.xaml", "");
+        wrapper = wrapper with
+        {
+            Text = wrapper.Text.Replace("<ResourceDictionary ", "<ResourceDictionary Source=\"Palette.xaml\" ",
+                StringComparison.Ordinal)
+        };
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+              <ResourceDictionary Source="../Themes/Palette.xaml">
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary Source="../Themes/{{appended}}" />
+                </ResourceDictionary.MergedDictionaries>
+              </ResourceDictionary>
+            </UserControl.Resources>
+            <Border Background="{tx:Resource Accent}" />
+            """, "urn:typed-xaml", App(""), wrapper,
+            Dictionary("Themes/Palette.xaml", """
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary Source="Shared.xaml" />
+                </ResourceDictionary.MergedDictionaries>
+                """),
+            Dictionary("Themes/Shared.xaml", """<SolidColorBrush x:Key="Accent" Color="Blue" />"""));
+        fixture.AssertSuccess(0);
+        Assert.Empty(fixture.Result.Diagnostics);
+        Assert.Contains("{StaticResource ResourceKey=Accent}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("absent", false, "was not found")]
+    [InlineData("earlier", false, null)]
+    [InlineData("later", false, "was not found")]
+    [InlineData("earlier", true, "cannot be assigned")]
+    [InlineData("local-before", false, "cannot be assigned")]
+    [InlineData("local-after", false, null)]
+    public void Inline_merged_child_can_use_installed_entries_before_parent_primary_entries(
+        string scope, bool sourced, string? error)
+    {
+        const string color = """<Color x:Key="Accent">Red</Color>""";
+        const string sibling = """
+            <ResourceDictionary>
+              <SolidColorBrush x:Key="Accent" Color="Blue" />
+            </ResourceDictionary>
+            """;
+        var sourceAttribute = sourced ? """ Source="../Themes/Palette.xaml" """ : "";
+        var parentEntry = sourced ? "" : color;
+        var before = scope is "earlier" or "local-before" or "local-after" ? sibling : "";
+        var after = scope == "later" ? sibling : "";
+        var localBefore = scope == "local-before" ? color : "";
+        var localAfter = scope == "local-after" ? color : "";
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+              <ResourceDictionary{{sourceAttribute}}>
+                {{parentEntry}}
+                <ResourceDictionary.MergedDictionaries>
+                  {{before}}
+                  <ResourceDictionary>
+                    {{localBefore}}
+                    <Border x:Key="Consumer" Background="{tx:Resource Accent}" />
+                    {{localAfter}}
+                  </ResourceDictionary>
+                  {{after}}
+                </ResourceDictionary.MergedDictionaries>
+              </ResourceDictionary>
+            </UserControl.Resources>
+            """, "urn:typed-xaml", App(""), Dictionary("Themes/Palette.xaml", color));
+
+        if (error is null)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+            Assert.Contains("{StaticResource ResourceKey=Accent}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            var diagnostic = Assert.Single(fixture.Result.Diagnostics);
+            Assert.Contains(error, diagnostic.Message, StringComparison.Ordinal);
+            Assert.Contains("Background=\"{tx:Resource Accent}\"",
+                fixture.Input.Text.Split('\n')[diagnostic.Line - 1].Substring(diagnostic.Column - 1), StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Deferred_template_lookup_across_an_inline_merge_boundary_can_observe_a_later_scope(
+        bool hasTemplateResources)
+    {
+        var templateResources = hasTemplateResources ? """
+            <DataTemplate.Resources>
+              <SolidColorBrush x:Key="Accent" Color="Green" />
+            </DataTemplate.Resources>
+            """ : "";
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+              <ResourceDictionary>
+                <SolidColorBrush x:Key="Accent" Color="Gold" />
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary>
+                    <Color x:Key="Accent">Red</Color>
+                  </ResourceDictionary>
+                  <ResourceDictionary>
+                    <DataTemplate x:Key="Consumer">
+                      {{templateResources}}
+                      <Border Background="{tx:Resource Accent}" />
+                    </DataTemplate>
+                  </ResourceDictionary>
+                </ResourceDictionary.MergedDictionaries>
+              </ResourceDictionary>
+            </UserControl.Resources>
+            """, "urn:typed-xaml", App(""));
+
+        if (!hasTemplateResources)
+            AssertUnverifiedLookup(fixture);
+        else
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Ignorable_foreign_merge_does_not_mask_a_nested_stock_merge(bool brush)
+    {
+        var dictionary = new XamlFileInput("Themes/Wrapper.xaml", "Themes/Wrapper.xaml", "Page", $$"""
+            <ResourceDictionary xmlns="{{NativeTestSchema.Presentation}}" xmlns:x="{{NativeTestSchema.Xaml}}"
+                                xmlns:p="{{NativeTestSchema.Presentation}}" xmlns:notes="urn:checkout-notes"
+                                xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="notes">
+              <notes:ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary><Color x:Key="Accent">Red</Color></ResourceDictionary>
+              </notes:ResourceDictionary.MergedDictionaries>
+              <p:ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Leaf.xaml" />
+              </p:ResourceDictionary.MergedDictionaries>
+            </ResourceDictionary>
+            """);
+        var leaf = Dictionary("Themes/Leaf.xaml", brush
+            ? """<SolidColorBrush x:Key="Accent" Color="Gold" />"""
+            : """<Color x:Key="Accent">Red</Color>""");
+        var fixture = Prepare(ResourceFromMergedDictionary("../Themes/Wrapper.xaml"), "urn:typed-xaml",
+            App(""), dictionary, leaf);
+
+        if (brush)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains("cannot be assigned", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -1136,6 +1702,102 @@ public sealed class NativeTypedResourceTests
         fixture.AssertSuccess(0);
         Assert.Contains(fixture.Result.Diagnostics, item => item.Id == "TX0228" && !item.IsError);
         Assert.Contains("{StaticResource ResourceKey=Accent}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("<Thickness x:Key=\"EditorPadding\">4</Thickness>", "Padding", null)]
+    [InlineData("<Color x:Key=\"EditorPadding\">Red</Color>", "Padding", "System.Windows.Media.Color")]
+    [InlineData("", "Tag", null)]
+    public void A_null_merge_does_not_hide_an_earlier_non_null_value(
+        string earlier, string property, string? invalidValueType)
+    {
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+              <ResourceDictionary>
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary>{{earlier}}</ResourceDictionary>
+                  <ResourceDictionary><x:Null x:Key="EditorPadding" /></ResourceDictionary>
+                </ResourceDictionary.MergedDictionaries>
+              </ResourceDictionary>
+            </UserControl.Resources>
+            <Border {{property}}="{tx:Resource EditorPadding}" />
+            """);
+
+        if (invalidValueType is null)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+            Assert.Contains("{StaticResource ResourceKey=EditorPadding}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains("has value type '" + invalidValueType + "'",
+                Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("", true, false)]
+    [InlineData("<ResourceDictionary><Thickness x:Key=\"Other\">4</Thickness></ResourceDictionary>", true, false)]
+    [InlineData("<ResourceDictionary><x:Null x:Key=\"EditorPadding\" /></ResourceDictionary>", true, false)]
+    [InlineData("<ResourceDictionary><Thickness x:Key=\"EditorPadding\">4</Thickness></ResourceDictionary>", true, true)]
+    [InlineData("<ResourceDictionary Source=\"Unavailable.xaml\" />", true, true)]
+    [InlineData("<ResourceDictionary><Thickness x:Key=\"EditorPadding\">4</Thickness></ResourceDictionary>", false, false)]
+    public void Primary_null_remains_strict_only_when_a_merge_cannot_supply_another_value(string merges, bool shared, bool defer)
+    {
+        var sharing = shared ? "" : " x:Shared=\"False\"";
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+              <ResourceDictionary>
+                <ResourceDictionary.MergedDictionaries>{{merges}}</ResourceDictionary.MergedDictionaries>
+                <x:Null x:Key="EditorPadding"{{sharing}} />
+              </ResourceDictionary>
+            </UserControl.Resources>
+            <StackPanel>
+              <Border Tag="{tx:Resource EditorPadding}" />
+              <Border Padding="{tx:Resource EditorPadding}" />
+            </StackPanel>
+            """);
+
+        if (defer)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Collection(fixture.Result.Diagnostics, AssertCacheOrderWarning, AssertCacheOrderWarning);
+            Assert.Contains("Padding=\"{StaticResource ResourceKey=EditorPadding}\"", fixture.Result.PreparedXaml,
+                StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains("has value type 'null'", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void A_sourced_primary_null_can_reveal_an_appended_merge_after_it_is_read()
+    {
+        var fixture = Prepare("""
+            <UserControl.Resources>
+              <ResourceDictionary Source="../Themes/Base.xaml">
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary><Thickness x:Key="EditorPadding">4</Thickness></ResourceDictionary>
+                </ResourceDictionary.MergedDictionaries>
+              </ResourceDictionary>
+            </UserControl.Resources>
+            <Border Padding="{tx:Resource EditorPadding}" />
+            """, "urn:typed-xaml",
+            Dictionary("Themes/Base.xaml", """<x:Null x:Key="EditorPadding" />"""));
+
+        fixture.AssertSuccess(0);
+        AssertCacheOrderWarning(Assert.Single(fixture.Result.Diagnostics));
+    }
+
+    private static void AssertCacheOrderWarning(DiagnosticInfo diagnostic)
+    {
+        Assert.Equal("TX0228", diagnostic.Id);
+        Assert.False(diagnostic.IsError);
+        Assert.Contains("caches its primary null", diagnostic.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1185,11 +1847,253 @@ public sealed class NativeTypedResourceTests
     }
 
     [Theory]
+    [InlineData("Trigger", false, true)]
+    [InlineData("Trigger", true, false)]
+    [InlineData("DataTrigger", false, false)]
+    [InlineData("DataTrigger", true, true)]
+    [InlineData("MultiTrigger", true, false)]
+    [InlineData("MultiDataTrigger", false, true)]
+    public void Style_trigger_setters_check_the_resource_against_the_style_target(
+        string trigger, bool explicitSetters, bool compatible)
+    {
+        var resource = compatible ? """<SolidColorBrush x:Key="Accent" Color="Blue" />"""
+            : """<Color x:Key="Accent">Blue</Color>""";
+        var setter = """<Setter Property="Background" Value="{tx:Resource Accent}" />""";
+        var setters = explicitSetters ? $"<{trigger}.Setters>{setter}</{trigger}.Setters>" : setter;
+        var condition = trigger switch
+        {
+            "Trigger" => """ Property="IsEnabled" Value="True">""",
+            "DataTrigger" => """ Binding="{Binding Enabled}" Value="True">""",
+            "MultiTrigger" => """><MultiTrigger.Conditions><Condition Property="IsEnabled" Value="True" /></MultiTrigger.Conditions>""",
+            _ => """><MultiDataTrigger.Conditions><Condition Binding="{Binding Enabled}" Value="True" /></MultiDataTrigger.Conditions>"""
+        };
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+                {{resource}}
+                <Style TargetType="Button">
+                    <Style.Triggers><{{trigger}}{{condition}}{{setters}}</{{trigger}}></Style.Triggers>
+                </Style>
+            </UserControl.Resources>
+            """);
+
+        if (compatible)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains("System.Windows.Media.Brush", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Style_trigger_setter_can_defer_a_resource_declared_later_in_its_style()
+    {
+        var fixture = Prepare("""
+            <UserControl.Resources>
+                <SolidColorBrush x:Key="Accent" Color="Blue" />
+                <Style TargetType="Button">
+                    <Style.Triggers>
+                        <Trigger Property="IsEnabled" Value="True">
+                            <Setter Property="Background" Value="{tx:Resource Accent}" />
+                        </Trigger>
+                    </Style.Triggers>
+                    <Style.Resources><Color x:Key="Accent">Green</Color></Style.Resources>
+                </Style>
+            </UserControl.Resources>
+            """);
+
+        fixture.AssertSuccess(0);
+        Assert.Equal("TX0228", Assert.Single(fixture.Result.Diagnostics).Id);
+    }
+
+    [Fact]
+    public void A_named_template_trigger_setter_does_not_take_its_style_target_type()
+    {
+        var fixture = Prepare("""
+            <UserControl.Resources>
+                <SolidColorBrush x:Key="Accent" Color="Blue" />
+                <Style TargetType="Button">
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Chrome" />
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsEnabled" Value="True">
+                                        <Setter TargetName="Chrome" Property="Background" Value="{tx:Resource Accent}" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </UserControl.Resources>
+            """);
+
+        fixture.AssertSuccess(0);
+        Assert.Equal("TX0228", Assert.Single(fixture.Result.Diagnostics).Id);
+    }
+
+    [Fact]
+    public void A_nested_style_trigger_uses_the_nested_styles_target()
+    {
+        var fixture = Prepare("""
+            <UserControl.Resources>
+                <SolidColorBrush x:Key="Accent" Color="Blue" />
+                <Style TargetType="Button">
+                    <Style.Resources>
+                        <Style x:Key="Inner" TargetType="TextBox">
+                            <Style.Triggers>
+                                <Trigger Property="IsEnabled" Value="True">
+                                    <Setter Property="MaxLength" Value="{tx:Resource Accent}" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Style.Resources>
+                </Style>
+            </UserControl.Resources>
+            """);
+
+        fixture.AssertFailure("TX0227");
+        Assert.Contains("'int'", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("{tx:Resource}")]
     [InlineData("{tx:Resource {x:Type Border}}")]
     [InlineData("{Binding Converter={tx:Resource Converter}}")]
     public void Invalid_resource_forms_report_the_authored_usage(string value)
         => Prepare("<Border Background=\"" + value + "\" />").AssertFailure("TX0227");
+
+    [Theory]
+    [InlineData("../Checkout%20Themes/Status%20Colors.xaml", false, false)]
+    [InlineData("pack://application:,,,/Checkout%20Themes/Status%20Colors.xaml", false, true)]
+    [InlineData("../Checkout Themes/Status Colors.xaml", false, false)]
+    [InlineData("/ThemeLibrary;component/Checkout%20Themes/Status%20Colors.xaml", true, false)]
+    [InlineData("/ThemeLibrary;component/Checkout%20Themes/Status%20Colors.xaml", true, true)]
+    public void Escaped_spaces_resolve_the_dictionary_at_its_logical_path(string source, bool referenced, bool incompatible)
+    {
+        var colors = Dictionary("Checkout Themes/Status Colors.xaml", incompatible
+            ? """<Color x:Key="Accent" />"""
+            : """<SolidColorBrush x:Key="Accent" Color="Coral" />""");
+        var fixture = Prepare(ResourceFromMergedDictionary(source), "urn:typed-xaml",
+            referenced ? [] : [colors], referenced ? [("ThemeLibrary", colors)] : []);
+
+        if (incompatible)
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains("cannot be assigned", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+    }
+
+    [Theory]
+    [InlineData("../Checkout%2520Themes/Status%20Colors.xaml", "Checkout%20Themes/Status Colors.xaml")]
+    [InlineData("../Checkout%2FThemes/Status%20Colors.xaml", "Checkout/Themes/Status Colors.xaml")]
+    [InlineData("../Checkout%23Themes/Status%20Colors.xaml", "Checkout#Themes/Status Colors.xaml")]
+    [InlineData("../Checkout%Themes/Status%20Colors.xaml", "Checkout%Themes/Status Colors.xaml")]
+    public void Other_percent_escapes_keep_dictionary_lookup_unverified(string source, string logicalPath)
+    {
+        var fixture = Prepare(ResourceFromMergedDictionary(source), "urn:typed-xaml",
+            Dictionary(logicalPath, """<Color x:Key="Accent" />"""));
+        fixture.AssertSuccess(0);
+        Assert.Equal("TX0228", Assert.Single(fixture.Result.Diagnostics).Id);
+    }
+
+    [Fact]
+    public void Escaped_spaces_in_pack_URIs_do_not_decode_literal_percent_in_catalog_paths()
+    {
+        var brush = Dictionary("Themes/Status Colors.xaml", """<SolidColorBrush x:Key="Accent" Color="Coral" />""");
+        var sameSpellingWithPercent = Dictionary("Themes/Status%20Colors.xaml", """<Color x:Key="Accent" />""");
+
+        var relative = Prepare(ResourceFromMergedDictionary("../Themes/Status%20Colors.xaml"), "urn:typed-xaml", brush, sameSpellingWithPercent);
+        relative.AssertSuccess(0);
+        Assert.Empty(relative.Result.Diagnostics);
+
+        var escapedAssembly = Prepare(ResourceFromMergedDictionary("/Theme%20Library;component/Themes/Status%20Colors.xaml"),
+            "urn:typed-xaml", [], [("Theme Library", brush)]);
+        escapedAssembly.AssertSuccess(0);
+        Assert.Empty(escapedAssembly.Result.Diagnostics);
+    }
+
+    [Theory]
+    [InlineData("/Checkout%20Themes;v2.3.4.0;component/Themes/Palette.xaml", "TX0227")]
+    [InlineData("pack://application:,,,/Checkout%20Themes;V2.3.4.0;component/Themes/Palette.xaml", "TX0227")]
+    [InlineData("/Checkout%20Themes;v2.3.5.0;component/Themes/Palette.xaml", "TX0228")]
+    [InlineData("/Checkout%20Themes;v2.3.4.0;0000000000000000;component/Themes/Palette.xaml", "TX0228")]
+    [InlineData("/Checkout%20Themes;v2.3.4.0;v2.3.4.0;component/Themes/Palette.xaml", "TX0228")]
+    [InlineData("/Checkout%2520Themes;v2.3.4.0;component/Themes/Palette.xaml", "TX0228")]
+    public void Versioned_pack_URI_requires_matching_theme_assembly(string source, string diagnostic)
+    {
+        var reference = NativeTestSchema.ControlReference("Checkout Themes",
+            """[assembly: System.Reflection.AssemblyVersion("2.3.4.0")]""");
+        var palette = Dictionary("Themes/Palette.xaml", """<Color x:Key="Accent" />""");
+        var fixture = Prepare(ResourceFromMergedDictionary(source), "urn:typed-xaml", [],
+            [("Checkout Themes", palette)], reference: reference);
+
+        var actual = Assert.Single(fixture.Result.Diagnostics);
+        Assert.Equal(diagnostic, actual.Id);
+        Assert.Equal(diagnostic == "TX0227", actual.IsError);
+    }
+
+    [Theory]
+    [InlineData(false, true, "TX0227")]
+    [InlineData(true, true, "TX0228")]
+    [InlineData(true, false, "TX0227")]
+    public void Local_component_URI_requires_neutral_identity_while_relative_lookup_checks_local_pages(
+        bool nonNeutral, bool componentUri, string expected)
+    {
+        var schema = NativeTestSchema.Prepare("", dataType: null,
+            extraSource: nonNeutral ? """[assembly: System.Reflection.AssemblyCulture("fr-FR")]""" : "");
+        var source = componentUri ? $"/{schema.Compilation.AssemblyName};component/Themes/Palette.xaml" : "../Themes/Palette.xaml";
+        var fixture = Prepare(ResourceFromMergedDictionary(source), "urn:typed-xaml",
+            [Dictionary("Themes/Palette.xaml", """<Color x:Key="Accent" />""")], [], schema: schema);
+        var actual = Assert.Single(fixture.Result.Diagnostics);
+        Assert.Equal(expected, actual.Id);
+        Assert.Equal(expected == "TX0227", actual.IsError);
+    }
+
+    [Fact]
+    public void Qualified_pack_URI_cannot_use_a_non_neutral_theme_assembly_as_proof()
+    {
+        var reference = NativeTestSchema.ControlReference("RegionalThemes", """
+            [assembly: System.Reflection.AssemblyVersion("2.3.4.0")]
+            [assembly: System.Reflection.AssemblyCulture("fr-FR")]
+            """);
+        var fixture = Prepare(ResourceFromMergedDictionary("/RegionalThemes;v2.3.4.0;component/Themes/Palette.xaml"),
+            "urn:typed-xaml", [], [("RegionalThemes", Dictionary("Themes/Palette.xaml", """<Color x:Key="Accent" />"""))],
+            reference: reference);
+        fixture.AssertSuccess(0);
+        Assert.Equal("TX0228", Assert.Single(fixture.Result.Diagnostics).Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Signed_pack_URI_matches_the_reference_token_and_version_in_either_order(bool versionFirst)
+    {
+        var identity = typeof(System.Windows.Media.Brush).Assembly.GetName();
+        var token = Convert.ToHexString(identity.GetPublicKeyToken()!);
+        var qualifiers = versionFirst ? $"v{identity.Version};{token}" : $"{token};v{identity.Version}";
+        var palette = Dictionary("Themes/Palette.xaml", """<SolidColorBrush x:Key="Accent" Color="Coral" />""");
+        var source = $"/{identity.Name};{qualifiers};component/Themes/Palette.xaml";
+        var fixture = Prepare(ResourceFromMergedDictionary(source), "urn:typed-xaml", [], [(identity.Name!, palette)]);
+        fixture.AssertSuccess(0);
+        Assert.Empty(fixture.Result.Diagnostics);
+    }
+
+    private static string ResourceFromMergedDictionary(string source) => $$"""
+        <UserControl.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries>
+          <ResourceDictionary Source="{{source}}" />
+        </ResourceDictionary.MergedDictionaries></ResourceDictionary></UserControl.Resources>
+        <Border Background="{tx:Resource Accent}" />
+        """;
 
     [Theory]
     [InlineData("Accent", false, null)]
@@ -1208,6 +2112,7 @@ public sealed class NativeTypedResourceTests
             <ResourceDictionary.MergedDictionaries>
               <ResourceDictionary Source="Colors.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="Red" />
             """);
         var colors = Dictionary("Themes/Colors.xaml", useColor
             ? """<Color x:Key="Accent" />"""
@@ -1226,6 +2131,48 @@ public sealed class NativeTypedResourceTests
         {
             fixture.AssertFailure("TX0227");
             Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.Message.Contains(error, StringComparison.Ordinal));
+        }
+    }
+
+    [Theory]
+    [InlineData("<Style x:Key='Shared' baml:TargetTypeId='-55' />", "<Border Style='{tx:Resource Shared}' />", true)]
+    [InlineData("<Style x:Key='Shared' baml:TargetTypeId='-55' />", "<Button Style='{tx:Resource Shared}' />", false)]
+    [InlineData("<ControlTemplate x:Key='Shared' baml:TargetTypeId='-55' />", "<ToggleButton Template='{tx:Resource Shared}' />", true)]
+    [InlineData("<ControlTemplate x:Key='Shared' baml:TargetTypeId='-107' />", "<Button Template='{tx:Resource Shared}' />", false)]
+    [InlineData("<Style x:Key='Shared' baml:TargetTypeId='-55' />",
+        "<UserControl.Resources><Style x:Key='Derived' TargetType='Border' BasedOn='{tx:Resource Shared}' /></UserControl.Resources>", true)]
+    [InlineData("<Style x:Key='Shared' baml:TargetTypeId='-226' />",
+        "<UserControl.Resources><Style x:Key='Derived' TargetType='Button' BasedOn='{tx:Resource Shared}' /></UserControl.Resources>", false)]
+    [InlineData("<Style x:Key='Shared' baml:TargetTypeId='-9999' />", "<Border Style='{tx:Resource Shared}' />", false)]
+    [InlineData("<Style x:Key='Shared' />", "<Border Style='{tx:Resource Shared}' />", false)]
+    public void Referenced_BAML_uses_known_targets_without_resolving_consumer_XML_names(
+        string resource, string consumer, bool incompatible)
+    {
+        var app = App("""
+            <ResourceDictionary>
+              <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/External.Themes;component/Themes/Generic.xaml" />
+              </ResourceDictionary.MergedDictionaries>
+            </ResourceDictionary>
+            """);
+        var theme = Dictionary("Themes/Generic.xaml", resource.Replace("x:Key",
+            "xmlns:baml='urn:typed-xaml:opaque-baml-resource' x:Key", StringComparison.Ordinal));
+        var fixture = Prepare(consumer, "urn:typed-xaml", [app], [("External.Themes", theme)], extraSource: """
+            [assembly: System.Windows.Markup.XmlnsDefinition("http://schemas.microsoft.com/winfx/2006/xaml/presentation", "NativePrepareFixture.Shadows")]
+            namespace NativePrepareFixture.Shadows;
+            public class Button : System.Windows.Controls.Border { }
+            """);
+
+        if (incompatible)
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains("targeting 'System.Windows.Controls.Button'", Assert.Single(fixture.Result.Diagnostics).Message,
+                StringComparison.Ordinal);
+        }
+        else
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
         }
     }
 
@@ -1311,6 +2258,72 @@ public sealed class NativeTypedResourceTests
         Assert.Contains(dark.FilePath, diagnostic.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Resource_key_audit_checks_both_sourced_layers_against_appended_merges(bool forwardedSource)
+    {
+        var source = forwardedSource ? "Forwarded.xaml" : "Base.xaml";
+        var app = App($$"""
+            <ResourceDictionary Source="../Themes/{{source}}">
+              <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="../Themes/Overrides.xaml" />
+              </ResourceDictionary.MergedDictionaries>
+            </ResourceDictionary>
+            """);
+        var foundation = Dictionary("Themes/Base.xaml", """
+            <ResourceDictionary.MergedDictionaries>
+              <ResourceDictionary Source="Fallback.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <SolidColorBrush x:Key="PrimaryAccent" Color="Gold" />
+            """);
+        var fallback = Dictionary("Themes/Fallback.xaml", """
+            <SolidColorBrush x:Key="MergedAccent" Color="SteelBlue" />
+            """);
+        var overrides = Dictionary("Themes/Overrides.xaml", """
+            <SolidColorBrush x:Key="PrimaryAccent" Color="Purple" />
+            <SolidColorBrush x:Key="MergedAccent" Color="Coral" />
+            """);
+        var forwarded = Dictionary("Themes/Forwarded.xaml", "");
+        forwarded = forwarded with
+        {
+            Text = forwarded.Text.Replace("<ResourceDictionary ", "<ResourceDictionary Source=\"Base.xaml\" ",
+                StringComparison.Ordinal)
+        };
+
+        var warnings = AuditKeys([app, foundation, fallback, overrides, forwarded]);
+        Assert.Equal(2, warnings.Length);
+        Assert.All(warnings, warning =>
+        {
+            Assert.Equal("TX0231", warning.Id);
+            Assert.False(warning.IsError);
+            Assert.Equal(app.FilePath, warning.FilePath);
+        });
+        var primary = Assert.Single(warnings, warning => warning.Message.Contains("'PrimaryAccent'", StringComparison.Ordinal));
+        Assert.Contains(foundation.FilePath, primary.Message, StringComparison.Ordinal);
+        Assert.Contains(overrides.FilePath, primary.Message, StringComparison.Ordinal);
+        Assert.Contains("Local entries take precedence", primary.Message, StringComparison.Ordinal);
+        var merged = Assert.Single(warnings, warning => warning.Message.Contains("'MergedAccent'", StringComparison.Ordinal));
+        Assert.Contains(fallback.FilePath, merged.Message, StringComparison.Ordinal);
+        Assert.Contains(overrides.FilePath, merged.Message, StringComparison.Ordinal);
+        Assert.Contains("reverse order", merged.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Resource_key_audit_does_not_duplicate_a_sourced_primary_loaded_again_as_a_merge()
+    {
+        var app = App("""
+            <ResourceDictionary Source="../Themes/Base.xaml">
+              <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="../Themes/Base.xaml" />
+              </ResourceDictionary.MergedDictionaries>
+            </ResourceDictionary>
+            """);
+        var foundation = Dictionary("Themes/Base.xaml", """<SolidColorBrush x:Key="Accent" Color="Gold" />""");
+
+        Assert.Empty(AuditKeys([app, foundation]));
+    }
+
     [Fact]
     public void Resource_key_audit_finds_an_overlap_with_a_referenced_dictionaries_relative_source()
     {
@@ -1382,10 +2395,60 @@ public sealed class NativeTypedResourceTests
         Assert.Empty(AuditKeys([app], [("External.Themes", colors)]));
     }
 
-    private static DiagnosticInfo[] AuditKeys(XamlFileInput[] context,
-        (string AssemblyName, XamlFileInput Input)[]? referenced = null)
+    [Theory]
+    [InlineData("Constant", "TX0232")]
+    [InlineData("Runtime", null)]
+    [InlineData("DifferentCase", null)]
+    public void Resource_key_audit_compares_proven_local_static_keys_with_literals(string member, string? expected)
     {
-        var schema = NativeTestSchema.Prepare("", dataType: null);
+        var dictionary = Dictionary("Colors.xaml", $$"""
+            <SolidColorBrush x:Key="Accent" />
+            <Color xmlns:keys="clr-namespace:NativePrepareFixture" x:Key="{x:Static keys:AuditKeys.{{member}}}" />
+            """);
+
+        var diagnostics = AuditKeys([dictionary], extraSource: AuditKeyDeclarations);
+        if (expected is null) Assert.Empty(diagnostics);
+        else
+        {
+            var duplicate = Assert.Single(diagnostics);
+            Assert.Equal(expected, duplicate.Id);
+            Assert.True(duplicate.IsError);
+            Assert.Equal(2, duplicate.Line);
+        }
+    }
+
+    [Fact]
+    public void Resource_key_audit_reports_a_local_constant_shadowed_in_a_later_merge()
+    {
+        var first = Dictionary("Themes/Light.xaml",
+            """<Color xmlns:keys="clr-namespace:NativePrepareFixture" x:Key="{x:Static Member=keys:AuditKeys.Constant}" />""");
+        var second = Dictionary("Themes/Dark.xaml", """<SolidColorBrush x:Key="Accent" />""");
+        var app = App("""
+            <ResourceDictionary><ResourceDictionary.MergedDictionaries>
+              <ResourceDictionary Source="../Themes/Light.xaml" />
+              <ResourceDictionary Source="../Themes/Dark.xaml" />
+            </ResourceDictionary.MergedDictionaries></ResourceDictionary>
+            """);
+        var warning = Assert.Single(AuditKeys([app, first, second], extraSource: AuditKeyDeclarations));
+        Assert.Equal("TX0231", warning.Id);
+        Assert.False(warning.IsError);
+        Assert.Contains("Accent", warning.Message, StringComparison.Ordinal);
+    }
+
+    private const string AuditKeyDeclarations = """
+        namespace NativePrepareFixture;
+        public static class AuditKeys
+        {
+            public const string Constant = "Accent";
+            public const string DifferentCase = "accent";
+            public static string Runtime => "Accent";
+        }
+        """;
+
+    private static DiagnosticInfo[] AuditKeys(XamlFileInput[] context,
+        (string AssemblyName, XamlFileInput Input)[]? referenced = null, string extraSource = "")
+    {
+        var schema = NativeTestSchema.Prepare("", dataType: null, extraSource: extraSource);
         var compiler = CreateCompiler(schema, context, referenced ?? []);
         return compiler.ValidateResourceKeys(schema.Compilation, TestContext.Current.CancellationToken).ToArray();
     }
@@ -1395,9 +2458,10 @@ public sealed class NativeTypedResourceTests
 
     private static NativeFixture Prepare(string body, string xmlNamespace, XamlFileInput[] context,
         (string AssemblyName, XamlFileInput Input)[] referenced, string extraSource = "",
-        string rootType = "UserControl", string className = "NativePrepareFixture.View", SyntaxTree? preMarkupSource = null)
+        string rootType = "UserControl", string className = "NativePrepareFixture.View", SyntaxTree? preMarkupSource = null,
+        MetadataReference? reference = null, NativeFixture? schema = null)
     {
-        var schema = NativeTestSchema.Prepare("", dataType: null, extraSource: extraSource);
+        schema ??= NativeTestSchema.Prepare("", dataType: null, extraSource: extraSource, reference: reference);
         // Before WPF generates the partial class, InitializeComponent may be unresolved in authored code.
         if (preMarkupSource is not null)
             schema = schema with { Compilation = schema.Compilation.AddSyntaxTrees(preMarkupSource) };

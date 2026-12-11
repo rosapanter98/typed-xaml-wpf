@@ -154,6 +154,8 @@ using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Threading;
 
+[assembly: System.Windows.Markup.XmlnsDefinition("urn:auto-discovery-app", "NativeAutoDiscoverySmoke")]
+
 namespace NativeAutoDiscoverySmoke;
 
 public sealed class Model : INotifyPropertyChanged
@@ -175,6 +177,8 @@ public sealed class Model : INotifyPropertyChanged
     }
 
     public bool Ready => Name.Length != 0;
+    public int PreviewCallCount { get; private set; }
+    public void PreviewCall(Button sender, RoutedEventArgs args) => PreviewCallCount++;
 
 #if TYPED_XAML_ENABLED
     public string TypedName => Name;
@@ -272,8 +276,8 @@ internal static class Program
         CheckBinding(new StockView(), typed: false);
         var discovered = new DiscoveredView();
         CheckBinding(discovered, typed);
-        if (args is ["classic", var expectedTag] && !Equals(discovered.Tag, expectedTag))
-            throw new InvalidOperationException("Stock WPF did not load the edited view.");
+        if (args.Length == 2 && !Equals(discovered.Tag, args[1]))
+            throw new InvalidOperationException("WPF did not load the expected view tag.");
         if (typed && (((DataGrid)discovered.FindName("Rows")).Columns[0] is not DataGridTextColumn column ||
                 column.Binding is not Binding rowBinding || rowBinding.Path.Path != "(0)"))
             throw new InvalidOperationException("The editor-visible row type did not supply the compiled column source type.");
@@ -319,7 +323,8 @@ internal static class Program
                         xmlns:scope="urn:typed-xaml:scope"
                         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                        mc:Ignorable="scope" tx:Scope.DataType="probe:Model" tx:StackPanel.Spacing="8px">
+                        mc:Ignorable="scope" tx:Scope.DataType="probe:Model"
+                        tx:Scope.PreviewBindings="True" tx:StackPanel.Spacing="8px">
               <StackPanel.Resources>
                 <Style x:Key="ScopedStyle" TargetType="TextBlock" tx:Scope.DataType="probe:Model" />
                 <DataTemplate x:Key="ScopedTemplate" tx:Scope.DataType="probe:Model"><TextBlock /></DataTemplate>
@@ -343,6 +348,8 @@ internal static class Program
               </Button>
               <TextBlock Name="QuotedExpression"
                          Text="{tx:Expression Code='Name.Length is > 0 ? &quot;Ready&quot; : &quot;Enter a name&quot;'}" />
+              <Button Name="CallPreview" Click="{tx:Call PreviewCall(sender, args), When='!Ready'}" />
+              <TextBox KeyDown="{tx:Call PreviewKeyDown(sender, args)}" />
             </StackPanel>
             """;
         var panel = (StackPanel)System.Windows.Markup.XamlReader.Parse(xaml);
@@ -363,6 +370,17 @@ internal static class Program
             ((Border)panel.Children[3]).Background is not null || ((EditorValueProbe)panel.Children[5]).Number != 0 ||
             ((DataGridTextColumn)grid.Columns[0]).Binding is not Binding { Source: null, Mode: BindingMode.OneTime })
             throw new InvalidOperationException("The stock WPF reader did not get inert editor values.");
+
+        var model = new Model();
+        panel.DataContext = model;
+        var callPreview = (Button)panel.FindName("CallPreview");
+        callPreview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, callPreview));
+        if (model.PreviewCallCount != 0 || !callPreview.IsEnabled)
+            throw new InvalidOperationException("Event preview must neither call the model nor apply the guard.");
+        if (BindingOperations.IsDataBound((TextBlock)panel.Children[0], TextBlock.TextProperty) ||
+            ((TextBlock)panel.Children[0]).Text != "")
+            throw new InvalidOperationException("A preview opt-in must remain inert in the stock, non-Designer reader.");
+        panel.DataContext = null;
 
         if (panel.FindName("QuotedExpression") is not TextBlock { Text: "" })
             throw new InvalidOperationException("The stock reader did not resolve the quoted quickstart expression.");
@@ -553,7 +571,7 @@ function Run-DotNet([string]$Step, [string[]]$Arguments) {
     }
 }
 
-function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [string]$ExpectedStockTag) {
+function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [string]$ExpectedTag, [int]$ExpectedSources = 1) {
     $arguments = @('build', $project, '-c', 'Release', '--disable-build-servers', '--artifacts-path', $artifacts) + $common
     if (-not $Restore) { $arguments += '--no-restore' }
     Run-DotNet $Name $arguments
@@ -564,7 +582,7 @@ function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [stri
         $prepared = @($pages | ForEach-Object { $_.GetAttribute('TargetPath') } | Sort-Object)
         if (($prepared -join ',') -cne 'DiscoveredView.xaml,Theme.xaml' -or
             @($pages | Where-Object { $_.GetAttribute('NamespaceOnly') -ceq 'true' -and
-                    $_.GetAttribute('TargetPath') -ceq 'Theme.xaml' }).Count -ne 1 -or $factories.Count -ne 1) {
+                    $_.GetAttribute('TargetPath') -ceq 'Theme.xaml' }).Count -ne 1 -or $factories.Count -ne $ExpectedSources) {
             throw 'Expected one prepared classed view and one namespace-only dictionary.'
         }
     } elseif ($pages.Count -ne 0 -or $publication.Document.SelectNodes('/NativeOutputs/Source').Count -ne 0) {
@@ -576,9 +594,25 @@ function Build-Phase([string]$Name, [bool]$Typed, [bool]$Restore = $false, [stri
         Where-Object FullName -ine $application)
     if ($extraAssemblies.Count) { throw 'The package-only application has unexpected runtime assemblies.' }
     $runtimeArguments = @($application, $mode)
-    if ($ExpectedStockTag) { $runtimeArguments += $ExpectedStockTag }
+    if ($ExpectedTag) { $runtimeArguments += $ExpectedTag }
     Run-DotNet "$Name-runtime" $runtimeArguments
     return $publication
+}
+
+function Assert-DesignTimeSelection([string]$Step, [bool]$Selected, [string]$File = $view, [string]$Kind = 'Page') {
+    $selectedItems = "_WxsgNativeDesignTime$Kind"
+    Run-DotNet $Step @('msbuild', $project, '-nologo', '-v:quiet', '-nr:false', "-p:ArtifactsPath=$artifacts",
+        '-p:UseArtifactsOutput=true', '-p:Configuration=Release', '-p:DesignTimeBuild=true', '-p:SkipCompilerExecution=true',
+        '-t:_WxsgSelectNativeDesignTimeXaml', "-getItem:$selectedItems,Page,AdditionalFiles")
+    $items = (Get-Content -LiteralPath (Join-Path $OutputRoot "$Step.log") -Raw | ConvertFrom-Json).Items
+    $nativeCount = @($items.$selectedItems | Where-Object FullPath -eq $File).Count
+    $stockCount = @($items.Page | Where-Object FullPath -eq $File).Count
+    $editorCount = @($items.AdditionalFiles | Where-Object {
+        $_.FullPath -eq $File -and $_.SourceItemGroup -ceq "WxsgNative$Kind"
+    }).Count
+    if ($nativeCount -ne [int]$Selected -or $stockCount -ne [int](-not $Selected) -or $editorCount -ne $nativeCount) {
+        throw "Unexpected Native design-time selection of $File in $Step."
+    }
 }
 
 function Test-RuntimeXamlSourceInfo {
@@ -805,6 +839,91 @@ try {
         $typedView.Replace(' xmlns:local="clr-namespace:NativeAutoDiscoverySmoke"', '').Replace('local:Model', 'model:Model') |
             Set-Content -LiteralPath $view
         $typed = Build-Phase '01-project-namespace-prefix' $true
+        $scopedProject = $namespaceProject.Replace('model=clr-namespace:NativeAutoDiscoverySmoke</', 'model=clr-namespace:NativeAutoDiscoverySmoke;tx=urn:typed-xaml</')
+        [IO.File]::WriteAllText($project, $scopedProject)
+        $projectAliasView = $typedView.Replace('xmlns:tx="urn:typed-xaml"', '').
+            Replace(' xmlns:local="clr-namespace:NativeAutoDiscoverySmoke"', '').Replace('local:Model', 'model:Model')
+        [IO.File]::WriteAllText($view, $projectAliasView)
+        $typed = Build-Phase '01-project-typed-alias' $true
+
+        $authoredTheme = [IO.File]::ReadAllText($theme)
+        try {
+            $clrTheme = $classicDictionary.Replace('<ResourceDictionary ',
+                '<pf:ResourceDictionary xmlns:pf="clr-namespace:System.Windows;assembly=PresentationFramework" ').
+                Replace('</ResourceDictionary>', '</pf:ResourceDictionary>')
+            [IO.File]::WriteAllText($theme, $clrTheme)
+            Assert-DesignTimeSelection '01-clr-dictionary-unmarked-design-time' $false -File $theme -Kind ResourceDictionary
+
+            $markedTheme = $clrTheme.Replace('<pf:ResourceDictionary ', '<pf:ResourceDictionary tx:ResourceKeys.Class="NativeAutoDiscoverySmoke.ThemeKeys" ')
+            [IO.File]::WriteAllText($theme, $markedTheme)
+            Assert-DesignTimeSelection '01-clr-dictionary-marked-design-time' $true -File $theme -Kind ResourceDictionary
+
+            $keyView = $projectAliasView.Replace('x:Class=', 'xmlns:app="urn:auto-discovery-app" Tag="{x:Static app:ThemeKeys.Accent}" x:Class=')
+            [IO.File]::WriteAllText($view, $keyView)
+            $typed = Build-Phase '01-mapped-resource-key' $true -ExpectedTag 'Accent' -ExpectedSources 2
+            [IO.File]::WriteAllText($view, $projectAliasView)
+
+            [IO.File]::WriteAllText($theme, $markedTheme.Replace('assembly=PresentationFramework', 'assembly=Foreign'))
+            Assert-DesignTimeSelection '01-clr-dictionary-foreign-design-time' $false -File $theme -Kind ResourceDictionary
+        } finally {
+            [IO.File]::WriteAllText($theme, $authoredTheme)
+        }
+
+        $scopeOnlyView = $classicView.Replace('x:Class=', 'tx:Scope.DataType="model:Model" x:Class=')
+        [IO.File]::WriteAllText($view, $scopeOnlyView)
+        Assert-DesignTimeSelection '01-project-alias-scope-design-time' $true
+
+        $caption = '<TextBlock x:Name="Caption" Text="{Binding Name}" />'
+        $stockLookalikes = @'
+<StackPanel>
+    <TextBlock xmlns:tx="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Text="{tx:Binding Name}" />
+    <TextBlock xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+               xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="d"
+               d:Text="{tx:Bind Name}" />
+    <TextBlock xmlns:notes="urn:fixture-notes"
+               xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="notes"
+               notes:Sample="{tx:Bind Name}" />
+    <d:DesignPreview xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+                     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="d">
+      <TextBlock Text="{tx:Bind Name}" />
+    </d:DesignPreview>
+    <notes:Metadata xmlns:notes="urn:fixture-notes"
+                    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="notes">
+      <TextBlock Text="{tx:Bind Name}" />
+    </notes:Metadata>
+    <TextBlock Text="{}{tx:Bind Name}" />
+    <TextBlock Text=" {tx:Bind Name}" />
+    <TextBlock Text="{Binding Source='sample {tx:Bind Name}'}" />
+  </StackPanel>
+'@
+        $stockAliasView = $classicView.Replace($caption, $stockLookalikes)
+        [IO.File]::WriteAllText($view, $stockAliasView)
+        Assert-DesignTimeSelection '01-project-alias-stock-design-time' $false
+
+        $processContentView = $classicView.Replace($caption, @'
+<notes:Metadata xmlns:notes="urn:fixture-notes"
+                xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                mc:Ignorable="notes" mc:ProcessContent="notes:Metadata">
+    <TextBlock x:DataType="model:Model" Text="{Binding Name}" />
+  </notes:Metadata>
+'@)
+        [IO.File]::WriteAllText($view, $processContentView)
+        Assert-DesignTimeSelection '01-project-alias-existing-process-content-design-time' $true
+
+        # The local stock alias has ended by the time a following sibling uses the project alias.
+        $directOnlyView = $stockAliasView.Replace('</StackPanel>', '<TextBlock Text="{tx:Bind Name}" /></StackPanel>')
+        [IO.File]::WriteAllText($view, $directOnlyView)
+        Assert-DesignTimeSelection '01-project-alias-direct-design-time' $true
+
+        [IO.File]::WriteAllText($project, $scopedProject.Replace('</Project>',
+            '<ItemGroup><Page Update="DiscoveredView.xaml" TypedXamlCompile="false" /></ItemGroup></Project>'))
+        Assert-DesignTimeSelection '01-project-alias-opt-out-design-time' $false
+        [IO.File]::WriteAllText($project, $scopedProject)
+
+        # The designer-safe scope annotation is the only local Typed XAML signal.
+        $typedView.Replace('xmlns:tx="urn:typed-xaml"', 'xmlns:compiler="urn:typed-xaml:scope" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="compiler"').
+            Replace('tx:Scope.DataType=', 'compiler:DataType=') | Set-Content -LiteralPath $view
+        $typed = Build-Phase '01-designer-safe-scope' $true
     } finally {
         [IO.File]::WriteAllText($project, $baseProjectXml)
     }
@@ -831,7 +950,7 @@ try {
     try {
         $editedXaml = $stockXaml.Replace($rootTag, $rootTag + ' Tag="' + $stockTag + '"')
         [IO.File]::WriteAllBytes($view, $encoding.GetBytes($editedXaml))
-        $afterEdit = Build-Phase '02-stock-content-edit' $false -ExpectedStockTag $stockTag
+        $afterEdit = Build-Phase '02-stock-content-edit' $false -ExpectedTag $stockTag
         if ($afterEdit.InputSignature -cne $empty.InputSignature -or $afterEdit.ManifestPath -cne $empty.ManifestPath -or
             $afterEdit.InputsPath -cne $empty.InputsPath -or $afterEdit.ContextPath -cne $empty.ContextPath -or
             ($afterEdit.RecordPaths -join '|') -cne ($empty.RecordPaths -join '|')) {
@@ -1032,6 +1151,7 @@ try {
         VerifiedHostArchitecture = $ExpectedHostArchitecture
         AddedRuntimeDlls = 0
         WpfXamlSourceInfo = $true
+        ProjectAliasesAutoDiscovered = $true
         StockOnlyEditReusedNativePublication = $true
         SingleFileSmoke = $IncludeSingleFile.IsPresent
     }

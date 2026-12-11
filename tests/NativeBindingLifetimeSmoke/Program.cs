@@ -23,8 +23,12 @@ internal static class Program
                     AsyncLifetimeProbe.Run();
                     Console.WriteLine("WPF async binding lifetime checks passed.");
                     return 0;
+                case ["validation"]:
+                    ValidationLifetimeProbe.Run();
+                    Console.WriteLine("WPF validation binding lifetime checks passed.");
+                    return 0;
                 default:
-                    Console.Error.WriteLine("Specify views, recycling, or async.");
+                    Console.Error.WriteLine("Specify views, recycling, async, or validation.");
                     return 1;
             }
         }

@@ -27,19 +27,16 @@ $version = [string]$receipt.PackageVersion
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { throw 'Invalid verified package version.' }
 $packageId = Get-WxsgVerifiedPackageId $receipt
 $archive = [IO.Path]::GetFullPath([string]$receipt.PackagePath)
-$packages = [IO.Path]::GetFullPath([string]$receipt.IsolatedPackages)
-$feed = Join-Path $VerificationRoot 'feed'
-$config = Join-Path $VerificationRoot 'Consumer.NuGet.Config'
-foreach ($path in @($archive, $packages, $feed, $config)) {
-    if (-not $path.StartsWith($verificationPrefix, [StringComparison]::OrdinalIgnoreCase) -or
-        -not (Test-Path -LiteralPath $path)) { throw 'The archive, package cache and feed must belong to VerificationRoot.' }
-}
+$packages = Join-Path $OutputRoot 'packages'
+$feed = Join-Path $OutputRoot 'feed'
+$config = Join-Path $OutputRoot 'NuGet.Config'
+if (-not $archive.StartsWith($verificationPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+    -not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'The verified archive must belong to VerificationRoot.' }
 $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 $cacheId = $packageId.ToLowerInvariant()
 $cacheVersion = $version.ToLowerInvariant()
 $cached = Join-Path $packages "$cacheId/$cacheVersion/$cacheId.$cacheVersion.nupkg"
-if ($hash -cne $receipt.PackageSHA256 -or -not (Test-Path -LiteralPath $cached) -or
-    (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $hash) { throw 'Exact verified package archive required.' }
+if ($hash -cne $receipt.PackageSHA256) { throw 'Exact verified package archive required.' }
 
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $fixtureSource = Join-Path $repo 'tests/NativeSolutionResourceSmoke'
@@ -51,9 +48,9 @@ $projectGraph = [ordered]@{
     FeatureLib = @{ Framework = 'net10.0-windows'; Reference = 'SharedControlsLib'; DirectPackage = $true }
     SharedControlsLib = @{ Framework = 'net8.0-windows'; Reference = 'SharedThemesLib'; DirectPackage = $false }
     SharedThemesLib = @{ Framework = 'net8.0-windows'; Reference = ''; DirectPackage = $false }
-    IndirectConsumer = @{ Framework = 'net10.0-windows'; Reference = 'FeatureLib'; DirectPackage = $false }
+    IndirectConsumer = @{ Framework = 'net10.0-windows'; Reference = 'FeatureLib'; DirectPackage = $false; TransitivePackage = $true }
 }
-$runtimeCheckCount = 14
+$runtimeCheckCount = 19
 New-Item -ItemType Directory -Path $OutputRoot | Out-Null
 foreach ($file in Get-ChildItem -LiteralPath $fixtureSource -File -Recurse) {
     $relative = [IO.Path]::GetRelativePath($fixtureSource, $file.FullName)
@@ -108,7 +105,8 @@ function Build-Fixture([string]$Project, [string]$Artifacts, [string]$Step, [str
     $text = Get-Content -LiteralPath $log -Raw
     $diagnostic = '(?im)^.*' + [regex]::Escape($Probe + 'Resource.xaml') + '\(\d+,\d+\):\s+error TX0227:'
     $reason = if ($Probe -eq 'Missing') { 'MissingSharedAccent.*was not found' } else { 'SharedAccent.*cannot be assigned.*Thickness' }
-    if ($text -notmatch ($diagnostic + '.*' + $reason) -or $text -match '\bTX0228\b') {
+    if ($text -notmatch ($diagnostic + '.*' + $reason) -or $text -match '\bTX0228\b' -or
+        ($Probe -eq 'Incompatible' -and $text -notmatch ($diagnostic + '.*SharedPadding.*Thickness.*cannot be assigned.*CornerRadius'))) {
         Get-Content -LiteralPath $log -Tail 30 | Write-Host
         throw "$Probe did not fail with the expected authored resource diagnostic."
     }
@@ -130,27 +128,30 @@ function Assert-ProjectGraphAndIsolation([string]$Artifacts, [string]$Project, [
     if (($references -join '|') -ine ($expectedReferences -join '|')) {
         throw "$Project restored unexpected direct project references: $($references -join ', ')."
     }
-    $Direct = $Expected.DirectPackage
-    $hasPackage = $assets.libraries.PSObject.Properties.Name -contains "$packageId/$version"
-    $imports = @(Get-ChildItem -LiteralPath $obj -Filter "$Project.csproj.nuget.g.targets" -File |
-        Select-String -Pattern ([regex]::Escape($packageId + '.targets')))
-    if ($hasPackage -ne $Direct -or ($imports.Count -gt 0) -ne $Direct) {
-        throw "$Project has unexpected Typed XAML package resolution or compiler target imports."
+    $direct = @($assets.project.frameworks.PSObject.Properties.Value.dependencies.PSObject.Properties.Name) -contains $packageId
+    $resolved = $assets.libraries.PSObject.Properties.Name -contains "$packageId/$version"
+    if ($direct -ne $Expected.DirectPackage -or $resolved -ne ($Expected.DirectPackage -or $Expected.TransitivePackage)) {
+        throw "$Project has unexpected direct or transitive Typed XAML package resolution."
     }
-    if ($Direct) {
+    foreach ($extension in 'props', 'targets') {
+        $import = Select-String -LiteralPath (Join-Path $obj "$Project.csproj.nuget.g.$extension") -SimpleMatch "$packageId.$extension" -Quiet
+        if ($import -ne $direct) { throw "$Project has unexpected Typed XAML $extension imports." }
+    }
+    if ($resolved) {
         $folders = @($assets.packageFolders.PSObject.Properties.Name)
         if ($folders.Count -ne 1 -or [IO.Path]::GetFullPath($folders[0]).TrimEnd('\','/') -ine $packages.TrimEnd('\','/')) {
-            throw "$Project resolved packages outside VerificationRoot."
+            throw "$Project resolved packages outside this run's isolated cache."
         }
     }
-    elseif (Test-Path -LiteralPath (Join-Path $obj 'release/wxsg')) {
+    if (-not $direct -and (Test-Path -LiteralPath (Join-Path $obj 'release/wxsg'))) {
         throw "$Project created Typed XAML compiler outputs without directly referencing the package."
     }
     [pscustomobject]@{
         Project = $Project
         TargetFramework = $target[0].Value.targetAlias
         ProjectReferences = $references
-        DirectPackage = $hasPackage
+        DirectPackage = $direct
+        TransitivePackage = $resolved -and -not $direct
     }
 }
 
@@ -256,15 +257,19 @@ function Assert-EditorResourceDiagnostics([string]$Project, [string]$Artifacts) 
     if (!$authored.Contains($background) -or $arguments.Count -lt 20) {
         throw 'The fixture no longer has the resource assignment and full compiler arguments needed for editor replay.'
     }
-    $missing = 'AppView\.xaml\(15,31\): error TX0227:.*MissingSharedAccent.*was not found'
-    $incompatible = 'AppView\.xaml\(15,31\): error TX0227:.*SharedAccent.*SolidColorBrush.*Thickness'
+    $missing = 'AppView\.xaml\(15,56\): error TX0227:.*MissingSharedAccent.*was not found'
+    $incompatible = 'AppView\.xaml\(15,53\): error TX0227:.*SharedAccent.*SolidColorBrush.*Thickness'
     Push-Location (Split-Path -Parent $Project)
     try {
         Invoke-EditorResourceReplay $compiler $arguments $assemblyName 'editor-reference-valid'
+        [IO.File]::WriteAllText($view, $authored.Replace('Padding="{tx:Resource EditorPadding}"', 'CornerRadius="{tx:Resource EditorPadding}"'))
+        Invoke-EditorResourceReplay $compiler $arguments $assemblyName 'editor-reference-key-type' 'AppView\.xaml\(\d+,\d+\): error TX0227:.*EditorPadding.*Thickness.*CornerRadius'
         [IO.File]::WriteAllText($view, $authored.Replace($literal, '{tx:Resource MissingSharedAccent}'))
         Invoke-EditorResourceReplay $compiler $arguments $assemblyName 'editor-reference-missing' $missing
         [IO.File]::WriteAllText($view, $authored.Replace($background, 'Padding="' + $literal + '"'))
         Invoke-EditorResourceReplay $compiler $arguments $assemblyName 'editor-reference-incompatible' $incompatible
+        [IO.File]::WriteAllText($view, $authored.Replace('{tx:Resource SharedCorners}', '{tx:Resource SharedPadding}'))
+        Invoke-EditorResourceReplay $compiler $arguments $assemblyName 'editor-reference-layout' 'AppView\.xaml\(\d+,\d+\): error TX0227:.*SharedPadding.*Thickness.*CornerRadius'
     }
     finally {
         [IO.File]::WriteAllBytes($view, $original)
@@ -282,6 +287,15 @@ try {
     foreach ($name in $settings.Keys) {
         [Environment]::SetEnvironmentVariable($name, $settings[$name], 'Process')
     }
+    New-Item -ItemType Directory -Path $feed | Out-Null
+    Copy-Item -LiteralPath $archive -Destination $feed
+    $escapedFeed = [Security.SecurityElement]::Escape($feed)
+    @"
+<configuration>
+  <packageSources><clear /><add key="candidate" value="$escapedFeed" /></packageSources>
+  <fallbackPackageFolders><clear /></fallbackPackageFolders>
+</configuration>
+"@ | Set-Content -LiteralPath $config
     $positive = Join-Path $OutputRoot 'positive'
     # A cold build reads the authored resource marker and the implicit project-root configuration.
     $authoredView = Join-Path $fixture 'App/AppView.xaml'
@@ -298,7 +312,13 @@ try {
         if ($configWriter) { $configWriter.Dispose() }
         $viewWriter.Dispose()
     }
+    if ((Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $hash) {
+        throw 'The restored package differs from the verified archive.'
+    }
     Build-Fixture $stock $positive 'build-indirect-consumer'
+    if (!(Test-Path -LiteralPath (Join-Path $positive 'obj/IndirectConsumer/release/StockView.baml'))) {
+        throw 'The indirect consumer did not compile its stock WPF page.'
+    }
     $verifiedGraph = @(foreach ($project in $projectGraph.Keys) {
         Assert-ProjectGraphAndIsolation $positive $project $projectGraph[$project]
     })
@@ -316,7 +336,23 @@ try {
     $themeAssembly = Join-Path $positive 'bin/SharedThemesLib/release/Wxsg.SolutionResources.SharedThemesLib.dll'
     $themeHash = (Get-FileHash -LiteralPath $themeAssembly -Algorithm SHA256).Hash
     $publicationRoot = Join-Path $positive 'obj/App/release/wxsg'
-    $priorInput = (Read-WxsgPublication $publicationRoot).Document.DocumentElement.GetAttribute('InputSignature')
+    $publication = Read-WxsgPublication $publicationRoot
+    $priorInput = $publication.Document.DocumentElement.GetAttribute('InputSignature')
+    [xml]$savedInputs = Get-Content -LiteralPath $publication.InputsPath -Raw
+    if (!$savedInputs.DocumentElement.GetAttribute('ResourceConstantDigest') -or
+        $savedInputs.SelectNodes('//@*[local-name()="ResourceConstantFingerprints"]').Count) {
+        throw 'Saved inputs must retain only a digest of the direct project resource constants.'
+    }
+    $compiler = Join-Path $packages "$cacheId/$cacheVersion/buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll"
+    $replay = Join-Path $publicationRoot 'native-staging/standalone-resource-replay/candidate'
+    $replayLog = Join-Path $OutputRoot 'standalone-resource-replay.log'
+    & dotnet $compiler $publication.InputsPath --candidate $replay *> $replayLog
+    if ($LASTEXITCODE -ne 0 -or !(Select-String -LiteralPath $replayLog -Pattern 'warning TX0228:.*EditorPadding' -Quiet)) {
+        throw 'A detached replay must defer a shared constant whose runtime assembly it cannot verify.'
+    }
+    if ((Read-WxsgPublication $publicationRoot).ManifestPath -cne $publication.ManifestPath) {
+        throw 'The detached replay changed the active Native publication.'
+    }
     $palette = Join-Path $fixture 'SharedThemesLib/Themes/Generic.xaml'
     $original = [IO.File]::ReadAllBytes($palette)
     $originalText = [IO.File]::ReadAllText($palette)

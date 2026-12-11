@@ -9,12 +9,14 @@ internal static partial class Program
     {
         var root = Path.GetDirectoryName(project)!;
         var authoredProject = ReadSourceDocument(project);
-        var stockProject = RemovePackageReference(project, authoredProject.Text);
+        var stockProject = PrepareEjectedProject(project, authoredProject.Text);
         var graph = new ProjectHookChecks(project);
         await graph.CheckGraphAsync(token);
+        // Snapshot before the build so concurrent edits can be detected. Stock WPF
+        // pages may use a different encoding and do not need to be decoded here.
         var authored = graph.KnownSources.Where(source => PathEquals(project, source.Project))
             .Select(source => source.File).Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(file => file, ReadSourceDocument, StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(file => file, ReadSourceBytes, StringComparer.OrdinalIgnoreCase);
         if (authored.Count == 0)
             throw new InvalidOperationException("The project has no evaluated WPF Page or ApplicationDefinition items.");
 
@@ -41,6 +43,10 @@ internal static partial class Program
                 !selected.Updated.AsSpan().SequenceEqual(entry.Value.Updated))))
             throw new InvalidOperationException("Target frameworks produced different WPF outputs. Eject requires identical output across the project's frameworks.");
 
+        await graph.CheckEjectionPageOwnersAsync(plan.Values.Where(change => change.Original is not null)
+            .Select(change => change.File), token);
+
+        var pagesByFramework = exports.ToDictionary(export => export.Framework, export => export.Pages, StringComparer.OrdinalIgnoreCase);
         var projectEdit = new PreparedMigration(project, authoredProject.Bytes, authoredProject.Encode(stockProject));
         CheckCurrent(projectEdit);
         var migrations = plan.Values.OrderBy(change => change.File, StringComparer.OrdinalIgnoreCase).Append(projectEdit).ToArray();
@@ -52,13 +58,51 @@ internal static partial class Program
             return;
         }
 
-        await ApplyMigrationsAsync(migrations, token, async verificationToken =>
+        await ApplyMigrationsAsync(migrations, token, async (write, verificationToken) =>
         {
             var stockBuild = Path.Combine(run.Workspace, "stock-build");
+            (string Configuration, string Framework, string Artifacts)[] targets = [];
+            string? defaultConfiguration = null;
+            if (exports.Any(export => export.Pages.Count > 0))
+            {
+                var configurations = await graph.ReadEjectionConfigurationsAsync(stockBuild, verificationToken);
+                defaultConfiguration = configurations[0];
+                targets = configurations.SelectMany((configuration, index) =>
+                    frameworks.OrderBy(framework => framework, StringComparer.Ordinal).Select(framework =>
+                        (configuration, framework, index == 0 ? stockBuild : Path.Combine(run.Workspace, $"stock-compile-{index}")))).ToArray();
+                var required = new List<EjectedCompileItems>();
+                // Restore after the stock files exist. Each configuration keeps its own NuGet imports.
+                foreach (var target in targets.DistinctBy(target => target.Configuration, StringComparer.OrdinalIgnoreCase))
+                    await BuildEjectionProjectAsync(project, target.Artifacts, ["--no-restore", "-t:Restore", $"-p:Configuration={target.Configuration}"],
+                        "The package-free restore failed. Reverting the ejection edits.", verificationToken);
+                foreach (var target in targets)
+                {
+                    var missing = await graph.FindMissingCompileItemsAsync(target.Artifacts, target.Configuration, target.Framework,
+                        pagesByFramework[target.Framework], target.Configuration == defaultConfiguration, verificationToken);
+                    if (missing.Length > 0)
+                        required.Add(new EjectedCompileItems(target.Configuration, frameworks.Count == 1 ? null : target.Framework, missing));
+                }
+                if (required.Count > 0)
+                {
+                    if (required.Count == targets.Length && required.Skip(1).All(items => items.Files.SequenceEqual(required[0].Files)))
+                        required = [new EjectedCompileItems(null, null, required[0].Files)];
+                    var projectWithCompileItems = PrepareEjectedProject(project, authoredProject.Text, required);
+                    write(new PreparedMigration(project, projectEdit.Updated, authoredProject.Encode(projectWithCompileItems)));
+                }
+            }
+
             Console.WriteLine("Building the ejected project with the standard WPF targets.");
             await BuildEjectionProjectAsync(project, stockBuild, [],
                 "The package-free WPF build failed. Reverting the ejection edits.", verificationToken);
             VerifyPackageWasRemoved(stockBuild, project);
+            foreach (var target in targets)
+            {
+                var missing = await graph.FindMissingCompileItemsAsync(target.Artifacts, target.Configuration, target.Framework,
+                    pagesByFramework[target.Framework], target.Configuration == defaultConfiguration, verificationToken);
+                if (missing.Length > 0)
+                    throw new InvalidDataException($"The ejected project's Compile items are missing {string.Join(", ", missing)} " +
+                        $"[{target.Configuration}, {target.Framework}].");
+            }
             verificationToken.ThrowIfCancellationRequested();
             run.Dispose();
         });
@@ -74,10 +118,9 @@ internal static partial class Program
                 var relative = Path.GetRelativePath(root, page.OriginalPath);
                 if (Path.IsPathRooted(relative) || relative.StartsWith(@"..\", StringComparison.Ordinal) || relative == "..")
                     throw new InvalidOperationException($"The Native page {page.OriginalPath} is linked from outside the project directory.");
-                if (graph.KnownSources.Any(source => PathEquals(source.File, page.OriginalPath) && !PathEquals(source.Project, project)))
-                    throw new InvalidOperationException($"The Native page {page.OriginalPath} is shared with a referenced project.");
-                if (!authored.TryGetValue(page.OriginalPath, out var original))
+                if (!authored.TryGetValue(page.OriginalPath, out var originalBytes))
                     throw new InvalidDataException($"The Native page {page.OriginalPath} was not in the evaluated project before the build.");
+                var original = DecodeSourceDocument(page.OriginalPath, originalBytes);
                 var prepared = ReadSourceDocument(page.PreparedPath);
                 if (!page.Provenance.MatchesSnapshots(original.Text, prepared.Text))
                     throw new InvalidDataException($"Native compiled a different XAML snapshot for {page.OriginalPath}. Run eject again.");
@@ -86,16 +129,12 @@ internal static partial class Program
                 CheckCurrent(edit);
                 if (!edit.Updated.AsSpan().SequenceEqual(original.Bytes) && !changes.TryAdd(edit.File, edit))
                     throw new InvalidDataException($"Native export listed {page.OriginalPath} more than once.");
-            }
 
-            foreach (var generated in export.Sources)
-            {
-                token.ThrowIfCancellationRequested();
-                var destination = Path.Combine(root, "TypedXaml.Ejected." + Path.GetFileName(generated));
+                if (page.GeneratedSource is not { } generated || page.AdapterPath is not { } destination) continue;
                 var output = new PreparedMigration(destination, null, ReadSourceDocument(generated).Bytes);
                 CheckCurrent(output);
                 if (!changes.TryAdd(destination, output))
-                    throw new InvalidDataException($"Native export produced multiple sources named {Path.GetFileName(destination)}.");
+                    throw new InvalidDataException($"Native export produced multiple sources at {destination}.");
             }
 
             return changes;

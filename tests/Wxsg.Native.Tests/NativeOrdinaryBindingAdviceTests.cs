@@ -12,6 +12,35 @@ public class NativeOrdinaryBindingAdviceTests
     private static readonly XNamespace Xaml = NativeTestSchema.Xaml;
 
     [Theory]
+    [InlineData(" ")]
+    [InlineData("&#x20;")]
+    public void Native_keeps_literal_binding_text_and_reports_only_the_authored_binding(string space)
+    {
+        const string ancestor = "{Binding DataContext.Name, RelativeSource={RelativeSource AncestorType=ListBox}, x:DataType=local:RowModel}";
+        var fixture = NativeTestSchema.Prepare($$$"""
+            <StackPanel>
+              <TextBlock Text="{{{space}}}{Binding LiteralMissing}" />
+              <TextBlock Text="{{{space}}}{{{ancestor}}}" />
+              <TextBlock Text="{{{space}}}{Binding Source={x:Type ui:SourceLabel}}" />
+              <TextBlock Text="&#123;Binding ActualMissing}" />
+            </StackPanel>
+            """, declarations: "xmlns:ui=\"urn:native-tests:controls\"");
+        fixture.AssertSuccess(0);
+        var texts = XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Presentation + "TextBlock")
+            .Select(element => (string?)element.Attribute("Text")).ToArray();
+        Assert.Equal(new[] { " {Binding LiteralMissing}", " " + ancestor, " {Binding Source={x:Type ui:SourceLabel}}", "{Binding ActualMissing}" }, texts);
+
+        var issue = Assert.Single(WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation,
+            TestContext.Current.CancellationToken));
+        Assert.Equal("TX0210", issue.Id);
+        Assert.False(issue.IsError);
+        Assert.Contains("ActualMissing", issue.Message, StringComparison.Ordinal);
+        Assert.Equal(NativeTestSchema.FilePath, issue.FilePath);
+        Assert.Equal(6, issue.Line);
+        Assert.Equal(14, issue.Column);
+    }
+
+    [Theory]
     [InlineData("{wx:Self PlacementTarget.DataContext}", "{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}")]
     [InlineData("{alias:Self Path=PlacementTarget, Converter={StaticResource C}, ConverterParameter='a,b'}",
         "{Binding Path=PlacementTarget, Converter={StaticResource C}, ConverterParameter='a,b', RelativeSource={RelativeSource Self}}")]
@@ -87,6 +116,30 @@ public class NativeOrdinaryBindingAdviceTests
         Assert.Equal(2, warning.Line);
         Assert.Equal(8, warning.Column);
         Assert.False(warning.IsError);
+    }
+
+    [Theory]
+    [InlineData("DisplayMemberPath", "local:Catalog", "Rows")]
+    [InlineData("SelectedValuePath", "local:Catalog", "Rows")]
+    [InlineData("DisplayMemberPath", "local:SelectorModel", "Catalog.Rows")]
+    [InlineData("SelectedValuePath", "local:SelectorModel", "Catalog.Rows")]
+    public void Selector_advice_defers_when_stock_ItemsSource_can_read_a_hidden_collection(
+        string selector, string declaredType, string itemsPath)
+    {
+        var fixture = NativeTestSchema.Prepare(
+            $"<ListBox ItemsSource='{{Binding {itemsPath}}}' {selector}='RuntimeOnly' />",
+            dataType: declaredType, extraSource: """
+                namespace NativePrepareFixture;
+                public sealed class SelectorModel { public Catalog Catalog { get; } = new RuntimeCatalog(); }
+                public class Catalog { public DeclaredRow[] Rows { get; } = []; }
+                public sealed class RuntimeCatalog : Catalog { public new ActualRow[] Rows { get; } = []; }
+                public sealed class DeclaredRow { }
+                public sealed class ActualRow { public string RuntimeOnly => "actual"; }
+                """);
+        fixture.AssertSuccess(0);
+        var diagnostics = WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation,
+            TestContext.Current.CancellationToken);
+        Assert.Empty(diagnostics);
     }
 
     [Theory]
@@ -187,6 +240,28 @@ public class NativeOrdinaryBindingAdviceTests
     [InlineData("ToggleButton", "IsChecked", "ReadOnlyFlag", ", Mode=OneWay", null)]
     [InlineData("ToggleButton", "IsChecked", "WritableFlag", "", null)]
     [InlineData("local:CustomToggleButton", "IsChecked", "ReadOnlyFlag", "", null)]
+    [InlineData("MenuItem", "IsChecked", "ReadOnlyFlag", "", "TX0224")]
+    [InlineData("MenuItem", "IsChecked", "ReadOnlyFlag", ", Mode=OneWay", null)]
+    [InlineData("MenuItem", "IsChecked", "ReadOnlyFlag", ", Mode=TwoWay", "TX0210")]
+    [InlineData("MenuItem", "IsChecked", "WritableFlag", "", null)]
+    [InlineData("local:CustomMenuItem", "IsChecked", "ReadOnlyFlag", "", null)]
+    [InlineData("Popup", "IsOpen", "ReadOnlyFlag", "", "TX0224")]
+    [InlineData("ContextMenu", "IsOpen", "ReadOnlyFlag", ", Mode=Default", "TX0224")]
+    [InlineData("ToolTip", "IsOpen", "ReadOnlyFlag", "", "TX0224")]
+    [InlineData("Popup", "IsOpen", "ReadOnlyFlag", ", Mode=OneWay", null)]
+    [InlineData("ContextMenu", "IsOpen", "WritableFlag", "", null)]
+    [InlineData("local:CustomToolTip", "IsOpen", "ReadOnlyFlag", "", null)]
+    [InlineData("DataGridRow", "IsSelected", "ReadOnlyFlag", "", "TX0224")]
+    [InlineData("Border", "Selector.IsSelected", "ReadOnlyFlag", "", "TX0224")]
+    [InlineData("Border", "Selector.IsSelected", "ReadOnlyFlag", ", Mode=Default", "TX0224")]
+    [InlineData("Border", "Selector.IsSelected", "ReadOnlyFlag", ", Mode=OneWay", null)]
+    [InlineData("Border", "Selector.IsSelected", "ReadOnlyFlag", ", Mode=TwoWay", "TX0210")]
+    [InlineData("Border", "Selector.IsSelected", "WritableFlag", "", null)]
+    [InlineData("local:CustomBorder", "Selector.IsSelected", "ReadOnlyFlag", "", null)]
+    [InlineData("Border", "Selector.IsSelected", "Nested.ReadOnlyFlag", "", "TX0224")]
+    [InlineData("Border", "Selector.IsSelected", "Polymorphic.ReadOnlyFlag", "", null)]
+    [InlineData("TextBox", "Text", "Nested.Name", "", "TX0224")]
+    [InlineData("TextBox", "Text", "Polymorphic.Name", "", null)]
     public void NativeDefaultBindingMode_AdvisesOnlyForKnownStockTarget(
         string control, string property, string path, string options, string? expected)
     {
@@ -199,6 +274,19 @@ public class NativeOrdinaryBindingAdviceTests
                     public sealed class CustomTextBox : System.Windows.Controls.TextBox { }
                     public sealed class CustomCheckBox : System.Windows.Controls.CheckBox { }
                     public sealed class CustomToggleButton : System.Windows.Controls.Primitives.ToggleButton { }
+                    public sealed class CustomMenuItem : System.Windows.Controls.MenuItem { }
+                    public sealed class CustomToolTip : System.Windows.Controls.ToolTip { }
+                    public sealed class CustomBorder : System.Windows.Controls.Border { }
+                    public class BaseSelectionModel
+                    {
+                        public bool ReadOnlyFlag => true;
+                        public string Name => "Read-only";
+                    }
+                    public sealed class DerivedSelectionModel : BaseSelectionModel
+                    {
+                        public new bool ReadOnlyFlag { get; set; }
+                        public new string Name { get; set; } = "";
+                    }
                     public sealed class SelectionModel
                     {
                         public string Name => "Read-only";
@@ -206,6 +294,8 @@ public class NativeOrdinaryBindingAdviceTests
                         public System.DateTime? ReadOnlyDate => null;
                         public bool ReadOnlyFlag => true;
                         public bool WritableFlag { get; set; }
+                        public SelectionModel Nested => this;
+                        public BaseSelectionModel Polymorphic => new DerivedSelectionModel();
                     }
                 }
                 """);
@@ -230,9 +320,47 @@ public class NativeOrdinaryBindingAdviceTests
         Assert.Contains(path, diagnostic.Message, StringComparison.Ordinal);
         if (expected == "TX0224")
         {
-            Assert.Contains(control + "." + property, diagnostic.Message, StringComparison.Ordinal);
+            var expectedTarget = property.Contains('.') ? property : control + "." + property;
+            Assert.Contains(expectedTarget, diagnostic.Message, StringComparison.Ordinal);
             Assert.Empty(WpfSemanticBinder.ValidateBindingPaths(original, fixture.Compilation, TestContext.Current.CancellationToken));
         }
+    }
+
+    [Fact]
+    public void NativeSelectorDefault_LeavesAClassBackedRootToWpf()
+    {
+        var fixture = NativeTestSchema.Prepare("");
+        var view = fixture with
+        {
+            Input = fixture.Input with
+            {
+                Text = fixture.Input.Text.Replace(" x:Class=", " Selector.IsSelected='{Binding Flag}' x:Class=", StringComparison.Ordinal)
+            }
+        };
+
+        Assert.Empty(WpfSemanticBinder.ValidateNativeBindingPaths(view.ParseOriginal(), view.Compilation,
+            TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void NativeSelectorDefault_DoesNotInferWriteAccessFromADependencyPropertyWrapper()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <Border Selector.IsSelected="{Binding Flag}" />
+            """, dataType: "local:SelectionDependencyModel", extraSource: """
+            namespace NativePrepareFixture
+            {
+                public sealed class SelectionDependencyModel : System.Windows.DependencyObject
+                {
+                    public static readonly System.Windows.DependencyProperty FlagProperty =
+                        System.Windows.DependencyProperty.Register(nameof(Flag), typeof(bool), typeof(SelectionDependencyModel));
+                    public bool Flag => (bool)GetValue(FlagProperty);
+                }
+            }
+            """);
+        fixture.AssertSuccess(0);
+        Assert.Empty(WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation,
+            TestContext.Current.CancellationToken));
     }
 
     [Theory]

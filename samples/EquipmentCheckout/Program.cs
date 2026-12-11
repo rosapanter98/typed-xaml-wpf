@@ -2,18 +2,36 @@ using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using EquipmentCheckout.Data;
+#if CHECKOUT_INCLUDE_VERIFICATION
 using EquipmentCheckout.Verification;
+#endif
 using EquipmentCheckout.Views;
 
 namespace EquipmentCheckout;
 
 internal static class Program
 {
+    private const string VerificationCommand =
+        "dotnet run -p:CheckoutIncludeVerification=true -- --verify artifacts/checkout-check";
+
     [STAThread]
     private static int Main(string[] args)
     {
-#if CHECKOUT_TYPED_XAML_0_1
-        if (args is [var probe, ..] && probe.StartsWith("--verify-", StringComparison.Ordinal))
+#if CHECKOUT_INCLUDE_CALL
+        if (args is ["--call-demo"])
+            return CheckoutLookup.Run(null);
+        if (args is ["--verify-call", var callOutput] && !string.IsNullOrWhiteSpace(callOutput) && !callOutput.StartsWith("--", StringComparison.Ordinal))
+            return CheckoutLookup.Run(Path.GetFullPath(callOutput));
+#endif
+#if !CHECKOUT_INCLUDE_VERIFICATION
+        if (args is [var probe, ..] && probe.StartsWith("--verify", StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine("Verification probes require an opt-in build. From the sample directory, run");
+            Console.Error.WriteLine(VerificationCommand);
+            return 2;
+        }
+#elif CHECKOUT_TYPED_XAML_0_1
+        if (args is [var probe, ..] && probe.StartsWith("--verify-", StringComparison.Ordinal) && probe != "--verify-workflow")
         {
             Console.Error.WriteLine("This probe requires a local TypedXaml.Wpf 0.2 build. See the sample README.");
             return 2;
@@ -92,14 +110,32 @@ internal static class Program
 
 #endif
 
-        string? mySql = Environment.GetEnvironmentVariable("CHECKOUT_MYSQL");
-        var verificationOutput = args is ["--verify", var output] ? Path.GetFullPath(output) : null;
-        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        const string usage = "EquipmentCheckout [--stock] | --verify <output-folder> | --verify-workflow <output-folder> | --help. See the sample README for individual verification probes.";
+        string? verificationOutput = null;
+        switch (args)
         {
-            Source = new Uri("/EquipmentCheckout;component/Views/Theme.xaml", UriKind.Relative)
-        });
+            case []:
+            case ["--stock"]:
+                break;
+#if CHECKOUT_INCLUDE_VERIFICATION
+            case ["--verify" or "--verify-workflow", var output] when !string.IsNullOrWhiteSpace(output) && !output.StartsWith("--", StringComparison.Ordinal):
+                verificationOutput = Path.GetFullPath(output);
+                break;
+#endif
+            case ["--help"]:
+                Console.WriteLine(usage);
+                Console.WriteLine(VerificationCommand);
+#if CHECKOUT_INCLUDE_CALL
+                Console.WriteLine("EquipmentCheckout --call-demo | --verify-call <output-folder>");
+#endif
+                return 0;
+            default:
+                Console.Error.WriteLine(usage);
+                return 2;
+        }
 
+        string? mySql = Environment.GetEnvironmentVariable("CHECKOUT_MYSQL");
+        var app = CreateApplication();
         app.Dispatcher.InvokeAsync(async () =>
         {
             try
@@ -108,11 +144,17 @@ internal static class Program
                     ? CheckoutRepository.ForSqlite(Path.Combine(verificationOutput ?? LocalDataDirectory(), "checkout.sqlite"))
                     : CheckoutRepository.ForMySql(mySql);
                 await repository.InitializeAsync();
+#if CHECKOUT_INCLUDE_VERIFICATION
                 if (verificationOutput is not null)
                 {
                     await AppSmoke.RunAsync(repository, verificationOutput);
                     if (!string.IsNullOrWhiteSpace(mySql))
                         await BusyWriteSmoke.RunAsync(repository, mySql, verificationOutput);
+                    if (args[0] == "--verify-workflow")
+                    {
+                        app.Shutdown(0);
+                        return;
+                    }
 #if !CHECKOUT_TYPED_XAML_0_1
                     await BindingSmoke.RunAsync();
                     CheckoutCaptureSmoke.Run();
@@ -143,6 +185,7 @@ internal static class Program
                     app.Shutdown(0);
                     return;
                 }
+#endif
 
                 var model = new CheckoutViewModel(repository);
                 await model.LoadAsync();
@@ -154,7 +197,7 @@ internal static class Program
                     MinWidth = 900,
                     MinHeight = 610,
                     WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                    Content = new Dashboard(args.Contains("--stock", StringComparer.Ordinal)) { DataContext = model }
+                    Content = new Dashboard(args is ["--stock"]) { DataContext = model }
                 };
                 app.MainWindow = window;
                 app.ShutdownMode = ShutdownMode.OnMainWindowClose;
@@ -169,6 +212,16 @@ internal static class Program
         return app.Run();
     }
 
-    private static string LocalDataDirectory() =>
+    internal static Application CreateApplication()
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/EquipmentCheckout;component/Views/Theme.xaml", UriKind.Relative)
+        });
+        return app;
+    }
+
+    internal static string LocalDataDirectory() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TypedXaml", "EquipmentCheckout");
 }

@@ -214,8 +214,7 @@ internal static class MarkupExtensionResolver
             return false;
         }
 
-        var displayName = resolvedType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-            .Replace("global::", string.Empty);
+        var displayName = resolvedType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         typeExpression = "typeof(" + displayName + ")";
         return true;
     }

@@ -223,13 +223,13 @@ try {
     $viewHash = (Get-FileHash -LiteralPath $viewFile -Algorithm SHA256).Hash
     try {
         [IO.File]::WriteAllText($paletteFile, $paletteText.Replace('<SolidColorBrush x:Key="Accent" Color="Blue" />', '<Color x:Key="Accent">Blue</Color>'))
-        Invoke-DesignReplay 'editor-incompatible-resource' 'ProbeView\.xaml\(12,13\): error TX0227:.*Color.*Brush'
+        Invoke-DesignReplay 'editor-incompatible-resource' 'ProbeView\.xaml\(12,38\): error TX0227:.*Color.*Brush'
         [IO.File]::WriteAllText($paletteFile, $paletteText.Replace('x:Key="Accent"', 'x:Key="RenamedAccent"'))
-        Invoke-DesignReplay 'editor-missing-resource' 'ProbeView\.xaml\(12,13\): error TX0227:.*Accent.*was not found'
+        Invoke-DesignReplay 'editor-missing-resource' 'ProbeView\.xaml\(12,38\): error TX0227:.*Accent.*was not found'
         [IO.File]::WriteAllText($paletteFile, $paletteText.Replace(
             'x:Key="ButtonChrome" TargetType="Control"', 'x:Key="ButtonChrome" TargetType="TextBox"'))
         Invoke-DesignReplay 'editor-incompatible-template-setter' (
-            'ProbeView\.xaml\(9,41\): error TX0227: Resource ''ButtonChrome'' is a ControlTemplate targeting ' +
+            'ProbeView\.xaml\(9,61\): error TX0227: Resource ''ButtonChrome'' is a ControlTemplate targeting ' +
             '''System\.Windows\.Controls\.TextBox'', which cannot be used by a Template setter in a Style targeting ''System\.Windows\.Controls\.Button''\.')
         [IO.File]::WriteAllText($paletteFile, $paletteText)
         Invoke-DesignReplay 'editor-template-setter-restored'

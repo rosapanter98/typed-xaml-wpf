@@ -15,6 +15,8 @@ using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Host;
 using Microsoft.CodeAnalysis.Host.Mef;
 using Microsoft.CodeAnalysis.Text;
+using Microsoft.VisualStudio;
+using Microsoft.VisualStudio.Language.Intellisense;
 using TypedXaml.Wpf.VisualStudio;
 
 using XamlToCSharpGenerator.WPF.Binding;
@@ -41,6 +43,13 @@ internal static class Program
         {
             public partial class View : UserControl { }
 
+            public sealed class CheckoutRow : INotifyPropertyChanged
+            {
+                public string LabelCode { get; set; }
+                public string LabelText { get; set; }
+                public event PropertyChangedEventHandler PropertyChanged;
+            }
+
             public sealed class ViewModel : INotifyPropertyChanged
             {
         #if ALTERNATE_FRAMEWORK
@@ -48,6 +57,12 @@ internal static class Program
         #else
                 public string Name { get; set; } = "Quick fix";
         #endif
+                public CheckoutRow[] Rows { get; } = new CheckoutRow[0];
+                public string LabelParent { get; set; }
+                public string DisplayText { get; set; }
+                public string DisplayTitle => "";
+                public ViewModel Owner => this;
+                public string StockReference => throw new System.InvalidOperationException();
                 public event PropertyChangedEventHandler PropertyChanged
                 {
                     add { }
@@ -65,6 +80,7 @@ internal static class Program
                 .GetType("XamlToCSharpGenerator.Generator.WPF.WpfNativeDesignTimeAnalyzer", throwOnError: true)!;
             var analyzer = (DiagnosticAnalyzer)Activator.CreateInstance(analyzerType)!;
             var reference = new AnalyzerImageReference(ImmutableArray.Create(analyzer));
+            VerifyCompletionCommitOwnership();
             await VerifyProjectFixAsync(reference).ConfigureAwait(false);
             Console.WriteLine("Visual Studio quick-fix smoke passed.");
             return 0;
@@ -73,6 +89,19 @@ internal static class Program
         {
             Console.Error.WriteLine(error);
             return 1;
+        }
+    }
+
+    private static void VerifyCompletionCommitOwnership()
+    {
+        var typedSet = new CompletionSet();
+        var stockSet = new CompletionSet();
+        foreach (var command in new[] { VSConstants.VSStd2KCmdID.TAB, VSConstants.VSStd2KCmdID.RETURN })
+        {
+            Require(XamlBindingMemberCompletionProvider.OwnsCommit((uint)command, typedSet, typedSet),
+                "The typed completion set did not handle its commit command.");
+            Require(!XamlBindingMemberCompletionProvider.OwnsCommit((uint)command, stockSet, typedSet),
+                "A stock completion set in a shared session must be handled by the WPF editor.");
         }
     }
 
@@ -134,12 +163,122 @@ internal static class Program
         Require(typedFix is { SuggestedMember: "Name" } && typedFix.TryApply(typedXaml, out var repaired) &&
             repaired == typedXaml.Replace("Path=Naem", "Path=Name"),
             "The editor did not offer the Native compiler's exact binding correction.");
+        var vendorConfig = CreateConfig(path, itemGroup: "VendorOwned", migrationSidecar: "TypedXamlMigrationPage")
+            .Replace("AdditionalFiles.TargetPath = Editor.xaml", "AdditionalFiles.TargetPath = Vendor/Analyzer.input")
+            .Replace("_TypedXamlMigrationContext.TargetPath = Editor.xaml", "_TypedXamlMigrationContext.TargetPath = Linked/CustomerView.xaml");
+        var vendorProject = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(vendorConfig)).GetProject(projectId)!;
+        var vendorConversion = await XamlBindingQuickFixProvider.FindProjectFixAsync(vendorProject, path, EditorXaml,
+            editorSelection, token).ConfigureAwait(false);
+        Require(vendorConversion is not null && vendorConversion.TryApply(EditorXaml, out var vendorEdit) && vendorEdit == expected,
+            "A linked WPF page already owned by another analyzer lost its stock binding conversion.");
+        var vendorTypo = await XamlBindingQuickFixProvider.FindProjectFixAsync(vendorProject, path, typedXaml,
+            typedSelection, token).ConfigureAwait(false);
+        Require(vendorTypo is { SuggestedMember: "Name" } && vendorTypo.TryApply(typedXaml, out var vendorRepair) &&
+            vendorRepair == typedXaml.Replace("Path=Naem", "Path=Name"),
+            "The first typed marker in an analyzer-owned page lost its binding correction.");
+        await RequireUnavailable(solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "VendorOwned"))), path, "vendor file without WPF participation").ConfigureAwait(false);
+        await RequireUnavailable(solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(vendorConfig.Replace(
+            "_TypedXamlMigrationContext.TargetPath = Linked/CustomerView.xaml", "_TypedXamlMigrationContext.TargetPath ="))),
+            path, "migration sidecar missing its own logical path").ConfigureAwait(false);
+
+        var dictionaryContext = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "VendorOwned", migrationSidecar: "TypedXamlMigrationResourceDictionary")));
+        await RequireUnavailable(dictionaryContext, path, "classless dictionary role").ConfigureAwait(false);
+        const string dictionaryMarkup = """
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                                xmlns:tx="urn:typed-xaml" xmlns:local="clr-namespace:QuickFixFixture">
+                <DataTemplate x:Key="Header" x:DataType="local:ViewModel">
+                    <TextBlock Text="{tx:Bind Naem}" ToolTip="{Binding Name}" />
+                </DataTemplate>
+            </ResourceDictionary>
+            """;
+        var dictionarySelection = new TextSpan(dictionaryMarkup.IndexOf("Naem", StringComparison.Ordinal), 0);
+        var selectedDictionary = solution.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, itemGroup: "WxsgNativeResourceDictionary")));
+        foreach (var state in new[] { selectedDictionary, dictionaryContext })
+        {
+            var dictionaryProject = state.GetProject(projectId)!;
+            var repair = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { dictionaryProject },
+                new[] { projectPath }, path, dictionaryMarkup, dictionarySelection, token).ConfigureAwait(false);
+            Require(repair is { SuggestedMember: "Name" } && repair.TryApply(dictionaryMarkup, out var repairedDictionary) &&
+                repairedDictionary == dictionaryMarkup.Replace("{tx:Bind Naem}", "{tx:Bind Name}"),
+                "A typed dictionary binding should repair only the selected member.");
+            var ordinary = new TextSpan(dictionaryMarkup.IndexOf("Binding Name", StringComparison.Ordinal), 0);
+            Require(await XamlBindingQuickFixProvider.FindProjectFixAsync(dictionaryProject, path, dictionaryMarkup,
+                ordinary, token).ConfigureAwait(false) is null, "Ordinary bindings in dictionaries must remain manual.");
+        }
+
+        var selectedPage = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", migrationSidecar: "TypedXamlMigrationResourceDictionary")))
+            .GetProject(projectId)!;
+        Require(await XamlBindingQuickFixProvider.FindProjectFixAsync(selectedPage, path, typedXaml,
+                typedSelection, token).ConfigureAwait(false) is { SuggestedMember: "Name" },
+            "A migration role shadowed an explicitly selected Native page.");
+
+        var partialXaml = typedXaml.Replace("Path=Naem", "Path=Stoc");
+        var partialSelection = new TextSpan(partialXaml.IndexOf("Stoc", StringComparison.Ordinal) + "Stoc".Length, 0);
+        var completion = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { typedContext },
+            new[] { projectPath }, path, partialXaml, partialSelection, token).ConfigureAwait(false);
+        Require(completion is { SuggestedMember: "StockReference", IsPrefixCompletion: true } &&
+            completion.TryApply(partialXaml, out var completed) && completed == partialXaml.Replace("Path=Stoc", "Path=StockReference"),
+            "The editor did not complete the property from the authored type scope.");
+
+        foreach (var (target, memberPath, expectedMembers) in new[]
+        {
+            ("TextBlock", "Dis", new[] { "DisplayText", "DisplayTitle" }),
+            ("TextBlock", "Owner.Dis", new[] { "DisplayText", "DisplayTitle" }),
+            ("TextBox", "Dis", new[] { "DisplayText" })
+        })
+        {
+            var markup = typedXaml.Replace("TextBlock", target).Replace("Path=Naem, Mode=OneWay", memberPath);
+            var caret = markup.IndexOf(memberPath + "}", StringComparison.Ordinal) + memberPath.Length;
+            var members = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { typedContext },
+                new[] { projectPath }, path, markup, caret, token).ConfigureAwait(false);
+            Require(members is not null && members.Members.SequenceEqual(expectedMembers) &&
+                markup.Substring(members.Span.Start, members.Span.Length) == "Dis",
+                "List Members did not honor the terminal receiver, editable target and authored replacement span: " + memberPath);
+        }
+
+        foreach (var itemsBinding in new[] { "{Binding Rows}", "{tx:Bind Rows}" })
+        {
+            foreach (var (body, rowBinding) in new[]
+            {
+                ("""<DataGrid ItemsSource="ROWS"><DataGrid.Columns><DataGridTextColumn Binding="CELL" /></DataGrid.Columns></DataGrid>""",
+                    "{tx:Bind Lab}"),
+                ("""<ListBox ItemsSource="ROWS"><ListBox.ItemTemplate><DataTemplate><TextBlock Text="CELL" /></DataTemplate></ListBox.ItemTemplate></ListBox>""",
+                    "{tx:Bind Path='Lab', Mode=OneWay}")
+            })
+            {
+                var markup = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""",
+                    body.Replace("ROWS", itemsBinding).Replace("CELL", rowBinding));
+                var caret = markup.IndexOf("Lab", StringComparison.Ordinal) + 3;
+                var list = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { typedContext },
+                    new[] { projectPath }, path, markup, caret, token).ConfigureAwait(false);
+                Require(list is not null && list.Members.SequenceEqual(new[] { "LabelCode", "LabelText" }) &&
+                    markup.Substring(list.Span.Start, list.Span.Length) == "Lab",
+                    "Expected row properties for " + body + " with " + itemsBinding + ", got " +
+                    (list is null ? "no member list" : string.Join(", ", list.Members)));
+            }
+        }
+
+        var quotedPath = typedXaml.Replace("Path=Naem", "Path='Owner.Dis'");
+        var quotedCaret = quotedPath.IndexOf("Dis'", StringComparison.Ordinal) + 3;
+        var quotedList = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { typedContext },
+            new[] { projectPath }, path, quotedPath, quotedCaret, token).ConfigureAwait(false);
+        Require(quotedList is not null && quotedList.Members.SequenceEqual(new[] { "DisplayText", "DisplayTitle" }) &&
+            quotedPath.Substring(quotedList.Span.Start, quotedList.Span.Length) == "Dis",
+            "Quoted Path completion should preserve the receiver, quote and other binding options.");
+
         var renamedTypedContext = typedContext.Solution.WithDocumentText(sourceId,
             SourceText.From(ModelSource.Replace(" Name ", " EquipmentLabel "))).GetProject(projectId)!;
         var staleSuggestion = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { renamedTypedContext },
             new[] { projectPath }, path, typedXaml, typedSelection, token).ConfigureAwait(false);
         Require(staleSuggestion is null, "An unchanged typed view retained a correction after a model rename.");
 
+        await VerifyAutomaticSelectionAsync(solution, projectId, configId, projectPath, path, typedXaml, reference)
+            .ConfigureAwait(false);
         await VerifyFrameworkAgreementAsync(solution, projectId, configId, projectPath, path, storedXaml, editorSelection,
             expected, typedXaml, typedSelection, reference)
             .ConfigureAwait(false);
@@ -150,6 +289,124 @@ internal static class Program
                 EditorXaml, editorSelection, token).ConfigureAwait(false);
             Require(rejected is null, $"Unexpected conversion for {reason}.");
         }
+    }
+
+    private static async Task VerifyAutomaticSelectionAsync(Solution solution, ProjectId projectId, DocumentId configId,
+        string projectPath, string path, string typedXaml, AnalyzerReference reference)
+    {
+        var brokenText = SourceText.From(typedXaml.Replace("x:DataType=", "tx:Scope.DataType="));
+        var xamlId = solution.GetProject(projectId)!.AdditionalDocumentIds.Single();
+        var opened = solution.AddAnalyzerReference(projectId, reference);
+        var findings = await AnalyzeAsync(opened, brokenText).ConfigureAwait(false);
+        Require(findings.Length == 1 && findings[0].Diagnostic.Id == "TX0215" &&
+            brokenText.ToString(findings[0].Diagnostic.Location.SourceSpan) == "Naem",
+            "An unsaved first typed binding in an automatic migration candidate should underline the missing property.");
+
+        var aliasOnly = SourceText.From(brokenText.ToString().Replace("xmlns:tx=\"urn:typed-xaml\" ", ""));
+        var configuredAlias = opened.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, projectAliases: "tx=urn:typed-xaml")));
+        var projectDiagnostics = await AnalyzeAsync(configuredAlias, aliasOnly).ConfigureAwait(false);
+        Require(projectDiagnostics.Any(diagnostic => diagnostic.Diagnostic.Id == "TX0215"),
+            "An alias supplied by the MSBuild project property should participate in live selection. " +
+            string.Join("; ", projectDiagnostics.Select(diagnostic => diagnostic.Message)));
+
+        var configurationId = DocumentId.CreateNewId(projectId);
+        var jsonOnly = opened.AddAdditionalDocument(configurationId, "xaml-sourcegen.config.json",
+            SourceText.From("""{ "parser": { "globalXmlnsPrefixes": { "tx": "urn:typed-xaml" } } }"""),
+            filePath: Path.Combine(Path.GetDirectoryName(path)!, "xaml-sourcegen.config.json"));
+        Require((await AnalyzeAsync(jsonOnly, aliasOnly).ConfigureAwait(false)).IsEmpty,
+            "A JSON-only alias must not change which buffers are eligible for automatic Native selection.");
+
+        var vendorFile = opened.WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path,
+            itemGroup: "VendorAnalyzerInput", migrationSidecar: "TypedXamlMigrationPage")));
+        Require((await AnalyzeAsync(vendorFile, brokenText).ConfigureAwait(false))
+            .Any(diagnostic => diagnostic.Diagnostic.Id == "TX0215"),
+            "An existing user analyzer file should receive live diagnostics via its separate migration metadata.");
+
+        var repaired = SourceText.From(brokenText.ToString().Replace("Path=Naem", "Path=Name"));
+        Require((await AnalyzeAsync(opened, repaired).ConfigureAwait(false)).IsEmpty,
+            "An unsaved repair should clear the new diagnostic.");
+
+        foreach (var option in new[] { "FallbackValue", "TargetNullValue" })
+        {
+            var priorityBinding = $$"""
+                <CheckBox>
+                    <CheckBox.IsChecked>
+                        <PriorityBinding>
+                            <tx:Bind Path="Name"
+                                     Mode="OneWay"
+                                     {{option}}="M&#97;ybe" />
+                        </PriorityBinding>
+                    </CheckBox.IsChecked>
+                </CheckBox>
+                """;
+            var invalidReplacement = SourceText.From(brokenText.ToString().Replace(
+                """<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", priorityBinding));
+            var replacementErrors = await AnalyzeAsync(opened, invalidReplacement).ConfigureAwait(false);
+            Require(replacementErrors.Length == 1 && replacementErrors[0].Diagnostic.Id == "TX0215" &&
+                invalidReplacement.ToString(replacementErrors[0].Diagnostic.Location.SourceSpan) == "M&#97;ybe",
+                "An unsaved " + option + " error should underline the complete authored value. Observed: " +
+                string.Join(" | ", replacementErrors.Select(error =>
+                    error.Message + " [" + invalidReplacement.ToString(error.Diagnostic.Location.SourceSpan) + "]")));
+
+            var fixedReplacement = SourceText.From(invalidReplacement.ToString().Replace("M&#97;ybe", "True"));
+            Require((await AnalyzeAsync(opened, fixedReplacement).ConfigureAwait(false)).IsEmpty,
+                "An unsaved " + option + " repair should clear the binding error.");
+        }
+
+        var misplacedBinding = SourceText.From(brokenText.ToString().Replace(
+            """<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", """<tx:Bind Path="Name" />"""));
+        var misplacedErrors = await AnalyzeAsync(opened, misplacedBinding).ConfigureAwait(false);
+        Require(misplacedErrors.Length == 1 && misplacedErrors[0].Diagnostic.Id == "TX0215" &&
+            misplacedErrors[0].Message.Contains("object elements are not supported"),
+            "Native analysis should reject object-form tx:Bind outside a binding collection.");
+
+        const string ordinaryWithNoMarker = """
+            <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="QuickFixFixture.View" xmlns:local="clr-namespace:QuickFixFixture">
+                <ContentControl>
+                    <ContentControl.ContentTemplate>
+                        <DataTemplate DataType="{x:Type local:ViewModel}">
+                            <TextBlock Text="{Binding Naem}" />
+                        </DataTemplate>
+                    </ContentControl.ContentTemplate>
+                </ContentControl>
+            </UserControl>
+            """;
+        var ordinary = SourceText.From(ordinaryWithNoMarker);
+        var automatic = opened.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage", automaticSelection: true, validateBindings: true)));
+        Require((await AnalyzeAsync(automatic, ordinary).ConfigureAwait(false)).IsEmpty,
+            "Removing the last automatic selection marker should clear typed diagnostics.");
+
+        var explicitSelection = opened.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage", validateBindings: true)));
+        Require((await AnalyzeAsync(explicitSelection, ordinary).ConfigureAwait(false))
+            .Any(diagnostic => diagnostic.Diagnostic.Id == "TX0210"),
+            "A page explicitly selected for compilation should still diagnose an ordinary binding.");
+        var excluded = opened.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, itemGroup: "Resource")));
+        Require((await AnalyzeAsync(excluded, brokenText).ConfigureAwait(false)).IsEmpty,
+            "An XAML buffer outside the project selection must not become a typed view.");
+
+        var dictionary = SourceText.From("""
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                                xmlns:tx="urn:typed-xaml">
+                <SolidColorBrush x:Key="Accent" Color="Coral" />
+                <TextBlock x:Key="Sample" FontSize="{tx:Resource Accent}" />
+            </ResourceDictionary>
+            """);
+        var stockDictionary = opened.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, itemGroup: "TypedXamlMigrationResourceDictionary")));
+        var dictionaryErrors = await AnalyzeAsync(stockDictionary, dictionary).ConfigureAwait(false);
+        Require(dictionaryErrors.Length == 1 && dictionaryErrors[0].Diagnostic.Id == "TX0227" &&
+            dictionary.ToString(dictionaryErrors[0].Diagnostic.Location.SourceSpan) == "Accent",
+            "A classless dictionary with its first unsaved marker should use Native dictionary diagnostics.");
+
+        Task<ImmutableArray<XamlEditorDiagnostic>> AnalyzeAsync(Solution state, SourceText text) =>
+            XamlEditorDiagnostics.AnalyzeAsync(state.WithAdditionalDocumentText(xamlId, text).Projects.ToArray(),
+                new[] { projectPath }, path, text, CancellationToken.None);
     }
 
     private static async Task VerifyFrameworkAgreementAsync(Solution singleTarget, ProjectId firstProjectId,
@@ -197,9 +454,27 @@ internal static class Program
         var typedTargets = bothTargets.WithAnalyzerConfigDocumentText(firstConfigId,
                 SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage", targetFramework: "net48", targetFrameworks: frameworks)))
             .WithAnalyzerConfigDocumentText(secondConfigId,
-                SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage", targetFramework: "net481", targetFrameworks: frameworks)));
+                SourceText.From(CreateConfig(path, itemGroup: "VendorOwned", migrationSidecar: "TypedXamlMigrationPage",
+                    targetFramework: "net481", targetFrameworks: frameworks)));
         Require(await FindAgreedTypedAsync(typedTargets).ConfigureAwait(false) is { SuggestedMember: "Name" },
             "The complete target framework set did not offer the same typed binding correction.");
+        var optedOutTarget = typedTargets.WithAnalyzerConfigDocumentText(secondConfigId,
+            SourceText.From(CreateConfig(path, itemGroup: "VendorOwned", targetFramework: "net481", targetFrameworks: frameworks)));
+        Require(await FindAgreedTypedAsync(optedOutTarget).ConfigureAwait(false) is null,
+            "A linked file opted out by one target framework received a typed correction.");
+        var memberMarkup = typedXaml.Replace("Path=Naem", "Path=Dis");
+        var memberCaret = memberMarkup.IndexOf("Path=Dis", StringComparison.Ordinal) + "Path=Dis".Length;
+        Task<WpfBindingMemberCompletion?> ListMembers(Solution active) => XamlBindingMemberCompletionProvider.FindMembersAsync(
+            active.Projects.ToArray(), owners, path, memberMarkup, memberCaret, CancellationToken.None);
+        var oneTargetHasTitle = typedTargets.WithDocumentText(secondSourceId,
+            SourceText.From(ModelSource.Replace("DisplayTitle", "OtherTitle")));
+        Require((await ListMembers(oneTargetHasTitle).ConfigureAwait(false)) is { } sharedMembers &&
+            sharedMembers.Members.SequenceEqual(new[] { "DisplayText" }),
+            "The member list offered a property unavailable in a linked file's second framework.");
+        Require(await ListMembers(optedOutTarget).ConfigureAwait(false) is null &&
+            await ListMembers(typedTargets.RemoveProject(secondProjectId)).ConfigureAwait(false) is null,
+            "The member list ignored an opted-out or missing framework.");
+
         var differingTargets = typedTargets.WithDocumentText(secondSourceId, SourceText.From(ModelSource.Replace(" Name ", " Neam ")));
         Require(await XamlBindingQuickFixProvider.FindProjectFixAsync(differingTargets.GetProject(secondProjectId)!,
                     path, typedXaml, typedSelection, CancellationToken.None).ConfigureAwait(false) is { SuggestedMember: "Neam" },
@@ -326,11 +601,14 @@ internal static class Program
 
     private static string CreateConfig(string path, bool enabled = true, string backend = "Native",
         string itemGroup = "TypedXamlMigrationPage", bool designTime = true, string targetFramework = "net48",
-        string targetFrameworks = "") =>
+        string targetFrameworks = "", bool automaticSelection = false, bool validateBindings = false, string projectAliases = "",
+        string migrationSidecar = "") =>
         $"""
         is_global = true
         build_property.TypedXamlEnabled = {enabled}
         build_property.DesignTimeBuild = {designTime}
+        build_property.TypedXamlValidateBindings = {validateBindings}
+        build_property._TypedXamlCompilerXmlnsPrefixes = {projectAliases}
         build_property.SkipCompilerExecution = true
         build_property.TypedXamlBackend = {backend}
         build_property.TypedXamlDesignTimeTargetFramework = {targetFramework}
@@ -338,7 +616,10 @@ internal static class Program
 
         [{path.Replace('\\', '/')}]
         build_metadata.AdditionalFiles.SourceItemGroup = {itemGroup}
+        build_metadata.AdditionalFiles.TypedXamlAutomaticSelection = {automaticSelection}
         build_metadata.AdditionalFiles.TargetPath = Editor.xaml
+        build_metadata._TypedXamlMigrationContext.SourceItemGroup = {migrationSidecar}
+        build_metadata._TypedXamlMigrationContext.TargetPath = Editor.xaml
         """;
 
     private sealed class FaultedAnalyzerReference : AnalyzerReference

@@ -236,9 +236,17 @@ internal static class WpfExpressionPaths
             _ => false
         };
 
-    public static ExpressionSyntax RewriteReads(ExpressionSyntax expression, SemanticModel model) =>
+    private static readonly SwitchExpressionArmSyntax SwitchFallback = SyntaxFactory.SwitchExpressionArm(
+        SyntaxFactory.VarPattern(SyntaxFactory.DiscardDesignation()),
+        SyntaxFactory.ThrowExpression(SyntaxFactory.ObjectCreationExpression(
+            SyntaxFactory.IdentifierName(ExpressionBindingEmitter.UnmatchedSwitchExceptionName))
+            .WithArgumentList(SyntaxFactory.ArgumentList()))).NormalizeWhitespace();
+
+    public static ExpressionSyntax RewriteReads(ExpressionSyntax expression, SemanticModel model, bool useSwitchFallback) =>
         expression.ReplaceNodes(expression.DescendantNodesAndSelf().Where(node => node switch
         {
+            SwitchExpressionSyntax selection => useSwitchFallback &&
+                model.GetOperation(selection) is ISwitchExpressionOperation { IsExhaustive: false },
             InvocationExpressionSyntax invocation => IsNormalArrayFormat(invocation, model),
             ArgumentSyntax argument => IsFormatArgument(argument, model) &&
                 argument.Parent?.Parent is InvocationExpressionSyntax format && !IsNormalArrayFormat(format, model),
@@ -247,6 +255,7 @@ internal static class WpfExpressionPaths
             _ => false
         }), (_, rewritten) => rewritten switch
         {
+            SwitchExpressionSyntax selection => selection.WithArms(selection.Arms.Add(SwitchFallback)),
             // Keep argument syntax and order, including reordered named arguments.
             InvocationExpressionSyntax invocation => invocation.WithExpression(SyntaxFactory.ParseExpression(
                 "__WXSG_ExpressionConverter.FormatArray").WithTriviaFrom(invocation.Expression)),

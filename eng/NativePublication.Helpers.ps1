@@ -185,3 +185,34 @@ function Read-WxsgPublication {
         DependencyFiles = $dependencies; StatePath = $statePath; StateDocument = $state; RecordPaths = $records
     }
 }
+
+function Get-CscPeerTimings([string]$Log, [string[]]$ProjectPatterns, [string[]]$ExpectedGenerators) {
+    $content = Get-Content -LiteralPath $Log -Raw
+    $task = '(?ms)^Task "Csc"\r?\n(?<Output>(?:(?!^Task "Csc"\r?$).)*?)^Done executing task "Csc"\.\r?\n^Done building target "CoreCompile" in project "(?<Project>[^"]+)"\.'
+    $cscTasks = [regex]::Matches($content, $task)
+    foreach ($project in $ProjectPatterns) {
+        $reportedTasks = @($cscTasks | Where-Object { $_.Groups['Project'].Value -clike $project })
+        if ($reportedTasks.Count -ne 1) { throw "Expected one Csc report for $project. See $Log." }
+        $output = $reportedTasks[0].Groups['Output'].Value
+        $headers = [regex]::Matches($output, '(?m)^[ \t]*Total generator execution time: (?<Total>\d+\.\d+) seconds\.\r?$')
+        if ($headers.Count -ne 1) { throw "Expected one generator timing table in the Csc report for $project." }
+        $timing = $headers[0]
+        $table = $output.Substring($timing.Index + $timing.Length)
+        $row = '(?m)^[ \t]*(?<Seconds><?\d+\.\d+)[ \t]+<?\d+[ \t]+(?<Name>[\w.]+)[ \t]*\r?$'
+        $generators = @(foreach ($item in [regex]::Matches($table, $row)) {
+            $name = $item.Groups['Name'].Value
+            if ($name -cin $ExpectedGenerators) {
+                [pscustomobject]@{ Name = $name; ReportedSeconds = $item.Groups['Seconds'].Value }
+            }
+        })
+        if ($generators.Count -ne $ExpectedGenerators.Count -or
+            @($generators.Name | Sort-Object -Unique).Count -ne $ExpectedGenerators.Count) {
+            throw "The Csc report for $project did not contain exactly one row for each observed peer generator."
+        }
+        [pscustomobject]@{
+            Project = $reportedTasks[0].Groups['Project'].Value
+            TotalGeneratorSeconds = $timing.Groups['Total'].Value
+            ComparablePeerGenerators = $generators
+        }
+    }
+}

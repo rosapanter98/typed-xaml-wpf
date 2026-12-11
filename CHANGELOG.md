@@ -2,8 +2,166 @@
 
 ## Unreleased
 
+- Native uses up to eight page preparation workers for projects with at least
+  256 selected XAML pages and 16 available logical processors.
+
+- A typed expression returning `T?` can bind to a target of type `T`
+  when it supplies an explicit `TargetNullValue`.
+
+- Native asks for the inline item template's actual source type when a
+  keyed container style in the same XAML file redirects its content.
+
+- `tx:Resource` reports `TX0228` when WPF can use a merged value after
+  caching a primary `x:Null`. A resource that is always null still gets a
+  strict type check.
+
+- Typed resource checks follow WPF fallback when a null merged entry
+  yields to an earlier dictionary's value.
+
+- Default compiled children in direct MultiBinding and PriorityBinding
+  collections require a writable source when WPF would write to it.
+
+- Validation notifications refresh the bindings that observe the changed
+  errors, including shared templates and multiple bindings on one element.
+
+- Async task completions refresh bindings on the affected element even
+  when a template shares the binding across many elements.
+
+- Native projects generate a single copy of each validation and async
+  binding helper used by the assembly.
+
+- Shared `tx:Error` and `HasError` bindings keep refreshing on live UI
+  dispatchers when another dispatcher shuts down.
+
+- SourceGen resolves inline `x:Type` through the declared XAML namespace even
+  when the view contains another CLR type with the same name.
+
+- Compiled bindings report `TX0402` with the authored XAML location when a
+  getter throws `FormatException`. WPF continues to apply its normal
+  fallback and retry behavior.
+
+- Native checks literal replacements on typed `PriorityBinding` and
+  `MultiBinding` children when the collection targets a known WPF dependency
+  property directly. The XAML editor validates object-form bindings and
+  underlines an invalid replacement value where it was authored.
+
+- Native checks built-in WPF style and control template targets carried in
+  a referenced project's compiled resource dictionary.
+
+- A typed inline item template requires an explicit type when an inline
+  container style redirects its content or a container style selector can run.
+
+- Native checks replacement values on stock DataGrid checkbox columns
+  against the cell's nullable Boolean type when the column supplies a
+  separate clipboard binding. When WPF reuses the cell binding for clipboard
+  and automation, it can also use replacement values such as text.
+
+- Native catches get-only source paths for more stock WPF properties that
+  default to two-way binding, including popup `IsOpen` and window state.
+- A typed switch expression with an explicit `FallbackValue` uses it when no
+  arm matches. A matched null value still uses the configured `TargetNullValue`.
+
+- Native checks `tx:Resource` values in stock style trigger setters against
+  the style target's property type.
+- Typed command-parameter checks still run when the command or parameter
+  binding enables WPF source or target update notifications.
+- Ejection preserves the original bytes of stock WPF pages, including pages
+  authored in Windows-1252.
+
+- The Visual Studio extension completes typed binding properties in List
+  Members. Pressing Tab replaces the property segment under the caret.
+  Tab and Enter keep stock WPF completion available in the same session.
+- Native reports a misspelled model property in an expression (`TX0201`) at
+  the original token when it can verify the location. A single close match
+  among readable properties appears as a spelling suggestion.
+- `tx:Error` and `HasError` update sibling fields when reading a validation
+  error raises `ErrorsChanged` with a null or empty property name.
+- Native discovers typed views that use aliases set in
+  `TypedXamlGlobalXmlnsPrefixes`. With `TypedXamlEmitGeneratedFiles=true`,
+  it prints the paths of the prepared XAML and generated C#.
+- `TypedXamlNativeSkipPeerAssemblies` can exclude source generators from the
+  Native compiler pass. MSBuild still runs them for normal C# compilation.
+- Visual Basic SourceGen preserves compiled event handlers and WPF
+  `StartupUri` when starting the app.
+
+- The Visual Studio Quick Action can fix misspelled row properties in typed
+  DataGrid column bindings, clipboard bindings, and hyperlink labels.
+- Computed `CommandParameter` values are checked against typed commands. For
+  example, passing a Boolean expression to `IRelayCommand<int>` reports `TX0225`.
+- Automatic migration keeps stock display bindings when a derived view model
+  could hide the bound property. The CLI checks that the installed analyzer
+  supports this rule before applying its suggested edits.
+- Typed bindings preserve escaped quote characters in `FallbackValue`,
+  `TargetNullValue`, `StringFormat`, and `ConverterParameter`.
+- Resource checks follow versioned and signed WPF pack URIs when the assembly
+  identity matches. For a culture-specific reference, WPF resolves the neutral
+  theme at runtime. [Referencing a theme dictionary](docs/SimpleXaml.md#check-a-resource-key-and-value-type)
+- Native continues to infer item and row types when `ItemsSource` enables
+  WPF source or target update notifications.
+- Inline `DataGrid.RowDetailsTemplate` bindings can use the stock grid's inferred
+  row type. For hierarchical templates in trees and menus, declare the header
+  type. WPF can reuse the template for children with a different type.
+- The migration tool's optional `analyze --resources` scan locates explicit string
+  keys without a recognized XAML reference across the supplied projects.
+- Quick Actions can repair a typed binding typo inside a classless resource dictionary.
+- Native checks the parameter of Prism 9's `AsyncDelegateCommand<T>` and
+  reports `TX0225` when WPF would pass an incompatible value.
+- With automatic page selection, editor diagnostics follow unsaved XAML edits.
+  Adding the first typed binding to a stock page can now flag a misspelled path
+  before you save it.
+- Native checks public constants and enum members passed to typed commands through
+  an `x:Static` attribute or property element. An incompatible value reports `TX0225`.
+- Typed resource lookups and the optional duplicate-key audit recognize
+  public string constants declared in the current project or a verified direct
+  project reference, including keys used through `x:Static` in app-local XAML.
+- Native defers a typed resource lookup to WPF when a merged dictionary can
+  replace the entry in code. Known entries in closer dictionaries still receive
+  compile-time type checks. Ignored design markup in a nested dictionary no longer
+  hides errors in the resources WPF actually loads.
+- Visual Basic SourceGen preserves `x:Shared="false"` in compiled resource
+  dictionaries. A reference to `App.Themes` now keeps its assembly name when
+  the application itself is named `App`. Normalized pages retain their XML encoding.
+
+- Native row inference follows stock WPF property lookup. If a runtime subtype
+  can hide the collection property, declare the row type on the template or grid,
+  or use `tx:Bind` to select the declared property.
+- `tx:Scope.PreviewBindings="True"` lets simple typed display bindings read a
+  design model in the WPF Designer. An explicit `d:Text` still takes precedence.
+- Native dictionaries can expose their direct string keys as C# constants with
+  `tx:ResourceKeys.Class`. Use them in code-behind or in stock WPF `x:Static` markup.
+  Native views can reference these classes through an application-defined XAML namespace.
+- A WPF project using Windows-1252 can bind to C# properties such as `Résumé`.
+  Generated accessors now tell the C# compiler which encoding to read.
+- SourceGen reports an unresolved `x:TypeArguments` type at its XAML element (`TX0101`).
+- A Native view can bind to registered dependency properties on an inherited
+  `DataContext`, including dotted paths. WPF handles notifications, source
+  replacement, and TwoWay writes. [Example](docs/SimpleXaml.md#bind-to-a-dependency-property-on-the-datacontext)
+- Literal text and dictionary keys retain WPF's leading-space and escape
+  semantics. The migration tool also preserves these literals when a project
+  uses an older analyzer.
+- The migration tool finds ordinary bindings in partially migrated Native projects.
+  It can preview and apply single-binding replacements on pages compiled by Native
+  for every owning target, then rebuilds and checks the edited pages.
+
+- Native checks for a writable source when a stock checkable menu item,
+  selection container, calendar or date picker display date, or progress bar
+  uses a two-way binding by default. Use `Mode=OneWay` to display a get-only value.
+- Native checks generic command arguments on stock WPF controls, including
+  keyboard and mouse bindings, when a named element or typed ancestor supplies
+  a statically known command or parameter.
+- Native resolves project-local string constants used as dictionary keys through
+  `x:Static`, including overrides in merged dictionaries. Peer source generators
+  can consume the classes emitted by `tx:ResourceKeys.Class`.
 - Native infers template and grid row types when a direct `tx:Bind` on
   `ItemsSource` reads a typed collection from a named element in the same scope.
+  On stock WPF controls, a sealed `DependencyObject` data context can also supply
+  the collection through a registered dependency property.
+- Native checks the default TwoWay binding on stock `Selector.IsSelected` targets
+  and reports malformed `GridLength` replacements on grid columns and rows.
+- Native checks `FallbackValue` and `TargetNullValue` literals for WPF brushes,
+  colors, and layout types, as well as GUIDs, `TimeSpan`, and fully specified
+  `yyyy-MM-dd` dates, including nullable targets. Errors point to the binding
+  that supplied the value.
 
 ## [0.2.0] · 2026-12-10
 

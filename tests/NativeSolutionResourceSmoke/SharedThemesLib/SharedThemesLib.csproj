@@ -2,6 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net8.0-windows</TargetFramework>
     <AssemblyName>Wxsg.SolutionResources.SharedThemesLib</AssemblyName>
+    <AssemblyVersion>2.3.4.0</AssemblyVersion>
   </PropertyGroup>
   <ItemGroup>
     <Page Include="Themes/Generic.xaml" />

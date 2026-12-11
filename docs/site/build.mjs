@@ -16,12 +16,12 @@ const blob = repository + '/blob/main/'
 const site = 'https://pages.invalid/typed-xaml-wpf/'
 const gallery = ['index.html', 'gallery.css', 'gallery.js', 'compile-error.png', 'guide.css']
 const guides = [
-  { source: 'README.md', file: 'getting-started.html', label: 'Stable quickstart',
+  { source: 'README.md', file: 'getting-started.html', label: 'NuGet quickstart',
     description: 'Install the stable TypedXaml.Wpf package and check your first WPF binding at build time.',
     section: 'Quickstart' },
-  { source: 'docs/NativeDevelopment.md', file: 'setup.html', label: '0.2 setup',
-    description: 'Install TypedXaml.Wpf from NuGet and add typed bindings to one WPF view.',
-    section: 'Set up Typed XAML 0.2' },
+  { source: 'docs/NativeDevelopment.md', file: 'setup.html', label: 'Local package setup',
+    description: 'Install a locally built Typed XAML package and enable typed bindings for one WPF view.',
+    section: 'Try a locally built package' },
   { source: 'docs/SimpleXaml.md', file: 'xaml.html', label: 'XAML reference',
     description: 'Examples of typed WPF bindings, inline expressions, layout shorthand, and typed resources.' },
   { source: 'docs/WpfCompatibility.md', file: 'compatibility.html', label: 'WPF compatibility',

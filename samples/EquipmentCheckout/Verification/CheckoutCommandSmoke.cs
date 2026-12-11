@@ -41,13 +41,27 @@ public sealed partial class CommandProbeDraft : ObservableObject
     }
 }
 
+public enum CheckoutFilter { All, Returned }
+
 public sealed partial class CommandProbeModel : ObservableObject
 {
     [ObservableProperty]
     public partial CommandProbeDraft? Draft { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedCheckoutId))]
     public partial CommandProbeSelection? Selection { get; set; }
+
+    public int SelectedCheckoutId => Selection?.CheckoutId ?? 0;
+    internal int OpenedCheckoutId { get; private set; }
+
+    [RelayCommand]
+    private void OpenCheckout(int id) => OpenedCheckoutId = id;
+
+    internal CheckoutFilter Filter { get; private set; }
+
+    [RelayCommand]
+    private void SetFilter(CheckoutFilter filter) => Filter = filter;
 
     public ObservableCollection<CommandProbeDraft?> RecentDrafts { get; } = [null];
     public ObservableCollection<CommandProbeSelection?> RecentSelections { get; } = [null];
@@ -61,6 +75,11 @@ public partial class StockCommandProbe : UserControl
 public partial class CompiledCommandProbe : UserControl
 {
     public CompiledCommandProbe() => InitializeComponent();
+}
+
+public sealed class CheckoutShortcutInput : TextBox
+{
+    public CommandProbeDraft ShortcutDraft { get; } = new() { CanSubmitDraft = true };
 }
 
 public sealed class CheckoutActionHost : ContentControl { }
@@ -205,25 +224,31 @@ internal static class CheckoutCommandSmoke
         var model = new CommandProbeModel { Draft = first, Selection = selection };
         view.DataContext = model;
         using var window = new HeadlessWindow(view, 320, 160);
-        var target = AppSmoke.Named<TextBox>(view, "ShortcutInput");
-        var shortcut = (KeyBinding)view.InputBindings[0];
-        if (shortcut.Gesture is not KeyGesture { Key: Key.F9, Modifiers: ModifierKeys.None } authoredGesture)
-            throw new InvalidOperationException("The checkout shortcut must be an unmodified F9 gesture.");
+        var target = AppSmoke.Named<CheckoutShortcutInput>(view, "ShortcutInput");
+        var shortcut = FindShortcut(Key.F9);
+        var namedShortcut = FindShortcut(Key.F8);
         var source = PresentationSource.FromVisual(target)
             ?? throw new InvalidOperationException("The shortcut input requires a presentation source.");
 
         CheckTarget(first, selection);
-        Require(PressShortcut() && first.Submitted is [var submitted] && ReferenceEquals(selection, submitted),
+        var openShortcut = FindShortcut(Key.F6);
+        OpenSelectedCheckout(selection.CheckoutId);
+        var filterShortcut = FindShortcut(Key.F7);
+        Require(filterShortcut.CommandParameter is CheckoutFilter.Returned && PressShortcut(filterShortcut) &&
+                model.Filter == CheckoutFilter.Returned,
+            "The WPF shortcut must pass the boxed x:Static enum to the generated Toolkit command.");
+
+        Require(PressShortcut(shortcut) && first.Submitted is [var submitted] && ReferenceEquals(selection, submitted),
             "The WPF key binding invokes the active draft with the exact selection.");
 
         model.Selection = new CommandProbeSelection(17, 0);
         Refresh();
-        Require(PressShortcut() && first.Submitted.Count == 1,
+        Require(PressShortcut(shortcut) && first.Submitted.Count == 1,
             "WPF must match the shortcut and refuse to submit an invalid selection.");
         first.CanSubmitDraft = false;
         model.Selection = selection;
         Refresh();
-        Require(PressShortcut() && first.Submitted.Count == 1,
+        Require(PressShortcut(shortcut) && first.Submitted.Count == 1,
             "WPF must match the shortcut and respect CanExecute after it changes.");
 
         var replacement = new CommandProbeDraft { CanSubmitDraft = true };
@@ -233,7 +258,8 @@ internal static class CheckoutCommandSmoke
         first.CanSubmitDraft = true;
         Refresh();
         CheckTarget(replacement, current);
-        Require(PressShortcut() && replacement.Submitted is [var firstReplacement] &&
+        OpenSelectedCheckout(current.CheckoutId);
+        Require(PressShortcut(shortcut) && replacement.Submitted is [var firstReplacement] &&
             ReferenceEquals(current, firstReplacement) && first.Submitted.Count == 1,
             "The shortcut follows draft replacement and never returns to the previous draft.");
 
@@ -241,7 +267,7 @@ internal static class CheckoutCommandSmoke
         Refresh();
         Require(shortcut.Command is null && shortcut.CommandParameter is null,
             "Clearing the owner's data context clears both key binding targets.");
-        PressShortcut();
+        PressShortcut(shortcut);
         Require(replacement.Submitted.Count == 1 && first.Submitted.Count == 1,
             "A detached owner cannot invoke its former draft.");
 
@@ -249,10 +275,27 @@ internal static class CheckoutCommandSmoke
         view.DataContext = new CommandProbeModel { Draft = final, Selection = selection };
         Refresh();
         CheckTarget(final, selection);
-        Require(PressShortcut() && final.Submitted is [var last] && ReferenceEquals(selection, last) &&
+        Require(PressShortcut(shortcut) && final.Submitted is [var last] && ReferenceEquals(selection, last) &&
             replacement.Submitted.Count == 1 && first.Submitted.Count == 1,
             "The shortcut uses the new data context after the old one is detached.");
-        Console.WriteLine($"{variant}: routed F9, CanExecute, draft replacement, and key binding data context passed.");
+        var namedCommand = BindingOperations.GetBindingExpression(namedShortcut, InputBinding.CommandProperty);
+        Require(namedCommand is { Status: BindingStatus.Active, ParentBinding.ElementName: "ShortcutInput" } &&
+            ReferenceEquals(namedShortcut.Command, target.ShortcutDraft.SubmitCommand) &&
+            ReferenceEquals(namedShortcut.CommandParameter, selection),
+            "F8 resolves its command on the named input and its parameter on the active checkout.");
+        Require(PressShortcut(namedShortcut) && target.ShortcutDraft.Submitted is [var namedSelection] &&
+            ReferenceEquals(namedSelection, selection) && final.Submitted.Count == 1,
+            "The named F8 command receives the exact selection and does not invoke the F9 draft.");
+        Console.WriteLine($"{variant}: routed F8 and F9, named command, CanExecute, and data context changes passed.");
+
+        void OpenSelectedCheckout(int expectedId)
+        {
+            Require(openShortcut.CommandParameter is int id && id == expectedId && PressShortcut(openShortcut) &&
+                model.OpenedCheckoutId == expectedId, "F6 must open the selected checkout using its current integer ID.");
+        }
+
+        KeyBinding FindShortcut(Key key) => view.InputBindings.OfType<KeyBinding>().Single(binding =>
+            binding.Gesture is KeyGesture { Modifiers: ModifierKeys.None } gesture && gesture.Key == key);
 
         void CheckTarget(CommandProbeDraft draft, CommandProbeSelection parameter)
         {
@@ -267,22 +310,23 @@ internal static class CheckoutCommandSmoke
                 "The original stock or typed binding remains active on the key binding.");
         }
 
-        bool PressShortcut()
+        bool PressShortcut(KeyBinding binding)
         {
-            var keyDown = new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, Key.F9)
+            var authoredGesture = (KeyGesture)binding.Gesture;
+            var keyDown = new KeyEventArgs(Keyboard.PrimaryDevice, source, Environment.TickCount, authoredGesture.Key)
             {
                 RoutedEvent = Keyboard.KeyDownEvent
             };
             // KeyGesture.Matches reads the host keyboard modifiers even for a synthetic
             // event. Use an event-specific matcher and keep WPF's command routing.
-            shortcut.Gesture = new ShortcutProbeGesture(authoredGesture, keyDown);
+            binding.Gesture = new ShortcutProbeGesture(authoredGesture, keyDown);
             try
             {
                 target.RaiseEvent(keyDown);
             }
             finally
             {
-                shortcut.Gesture = authoredGesture;
+                binding.Gesture = authoredGesture;
             }
             Refresh();
             return keyDown.Handled;

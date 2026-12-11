@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Xml.Linq;
 
 namespace TypedXaml.Wpf.Tool;
 
@@ -10,6 +11,7 @@ internal static partial class Program
         private readonly Dictionary<string, HashSet<string>> checkedFrameworks = new(StringComparer.OrdinalIgnoreCase);
 
         private readonly List<ProjectFile> knownSources = [];
+        private readonly HashSet<string> crossTargetingProjects = new(StringComparer.OrdinalIgnoreCase);
 
         public IReadOnlyList<ProjectFile> KnownSources => knownSources;
 
@@ -20,25 +22,137 @@ internal static partial class Program
         {
             var roots = string.Equals(Path.GetExtension(entryPoint), ".csproj", StringComparison.OrdinalIgnoreCase)
                 ? new[] { entryPoint }
-                : await ReadSolutionProjectsAsync(token);
+                : await ReadSolutionProjectsAsync(entryPoint, token);
             await CheckProjectsAsync(roots.Select(project => new Evaluation(project, "")), token);
         }
 
         public Task CheckReportedProjectsAsync(IEnumerable<ProjectScan> reports, CancellationToken token) =>
             CheckProjectsAsync(reports.Select(report => new Evaluation(report.Project, report.Framework)), token);
 
-        private async Task<string[]> ReadSolutionProjectsAsync(CancellationToken token)
+        public async Task CheckEjectionPageOwnersAsync(IEnumerable<string> changedPages, CancellationToken token)
+        {
+            var changed = changedPages.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (changed.Count == 0) return;
+
+            // A solution member may link our page without being a dependency of this project.
+            var owners = checkedFrameworks.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            for (var directory = Directory.GetParent(entryPoint); directory is not null; directory = directory.Parent)
+            {
+                foreach (var solution in directory.EnumerateFiles("*.sln*"))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var extension = solution.Extension.ToLowerInvariant();
+                    if (extension is not (".sln" or ".slnx")) continue;
+                    var projects = extension == ".slnx"
+                        ? ReadXmlSolutionProjects(solution.FullName)
+                        : await ReadSolutionProjectsAsync(solution.FullName, token);
+                    if (projects.Contains(entryPoint, StringComparer.OrdinalIgnoreCase))
+                        owners.UnionWith(projects);
+                }
+                var git = Path.Combine(directory.FullName, ".git");
+                if (Directory.Exists(git) || File.Exists(git)) break;
+            }
+
+            owners.Remove(entryPoint);
+            foreach (var sibling in owners.Where(project => Path.GetExtension(project).ToLowerInvariant() is ".csproj" or ".vbproj" or ".fsproj"))
+            {
+                // Read evaluated items only. Siblings need neither a build nor our custom MSBuild hook.
+                var scopes = new Queue<(string Configuration, string Framework)>();
+                scopes.Enqueue(("", ""));
+                while (scopes.TryDequeue(out var scope))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var options = new List<string> { "msbuild", sibling, "-nologo", "-nr:false",
+                        "-getProperty:Configuration,TargetFrameworks,IsCrossTargetingBuild", "-getItem:Page,ApplicationDefinition" };
+                    if (scope.Configuration.Length != 0) options.Add($"-p:Configuration={scope.Configuration}");
+                    AddFrameworkOption(options, new Evaluation(sibling, scope.Framework));
+                    var output = await QuerySdkAsync($"Could not evaluate WPF page ownership for {sibling}.", options, token);
+                    using var result = JsonDocument.Parse(output);
+                    var properties = result.RootElement.GetProperty("Properties");
+                    // Only inner builds compile pages. The outer evaluation can contain items every inner build removes.
+                    if (!ReadProperty(properties, "IsCrossTargetingBuild").Equals("true", StringComparison.OrdinalIgnoreCase))
+                        foreach (var file in ReadPagePaths(result.RootElement.GetProperty("Items")))
+                            if (changed.Contains(file))
+                                throw new InvalidOperationException($"The Native page {file} is shared with {sibling}. Eject would change it for both projects.");
+
+                    if (scope.Framework.Length != 0) continue;
+                    if (scope.Configuration.Length == 0)
+                        foreach (var configuration in new[] { "Debug", "Release" })
+                            if (!configuration.Equals(ReadProperty(properties, "Configuration"), StringComparison.OrdinalIgnoreCase))
+                                scopes.Enqueue((configuration, ""));
+                    foreach (var framework in ReadFrameworks(properties))
+                        scopes.Enqueue((scope.Configuration, framework));
+                }
+            }
+        }
+
+        // A project using the .NET 8 SDK may also be included in a newer XML solution.
+        private static string[] ReadXmlSolutionProjects(string solution) =>
+            XDocument.Load(solution).Descendants("Project").Attributes("Path")
+                .Select(path => Path.GetFullPath(path.Value, Path.GetDirectoryName(solution)!)).ToArray();
+
+        public async Task<string[]> ReadEjectionConfigurationsAsync(string artifacts, CancellationToken token)
+        {
+            var configuration = (await QuerySdkAsync($"Could not read the default stock configuration for {entryPoint}.",
+                ["msbuild", entryPoint, "-nologo", "-nr:false", $"-p:ArtifactsPath={artifacts}", "-getProperty:Configuration"], token)).Trim();
+            if (configuration.Length == 0 ||
+                configuration.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not (' ' or '.' or '_' or '-')))
+                throw new InvalidDataException($"Unsupported default ejection configuration in {entryPoint}.");
+            return new[] { configuration, "Debug", "Release" }.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+
+        public async Task<string[]> FindMissingCompileItemsAsync(string artifacts, string configuration, string framework,
+            IReadOnlyList<EjectionPage> pages, bool requireExportedPages, CancellationToken token)
+        {
+            var arguments = new List<string>
+            {
+                "msbuild", entryPoint, "-nologo", "-nr:false", $"-p:ArtifactsPath={artifacts}",
+                $"-p:Configuration={configuration}", "-getItem:Page,ApplicationDefinition,Compile"
+            };
+            if (crossTargetingProjects.Contains(entryPoint))
+                arguments.Add($"-p:TargetFramework={framework}");
+
+            var output = await QuerySdkAsync($"Could not evaluate ejected compile items for {entryPoint} [{configuration}, {framework}].", arguments, token);
+            using var result = JsonDocument.Parse(output);
+            var items = result.RootElement.GetProperty("Items");
+            var compile = items.GetProperty("Compile").EnumerateArray().ToLookup(ReadFullPath, StringComparer.OrdinalIgnoreCase);
+            var pageItems = new[] { "Page", "ApplicationDefinition" }.SelectMany(kind =>
+                items.GetProperty(kind).EnumerateArray().Select(item => (Path: ReadFullPath(item), Kind: kind)))
+                .ToLookup(item => item.Path, item => item.Kind, StringComparer.OrdinalIgnoreCase);
+            var directory = Path.GetDirectoryName(entryPoint)!;
+            var missing = new List<string>();
+            foreach (var page in pages)
+            {
+                var owners = pageItems[page.OriginalPath].ToArray();
+                if (owners.Length != 0 && (owners.Length != 1 || owners[0] != page.ItemKind) ||
+                    owners.Length == 0 && requireExportedPages)
+                    throw new InvalidDataException($"The ejected project must include {page.OriginalPath} exactly once as {page.ItemKind} [{configuration}, {framework}].");
+                if (page.AdapterPath is not { } adapter) continue;
+                var count = compile[adapter].Count();
+                var relative = Path.GetRelativePath(directory, adapter);
+                if (count > 1)
+                    throw new InvalidDataException($"The ejected project includes {relative} more than once in Compile [{configuration}, {framework}].");
+                if (owners.Length == 0 && count != 0)
+                    throw new InvalidDataException($"The ejected project compiles {relative} without its owning {page.ItemKind} [{configuration}, {framework}].");
+                if (owners.Length != 0 && count == 0) missing.Add(relative);
+            }
+            missing.Sort(StringComparer.OrdinalIgnoreCase);
+            return missing.ToArray();
+        }
+
+        private async Task<string[]> ReadSolutionProjectsAsync(string solution, CancellationToken token)
         {
             var output = await QuerySdkAsync(
-                $"Could not list the projects in {entryPoint}.", ["sln", entryPoint, "list"], token);
+                $"Could not list the projects in {solution}.", ["sln", solution, "list"], token);
+            if (output.Trim() == "No projects found in the solution.") return [];
             var lines = output.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
             var header = Array.FindIndex(lines, line => line.Trim() == "Project(s)");
             if (header < 0 || header + 1 >= lines.Length ||
                 !lines[header + 1].Trim().StartsWith("---", StringComparison.Ordinal))
-                throw new InvalidDataException($"The SDK did not list any projects in {entryPoint}.");
+                throw new InvalidDataException($"The SDK did not list any projects in {solution}.");
 
             return lines.Skip(header + 2).Where(line => !string.IsNullOrWhiteSpace(line))
-                .Select(path => Path.GetFullPath(path, Path.GetDirectoryName(entryPoint)!)).ToArray();
+                .Select(path => Path.GetFullPath(path, Path.GetDirectoryName(solution)!)).ToArray();
         }
 
         private async Task CheckProjectsAsync(IEnumerable<Evaluation> roots, CancellationToken token)
@@ -56,16 +170,10 @@ internal static partial class Program
                 var options = new List<string>
                 {
                     "msbuild", evaluation.Project, "-nologo", "-nr:false",
-                    "-getProperty:CustomAfterMicrosoftCommonTargets,MSBuildExtensionsPath,MSBuildToolsVersion,TargetFramework,TargetFrameworks,UseWPF",
+                    "-getProperty:CustomAfterMicrosoftCommonTargets,MSBuildExtensionsPath,MSBuildToolsVersion,TargetFramework,TargetFrameworks,UseWPF,IsCrossTargetingBuild",
                     "-getItem:ProjectReference,Page,ApplicationDefinition"
                 };
-                if (evaluation.Framework.Length != 0)
-                {
-                    if (evaluation.Framework.Any(character => !char.IsAsciiLetterOrDigit(character) &&
-                                                               character is not ('.' or '-' or '_' or '+')))
-                        throw new InvalidDataException($"Unsupported target framework value in {evaluation.Project}.");
-                    options.Add($"-p:TargetFramework={evaluation.Framework}");
-                }
+                AddFrameworkOption(options, evaluation);
 
                 var output = await QuerySdkAsync($"Could not preflight the MSBuild hooks for {evaluation}.", options, token);
                 try
@@ -73,19 +181,19 @@ internal static partial class Program
                     using var result = JsonDocument.Parse(output);
                     var properties = result.RootElement.GetProperty("Properties");
                     CheckHook(properties, evaluation);
+                    if (ReadProperty(properties, "IsCrossTargetingBuild").Equals("true", StringComparison.OrdinalIgnoreCase))
+                        crossTargetingProjects.Add(evaluation.Project);
                     var framework = ReadProperty(properties, "TargetFramework");
                     if (evaluation.Framework.Length == 0 && framework.Length != 0)
                         pending.Enqueue(new Evaluation(evaluation.Project, framework));
-                    foreach (var target in ReadProperty(properties, "TargetFrameworks")
-                                                        .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    foreach (var target in ReadFrameworks(properties))
                         pending.Enqueue(new Evaluation(evaluation.Project, target));
 
                     var items = result.RootElement.GetProperty("Items");
                     if (ReadProperty(properties, "UseWPF").Equals("true", StringComparison.OrdinalIgnoreCase))
                     {
-                        foreach (var kind in new[] { "Page", "ApplicationDefinition" })
-                            foreach (var item in items.GetProperty(kind).EnumerateArray())
-                                knownSources.Add(new ProjectFile(evaluation.Project, framework, ReadFullPath(item)));
+                        foreach (var file in ReadPagePaths(items))
+                            knownSources.Add(new ProjectFile(evaluation.Project, framework, file));
                     }
 
                     var references = items.GetProperty("ProjectReference");
@@ -103,6 +211,20 @@ internal static partial class Program
                     throw new InvalidDataException($"Could not read the evaluated project references and hook for {evaluation}.", error);
                 }
             }
+        }
+
+        private static string[] ReadFrameworks(JsonElement properties) =>
+            ReadProperty(properties, "TargetFrameworks").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        private static IEnumerable<string> ReadPagePaths(JsonElement items) =>
+            items.GetProperty("Page").EnumerateArray().Concat(items.GetProperty("ApplicationDefinition").EnumerateArray()).Select(ReadFullPath);
+
+        private static void AddFrameworkOption(List<string> options, Evaluation evaluation)
+        {
+            if (evaluation.Framework.Length == 0) return;
+            if (evaluation.Framework.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('.' or '-' or '_' or '+')))
+                throw new InvalidDataException($"Unsupported target framework value in {evaluation.Project}.");
+            options.Add($"-p:TargetFramework={evaluation.Framework}");
         }
 
         private static bool UsesReferenceHookOverride(JsonElement reference)

@@ -14,6 +14,9 @@ public sealed class WxsgCollectEditorResourceCatalog : Task, ICancelableTask
     public ITaskItem[] ProjectReferences { get; set; } = Array.Empty<ITaskItem>();
     public ITaskItem[] ResolvedAssemblies { get; set; } = Array.Empty<ITaskItem>();
     public ITaskItem[] Satellites { get; set; } = Array.Empty<ITaskItem>();
+    public ITaskItem[] DirectProjects { get; set; } = Array.Empty<ITaskItem>();
+    public ITaskItem[] CopyLocalFiles { get; set; } = Array.Empty<ITaskItem>();
+    [Output] public string Constants { get; private set; } = string.Empty;
     [Output] public string Catalog { get; private set; } = string.Empty;
 
     public override bool Execute()
@@ -21,8 +24,11 @@ public sealed class WxsgCollectEditorResourceCatalog : Task, ICancelableTask
         try
         {
             var snapshot = new StringBuilder();
-            foreach (var dictionary in NativeProjectResourceCatalog.Read(ProjectReferences, ResolvedAssemblies,
-                         Satellites, cancellation.Token.ThrowIfCancellationRequested))
+            var constants = new NativeProjectResourceConstants(DirectProjects, CopyLocalFiles);
+            var dictionaries = NativeProjectResourceCatalog.Read(ProjectReferences, ResolvedAssemblies,
+                Satellites, cancellation.Token.ThrowIfCancellationRequested, constants);
+            Constants = constants.Snapshot;
+            foreach (var dictionary in dictionaries)
             {
                 cancellation.Token.ThrowIfCancellationRequested();
                 // Base64 fields stay single-line and avoid MSBuild list and editorconfig syntax.

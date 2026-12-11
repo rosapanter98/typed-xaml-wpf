@@ -1,14 +1,17 @@
 using System;
+using System.Text.RegularExpressions;
 using System.Windows.Data;
 using System.Windows.Markup;
 
 namespace TypedXaml.Wpf.DesignTime;
 
 /// <summary>Designer schema for the Typed XAML compiled property binding.</summary>
-/// <remarks>The designer uses a placeholder. The compiler checks the path and creates the executable binding.</remarks>
+/// <remarks>Native compilation checks the path and creates the executable binding. Designer values are opt-in.</remarks>
 [MarkupExtensionReturnType(typeof(object))]
 public sealed class BindExtension : MarkupExtension
 {
+    private static readonly Regex DisplayPath = new(@"\A[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\z");
+
     /// <summary>Creates a descriptor with a named path.</summary>
     public BindExtension() { }
 
@@ -21,7 +24,7 @@ public sealed class BindExtension : MarkupExtension
     public string Path { get; set; } = string.Empty;
 
     /// <summary>Gets or sets the binding direction. Native supports Default on eligible targets.</summary>
-    public BindingMode Mode { get; set; }
+    public BindingMode Mode { get; set; } = BindingMode.Default;
 
     /// <summary>Gets or sets the source update trigger on eligible Native targets.</summary>
     public UpdateSourceTrigger UpdateSourceTrigger { get; set; }
@@ -80,6 +83,25 @@ public sealed class BindExtension : MarkupExtension
     /// <summary>Gets or sets whether WPF treats source update exceptions as validation errors on a supported target.</summary>
     public bool ValidatesOnExceptions { get; set; }
 
-    /// <summary>Returns an inert preview value for the current target.</summary>
-    public override object? ProvideValue(IServiceProvider serviceProvider) => DesignPreview.GetDefault(serviceProvider);
+    /// <summary>Returns a read-only display binding in opted-in Designer views, or an inert target default.</summary>
+    public override object? ProvideValue(IServiceProvider serviceProvider)
+    {
+        if (Mode is BindingMode.Default or BindingMode.OneWay &&
+            ElementName is null && RelativeSource is null && Converter is null && ConverterCulture is null &&
+            ConverterParameter is null && FallbackValue is null && TargetNullValue is null && StringFormat is null &&
+            BindingGroupName is null && UpdateSourceTrigger == UpdateSourceTrigger.Default && Delay == 0 && Debounce == 0 &&
+            !IsAsync && !NotifyOnSourceUpdated && !NotifyOnTargetUpdated && !NotifyOnValidationError &&
+            !ValidatesOnDataErrors && !ValidatesOnNotifyDataErrors && !ValidatesOnExceptions &&
+            !string.IsNullOrEmpty(Path) && DisplayPath.IsMatch(Path) && DesignPreview.CanReadDisplayValue(serviceProvider))
+        {
+            return new Binding(Path)
+            {
+                Mode = BindingMode.OneWay,
+                BindsDirectlyToSource = true,
+                ValidatesOnNotifyDataErrors = false
+            }.ProvideValue(serviceProvider);
+        }
+
+        return DesignPreview.GetDefault(serviceProvider);
+    }
 }

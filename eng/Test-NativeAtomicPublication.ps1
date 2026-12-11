@@ -1,7 +1,5 @@
 #requires -Version 7.0
-# Legacy-format publication reproducer: package91 is expected to fail retention.
-# A new publisher needs protocol-aware all-old/all-new and coherent-context tests;
-# this probe's raw native/** inventory is not sufficient acceptance for that format.
+# Exercise retention, retry, and reuse through the installed WPF build task.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$VerificationRoot,
@@ -73,6 +71,7 @@ function Snapshot-Files([string[]]$Paths, [string]$RelativeTo) {
 function Assert-Same($Before, $After, [string]$Message) {
     if (($Before | ConvertTo-Json -Depth 8 -Compress) -cne ($After | ConvertTo-Json -Depth 8 -Compress)) { throw $Message }
 }
+$viewFactory = 'Wxsg_NativePackageSmoke_SelectedView.native-bindings.g.cs'
 function Publication-Snapshot([string[]]$ExpectedPages) {
     $folders = @(Get-ChildItem -LiteralPath (Join-Path $artifacts 'obj/NativePackageSmoke') -Filter wxsg -Recurse -Directory |
         Where-Object { $_.Parent.Parent.Name -eq 'NativePackageSmoke' })
@@ -83,7 +82,11 @@ function Publication-Snapshot([string[]]$ExpectedPages) {
     $sources = @($pub.Document.SelectNodes('/NativeOutputs/Source'))
     $factories = @($pub.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]"))
     Assert-Same @($ExpectedPages | Sort-Object) @($pages | ForEach-Object { $_.GetAttribute('TargetPath') } | Sort-Object) 'Unexpected current prepared pages.'
-    if ($factories.Count -ne 1) { throw 'Expected one current binding factory.' }
+    $factoryNames = @($factories | ForEach-Object { [IO.Path]::GetFileName($_.GetAttribute('Path')) })
+    $resourceFactories = @($factoryNames -cmatch '^__WXSG_NativeResource_[0-9A-F]+\.native-bindings\.g\.cs$')
+    if ($factoryNames.Count -ne 2 -or $viewFactory -cnotin $factoryNames -or $resourceFactories.Count -ne 1) {
+        throw 'Expected binding factories for SelectedView.xaml and the typed template in Resources.xaml.'
+    }
     foreach ($page in $pages) {
         $name = $page.GetAttribute('TargetPath'); $namespaceOnly = if ($name -eq 'SelectedView.xaml') { 'false' } else { 'true' }
         if ($page.GetAttribute('OriginalPath') -ine (Join-Path $source $name) -or $page.GetAttribute('PhysicalTargetPath') -cne $name -or
@@ -103,7 +106,7 @@ function Publication-Snapshot([string[]]$ExpectedPages) {
         OwnedPaths = $pub.OwnedFiles; DependencyPaths = $pub.DependencyFiles
         Owned = @(Snapshot-Files $pub.OwnedFiles $pub.StorageRoot)
         Dependencies = @(Snapshot-Files $pub.DependencyFiles $pub.StorageRoot)
-        Factories = @($factories | ForEach-Object { [IO.Path]::GetFileName($_.GetAttribute('Path')) })
+        Factories = $factoryNames
         Disk = @(Snapshot-Files $disk $pub.StorageRoot)
         UnreferencedContent = @(Snapshot-Files @($disk | Where-Object { $_.StartsWith($roots[1] + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -and $_ -notin $pub.DependencyFiles }) $pub.StorageRoot)
         FileWrites = $writes }
@@ -112,7 +115,7 @@ function Invoke-Build([string]$Name, [bool]$Restore = $false) {
     Write-Host $Name; $log = Join-Path $OutputRoot ($Name + '.log')
     $arguments = @('build',$project,'-c','Release','-f','net10.0-windows','--artifacts-path',$artifacts,
         "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",
-        '-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false','--verbosity','diagnostic')
+        '-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false','-p:UseSharedCompilation=false','--verbosity','diagnostic')
     if (-not $Restore) { $arguments += '--no-restore' }
     & dotnet @arguments *> $log
     [pscustomobject]@{ ExitCode = $LASTEXITCODE; Log = $log }
@@ -201,15 +204,20 @@ try {
         try { $current = Read-WxsgPublication $baseline.Publication.StorageRoot } catch { $readError = $_.Exception.ToString() }
         $logText = [IO.File]::ReadAllText($build.Log)
         $errors = @([regex]::Matches($logText,'(?m)^.*:\s+error(?:\s+[A-Za-z]+[0-9]+)?\s*:[^\r\n]+') | ForEach-Object Value | Sort-Object -Unique)
-        $commitStack = @([regex]::Matches($logText,'(?m)^[^\r\n]*NativePublicationStore\.Commit\b[^\r\n]*') | ForEach-Object Value | Sort-Object -Unique)
+        # The build task reports a coded diagnostic for the underlying Windows error.
+        $collisionMessages = @(80,183 | ForEach-Object { [ComponentModel.Win32Exception]::new($_).Message })
+        $commitErrors = @($errors | Where-Object {
+            $line = $_
+            $line -match ':\s+error TX0306:' -and ($collisionMessages | Where-Object { $line.Contains($_) })
+        })
         $unreferenced = @($disk | Where-Object { $_.Path.StartsWith('native-content' + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -and $_.Path -notin $baseline.Publication.Dependencies.Path })
         $phase = [pscustomobject]@{ Name = '02-blocked-commit'; BuildExitCode = $build.ExitCode; Log = $build.Log; Blocker = $blocker
             BeforeManifest = $baseline.Publication.ManifestPath; AfterManifest = $(if ($current) { $current.ManifestPath } else { $null }); ReadError = $readError
             Before = $baseline.Publication.Owned; After = $afterOwned; Deltas = $deltas; UnreferencedContent = $unreferenced
-            Errors = $errors; CommitStack = $commitStack; BlockerRemoved = $false
+            Errors = $errors; CommitErrors = $commitErrors; BlockerRemoved = $false
             RetentionPassed = ($current -and $current.Version -eq 2 -and $current.ManifestPath -ceq $baseline.Publication.ManifestPath -and $deltas.Count -eq 0) }
         $result.Phases += $phase; Save-Receipt
-        if ($build.ExitCode -eq 0 -or -not $errors.Count -or -not $commitStack.Count) { throw 'Expected a genuine I/O failure at NativePublicationStore.Commit.' }
+        if ($build.ExitCode -eq 0 -or -not $commitErrors.Count -or -not $unreferenced.Count) { throw 'Expected a genuine I/O failure at NativePublicationStore.Commit.' }
         if (-not $phase.RetentionPassed) { throw 'Blocked commit changed the current publication or its previously owned files; inspect Deltas.' }
     } finally {
         $full = [IO.Path]::GetFullPath($blocker)
@@ -227,7 +235,11 @@ try {
         $before = @($baseline.Publication.Dependencies | Where-Object { [IO.Path]::GetFileName($_.Path) -ceq $logical })
         $logical -in $retry.Publication.Factories -and $before.Count -eq 1 -and $candidate.SHA256 -cne $before[0].SHA256
     })
-    if ($retry.Publication.ManifestPath -ceq $baseline.Publication.ManifestPath -or $retry.Publication.InputSignature -ceq $baseline.Publication.InputSignature -or -not $changedFactories.Count) { throw 'Retry did not publish changed record, signature and factory bytes.' }
+    if ($retry.Publication.ManifestPath -cne $blocker -or
+        $retry.Publication.InputSignature -ceq $baseline.Publication.InputSignature -or
+        $changedFactories.Count -ne 1 -or [IO.Path]::GetFileName($changedFactories[0].Path) -cne $viewFactory) {
+        throw 'Retry must publish at the previously blocked path with the edited view factory.'
+    }
     $reuse = Build-Success '04-reuse' @('SelectedView.xaml','Resources.xaml','Extra.xaml') -Reuse $true
     Assert-Same $retry.Publication $reuse.Publication 'Unchanged retry publication was not reusable.'
 

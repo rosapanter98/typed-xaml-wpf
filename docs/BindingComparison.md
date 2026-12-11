@@ -19,7 +19,7 @@ In stock WPF, expose `DoubleItemCount` on the ViewModel and raise its change not
 <TextBlock Text="{Binding DoubleItemCount}" />
 ~~~
 
-With TypedXaml.Wpf 0.2.0, set `xmlns:tx="urn:typed-xaml"` and `x:DataType="local:CheckoutModel"` on the view.
+With Typed XAML, declare `xmlns:tx="urn:typed-xaml"` and set `tx:Scope.DataType="local:CheckoutModel"` on the view. Map `local` to the CLR namespace containing `CheckoutModel`, for example `xmlns:local="clr-namespace:CheckoutDemo"`.
 
 ~~~xml
 <TextBlock Text="{tx:Expression ItemCount * 2}" />

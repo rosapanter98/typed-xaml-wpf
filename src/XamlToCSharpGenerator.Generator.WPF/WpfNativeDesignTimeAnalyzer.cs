@@ -96,11 +96,15 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         var settings = profile.BuildParserSettings(compilation, options);
         var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
             settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
+        // Design-time discovery follows the project property used by MSBuild.
+        // The actual parser above still receives the merged compiler settings.
+        new WpfAnalyzerConfigOptions(provider.GlobalOptions)
+            .TryGetValue("build_property.AvaloniaSourceGenGlobalXmlnsPrefixes", out var projectAliases);
         var files = new ConditionalWeakTable<AdditionalText, FileSnapshot>();
         var documents = new Dictionary<string, XamlDocumentModel>(StringComparer.OrdinalIgnoreCase);
         foreach (var input in WpfNativeDesignTimeSupport.GetInputs(analyzerOptions.AdditionalFiles, provider,
                      cancellationToken, (file, diagnostic) => files.GetValue(file, _ => new FileSnapshot(null, diagnostic)),
-                     includeResourceContext: true))
+                     includeResourceContext: true, discovery: new WpfNativeXamlDiscovery(projectAliases)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!input.ContextOnly)
@@ -118,7 +122,9 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         }
 
         var referenced = ReadReferencedResources(compilation, parser, provider.GlobalOptions, cancellationToken);
-        var bindings = new WpfNativeBindingCompiler(useBatchedValidation: true, documents.Values.ToImmutableArray(), referenced);
+        provider.GlobalOptions.TryGetValue("build_property._TypedXamlDesignTimeResourceConstants", out var constantFingerprints);
+        var bindings = new WpfNativeBindingCompiler(useBatchedValidation: true, documents.Values.ToImmutableArray(), referenced,
+            preferStockBindings: false, sharedSupportOwner: null, constantFingerprints);
         return new AnalysisSnapshot(files, documents, bindings, options, validatePaths);
     }
 

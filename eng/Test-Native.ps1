@@ -198,6 +198,20 @@ try {
         return
     }
 
+    # Exercise the actual Windows job launcher before running the package consumers.
+    $processProbeArtifacts = Join-Path $OutputRoot 'compiler process artifacts'
+    Run-DotNet 'build-native-compiler-process-probe' (@('build', 'tests/NativeCompilerProcessProbe/NativeCompilerProcessProbe.csproj',
+        '-c', 'Release', '-f', 'net8.0', '--artifacts-path', $processProbeArtifacts,
+        "-p:RestoreConfigFile=$repoConfig") + $common)
+    $processProbe = Join-Path $processProbeArtifacts 'bin/NativeCompilerProcessProbe/release_net8.0/NativeCompilerProcessProbe.dll'
+    $dotnetHost = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
+    Run-DotNet 'native-compiler-process-probe' @($processProbe, '--verify-in-job', $dotnetHost, $processProbe,
+        (Join-Path $OutputRoot 'compiler process work'))
+    $processProbeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'native-compiler-process-probe.log') -Tail 1).Trim()
+    if ($processProbeResult -cne 'Native process probe passed: arguments and streams, exited-parent timeout, cancellation, and bidirectional handle isolation.') {
+        throw 'The Native compiler process probe did not confirm success.'
+    }
+
     $testArtifacts = Join-Path $OutputRoot 'tests'
     Run-DotNet 'build-native-tests' (@('build', 'tests/Wxsg.Native.Tests/Wxsg.Native.Tests.csproj',
         '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $testArtifacts,
@@ -317,16 +331,33 @@ try {
     Run-DotNet 'build-binding-lifetime' (@('build', 'tests/NativeBindingLifetimeSmoke/NativeBindingLifetimeSmoke.csproj',
         '-c', 'Release', '-f', 'net8.0-windows', '--artifacts-path', $lifetimeArtifacts,
         "-p:WxsgPackageVersion=$PackageVersion", "-p:RestoreConfigFile=$consumerConfig") + $common)
+    $lifetimePublication = Read-WxsgPublication (Join-Path $lifetimeArtifacts 'obj/NativeBindingLifetimeSmoke/release/wxsg')
+    $lifetimeSupport = @($lifetimePublication.Document.SelectNodes("/NativeOutputs/Source[@Kind='BindingSupport']"))
+    if ($lifetimeSupport.Count -ne 1) { throw 'The lifetime fixture must publish one shared binding support source.' }
+    $lifetimeSupportPath = $lifetimeSupport[0].GetAttribute('Path')
+    $sharedSource = [IO.File]::ReadAllText($lifetimeSupportPath)
+    $viewSources = @($lifetimePublication.Document.SelectNodes("/NativeOutputs/Source[not(@Kind='BindingSupport')]") |
+        ForEach-Object { [IO.File]::ReadAllText($_.GetAttribute('Path')) })
+    foreach ($helper in '__WXSG_ValidationBinding', '__WXSG_AsyncBinding') {
+        if ([regex]::Matches($sharedSource, "internal static class $helper\b").Count -ne 1 -or
+            @($viewSources | Where-Object { $_ -match "static class $helper\b" }).Count -ne 0 -or
+            @($viewSources | Where-Object { $_ -match "global::\w+\.$helper\.Initialize[<(]" }).Count -ne 2) {
+            throw "Both lifetime views must use the same shared $helper helper."
+        }
+    }
     $lifetimeDll = Join-Path $lifetimeArtifacts 'bin/NativeBindingLifetimeSmoke/release/NativeBindingLifetimeSmoke.dll'
     Run-DotNet 'binding-lifetime-views' @($lifetimeDll, 'views')
     Run-DotNet 'binding-lifetime-recycling' @($lifetimeDll, 'recycling')
     Run-DotNet 'binding-lifetime-async' @($lifetimeDll, 'async')
+    Run-DotNet 'binding-lifetime-validation' @($lifetimeDll, 'validation')
     $viewLifetimeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'binding-lifetime-views.log') -Tail 1).Trim()
     $recyclingLifetimeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'binding-lifetime-recycling.log') -Tail 1).Trim()
     $asyncLifetimeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'binding-lifetime-async.log') -Tail 1).Trim()
+    $validationLifetimeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'binding-lifetime-validation.log') -Tail 1).Trim()
     if ($viewLifetimeResult -cne 'WPF view binding lifetime checks passed.' -or
         $recyclingLifetimeResult -cne 'WPF recycled row binding lifetime checks passed.' -or
-        $asyncLifetimeResult -cne 'WPF async binding lifetime checks passed.') {
+        $asyncLifetimeResult -cne 'WPF async binding lifetime checks passed.' -or
+        $validationLifetimeResult -cne 'WPF validation binding lifetime checks passed.') {
         throw 'The stock and Native binding lifetime checks did not pass.'
     }
 
@@ -447,13 +478,13 @@ try {
         $elementJson = Join-Path $OutputRoot 'element-sources.json'
         Run-DotNet 'element-sources' @((Join-Path $elementArtifacts 'bin/NativeElementSourceProbe/release/NativeElementSourceProbe.dll'), $elementJson)
         $elementRuntime = Get-Content -LiteralPath $elementJson -Raw | ConvertFrom-Json
-        if ($elementRuntime.Passed -ne $true -or @($elementRuntime.Checks).Count -ne 10 -or
+        if ($elementRuntime.Passed -ne $true -or @($elementRuntime.Checks).Count -ne 11 -or
             @($elementRuntime.Checks | Where-Object Passed -ne $true).Count -ne 0 -or
             $elementRuntime.LoadedEvents -ne 0 -or $elementRuntime.ApplicationCreated -ne $false -or
             $elementRuntime.FocusUnchanged -ne $true -or $elementRuntime.ForegroundUnchanged -ne $true) {
             throw 'The stock-versus-Native named-source runtime checks did not pass.'
         }
-        $elementSourceResult = [pscustomobject]@{ Passed=$true; Checks=10; Pages=1; Factories=1; Runtime=$elementRuntime }
+        $elementSourceResult = [pscustomobject]@{ Passed=$true; Checks=11; Pages=1; Factories=1; Runtime=$elementRuntime }
     }
     $compilerFolderPublish = $null
     if (!$ExistingPackage) {
@@ -510,6 +541,7 @@ try {
         PackageSizeBytes = (Get-Item -LiteralPath $archive).Length
         PackageSHA256 = $archiveHash; NativeTests = $testCount; NativePassed = $passedCount; NativeSkipped = $skippedCount
         SmokeResult = (Get-Content -LiteralPath (Join-Path $OutputRoot 'package-smoke.log') -Raw).Trim()
+        NativeCompilerProcessProbeResult = $processProbeResult
         StackPanelSpacingResult = $spacingResult
         BackgroundNotificationResult = $backgroundResult
         ColumnReadResult = $columnReadResult
@@ -520,6 +552,7 @@ try {
         ViewLifetimeResult = $viewLifetimeResult
         RecyclingLifetimeResult = $recyclingLifetimeResult
         AsyncLifetimeResult = $asyncLifetimeResult
+        ValidationLifetimeResult = $validationLifetimeResult
         IsolatedPackages = $packages; IsolatedCliHome = $cliHome
         PortableCompilerPayload = $portableCompilerPayload
         CompilerFolderPublish = $compilerFolderPublish

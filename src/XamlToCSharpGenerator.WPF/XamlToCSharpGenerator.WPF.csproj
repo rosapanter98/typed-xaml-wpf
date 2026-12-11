@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="XamlToCSharpGenerator.Native.WPF.Compiler" />
+    <InternalsVisibleTo Include="XamlToCSharpGenerator.Generator.WPF" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="$(MicrosoftCodeAnalysisVersion)" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>

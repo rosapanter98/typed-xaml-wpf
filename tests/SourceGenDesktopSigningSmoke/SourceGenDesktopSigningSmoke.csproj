@@ -4,6 +4,7 @@
     <LangVersion Condition="'$(TargetFramework)' == 'net48'">latest</LangVersion>
     <DisableWinExeOutputInference Condition="'$(TargetFramework)' == 'net48'">true</DisableWinExeOutputInference>
     <UseWPF>true</UseWPF>
+    <AssemblyName>SourceGenDesktopSigningSmoke</AssemblyName>
     <OutputType>Exe</OutputType>
     <UseAppHost>false</UseAppHost>
     <Nullable>enable</Nullable>

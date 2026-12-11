@@ -11,11 +11,21 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 
 internal static class WpfKnownTypeCatalog
 {
-    internal static readonly ImmutableDictionary<string, (string ClrNamespace, string AssemblyBucket)> Entries = Create();
+    internal static readonly ImmutableDictionary<string, (string ClrNamespace, string AssemblyBucket)> Entries;
+    private static readonly ImmutableArray<string> NamesById;
 
-    private static ImmutableDictionary<string, (string ClrNamespace, string AssemblyBucket)> Create()
+    static WpfKnownTypeCatalog() => Entries = Create(out NamesById);
+
+    internal static string? GetBamlTypeName(short typeId)
     {
-        var entries = ImmutableDictionary.CreateBuilder<string, (string ClrNamespace, string AssemblyBucket)>(StringComparer.Ordinal);
+        var index = -typeId - 1;
+        return index >= 0 && index < NamesById.Length ? NamesById[index] : null;
+    }
+
+    private static ImmutableDictionary<string, (string ClrNamespace, string AssemblyBucket)> Create(
+        out ImmutableArray<string> namesById)
+    {
+        var entries = new KnownTypeEntriesBuilder();
         entries.Add("AccessText", ("System.Windows.Controls", "PresentationFramework"));
         entries.Add("AdornedElementPlaceholder", ("System.Windows.Controls", "PresentationFramework"));
         entries.Add("Adorner", ("System.Windows.Documents", "PresentationFramework"));
@@ -775,6 +785,26 @@ internal static class WpfKnownTypeCatalog
         entries.Add("XmlLanguageConverter", ("System.Windows.Markup", "PresentationCore"));
         entries.Add("XmlNamespaceMapping", ("System.Windows.Data", "PresentationFramework"));
         entries.Add("ZoomPercentageConverter", ("System.Windows.Documents", "PresentationFramework"));
-        return entries.ToImmutable();
+        return entries.ToImmutable(out namesById);
+    }
+
+    private sealed class KnownTypeEntriesBuilder
+    {
+        private readonly ImmutableDictionary<string, (string ClrNamespace, string AssemblyBucket)>.Builder entries =
+            ImmutableDictionary.CreateBuilder<string, (string ClrNamespace, string AssemblyBucket)>(StringComparer.Ordinal);
+        private readonly ImmutableArray<string>.Builder names = ImmutableArray.CreateBuilder<string>();
+
+        internal void Add(string name, (string ClrNamespace, string AssemblyBucket) type)
+        {
+            entries.Add(name, type);
+            names.Add(name);
+        }
+
+        internal ImmutableDictionary<string, (string ClrNamespace, string AssemblyBucket)> ToImmutable(
+            out ImmutableArray<string> namesById)
+        {
+            namesById = names.ToImmutable();
+            return entries.ToImmutable();
+        }
     }
 }

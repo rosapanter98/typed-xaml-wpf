@@ -33,6 +33,17 @@ public sealed class NativeCompiledBindingRuntimeTests
             {
                 public System.Collections.ObjectModel.ObservableCollection<string> Items { get; } = new();
                 public string Cancelled => throw new System.OperationCanceledException();
+                public bool Flag { get; set; }
+                private string persistedAmount = "Unknown";
+                public int Amount => int.Parse(persistedAmount, System.Globalization.CultureInfo.InvariantCulture);
+                public string PersistedAmount
+                {
+                    set
+                    {
+                        persistedAmount = value;
+                        PropertyChanged?.Invoke(this, new(nameof(Amount)));
+                    }
+                }
                 public string Value
                 {
                     get => "initial";
@@ -108,6 +119,55 @@ public sealed class NativeCompiledBindingRuntimeTests
     }
 
     [Fact]
+    public void A_formatting_getter_failure_traces_the_XAML_and_recovers_like_stock_WPF()
+    {
+        const string fallback = "Unavailable";
+        var fixture = Prepare("{wx:Bind Amount, Mode=OneWay, FallbackValue=" + fallback + "}");
+        var (model, compiled) = CreateBinding(fixture);
+        var accessor = Assert.IsAssignableFrom<PropertyDescriptor>(Assert.Single(compiled.Path.PathParameters));
+        AssertAuthoredLine(Assert.Throws<FormatException>(() => accessor.GetValue(model)));
+
+        InSta(() =>
+        {
+            var stockTarget = new TextBlock { DataContext = model };
+            var typedTarget = new TextBlock { DataContext = model };
+            BindingOperations.SetBinding(stockTarget, TextBlock.TextProperty, new Binding("Amount")
+            {
+                Mode = BindingMode.OneWay, FallbackValue = fallback
+            });
+            // The first binding can recreate WPF's data binding trace source.
+            using var trace = new StringWriter();
+            using var listener = new TextWriterTraceListener(trace);
+            var source = PresentationTraceSources.DataBindingSource;
+            var level = source.Switch.Level;
+            source.Listeners.Add(listener);
+            source.Switch.Level = SourceLevels.Warning;
+            try
+            {
+                BindingOperations.SetBinding(typedTarget, TextBlock.TextProperty, compiled);
+                Pump();
+
+                Assert.Equal(fallback, stockTarget.Text);
+                Assert.Equal(fallback, typedTarget.Text);
+                Assert.Contains("TX0402 Compiled binding at " + fixture.Input.FilePath +
+                    "(2,12) (Amount): Getter failed with FormatException.", trace.ToString(), StringComparison.Ordinal);
+
+                model.GetType().GetProperty("PersistedAmount")!.SetValue(model, "41");
+                Pump();
+                Assert.Equal("41", stockTarget.Text);
+                Assert.Equal("41", typedTarget.Text);
+            }
+            finally
+            {
+                BindingOperations.ClearBinding(stockTarget, TextBlock.TextProperty);
+                BindingOperations.ClearBinding(typedTarget, TextBlock.TextProperty);
+                source.Listeners.Remove(listener);
+                source.Switch.Level = level;
+            }
+        });
+    }
+
+    [Fact]
     public void Async_getter_failures_follow_stock_WPF_without_requeuing_and_recover_on_notification()
     {
         const string fallback = "Unavailable";
@@ -164,6 +224,42 @@ public sealed class NativeCompiledBindingRuntimeTests
                 target.DataContext = null;
             }
             Assert.Null(PresentationSource.FromVisual(target));
+        }
+    }
+
+    [Theory]
+    [InlineData("", BindingMode.Default, true)]
+    [InlineData(", Mode=OneWay", BindingMode.OneWay, false)]
+    [InlineData(", Mode=TwoWay", BindingMode.TwoWay, true)]
+    public void Checkable_menu_items_write_back_like_stock_WPF(string options, BindingMode mode, bool writesSource)
+    {
+        var fixture = NativeTestSchema.Prepare(
+            $"<MenuItem IsCheckable=\"True\" IsChecked=\"{{wx:Bind Flag{options}}}\" />",
+            dataType: "local:RuntimeSource", extraSource: Models);
+        var (model, compiled) = CreateBinding(fixture);
+        Assert.Equal(mode, compiled.Mode);
+
+        InSta(() =>
+        {
+            Exercise(new Binding("Flag") { Mode = mode }, Activator.CreateInstance(model.GetType())!);
+            Exercise(compiled, model);
+        });
+
+        void Exercise(Binding binding, object source)
+        {
+            var target = new MenuItem { IsCheckable = true, DataContext = source };
+            BindingOperations.SetBinding(target, MenuItem.IsCheckedProperty, binding);
+            try
+            {
+                Assert.False(target.IsChecked);
+                target.SetCurrentValue(MenuItem.IsCheckedProperty, true);
+                Assert.True(target.IsChecked);
+                Assert.Equal(writesSource, Assert.IsType<bool>(source.GetType().GetProperty("Flag")!.GetValue(source)));
+            }
+            finally
+            {
+                BindingOperations.ClearBinding(target, MenuItem.IsCheckedProperty);
+            }
         }
     }
 

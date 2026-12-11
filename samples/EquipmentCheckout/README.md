@@ -11,9 +11,7 @@ The app opens the Typed XAML editor by default. Use `--stock` to open the stock 
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
-[XamlNamespaces.cs](XamlNamespaces.cs) maps `tx` for the package version used by
-the sample. Selected views share the same binding markup with the published
-0.1.0 package and a local 0.2 development package.
+The sample uses TypedXaml.Wpf 0.2.0 from NuGet. The package discovers typed views from their XAML. You can add a typed view without editing the project file. The stock editor still builds with ordinary WPF. [XamlNamespaces.cs](XamlNamespaces.cs) defines the shared XAML prefixes.
 
 ## Run the demo
 
@@ -25,8 +23,10 @@ Set-Location samples/EquipmentCheckout
 dotnet run
 ~~~
 
-The demo defaults to the published `TypedXaml.Wpf` 0.2.0 package. A plain
-clone and the .NET 11 SDK are enough to run it.
+Installing `TypedXaml.Wpf` in your own project adds the build tooling. The checkout
+app, EF Core, and database providers belong to this sample. Here, `dotnet run`
+builds the dashboard, both editors, and their shared theme. To build and run the
+sample's verification views in one command, see [Compare both editors](#compare-both-editors).
 
 The app seeds a local SQLite database on first run at
 `%LOCALAPPDATA%\TypedXaml\EquipmentCheckout\checkout.sqlite`.
@@ -35,6 +35,12 @@ Run `dotnet run -- --stock` to open the stock editor against the same records.
 Windows CI runs the checkout workflow and extended binding probes against
 fresh SQLite using both the published and candidate packages. It checks the
 built app for Typed XAML tooling DLLs. [Package smoke script](../../eng/Test-EquipmentCheckoutPackage.ps1)
+
+## Open the typed checkout lookup
+
+The checkout history lookup uses `tx:Call` for keyboard and button events.
+Enable it with `CheckoutIncludeCall=true` and a v1.0 package, then run the
+app with `--call-demo`. [Typed event example and command](../../docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event)
 
 ## Try a local library build
 
@@ -49,13 +55,12 @@ $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'
 
 Set-Location samples/EquipmentCheckout
 dotnet restore --packages $packages -p:CheckoutPackageVersion=$version "-p:CheckoutLocalFeed=$feed"
-dotnet build --no-restore -p:CheckoutPackageVersion=$version
+dotnet build --no-restore -p:CheckoutPackageVersion=$version -p:CheckoutIncludeVerification=true
 dotnet run --no-build -- --verify-grid
 ~~~
 
-Building with the local 0.2 package includes `--verify-grid`,
-`--verify-templates`, `--verify-supplier-columns`, and `--verify-async-supplier`.
-`--verify <folder>` also runs the extended binding probes with this build.
+This build includes the individual grid, template, supplier, and async probes.
+Use `--verify <folder>` to run the checkout workflow and extended binding probes together.
 
 ## Use MySQL
 
@@ -88,8 +93,13 @@ to a scratch folder:
 
 ~~~powershell
 $render = Join-Path (Get-Location).Path 'artifacts/renders'
-dotnet run --no-build -- --verify $render
+dotnet run -p:CheckoutIncludeVerification=true -- --verify $render
 ~~~
+
+To check only what a user sees and saves, use `--verify-workflow $render` in
+the same command. This also works after ejecting the app to stock WPF. The
+full `--verify` run additionally checks how the Typed XAML compiler builds
+its bindings.
 
 The test exercises the checkout workflow in both editors and writes `stock.png` and `compiled.png`.
 It creates a separate SQLite database in the output folder. Set `CHECKOUT_MYSQL`
@@ -100,7 +110,7 @@ to test both SQLite and MySQL using the same build. It starts a disposable serve
 while MySQL holds a row lock, and stops the server when the run ends.
 
 To run popup, keyboard-focus, or text-composition probes on a private Windows
-desktop, build the sample with the local 0.2 package and use
+desktop, build the sample with `-p:CheckoutIncludeVerification=true` and use
 [Test-CheckoutPopups.ps1](eng/Test-CheckoutPopups.ps1). These probes use their
 own test data.
 

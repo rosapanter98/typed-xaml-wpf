@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -8,15 +9,18 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 namespace TypedXaml.DesignerSmoke;
 
-public sealed class EditorModel : INotifyPropertyChanged
+public sealed class EditorModel : INotifyPropertyChanged, INotifyDataErrorInfo
 {
-    private string editorTitle = "Title from d:DataContext";
+    public const string InitialTitle = "Title from d:DataContext";
+    public const string UpdatedTitle = "Updated by the design model";
+    private string editorTitle = InitialTitle;
 
     public string EditorTitle
     {
@@ -30,6 +34,25 @@ public sealed class EditorModel : INotifyPropertyChanged
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    public int ValidationAccesses { get; private set; }
+
+    public bool HasErrors
+    {
+        get { ValidationAccesses++; return false; }
+    }
+
+    public event EventHandler<DataErrorsChangedEventArgs>? ErrorsChanged
+    {
+        add { ValidationAccesses++; }
+        remove { ValidationAccesses++; }
+    }
+
+    public IEnumerable GetErrors(string? propertyName)
+    {
+        ValidationAccesses++;
+        return Array.Empty<string>();
+    }
 }
 
 public sealed class ProbeStamp : TextBlock
@@ -39,6 +62,7 @@ public sealed class ProbeStamp : TextBlock
         .FirstOrDefault(attribute => attribute.Key == "TypedXamlDesignerFixtureDirectory")?.Value;
 
     public string CaseName { get; set; } = "";
+    private bool previewUpdateScheduled;
 
     static ProbeStamp()
     {
@@ -84,7 +108,9 @@ public sealed class ProbeStamp : TextBlock
         var line = JsonSerializer.Serialize(new
         {
             Case = CaseName, Text, ModelType = DataContext?.GetType().FullName,
-            ModelTitle = (DataContext as EditorModel)?.EditorTitle, IsLoaded, IsInDesignMode = isInDesignMode,
+            ModelTitle = (DataContext as EditorModel)?.EditorTitle,
+            ValidationAccesses = (DataContext as EditorModel)?.ValidationAccesses,
+            BindingMode = BindingOperations.GetBinding(this, TextProperty)?.Mode.ToString(), IsLoaded, IsInDesignMode = isInDesignMode,
             ProcessId = process.Id, ProcessName = process.ProcessName,
             Capture = captureHash is null ? null : preview, CaptureSHA256 = captureHash, CaptureError = captureError
         });
@@ -94,6 +120,12 @@ public sealed class ProbeStamp : TextBlock
                 FileAccess.Write, FileShare.ReadWrite);
             using var log = new StreamWriter(stream);
             log.WriteLine(line);
+            if (CaseName == "WithData" && !previewUpdateScheduled &&
+                Text == EditorModel.InitialTitle && DataContext is EditorModel { EditorTitle: EditorModel.InitialTitle } model)
+            {
+                previewUpdateScheduled = true;
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => model.EditorTitle = EditorModel.UpdatedTitle));
+            }
         }
         catch (IOException)
         {
@@ -115,7 +147,12 @@ public sealed class ProbeStamp : TextBlock
         var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(view);
         if (!HasExpectedPixels(bitmap, view, out var pixels))
-            throw new InvalidOperationException($"The live Designer surface for {CaseName} did not render the expected pixels ({pixels}).");
+        {
+            var surface = PresentationSource.FromVisual(view)?.GetType().Name ?? "none";
+            throw new InvalidOperationException(
+                $"The live Designer surface for {CaseName} did not render the expected pixels ({pixels}). " +
+                $"RootVisible={view.IsVisible}, RootOpacity={view.Opacity}, PresentationSource={surface}, Tier={RenderCapability.Tier >> 16}.");
+        }
 
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));
@@ -150,9 +187,14 @@ public sealed class ProbeStamp : TextBlock
         var light = 0;
         var darkText = 0;
         var unexpectedBackground = 0;
+        var transparentPixels = 0;
+        var opaquePixels = 0;
         for (var offset = 0; offset < pixels.Length; offset += 4)
         {
-            var opaque = pixels[offset + 3] == 255;
+            var alpha = pixels[offset + 3];
+            if (alpha == 0) transparentPixels++;
+            var opaque = alpha == 255;
+            if (opaque) opaquePixels++;
             var isLight = opaque && pixels[offset] >= 240 && pixels[offset + 1] >= 240 && pixels[offset + 2] >= 240;
             if (isLight)
             {
@@ -168,7 +210,8 @@ public sealed class ProbeStamp : TextBlock
         }
 
         var total = pixels.Length / 4;
-        summary = $"light={light}, darkText={darkText}, unexpectedBackground={unexpectedBackground}, total={total}, ink={ink}";
+        summary = $"light={light}, darkText={darkText}, unexpectedBackground={unexpectedBackground}, " +
+            $"transparent={transparentPixels}, opaque={opaquePixels}, total={total}, ink={ink}";
         return unexpectedBackground == 0 && light >= total * 0.90 &&
             (CaseName == "WithoutData" || darkText >= 16);
     }

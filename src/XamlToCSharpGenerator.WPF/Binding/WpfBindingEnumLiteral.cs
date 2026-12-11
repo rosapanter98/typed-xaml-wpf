@@ -16,22 +16,28 @@ internal static class WpfBindingEnumLiteral
     {
         var type = context.Compilation.GetTypeByMetadataName(metadataName);
         var typeName = type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ?? "global::" + metadataName;
-        var literal = XamlQuotedValueSemantics.TrimAndUnquote(value).Trim();
-        if (literal.StartsWith("{}", StringComparison.Ordinal)) literal = literal.Substring(2).Trim();
-        if (type is { TypeKind: TypeKind.Enum, EnumUnderlyingType.SpecialType: SpecialType.System_Int32 } &&
-            TryParse(literal, type, out var numeric))
-        {
-            // EnumConverter parses case-insensitive names, signed decimals and comma ORs.
-            // These WPF setters accept the enum's defined constants, not arbitrary integers.
-            foreach (var member in type.GetMembers())
-                if (member is IFieldSymbol { HasConstantValue: true, ConstantValue: int constant } && constant == unchecked((int)numeric))
-                    return typeName + "." + CodeGenUtilities.EscapeIdentifier(member.Name);
-        }
+        if (GetDefinedInt32Member(value, type) is { } memberName)
+            return typeName + "." + CodeGenUtilities.EscapeIdentifier(memberName);
         context.Diagnostics.Add(new DiagnosticInfo("TX0202", option + " requires a defined " +
             (type?.Name ?? metadataName) + " value; cannot use '" + XamlQuotedValueSemantics.TrimAndUnquote(value) + "'.",
             context.Document.FilePath, line, column, true));
         // The owning diagnostic must not cascade into errors in generated C#.
         return "default(" + typeName + ")";
+    }
+
+    internal static string? GetDefinedInt32Member(string value, INamedTypeSymbol? type)
+    {
+        var literal = XamlQuotedValueSemantics.TrimAndUnquote(value).Trim();
+        if (literal.StartsWith("{}", StringComparison.Ordinal)) literal = literal.Substring(2).Trim();
+        if (type is not { TypeKind: TypeKind.Enum, EnumUnderlyingType.SpecialType: SpecialType.System_Int32 } ||
+            !TryParse(literal, type, out var numeric)) return null;
+
+        // EnumConverter parses case-insensitive names, signed decimals and comma ORs.
+        // These WPF setters accept the enum's defined constants, not arbitrary integers.
+        foreach (var member in type.GetMembers())
+            if (member is IFieldSymbol { HasConstantValue: true, ConstantValue: int constant } && constant == unchecked((int)numeric))
+                return member.Name;
+        return null;
     }
 
     internal static bool CanConvert(string value, INamedTypeSymbol type) => TryParse(value, type, out _);

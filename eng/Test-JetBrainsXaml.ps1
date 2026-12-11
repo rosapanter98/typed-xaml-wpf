@@ -1,11 +1,12 @@
 #requires -Version 7.0
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Inspect')]
 param(
     [Parameter(Mandatory)][string]$VerificationRoot,
     [Parameter(Mandatory)][string]$OutputRoot,
-    [Parameter(Mandatory)][string]$InspectCodePath,
+    [Parameter(Mandatory, ParameterSetName = 'Inspect')][string]$InspectCodePath,
+    [Parameter(Mandatory, ParameterSetName = 'Prepare')][switch]$PrepareOnly,
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion,
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$ExpectedToolVersion = '2026.3.1',
+    [Parameter(ParameterSetName = 'Inspect')][ValidatePattern('^\d+\.\d+\.\d+$')][string]$ExpectedToolVersion = '2026.3.1',
     [string]$DotNetPath = (Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 )
 $ErrorActionPreference = 'Stop'
@@ -16,19 +17,19 @@ if (!$IsWindows) { throw 'JetBrains WPF XAML inspection requires Windows.' }
 if (![IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $OutputRoot)) {
     throw 'Use a fresh absolute OutputRoot.'
 }
-if (![IO.Path]::IsPathFullyQualified($InspectCodePath) -or ![IO.Path]::IsPathFullyQualified($DotNetPath)) {
-    throw 'Use absolute paths to the existing jb.exe and dotnet.exe.'
-}
+if (![IO.Path]::IsPathFullyQualified($DotNetPath)) { throw 'Use an absolute path to dotnet.exe.' }
 $VerificationRoot = (Resolve-Path -LiteralPath $VerificationRoot).ProviderPath.TrimEnd('\','/')
 $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 if ($OutputRoot.StartsWith($VerificationRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Use an OutputRoot outside VerificationRoot.'
 }
-$jb = Get-Item -LiteralPath $InspectCodePath
 $dotnet = Get-Item -LiteralPath $DotNetPath
-if ($jb -isnot [IO.FileInfo] -or $jb.Name -ine 'jb.exe' -or
-    $dotnet -isnot [IO.FileInfo] -or $dotnet.Name -ine 'dotnet.exe') {
-    throw 'Provide existing jb.exe and dotnet.exe files.'
+if ($dotnet -isnot [IO.FileInfo] -or $dotnet.Name -ine 'dotnet.exe') { throw 'Provide an existing dotnet.exe.' }
+if (!$PrepareOnly) {
+    if (![IO.Path]::IsPathFullyQualified($InspectCodePath)) { throw 'Use an absolute path to jb.exe.' }
+    $jb = Get-Item -LiteralPath $InspectCodePath
+    if ($jb -isnot [IO.FileInfo] -or $jb.Name -ine 'jb.exe') { throw 'Provide an existing jb.exe.' }
+    $jbHash = (Get-FileHash -LiteralPath $jb.FullName).Hash
 }
 $sdkPath = Join-Path $dotnet.DirectoryName "sdk/$SdkVersion"
 $sdksPath = Join-Path $sdkPath 'Sdks'
@@ -39,7 +40,6 @@ if (!(Test-Path -LiteralPath $msbuildPath -PathType Leaf) -or
     !(Test-Path -LiteralPath (Join-Path $sdksPath 'Microsoft.NET.Sdk/Sdk/Sdk.targets') -PathType Leaf)) {
     throw "The pinned SDK $SdkVersion is incomplete under $($dotnet.DirectoryName)."
 }
-$jbHash = (Get-FileHash -LiteralPath $jb.FullName).Hash
 $receiptPath = Join-Path $VerificationRoot 'result.json'
 $receiptHash = (Get-FileHash -LiteralPath $receiptPath).Hash
 $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
@@ -79,15 +79,23 @@ if ([regex]::Matches($projectText, $referenceToken).Count -ne 1) {
 [IO.File]::WriteAllText($project, $projectText.Replace($referenceToken, $version))
 @{ sdk = @{ version = $SdkVersion; rollForward = 'disable' } } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $fixture 'global.json')
-Copy-Item -LiteralPath $archive -Destination (Join-Path $feed "$package.$version.nupkg")
+$feedArchive = Join-Path $feed "$package.$version.nupkg"
+Copy-Item -LiteralPath $archive -Destination $feedArchive
 $config = Join-Path $fixture 'NuGet.Config'
-$escapedFeed = [Security.SecurityElement]::Escape($feed)
-@"
+@'
 <configuration>
-  <packageSources><clear /><add key="verified" value="$escapedFeed" /></packageSources>
+  <packageSources><clear /><add key="verified" value="../feed" /></packageSources>
+  <config><add key="globalPackagesFolder" value="../packages" /></config>
   <fallbackPackageFolders><clear /></fallbackPackageFolders>
 </configuration>
-"@ | Set-Content -LiteralPath $config
+'@ | Set-Content -LiteralPath $config
+
+function Assert-FixturePackage {
+    foreach ($path in @($archive,$feedArchive,$cached)) {
+        if ((Get-FileHash -LiteralPath $path).Hash -cne $hash) { throw "The fixture package changed at $path." }
+    }
+    if ((Get-FileHash -LiteralPath $receiptPath).Hash -cne $receiptHash) { throw 'The original verification receipt changed.' }
+}
 
 function Invoke-Logged([string]$Executable, [string]$Name, [string[]]$Options) {
     $log = Join-Path $OutputRoot "$Name.log"
@@ -193,6 +201,12 @@ try {
     Invoke-Logged $dotnet.FullName 'build' @('build',$project,'-c','Release','--no-restore',
         '--disable-build-servers','-p:UseSharedCompilation=false') | Out-Null
 
+    if ($PrepareOnly) {
+        Assert-FixturePackage
+        Write-Output (Join-Path $fixture 'DesignerProbe.sln')
+        return
+    }
+
     $positive = Read-Inspection 'positive' $positiveFiles
     $issues = @(Get-XamlIssues $positive | Where-Object File -CIn $positiveFiles)
     if ($issues | Where-Object { $_.Level -cnotin @('note','none') }) {
@@ -214,10 +228,8 @@ try {
     if ($control.Count -ne 1 -or $positive.tool.driver.semanticVersion -cne $negative.tool.driver.semanticVersion) {
         throw 'InspectCode did not report the deliberate, authored stock XAML error. See negative.sarif.'
     }
-    if ((Get-FileHash -LiteralPath $archive).Hash -cne $hash -or (Get-FileHash -LiteralPath $cached).Hash -cne $hash -or
-        (Get-FileHash -LiteralPath $receiptPath).Hash -cne $receiptHash -or (Get-FileHash -LiteralPath $jb.FullName).Hash -cne $jbHash) {
-        throw 'Inspection changed the verified inputs or tool launcher.'
-    }
+    Assert-FixturePackage
+    if ((Get-FileHash -LiteralPath $jb.FullName).Hash -cne $jbHash) { throw 'The InspectCode launcher changed.' }
     [ordered]@{
         Passed = $true
         PackageVersion = $version

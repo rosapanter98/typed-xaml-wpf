@@ -16,6 +16,6 @@
   <ItemGroup>
     <PackageReference Include="$(WxsgPackageId)" Version="$(WxsgPackageVersion)" PrivateAssets="all" />
     <Page Include="StockLifetimeView.xaml;StockRecyclingView.xaml;StockRecyclingGrid.xaml" TypedXamlCompile="false" />
-    <Page Include="TypedLifetimeView.xaml;TypedRecyclingView.xaml;TypedRecyclingGrid.xaml;TypedAsyncLifetimeView.xaml" TypedXamlCompile="true" />
+    <Page Include="TypedLifetimeView.xaml;TypedRecyclingView.xaml;TypedRecyclingGrid.xaml;TypedAsyncLifetimeView.xaml;TypedValidationLifetimeView.xaml" TypedXamlCompile="true" />
   </ItemGroup>
 </Project>

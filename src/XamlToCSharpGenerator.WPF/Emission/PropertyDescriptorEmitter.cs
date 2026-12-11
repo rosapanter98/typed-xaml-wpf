@@ -8,10 +8,10 @@ internal static class PropertyDescriptorEmitter
     internal sealed class SharedScope(string owner)
     {
         internal string Owner { get; } = owner;
-        internal WpfNativeDescriptorUsage Usage { get; private set; }
+        internal WpfNativeBindingSupport Usage { get; private set; }
 
         internal void Record(bool writable) =>
-            Usage |= writable ? WpfNativeDescriptorUsage.Writable : WpfNativeDescriptorUsage.ReadOnly;
+            Usage |= writable ? WpfNativeBindingSupport.Writable : WpfNativeBindingSupport.ReadOnly;
     }
 
     internal static string EmitAccessor(ITypeSymbol receiver, ITypeSymbol valueType, string name,
@@ -79,7 +79,7 @@ internal static class PropertyDescriptorEmitter
             "        catch (global::System.Exception error) when (location != null && error is (global::System.NullReferenceException or",
             "            global::System.ArgumentOutOfRangeException or global::System.IndexOutOfRangeException or",
             "            global::System.Collections.Generic.KeyNotFoundException or global::System.InvalidOperationException or",
-            "            global::System.ArithmeticException))",
+            "            global::System.ArithmeticException or global::System.FormatException))",
             "        {",
             "            ReportFailure(\"Getter failed with \" + error.GetType().Name + \".\");",
             // WPF owns getter failures, including failed async requests and fallback.

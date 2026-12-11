@@ -15,6 +15,7 @@ public sealed class EditorModel : INotifyPropertyChanged
 
     public string Name => "Typed XAML diagnostics";
     public string StockName => "Stock binding diagnostics";
+    public string EditableName { get; set; } = "Handheld radio";
     public ObservableCollection<EditorRow> Rows { get; } = new() { new EditorRow() };
 }
 

@@ -15,7 +15,7 @@ namespace XamlToCSharpGenerator.Build.Tasks;
 internal static class NativeProjectResourceCatalog
 {
     internal static ITaskItem[] Read(IEnumerable<ITaskItem> references, IEnumerable<ITaskItem> resolvedAssemblies,
-        IEnumerable<ITaskItem> satellites, Action checkCancellation)
+        IEnumerable<ITaskItem> satellites, Action checkCancellation, NativeProjectResourceConstants? constants = null)
     {
         const string satelliteSuffix = ".resources.dll";
         var localized = new HashSet<string>(satellites.Select(item => Path.GetFileName(item.ItemSpec))
@@ -28,7 +28,7 @@ internal static class NativeProjectResourceCatalog
             checkCancellation();
             try
             {
-                AddDictionaries(reference, localized, ambiguous, dictionaries, checkCancellation);
+                AddDictionaries(reference, localized, ambiguous, dictionaries, checkCancellation, constants);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
                 FormatException or BadImageFormatException or NotSupportedException or InvalidOperationException)
@@ -65,7 +65,7 @@ internal static class NativeProjectResourceCatalog
     }
 
     private static void AddDictionaries(ITaskItem reference, HashSet<string> localized, HashSet<string> ambiguous,
-        List<ITaskItem> dictionaries, Action checkCancellation)
+        List<ITaskItem> dictionaries, Action checkCancellation, NativeProjectResourceConstants? constants)
     {
         if (reference.GetMetadata("ReferenceSourceTarget") != "ProjectReference") return;
         string project = reference.GetMetadata("MSBuildSourceProjectFile");
@@ -82,8 +82,16 @@ internal static class NativeProjectResourceCatalog
         string assemblyIdentity = assembly.Name.FullName;
         // WPF can select a culture-specific BAML resource before the invariant
         // stream. A resolved satellite prevents this catalog proving the result.
-        if (localized.Contains(assemblyName) || ambiguous.Contains(assemblyName) ||
+        if (ambiguous.Contains(assemblyName) ||
             !StringComparer.OrdinalIgnoreCase.Equals(assemblyIdentity, reference.GetMetadata("FusionName"))) return;
+        if (constants is not null)
+        {
+            try { constants.Collect(assembly, project, assemblyFile, checkCancellation); }
+            catch (Exception error) when (error is IOException or ArgumentException or BadImageFormatException or
+                NotSupportedException or InvalidOperationException) { }
+        }
+        // WPF resolves the neutral component assembly before applying satellite fallback.
+        if (!string.IsNullOrEmpty(assembly.Name.Culture) || localized.Contains(assemblyName)) return;
         var resource = assembly.MainModule.Resources.OfType<EmbeddedResource>().SingleOrDefault(item =>
             StringComparer.OrdinalIgnoreCase.Equals(item.Name, assemblyName + ".g.resources"));
         if (resource is null || HasAdjacentSatellite(assemblyFile, assemblyName)) return;

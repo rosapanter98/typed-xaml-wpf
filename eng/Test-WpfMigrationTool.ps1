@@ -5,11 +5,13 @@ param(
     [ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$')][string]$PackageVersion,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$ConsumerSdk,
     [string]$LibraryPackage,
+    [string]$LegacyLibraryPackage,
     [string]$ConsumerDotNetRoot
 )
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'The WPF migration smoke requires Windows.' }
+if ($LegacyLibraryPackage -and !$LibraryPackage) { throw 'LegacyLibraryPackage requires LibraryPackage.' }
 if (![IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $OutputRoot)) {
     throw 'Use a fresh, absolute OutputRoot.'
 }
@@ -66,7 +68,7 @@ function Assert-Findings([string]$Report, [int]$Projects) {
         'Editor\.xaml\(11,20\).*Broken . Nmae:',
         'Editor\.xaml\(12,18\).*Valid . Name:',
         'Editor\.xaml\(13,20\).*Unverified . Tag:',
-        'Editor\.xaml\(14,18\).*Broken . ReadOnlyName:',
+        'Editor\.xaml\(14,18\).*Unverified . ReadOnlyName:.*runtime source type',
         'Templates\.xaml\(5,20\).*Valid . Title:'
     )
     foreach ($finding in $expected) {
@@ -76,12 +78,90 @@ function Assert-Findings([string]$Report, [int]$Projects) {
         }
     }
     $checkedCount = $Projects * 2
-    if ($Report -notmatch "Valid: $checkedCount  Broken: $checkedCount  Convertible: $Projects  Unverified: $Projects") {
+    if ($Report -notmatch "Valid: $checkedCount  Broken: $Projects  Convertible: $Projects  Unverified: $checkedCount") {
         Write-Host $Report
         throw 'The summary counts did not match the stock binding fixtures.'
     }
     if (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1) {
         throw 'The tool left outputs in its scratch directory.'
+    }
+}
+
+function Test-NativeMigrationOwners([string]$LibraryVersion) {
+    $nativeOwner = Join-Path $workspace 'MigrationOwners/Native'
+    $stockOwner = Join-Path $workspace 'MigrationOwners/Stock'
+    New-Item -ItemType Directory -Path $nativeOwner,$stockOwner | Out-Null
+    $nativeProject = Join-Path $nativeOwner 'NativeOwner.csproj'
+    $sharedPage = Join-Path $nativeOwner 'Shared.xaml'
+    @'
+<UserControl x:Class="MigrationOwners.Shared"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:tx="urn:typed-xaml" xmlns:local="clr-namespace:MigrationOwners"
+             mc:Ignorable="tx" tx:Scope.DataType="local:Model">
+  <TextBlock Text="{Binding Name, Mode=OneWay}" />
+</UserControl>
+'@ | Set-Content -LiteralPath $sharedPage
+    @'
+using System.ComponentModel;
+using System.Windows.Controls;
+
+namespace MigrationOwners;
+
+public partial class Shared : UserControl { }
+
+public sealed class Model : INotifyPropertyChanged
+{
+    public string Name => "Shared";
+    public event PropertyChangedEventHandler PropertyChanged { add { } remove { } }
+}
+'@ | Set-Content -LiteralPath (Join-Path $nativeOwner 'Shared.xaml.cs')
+    @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF></PropertyGroup>
+  <ItemGroup>
+    <Page Include="../Native/Shared.xaml" Link="StockLink.xaml" />
+    <Compile Include="../Native/Shared.xaml.cs" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath (Join-Path $stockOwner 'StockOwner.csproj')
+    $nativeXml = @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF></PropertyGroup>
+  <ItemGroup><PackageReference Include="TypedXaml.Wpf" Version="$LibraryVersion" /></ItemGroup>
+  OWNER_ITEM
+</Project>
+"@
+    $mixedReference = '<ItemGroup><ProjectReference Include="../Stock/StockOwner.csproj" ReferenceOutputAssembly="false" /></ItemGroup>'
+    [IO.File]::WriteAllText($nativeProject, $nativeXml.Replace('OWNER_ITEM', $mixedReference))
+    $beforeMixed = Read-SourceSnapshot
+    $mixed = Run-DotNet 'migrate-native-mixed-owners' @('typed-xaml','migrate',$nativeProject,'--apply','--scratch',$scratch)
+    if ($mixed -notmatch 'NativeOwner\.csproj.*1 XAML file' -or $mixed -notmatch 'StockOwner\.csproj.*1 XAML file' -or
+        $mixed -notmatch 'Convertible . Name:' -or $mixed -notmatch 'Skipping Shared\.xaml because it is not compiled by Native' -or
+        $mixed -notmatch 'Converted 0 binding\(s\)' -or (Read-SourceSnapshot) -cne $beforeMixed) {
+        throw "Mixed stock and Native ownership did not protect the shared authored page. $mixed"
+    }
+
+    $optOut = '<ItemGroup><Page Update="Shared.xaml" TypedXamlCompile="false" /></ItemGroup>'
+    [IO.File]::WriteAllText($nativeProject, $nativeXml.Replace('OWNER_ITEM', $optOut))
+    $beforeOnlyOptOut = Read-SourceSnapshot
+    $onlyOptOut = Run-DotNet 'migrate-native-only-opted-out' @('typed-xaml','migrate',$nativeProject,'--apply','--scratch',$scratch)
+    if ($onlyOptOut -notmatch 'Convertible . Name:' -or $onlyOptOut -notmatch 'Skipping Shared\.xaml because it is not compiled by Native' -or
+        $onlyOptOut -notmatch 'Converted 0 binding\(s\)' -or (Read-SourceSnapshot) -cne $beforeOnlyOptOut) {
+        throw "An active Native project with no eligible pages modified its stock XAML. $onlyOptOut"
+    }
+
+    @'
+<Project>
+  <Target Name="OmitNativeOwnershipReceipt" AfterTargets="_TypedXamlRecordMigrationOwnership">
+    <Delete Files="$(_TypedXamlMigrationScanFile).native" />
+  </Target>
+</Project>
+'@ | Set-Content -LiteralPath (Join-Path $nativeOwner 'Directory.Build.targets')
+    $noOwnership = Run-DotNet 'analyze-native-without-ownership' @('typed-xaml','analyze',$nativeProject,'--scratch',$scratch)
+    if ($noOwnership -notmatch '1 XAML file\(s\)' -or $noOwnership -notmatch 'Convertible . Name:') {
+        throw "Read-only analysis should report ordinary bindings without an ownership receipt. $noOwnership"
     }
 }
 
@@ -114,6 +194,24 @@ try {
         '-p:NuGetAudit=false', "-p:Version=$PackageVersion", "-p:PackageVersion=$PackageVersion")
     $archive = Join-Path $feed "TypedXaml.Wpf.Tool.$PackageVersion.nupkg"
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+    $toolPackage = [IO.Compression.ZipFile]::OpenRead($archive)
+    try {
+        $required = @('TypedXaml.Wpf.Tool.nuspec', 'LICENSE', 'notices/XamlToCSharpGenerator/LICENSE',
+            'notices/dotnet-wpf-LICENSE.txt')
+        foreach ($dependency in @('System.Text.Json', 'System.Text.Encodings.Web', 'Microsoft.Bcl.AsyncInterfaces')) {
+            $required += "notices/$dependency/LICENSE.TXT", "notices/$dependency/THIRD-PARTY-NOTICES.TXT"
+        }
+        foreach ($name in $required) {
+            if ($null -eq $toolPackage.GetEntry($name)) { throw "The CLI package is missing $name." }
+        }
+        $reader = [IO.StreamReader]::new($toolPackage.GetEntry('TypedXaml.Wpf.Tool.nuspec').Open())
+        try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        $metadata = $manifest.package.metadata
+        if ($metadata.id -cne 'TypedXaml.Wpf.Tool' -or $metadata.version -cne $PackageVersion -or
+            $metadata.license.InnerText -cne 'MIT' -or $metadata.packageTypes.packageType.name -cne 'DotnetTool') {
+            throw 'The CLI archive did not have the expected ID, version, license, and tool package type.'
+        }
+    } finally { $toolPackage.Dispose() }
     $escapedFeed = [Security.SecurityElement]::Escape($feed)
     "<configuration><packageSources><clear/><add key='local' value='$escapedFeed'/></packageSources></configuration>" |
         Set-Content -LiteralPath $config
@@ -136,6 +234,29 @@ try {
     $solution = Join-Path $workspace 'Migration.sln'
     $null = Run-DotNet 'create-solution' @('new','sln','--format','sln','--name','Migration','--output',$workspace)
     $null = Run-DotNet 'add-projects' @('sln',$solution,'add',$primaryProject,$companionProject,$plainProject)
+    $caseOwner = New-Item -ItemType Directory -Path (Join-Path $workspace 'CaseOwner')
+    $caseProject = Join-Path $caseOwner.FullName 'CaseOwner.csproj'
+    @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0-windows;net8.0-windows8.0</TargetFrameworks>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Primary/WpfMigrationSmoke.csproj" ReferenceOutputAssembly="false" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <Compile Include="../Primary/Editor.xaml.cs" />
+    <Page Include="../Primary/Editor.xaml" Link="Editor.xaml" Condition="'$(TargetFramework)' == 'net8.0-windows'" />
+    <Page Include="../PRIMARY/Editor.xaml" Link="Editor.xaml" Condition="'$(TargetFramework)' != 'net8.0-windows'" />
+    <Page Include="../Primary/Templates.xaml" Link="Templates.xaml" />
+    <Page Remove="InventoryUse.xaml" Condition="'$(TargetFramework)' != 'net8.0-windows'" />
+  </ItemGroup>
+  <Target Name="OmitResourceInventoryRequest" BeforeTargets="GenerateMSBuildEditorConfigFileCore"
+          Condition="'$(TypedXamlMigrationSmokeSuppressResourceInventory)' == 'true'">
+    <ItemGroup><CompilerVisibleProperty Remove="TypedXamlAnalyzeResources" /></ItemGroup>
+  </Target>
+</Project>
+'@ | Set-Content -LiteralPath $caseProject
     $custom = Join-Path $workspace 'Custom'
     New-Item -ItemType Directory -Path $custom | Out-Null
     $customProject = Join-Path $custom 'Custom.csproj'
@@ -180,6 +301,32 @@ try {
         @{ sdk = @{ version = $ConsumerSdk; rollForward = 'disable' } } | ConvertTo-Json |
             Set-Content -LiteralPath (Join-Path $workspace 'global.json')
     }
+    @'
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <SolidColorBrush x:Key="AcrossFrameworks" Color="Gold" />
+  <SolidColorBrush x:Key="InventoryCandidate" Color="Coral" />
+</ResourceDictionary>
+'@ | Set-Content -LiteralPath (Join-Path $primary 'Inventory.xaml')
+    @'
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <Style TargetType="TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AcrossFrameworks}" />
+  </Style>
+</ResourceDictionary>
+'@ | Set-Content -LiteralPath (Join-Path $caseOwner.FullName 'InventoryUse.xaml')
+    @'
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:WpfMigrationSmoke">
+  <Style TargetType="TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource ResourceKey={x:Static local:InventoryKeys.Runtime}}" />
+  </Style>
+</ResourceDictionary>
+'@ | Set-Content -LiteralPath (Join-Path $companion 'InventoryUnresolved.xaml')
+    'namespace WpfMigrationSmoke; public static class InventoryKeys { public static string Runtime => "InventoryCandidate"; }' |
+        Set-Content -LiteralPath (Join-Path $companion 'InventoryKeys.cs')
+
     $primaryXaml = Join-Path $primary 'Editor.xaml'
     $companionXaml = Join-Path $companion 'Editor.xaml'
     # Exercise UTF-8 BOM preservation in addition to the original BOM-free fixture.
@@ -211,6 +358,47 @@ try {
         Assert-Findings $report 1
         $report = Run-DotNet 'analyze-solution' @('typed-xaml','analyze',$solution,'--scratch',$scratch)
         Assert-Findings $report 2
+        if ($report -match 'Resource inventory:') { throw 'Resource inventory must be opt-in.' }
+        $inventoryReport = Run-DotNet 'analyze-resources-multitarget' @('typed-xaml','analyze',$caseProject,'--resources','--scratch',$scratch)
+        if ($inventoryReport -notmatch 'Resource inventory: 2 declaration\(s\), 1 referenced key\(s\)\.' -or
+            [regex]::Matches($inventoryReport, '(?m)Inventory\.xaml\(4,\d+\) "InventoryCandidate"').Count -ne 1 -or
+            $inventoryReport -match '"AcrossFrameworks"|Resource candidates withheld') {
+            throw "The inventory lost a declaration, authoring location, or reference from another project or target framework. $inventoryReport"
+        }
+        $unresolvedInventory = Run-DotNet 'analyze-resources-unresolved' @('typed-xaml','analyze',$solution,'--resources','--scratch',$scratch)
+        if ($unresolvedInventory -notmatch 'Resource candidates withheld' -or $unresolvedInventory -match '"InventoryCandidate"') {
+            throw "A runtime resource key must suppress inventory candidates across the scanned projects. $unresolvedInventory"
+        }
+        $previousInventorySetting = $env:TypedXamlMigrationSmokeSuppressResourceInventory
+        try {
+            $env:TypedXamlMigrationSmokeSuppressResourceInventory = 'true'
+            $missingInventory = Run-DotNet 'analyze-resources-missing-coverage' @('typed-xaml','analyze',$caseProject,'--resources','--scratch',$scratch) 1
+            if ($missingInventory -notmatch 'No Typed XAML resource inventory for .*CaseOwner\.csproj' -or
+                $missingInventory -match 'Resource inventory:|"InventoryCandidate"') {
+                throw "The tool treated missing analyzer coverage as an empty inventory. $missingInventory"
+            }
+        } finally {
+            $env:TypedXamlMigrationSmokeSuppressResourceInventory = $previousInventorySetting
+        }
+        $null = Run-DotNet 'reject-migrate-resources' @('typed-xaml','migrate',$caseProject,'--resources','--scratch',$scratch) 2
+        if ((Read-SourceSnapshot) -cne $before -or (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1)) {
+            throw 'The resource report changed authored source or left temporary outputs.'
+        }
+        # Keep the stock inventory fixtures out of the migration and ejection cases below.
+        foreach ($inventoryFile in @(
+            (Join-Path $primary 'Inventory.xaml'),
+            (Join-Path $caseOwner.FullName 'InventoryUse.xaml'),
+            (Join-Path $companion 'InventoryUnresolved.xaml'),
+            (Join-Path $companion 'InventoryKeys.cs')
+        )) {
+            Remove-Item -LiteralPath $inventoryFile
+        }
+        $before = Read-SourceSnapshot
+        $caseReport = Run-DotNet 'analyze-multitarget-linked-path-case' @('typed-xaml','analyze',$caseProject,'--scratch',$scratch)
+        Assert-Findings $caseReport 2
+        if ($caseReport -notmatch '(?i)Editor\.xaml\(10,20\) \[net8\.0-windows, net8\.0-windows8\.0\] Convertible') {
+            throw 'The multi-target project did not group both spellings of its linked binding.'
+        }
         $null = Run-DotNet 'reject-no-wpf-project' @('typed-xaml','analyze',$plainProject,'--scratch',$scratch) 1
         foreach ($inputCase in @(
             @{ Name = 'reject-custom-project-hook'; Path = $customProject }
@@ -285,8 +473,11 @@ try {
     }
 
     $runtimeChecked = $false
+    $nativeAnalysisChecked = $false
+    $nativeMigrationChecked = $false
     $ejectionChecked = $false
     $libraryHash = $null
+    $legacyLibraryHash = $null
     if ($LibraryPackage) {
         $library = Get-Item -LiteralPath $LibraryPackage
         if ($library.Name -notmatch '^TypedXaml\.Wpf\.(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.nupkg$') {
@@ -299,6 +490,18 @@ try {
         $libraryHash = (Get-FileHash -LiteralPath $library.FullName).Hash
         if ((Get-FileHash -LiteralPath (Join-Path $libraryFeed $library.Name)).Hash -cne $libraryHash) {
             throw 'The local library feed does not contain the verified archive.'
+        }
+        if ($LegacyLibraryPackage) {
+            $legacyLibrary = Get-Item -LiteralPath $LegacyLibraryPackage
+            if ($legacyLibrary.Name -cnotmatch '^TypedXaml\.Wpf\.(?<version>[^/\\]+)\.nupkg$' -or $Matches.version -eq $libraryVersion) {
+                throw 'Use a different local TypedXaml.Wpf package archive that predates migration edit proof.'
+            }
+            $legacyVersion = $Matches.version
+            $legacyLibraryHash = (Get-FileHash -LiteralPath $legacyLibrary.FullName).Hash
+            Copy-Item -LiteralPath $legacyLibrary.FullName -Destination $libraryFeed
+            if ((Get-FileHash -LiteralPath (Join-Path $libraryFeed $legacyLibrary.Name)).Hash -cne $legacyLibraryHash) {
+                throw 'The local library feed does not contain the verified legacy archive.'
+            }
         }
         $escapedLibraryFeed = [Security.SecurityElement]::Escape($libraryFeed)
         $runtimeConfig = Join-Path $OutputRoot 'Runtime.NuGet.Config'
@@ -317,16 +520,42 @@ try {
 "@ | Set-Content -LiteralPath $runtimeConfig
         Copy-Item -LiteralPath $runtimeConfig -Destination (Join-Path $workspace 'NuGet.Config')
         $runtimeProjectText = [IO.File]::ReadAllText($primaryProject)
-        $runtimeProjectText = $runtimeProjectText.Replace('<UseWPF>true</UseWPF>', '<UseWPF>true</UseWPF><OutputType>Exe</OutputType>')
+        $runtimeProjectText = $runtimeProjectText.Replace('<UseWPF>true</UseWPF>', @'
+<UseWPF>true</UseWPF><OutputType>Exe</OutputType>
+    <EnableDefaultCompileItems Condition="'$(Configuration)' == 'Release'">false</EnableDefaultCompileItems>
+'@)
         $runtimeProjectText = $runtimeProjectText.Replace('</ItemGroup>', "<PackageReference Include='TypedXaml.Wpf' Version='$libraryVersion' PrivateAssets='all' /></ItemGroup>")
-        [IO.File]::WriteAllText($primaryProject, $runtimeProjectText)
+        $explicitCompileItems = @'
+  <ItemGroup Condition="'$(EnableDefaultCompileItems)' == 'false'">
+    <Compile Include="Editor.xaml.cs;Program.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Page Update="OptedOut.xaml" TypedXamlCompile="false" />
+  </ItemGroup>
+</Project>
+'@
+        [IO.File]::WriteAllText($primaryProject, $runtimeProjectText.Replace('</Project>', $explicitCompileItems))
+        $optedOut = Join-Path $primary 'OptedOut.xaml'
+        @'
+<UserControl x:Class="WpfMigrationSmoke.OptedOut"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:local="clr-namespace:WpfMigrationSmoke"
+             mc:Ignorable="tx" tx:Scope.DataType="local:EditorModel" Tag="Café">
+    <TextBlock Text="{Binding Name, Mode=OneWay}" />
+</UserControl>
+'@ | Set-Content -LiteralPath $optedOut
         # The analysis fixture deliberately includes a stock TwoWay binding to a read-only property.
         # Make this binding legal before instantiating the migrated view; the earlier assertion
         # verifies the migration left the authored binding untouched.
         $runtimeXaml = [IO.File]::ReadAllText($primaryXaml).Replace('{Binding ReadOnlyName}', '{Binding ReadOnlyName, Mode=OneWay}')
         $runtimeXaml = $runtimeXaml.Replace('<TextBlock Text="{tx:Bind Name, Mode=OneWay}"', '<TextBlock x:Name="NameDisplay" Text="{tx:Bind Name, Mode=OneWay}"')
+        $runtimeXaml = $runtimeXaml.Replace('<TextBox Text="{Binding Name, Mode=TwoWay}"', '<TextBox x:Name="EditableName" Text="{Binding Name, Mode=TwoWay}"')
         $runtimeXaml = $runtimeXaml.Replace('mc:Ignorable="d"', 'mc:Ignorable="d" mc:ProcessContent="d:StackPanel"')
         $extraControls = @(
+            '        <TextBlock x:Name="RemainingStock" Text="{Binding Name, Mode=OneWay}" />',
             '        <TextBlock x:Name="VisibilityMarker" Visibility="{tx:Visible IsBusy, Hidden=True}" />',
             '        <TextBlock x:Name="ExpressionMarker" Text=''{= Name + " checkout"}'' d:Text="Preview &amp; checkout" />',
             '        <d:TextBlock x:Name="DesignOnlyPreview" Text="Designer layout guide" />',
@@ -342,15 +571,17 @@ try {
             '        <TextBlock x:Name="FallbackMarker" Text="{tx:Bind Name, Mode=OneWay, FallbackValue=Unavailable}" />',
             '        <StackPanel x:Name="PolymorphicScope" x:DataType="local:BaseEditorModel">',
             '            <TextBlock x:Name="BaseDisplay" Text="{tx:Bind Display, Mode=OneWay}" />',
+            '            <TextBlock x:Name="StockDisplay" Text="{Binding Display, Mode=OneWay}" />',
             '        </StackPanel>'
         ) -join [Environment]::NewLine
         [IO.File]::WriteAllText($primaryXaml, $runtimeXaml.Replace('    </StackPanel>',
             $extraControls + [Environment]::NewLine + '    </StackPanel>'))
         $modelSource = Join-Path $primary 'Editor.xaml.cs'
         $modelText = [IO.File]::ReadAllText($modelSource).Replace(
-            'public partial class EditorModel', 'public sealed partial class EditorModel').Replace(
-            '    public string ReadOnlyName', '    [ObservableProperty] private bool isBusy;' + [Environment]::NewLine + '    public string ReadOnlyName')
+            '    public string ReadOnlyName => Name;', '    [ObservableProperty] private bool isBusy;' + [Environment]::NewLine + '    public string ReadOnlyName => Name;')
         $polymorphicModel = @"
+public partial class OptedOut : UserControl { }
+
 public class BaseEditorModel : ObservableObject
 {
     public string Display => "Base label";
@@ -373,14 +604,20 @@ using WpfMigrationSmoke;
 internal static class Program
 {
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         var editor = new Editor();
+        var stock = new OptedOut();
+        stock.InitializeComponent();
+        if (!Equals(stock.Tag, "Caf\u00e9"))
+            throw new InvalidOperationException("The stock WPF view lost its authored text.");
         if (editor.FindName("DesignOnlyPreview") is not null ||
             editor.FindName("ScopedDesignerChild") is not null ||
             editor.FindName("PromotedDesignerChild") is not null)
             throw new InvalidOperationException("The designer-only control leaked into the runtime view.");
         var first = (TextBlock)((StackPanel)editor.Content).Children[0];
+        var remaining = (TextBlock)editor.FindName("RemainingStock");
+        var editable = (TextBox)editor.FindName("EditableName");
         var visible = (TextBlock)editor.FindName("VisibilityMarker");
         var expression = (TextBlock)editor.FindName("ExpressionMarker");
         var defaultEditor = (TextBox)editor.FindName("DefaultEditor");
@@ -395,6 +632,16 @@ internal static class Program
         var model = (EditorModel)editor.DataContext;
         var defaultBinding = defaultEditor.GetBindingExpression(TextBox.TextProperty);
         var legacyBinding = oneWayEditor.GetBindingExpression(TextBox.TextProperty);
+        var migratedBinding = remaining.GetBindingExpression(TextBlock.TextProperty);
+        var editableBinding = editable.GetBindingExpression(TextBox.TextProperty);
+        var expectedPath = args is ["--remaining-typed"] ? "(0)" : "Name";
+        if (migratedBinding?.ParentBinding.Mode != BindingMode.OneWay ||
+            migratedBinding.ParentBinding.Path.Path != expectedPath)
+            throw new InvalidOperationException("Batch migration did not preserve the expected one-way binding behavior.");
+        if (editableBinding?.ParentBinding.Mode != BindingMode.TwoWay ||
+            editableBinding.ParentBinding.UpdateSourceTrigger != UpdateSourceTrigger.Default ||
+            editableBinding.ParentBinding.Path.Path != expectedPath)
+            throw new InvalidOperationException("Batch migration changed the editable binding path, mode or trigger.");
         if (defaultBinding?.ParentBinding.Mode != BindingMode.Default ||
             defaultBinding.ParentBinding.UpdateSourceTrigger != UpdateSourceTrigger.Explicit ||
             legacyBinding?.ParentBinding.Mode != BindingMode.OneWay)
@@ -404,16 +651,24 @@ internal static class Program
         model.Name = "Camera";
         model.IsBusy = true;
         Verify("Camera", Visibility.Visible);
+        editable.SetCurrentValue(TextBox.TextProperty, "Lens");
+        FlushBindings();
+        if (model.Name != "Camera" || remaining.Text != "Camera")
+            throw new InvalidOperationException("The editable binding wrote to the source before focus loss.");
+        editable.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+        Verify("Lens", Visibility.Visible);
+
         defaultEditor.SetCurrentValue(TextBox.TextProperty, "Projector");
         FlushBindings();
-        if (model.Name != "Camera") throw new InvalidOperationException("The explicit editor wrote before UpdateSource.");
+        if (model.Name != "Lens") throw new InvalidOperationException("The explicit editor wrote before UpdateSource.");
         if (namedMirror.Text != "Projector") throw new InvalidOperationException("ElementName did not follow the uncommitted text.");
-        if (directNames.Text != "Projector|Camera")
+        if (directNames.Text != "Projector|Lens")
             throw new InvalidOperationException("The named-control expression did not follow the first editor independently.");
         defaultBinding.UpdateSource();
         Verify("Projector", Visibility.Visible);
 
         oneWayEditor.SetCurrentValue(TextBox.TextProperty, "Ignored");
+        remaining.SetCurrentValue(TextBlock.TextProperty, "Ignored");
         FlushBindings();
         if (model.Name != "Projector") throw new InvalidOperationException("The OneWay editor wrote to the source.");
         if (directNames.Text != "Projector|Ignored")
@@ -426,13 +681,16 @@ internal static class Program
         FlushBindings();
         if (fallback.Text != "Unavailable") throw new InvalidOperationException("The binding fallback did not survive ejection.");
         if (baseDisplay.Text != "Base label") throw new InvalidOperationException("The stock export changed which CLR property is read.");
+        var stockDisplay = (TextBlock)editor.FindName("StockDisplay");
+        if (stockDisplay.Text != "Derived label") throw new InvalidOperationException("Migration changed which CLR property the stock binding reads.");
         Console.WriteLine("WPF binding, visibility, and expression updated through MVVM Toolkit.");
         return 0;
 
         void Verify(string expected, Visibility visibility)
         {
             FlushBindings();
-            if (first.Text != expected || expression.Text != expected + " checkout" || visible.Visibility != visibility ||
+            if (model.Name != expected || editable.Text != expected || first.Text != expected || remaining.Text != expected ||
+                expression.Text != expected + " checkout" || visible.Visibility != visibility ||
                 defaultEditor.Text != expected || oneWayEditor.Text != expected || fallback.Text != expected ||
                 namedMirror.Text != expected || selfMarker.Text != "SelfMarker" ||
                 directNames.Text != expected + "|" + expected)
@@ -452,6 +710,122 @@ internal static class Program
             $runtime = Run-DotNet 'run-migrated' @($runtimeDll)
             if ($runtime -notmatch 'WPF binding, visibility, and expression updated through MVVM Toolkit') { throw $runtime }
             $beforeEjection = Read-SourceSnapshot
+            $nativeReport = Run-DotNet 'analyze-migrated-native' @('typed-xaml','analyze',$primaryProject,'--scratch',$scratch)
+            foreach ($name in 'RemainingStock','EditableName') {
+                $site = Select-String -LiteralPath $primaryXaml -SimpleMatch ('x:Name="' + $name + '"')
+                $finding = '(?m)^' + [regex]::Escape($primaryXaml) + '\(' + $site.LineNumber + ',\d+\).*Convertible . Name:'
+                if ($nativeReport -notmatch $finding) { throw "Missing convertible site $name. $nativeReport" }
+            }
+            if ($nativeReport -notmatch '3 XAML file\(s\)' -or
+                $nativeReport -notmatch 'OptedOut\.xaml\(8,\d+\).*Convertible . Name:' -or
+                [regex]::Matches($nativeReport, '(?m)^.+ Convertible . Name:').Count -ne 3 -or
+                (Read-SourceSnapshot) -cne $beforeEjection) {
+                throw "Analysis of a partially migrated Native project did not report its authored stock binding. $nativeReport"
+            }
+            $nativeAnalysisChecked = $true
+            $nativeArgs = @('typed-xaml','migrate',$primaryProject,'--scratch',$scratch)
+            $stockDisplaySite = Select-String -LiteralPath $primaryXaml -SimpleMatch 'x:Name="StockDisplay"'
+            $displayLocation = '(?m)^' + [regex]::Escape($primaryXaml) + '\(' + $stockDisplaySite.LineNumber + ',\d+\)'
+            if ($nativeReport -notmatch ($displayLocation + '.*Valid . Display:')) {
+                throw "Analysis did not retain the polymorphic display as a stock binding. $nativeReport"
+            }
+
+            if ($legacyLibraryHash) {
+                $projectText = [IO.File]::ReadAllText($primaryProject)
+                $legacyProject = $projectText.Replace("Version='$libraryVersion' PrivateAssets='all'", "Version='$legacyVersion' PrivateAssets='all'")
+                if ($legacyProject -ceq $projectText) { throw 'Could not select the legacy analyzer for the migration fixture.' }
+                [IO.File]::WriteAllText($primaryProject, $legacyProject)
+                try {
+                    $legacyBefore = Read-SourceSnapshot
+                    $legacyPreview = Run-DotNet 'migrate-legacy-native-preview' $nativeArgs
+                    $legacyApply = Run-DotNet 'migrate-legacy-native-apply' ($nativeArgs + '--apply')
+                    $legacyFinding = $displayLocation + '.*Unverified .*Upgrade it to preview or apply this conversion'
+                    if ($legacyPreview -notmatch $legacyFinding -or $legacyApply -notmatch $legacyFinding -or
+                        $legacyPreview -notmatch 'Would convert 0 binding\(s\) in 0 XAML file\(s\)' -or
+                        $legacyApply -notmatch 'Converted 0 binding\(s\) in 0 XAML file\(s\)' -or
+                        (Read-SourceSnapshot) -cne $legacyBefore) {
+                        throw "Migration used unproven edits from the legacy package. $legacyPreview $legacyApply"
+                    }
+                } finally {
+                    [IO.File]::WriteAllText($primaryProject, $projectText)
+                }
+                $beforeEjection = Read-SourceSnapshot
+            }
+
+            $nativePreview = Run-DotNet 'migrate-native-preview' $nativeArgs
+            if ($nativePreview -notmatch 'Would convert 2 binding\(s\) in 1 XAML file\(s\)' -or
+                $nativePreview -notmatch 'Skipping OptedOut\.xaml because it is not compiled by Native' -or
+                (Read-SourceSnapshot) -cne $beforeEjection) {
+                throw "Native preview did not select exactly the two owned sites. $nativePreview"
+            }
+
+            $nativeRollbackTargets = Join-Path $primary 'Directory.Build.targets'
+            @'
+<Project>
+  <Target Name="RefuseMigratedNativeView" BeforeTargets="PrepareForBuild">
+    <XmlPeek XmlInputPath="$(MSBuildProjectDirectory)/Editor.xaml"
+             Query="//*[@*[local-name()='Name' and namespace-uri()='http://schemas.microsoft.com/winfx/2006/xaml']='RemainingStock']/@Text">
+      <Output TaskParameter="Result" ItemName="_RemainingStockBinding" />
+    </XmlPeek>
+    <Error Condition="'@(_RemainingStockBinding)' == '{tx:Bind Name, Mode=OneWay}'"
+           Text="Intentional Native migration verification failure." />
+  </Target>
+</Project>
+'@ | Set-Content -LiteralPath $nativeRollbackTargets
+            $rollbackSnapshot = Read-SourceSnapshot
+            $rollback = Run-DotNet 'migrate-native-rollback' ($nativeArgs + '--apply') 1
+            if ($rollback -notmatch 'Intentional Native migration verification failure' -or
+                (Read-SourceSnapshot) -cne $rollbackSnapshot) {
+                throw "A failed Native rebuild did not restore the authored files. $rollback"
+            }
+            Remove-Item -LiteralPath $nativeRollbackTargets
+
+            $expectedNativeXaml = [IO.File]::ReadAllText($primaryXaml).Replace(
+                'x:Name="RemainingStock" Text="{Binding Name, Mode=OneWay}"',
+                'x:Name="RemainingStock" Text="{tx:Bind Name, Mode=OneWay}"').Replace(
+                'x:Name="EditableName" Text="{Binding Name, Mode=TwoWay}"',
+                'x:Name="EditableName" Text="{tx:Bind Name, Mode=TwoWay}"')
+            $unchanged = @(Get-ChildItem -LiteralPath $workspace -Recurse -File |
+                Where-Object FullName -ne $primaryXaml | Get-FileHash | Sort-Object Path)
+            $nativeApply = Run-DotNet 'migrate-native-apply' ($nativeArgs + '--apply')
+            if ($nativeApply -notmatch 'Converted 2 binding\(s\) in 1 XAML file\(s\)' -or
+                [IO.File]::ReadAllText($primaryXaml) -cne $expectedNativeXaml -or
+                (Compare-Object $unchanged @(Get-ChildItem -LiteralPath $workspace -Recurse -File |
+                    Where-Object FullName -ne $primaryXaml | Get-FileHash | Sort-Object Path) -Property Path,Hash)) {
+                throw "Native apply modified files or bindings outside the verified plan. $nativeApply"
+            }
+            $null = Run-DotNet 'build-native-applied' @('build',$primaryProject,'-c','Release','--artifacts-path',$runtimeArtifacts,
+                '--disable-build-servers','-m:1','-nr:false','-p:UseSharedCompilation=false',"-p:RestoreConfigFile=$runtimeConfig")
+            $nativeRuntime = Run-DotNet 'run-native-applied' @($runtimeDll,'--remaining-typed')
+            if ($nativeRuntime -notmatch 'WPF binding, visibility, and expression updated through MVVM Toolkit') { throw $nativeRuntime }
+            $beforeEjection = Read-SourceSnapshot
+            $nativeRepeat = Run-DotNet 'migrate-native-idempotent' ($nativeArgs + '--apply')
+            if ($nativeRepeat -notmatch 'Converted 0 binding\(s\) in 0 XAML file\(s\)' -or (Read-SourceSnapshot) -cne $beforeEjection) {
+                throw "Repeating Native migration changed the source snapshot. $nativeRepeat"
+            }
+            Test-NativeMigrationOwners $libraryVersion
+            $link = '<Page Include="../Primary/Editor.xaml" Link="Editor.xaml" />'
+            $releaseLink = '<Page Include="../Primary/Editor.xaml" Link="Editor.xaml" Condition="''$(Configuration)'' == ''Release''" />'
+            $hiddenXml = [IO.File]::ReadAllText($hiddenProject)
+            $hiddenXml = $hiddenXml.Replace('<Project Sdk=', '<Project InitialTargets="DoNotBuildSibling" Sdk=').Replace(
+                '</Project>', '<Target Name="DoNotBuildSibling"><Error Text="Unexpected sibling build during ejection." /></Target></Project>')
+            if (!$hiddenXml.Contains($link)) { throw 'The sibling fixture has no shared page.' }
+            [IO.File]::WriteAllText($hiddenProject, $hiddenXml.Replace($link, $releaseLink))
+            $beforeSharedEjection = Read-SourceSnapshot
+            $sharedEjection = Run-DotNet 'reject-eject-shared-sibling' @('typed-xaml','eject',$primaryProject,'--apply','--scratch',$scratch) 1
+            if ($sharedEjection -notmatch 'Editor\.xaml' -or $sharedEjection -notmatch 'Hidden\.vbproj' -or
+                (Read-SourceSnapshot) -cne $beforeSharedEjection) {
+                throw "Ejection did not preserve the page linked by the other solution project. $sharedEjection"
+            }
+            # Remove the fixture link so the remaining cases can eject the now-private page.
+            [IO.File]::WriteAllText($hiddenProject, $hiddenXml.Replace($link, ''))
+            # Legacy WPF pages can use a code page without any Typed XAML processing.
+            [Text.Encoding]::RegisterProvider([Text.CodePagesEncodingProvider]::Instance)
+            $stockMarkup = '<?xml version="1.0" encoding="windows-1252"?>' + [Environment]::NewLine + [IO.File]::ReadAllText($optedOut)
+            [IO.File]::WriteAllText($optedOut, $stockMarkup, [Text.Encoding]::GetEncoding(1252))
+            $stockMarkupHash = (Get-FileHash -LiteralPath $optedOut).Hash
+            $beforeEjection = Read-SourceSnapshot
+            $nativeMigrationChecked = $true
             $preview = Run-DotNet 'eject-preview' @('typed-xaml','eject',$primaryProject,'--scratch',$scratch)
             if ($preview -notmatch 'Add TypedXaml\.Ejected\.' -or $preview -notmatch 'Update Editor\.xaml' -or
                 $preview -notmatch 'Use eject --apply' -or (Read-SourceSnapshot) -cne $beforeEjection) {
@@ -474,11 +848,61 @@ internal static class Program
             }
             Remove-Item -LiteralPath $blockingTargets
 
+            $lateCompile = Join-Path $workspace 'LateCompile'
+            $null = New-Item -ItemType Directory -Path $lateCompile
+            Get-ChildItem -LiteralPath $primary -File | Copy-Item -Destination $lateCompile
+            $lateProject = Join-Path $lateCompile 'WpfMigrationSmoke.csproj'
+            $optional = Join-Path $lateCompile 'Optional/Views'
+            $null = New-Item -ItemType Directory -Path $optional -Force
+            $optionalPage = Join-Path $optional 'OptionalCard.xaml'
+            @'
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:WpfMigrationSmoke">
+    <DataTemplate x:Key="OptionalCard" x:DataType="local:OptionalCardModel">
+        <TextBlock Text='{= Name + " card"}' />
+    </DataTemplate>
+</ResourceDictionary>
+'@ | Set-Content -LiteralPath $optionalPage
+            @'
+using System.ComponentModel;
+
+namespace WpfMigrationSmoke;
+
+public sealed class OptionalCardModel : INotifyPropertyChanged
+{
+    public string Name => "Optional";
+    public event PropertyChangedEventHandler PropertyChanged { add { } remove { } }
+}
+'@ | Set-Content -LiteralPath (Join-Path $lateCompile 'Optional/OptionalCardModel.cs')
+            @'
+<Project>
+  <ItemGroup Condition="'$(TypedXamlSmokeIncludeOptionalView)' != 'true'">
+    <Page Remove="Optional\**\*.xaml" />
+    <Compile Remove="Optional\**\*.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(EnableDefaultCompileItems)' == 'false'">
+    <Compile Include="TypedXaml.Ejected.*.cs">
+      <Link>ImportedAdapters/%(Filename)%(Extension)</Link>
+    </Compile>
+  </ItemGroup>
+  <ItemGroup Condition="'$(EnableDefaultCompileItems)' == 'false' and '$(TypedXamlSmokeIncludeOptionalView)' == 'true'">
+    <Compile Include="Optional\OptionalCardModel.cs" />
+    <Compile Include="Optional\**\TypedXaml.Ejected.*.cs">
+      <Link>ImportedAdapters/%(Filename)%(Extension)</Link>
+    </Compile>
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath (Join-Path $lateCompile 'Directory.Build.targets')
+
             $ejected = Run-DotNet 'eject-apply' @('typed-xaml','eject',$primaryProject,'--apply','--scratch',$scratch)
             if ($ejected -notmatch 'Ejected the project and verified its package-free WPF build' -or
                 [IO.File]::ReadAllText($primaryProject) -match 'PackageReference\s+Include=.TypedXaml\.Wpf' -or
                 [IO.File]::ReadAllText($primaryXaml) -match '\{(?:tx|wx):|\{=') {
                 throw "The applied project still requires typed authoring. $ejected"
+            }
+            if ((Get-FileHash -LiteralPath $optedOut).Hash -cne $stockMarkupHash) {
+                throw 'Ejection changed the bytes of the opted-out Windows-1252 page.'
             }
             [xml]$ejectedMarkup = [IO.File]::ReadAllText($primaryXaml)
             if ($ejectedMarkup.DocumentElement.GetAttribute('DataContext', 'http://schemas.microsoft.com/expression/blend/2008') -cnotmatch 'DesignInstance Type=local:EditorModel') {
@@ -513,6 +937,7 @@ internal static class Program
                 if ($name) { $stockBindings[$name] = $element.GetAttribute('Text') }
             }
             if ($stockBindings.NameDisplay -cne '{Binding Path=Name, Mode=OneWay}' -or
+                $stockBindings.EditableName -cne '{Binding Path=Name, Mode=TwoWay}' -or
                 $stockBindings.DefaultEditor -cne '{Binding Path=Name, Mode=Default, UpdateSourceTrigger=Explicit}' -or
                 $stockBindings.OneWayEditor -cne '{Binding Path=Name, Mode=OneWay}' -or
                 $stockBindings.NamedMirror -cne '{Binding Path=Text, Mode=OneWay, ElementName=DefaultEditor}' -or
@@ -528,6 +953,18 @@ internal static class Program
             if (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1) {
                 throw 'Ejection left compiler outputs in its scratch directory.'
             }
+            $generated = @(Get-ChildItem -LiteralPath $primary -File -Filter 'TypedXaml.Ejected.*.cs')
+            if ($generated.Count -eq 0) { throw 'Ejection did not leave the expected generated C# adapters.' }
+            foreach ($configuration in 'Debug','Release') {
+                $projectInfo = Run-DotNet "ejected-compile-items-$configuration" @(
+                    'msbuild',$primaryProject,'-nologo','-nr:false',"-p:Configuration=$configuration",'-getItem:Compile')
+                $compileItems = ($projectInfo | ConvertFrom-Json).Items.Compile
+                foreach ($source in $generated) {
+                    if (@($compileItems | Where-Object FullPath -EQ $source.FullName).Count -ne 1) {
+                        throw "Expected one Compile item for $($source.Name) in $configuration."
+                    }
+                }
+            }
             $stockArtifacts = Join-Path $OutputRoot 'ejected-app-build'
             $null = Run-DotNet 'build-ejected' @('build',$primaryProject,'-c','Release','--artifacts-path',$stockArtifacts,
                 '--disable-build-servers','-m:1','-nr:false','-p:UseSharedCompilation=false')
@@ -538,6 +975,58 @@ internal static class Program
             }
             $stockRuntime = Run-DotNet 'run-ejected' @((Join-Path $stockBin 'WpfMigrationSmoke.dll'))
             if ($stockRuntime -notmatch 'WPF binding, visibility, and expression updated through MVVM Toolkit') { throw $stockRuntime }
+            $previousOptionalView = $env:TypedXamlSmokeIncludeOptionalView
+            try {
+                $env:TypedXamlSmokeIncludeOptionalView = 'true'
+                $lateOutput = Run-DotNet 'eject-late-compile-import' @('typed-xaml','eject',$lateProject,'--apply','--scratch',$scratch)
+            } finally {
+                $env:TypedXamlSmokeIncludeOptionalView = $previousOptionalView
+            }
+            if ($lateOutput -notmatch 'Ejected the project and verified its package-free WPF build' -or
+                (Get-Content -LiteralPath $lateProject -Raw) -match 'PackageReference\s+Include=.TypedXaml\.Wpf|<Compile Include="[^"]*TypedXaml\.Ejected\.') {
+                throw "Ejection kept the package or added a redundant Compile item to a project with a late import. $lateOutput"
+            }
+            $lateSources = @(Get-ChildItem -LiteralPath $lateCompile -File -Filter 'TypedXaml.Ejected.*.cs')
+            $optionalSources = @(Get-ChildItem -LiteralPath $optional -File -Filter 'TypedXaml.Ejected.*.cs')
+            if ($lateSources.Count -eq 0 -or $optionalSources.Count -ne 1 -or
+                [IO.File]::ReadAllText($optionalPage) -notmatch ':__WXSG_Binding_.*MultiExtension') {
+                throw 'Ejection did not put the optional dictionary adapter beside its owning XAML.'
+            }
+
+            foreach ($includeOptional in 'true','false') {
+                $optionalSettings = @('-p:Configuration=Release', "-p:TypedXamlSmokeIncludeOptionalView=$includeOptional")
+                $lateInfo = Run-DotNet "ejected-late-items-$includeOptional" (@(
+                    'msbuild',$lateProject,'-nologo','-nr:false','-getItem:Page,Compile') + $optionalSettings)
+                $items = ($lateInfo | ConvertFrom-Json).Items
+                $expectedOptionalCount = [int]($includeOptional -eq 'true')
+                $optionalCompiles = @($items.Compile | Where-Object FullPath -EQ $optionalSources[0].FullName)
+                if (@($items.Page | Where-Object FullPath -EQ $optionalPage).Count -ne $expectedOptionalCount -or
+                    $optionalCompiles.Count -ne $expectedOptionalCount) {
+                    throw "The optional page and adapter have different ownership with TypedXamlSmokeIncludeOptionalView=$includeOptional."
+                }
+                $presentAdapters = @($items.Compile | Where-Object { $_.Filename -like 'TypedXaml.Ejected.*' })
+                if ($presentAdapters.Count -ne ($lateSources.Count + $expectedOptionalCount)) {
+                    throw "Ejection compiled unexpected adapters with TypedXamlSmokeIncludeOptionalView=$includeOptional."
+                }
+                $expectedAdapters = $lateSources
+                if ($expectedOptionalCount) { $expectedAdapters += $optionalSources }
+                foreach ($source in $expectedAdapters) {
+                    $owned = @($presentAdapters | Where-Object FullPath -EQ $source.FullName)
+                    if ($owned.Count -ne 1 -or $owned[0].Link -cne "ImportedAdapters/$($source.Name)") {
+                        throw "Ejection did not preserve the existing Compile item and metadata for $($source.Name)."
+                    }
+                }
+
+                $optionalArtifacts = Join-Path $OutputRoot "ejected-optional-view-$includeOptional"
+                $null = Run-DotNet "build-ejected-optional-$includeOptional" (@(
+                    'build',$lateProject,'--artifacts-path',$optionalArtifacts,'--disable-build-servers',
+                    '-m:1','-nr:false','-p:UseSharedCompilation=false') + $optionalSettings)
+                $optionalAssets = Get-Content -LiteralPath (Join-Path $optionalArtifacts 'obj/WpfMigrationSmoke/project.assets.json') -Raw |
+                    ConvertFrom-Json
+                if ($optionalAssets.libraries.PSObject.Properties.Name -match '^TypedXaml\.Wpf/') {
+                    throw "The ejected optional build restored TypedXaml.Wpf with TypedXamlSmokeIncludeOptionalView=$includeOptional."
+                }
+            }
             $ejectionChecked = $true
         } finally { Pop-Location }
         if ((Get-FileHash -LiteralPath $library.FullName).Hash -cne $libraryHash) {
@@ -548,9 +1037,15 @@ internal static class Program
 
     $result = [pscustomobject]@{ Passed = $true; PackageVersion = $PackageVersion; PackageSHA256 = $hash
         ToolPackage = $archive; LibraryPackageSHA256 = $libraryHash
-        ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
+        ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; ResourceInventoryReport = $true; NativeProjectAnalysis = $nativeAnalysisChecked
+        NativeProjectMigration = $nativeMigrationChecked; EjectionSharedSiblingProtected = $nativeMigrationChecked
+        PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; GeneratedCompileItemsVerified = $ejectionChecked; ImportedCompileMetadataPreserved = $ejectionChecked; EjectionOptionalPageMembershipVerified = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
     if ($consumerDotNet) {
         $result | Add-Member -NotePropertyName ConsumerDotNet -NotePropertyValue $consumerDotNet
+    }
+    if ($legacyLibraryHash) {
+        $result | Add-Member -NotePropertyName LegacyLibraryPackageSHA256 -NotePropertyValue $legacyLibraryHash
+        $result | Add-Member -NotePropertyName LegacyNativePlansLeftUnchanged -NotePropertyValue $true
     }
     $result | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
 } finally {

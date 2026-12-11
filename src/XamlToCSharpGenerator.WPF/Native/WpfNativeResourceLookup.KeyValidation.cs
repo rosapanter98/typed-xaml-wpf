@@ -16,8 +16,8 @@ internal sealed partial class WpfNativeResourceLookup
 
     private sealed class ResourceKeyAudit(WpfNativeResourceLookup lookup, CancellationToken cancellationToken)
     {
-        private static readonly Dictionary<string, KeyDeclaration> EmptyKeys = new(StringComparer.Ordinal);
-        private readonly Dictionary<DictionaryScope, Dictionary<string, KeyDeclaration>> completed = new();
+        private static readonly Dictionary<string, DictionaryKey> EmptyKeys = new(StringComparer.Ordinal);
+        private readonly Dictionary<DictionaryScope, Dictionary<string, DictionaryKey>> completed = new();
         private readonly HashSet<DictionaryScope> active = new();
         private readonly HashSet<DiagnosticInfo> reported = new();
 
@@ -69,7 +69,7 @@ internal sealed partial class WpfNativeResourceLookup
             if (entries.Length > 1) ReadLocalKeys(document, null, entries);
         }
 
-        private Dictionary<string, KeyDeclaration> ReadDictionary(DictionaryScope scope, out bool encounteredCycle)
+        private Dictionary<string, DictionaryKey> ReadDictionary(DictionaryScope scope, out bool encounteredCycle)
         {
             cancellationToken.ThrowIfCancellationRequested();
             encounteredCycle = false;
@@ -84,32 +84,41 @@ internal sealed partial class WpfNativeResourceLookup
             }
             try
             {
-                Dictionary<string, KeyDeclaration> keys;
+                var inherited = EmptyKeys;
                 if (source is not null)
                 {
-                    // Source supplies the dictionary, so don't infer a result for a
-                    // wrapper that contains authored entries as well.
-                    keys = scope.Node.ChildObjects.IsEmpty &&
-                        lookup.TryResolveDictionary(scope.Document, scope.AssemblyName, source, out var target, out var targetAssembly)
-                        ? ReadDictionary(new DictionaryScope(target, target.RootObject, targetAssembly), out encounteredCycle)
-                        : EmptyKeys;
+                    // A Source wrapper cannot also supply primary entries.
+                    if (!scope.Node.ChildObjects.IsEmpty ||
+                        !lookup.TryResolveDictionary(scope.Document, scope.AssemblyName, source, out var target, out var targetAssembly) ||
+                        !IsPlainDictionary(target, target.RootObject))
+                        return EmptyKeys;
+                    inherited = ReadDictionary(new DictionaryScope(target, target.RootObject, targetAssembly), out encounteredCycle);
                 }
-                else
+
+                var keys = inherited;
+                if (source is null || !merged.IsEmpty)
                 {
-                    keys = new Dictionary<string, KeyDeclaration>(StringComparer.Ordinal);
-                    // Later merged dictionaries take precedence over earlier ones.
+                    keys = new Dictionary<string, DictionaryKey>(StringComparer.Ordinal);
+                    // Appended merges follow the sourced merges, but the sourced primary remains local.
+                    foreach (var key in inherited)
+                        if (!key.Value.IsPrimary) keys.Add(key.Key, key.Value);
                     foreach (var child in merged)
                     {
                         var childKeys = ReadDictionary(new DictionaryScope(scope.Document, child, scope.AssemblyName), out var childCycle);
                         encounteredCycle |= childCycle;
                         OverlayKeys(scope, child, keys, childKeys);
                     }
-                    // WPF checks the dictionary's local entries before any merges.
-                    foreach (var local in ReadLocalKeys(scope.Document, scope.AssemblyName, scope.Node.ChildObjects))
+
+                    var primary = source is null ? ReadLocalKeys(scope.Document, scope.AssemblyName, scope.Node.ChildObjects) :
+                        inherited.Where(key => key.Value.IsPrimary)
+                            .Select(key => new KeyValuePair<string, KeyDeclaration>(key.Key, key.Value.Declaration));
+                    foreach (var local in primary)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         if (keys.TryGetValue(local.Key, out var shadowed))
-                            ReportShadow(scope, local.Value.Entry, local.Key, local.Value, shadowed, localOverride: true);
-                        keys[local.Key] = local.Value;
+                            ReportShadow(scope, source is null ? local.Value.Entry : scope.Node, local.Key,
+                                local.Value, shadowed.Declaration, localOverride: true);
+                        keys[local.Key] = new DictionaryKey(local.Value, IsPrimary: true);
                     }
                 }
                 // A cached graph summary must be independent of its caller's active
@@ -130,10 +139,8 @@ internal sealed partial class WpfNativeResourceLookup
             foreach (var entry in entries)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (entry.Condition is not null || entry.Key is not { } key) continue;
-                if (key.StartsWith("{}", StringComparison.Ordinal))
-                    key = key.Substring(2);
-                else if (key.StartsWith("{", StringComparison.Ordinal))
+                if (entry.Condition is not null || entry.Key is not { } raw ||
+                    lookup.ReadStringKey(raw, entry.XmlNamespaces, assemblyName).Text is not { } key)
                     continue;
 
                 var declaration = new KeyDeclaration(document, entry, assemblyName);
@@ -149,15 +156,15 @@ internal sealed partial class WpfNativeResourceLookup
             return keys;
         }
 
-        private void OverlayKeys(DictionaryScope scope, XamlObjectNode merge, Dictionary<string, KeyDeclaration> accumulated,
-            Dictionary<string, KeyDeclaration> incoming)
+        private void OverlayKeys(DictionaryScope scope, XamlObjectNode merge, Dictionary<string, DictionaryKey> accumulated,
+            Dictionary<string, DictionaryKey> incoming)
         {
             foreach (var entry in incoming)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (accumulated.TryGetValue(entry.Key, out var previous))
-                    ReportShadow(scope, merge, entry.Key, entry.Value, previous, localOverride: false);
-                accumulated[entry.Key] = entry.Value;
+                    ReportShadow(scope, merge, entry.Key, entry.Value.Declaration, previous.Declaration, localOverride: false);
+                accumulated[entry.Key] = new DictionaryKey(entry.Value.Declaration, IsPrimary: false);
             }
         }
 
@@ -194,5 +201,6 @@ internal sealed partial class WpfNativeResourceLookup
 
         private readonly record struct DictionaryScope(XamlDocumentModel Document, XamlObjectNode Node, string? AssemblyName);
         private readonly record struct KeyDeclaration(XamlDocumentModel Document, XamlObjectNode Entry, string? AssemblyName);
+        private readonly record struct DictionaryKey(KeyDeclaration Declaration, bool IsPrimary);
     }
 }

@@ -6,8 +6,13 @@ namespace TypedXaml.Wpf.Tool;
 
 internal static partial class Program
 {
-    private sealed record EjectionPage(string OriginalPath, string PreparedPath, NativeXamlSourceMap Provenance);
-    private sealed record EjectionExport(string Framework, IReadOnlyList<EjectionPage> Pages, IReadOnlyList<string> Sources);
+    private sealed record EjectionPage(string OriginalPath, string PreparedPath, string ItemKind,
+        NativeXamlSourceMap Provenance, string? GeneratedSource)
+    {
+        public string? AdapterPath => GeneratedSource is null ? null :
+            Path.Combine(Path.GetDirectoryName(OriginalPath)!, "TypedXaml.Ejected." + Path.GetFileName(GeneratedSource));
+    }
+    private sealed record EjectionExport(string Framework, IReadOnlyList<EjectionPage> Pages);
 
     private static IReadOnlyList<EjectionExport> ReadEjectionExports(string directory, string buildRoot, string project)
     {
@@ -57,6 +62,7 @@ internal static partial class Program
 
             var originals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var pages = new List<EjectionPage>();
+            var sources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (XmlElement page in outputs.SelectNodes("Page")!)
             {
                 var original = ReadEjectionPath(page.GetAttribute("OriginalPath"));
@@ -71,17 +77,23 @@ internal static partial class Program
                 if (!NativeXamlSourceMap.TryParse(page.GetAttribute("SourceMap"), out var provenance) ||
                     provenance is null || !SameFullPath(provenance.OriginalPath, original))
                     throw new InvalidDataException($"The Native publication has no matching XAML source map for {original}.");
-                pages.Add(new EjectionPage(original, prepared, provenance));
+                // Native writes a page's optional adapter immediately after the Page record.
+                // Publication preserves that order even when moving both files into the content store.
+                string? generated = null;
+                if (page.SelectSingleNode("following-sibling::*[1]") is XmlElement { Name: "Source" } source)
+                {
+                    generated = NativePublicationStore.Confined(store.ContentRoot, ReadEjectionPath(source.GetAttribute("Path")));
+                    if (source.HasAttribute("Kind") || !generated.EndsWith(".native-bindings.g.cs", StringComparison.OrdinalIgnoreCase) ||
+                        !sources.Add(generated))
+                        throw new InvalidDataException($"Invalid or duplicate Native adapter for {original} [{framework}].");
+                }
+                pages.Add(new EjectionPage(original, prepared, page.GetAttribute("SourceItemGroup"), provenance, generated));
             }
 
-            var sources = outputs.SelectNodes("Source")!.Cast<XmlElement>()
-                .Select(source => NativePublicationStore.Confined(store.ContentRoot, ReadEjectionPath(source.GetAttribute("Path"))))
-                .ToArray();
-            if (pages.Count != pageCount || sources.Length != sourceCount ||
-                sources.Any(source => !source.EndsWith(".native-bindings.g.cs", StringComparison.OrdinalIgnoreCase)))
+            if (pages.Count != pageCount || sources.Count != sourceCount || sources.Count != outputs.SelectNodes("Source")!.Count)
                 throw new InvalidDataException($"The Native publication does not match the ejection receipt [{framework}].");
 
-            exports.Add(new EjectionExport(framework, pages, sources));
+            exports.Add(new EjectionExport(framework, pages));
         }
 
         return exports.OrderBy(export => export.Framework, StringComparer.Ordinal).ToArray();

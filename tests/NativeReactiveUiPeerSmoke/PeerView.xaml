@@ -4,11 +4,16 @@
              xmlns:tx="urn:typed-xaml"
              xmlns:local="clr-namespace:NativeReactiveUiPeerSmoke"
              x:DataType="local:PeerModel">
+  <UserControl.Resources>
+    <ResourceDictionary Source="Theme.xaml" />
+  </UserControl.Resources>
   <StackPanel>
+    <TextBlock x:Name="MetadataLabel" Text="{tx:Bind MetadataLabel, Mode=OneWay}" Tag="{tx:Bind AccentKey, Mode=OneTime}" />
     <local:ProbeLabel x:Name="TitleLabel" Text="{tx:Bind Title, Mode=OneWay}" />
-    <Button x:Name="SaveButton" Content="Save" Command="{tx:Bind SaveCommand, Mode=OneWay}" />
+    <Button xmlns:app="urn:peer-smoke" x:Name="SaveButton" Content="Save"
+            Background="{StaticResource {x:Static app:ThemeKeys.Accent}}" Command="{tx:Bind SaveCommand, Mode=OneWay}" />
     <Button x:Name="SetQuantityButton" Content="Set quantity" Command="{tx:Bind SetQuantityCommand, Mode=OneWay}"
-            CommandParameter="{tx:Bind RequestedQuantity, Mode=OneWay}" />
+            Foreground="{tx:Resource Accent}" CommandParameter="{tx:Bind RequestedQuantity, Mode=OneWay}" />
     <Button x:Name="SetDefaultQuantityButton" Content="Set default quantity" Command="{tx:Bind SetQuantityCommand, Mode=OneWay}"
             CommandParameter="{x:Null}" />
     <StackPanel DataContext="{Binding Toolkit}" x:DataType="local:ToolkitModel">

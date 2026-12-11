@@ -285,7 +285,12 @@ try{
     if($stock.Generated.PhysicalLines -ne $mapped.Generated.PhysicalLines){throw 'Mapping changed generated C# physical line count.'};    Assert-Same $stock.Generated.Code $mapped.Generated.Code 'Mapping changed generated C# code.';Assert-Same $stock.Baml $mapped.Baml 'Mapping changed compiled BAML.';Assert-Same $stock.Pages $mapped.Pages 'Mapping changed prepared Page identity.'
     $phase.Checks=[pscustomobject]@{CodeExact=$true;BamlExact=$true;PreparedIdentityExact=$true;RawAuthoredPdbChecksum=$mapped.Checksum};$phase.Passed=$true;$result.FixtureBamlCompiled=$true;Save-Receipt
     $reuse=Build-Route '03-unchanged' $true;$phase=Add-Phase '03-unchanged' $reuse;Assert-Success $reuse $true 'reuse';Assert-Same $mapped.Generated.Files $reuse.Generated.Files 'Unchanged mapping rewrote SDK-generated source bytes or timestamps.';$phase.Passed=$true;Save-Receipt
+    $authoredBeforeTimeout=(Get-FileHash -LiteralPath $view).Hash
     $timedOut=Build-Route '03a-timeout' $true -SkipAuthoredChecksum $true -TimeoutCompiler $timeoutCompiler
+    $authoredAfterTimeout=(Get-FileHash -LiteralPath $view).Hash
+    if($authoredAfterTimeout -ceq $authoredBeforeTimeout -or [IO.File]::ReadAllText($view) -cne $validXaml.Replace('design anchor','design update')){
+        throw 'The mapping helper did not save the expected design-only edit after taking its authored snapshot.'
+    }
     $phase=Add-Phase '03a-timeout' $timedOut
     $warnings=@($timedOut.Events.Diagnostics|Where-Object Code -eq 'TX0311')
     if($timedOut.Build.ExitCode -ne 0 -or @($timedOut.Events.Diagnostics|Where-Object Severity -eq 'Error').Count -ne 0 -or
@@ -306,18 +311,20 @@ try{
     Assert-Same $stock.Baml $timedOut.Baml 'A mapping timeout changed compiled BAML.'
     Assert-Same $reuse.Pages $timedOut.Pages 'A mapping timeout changed prepared Page identity.'
     $timedOut.Passed=$true
-    $phase.Checks=[pscustomobject]@{Warning=$warnings[0].Code;TimeoutSeconds=$mappingTimeoutSeconds;PriorMappedInputSHA256=$started;StockSourceExact=$true;AuthoredChecksumAbsent=$true}
+    $phase.Checks=[pscustomobject]@{Warning=$warnings[0].Code;TimeoutSeconds=$mappingTimeoutSeconds;PriorMappedInputSHA256=$started;StockSourceExact=$true
+        AuthoredChecksumAbsent=$true;AuthoredBefore=$authoredBeforeTimeout;AuthoredAfter=$authoredAfterTimeout}
     $phase.Passed=$true;Save-Receipt
 
     $recovered=Build-Route '03b-timeout-recovery' $true
     $phase=Add-Phase '03b-timeout-recovery' $recovered;Assert-Success $recovered $true 'map'
     if(@($recovered.Events.Diagnostics|Where-Object Code -eq 'TX0311').Count -ne 0 -or
-       (Get-FileHash -LiteralPath $recovered.Generated.SnapshotPath).Hash -cne $started){
-        throw 'A retry after a mapping timeout did not restore the original authored line map.'
+       $recovered.Checksum.SHA256 -cne $authoredAfterTimeout){
+        throw 'A retry after the timeout did not map the saved authored bytes.'
     }
+    Assert-Same $mapped.Generated.Code $recovered.Generated.Code 'Recovering line mapping changed generated C# code.'
     Assert-Same $stock.Baml $recovered.Baml 'Recovering line mapping changed compiled BAML.'
     Assert-Same $reuse.Pages $recovered.Pages 'Recovering line mapping changed prepared Page identity.'
-    $phase.Checks=[pscustomobject]@{OriginalMapRecovered=$true;RawAuthoredPdbChecksum=$recovered.Checksum}
+    $phase.Checks=[pscustomobject]@{MapRecovered=$true;RawAuthoredPdbChecksum=$recovered.Checksum}
     $phase.Passed=$true;Save-Receipt
 
     $disabled=Build-Route '04-disabled' $false;$phase=Add-Phase '04-disabled' $disabled;Assert-Success $disabled $false 'restore'

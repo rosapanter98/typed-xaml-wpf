@@ -11,6 +11,9 @@
         <TextBlock Text="{Binding Nmae, Mode=OneWay}" />
         <TextBox Text="{Binding Name, Mode=TwoWay}" />
         <TextBlock Text="{Binding Path=Tag, RelativeSource={RelativeSource Self}}" />
-        <TextBox Text="{Binding ReadOnlyName}" />
+        <TextBox Text="{Binding ReadOnlyName}" d:DataContext="{d:DesignInstance local:OpenEditorModel}" />
+        <TextBlock Text=" {Binding Path=Name, Mode=OneWay}" />
+        <TextBlock Text="&#x20;{Binding Path=Name, Mode=OneWay}" />
+        <TextBlock Text=" {Binding Path=Missing, Mode=OneWay}" />
     </StackPanel>
 </UserControl>

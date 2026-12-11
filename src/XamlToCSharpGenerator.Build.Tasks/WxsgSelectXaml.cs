@@ -6,18 +6,17 @@ using System.Text;
 using System.Xml;
 using Microsoft.Build.Framework;
 using Microsoft.Build.Utilities;
+using XamlToCSharpGenerator.WPF.Framework;
 
 namespace XamlToCSharpGenerator.Build.Tasks;
 
 /// <summary>Selects XAML for generation while preserving native Page/App membership.</summary>
 public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
 {
-    private const string XamlNamespace = "http://schemas.microsoft.com/winfx/2006/xaml";
-    private const string PresentationNamespace = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
-
     public ITaskItem[] Pages { get; set; } = Array.Empty<ITaskItem>();
     public ITaskItem[] Applications { get; set; } = Array.Empty<ITaskItem>();
     public string DefaultCompile { get; set; } = "true";
+    public string GlobalXmlnsPrefixes { get; set; } = string.Empty;
     [Required] public string ProjectDirectory { get; set; } = string.Empty;
     [Required] public string IntermediateDirectory { get; set; } = string.Empty;
     public string ManifestFile { get; set; } = string.Empty;
@@ -28,6 +27,7 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
     public ITaskItem[] ExistingDesignTimeAdditionalFiles { get; set; } = Array.Empty<ITaskItem>();
     [Output] public ITaskItem[] DesignTimeAdditionalFiles { get; set; } = Array.Empty<ITaskItem>();
     [Output] public ITaskItem[] DesignTimeResourceContext { get; set; } = Array.Empty<ITaskItem>();
+    [Output] public ITaskItem[] DesignTimeMigrationContext { get; set; } = Array.Empty<ITaskItem>();
     [Output] public ITaskItem[] SelectedPages { get; set; } = Array.Empty<ITaskItem>();
     [Output] public ITaskItem[] SelectedResourceDictionaries { get; set; } = Array.Empty<ITaskItem>();
     [Output] public ITaskItem[] NativePages { get; set; } = Array.Empty<ITaskItem>();
@@ -49,6 +49,7 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
                 : "TypedXamlDefaultCompile requires true or false.");
             return false;
         }
+        var discovery = new WpfNativeXamlDiscovery(automatic ? GlobalXmlnsPrefixes : null);
         var selected = new List<ITaskItem>(); var native = new List<ITaskItem>(); var classless = new List<ITaskItem>();
         var dictionaries = new List<ITaskItem>();
         var selectedApps = new List<ITaskItem>(); var nativeApps = new List<ITaskItem>();
@@ -81,12 +82,14 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
                 using var reader = new XmlTextReader(fullPath, inputStream)
                     { Namespaces = false, DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
                 reader.MoveToContent();
-                var root = ReadAttributes(reader);
+                var root = WpfNativeXamlDiscovery.ReadAttributes(reader);
                 var rootName = reader.Name;
-                var hasClass = root.Keys.Any(name => IsClassAttribute(name, root));
+                var hasClass = root.Keys.Any(name => discovery.IsClassAttribute(name, root));
+                var isResourceDictionary = !isApp && (automatic || CollectDesignTimeInputs) &&
+                    discovery.IsPresentationResourceDictionary(rootName, root);
                 var automaticSelection = automatic && !explicitSelection &&
-                    (hasClass || !isApp && IsPresentationResourceDictionary(rootName, root)) &&
-                    HasTypedXamlSignal(reader);
+                    (hasClass || isResourceDictionary) &&
+                    discovery.HasTypedXamlSignal(reader);
                 requested |= automaticSelection;
 
                 // The native compiler still verifies the resolved ResourceDictionary type.
@@ -101,6 +104,7 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
                 }
                 var item = new TaskItem(input);
                 if (NativeConstruction) item.SetMetadata("WxsgNamespaceOnly", namespaceOnly ? "true" : "false");
+                if (CollectDesignTimeInputs && automaticSelection) item.SetMetadata("TypedXamlAutomaticSelection", "true");
                 var relative = fullPath.StartsWith(project, StringComparison.OrdinalIgnoreCase) ? fullPath.Substring(project.Length) : Path.GetFileName(fullPath);
                 var link = input.GetMetadata("Link");
                 var target = input.GetMetadata("TargetPath");
@@ -132,16 +136,17 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
                     else
                     {
                         native.Add(item);
-                        if (classedResourceDictionaries is not null && IsPresentationResourceDictionary(rootName, root))
+                        if (classedResourceDictionaries is not null && isResourceDictionary)
                             classedResourceDictionaries.Add(item);
                     }
                     code.RemoveRange(code.Count - 2, 2);
-                    if (migrationCandidates is not null && !explicitSelection)
-                    {
-                        var candidate = new TaskItem(item);
-                        candidate.SetMetadata("SourceItemGroup", isApp ? "TypedXamlMigrationApplicationDefinition" : "TypedXamlMigrationPage");
-                        migrationCandidates.Add(candidate);
-                    }
+                }
+                if (!requested && !explicitSelection && migrationCandidates is not null && (hasClass || isResourceDictionary))
+                {
+                    var candidate = new TaskItem(item);
+                    candidate.SetMetadata("SourceItemGroup", isApp ? "TypedXamlMigrationApplicationDefinition" :
+                        hasClass ? "TypedXamlMigrationPage" : "TypedXamlMigrationResourceDictionary");
+                    migrationCandidates.Add(candidate);
                 }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
@@ -160,7 +165,7 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
         if (CollectDesignTimeInputs)
         {
             var hasSelectedInput = selected.Count + selectedApps.Count + dictionaries.Count != 0;
-            var resourceContext = hasSelectedInput
+            var resourceContext = hasSelectedInput || migrationCandidates is { Count: > 0 }
                 ? classless.Concat(classedResourceDictionaries!).Concat(nativeApps)
                 : Array.Empty<ITaskItem>();
             CollectEditorFiles(migrationCandidates, resourceContext);
@@ -186,10 +191,19 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
         }
 
         var additions = new List<ITaskItem>();
+        var migrationSidecars = new List<ITaskItem>();
         foreach (var candidate in migrationCandidates ?? Enumerable.Empty<ITaskItem>())
         {
             var path = candidate.GetMetadata("FullPath");
-            if (paths.ContainsKey(path)) continue;
+            if (paths.TryGetValue(path, out var additionalPath))
+            {
+                // Preserve the user's AdditionalFiles item and its metadata.
+                var sidecar = new TaskItem(additionalPath);
+                sidecar.SetMetadata("SourceItemGroup", candidate.GetMetadata("SourceItemGroup"));
+                sidecar.SetMetadata("TargetPath", candidate.GetMetadata("TargetPath"));
+                migrationSidecars.Add(sidecar);
+                continue;
+            }
             paths.Add(path, path);
             additions.Add(new TaskItem(candidate) { ItemSpec = path });
         }
@@ -212,6 +226,7 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
         }
         DesignTimeAdditionalFiles = additions.ToArray();
         DesignTimeResourceContext = sidecars.ToArray();
+        DesignTimeMigrationContext = migrationSidecars.ToArray();
     }
 
     private string? NormalizeStartupUri(string value, string appTarget)
@@ -237,136 +252,4 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
 
     private void Error(string code, string? file, string message)
         => Log.LogError(null, code, null, file, 0, 0, 0, 0, message);
-
-    private static bool IsClassAttribute(string name, Dictionary<string, string> attributes)
-    {
-        var colon = name.IndexOf(':');
-        if (colon <= 0 || name.Substring(colon + 1) != "Class") return false;
-        var prefix = name.Substring(0, colon);
-        if (!attributes.TryGetValue("xmlns:" + prefix, out var ns)) return prefix == "x";
-        return ns == XamlNamespace || ns == "http://schemas.microsoft.com/winfx/2009/xaml";
-    }
-
-    private static bool IsPresentationResourceDictionary(string name, Dictionary<string, string> attributes)
-    {
-        var colon = name.IndexOf(':');
-        if (colon < 0)
-            return name == "ResourceDictionary" &&
-                (!attributes.TryGetValue("xmlns", out var defaultNamespace) || defaultNamespace == PresentationNamespace);
-
-        return name.Substring(colon + 1) == "ResourceDictionary" &&
-            attributes.TryGetValue("xmlns:" + name.Substring(0, colon), out var xmlNamespace) &&
-            xmlNamespace == PresentationNamespace;
-    }
-
-    private static bool HasTypedXamlSignal(XmlReader reader)
-    {
-        var namespaces = new XmlNamespaceManager(reader.NameTable);
-        namespaces.AddNamespace("x", XamlNamespace);
-        namespaces.AddNamespace(string.Empty, PresentationNamespace);
-        try
-        {
-            do
-            {
-                if (reader.NodeType == XmlNodeType.EndElement)
-                {
-                    namespaces.PopScope();
-                    continue;
-                }
-
-                if (reader.NodeType != XmlNodeType.Element) continue;
-                namespaces.PushScope();
-
-                // Any alias for Typed XAML can select the file. Route retired
-                // declarations to the compiler so it can report the upgrade error.
-                while (reader.MoveToNextAttribute())
-                {
-                    var name = reader.Name;
-                    if (name != "xmlns" && !name.StartsWith("xmlns:", StringComparison.Ordinal)) continue;
-                    var uri = reader.Value;
-                    if (uri is "urn:typed-xaml" or "urn:wxsg" ||
-                        uri.StartsWith("urn:typed-xaml?", StringComparison.Ordinal) ||
-                        uri.StartsWith("urn:wxsg?", StringComparison.Ordinal))
-                        return true;
-                    if (name == "xmlns") namespaces.AddNamespace(string.Empty, uri);
-                    if (name.Length > "xmlns:".Length && name is not ("xmlns:xml" or "xmlns:xmlns"))
-                        namespaces.AddNamespace(name.Substring("xmlns:".Length), reader.Value);
-                }
-
-                reader.MoveToElement();
-                while (reader.MoveToNextAttribute())
-                {
-                    var name = reader.Name;
-                    var colon = name.IndexOf(':');
-                    if (colon > 0 && name.Substring(colon + 1) == "DataType" &&
-                        namespaces.LookupNamespace(name.Substring(0, colon)) == XamlNamespace)
-                        return true;
-                    if (HasBindingTypeHint(reader.Value, namespaces)) return true;
-                }
-
-                reader.MoveToElement();
-                if (reader.IsEmptyElement) namespaces.PopScope();
-            }
-            while (reader.Read());
-        }
-        catch (XmlException)
-        {
-            // Unless a signal has already selected the file, leave parse diagnostics to WPF.
-        }
-        return false;
-    }
-
-    // This is an automatic-selection signal. The compiler owns parsing and validation.
-    private static bool HasBindingTypeHint(string attribute, XmlNamespaceManager namespaces)
-    {
-        if (attribute.IndexOf(":DataType", StringComparison.Ordinal) < 0) return false;
-        var value = attribute.Trim();
-        if (value.Length < 3 || value[0] != '{' || value[value.Length - 1] != '}') return false;
-
-        var start = 1;
-        while (start < value.Length && char.IsWhiteSpace(value[start])) start++;
-        var end = start;
-        while (end < value.Length && !char.IsWhiteSpace(value[end]) && value[end] is not (',' or '}')) end++;
-        var head = value.Substring(start, end - start);
-        var prefixEnd = head.IndexOf(':');
-        var prefix = prefixEnd < 0 ? string.Empty : head.Substring(0, prefixEnd);
-        var name = prefixEnd < 0 ? head : head.Substring(prefixEnd + 1);
-        if (name is not ("Binding" or "BindingExtension") || namespaces.LookupNamespace(prefix) != PresentationNamespace)
-            return false;
-
-        var argumentStart = end;
-        var nesting = 0;
-        var quote = '\0';
-        for (var index = end; index < value.Length - 1; index++)
-        {
-            var current = value[index];
-            if (current == '\\') { index++; continue; }
-            if (quote != '\0')
-            {
-                if (current == quote) quote = '\0';
-                continue;
-            }
-            if (current is '\'' or '"') quote = current;
-            else if (current is '{' or '[' or '(') nesting++;
-            else if (current is '}' or ']' or ')') nesting--;
-            else if (nesting == 0 && current == ',') argumentStart = index + 1;
-            else if (nesting == 0 && current == '=')
-            {
-                var option = value.Substring(argumentStart, index - argumentStart).Trim();
-                var colon = option.IndexOf(':');
-                if (colon > 0 && option.Substring(colon + 1) == "DataType" &&
-                    namespaces.LookupNamespace(option.Substring(0, colon)) == XamlNamespace)
-                    return true;
-            }
-        }
-        return false;
-    }
-
-    private static Dictionary<string, string> ReadAttributes(XmlReader reader)
-    {
-        var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        while (reader.MoveToNextAttribute()) result[reader.Name] = reader.Value;
-        reader.MoveToElement();
-        return result;
-    }
 }

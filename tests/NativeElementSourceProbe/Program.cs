@@ -76,6 +76,11 @@ internal static class Program
                 other.Name = "second"; Expect(second, "second-text"); Expect(first, "first-still-disabled-empty");
                 first.Enabled(true); Expect(first, "first-enabled"); Expect(second, "second-isolated");
             });
+            Check("Inherited dependency objects use the runtime property and replace intermediate sources", () =>
+            {
+                CheckFileSelection(first.Stock.View);
+                CheckFileSelection(first.Native.View);
+            });
             Check("Replacing a model detaches old notifications and observes the replacement", () =>
             {
                 var replacement = new Model();
@@ -266,6 +271,43 @@ internal static class Program
             foreach (var element in new FrameworkElement[] { View, Placeholder, Focus, NamedOnly, Nested, Qualified, Editor })
                 element.Loaded += (_, _) => loaded++;
         }
+    }
+
+    private static void CheckFileSelection(UserControl view)
+    {
+        var host = (Border)view.FindName("PickerHost");
+        var editor = (TextBox)view.FindName("FileEditor");
+        var first = new DerivedFileSelection { SelectedFile = "first" };
+        var root = new FileSelection { Child = first };
+        host.DataContext = root;
+        Pump();
+        Equal("first", editor.Text);
+        first.SelectedFile = "source edit";
+        Pump();
+        Equal("source edit", editor.Text);
+        editor.SetCurrentValue(TextBox.TextProperty, "target edit");
+        Pump();
+        Equal("target edit", first.SelectedFile);
+        Equal(null, first.GetValue(FileSelection.SelectedFileProperty));
+
+        root.Child = new FileSelection { SelectedFile = "replacement" };
+        first.SelectedFile = "retired";
+        Pump();
+        Equal("replacement", editor.Text);
+        host.DataContext = null;
+
+        var files = (ListBox)view.FindName("PickerFiles");
+        first.Files = [new ChildModel { Name = "survey.csv" }];
+        files.DataContext = first;
+        Pump();
+        var text = (TextBlock)files.ItemTemplate.LoadContent();
+        text.DataContext = files.Items[0];
+        Pump();
+        Equal("survey.csv", text.Text);
+        first.Files[0].Name = "updated.csv";
+        Pump();
+        Equal("updated.csv", text.Text);
+        files.DataContext = null;
     }
 
     private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);

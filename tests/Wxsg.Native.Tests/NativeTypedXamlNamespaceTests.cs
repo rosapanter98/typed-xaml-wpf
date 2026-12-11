@@ -84,13 +84,23 @@ public sealed class NativeTypedXamlNamespaceTests
             <TextBox>
                 <TextBox.Text>
                     <{collection}>
-                        <wx:Bind Path="Name" />
+                        <wx:Bind Path="EditableName" />
                         <alias:Bind Path="Name" Mode="OneWay" />
                     </{collection}>
                 </TextBox.Text>
             </TextBox>
             """,
-            declarations: "xmlns:alias=\"urn:typed-xaml\"");
+            declarations: "xmlns:alias=\"urn:typed-xaml\"",
+            dataType: "local:EditableModel",
+            extraSource: """
+                namespace NativePrepareFixture
+                {
+                    public class EditableModel : Model
+                    {
+                        public string EditableName { get; set; } = string.Empty;
+                    }
+                }
+                """);
 
         fixture.AssertSuccess(2);
         Assert.Contains("Mode = global::System.Windows.Data.BindingMode.Default;", fixture.Result.GeneratedSource, StringComparison.Ordinal);

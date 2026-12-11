@@ -2,7 +2,9 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$VerificationRoot,
-    [Parameter(Mandatory)][string]$OutputRoot
+    [Parameter(Mandatory)][string]$OutputRoot,
+    # For archived packages that reported a TX0201 point at the attribute name.
+    [switch]$LegacyExpressionPoint
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Native WPF verification requires Windows.' }
@@ -307,10 +309,25 @@ try {
     $phase = Invoke-Cli '06-invalid-expression'; $errors = Require-Error $phase 'TX0201'; $retained = Current-Publication
     $lines = $bad -split "`n"; $row = @(0..($lines.Length - 1) | Where-Object { $lines[$_].Contains('!NoSuchBusy') })
     if ($row.Count -ne 1) { throw 'Expected one invalid expression attribute.' }
-    $line = $row[0] + 1; $column = $lines[$row[0]].IndexOf('Tag="',[StringComparison]::Ordinal) + 1
-    $owner = [regex]::Escape($selected) + '\(' + $line + ',' + $column + '\):\s+error ' + (Get-TypedXamlDiagnosticCodePattern 'TX0201') + ':'
-    $phase.Evidence = [pscustomobject]@{ Errors = $errors; Before = $changed; After = $retained; OriginalPath = $selected; Line = $line; Column = $column }; Save-Receipt
-    if (-not [regex]::IsMatch([IO.File]::ReadAllText($phase.Log),$owner)) { throw 'Expression error lost the copied original XAML attribute coordinates.' }
+    $line = $row[0] + 1
+    $evidence = [ordered]@{ Errors = $errors; Before = $changed; After = $retained; OriginalPath = $selected; Line = $line }
+    if ($LegacyExpressionPoint) {
+        $column = $lines[$row[0]].IndexOf('Tag="', [StringComparison]::Ordinal) + 1
+        $evidence.Column = $column
+        $location = "$line,$column"
+    } else {
+        $column = $lines[$row[0]].IndexOf('!NoSuchBusy', [StringComparison]::Ordinal) + 2
+        $endColumn = $column + 'NoSuchBusy'.Length
+        $evidence.Column = $column
+        $evidence.EndLine = $line
+        $evidence.EndColumn = $endColumn
+        # The standalone worker emits start and end coordinates as four fields.
+        $location = "$line,$column,$line,$endColumn"
+    }
+    $owner = '^' + [regex]::Escape($selected) + "\($location\):\s+error " + (Get-TypedXamlDiagnosticCodePattern 'TX0201') + ':'
+    $phase.Evidence = [pscustomobject]$evidence
+    Save-Receipt
+    if (-not ($errors -cmatch $owner)) { throw "Missing TX0201 at the copied original XAML location ($location)." }
     Assert-Same $changed $retained 'Invalid expression changed the authoritative publication.'
     [IO.File]::WriteAllText($selected,$edited,[Text.UTF8Encoding]::new($false)); (Get-Item -LiteralPath $selected).LastWriteTimeUtc = $goodTime
 
@@ -370,6 +387,69 @@ try {
     $phase = Invoke-Cli '17-zero-pages-rerun' $zeroPath; Require-Success $phase
     $zeroRerun = Zero-Publication $zeroRoot $zeroRequest; $phase.Evidence = $zeroRerun
     Assert-Same $zero $zeroRerun 'Identical zero-page CLI rerun changed its record or context dependencies.'
+
+    # Exercise the private input snapshot used by the MSBuild task through the actual packaged compiler.
+    $stamped = [xml]$request.OuterXml
+    $snapshotNamespace = 'urn:typed-xaml:native-input-snapshot'
+    $stamped.SelectSingleNode('/NativeCompilation/AdditionalFiles/Item').SetAttribute('nativeinputsha256', 'Custom metadata')
+    $groups = @('Sources', 'AdditionalFiles', 'AnalyzerConfigs', 'Pages', 'ContextPages')
+    foreach ($group in $groups) {
+        foreach ($item in $stamped.SelectNodes("/NativeCompilation/$group/Item")) {
+            $null = $item.SetAttribute('NativeInputSHA256', $snapshotNamespace, (Get-FileHash -LiteralPath $item.GetAttribute('Path')).Hash)
+        }
+    }
+    $stampedPath = Join-Path $OutputRoot 'request-stamped.xml'
+    [IO.File]::WriteAllText($stampedPath, $stamped.OuterXml)
+    Candidate-Comparison '18-stamped-candidate' $final $stampedPath
+
+    $selectedInput = @{
+        Sources = 'SmokeModel.cs'
+        AdditionalFiles = 'SelectedView.xaml'
+        AnalyzerConfigs = 'NativePackageSmoke.GeneratedMSBuildEditorConfig.editorconfig'
+        Pages = 'SelectedView.xaml'
+        ContextPages = 'NativeView.xaml'
+    }
+    foreach ($group in $groups) {
+        $node = @($stamped.SelectNodes("/NativeCompilation/$group/Item") | Where-Object {
+            [IO.Path]::GetFileName($_.GetAttribute('Path')) -ceq $selectedInput[$group]
+        })
+        if ($node.Count -ne 1) { throw "Expected one stamped $group input for the mismatch control." }
+
+        $sourcePath = $node[0].GetAttribute('Path')
+        $digest = $node[0].GetAttribute('NativeInputSHA256', $snapshotNamespace)
+        $null = $node[0].SetAttribute('NativeInputSHA256', $snapshotNamespace, '0' * 64)
+        [IO.File]::WriteAllText($stampedPath, $stamped.OuterXml)
+        $null = $node[0].SetAttribute('NativeInputSHA256', $snapshotNamespace, $digest)
+        $candidate = Join-Path $wxsg ("native-staging/rejected-snapshot-$group")
+        $phase = Invoke-Cli "stale-snapshot-$group" $stampedPath $candidate
+        $errors = Require-Error $phase 'TX0306'
+        $owner = [regex]::Escape($sourcePath) + '\(1,1\):\s+error TX0306: This input changed'
+        if (-not ($errors -match $owner) -or (Test-Path -LiteralPath $candidate)) {
+            throw "A stale $group snapshot must report its input path and leave no candidate outputs."
+        }
+        Assert-Same $final (Current-Publication) "A stale $group snapshot changed the last good publication."
+        $phase.Evidence = [pscustomobject]@{ Input = $sourcePath; Errors = $errors; PublicationPreserved = $true }
+    }
+    $additional = $stamped.SelectSingleNode('/NativeCompilation/AdditionalFiles/Item')
+    $absentPath = Join-Path $source 'UnseenAdditionalInput.txt'
+    if (Test-Path -LiteralPath $absentPath) { throw 'Expected a fresh absent input path.' }
+    foreach ($state in 'appeared', 'disappeared') {
+        $expected = if ($state -eq 'appeared') { 'missing' } else { '0' * 64 }
+        $message = if ($state -eq 'appeared') { 'was missing' } else { 'disappeared' }
+        if ($state -eq 'disappeared') { $additional.SetAttribute('Path', $absentPath) }
+        $inputPath = $additional.GetAttribute('Path')
+        $null = $additional.SetAttribute('NativeInputSHA256', $snapshotNamespace, $expected)
+        [IO.File]::WriteAllText($stampedPath, $stamped.OuterXml)
+        $candidate = Join-Path $wxsg ("native-staging/rejected-snapshot-$state")
+        $phase = Invoke-Cli "stale-snapshot-$state" $stampedPath $candidate
+        $errors = Require-Error $phase 'TX0306'
+        $owner = [regex]::Escape($inputPath) + "\(1,1\):\s+error TX0306: This input $message"
+        if (-not ($errors -match $owner) -or (Test-Path -LiteralPath $candidate)) {
+            throw "An $state input must report its path and leave no candidate outputs."
+        }
+        Assert-Same $final (Current-Publication) "An $state input changed the last good publication."
+        $phase.Evidence = [pscustomobject]@{ Input = $inputPath; Errors = $errors; PublicationPreserved = $true }
+    }
     $result.Passed = $true
 } catch { $result.Failure = $_.Exception.Message; throw }
 finally {
@@ -385,4 +465,4 @@ finally {
     }
 }
 if (-not $result.Passed) { throw $result.Failure }
-Write-Host 'Native CLI publication: 17 phases passed; preparation only.'
+Write-Host "Native CLI publication: $($result.Phases.Count) phases passed; preparation only."

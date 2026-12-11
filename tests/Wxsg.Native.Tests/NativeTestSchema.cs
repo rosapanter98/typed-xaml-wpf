@@ -89,10 +89,10 @@ internal static class NativeTestSchema
         return new(compilation, input, options, result);
     }
 
-    internal static MetadataReference ControlReference(string assemblyName)
+    internal static MetadataReference ControlReference(string assemblyName, string? source = null)
     {
         var compilation = CSharpCompilation.Create(assemblyName,
-            [CSharpSyntaxTree.ParseText(ControlSource(helper: false))], References,
+            [CSharpSyntaxTree.ParseText(source ?? ControlSource(helper: false))], References,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         using var image = new MemoryStream();
         var result = compilation.Emit(image, cancellationToken: TestContext.Current.CancellationToken);

@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory)][string]$OutputRoot,
     [switch]$IncludeDesigner,
     [switch]$IncludeCompletion,
+    [switch]$IncludeMemberCompletion,
     [ValidatePattern('^(?:8|10)\.[0-9]+\.[0-9]+$')][string]$FixtureSdkVersion,
     [switch]$RequireVisualStudioFloor
 )
@@ -180,7 +181,8 @@ function Invoke-DesignerQualification([string]$HostExecutable, [string]$Solution
         $capture = Join-Path $caseOutput 'preview.png'
         $safeToRemove = $false
         $failure = $null
-        $passed = $false
+        $observationPassed = $false
+        $previewVerified = $false
         try {
             Invoke-Logged $HostExecutable "designer-$case" @('--designer',$devenv,$Solution,$caseOutput,$caseSuffix,$caseXaml) | Out-Null
             $caseResult = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
@@ -196,17 +198,18 @@ function Invoke-DesignerQualification([string]$HostExecutable, [string]$Solution
                 $observation.HostDesktop -cne $caseSuffix) {
                 throw 'The live Designer did not produce the expected private observation.'
             }
+            $observationPassed = $true
             if ($observation.Preview) {
                 if ($observation.Preview -ine $capture -or $observation.PreviewUnavailableReason -or
                     !(Test-Path -LiteralPath $capture -PathType Leaf) -or
                     (Get-FileHash -LiteralPath $capture).Hash -cne $observation.PreviewSHA256) {
                     throw 'The Designer preview did not match its receipt.'
                 }
+                $previewVerified = $true
             } elseif ($observation.PreviewSHA256 -or (Test-Path -LiteralPath $capture) -or
                 [string]::IsNullOrWhiteSpace($observation.PreviewUnavailableReason)) {
                 throw 'The Designer receipt did not explain the unavailable preview.'
             }
-            $passed = $true
         } catch {
             $failure = $_.Exception.Message
         } finally {
@@ -218,19 +221,23 @@ function Invoke-DesignerQualification([string]$HostExecutable, [string]$Solution
             Remove-PrivateProfiles $caseProfiles $profileName $safeToRemove
         }
         [pscustomobject]@{
-            Name = $case; Passed = $passed; Error = $failure
+            Name = $case; Passed = $observationPassed -and $previewVerified; Error = $failure
+            ObservationPassed = $observationPassed; PreviewVerified = $previewVerified
             Report = $report; Launcher = $caseLauncherReport; Observation = $caseObservation
-            Preview = $(if ($passed) { $observation.Preview })
-            PreviewUnavailableReason = $(if ($passed) { $observation.PreviewUnavailableReason })
+            Preview = $(if ($previewVerified) { $observation.Preview })
+            PreviewUnavailableReason = $(if ($observationPassed) { $observation.PreviewUnavailableReason })
         }
-        if ($case -eq 'Stock' -and !$passed) { break }
+        if ($case -eq 'Stock' -and !$observationPassed) { break }
     })
 
     $sourceFilesIntact = @($inputFiles | Where-Object { (Get-FileHash -LiteralPath $_.Path).Hash -cne $_.Hash }).Count -eq 0
-    $qualified = $cases.Count -eq 4 -and @($cases | Where-Object Passed -ne $true).Count -eq 0 -and $sourceFilesIntact
+    $observationsPassed = $cases.Count -eq 4 -and @($cases | Where-Object ObservationPassed -ne $true).Count -eq 0
+    $previewsVerified = $cases.Count -eq 4 -and @($cases | Where-Object PreviewVerified -ne $true).Count -eq 0
+    $qualified = $observationsPassed -and $previewsVerified -and $sourceFilesIntact
     $summary = Join-Path $designerRoot 'result.json'
     [pscustomobject]@{
-        Passed = $qualified; VisualStudio = $VisualStudio; InstanceVersion = $instance.installationVersion
+        Passed = $qualified; ObservationsPassed = $observationsPassed; PreviewsVerified = $previewsVerified
+        VisualStudio = $VisualStudio; InstanceVersion = $instance.installationVersion
         PackageVersion = $package.PackageVersion; PackageSHA256 = $package.PackageSHA256
         AuthoredFilesIntact = $sourceFilesIntact; Cases = $cases
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $summary
@@ -281,7 +288,16 @@ Copy-Item -LiteralPath $packageArchive -Destination (Join-Path $feed "TypedXaml.
 $escapedFeed = [Security.SecurityElement]::Escape($feed)
 @"
 <configuration>
-  <packageSources><clear /><add key="verified" value="$escapedFeed" /></packageSources>
+  <packageSources>
+    <clear />
+    <add key="verified" value="$escapedFeed" />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <clear />
+    <packageSource key="verified"><package pattern="TypedXaml.Wpf" /></packageSource>
+    <packageSource key="nuget.org"><package pattern="CommunityToolkit.Mvvm" /></packageSource>
+  </packageSourceMapping>
   <fallbackPackageFolders><clear /></fallbackPackageFolders>
 </configuration>
 "@ | Set-Content -LiteralPath (Join-Path $fixture 'NuGet.Config')
@@ -304,6 +320,8 @@ $environment = @{
     NUGET_PLUGINS_CACHE_PATH = (Join-Path $OutputRoot 'plugin-cache')
     NUGET_SCRATCH = (Join-Path $OutputRoot 'nuget-scratch')
     TYPED_XAML_LIVE_COMPLETION = $(if ($IncludeCompletion) { '1' } else { '0' })
+    TYPED_XAML_LIVE_MEMBER_COMPLETION = $(if ($IncludeMemberCompletion) { '1' } else { '0' })
+    TYPED_XAML_LIVE_VS_FLOOR = $(if ($RequireVisualStudioFloor) { '1' } else { '0' })
     TYPED_XAML_RELEASE_VSIX_VERSION = $vsix.VsixVersion
     TYPED_XAML_RELEASE_ASSEMBLY_SHA = ''
     TYPED_XAML_RELEASE_ASSEMBLY_PATH = ''
@@ -323,11 +341,14 @@ try {
         '-p:Configuration=Release',"-p:ArtifactsPath=$build",'-p:UseArtifactsOutput=true','-p:DeployExtension=false',
         "-p:LiveObserverVisualStudio=$VisualStudio",'-p:UseSharedCompilation=false') | Out-Null
     $observer = @(Get-ChildItem -LiteralPath (Join-Path $build 'bin') -File -Recurse -Filter 'VisualStudioLiveObserver.vsix')
-    $deploymentSdk = if ($VisualStudio -eq '2022') { '17.*' } else { '18.*' }
-    $tasks = @(Get-ChildItem -LiteralPath (Join-Path $packages 'microsoft.vssdk.buildtools') -Directory -Filter $deploymentSdk |
-        ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'tools/vssdk/Microsoft.VisualStudio.Sdk.BuildTasks.17.0.dll') })
-    if ($observer.Count -ne 1 -or $tasks.Count -ne 1) { throw 'The private observer VSIX or expected deployment task DLL was not found uniquely.' }
-    $deploymentTasks = $tasks[0].FullName
+    if ($observer.Count -ne 1) { throw 'The private observer VSIX was not found uniquely.' }
+
+    # Both SDK generations ship this same DLL name. Select the package that matches the IDE host.
+    $deploymentSdk = if ($VisualStudio -eq '2022') { '17.8.2365' } else { '18.5.38461' }
+    $deploymentTasks = Join-Path $packages "microsoft.vssdk.buildtools/$deploymentSdk/tools/vssdk/Microsoft.VisualStudio.Sdk.BuildTasks.17.0.dll"
+    if (!(Test-Path -LiteralPath $deploymentTasks -PathType Leaf)) {
+        throw "Visual Studio $VisualStudio deployment task is missing: $deploymentTasks."
+    }
 
     $hostProject = Join-Path $toolSource 'Host/VisualStudioLiveSmoke.Host.csproj'
     Invoke-Logged 'dotnet' 'build-private-host' @('build',$hostProject,'-c','Release','--disable-build-servers',
@@ -386,17 +407,43 @@ try {
     if ($RequireVisualStudioFloor) {
         $result | Add-Member -NotePropertyName VisualStudioFloor -NotePropertyValue '17.8'
     }
+    $qualificationFailures = [Collections.Generic.List[string]]::new()
     if ($IncludeCompletion) {
         $completionReport = Join-Path $ideOutput 'diagnostics.log'
-        if (!(Select-String -LiteralPath $completionReport -SimpleMatch 'Completion.Passed=True' -Quiet)) {
-            throw "The live XAML completion checks did not pass. See $completionReport."
-        }
+        $completionPassed = (Test-Path -LiteralPath $completionReport -PathType Leaf) -and
+            (Select-String -LiteralPath $completionReport -Pattern ' Completion\.Passed=True$' -CaseSensitive -Quiet)
         $result | Add-Member -NotePropertyName CompletionReport -NotePropertyValue $completionReport
+        $result | Add-Member -NotePropertyName CompletionPassed -NotePropertyValue $completionPassed
+        if (!$completionPassed) {
+            $qualificationFailures.Add("The live XAML completion checks did not pass. See $completionReport.")
+        }
+    }
+    if ($IncludeMemberCompletion) {
+        $memberReport = Join-Path $ideOutput 'diagnostics.log'
+        $memberPassed = (Test-Path -LiteralPath $memberReport -PathType Leaf) -and
+            (Select-String -LiteralPath $memberReport -Pattern ' MemberCompletion\.Passed=True$' -CaseSensitive -Quiet)
+        $result | Add-Member -NotePropertyName MemberCompletionReport -NotePropertyValue $memberReport
+        $result | Add-Member -NotePropertyName MemberCompletionPassed -NotePropertyValue $memberPassed
+        if (!$memberPassed) {
+            $qualificationFailures.Add("The live typed binding member completion did not pass. See $memberReport.")
+        }
     }
     if ($IncludeDesigner) {
-        $designerReport = Invoke-DesignerQualification $launcher[0].FullName $solution
-        $result | Add-Member -NotePropertyName DesignerReport -NotePropertyValue $designerReport
+        $designerPassed = $false
+        try {
+            Invoke-DesignerQualification $launcher[0].FullName $solution | Out-Null
+            $designerPassed = $true
+        } catch {
+            $qualificationFailures.Add($_.Exception.Message)
+        }
+        $designerReport = Join-Path $OutputRoot 'designer/result.json'
+        if (Test-Path -LiteralPath $designerReport -PathType Leaf) {
+            $result | Add-Member -NotePropertyName DesignerReport -NotePropertyValue $designerReport
+        }
+        $result | Add-Member -NotePropertyName DesignerPassed -NotePropertyValue $designerPassed
     }
+    $result.Passed = $qualificationFailures.Count -eq 0
+    $result | Add-Member -NotePropertyName QualificationFailures -NotePropertyValue $qualificationFailures.ToArray()
 } finally {
     Pop-Location
     foreach ($name in $previous.Keys) {
@@ -409,3 +456,4 @@ try {
     Remove-PrivateProfiles $profiles $instanceProfile $safeToRemoveProfile
 }
 $result | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
+if (!$result.Passed) { throw ($qualificationFailures -join [Environment]::NewLine) }

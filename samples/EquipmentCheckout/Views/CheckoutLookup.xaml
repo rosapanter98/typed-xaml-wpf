@@ -1,0 +1,21 @@
+<UserControl x:Class="EquipmentCheckout.Views.CheckoutLookup"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Views" tx:Scope.DataType="local:CheckoutLookupModel"
+             Background="{StaticResource CanvasBrush}">
+  <Border Margin="24" Style="{StaticResource SurfacePanel}" VerticalAlignment="Top">
+    <StackPanel>
+      <TextBlock Text="Checkout history" Style="{StaticResource SectionTitle}" />
+      <Label Content="_Equipment name" Target="{Binding ElementName=Equipment}" />
+      <TextBox x:Name="Equipment" MaxLength="100"
+               Text="{tx:Bind Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+               KeyDown="{tx:Call SearchOnEnterAsync(sender, args)}" />
+      <Button x:Name="Search" Content="_Search checkouts" Style="{StaticResource PrimaryButton}"
+              HorizontalAlignment="Left" Margin="0,16,0,0"
+              Click="{tx:Call SearchAsync(), When='HasEquipment &amp;&amp; !IsBusy'}" />
+      <TextBlock x:Name="Status" Text="{tx:Bind Status}" TextWrapping="Wrap" Margin="0,16,0,0"
+                 AutomationProperties.LiveSetting="Polite" />
+    </StackPanel>
+  </Border>
+</UserControl>

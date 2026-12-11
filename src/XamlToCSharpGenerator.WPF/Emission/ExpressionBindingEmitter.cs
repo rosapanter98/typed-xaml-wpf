@@ -2,6 +2,8 @@ namespace XamlToCSharpGenerator.WPF.Emission;
 
 internal static class ExpressionBindingEmitter
 {
+    internal const string UnmatchedSwitchExceptionName = "__WXSG_UnmatchedSwitchException";
+
     public static void EmitHelpers(GraphEmitter emitter)
         => EmitHelpers(emitter.Builder, emitter.MemberIndent);
 
@@ -37,6 +39,8 @@ internal static class ExpressionBindingEmitter
             "            return !preserveResult && !(preserveNull && result is null) && targetType == typeof(string)",
             "                ? global::System.Convert.ToString(result, culture) : result;",
             "        }",
+            "        catch (" + UnmatchedSwitchExceptionName + ")",
+            "        { return ReportFailure(location, global::System.Diagnostics.TraceEventType.Warning, \"No switch arm matched.\"); }",
             "        catch (__WXSG_UnavailableValueException)",
             "        { return ReportFailure(location, global::System.Diagnostics.TraceEventType.Warning, \"A nullable value was unavailable.\"); }",
             "        catch (global::System.Exception error) when (error is global::System.NullReferenceException or",
@@ -66,6 +70,7 @@ internal static class ExpressionBindingEmitter
             "    public object[] ConvertBack(object value, global::System.Type[] targetTypes, object parameter, global::System.Globalization.CultureInfo culture)",
             "        => throw new global::System.NotSupportedException(\"Reactive expressions are one-way.\");",
             "}",
+            "private sealed class " + UnmatchedSwitchExceptionName + " : global::System.Exception { }",
             "private sealed class __WXSG_UnavailableValueException : global::System.Exception { }",
             "private static T __WXSG_RequireValue<T>(T? value) where T : struct",
             "    => value.HasValue ? value.GetValueOrDefault() : throw new __WXSG_UnavailableValueException();",

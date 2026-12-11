@@ -58,7 +58,7 @@ $source = Join-Path $OutputRoot 'source'
 $artifacts = Join-Path $OutputRoot 'artifacts'
 New-Item -ItemType Directory -Path $source | Out-Null
 $scope = switch ($Mode) {
-    'Boundary' { 'Abrupt termination of installed MSBuild before and after Native preparation, before stock WPF markup compilation.' }
+    'Boundary' { 'Abrupt termination of installed MSBuild before WPF markup compilation, followed by both build recovery and Clean of an unconsumed publication.' }
     'Cancel' { 'MSBuild scheduler cancellation with cooperative Native exit and Windows job fallback.' }
     'Terminate' { 'Intentional Native peer-generator/preparation process termination.' }
     'Timeout' { 'Native compiler timeout during installed-package peer generation.' }
@@ -223,6 +223,23 @@ function Verify-Pause($Build,$Signal,[string]$ExpectedPhase,$Previous) {
             @($request.SelectNodes('/NativeCompilation/AdditionalFiles/Item') | Where-Object { $_.GetAttribute('Path') -ieq $gate }).Count -ne 1 -or
             @($request.SelectNodes('/NativeCompilation/Sources/Item') | Where-Object { $_.GetAttribute('Path') -ieq (Join-Path $source 'SmokeModel.cs') }).Count -ne 1 -or
             @($request.SelectNodes('/NativeCompilation/Pages/Item') | Where-Object { $_.GetAttribute('Path') -ieq $selected }).Count -ne 1) { throw 'Actual staged request does not belong to the copied fixture/gate/analyzer.' }
+        $snapshotNamespace = 'urn:typed-xaml:native-input-snapshot'
+        $snapshotInputs = [ordered]@{
+            Pages = $selected
+            ContextPages = $selected
+            Sources = Join-Path $source 'SmokeModel.cs'
+            AdditionalFiles = $gate
+            AnalyzerConfigs = Join-Path (Split-Path $Previous.StorageRoot) 'NativePackageSmoke.GeneratedMSBuildEditorConfig.editorconfig'
+        }
+        $snapshotProof = foreach ($group in $snapshotInputs.Keys) {
+            $path = $snapshotInputs[$group]
+            $items = @($request.SelectNodes("/NativeCompilation/$group/Item") | Where-Object { $_.GetAttribute('Path') -ieq $path })
+            $digest = (Get-FileHash -LiteralPath $path).Hash
+            if ($items.Count -ne 1 -or $items[0].GetAttribute('NativeInputSHA256', $snapshotNamespace) -cne $digest) {
+                throw "Actual staged $group input did not carry its expected compiler snapshot digest."
+            }
+            [pscustomobject]@{ Group = $group; Path = $path; SHA256 = $digest }
+        }
         $lineage = @(); $current = $row; $lastStart = [long]$Signal.StartTimeUtcTicks
         for ($depth = 0; $depth -lt 32; $depth++) {
             $handle = [Diagnostics.Process]::GetProcessById([int]$current.ProcessId)
@@ -236,7 +253,8 @@ function Verify-Pause($Build,$Signal,[string]$ExpectedPhase,$Previous) {
             [string]$lineage[-1].CommandLine -notmatch [regex]::Escape($project)) { throw 'Native CLI ancestry does not reach the exact owned build.' }
         if ((Get-FileHash -LiteralPath $nativeCli).Hash -cne $nativeHash -or (Get-FileHash -LiteralPath $generatorDll).Hash -cne $generatorHash) { throw 'Verified host/generator bytes changed.' }
         $proof = [pscustomobject]@{ Signal = $Signal; Lineage = $lineage; StagedRequest = $staged; StagedDirectory = [IO.Path]::GetDirectoryName($staged); StagedRequestSHA256 = (Get-FileHash -LiteralPath $staged).Hash
-            CompilerSHA256 = $nativeHash; GeneratorSHA256 = $generatorHash; GeneratorModuleVersionId = $generatorMvid }
+            CompilerSHA256 = $nativeHash; GeneratorSHA256 = $generatorHash; GeneratorModuleVersionId = $generatorMvid
+            SnapshotInputs = @($snapshotProof) }
         return [pscustomobject]@{ Process = $nativeProcess; Proof = $proof }
     } catch { $nativeProcess.Dispose(); throw }
 }
@@ -663,6 +681,42 @@ try {
         }
         $reuse = Build-Success '06-unchanged' -Reuse $true -ExpectedBrush 'FF8844CC'
         Assert-Same $adopted.Publication $reuse.Publication 'The recovered publication was not stable on an unchanged build.'
+
+        [IO.File]::WriteAllText($selected,$original.Replace('Count > 0','Count >=1'),[Text.UTF8Encoding]::new($false))
+        $interruptedClean = Interrupt-PublicationBoundary '07-after-native-target-before-clean' 'After' $reuse.Publication
+        $unconsumed = $interruptedClean.PublicationAfterKill
+        $untrackedDependencies = @($unconsumed.DependencyPaths | Where-Object { $_ -notin $unconsumed.FileWrites })
+        if ($unconsumed.ManifestPath -in $unconsumed.FileWrites -or !$untrackedDependencies.Count) {
+            throw 'The new Native record and at least one dependency must be absent from SDK FileWrites before Clean.'
+        }
+
+        $ownedBeforeClean = @($reuse.Publication.OwnedPaths + $unconsumed.OwnedPaths | Sort-Object -Unique)
+        $sentinel = Join-Path $unconsumed.StorageRoot 'unowned-boundary-sibling.txt'
+        [IO.File]::WriteAllText($sentinel,'Unowned by Native publication.',[Text.UTF8Encoding]::new($false))
+        $sentinelBefore = @(Snapshot-Files @($sentinel) $unconsumed.StorageRoot)
+        $cleanArguments = @(Build-Arguments -Restore $true)
+        $cleanArguments[0] = 'clean'
+        $clean = Finish-Owned (Start-Owned '08-clean-unconsumed-publication' $cleanArguments)
+        $cleanPhase = [pscustomobject]@{
+            Name = '08-clean-unconsumed-publication'; Clean = $clean
+            PriorPublication = $reuse.Publication.ManifestPath; UnconsumedPublication = $unconsumed.ManifestPath
+            UntrackedDependencies = $untrackedDependencies; OwnedPaths = $ownedBeforeClean
+            PublicationsRetired = $false; UnownedSiblingPreserved = $false
+        }
+        $result.Phases += $cleanPhase
+        if ($clean.ExitCode -ne 0 -or (Select-String -LiteralPath $clean.Stdout,$clean.Stderr -SimpleMatch 'MSB4018' -Quiet)) {
+            throw "Clean failed after the committed interruption. See $($clean.Stdout)."
+        }
+        $retained = @($ownedBeforeClean | Where-Object { Test-Path -LiteralPath $_ })
+        if ($retained.Count) { throw "Clean retained owned files: $($retained -join ', ')." }
+        $appAssembly = Join-Path $artifacts 'bin/NativePackageSmoke/release/NativePackageSmoke.dll'
+        if (Test-Path -LiteralPath $appAssembly) { throw 'Clean retained the previous WPF assembly.' }
+        $cleanPhase.PublicationsRetired = $true
+        Assert-Same $sentinelBefore @(Snapshot-Files @($sentinel) $unconsumed.StorageRoot) 'Clean changed the unowned sibling.'
+        $cleanPhase.UnownedSiblingPreserved = $true
+
+        $rebuilt = Build-Success '09-rebuild-after-interrupted-clean' -ExpectedBrush 'FF8844CC'
+        Assert-Same $sentinelBefore @(Snapshot-Files @($sentinel) $rebuilt.Publication.StorageRoot) 'The rebuild changed the unowned sibling.'
     } elseif ($Mode -eq 'Cancel') {
         $null = Cancel-Build '02-scheduler-cancellation' $baseline.Publication $baseline.Sources
         $null = Cancel-Build '03-scheduler-cancellation-job-fallback' $baseline.Publication $baseline.Sources -WaitAfterCancellation
@@ -712,7 +766,7 @@ finally {
 }
 
 if (-not $result.Passed) { throw $result.Failure }
-if ($Mode -eq 'Boundary') { Write-Host 'Native publication boundary: 6 phases passed; installed MSBuild termination before and after preparation, before WPF markup compilation.' }
+if ($Mode -eq 'Boundary') { Write-Host "Native publication boundary: $($result.Phases.Count) phases passed, including Clean and rebuild of an interrupted publication." }
 elseif ($Mode -eq 'Cancel') { Write-Host 'Native host cancellation: 5 phases passed, including cooperative exit and Windows job fallback.' }
 elseif ($Mode -eq 'Timeout') { Write-Host 'Native compiler timeout: 4 phases passed. The timed-out build preserved the prior publication and retry succeeded.' }
 else { Write-Host 'Native host interruption: 7 phases passed; intentional preparation process termination only.' }

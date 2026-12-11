@@ -24,9 +24,10 @@ internal static partial class Program
         }
     }
 
-    private static async Task MigrateAsync(string entryPoint, MigrationAnalysis analysis, bool apply, CancellationToken token)
+    private static async Task MigrateAsync(string entryPoint, MigrationAnalysis analysis, bool apply, string scratch, CancellationToken token)
     {
         var root = Path.GetDirectoryName(entryPoint)!;
+        var nativeMigration = analysis.Reports.Any(scan => scan.NativePages is not null);
         var scansByFile = analysis.Reports.SelectMany(scan => scan.Files.Select(file => (file, scan)))
             .ToLookup(item => item.file, item => item.scan, StringComparer.OrdinalIgnoreCase);
         var knownOwners = analysis.KnownSources.ToLookup(source => source.File, StringComparer.OrdinalIgnoreCase);
@@ -48,15 +49,25 @@ internal static partial class Program
             }
 
             var coveringScans = scansByFile[file];
-            if (knownOwners[file].Any(owner => !coveringScans.Any(scan =>
-                string.Equals(scan.Project, owner.Project, StringComparison.OrdinalIgnoreCase) &&
-                (owner.Framework.Length == 0 || scan.Framework == owner.Framework))))
+            if (!HasScannedOwners(knownOwners[file], coveringScans))
             {
                 Console.WriteLine($"Skipping {relative} because an evaluated WPF project or framework that includes it was not scanned.");
                 continue;
             }
+            if (nativeMigration && !coveringScans.All(scan => scan.NativePages?.Contains(file) == true))
+            {
+                Console.WriteLine($"Skipping {relative} because it is not compiled by Native in every consuming project and framework.");
+                continue;
+            }
 
-            var variants = fileFindings.ToLookup(item => item.scan, item => item.finding.Plan!);
+            var variants = fileFindings
+                .Where(item => !nativeMigration || item.finding.Plan!.Edits is [{ OldText.Length: > 0, NewText.Length: > 0 }])
+                .ToLookup(item => item.scan, item => item.finding.Plan!);
+            if (variants.Count == 0)
+            {
+                Console.WriteLine($"Skipping {relative} because its conversions would add a namespace or type scope.");
+                continue;
+            }
             var chosen = MergePlans(variants.First());
             if (coveringScans.Any(scan => !AgreeWith(chosen, variants[scan])))
             {
@@ -77,13 +88,40 @@ internal static partial class Program
                 }
         }
 
-        if (apply)
-            await ApplyMigrationsAsync(migrations, token);
+        if (apply && migrations.Count != 0)
+            await ApplyMigrationsAsync(migrations, token, nativeMigration ? VerifyNativeBuild : null);
         var status = apply ? "Converted" : "Would convert";
         Console.WriteLine($"{status} {bindingCount} binding(s) in {migrations.Count} XAML file(s).");
         if (!apply && migrations.Count > 0)
             Console.WriteLine("Review the source types and use migrate --apply to write these changes.");
+
+        async Task VerifyNativeBuild(Action<PreparedMigration> _, CancellationToken verificationToken)
+        {
+            Console.WriteLine("Building and checking the migrated Native pages.");
+            using var verification = new ToolRun(scratch);
+            var verified = await verification.BuildAndReadAsync(entryPoint, verificationToken);
+            var edited = migrations.Select(migration => migration.File).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var verifiedOwners = verified.KnownSources.ToLookup(owner => owner.File, StringComparer.OrdinalIgnoreCase);
+            var verifiedScans = verified.Reports.SelectMany(scan => scan.Files.Where(edited.Contains).Select(file => (file, scan)))
+                .ToLookup(item => item.file, item => item.scan, StringComparer.OrdinalIgnoreCase);
+            foreach (var file in edited)
+            {
+                var before = scansByFile[file];
+                var after = verifiedScans[file].ToArray();
+                if (!HasScannedOwners(verifiedOwners[file], after) ||
+                    after.Any(scan => scan.NativePages?.Contains(file) != true) ||
+                    !before.Select(OwnerKey).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(after.Select(OwnerKey)))
+                    throw new InvalidDataException($"Native ownership changed for {file}. Reverting the migration edits.");
+            }
+        }
     }
+
+    private static string OwnerKey(ProjectScan scan) => scan.Project + "|" + scan.Framework;
+
+    private static bool HasScannedOwners(IEnumerable<ProjectFile> owners, IEnumerable<ProjectScan> coveringScans) =>
+        owners.All(owner => coveringScans.Any(scan =>
+            string.Equals(scan.Project, owner.Project, StringComparison.OrdinalIgnoreCase) &&
+            (owner.Framework.Length == 0 || scan.Framework == owner.Framework)));
 
     private static string FormatPreview(string text) => text.Trim().Replace("\r", "\\r").Replace("\n", "\\n");
 
@@ -139,10 +177,16 @@ internal static partial class Program
         return new PreparedMigration(file, input.Bytes, input.Encode(updated));
     }
 
-    private static SourceDocument ReadSourceDocument(string file)
+    private static byte[] ReadSourceBytes(string file)
     {
         EnsureOrdinaryFile(file);
-        var bytes = File.ReadAllBytes(file);
+        return File.ReadAllBytes(file);
+    }
+
+    private static SourceDocument ReadSourceDocument(string file) => DecodeSourceDocument(file, ReadSourceBytes(file));
+
+    private static SourceDocument DecodeSourceDocument(string file, byte[] bytes)
+    {
         using var reader = new StreamReader(new MemoryStream(bytes, writable: false),
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
             detectEncodingFromByteOrderMarks: true);
@@ -171,46 +215,19 @@ internal static partial class Program
     }
 
     private static async Task ApplyMigrationsAsync(IReadOnlyList<PreparedMigration> migrations, CancellationToken token,
-        Func<CancellationToken, Task>? verify = null)
+        Func<Action<PreparedMigration>, CancellationToken, Task>? verify = null)
     {
         var stages = new List<MigrationStage>(migrations.Count);
         var completed = false;
         try
         {
-            foreach (var source in migrations)
-            {
-                token.ThrowIfCancellationRequested();
-                CheckCurrent(source);
-                var prefix = Path.Combine(Path.GetDirectoryName(source.File)!, ".typed-xaml-" + Guid.NewGuid().ToString("N"));
-                var stage = new MigrationStage(source, prefix + ".tmp", prefix + ".backup", prefix + ".displaced");
-                using var stream = new FileStream(stage.Replacement, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                stages.Add(stage);
-                stream.Write(source.Updated);
-            }
-            foreach (var stage in stages)
-            {
-                token.ThrowIfCancellationRequested();
-                CheckCurrent(stage.Source);
-                try
-                {
-                    if (stage.Source.Original is null)
-                    {
-                        File.Move(stage.Replacement, stage.Source.File);
-                        stage.Created = true;
-                        continue;
-                    }
-                    File.Replace(stage.Replacement, stage.Source.File, stage.Backup);
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    throw new IOException($"Could not write migrated XAML {stage.Source.File}. {error.Message}", error);
-                }
-                if (!File.ReadAllBytes(stage.Backup).AsSpan().SequenceEqual(stage.Source.Original))
-                    throw new IOException($"{stage.Source.File} changed during migration. Run the migration again.");
-            }
+            foreach (var source in migrations) Stage(source);
+            foreach (var stage in stages) Apply(stage);
             if (verify is not null)
-                await verify(token);
-            foreach (var stage in stages)
+                await verify(source => Apply(Stage(source)), token);
+            // A follow-up edit can replace an already staged file. Check its
+            // latest content, while rollback still unwinds every edit in order.
+            foreach (var stage in stages.AsEnumerable().Reverse().DistinctBy(stage => stage.Source.File, StringComparer.OrdinalIgnoreCase))
             {
                 token.ThrowIfCancellationRequested();
                 EnsureOrdinaryFile(stage.Source.File);
@@ -268,6 +285,40 @@ internal static partial class Program
                 RemoveTemporaryFile(stage.Replacement);
                 if (completed) RemoveTemporaryFile(stage.Backup);
             }
+        }
+
+        MigrationStage Stage(PreparedMigration source)
+        {
+            token.ThrowIfCancellationRequested();
+            CheckCurrent(source);
+            var prefix = Path.Combine(Path.GetDirectoryName(source.File)!, ".typed-xaml-" + Guid.NewGuid().ToString("N"));
+            var stage = new MigrationStage(source, prefix + ".tmp", prefix + ".backup", prefix + ".displaced");
+            using var stream = new FileStream(stage.Replacement, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            stages.Add(stage);
+            stream.Write(source.Updated);
+            return stage;
+        }
+
+        void Apply(MigrationStage stage)
+        {
+            token.ThrowIfCancellationRequested();
+            CheckCurrent(stage.Source);
+            try
+            {
+                if (stage.Source.Original is null)
+                {
+                    File.Move(stage.Replacement, stage.Source.File);
+                    stage.Created = true;
+                    return;
+                }
+                File.Replace(stage.Replacement, stage.Source.File, stage.Backup);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException($"Could not write migrated XAML {stage.Source.File}. {error.Message}", error);
+            }
+            if (!File.ReadAllBytes(stage.Backup).AsSpan().SequenceEqual(stage.Source.Original))
+                throw new IOException($"{stage.Source.File} changed during migration. Run the migration again.");
         }
     }
 

@@ -34,6 +34,7 @@ public sealed class NativeBindingTypoQuickFixTests
         var fix = Find(fixture, caret);
         Assert.NotNull(fix);
         Assert.Equal(suggestedMember, fix.SuggestedMember);
+        Assert.False(fix.IsPrefixCompletion);
         Assert.Equal(new WpfBindingMigrationEdit(memberStart, originalMember, replacement), Assert.Single(fix.Edits));
         Assert.Contains("Text=", source.Substring(fix.AttributeSpan.Start, fix.AttributeSpan.Length));
         Assert.True(fix.TryApply(source, out var updated));
@@ -64,7 +65,7 @@ public sealed class NativeBindingTypoQuickFixTests
             </ListView>
             """, dataType: "local:GridModel", extraSource: """
             namespace NativePrepareFixture;
-            public class GridModel : Model
+            public sealed class GridModel : Model
             {
                 public CheckoutRow[] Rows => System.Array.Empty<CheckoutRow>();
             }
@@ -88,6 +89,74 @@ public sealed class NativeBindingTypoQuickFixTests
         var repaired = new WpfNativeBindingCompiler().Prepare(fixture.Input with { Text = updated },
             fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken);
         (fixture with { Result = repaired }).AssertSuccess(1);
+    }
+
+    [Theory]
+    [InlineData("ItemsSource=\"{Binding Rows}\"", "DataGridTextColumn", "Binding", "Equipmnt", "OneWay", "Equipment")]
+    [InlineData("wx:Grid.RowType=\"local:CheckoutRow\"", "DataGridTextColumn", "Binding", "AssetCdoe", "TwoWay", "AssetCode")]
+    [InlineData("ItemsSource=\"{Binding Rows}\"", "DataGridTextColumn", "ClipboardContentBinding", "AssetCdoe", "TwoWay", "AssetCode")]
+    [InlineData("ItemsSource=\"{Binding Rows}\"", "DataGridHyperlinkColumn", "ContentBinding", "Equipmnt", "OneWay", "Equipment")]
+    [InlineData("ItemsSource=\"{Binding Rows}\"", "DataGridTextColumn", "Binding", "Equipmnt", "TwoWay", null)]
+    [InlineData("ItemsSource=\"{Binding Rows}\"", "DataGridTextColumn", "Binding", "Equipmnt.Missing", "OneWay", null)]
+    [InlineData("ItemsSource=\"{Binding UnknownRows}\"", "DataGridTextColumn", "Binding", "Equipmnt", "OneWay", null)]
+    public void Repairs_direct_datagrid_column_paths_only_when_the_row_and_mode_support_them(
+        string scope, string column, string property, string path, string mode, string? member)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <DataGrid {{scope}}>
+              <DataGrid.Columns>
+                <{{column}} {{property}}="{wx:Bind Path='{{path}}', Mode={{mode}}}" />
+              </DataGrid.Columns>
+            </DataGrid>
+            """, dataType: "local:GridModel", extraSource: """
+            namespace NativePrepareFixture;
+            public sealed class GridModel : Model
+            {
+                public CheckoutRow[] Rows => [];
+                public System.Collections.IEnumerable UnknownRows => Rows;
+                public string Equipmnt => "";
+            }
+            public sealed class CheckoutRow : Model
+            {
+                public string Equipment => "";
+                public string AssetCode { get; set; } = "";
+            }
+            """);
+        fixture.AssertFailure("TX0215");
+        var source = fixture.Input.Text;
+        var start = source.IndexOf(path, StringComparison.Ordinal);
+        var fix = Find(fixture, new TextSpan(start, 0));
+        if (member is null)
+        {
+            Assert.Null(fix);
+            return;
+        }
+
+        Assert.NotNull(fix);
+        Assert.Equal(new WpfBindingMigrationEdit(start, path, member), Assert.Single(fix.Edits));
+        Assert.True(fix.TryApply(source, out var updated));
+        Assert.Equal(source.Remove(start, path.Length).Insert(start, member), updated);
+        var repaired = new WpfNativeBindingCompiler().Prepare(fixture.Input with { Text = updated },
+            fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken);
+        (fixture with { Result = repaired }).AssertSuccess(1);
+    }
+
+    [Fact]
+    public void Does_not_offer_a_row_member_fix_for_an_unproven_stock_collection()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <ListView ItemsSource="{Binding Rows}">
+              <ListView.View><GridView><GridViewColumn DisplayMemberBinding="{wx:Bind Equipmnt}" /></GridView></ListView.View>
+            </ListView>
+            """, dataType: "local:OpenGridModel", extraSource: """
+            namespace NativePrepareFixture;
+            public class OpenGridModel { public CheckoutRow[] Rows => []; }
+            public sealed class CheckoutRow { public string Equipment => ""; }
+            """);
+
+        fixture.AssertFailure("TX0215");
+        var caret = fixture.Input.Text.IndexOf("Equipmnt", StringComparison.Ordinal);
+        Assert.Null(Find(fixture, new TextSpan(caret, 0)));
     }
 
     [Fact]
@@ -141,6 +210,91 @@ public sealed class NativeBindingTypoQuickFixTests
             """);
         var caret = new TextSpan(fixture.Input.Text.IndexOf(token, StringComparison.Ordinal), 0);
         Assert.Null(Find(fixture, caret));
+    }
+
+    [Theory]
+    [InlineData("Stock", "StockNumber")]
+    [InlineData("Cata", null)]
+    [InlineData("Rat", null)]
+    [InlineData("Sec", null)]
+    public void Completes_a_unique_readable_property_using_only_the_authored_scope(string prefix, string? member)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <TextBlock Text="{wx:Bind {{prefix}}}" />
+            """, dataType: null, declarations: """wx:Scope.DataType="local:CompletionModel" """, extraSource: """
+            namespace NativePrepareFixture;
+            public class CompletionModel : Model
+            {
+                public string StockNumber => throw new System.InvalidOperationException();
+                public string CatalogueTitle => "";
+                public string CatalogueNumber => "";
+                public string Bat => "";
+                public string Mat => "";
+                public string RatePerHour => "";
+                private string Secret => "";
+            }
+            """);
+        var source = fixture.Input.Text;
+        var start = source.IndexOf(prefix, source.IndexOf("{wx:Bind ", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        var fix = Find(fixture, new TextSpan(start + prefix.Length, 0));
+
+        if (member is null)
+        {
+            Assert.Null(fix);
+            return;
+        }
+
+        Assert.NotNull(fix);
+        Assert.Equal(member, fix.SuggestedMember);
+        Assert.True(fix.IsPrefixCompletion);
+        Assert.Null(Find(fixture, new TextSpan(start - "{wx:Bind ".Length, 0)));
+        Assert.Equal(new WpfBindingMigrationEdit(start, prefix, member), Assert.Single(fix.Edits));
+        Assert.True(fix.TryApply(source, out var updated));
+        Assert.Equal(source.Remove(start, prefix.Length).Insert(start, member), updated);
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "TX0215");
+        Assert.DoesNotContain("Did you mean", diagnostic.Message);
+    }
+
+    [Theory]
+    [InlineData("TextBlock", "Capton", true)]
+    [InlineData("TextBox", "Capton", false)]
+    [InlineData("TextBlock", "Cest", false)]
+    public void Dictionary_corrections_require_a_unique_member_and_a_valid_repaired_binding(
+        string control, string typo, bool expectRepair)
+    {
+        var fixture = NativeTestSchema.Prepare("<Grid />", extraSource: """
+            namespace NativePrepareFixture;
+            public sealed class Header : Model
+            {
+                public string Caption => "Heading";
+                public string Cast => "";
+                public string Cost => "";
+            }
+            """);
+        var source = $$"""
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:tx="urn:typed-xaml"
+                xmlns:local="clr-namespace:NativePrepareFixture">
+              <DataTemplate x:Key="HeaderTemplate" x:DataType="local:Header">
+                <{{control}} Text="{tx:Bind {{typo}}}" />
+              </DataTemplate>
+            </ResourceDictionary>
+            """;
+        var input = fixture.Input with { Text = source };
+        var token = TestContext.Current.CancellationToken;
+        var fix = WpfBindingMigrationService.FindTypoFix(input, fixture.Compilation,
+            new TextSpan(source.IndexOf(typo, StringComparison.Ordinal), 0), fixture.Options, namespaceOnly: true, token);
+        if (!expectRepair)
+        {
+            Assert.Null(fix);
+            return;
+        }
+        Assert.NotNull(fix);
+        Assert.True(fix.TryApply(source, out var repaired));
+        Assert.Equal(source.Replace(typo, "Caption"), repaired);
+        Assert.True(new WpfNativeBindingCompiler().PrepareResourceDictionary(input with { Text = repaired },
+            fixture.Compilation, fixture.Options, token).Success);
     }
 
     private static WpfBindingMigrationQuickFix? Find(NativeFixture fixture, TextSpan selection) =>

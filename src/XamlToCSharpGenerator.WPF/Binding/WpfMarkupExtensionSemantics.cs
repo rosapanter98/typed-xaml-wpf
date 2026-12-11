@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Xml;
 using Microsoft.CodeAnalysis;
+using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Framework;
 
@@ -13,6 +14,10 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 internal static class WpfMarkupExtensionSemantics
 {
     private static readonly ConditionalWeakTable<Compilation, SelectionCache> Selections = new();
+
+    // Stock WPF decides whether an XML attribute is markup before trimming whitespace.
+    internal static bool IsMarkupAttribute(string value) =>
+        value.StartsWith("{", StringComparison.Ordinal) && !value.StartsWith("{}", StringComparison.Ordinal);
 
     internal readonly struct Resolution
     {
@@ -85,6 +90,10 @@ internal static class WpfMarkupExtensionSemantics
             ? new Resolution(null, "Ambiguous markup extension '" + name + "': " + details + ".")
             : new Resolution(selection.Type);
     }
+
+    // Object elements can spell a stock extension without its Extension suffix.
+    internal static INamedTypeSymbol? ResolveObjectExtension(XamlObjectNode node, BindingContext context) =>
+        GetSelection(node.XmlNamespace, node.XmlTypeName, context).Type;
 
     private static Selection GetSelection(string xmlNamespace, string localName, BindingContext context,
         XmlnsDefinitionCacheEntry? map = null) =>

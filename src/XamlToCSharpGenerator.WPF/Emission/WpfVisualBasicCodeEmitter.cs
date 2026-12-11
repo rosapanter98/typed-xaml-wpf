@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
+using Microsoft.CodeAnalysis;
 using System.Text;
 using XamlToCSharpGenerator.Core.Abstractions;
 using XamlToCSharpGenerator.Core.Models;
@@ -53,9 +55,51 @@ public sealed class WpfVisualBasicCodeEmitter : IXamlCodeEmitter
             return (string.Empty, string.Empty);
         }
 
-        var source = BuildSource(viewModel, doc);
         var hintName = doc.ClassFullName.Replace('.', '_').Replace('+', '_') + ".wpf.g.vb";
-        return (hintName, source);
+        return (hintName, doc.Precompile == false
+            ? "' WPF markup compilation owns this BAML-backed class."
+            : BuildSource(viewModel, doc));
+    }
+
+    internal static bool HasBamlOwner(XamlDocumentModel document, Compilation compilation, string? rootNamespace)
+    {
+        if (document.ClassFullName is not { Length: > 0 } className) return false;
+        // VB prepends RootNamespace even when the authored x:Class already includes it.
+        var name = string.IsNullOrEmpty(rootNamespace) ? className : rootNamespace + "." + className;
+        // VB merges partial declarations case-insensitively, including the namespaces that contain them.
+        var segments = name.Split('.');
+        var scope = compilation.Assembly.GlobalNamespace;
+        for (var index = 0; index < segments.Length - 1; index++)
+        {
+            var next = scope.GetMembers(segments[index]).OfType<INamespaceSymbol>().FirstOrDefault();
+            if (next is null) return false;
+            scope = next;
+        }
+        var owner = scope.GetTypeMembers(segments[segments.Length - 1], 0).FirstOrDefault();
+        if (owner is null) return false;
+
+        var connector = compilation.GetTypeByMetadataName("System.Windows.Markup.IComponentConnector");
+        var initialize = connector?.GetMembers("InitializeComponent").OfType<IMethodSymbol>().FirstOrDefault();
+        if (initialize is not null && owner.FindImplementationForInterfaceMember(initialize) is IMethodSymbol method &&
+            SymbolEqualityComparer.Default.Equals(method.ContainingType, owner) && IsWpfGenerated(method))
+            return true;
+
+        // ApplicationDefinition can generate only Main, or InitializeComponent without a connector.
+        var application = compilation.GetTypeByMetadataName("System.Windows.Application");
+        for (var type = owner.BaseType; type is not null; type = type.BaseType)
+            if (SymbolEqualityComparer.Default.Equals(type, application))
+                return owner.GetMembers().OfType<IMethodSymbol>().Any(member =>
+                    (member.Name == "InitializeComponent" && !member.IsStatic || member.Name == "Main" && member.IsStatic) &&
+                    member.ReturnsVoid && member.Parameters.IsEmpty && IsWpfGenerated(member));
+        return false;
+
+        static bool IsWpfGenerated(IMethodSymbol member) =>
+            member.DeclaringSyntaxReferences.Any(reference =>
+                reference.SyntaxTree.FilePath.EndsWith(".g.vb", StringComparison.OrdinalIgnoreCase) ||
+                reference.SyntaxTree.FilePath.EndsWith(".g.i.vb", StringComparison.OrdinalIgnoreCase)) &&
+            member.GetAttributes().Any(attribute =>
+                attribute.AttributeClass?.ToDisplayString() == "System.CodeDom.Compiler.GeneratedCodeAttribute" &&
+                attribute.ConstructorArguments.Length == 2 && attribute.ConstructorArguments[0].Value is "PresentationBuildTasks");
     }
 
     private static string BuildSource(ResolvedViewModel viewModel, XamlDocumentModel doc)

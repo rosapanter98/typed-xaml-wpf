@@ -276,8 +276,12 @@ internal sealed class WpfNativeMarkupRewriter
     internal string RewriteAssignment(XamlObjectNode node, INamedTypeSymbol? objectType,
         XamlPropertyAssignment assignment, BindingContext context)
     {
-        var value = WpfBindingPathValidator.LowerAncestorMarkup(assignment.Value, context, assignment.Line, assignment.Column);
-        var rewritten = Rewrite(value, context, assignment.Line, assignment.Column);
+        var rewritten = assignment.Value;
+        if (WpfMarkupExtensionSemantics.IsMarkupAttribute(rewritten))
+        {
+            rewritten = WpfBindingPathValidator.LowerAncestorMarkup(rewritten, context, assignment.Line, assignment.Column);
+            rewritten = Rewrite(rewritten, context, assignment.Line, assignment.Column);
+        }
         if (assignment.Condition is not null) return rewritten;
         if (WpfNativeStyleScope.IsSetterProperty(assignment.PropertyName, assignment.XmlNamespace,
                 node, objectType, context, "Property"))
@@ -678,7 +682,7 @@ internal sealed class WpfNativeMarkupRewriter
     internal void RewriteKey(XamlObjectNode node, BindingContext context,
         Dictionary<(int Line, int Column), string> values)
     {
-        if (node.Key is null || !node.Key.TrimStart().StartsWith("{", StringComparison.Ordinal)) return;
+        if (node.Key is null || !WpfMarkupExtensionSemantics.IsMarkupAttribute(node.Key)) return;
         if (!keys.TryGetValue((node.Line, node.Column), out var matches) || matches.Length != 1)
         {
             Report(context, node.Line, node.Column, "Cannot identify exactly one original XAML attribute for this native resource key.");

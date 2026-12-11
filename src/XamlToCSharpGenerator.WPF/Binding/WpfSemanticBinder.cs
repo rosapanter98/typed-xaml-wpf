@@ -92,7 +92,10 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         var buildUri = BuildPackUri(document, compilation);
 
         var viewModel = new ResolvedViewModel(
-            Document: document,
+            // The VB emitter leaves a compiled BAML page's lifecycle and connector with WPF.
+            Document: compilation.Language == LanguageNames.VisualBasic &&
+                WpfVisualBasicCodeEmitter.HasBamlOwner(document, compilation, options.RootNamespace)
+                ? document with { Precompile = false } : document,
             BuildUri: buildUri,
             ClassModifier: document.ClassModifier ?? "public",
             CreateSourceInfo: false,
@@ -154,7 +157,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
 
         if (nodeType is null)
         {
-            context.AddUnknownTypeDiagnostic(node.XmlTypeName, node.Line, node.Column);
+            context.AddUnknownTypeDiagnostic(node.XmlTypeName, node.Line, node.Column, scope.UnresolvedTypeArgument);
         }
 
         var typeName = nodeType is not null ? ToDisplayName(nodeType) : "object";
@@ -199,6 +202,10 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
 
         foreach (var child in node.ChildObjects)
         {
+            // The enricher supplies x:Code to the partial class emitter.
+            if (isDocumentRoot && context.Document.IsClassBacked &&
+                child.XmlNamespace == Framework.WpfXmlNamespaces.Xaml && child.XmlTypeName == "Code")
+                continue;
             children.Add(BindObjectNode(child, context));
         }
 
@@ -290,12 +297,14 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         };
     }
 
-    internal static (INamedTypeSymbol? Type, BindingContext Context, BindingContext InheritedContext) ResolveObjectScope(
+    internal static (INamedTypeSymbol? Type, BindingContext Context, BindingContext InheritedContext,
+        string? UnresolvedTypeArgument) ResolveObjectScope(
         XamlObjectNode node, BindingContext context, bool inferNativeDataTemplate = false,
         INamedTypeSymbol? nativeItemsSourceType = null)
     {
         context = context.WithXmlNamespaces(node.XmlNamespaces);
-        var nodeType = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, context);
+        var nodeType = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments,
+            context, out var unresolvedTypeArgument);
         if (WpfCompiledBinding.IsDeferredScope(nodeType, context)) context = context.WithoutCompiledBindings();
         if (context.NativeElementNamesAllowed &&
             (WpfElementSource.IsBoundary(node, nodeType, context) ||
@@ -332,7 +341,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         {
             context = context.WithDataType(null, MissingDataTypeReason.ScopeBoundary);
         }
-        return (nodeType, context, inheritedContext);
+        return (nodeType, context, inheritedContext, unresolvedTypeArgument);
     }
 
     /// <summary>Validate native binding paths against a completed compilation, including generated model members.</summary>
@@ -876,7 +885,8 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         var compiled = WpfCompiledBinding.TryBind(assignment, bindingOwner, propertyName, attached, targetObjectType,
             context, out var binding, out var bindingKind, allowTwoWay: allowNativeWrites, captureValueType: captureValueType);
         if (!compiled && !WpfExpressionBinding.TryBind(assignment, expressionTargetType ?? effectivePropertyType ?? propertyType,
-                context, out binding, bindingOwner, propertyName, registeredStyleTargetType ?? effectivePropertyType)) return false;
+                context, out binding, bindingOwner, propertyName, registeredStyleTargetType ?? effectivePropertyType,
+                captureBoxedResult: propertyName == "CommandParameter" ? captureValueType : null)) return false;
         var ownerName = propertyOwner.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var propertyFieldName = FindDependencyPropertyFieldName(propertyOwner, propertyName);
         assignments.Add(new ResolvedPropertyAssignment(

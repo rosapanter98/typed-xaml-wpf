@@ -6,6 +6,7 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Abstractions;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
@@ -22,10 +23,12 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 internal static class WpfExpressionBinding
 {
     public static bool TryBind(XamlPropertyAssignment assignment, ITypeSymbol targetType, BindingContext context, out string expression,
-        INamedTypeSymbol? targetOwner = null, string? targetProperty = null, ITypeSymbol? provenTargetType = null)
+        INamedTypeSymbol? targetOwner = null, string? targetProperty = null, ITypeSymbol? provenTargetType = null,
+        Action<WpfCompiledBinding.BoundValueType>? captureBoxedResult = null, bool eventGuard = false)
     {
         expression = string.Empty;
         var options = WpfExpressionOptions.Parse(assignment.Value, context);
+        ITypeSymbol? literalTargetType = null;
         string code;
         bool explicitExpression;
         if (options is not null)
@@ -36,10 +39,10 @@ internal static class WpfExpressionBinding
                 : !context.CSharpExpressionsEnabled ? "Reactive expressions are disabled for this project." : options.Error;
             if (failure is null && (options.Fallback is not null || options.TargetNullValue is not null))
             {
-                var literalTargetType = provenTargetType ?? (targetOwner is not null && targetProperty is not null
+                literalTargetType = provenTargetType ?? (targetOwner is not null && targetProperty is not null
                     ? WpfBindingLiteral.ResolveTargetType(targetOwner, targetProperty, context) : null);
-                failure = options.Fallback?.Validate("FallbackValue", literalTargetType) ??
-                    options.TargetNullValue?.Validate("TargetNullValue", literalTargetType);
+                failure = options.Fallback?.Validate("FallbackValue", literalTargetType, context.Compilation) ??
+                    options.TargetNullValue?.Validate("TargetNullValue", literalTargetType, context.Compilation);
             }
             if (failure is not null)
             {
@@ -130,11 +133,14 @@ internal static class WpfExpressionBinding
         var rewritten = rewriter.Visit(syntax)!;
         if (rewriter.Error is not null)
         {
-            Report(context, assignment, rewriter.Error);
+            var diagnostic = Report(context, assignment.Line, assignment.Column, rewriter.Error);
+            if (context.RecordAttributeValueSpan is { } record && rewriter.MissingModelMember is { } member &&
+                FindMemberInMarkup(assignment.Value, code, member, context) is { } span)
+                record(diagnostic, assignment, span);
             expression = "new global::System.Windows.Data.Binding()";
             return true;
         }
-        if (!rewriter.HasModelProperty && rewriter.Elements.Count == 0)
+        if (!eventGuard && !rewriter.HasModelProperty && rewriter.Elements.Count == 0)
         {
             if (options is null) return false;
             Report(context, assignment, "An explicit expression must read at least one ViewModel property.");
@@ -175,8 +181,8 @@ internal static class WpfExpressionBinding
         var validationTree = validation.Tree;
         var validationCompilation = validation.Compilation;
         var semanticModel = validation.Model;
-        var error = validation.Diagnostics
-            .FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error);
+        var useSwitchFallback = options?.Fallback is not null;
+        var error = validation.Diagnostics.FirstOrDefault(IsEvaluationError);
         if (error is not null)
         {
             Report(context, assignment, error.GetMessage());
@@ -233,7 +239,13 @@ internal static class WpfExpressionBinding
             if (resultType is not null)
             {
                 var conversion = ((CSharpCompilation)validationCompilation).ClassifyConversion(resultType, validationTarget);
-                if (!conversion.IsImplicit)
+                // Nullable<T> boxes as T or null. WPF applies TargetNullValue before
+                // checking the boxed result against the dependency property's type.
+                var preservesNullableResult = options?.TargetNullValue is WpfBindingLiteral { Value: not null } &&
+                    SymbolEqualityComparer.Default.Equals(literalTargetType, targetType) &&
+                    resultType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable &&
+                    SymbolEqualityComparer.Default.Equals(nullable.TypeArguments[0], validationTarget);
+                if (!conversion.IsImplicit && !preservesNullableResult)
                 {
                     Report(context, assignment, "Result type '" + resultType.Name + "' cannot be assigned to '" + targetType.Name + "'.");
                     expression = "new global::System.Windows.Data.Binding()";
@@ -241,7 +253,7 @@ internal static class WpfExpressionBinding
                 }
                 // MultiBinding does not apply C# value conversions after a converter
                 // returns a boxed result. Preserve implicit assignment before boxing.
-                convertResult = !conversion.IsIdentity && !conversion.IsReference && !conversion.IsBoxing;
+                convertResult = !preservesNullableResult && !conversion.IsIdentity && !conversion.IsReference && !conversion.IsBoxing;
             }
             if (convertResult)
             {
@@ -251,7 +263,7 @@ internal static class WpfExpressionBinding
                 var conversionTree = conversionSnapshot.Tree;
                 var conversionCompilation = conversionSnapshot.Compilation;
                 var conversionModel = conversionSnapshot.Model;
-                var conversionError = conversionSnapshot.Diagnostics.FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error);
+                var conversionError = conversionSnapshot.Diagnostics.FirstOrDefault(IsEvaluationError);
                 var namedTarget = conversionModel.GetTypeInfo(conversionTree.GetRoot().DescendantNodes()
                     .OfType<MethodDeclarationSyntax>().Single().ReturnType).Type;
                 if (conversionError is not null ||
@@ -314,7 +326,7 @@ internal static class WpfExpressionBinding
 
         var evaluate = new StringBuilder().AppendLine("{");
         var rootBindings = new List<string>();
-        if (rewriter.HasModelProperty)
+        if (rewriter.HasModelProperty || eventGuard)
             AddRoot("new global::System.Windows.Data.Binding(\".\")", modelName, "__context", "DataContext");
         foreach (var element in rewriter.Elements)
             AddRoot("new global::System.Windows.Data.Binding { ElementName = " +
@@ -322,7 +334,7 @@ internal static class WpfExpressionBinding
                 element.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), element.Variable,
                 "ElementName '" + element.Name + "'");
 
-        var evaluated = WpfExpressionPaths.RewriteReads(resultSyntax, semanticModel).ToString();
+        var evaluated = WpfExpressionPaths.RewriteReads(resultSyntax, semanticModel, useSwitchFallback).ToString();
         evaluate.AppendLine(authored.LineDirective);
         if (convertResult)
             evaluate.Append(targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
@@ -341,7 +353,8 @@ internal static class WpfExpressionBinding
         }
         var observers = string.Join(", ", observerBindings);
         expression = "new global::System.Windows.Data.MultiBinding { Mode = global::System.Windows.Data.BindingMode.OneWay, " +
-            (options?.Fallback is { } fallback ? "FallbackValue = " + fallback.Expression + ", " : string.Empty) +
+            (eventGuard ? "FallbackValue = false, " :
+                options?.Fallback is { } fallback ? "FallbackValue = " + fallback.Expression + ", " : string.Empty) +
             (options?.TargetNullValue is { } targetNull ? "TargetNullValue = " + targetNull.Expression + ", " : string.Empty) +
             (options?.StringFormatExpression is { } format ? "StringFormat = " + format + ", " : string.Empty) +
             "Converter = new __WXSG_ExpressionConverter(__values => " + evaluate + ", " + authored.TraceLiteral +
@@ -349,7 +362,18 @@ internal static class WpfExpressionBinding
             (options?.HasNonEmptyStringFormat == true ? ", preserveResult: true" : "") +
             (options?.TargetNullValue is not null ? ", preserveNull: true" : "") + "), " +
             "Bindings = { " + string.Join(", ", rootBindings) + (observers.Length == 0 ? "" : ", " + observers) + " } }";
+        // An object target receives the evaluated value directly when no replacement or format intervenes.
+        if (captureBoxedResult is not null && targetType.SpecialType == SpecialType.System_Object && !convertResult &&
+            resultType is { TypeKind: not (TypeKind.Dynamic or TypeKind.TypeParameter or TypeKind.Error) } &&
+            options?.Fallback is null && options?.TargetNullValue is null && options?.StringFormatExpression is null)
+            captureBoxedResult(new WpfCompiledBinding.BoundValueType(resultType, (CSharpCompilation)validationCompilation));
         return true;
+
+        // The explicit fallback supplies the missing branch in generated code.
+        // A project may promote Roslyn's coverage warnings to errors in the probe.
+        bool IsEvaluationError(Diagnostic diagnostic) => diagnostic.Severity == DiagnosticSeverity.Error &&
+            !(useSwitchFallback && diagnostic.IsWarningAsError &&
+              diagnostic.Id is "CS8509" or "CS8524" or "CS8655" or "CS8846" or "CS8847");
 
         void AddRoot(string binding, string type, string variable, string sourceName)
         {
@@ -504,9 +528,33 @@ internal static class WpfExpressionBinding
     private static void Report(BindingContext context, XamlPropertyAssignment assignment, string message)
         => Report(context, assignment.Line, assignment.Column, message);
 
-    internal static void Report(BindingContext context, int line, int column, string message)
-        => context.Diagnostics.Add(new DiagnosticInfo("TX0201", "Reactive expression: " + message,
-            context.Document.FilePath, line, column, true));
+    internal static DiagnosticInfo Report(BindingContext context, int line, int column, string message)
+    {
+        var diagnostic = new DiagnosticInfo("TX0201", "Reactive expression: " + message, context.Document.FilePath, line, column, true);
+        context.Diagnostics.Add(diagnostic);
+        return diagnostic;
+    }
+
+    private static TextSpan? FindMemberInMarkup(string value, string code, SyntaxToken member, BindingContext context)
+    {
+        // Mark the same occurrence in the markup and parse it again to prove the exact
+        // token position after quote removal, escape decoding and expression normalization.
+        var token = member.Text;
+        var rawIndex = value.IndexOf(token, StringComparison.Ordinal);
+        for (var index = code.IndexOf(token, StringComparison.Ordinal);
+             rawIndex >= 0 && index >= 0 && index < member.SpanStart;
+             index = code.IndexOf(token, index + token.Length, StringComparison.Ordinal))
+            rawIndex = value.IndexOf(token, rawIndex + token.Length, StringComparison.Ordinal);
+        if (rawIndex < 0) return null;
+
+        const string marker = "/**/";
+        var marked = value.Insert(rawIndex + token.Length, marker);
+        string markedCode;
+        if (WpfExpressionOptions.Parse(marked, context) is { Error: null } options)
+            markedCode = CSharpExpressionTextSemantics.NormalizeExpressionCode(options.Code);
+        else if (!TryGetExpressionCode(marked, context, out markedCode, out _)) return null;
+        return markedCode == code.Insert(member.Span.End, marker) ? new TextSpan(rawIndex, token.Length) : null;
+    }
 
     internal static bool IsCandidate(XamlPropertyAssignment assignment, BindingContext context) =>
         WpfExpressionOptions.IsMarker(assignment.Value, context) ||
@@ -538,6 +586,16 @@ internal static class WpfExpressionBinding
         return true;
     }
 
+    internal static ExpressionSyntax? RewriteCallExpression(ExpressionSyntax expression, BindingContext context,
+        bool eventOperands, out string? error)
+    {
+        var rewriter = new PropertyRewriter(context.DataType!, context.Compilation.GetSpecialType(SpecialType.System_Object),
+            context, explicitElement: null, allowDirectElements: false, eventOperands);
+        var rewritten = (ExpressionSyntax)rewriter.Visit(expression)!;
+        error = rewriter.Error;
+        return error is null ? rewritten : null;
+    }
+
     private sealed record ElementInput(string Name, INamedTypeSymbol Type, string Variable);
 
     private sealed class PropertyRewriter : CSharpSyntaxRewriter
@@ -548,12 +606,13 @@ internal static class WpfExpressionBinding
         private readonly Compilation compilation;
         private readonly ElementInput? explicitElement;
         private readonly bool allowDirectElements;
+        private readonly bool eventOperands;
         private List<ElementInput>? elements;
         private HashSet<string>? knownValueProviders;
         private Dictionary<string, IFieldSymbol>? enumConstants;
         private Dictionary<string, IPropertySymbol>? localizedFormats;
         public PropertyRewriter(INamedTypeSymbol dataType, ITypeSymbol targetType, BindingContext context,
-            ElementInput? explicitElement, bool allowDirectElements)
+            ElementInput? explicitElement, bool allowDirectElements, bool eventOperands = false)
         {
             this.dataType = dataType;
             this.targetType = targetType;
@@ -561,6 +620,7 @@ internal static class WpfExpressionBinding
             compilation = context.Compilation;
             this.explicitElement = explicitElement;
             this.allowDirectElements = allowDirectElements;
+            this.eventOperands = eventOperands;
         }
         public bool HasModelProperty { get; private set; }
         public bool UsesExplicitElement { get; private set; }
@@ -568,6 +628,7 @@ internal static class WpfExpressionBinding
         public bool HasKnownValues => knownValueProviders is not null;
         public bool UsesKnownValueProvider(string provider) => knownValueProviders?.Contains(provider) == true;
         public string? Error { get; private set; }
+        public SyntaxToken? MissingModelMember { get; private set; }
 
         public override SyntaxNode? Visit(SyntaxNode? node)
         {
@@ -777,6 +838,7 @@ internal static class WpfExpressionBinding
                 _ => null
             };
             return root is not null && (explicitElement is not null && root == "Element" ||
+                eventOperands && root is ("sender" or "args") ||
                 TypeMemberFinder.EnumerateInstanceMemberLookupTypes(dataType)
                     .Any(type => !type.GetMembers(root).IsDefaultOrEmpty));
         }
@@ -822,6 +884,20 @@ internal static class WpfExpressionBinding
                 { IsStatic: false, IsIndexer: false, GetMethod.DeclaredAccessibility: Accessibility.Public } property
                 ? property : null;
 
+        private string? SuggestReadableProperty(string name)
+        {
+            if (compilation.SyntaxTrees.FirstOrDefault() is not { } tree) return null;
+            var spelling = new WpfPropertySpelling(name);
+            var model = compilation.GetSemanticModel(tree);
+            foreach (var candidate in model.LookupSymbols(0, dataType).OfType<IPropertySymbol>())
+            {
+                if (candidate.CanBeReferencedByName && WpfCompiledBinding.IsSupportedPathProperty(candidate, allowSetterOnly: false))
+                    spelling.Consider(candidate.Name);
+            }
+            if (spelling.IsAmbiguous || spelling.Best is not { } best) return null;
+            return SyntaxFacts.GetKeywordKind(best) == SyntaxKind.None ? best : "@" + best;
+        }
+
         private SyntaxNode ReadElement(IdentifierNameSyntax node, ElementInput input)
         {
             elements ??= new List<ElementInput>();
@@ -835,6 +911,8 @@ internal static class WpfExpressionBinding
             if (node.Parent is MemberAccessExpressionSyntax member && member.Name == node ||
                 node.Parent is MemberBindingExpressionSyntax) return node;
             var name = node.Identifier.ValueText;
+            if (eventOperands && name is ("sender" or "args"))
+                return SyntaxFactory.IdentifierName("__" + name).WithTriviaFrom(node);
             if (explicitElement is not null && name == "Element")
             {
                 UsesExplicitElement = true;
@@ -854,7 +932,16 @@ internal static class WpfExpressionBinding
                 Error ??= error;
                 return node;
             }
-            Error ??= "'" + name + "' is not a public readable property on " + dataType.Name + ".";
+            if (Error is null)
+            {
+                Error = "'" + name + "' is not a public readable property on " + dataType.Name + ".";
+                if (context.RecordAttributeValueSpan is not null)
+                {
+                    MissingModelMember = node.Identifier;
+                    if (SuggestReadableProperty(name) is { } suggestion)
+                        Error += " Did you mean '" + suggestion + "'?";
+                }
+            }
             return node;
         }
     }

@@ -8,12 +8,14 @@ using ReactiveUI.Builder;
 using ReactiveUI.Primitives.Concurrency;
 using ReactiveUI.SourceGenerators;
 
+[assembly: System.Windows.Markup.XmlnsDefinition("urn:peer-smoke", "NativeReactiveUiPeerSmoke")]
+
 namespace NativeReactiveUiPeerSmoke;
 
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         var builder = RxAppBuilder.CreateReactiveUIBuilder();
         builder.WithMainThreadScheduler(Sequencer.Immediate);
@@ -24,6 +26,16 @@ internal static class Program
         var view = new PeerView { DataContext = model };
         Pump();
 
+        Require(view.SaveButton.Background is System.Windows.Media.SolidColorBrush { Color: var accent } &&
+            accent == System.Windows.Media.Colors.DarkOrange &&
+            ReferenceEquals(view.SaveButton.Background, view.FindResource(ThemeKeys.Accent)) &&
+            ReferenceEquals(view.SetQuantityButton.Foreground, view.SaveButton.Background),
+            "Mapped x:Static and C# did not find the same brush in the dictionary using the peer namespace.");
+        Require(Equals(view.MetadataLabel.Tag, ThemeKeys.Accent),
+            "The peer-generated property did not expose the generated dictionary key.");
+        var expectedLabel = args.Length == 0 ? "From peer metadata" : args.Single();
+        Require(view.MetadataLabel.Text == expectedLabel && view.MetadataLabel.Text == model.MetadataLabel,
+            "The binding did not read the property supplied by additional-file metadata.");
         Require(view.TitleLabel.Text == "initial", "WPF did not read the generated Reactive property.");
         Require(view.TitleLabel.GetBindingExpression(TextBlock.TextProperty)?.ParentBinding.Path.Path == "(0)",
             "The Reactive property is not using the compiled typed path.");

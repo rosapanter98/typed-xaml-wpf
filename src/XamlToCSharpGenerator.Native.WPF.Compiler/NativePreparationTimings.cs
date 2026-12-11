@@ -41,9 +41,9 @@ internal sealed class NativePreparationTimings
         phase = name;
     }
 
-    internal void SetGeneratorTimings(GeneratorDriverTimingInfo timing)
+    internal void AddGeneratorTimings(GeneratorDriverTimingInfo timing)
     {
-        generatorDriverMilliseconds = timing.ElapsedTime.TotalMilliseconds;
+        generatorDriverMilliseconds = generatorDriverMilliseconds.GetValueOrDefault() + timing.ElapsedTime.TotalMilliseconds;
         foreach (var generator in timing.GeneratorTimes)
             generators.Add(new(generator.Generator.GetGeneratorType().FullName ?? generator.Generator.GetType().Name,
                 generator.ElapsedTime.TotalMilliseconds));
@@ -71,7 +71,7 @@ internal sealed class NativePreparationTimings
                 Phases = phases,
                 Workload = workload,
                 GeneratorDriverMilliseconds = generatorDriverMilliseconds,
-                Generators = generators,
+                Generators = generators.GroupBy(generator => generator.Name).Select(group => new PhaseTiming(group.Key, group.Sum(generator => generator.Milliseconds))),
                 BindingSteps = bindingSteps,
                 Scope = "Managed preparation elapsed time. Generator times are nested under run-peer-generators; binding steps are nested under prepare-and-validate-bindings. Binding steps can overlap. Both include lazy semantic work. Process startup and MSBuild task checks are outside this report."
             };

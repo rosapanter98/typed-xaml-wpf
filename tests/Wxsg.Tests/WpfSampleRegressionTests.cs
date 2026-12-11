@@ -87,6 +87,32 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
     private const string DefaultSampleFramework = "net10.0-windows";
 
     [Fact]
+    public void VisualBasic_build_preserves_resource_lifetimes_and_baml_click_handlers()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = GetWxsgRepositoryRoot();
+        var project = Path.Combine(root, "samples", "vb-classless-resources", "VbClasslessResources.vbproj");
+        var restore = RunProcess(root, "dotnet", RestoreArguments(project));
+        Assert.True(restore.ExitCode == 0, restore.Output);
+
+        var workspace = CreateTemporaryDirectory("vb-baml");
+        using var artifact = new SampleBuildArtifact(workspace, Path.Combine(workspace, "generated"));
+
+        // Force a cold compiler invocation so a previous C# compile cannot mask missing VB analyzer dependencies.
+        var build = RunProcess(root, "dotnet",
+            BuildArguments(project, artifact.GeneratedDirectory) + " -p:WarningsAsErrors=BC42502");
+        Assert.True(build.ExitCode == 0, build.Output);
+
+        var generatedView = Assert.Single(
+            Directory.GetFiles(artifact.GeneratedDirectory, "*Screens_ClickView.wpf.g.vb", SearchOption.AllDirectories));
+        Assert.DoesNotContain("Sub InitializeComponent", File.ReadAllText(generatedView), StringComparison.OrdinalIgnoreCase);
+
+        var run = RunProcess(root, "dotnet", $"run --project \"{project}\" -c Debug --no-build --no-restore");
+        Assert.True(run.ExitCode == 0, run.Output);
+        Assert.Contains("WXSG-SAMPLE-OK", run.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MultiBinding_ItemsSource_Sample_Builds_And_Uses_DependencyProperty_Binding()
     {
         if (!OperatingSystem.IsWindows())
@@ -336,7 +362,7 @@ public class WpfSampleRegressionTests : IClassFixture<WxsgBuildFixture>
         var generatedCode = artifact.ReadGeneratedCSharp();
 
         Assert.Contains(
-            "typeof(AncestorTypeNamespaceCollisionSample.Mapping.Mapping)",
+            "typeof(global::AncestorTypeNamespaceCollisionSample.Mapping.Mapping)",
             generatedCode,
             StringComparison.Ordinal);
         Assert.DoesNotContain(

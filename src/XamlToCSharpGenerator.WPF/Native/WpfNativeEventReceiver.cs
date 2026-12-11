@@ -78,7 +78,7 @@ internal sealed class WpfNativeEventReceiverCollector
         .Select(candidate => candidate.Descriptor).OrderBy(descriptor => descriptor.OriginalLine)
         .ThenBy(descriptor => descriptor.OriginalColumn).ToImmutableArray();
 
-    private static IEventSymbol? FindEvent(INamedTypeSymbol receiver, string name)
+    internal static IEventSymbol? FindEvent(INamedTypeSymbol receiver, string name)
     {
         for (var current = receiver; current is not null; current = current.BaseType)
         {

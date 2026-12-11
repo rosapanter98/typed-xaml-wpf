@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$VerificationRoot,
     [Parameter(Mandatory)][string]$OutputRoot,
-    [ValidateSet('valid','valid-linked','classed-setter','classless-setter','linked-setter','builtin-attribute','ordinary-attribute','mixed-property-text','classless-event','unknown-type','unknown-type-classed','unknown-type-authored-prefix')]
+    [ValidateSet('valid','valid-linked','valid-codepage','classed-setter','classless-setter','linked-setter','builtin-attribute','ordinary-attribute','mixed-property-text','classless-event','unknown-type','unknown-type-classed','unknown-type-authored-prefix','expression-member')]
     [string[]]$CaseFilter = @()
 )
 $ErrorActionPreference = 'Stop'
@@ -47,7 +47,7 @@ if (-not (Test-Path -LiteralPath $cachedArchive) -or
 New-Item -ItemType Directory -Path $OutputRoot | Out-Null
 $result = [ordered]@{ Passed = $false; VerificationRoot = $VerificationRoot; PackageVersion = $version; PackageSHA256 = $packageHash
     Cases = @(); Failure = $null; ApplicationBuilt = $false; FixtureBamlCompiled = $false; RuntimePerformed = $false; Published = $false
-    Scope = 'Real SDK WPF Pass1/Pass2 fixture builds; structured stock error metadata is preserved, including embedded prepared coordinates in Message.' }
+    Scope = 'Real SDK WPF fixture builds verify structured Native diagnostic ranges and stock Pass1/Pass2 metadata, including embedded prepared coordinates in Message.' }
 
 function Read-Xml([string]$Path) {
     $settings = [Xml.XmlReaderSettings]::new()
@@ -127,6 +127,7 @@ function Run-Route($Case,[bool]$Map,[string]$CaseRoot,[string]$Project,[string]$
         "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:DiagnosticCase=$($Case.Select)","-p:DiagnosticLinkedFile=$LinkedFile","-p:TypedXamlMapDiagnostics=$($Map.ToString().ToLowerInvariant())",
         "-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false',
         "-logger:Wxsg.NativeDiagnosticLogger.DiagnosticLogger,$loggerDll;$json",'--verbosity','diagnostic')
+    if ($Case.Select -ceq 'CodePage') { $arguments += '-p:CodePage=1252' }
     # Keep restore outside the logged build: dotnet's restore/main logger lifetimes differ.
     $restore = $null
     if (-not $Map) {
@@ -149,7 +150,8 @@ function Run-Route($Case,[bool]$Map,[string]$CaseRoot,[string]$Project,[string]$
     if ($HeldAuthoredXaml -and $build.ExitCode -ne 0) { throw "Build with an open authored XAML writer failed. See $($build.Log)." }
     $events = Get-Content -LiteralPath $json -Raw -Encoding utf8 | ConvertFrom-Json
     $baml = if ($Case.Positive -and $build.ExitCode -eq 0) { @(Baml-Entries $artifacts) } else { @() }
-    [pscustomobject]@{ MapEnabled = $Map; Restore = $restore; Build = $build; Events = $events; Prepared = @(Prepared-Pages $artifacts); Baml = $baml; HeldAuthoredXaml = $HeldAuthoredXaml }
+    $prepared = if ($Case.Pass -ne 'WxsgPrepareNativeXaml') { Prepared-Pages $artifacts }
+    [pscustomobject]@{ MapEnabled = $Map; Restore = $restore; Build = $build; Events = $events; Prepared = @($prepared); Baml = $baml; HeldAuthoredXaml = $HeldAuthoredXaml }
 }
 $environmentNames = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
     'DOTNET_CLI_HOME','DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','DOTNET_GENERATE_ASPNET_CERTIFICATE','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_CLI_TELEMETRY_OPTOUT')
@@ -194,6 +196,7 @@ try {
     $cases = @(
         [pscustomobject]@{Name='valid';Select='Valid';Positive=$true;Target='';Code='';Pass=''},
         [pscustomobject]@{Name='valid-linked';Select='Linked';Positive=$true;Target='';Code='';Pass=''},
+        [pscustomobject]@{Name='valid-codepage';Select='CodePage';Positive=$true;Target='';Code='';Pass=''},
         [pscustomobject]@{Name='classed-setter';Select='Valid';Positive=$false;Target='View.xaml';Code='MC4005';Pass='MarkupCompilePass2'},
         [pscustomobject]@{Name='classless-setter';Select='Valid';Positive=$false;Target='Styles.xaml';Code='MC4005';Pass='MarkupCompilePass2'},
         [pscustomobject]@{Name='linked-setter';Select='Linked';Positive=$false;Target='View.xaml';Code='MC4005';Pass='MarkupCompilePass2'},
@@ -203,19 +206,50 @@ try {
         [pscustomobject]@{Name='classless-event';Select='Builtin';Positive=$false;Target='Builtin.xaml';Code='MC6024';Pass='MarkupCompilePass1'},
         [pscustomobject]@{Name='unknown-type';Select='Builtin';Positive=$false;Target='Builtin.xaml';Code='MC3074';Pass='MarkupCompilePass1'},
         [pscustomobject]@{Name='unknown-type-classed';Select='Valid';Positive=$false;Target='View.xaml';Code='MC3074';Pass='MarkupCompilePass1'},
-        [pscustomobject]@{Name='unknown-type-authored-prefix';Select='Builtin';Positive=$false;Target='Builtin.xaml';Code='MC3074';Pass='MarkupCompilePass1'})
+        [pscustomobject]@{Name='unknown-type-authored-prefix';Select='Builtin';Positive=$false;Target='Builtin.xaml';Code='MC3074';Pass='MarkupCompilePass1'},
+        [pscustomobject]@{Name='expression-member';Select='Valid';Positive=$false;Target='View.xaml';Code='TX0201';Pass='WxsgPrepareNativeXaml'})
     if ($CaseFilter.Count) { $cases = @($cases | Where-Object { $_.Name -in $CaseFilter }) }
     $result.SelectedCaseNames = @($cases.Name)
     foreach ($case in $cases) {
         $caseRoot = Join-Path $OutputRoot $case.Name; $source = Join-Path $caseRoot 'source'; [void][IO.Directory]::CreateDirectory($source)
         foreach ($name in $names) { Copy-Item -LiteralPath (Join-Path $fixture $name) -Destination (Join-Path $source $name) }
         $linked = ''; if ($case.Select -eq 'Linked') { $linkedDir = Join-Path $caseRoot 'linked'; [void][IO.Directory]::CreateDirectory($linkedDir); $linked = Join-Path $linkedDir 'View.xaml'; Copy-Item -LiteralPath (Join-Path $source 'View.xaml') -Destination $linked }
+        if ($case.Select -ceq 'CodePage') {
+            $view = Join-Path $source 'View.xaml'
+            $xaml = [IO.File]::ReadAllText($view).Replace('x:Class=',
+                'xmlns:tx="urn:typed-xaml" xmlns:local="clr-namespace:NativeDiagnosticSmoke" tx:Scope.DataType="local:CodePageModel" x:Class=')
+            $xaml = $xaml.Replace('<Border Style=', '<Border Tag="{tx:Bind Résumé, Mode=OneTime}" Style=')
+            [IO.File]::WriteAllText($view, $xaml)
+            $model = Join-Path $source 'CodePageModel.cs'
+            $code = 'namespace NativeDiagnosticSmoke; public sealed class CodePageModel { public string Résumé => "Café"; }'
+            [Text.Encoding]::RegisterProvider([Text.CodePagesEncodingProvider]::Instance)
+            [IO.File]::WriteAllText($model, $code, [Text.Encoding]::GetEncoding(1252))
+        }
         $expected = $null
         if (-not $case.Positive) {
             $target = if ($case.Select -eq 'Linked') { $linked } else { Join-Path $source $case.Target }
             $text = [IO.File]::ReadAllText($target,[Text.Encoding]::UTF8)
             $token = ''; $element = $false
-            if ($case.Name -eq 'mixed-property-text') {
+            if ($case.Name -eq 'expression-member') {
+                $anchor = '<Border Style="{StaticResource ClassedStyle}" />'
+                if ([regex]::Matches($text,[regex]::Escape($anchor)).Count -ne 1) { throw 'Expected one classed fixture child.' }
+                $expression = @"
+<Border Style="{StaticResource ClassedStyle}">
+        <TextBlock Tag="😀" Text='{tx:Expression Code="ItemCoutn is > 0 ? \"Items ready\" : \"No items\""}' />
+    </Border>
+"@
+                $text = $text.Replace('x:Class=', 'xmlns:tx="urn:typed-xaml" xmlns:local="clr-namespace:NativeDiagnosticSmoke" tx:Scope.DataType="local:DiagnosticExpressionModel" x:Class=').Replace($anchor,$expression)
+                $model = @"
+namespace NativeDiagnosticSmoke;
+public sealed class DiagnosticExpressionModel : System.ComponentModel.INotifyPropertyChanged
+{
+    public int ItemCount => 1;
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+}
+"@
+                [IO.File]::WriteAllText((Join-Path $source 'DiagnosticExpressionModel.cs'),$model)
+                $token = 'ItemCoutn'
+            } elseif ($case.Name -eq 'mixed-property-text') {
                 $pattern = '<Border x:Key="Builtin"\s+Tag="valid" />'
                 if ([regex]::Matches($text,$pattern).Count -ne 1) { throw 'Expected one original scalar-content fixture control.' }
                 $text = [regex]::Replace($text,$pattern,"<Border x:Key=`"Builtin`">`n        <Border.Child><Button />bad</Border.Child>`n    </Border>")
@@ -239,6 +273,23 @@ try {
         $project = Join-Path $source 'NativeDiagnosticSmoke.csproj'
         $row = [pscustomobject]@{ Case=$case.Name; Positive=$case.Positive; Expected=$expected; Passed=$false; Stock=$null; Mapped=$null; Checks=$null }
         $result.Cases += $row
+        if ($case.Pass -eq 'WxsgPrepareNativeXaml') {
+            $expected | Add-Member NoteProperty EndLine $expected.Line
+            $expected | Add-Member NoteProperty EndColumn ($expected.Column + $expected.Token.Length)
+            $row.Stock = Run-Route $case $false $caseRoot $project $linked
+            $errors = @($row.Stock.Events.Diagnostics | Where-Object { $_.Severity -ceq 'Error' })
+            $one = $errors.Count -eq 1 -and $errors[0].Code -ceq $case.Code
+            $event = if ($one) { $errors[0] }
+            $lineAndRange = $one -and $event.File -ieq $expected.File -and
+                $event.Line -eq $expected.Line -and $event.Column -eq $expected.Column -and
+                $event.EndLine -eq $expected.EndLine -and $event.EndColumn -eq $expected.EndColumn
+            $owned = $one -and $event.Task -match '(?:^|\.)WxsgPrepareNativeXaml$'
+            $beforeBaml = @($row.Stock.Events.Tasks | Where-Object { $_.Name -match '(?:^|\.)MarkupCompilePass[12]$' }).Count -eq 0
+            $row.Checks = [pscustomobject]@{ SingleNativeError=$one; AuthoredRange=$lineAndRange; NativePreparationTask=$owned; BeforeBaml=$beforeBaml }
+            $row.Passed = $row.Stock.Build.ExitCode -ne 0 -and $row.Stock.Events.Succeeded -eq $false -and $one -and $lineAndRange -and $owned -and $beforeBaml
+            Save-Receipt
+            continue
+        }
         $row.Stock = Run-Route $case $false $caseRoot $project $linked; Save-Receipt
         $heldAuthoredXaml = if ($case.Positive) {
             if ($linked) { $linked } else { Join-Path $source 'View.xaml' }

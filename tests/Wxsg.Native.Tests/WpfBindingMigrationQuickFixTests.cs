@@ -10,10 +10,24 @@ namespace Wxsg.Native.Tests;
 
 public sealed class WpfBindingMigrationQuickFixTests
 {
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("&#x20;")]
+    public void Keeps_text_with_whitespace_before_a_binding_literal(string leadingSpace)
+    {
+        var fixture = WpfBindingMigrationTests.PrepareDisplayMigration($$"""
+            <TextBlock Text="{{leadingSpace}}{Binding Path=Name, Mode=OneWay}" />
+            """);
+        var selection = new TextSpan(fixture.Input.Text.IndexOf("Path=Name", StringComparison.Ordinal), 0);
+
+        Assert.Null(WpfBindingMigrationService.FindQuickFix(fixture.Input, fixture.Compilation, selection,
+            fixture.Options, TestContext.Current.CancellationToken));
+    }
+
     [Fact]
     public void Finds_only_the_exact_multiline_binding_attribute_and_preserves_unrelated_text()
     {
-        var fixture = NativeTestSchema.Prepare("""
+        var fixture = WpfBindingMigrationTests.PrepareDisplayMigration("""
             <StackPanel>
               <TextBlock Tag='A😀 &amp; B' Text
                   = '{Binding
@@ -63,8 +77,8 @@ public sealed class WpfBindingMigrationQuickFixTests
     [Fact]
     public void Revalidates_design_scope_and_refuses_a_stale_snapshot_even_with_unchanged_edit_spans()
     {
-        var fixture = NativeTestSchema.Prepare("""
-            <StackPanel design:DataContext="{design:DesignInstance local:ParentModel}">
+        var fixture = WpfBindingMigrationTests.PrepareDisplayMigration("""
+            <StackPanel design:DataContext="{design:DesignInstance local:MigrationParentModel}">
               <TextBlock Text="{Binding ParentOnly}" />
             </StackPanel>
             """, dataType: null, declarations: """
@@ -79,13 +93,13 @@ public sealed class WpfBindingMigrationQuickFixTests
         Assert.NotNull(fix);
         Assert.True(fix.TryApply(source, out var updated));
         Assert.Equal(
-            source.Replace("design:DataContext=\"{design:DesignInstance local:ParentModel}\"",
-                    "design:DataContext=\"{design:DesignInstance local:ParentModel}\" wx:Scope.DataType=\"local:ParentModel\"",
+            source.Replace("design:DataContext=\"{design:DesignInstance local:MigrationParentModel}\"",
+                    "design:DataContext=\"{design:DesignInstance local:MigrationParentModel}\" wx:Scope.DataType=\"local:MigrationParentModel\"",
                     StringComparison.Ordinal)
                 .Replace("{Binding ParentOnly}", "{wx:Bind ParentOnly, Mode=OneWay}", StringComparison.Ordinal),
             updated);
 
-        var changedSource = source.Replace("local:ParentModel", "local:AbsentModel", StringComparison.Ordinal);
+        var changedSource = source.Replace("local:MigrationParentModel", "local:MigrationAbsentModel", StringComparison.Ordinal);
         Assert.Equal(binding, changedSource.IndexOf("Binding ParentOnly", StringComparison.Ordinal));
         Assert.False(fix.TryApply(changedSource, out var unmodified));
         Assert.Equal(changedSource, unmodified);
@@ -93,7 +107,8 @@ public sealed class WpfBindingMigrationQuickFixTests
         Assert.Null(Find(source.Replace("</StackPanel>", "", StringComparison.Ordinal)));
         Assert.Null(Find(updated));
 
-        var originalModel = fixture.Compilation.SyntaxTrees.Single();
+        var originalModel = fixture.Compilation.GetTypeByMetadataName("NativePrepareFixture.MigrationParentModel")!
+            .DeclaringSyntaxReferences.Single().SyntaxTree;
         var renamedModel = CSharpSyntaxTree.ParseText(
             originalModel.GetText().ToString().Replace("ParentOnly", "ParentGone", StringComparison.Ordinal));
         var renamedCompilation = fixture.Compilation.ReplaceSyntaxTree(originalModel, renamedModel);
@@ -108,7 +123,7 @@ public sealed class WpfBindingMigrationQuickFixTests
     [Fact]
     public void Does_not_convert_unsupported_binding_options_or_ordinary_excluded_sources()
     {
-        var fixture = NativeTestSchema.Prepare("""
+        var fixture = WpfBindingMigrationTests.PrepareDisplayMigration("""
             <StackPanel>
               <TextBlock Text="{Binding Name, StringFormat='Name: {0}'}" />
               <TextBlock Text="{Binding Missing}" />

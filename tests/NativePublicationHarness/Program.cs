@@ -18,6 +18,15 @@ internal static class Program
                 return CheckLeaseCancellation(args[1]);
             if (args.Length == 2 && args[0] == "--owner-recovery")
                 return CheckOwnerRecovery(args[1]);
+            if (args.Length == 2 && args[0] == "--candidate-tamper")
+            {
+                CheckCandidateTamper(Path.Combine(args[1], "page"), "after-object", "view_harness.xaml",
+                    "Text=\"new\"", "Text=\"bad\"");
+                CheckCandidateTamper(Path.Combine(args[1], "context"), "after-context", NativePublicationStore.ManifestFileName,
+                    "DefineConstants=\"B\"", "DefineConstants=\"C\"");
+                Console.WriteLine("Source-linked Native publication: modified prepared page and context inputs rejected, previous records intact, retries passed.");
+                return 0;
+            }
             var (root, value, pause, readCurrent) = ParseArguments(args);
             var store = new NativePublicationStore(Path.Combine(root, "intermediate"), phase =>
             {
@@ -35,22 +44,9 @@ internal static class Program
                 Console.WriteLine($"Source-linked Native publication fault harness: read {value}.");
                 return 0;
             }
-            var staging = store.NewStagingDirectory();
-            try
-            {
-                var request = CreateRequest(root, store, value);
-                var candidateRoot = Path.Combine(staging, "candidate");
-                var candidate = CreateCandidate(root, candidateRoot, value);
-                using var mutation = store.AcquireMutation();
-                var publication = store.Prepare(request, InputSignature(value), candidate, candidateRoot, staging);
-                store.Commit(publication);
-                Console.WriteLine($"Source-linked Native publication fault harness: committed {value}.");
-                return 0;
-            }
-            finally
-            {
-                store.RemoveStagingDirectory(staging);
-            }
+            Publish(store, root, value);
+            Console.WriteLine($"Source-linked Native publication fault harness: committed {value}.");
+            return 0;
         }
         catch (Exception error)
         {
@@ -116,12 +112,38 @@ internal static class Program
         Publish(store, original, "NativePublicationHarness", "Original", "old");
         Publish(store, original, "NativePublicationHarness", "NewAssembly", "new");
 
-        var unrelated = CreateRequest(original, store, "old");
-        unrelated.DocumentElement!.SetAttribute("ProjectName", "SecondProject");
-        var rejected = false;
-        try { store.ValidateOwner(unrelated); }
-        catch (InvalidDataException) { rejected = true; }
-        if (!rejected) throw new InvalidDataException("Another project in the same directory was allowed to use active storage.");
+        using (store.AcquireMutation())
+        {
+            var request = CreateRequest(original, store, "new");
+            var current = store.ReadCurrentForOwner(request)
+                ?? throw new InvalidDataException("The current owner could not reuse its complete publication.");
+            if (current.InputSignature != InputSignature("new"))
+                throw new InvalidDataException("The owned read did not return the latest complete publication.");
+
+            var page = ((XmlElement)current.Document.SelectSingleNode("/NativeOutputs/Page")!).GetAttribute("Path");
+            var bytes = File.ReadAllBytes(page);
+            var timestamp = File.GetLastWriteTimeUtc(page);
+            try
+            {
+                var text = Utf8.GetString(bytes).Replace("Text=\"new\"", "Text=\"bad\"", StringComparison.Ordinal);
+                File.WriteAllText(page, text, Utf8);
+                File.SetLastWriteTimeUtc(page, timestamp);
+                if (store.ReadCurrentForOwner(request)?.InputSignature != InputSignature("old"))
+                    throw new InvalidDataException("The owned read did not fall back from the changed dependency.");
+
+                var unrelated = CreateRequest(original, store, "old");
+                unrelated.DocumentElement!.SetAttribute("ProjectName", "SecondProject");
+                var rejected = false;
+                try { store.ReadCurrentForOwner(unrelated); }
+                catch (InvalidDataException) { rejected = true; }
+                if (!rejected) throw new InvalidDataException("Another project was allowed to read owned storage after a dependency changed.");
+            }
+            finally
+            {
+                File.WriteAllBytes(page, bytes);
+                File.SetLastWriteTimeUtc(page, timestamp);
+            }
+        }
 
         File.Move(originalProject, Path.Combine(original, "Renamed.csproj"));
         Publish(store, original, "Renamed", "NewAssembly", "old");
@@ -141,6 +163,12 @@ internal static class Program
         var copiedRecord = copiedStore.RecordPaths().First();
         if (copiedStore.ReadDescriptor(copiedRecord, allowRelocated: true) is null || copiedStore.ReadCurrent() is not null)
             throw new InvalidDataException("Copied records should establish ownership without becoming reusable outputs.");
+        var copiedRequest = CreateRequest(relocated, copiedStore, "new");
+        copiedRequest.DocumentElement!.SetAttribute("ProjectName", "Renamed");
+        using (copiedStore.AcquireMutation())
+            if (copiedStore.ReadCurrentForOwner(copiedRequest) is not null)
+                throw new InvalidDataException("An owned read must not reuse dependency paths from relocated storage.");
+
         Publish(copiedStore, relocated, "Renamed", "NewAssembly", "new");
         if (store.ReadCurrent()?.InputSignature != InputSignature("old") ||
             copiedStore.ReadCurrent()?.InputSignature != InputSignature("new"))
@@ -165,6 +193,69 @@ internal static class Program
             }
             finally { target.RemoveStagingDirectory(staging); }
         }
+    }
+
+    private static void CheckCandidateTamper(string root, string checkpoint, string fileName, string expected, string replacement)
+    {
+        if (!Path.IsPathFullyQualified(root) || Directory.Exists(root))
+            throw new ArgumentException("Candidate tamper verification requires a fresh absolute root.");
+        var store = new NativePublicationStore(Path.Combine(root, "intermediate"));
+        var previous = Publish(store, root, "old");
+        var previousDependency = DependencyPath(previous);
+        var previousRecord = File.ReadAllBytes(previous.RecordPath);
+        var tampered = false;
+        var changed = new NativePublicationStore(store.IntermediateDirectory, phase =>
+        {
+            if (phase != checkpoint) return;
+            var path = Directory.EnumerateFiles(store.ContentRoot, fileName, SearchOption.AllDirectories)
+                .Single(file => file != previousDependency);
+            var before = new FileInfo(path);
+            var length = before.Length;
+            var time = before.LastWriteTimeUtc;
+            var text = File.ReadAllText(path, Utf8);
+            if (!text.Contains(expected, StringComparison.Ordinal))
+                throw new InvalidOperationException($"The checkpoint did not receive the intended {fileName}.");
+            File.WriteAllText(path, text.Replace(expected, replacement, StringComparison.Ordinal), Utf8);
+            File.SetLastWriteTimeUtc(path, time);
+            var after = new FileInfo(path);
+            if (after.Length != length || after.LastWriteTimeUtc != time)
+                throw new InvalidDataException("The tamper case must preserve file length and timestamp.");
+            tampered = true;
+        });
+        var rejected = false;
+        try { Publish(changed, root, "new"); }
+        catch (InvalidDataException error) when (error.Message == "Native publication dependencies changed during preparation.")
+        {
+            rejected = true;
+        }
+        if (!tampered || !rejected || store.RecordPaths().Single() != previous.RecordPath ||
+            store.ReadCurrent()?.RecordPath != previous.RecordPath || !previousRecord.SequenceEqual(File.ReadAllBytes(previous.RecordPath)))
+            throw new InvalidDataException($"Modified {fileName} was not rejected with the previous publication intact.");
+
+        var retry = Publish(store, root, "new");
+        if (store.ReadCurrent()?.RecordPath != retry.RecordPath ||
+            !File.ReadAllText(DependencyPath(retry), Utf8).Contains(expected, StringComparison.Ordinal))
+            throw new InvalidDataException($"The retry did not publish the intended {fileName}.");
+
+        string DependencyPath(NativePublication publication) => fileName == NativePublicationStore.ManifestFileName
+            ? publication.InputsPath
+            : ((XmlElement)publication.Document.SelectSingleNode("/NativeOutputs/Page")!).GetAttribute("Path");
+    }
+
+    private static NativePublication Publish(NativePublicationStore store, string root, string value)
+    {
+        var staging = store.NewStagingDirectory();
+        try
+        {
+            var request = CreateRequest(root, store, value);
+            var candidateRoot = Path.Combine(staging, "candidate");
+            var candidate = CreateCandidate(root, candidateRoot, value);
+            using var mutation = store.AcquireMutation();
+            var publication = store.Prepare(request, InputSignature(value), candidate, candidateRoot, staging);
+            store.Commit(publication);
+            return publication;
+        }
+        finally { store.RemoveStagingDirectory(staging); }
     }
 
     private static (string Root, string Value, string? Pause, bool ReadCurrent) ParseArguments(string[] args)

@@ -24,7 +24,8 @@ internal sealed class WpfAnalyzerConfigOptions(AnalyzerConfigOptions options) : 
                 break;
 
             case "build_property.AvaloniaSourceGenGlobalXmlnsPrefixes":
-                return options.TryGetValue("build_property.TypedXamlGlobalXmlnsPrefixes", out value!);
+                return options.TryGetValue("build_property._TypedXamlCompilerXmlnsPrefixes", out value!) ||
+                    options.TryGetValue("build_property.TypedXamlGlobalXmlnsPrefixes", out value!);
             case "build_property.AvaloniaSourceGenInferClassFromPath":
                 return options.TryGetValue("build_property.TypedXamlInferClassFromPath", out value!);
 

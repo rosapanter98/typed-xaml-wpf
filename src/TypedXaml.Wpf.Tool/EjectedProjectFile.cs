@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Security;
+using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -5,7 +8,10 @@ namespace TypedXaml.Wpf.Tool;
 
 internal static partial class Program
 {
-    private static string RemovePackageReference(string project, string source)
+    private sealed record EjectedCompileItems(string? Configuration, string? Framework, string[] Files);
+
+    private static string PrepareEjectedProject(string project, string source,
+        IReadOnlyList<EjectedCompileItems>? compileAdditions = null)
     {
         const string packageId = "TypedXaml.Wpf";
         var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
@@ -73,11 +79,11 @@ internal static partial class Program
 
             var depth = exactReader.Depth;
             if (exactReader.IsEmptyElement)
-                return RemoveRange(start, TagEnd(start));
+                return RewriteProject(start, TagEnd(start));
             while (exactReader.Read())
             {
                 if (exactReader.NodeType == XmlNodeType.EndElement && exactReader.Depth == depth)
-                    return RemoveRange(start, TagEnd(lineStarts[exactLocation.LineNumber - 1] + exactLocation.LinePosition - 3));
+                    return RewriteProject(start, TagEnd(lineStarts[exactLocation.LineNumber - 1] + exactLocation.LinePosition - 3));
             }
             break;
         }
@@ -105,7 +111,7 @@ internal static partial class Program
             throw new InvalidDataException($"{project}: Could not find the end of the authored package reference.");
         }
 
-        string RemoveRange(int rangeStart, int rangeEnd)
+        string RewriteProject(int rangeStart, int rangeEnd)
         {
             var remainingLine = source.AsSpan(rangeEnd);
             var lineLength = remainingLine.IndexOfAny('\r', '\n');
@@ -118,8 +124,54 @@ internal static partial class Program
                 if (rangeEnd < source.Length && source[rangeEnd] == '\r') rangeEnd++;
                 if (rangeEnd < source.Length && source[rangeEnd] == '\n') rangeEnd++;
             }
-            return source.Remove(rangeStart, rangeEnd - rangeStart);
+            var removedLength = rangeEnd - rangeStart;
+            var stock = source.Remove(rangeStart, removedLength);
+            if (compileAdditions is not { Count: > 0 }) return stock;
+
+            while (exactReader.Read())
+            {
+                if (exactReader.NodeType != XmlNodeType.EndElement || exactReader.Depth != 0) continue;
+
+                var closingLine = lineStarts[exactLocation.LineNumber - 1];
+                var closingTag = closingLine + exactLocation.LinePosition - 3;
+                var indentation = source.AsSpan(closingLine, closingTag - closingLine);
+                var onOwnLine = indentation.IndexOfAnyExcept(' ', '\t') < 0;
+                var indent = onOwnLine ? indentation.ToString() : "";
+                var prefix = exactReader.Prefix.Length == 0 ? "" : exactReader.Prefix + ":";
+                var newLine = source.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" :
+                    source.Contains('\n') ? "\n" : source.Contains('\r') ? "\r" : Environment.NewLine;
+                var compileItems = new StringBuilder(onOwnLine ? "" : newLine);
+                foreach (var addition in compileAdditions)
+                {
+                    var items = SecurityElement.Escape(string.Join(';', addition.Files.Select(EscapeItemSpec)));
+                    var conditions = new List<string>();
+                    if (addition.Configuration is { } configuration) conditions.Add($"'$(Configuration)' == '{configuration}'");
+                    if (addition.Framework is { } framework) conditions.Add($"'$(TargetFramework)' == '{framework}'");
+                    var condition = conditions.Count == 0 ? "" : " Condition=\"" + string.Join(" and ", conditions) + "\"";
+                    compileItems.Append(indent).Append("  <").Append(prefix).Append("ItemGroup").Append(condition).Append('>').Append(newLine);
+                    compileItems.Append(indent).Append("    <").Append(prefix).Append("Compile Include=\"").Append(items)
+                        .Append("\" Exclude=\"@(Compile)\" />").Append(newLine);
+                    compileItems.Append(indent).Append("  </").Append(prefix).Append("ItemGroup>").Append(newLine);
+                }
+
+                return stock.Insert((onOwnLine ? closingLine : closingTag) - removedLength, compileItems.ToString());
+            }
+
+            throw new InvalidDataException($"{project}: Could not locate the project end tag for ejected compile items.");
         }
+    }
+
+    private static string EscapeItemSpec(string fileName)
+    {
+        var result = new StringBuilder(fileName.Length);
+        foreach (var character in fileName)
+        {
+            if (character is '%' or '$' or '@' or '(' or ')' or ';' or '?' or '*' or '\'')
+                result.Append('%').Append(((int)character).ToString("X2", CultureInfo.InvariantCulture));
+            else
+                result.Append(character);
+        }
+        return result.ToString();
     }
 
     private static bool HasPackageId(XElement item, string packageId) => item.Attributes()

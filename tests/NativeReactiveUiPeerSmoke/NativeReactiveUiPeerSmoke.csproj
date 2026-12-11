@@ -14,6 +14,10 @@
     <PackageReference Include="ReactiveUI" Version="[26.0.1]" />
     <PackageReference Include="ReactiveUI.SourceGenerators" Version="[4.2.0]" PrivateAssets="all" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="[8.4.2]" />
+    <ProjectReference Include="../NativePeerConfigGenerator/NativePeerConfigGenerator.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="PeerSource" />
+    <AdditionalFiles Include="PeerLabel.cs.txt" PeerSource="true" />
     <Analyzer Include="$(NativePeerSmokeAnalyzer)" Condition="'$(NativePeerSmokeAnalyzer)' != ''" />
   </ItemGroup>
   <Target Name="RecordCscDiagnostics" BeforeTargets="CoreCompile"

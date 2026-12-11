@@ -5,7 +5,7 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="clr-namespace:TypedXaml.DesignerSmoke"
              xmlns:tx="urn:typed-xaml"
-             mc:Ignorable="d" Width="420" Height="180" tx:Scope.DataType="vm:EditorModel">
+             mc:Ignorable="d" Width="420" Height="180" tx:Scope.DataType="vm:EditorModel" tx:Scope.PreviewBindings="True">
     <Border Padding="16" Background="White">
       <vm:ProbeStamp FontSize="22" Foreground="Black" CaseName="WithoutData" Text="{tx:Bind EditorTitle, Mode=OneWay}" />
     </Border>

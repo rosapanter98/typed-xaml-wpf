@@ -11,7 +11,7 @@ namespace NativePrismCommandSmoke;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         var focus = Keyboard.FocusedElement;
         var model = new CommandModel();
@@ -19,7 +19,8 @@ internal static class Program
         Pump();
 
         CheckCommand(view.StockRow, model.RemoveCommand, model.SelectedRow, nameof(CommandModel.RemoveCommand), nameof(CommandModel.SelectedRow));
-        CheckCommand(view.TypedRow, model.RemoveCommand, model.SelectedRow, "(0)", "(0)");
+        var rowCommandPath = args is ["--skip-native-peers"] ? nameof(CommandModel.RemoveCommand) : "(0)";
+        CheckCommand(view.TypedRow, model.RemoveCommand, model.SelectedRow, rowCommandPath, "(0)");
         CheckCommand(view.StockQuantity, model.SetQuantity, model.Quantity, nameof(CommandModel.SetQuantity), nameof(CommandModel.Quantity));
         CheckCommand(view.TypedQuantity, model.SetQuantity, model.Quantity, "(0)", "(0)");
 

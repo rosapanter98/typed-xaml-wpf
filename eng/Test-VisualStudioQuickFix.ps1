@@ -146,16 +146,19 @@ try {
     New-Item -ItemType Directory -Path $fixture | Out-Null
     $fixtureProject = Join-Path $fixture 'DesignTime.csproj'
     Copy-Item -LiteralPath 'tests/VisualStudioQuickFixSmoke/DesignTime.proj' -Destination $fixtureProject
-    foreach ($name in 'Eligible','OptedOut','AnalyzerInput') {
+    foreach ($name in 'Eligible','OptedOut','AnalyzerInput','ExplicitSelected') {
         $view = [IO.File]::ReadAllText((Join-Path $repo 'tests/WpfMigrationSmoke/Editor.xaml'))
         [IO.File]::WriteAllText((Join-Path $fixture "$name.xaml"),$view.Replace('WpfMigrationSmoke.Editor',"WpfMigrationSmoke.$name"))
     }
+    [IO.File]::WriteAllText((Join-Path $fixture 'StockDictionary.xaml'), @(
+        '<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" />'
+    ) -join "`n")
     $nativeTargets = (Resolve-Path -LiteralPath 'src/XamlToCSharpGenerator.Build.WPF/buildTransitive/XamlToCSharpGenerator.Build.WPF.Native.targets').Path
     $metadataLog = Join-Path $OutputRoot 'design-time-msbuild.json'
     $arguments = @('msbuild',$fixtureProject,'-t:GenerateMSBuildEditorConfigFile','-nologo','-v:q','-nr:false',
         '-p:TargetFramework=net8.0-windows','-p:DesignTimeBuild=true','-p:SkipCompilerExecution=true',
         "-p:SelectionTaskPath=$($tasks[0].FullName)","-p:NativeTargetsPath=$nativeTargets",
-        '-getItem:Page,AdditionalFiles','-getProperty:GeneratedMSBuildEditorConfigFile')
+        '-getItem:Page,AdditionalFiles,_TypedXamlMigrationContext','-getProperty:GeneratedMSBuildEditorConfigFile')
     & dotnet @arguments *> $metadataLog
     if ($LASTEXITCODE -ne 0) {
         Get-Content -LiteralPath $metadataLog -Tail 30 | Write-Host
@@ -166,17 +169,50 @@ try {
     $additional = @($metadata.Items.AdditionalFiles)
     $candidate = @($additional | Where-Object SourceItemGroup -ceq 'TypedXamlMigrationPage')
     $external = @($additional | Where-Object Filename -ceq 'AnalyzerInput')
-    if ($pages.Count -ne 3 -or $candidate.Count -ne 1 -or $candidate[0].Filename -cne 'Eligible' -or
+    $dictionary = @($additional | Where-Object SourceItemGroup -ceq 'TypedXamlMigrationResourceDictionary')
+    if ($pages.Count -ne 4 -or $dictionary.Count -ne 1 -or $dictionary[0].Filename -cne 'StockDictionary' -or
+        $candidate.Count -ne 1 -or $candidate[0].Filename -cne 'Eligible' -or
         $candidate[0].TargetPath.Replace('\','/') -cne 'Views/Eligible.xaml' -or $external.Count -ne 1 -or
-        $external[0].VendorMetadata -cne 'preserved' -or $additional.Count -ne 2) {
+        $external[0].VendorMetadata -cne 'preserved' -or $external[0].SourceItemGroup -or
+        $external[0].TargetPath -cne 'Vendor/AnalyzerInput.data' -or
+        $additional.Count -ne 4 -or
+        @($metadata.Items._TypedXamlMigrationContext | Where-Object {
+            $_.Filename -ceq 'AnalyzerInput' -and $_.SourceItemGroup -ceq 'TypedXamlMigrationPage' -and
+            $_.TargetPath.Replace('\','/') -ceq 'Views/LinkedAnalyzerInput.xaml'
+        }).Count -ne 1) {
         throw 'The design-time target changed stock Page membership, ignored opt-outs, or replaced analyzer metadata.'
     }
     $configPath = $metadata.Properties.GeneratedMSBuildEditorConfigFile
     if (![IO.Path]::IsPathFullyQualified($configPath)) { $configPath = Join-Path $fixture $configPath }
     $config = Get-Content -LiteralPath $configPath -Raw
+    $vendorHeader = '[' + $external[0].FullPath.Replace('\','/') + ']'
+    $vendorSections = [regex]::Matches($config, '(?ms)^' + [regex]::Escape($vendorHeader) + '\r?\n(?<body>.*?)(?=^\[|\z)')
+    if ($vendorSections.Count -ne 1) { throw "Expected one editorconfig section for $vendorHeader." }
+    $vendorLines = $vendorSections[0].Groups['body'].Value -split '\r?\n'
     if ($config -notmatch '(?m)^build_property\.TypedXamlDesignTimeTargetFramework = net8\.0-windows\s*$' -or
-        $config -notmatch '(?m)^build_property\.TypedXamlDesignTimeTargetFrameworks = net8\.0-windows,net10\.0-windows\s*$') {
-        throw 'The real design-time editorconfig did not preserve the full target framework list.'
+        $config -notmatch '(?m)^build_property\.TypedXamlDesignTimeTargetFrameworks = net8\.0-windows,net10\.0-windows\s*$' -or
+        $vendorLines -cnotcontains 'build_metadata.AdditionalFiles.TargetPath = Vendor/AnalyzerInput.data' -or
+        $vendorLines -cnotcontains 'build_metadata._TypedXamlMigrationContext.SourceItemGroup = TypedXamlMigrationPage' -or
+        $vendorLines -cnotcontains 'build_metadata._TypedXamlMigrationContext.TargetPath = Views/LinkedAnalyzerInput.xaml') {
+        throw 'The design-time editorconfig lost a target framework or linked Page metadata.'
+    }
+
+    $eligiblePath = Join-Path $fixture 'Eligible.xaml'
+    $markedXaml = [IO.File]::ReadAllText($eligiblePath).Replace('<UserControl ', '<UserControl xmlns:tx="urn:typed-xaml" ')
+    [IO.File]::WriteAllText($eligiblePath, $markedXaml)
+    $selectedLog = Join-Path $OutputRoot 'design-time-msbuild-selected.json'
+    & dotnet @arguments *> $selectedLog
+    if ($LASTEXITCODE -ne 0) { throw "Could not collect automatically selected editor metadata. See $selectedLog." }
+    $selected = Get-Content -LiteralPath $selectedLog -Raw | ConvertFrom-Json
+    $selectedPages = @($selected.Items.AdditionalFiles | Where-Object SourceItemGroup -ceq 'WxsgNativePage')
+    $auto = @($selectedPages | Where-Object Filename -ceq 'Eligible')
+    $explicit = @($selectedPages | Where-Object Filename -ceq 'ExplicitSelected')
+    $selectedConfig = Get-Content -LiteralPath $configPath -Raw
+    if ($auto.Count -ne 1 -or $auto[0].TypedXamlAutomaticSelection -cne 'true' -or
+        $explicit.Count -ne 1 -or $explicit[0].TypedXamlAutomaticSelection -or
+        @($selected.Items.Page | Where-Object Filename -in @('Eligible','ExplicitSelected')).Count -ne 0 -or
+        $selectedConfig -notmatch '(?m)^build_metadata\.AdditionalFiles\.TypedXamlAutomaticSelection = true\s*$') {
+        throw 'Actual editor inputs failed to distinguish automatic selection from explicit selection.'
     }
 
     [pscustomobject]@{ Passed = $true; Vsix = $archive; VsixSHA256 = (Get-FileHash -LiteralPath $archive).Hash

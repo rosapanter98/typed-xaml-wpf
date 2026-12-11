@@ -7,6 +7,88 @@ namespace Wxsg.Native.Tests;
 
 public sealed class NativeTwoWayBindingTests
 {
+    private const string DependencySources = """
+        using System.Windows;
+        namespace NativePrepareFixture;
+        public class Picker : System.Windows.Controls.UserControl
+        {
+            public static readonly DependencyProperty SelectedFileProperty =
+                DependencyProperty.Register(nameof(SelectedFile), typeof(string), typeof(Picker));
+            public string SelectedFile => (string)GetValue(SelectedFileProperty);
+            public static readonly DependencyProperty ChildProperty =
+                DependencyProperty.Register(nameof(Child), typeof(Picker), typeof(Picker));
+            public Picker Child => (Picker)GetValue(ChildProperty);
+            private static readonly DependencyPropertyKey LockedKey =
+                DependencyProperty.RegisterReadOnly(nameof(Locked), typeof(string), typeof(Picker), new PropertyMetadata(""));
+            public static readonly DependencyProperty LockedProperty = LockedKey.DependencyProperty;
+            public string Locked => (string)GetValue(LockedProperty);
+            public string ClrOnly => "";
+        }
+        public sealed class FinalPicker : Picker
+        {
+            private static readonly DependencyPropertyKey FinalLockedKey =
+                DependencyProperty.RegisterReadOnly(nameof(FinalLocked), typeof(string), typeof(FinalPicker), new PropertyMetadata(""));
+            public static readonly DependencyProperty FinalLockedProperty = FinalLockedKey.DependencyProperty;
+            public string FinalLocked => (string)GetValue(FinalLockedProperty);
+            public static readonly DependencyProperty AlternateField =
+                DependencyProperty.Register(nameof(Locked), typeof(string), typeof(FinalPicker));
+        }
+        public sealed class OpaquePicker : DependencyObject
+        {
+            public static readonly DependencyProperty ValueProperty = RegisterValue();
+            private static DependencyProperty RegisterValue() => DependencyProperty.Register("Value", typeof(string), typeof(OpaquePicker));
+            public string Value => (string)GetValue(ValueProperty);
+        }
+        """;
+
+    [Theory]
+    [InlineData("SelectedFile", "Default")]
+    [InlineData("SelectedFile", "TwoWay")]
+    [InlineData("SelectedFile", "OneWayToSource")]
+    [InlineData("Child.SelectedFile", "OneWay")]
+    [InlineData("Locked", "OneWay")]
+    public void Ambient_dependency_properties_use_a_named_WPF_path(string path, string mode)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""<TextBox Text="{wx:Bind {{path}}, Mode={{mode}}, FallbackValue=initial}" />""",
+            dataType: "local:Picker", extraSource: DependencySources);
+        fixture.AssertSuccess(1);
+        Assert.Contains("PropertyPath(\"" + path + "\", (object[])null)", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("WritableProperty<", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("RelativeSource =", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("local:Picker", "Locked", "TwoWay")]
+    [InlineData("local:FinalPicker", "Locked", "Default")]
+    [InlineData("local:FinalPicker", "Locked", "OneWayToSource")]
+    [InlineData("TextBox", "Text", "TwoWay")]
+    public void Ambient_dependency_property_writes_use_runtime_registration_when_writability_is_unknown(
+        string type, string path, string mode)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""<TextBox Text="{wx:Bind {{path}}, Mode={{mode}}}" />""",
+            dataType: type, extraSource: DependencySources);
+        fixture.AssertSuccess(1);
+    }
+
+    [Theory]
+    [InlineData("Picker", "ClrOnly", "OneWay", "registered dependency property")]
+    [InlineData("Picker", "Child.ClrOnly", "OneWay", "registered dependency property")]
+    [InlineData("OpaquePicker", "Value", "OneWay", "registered dependency property")]
+    [InlineData("Picker", "SelectedFiel", "OneWay", "SelectedFiel")]
+    [InlineData("FinalPicker", "FinalLocked", "TwoWay", "read-only WPF dependency property")]
+    [InlineData("FinalPicker", "FinalLocked", "Default", "read-only WPF dependency property")]
+    public void Ambient_dependency_properties_require_a_checked_registration_and_writable_endpoint(
+        string type, string path, string mode, string reason)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""<TextBox Text="{wx:Bind {{path}}, Mode={{mode}}}" />""",
+            dataType: "local:" + type, extraSource: DependencySources);
+        fixture.AssertFailure("TX0215");
+        var error = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+        Assert.Equal(2, error.Line);
+        Assert.Equal(10, error.Column);
+    }
+
     private const string Models = """
         namespace NativePrepareFixture
         {
@@ -96,8 +178,15 @@ public sealed class NativeTwoWayBindingTests
                 public int ReadOnly => Count;
                 public bool Flag { get; set; }
                 public bool ReadOnlyFlag => Flag;
+                public System.DateTime DisplayDate { get; set; }
+                public System.DateTime ReadOnlyDisplayDate => DisplayDate;
                 public System.DateTime? DueDate { get; set; }
                 public System.DateTime? ReadOnlyDueDate => DueDate;
+                public double ReadOnlyRatio => 1;
+                public string ReadOnlyText => "Caption";
+                public System.Windows.Controls.CalendarMode ReadOnlyCalendarMode => System.Windows.Controls.CalendarMode.Month;
+                public System.Windows.Controls.ExpandDirection ReadOnlyDirection => System.Windows.Controls.ExpandDirection.Down;
+                public System.Windows.WindowState ReadOnlyWindowState => System.Windows.WindowState.Normal;
                 public int PrivateSet { get; private set; }
                 public int ImportedCount
                 {
@@ -244,14 +333,15 @@ public sealed class NativeTwoWayBindingTests
     }
 
     [Theory]
-    [InlineData("Child.ReadOnly")]
-    [InlineData("Child.PrivateSet")]
-    [InlineData("Child.InitOnly")]
-    public void TwoWay_requires_a_public_non_init_leaf_setter(string path)
+    [InlineData("TextBox", "Text", "Child.ReadOnly")]
+    [InlineData("TextBox", "Text", "Child.PrivateSet")]
+    [InlineData("TextBox", "Text", "Child.InitOnly")]
+    [InlineData("MenuItem", "IsChecked", "Child.ReadOnlyFlag")]
+    public void TwoWay_requires_a_public_non_init_leaf_setter(string control, string property, string path)
     {
-        var fixture = Prepare("<TextBox Text=\"{wx:Bind " + path + ", Mode=TwoWay}\" />");
+        var fixture = Prepare($"<{control} {property}=\"{{wx:Bind {path}, Mode=TwoWay}}\" />");
 
-        var error = AssertBindingFailure(fixture);
+        var error = AssertBindingFailure(fixture, property);
         Assert.Contains("public, non-init setter", error.Message, StringComparison.Ordinal);
     }
 
@@ -278,6 +368,8 @@ public sealed class NativeTwoWayBindingTests
     [InlineData("TextBox", "Text", "Child.ReadOnly", "")]
     [InlineData("TextBox", "Text", "Child.PrivateSet", ", Mode=Default")]
     [InlineData("TextBox", "Text", "Child.InitOnly", ", Mode=Default")]
+    [InlineData("Border", "Selector.IsSelected", "Child.ReadOnlyFlag", "")]
+    [InlineData("Border", "Selector.IsSelected", "Child.ReadOnlyFlag", ", Mode=Default")]
     [InlineData("TabControl", "SelectedIndex", "Child.ReadOnly", "")]
     [InlineData("TabControl", "SelectedItem", "Child.ReadOnly", "")]
     [InlineData("TabControl", "SelectedValue", "Child.ReadOnly", "")]
@@ -288,6 +380,37 @@ public sealed class NativeTwoWayBindingTests
     [InlineData("Expander", "IsExpanded", "Child.ReadOnlyFlag", "")]
     [InlineData("TreeViewItem", "IsSelected", "Child.ReadOnlyFlag", ", Mode=Default")]
     [InlineData("ScrollBar", "Value", "Child.ReadOnly", "")]
+    [InlineData("MenuItem", "IsChecked", "Child.ReadOnlyFlag", "")]
+    [InlineData("MenuItem", "IsChecked", "Child.ReadOnlyFlag", ", Mode=Default")]
+    [InlineData("Popup", "IsOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("Popup", "IsOpen", "Child.ReadOnlyFlag", ", Mode=Default")]
+    [InlineData("ContextMenu", "IsOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("ContextMenu", "IsOpen", "Child.ReadOnlyFlag", ", Mode=Default")]
+    [InlineData("ToolTip", "IsOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("ToolTip", "IsOpen", "Child.ReadOnlyFlag", ", Mode=Default")]
+    [InlineData("ListBoxItem", "IsSelected", "Child.ReadOnlyFlag", "")]
+    [InlineData("ListViewItem", "IsSelected", "Child.ReadOnlyFlag", "")]
+    [InlineData("ComboBoxItem", "IsSelected", "Child.ReadOnlyFlag", "")]
+    [InlineData("TabItem", "IsSelected", "Child.ReadOnlyFlag", "")]
+    [InlineData("DataGridRow", "IsSelected", "Child.ReadOnlyFlag", "")]
+    [InlineData("Calendar", "DisplayDate", "Child.ReadOnlyDisplayDate", "")]
+    [InlineData("DatePicker", "DisplayDate", "Child.ReadOnlyDisplayDate", "")]
+    [InlineData("ProgressBar", "Value", "Child.ReadOnly", "")]
+    [InlineData("ComboBox", "IsDropDownOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("DatePicker", "IsDropDownOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("Calendar", "DisplayDateStart", "Child.ReadOnlyDueDate", "")]
+    [InlineData("DatePicker", "DisplayDateEnd", "Child.ReadOnlyDueDate", "")]
+    [InlineData("Calendar", "DisplayMode", "Child.ReadOnlyCalendarMode", "")]
+    [InlineData("Slider", "SelectionStart", "Child.ReadOnlyRatio", "")]
+    [InlineData("MenuItem", "IsSubmenuOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("ToolBar", "IsOverflowOpen", "Child.ReadOnlyFlag", "")]
+    [InlineData("Expander", "ExpandDirection", "Child.ReadOnlyDirection", "")]
+    [InlineData("DocumentViewer", "Zoom", "Child.ReadOnlyRatio", "")]
+    [InlineData("Run", "Text", "Child.ReadOnlyText", "")]
+    [InlineData("DatePickerTextBox", "Text", "Child.ReadOnlyText", "")]
+    [InlineData("Track", "Value", "Child.ReadOnlyRatio", "")]
+    [InlineData("Window", "WindowState", "Child.ReadOnlyWindowState", "")]
+    [InlineData("NavigationWindow", "WindowState", "Child.ReadOnlyWindowState", "")]
     public void A_stock_two_way_default_requires_a_writable_leaf(string control, string property, string path, string mode)
     {
         var fixture = Prepare($"<{control} {property}=\"{{wx:Bind {path}{mode}}}\" />");
@@ -305,6 +428,19 @@ public sealed class NativeTwoWayBindingTests
     [InlineData("Expander", "IsExpanded", "Child.ReadOnlyFlag")]
     [InlineData("TreeViewItem", "IsSelected", "Child.ReadOnlyFlag")]
     [InlineData("ScrollBar", "Value", "Child.ReadOnly")]
+    [InlineData("MenuItem", "IsChecked", "Child.ReadOnlyFlag")]
+    [InlineData("Popup", "IsOpen", "Child.ReadOnlyFlag")]
+    [InlineData("ContextMenu", "IsOpen", "Child.ReadOnlyFlag")]
+    [InlineData("ToolTip", "IsOpen", "Child.ReadOnlyFlag")]
+    [InlineData("Calendar", "DisplayDate", "Child.ReadOnlyDisplayDate")]
+    [InlineData("ProgressBar", "Value", "Child.ReadOnly")]
+    [InlineData("Border", "Selector.IsSelected", "Child.ReadOnlyFlag")]
+    [InlineData("ComboBox", "IsDropDownOpen", "Child.ReadOnlyFlag")]
+    [InlineData("Calendar", "DisplayMode", "Child.ReadOnlyCalendarMode")]
+    [InlineData("Slider", "SelectionStart", "Child.ReadOnlyRatio")]
+    [InlineData("DocumentViewer", "Zoom", "Child.ReadOnlyRatio")]
+    [InlineData("Run", "Text", "Child.ReadOnlyText")]
+    [InlineData("Window", "WindowState", "Child.ReadOnlyWindowState")]
     public void OneWay_allows_a_read_only_leaf_on_a_stock_editable_target(string control, string property, string path)
     {
         var fixture = Prepare($"<{control} {property}=\"{{wx:Bind {path}, Mode=OneWay}}\" />");
@@ -360,6 +496,51 @@ public sealed class NativeTwoWayBindingTests
 
         fixture.AssertSuccess(1);
         Assert.Contains("BindingMode.Default", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        if (writable)
+            Assert.Contains("(__source, __value) => __source.@Count = __value", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        else
+            Assert.DoesNotContain("__WXSG_WritableProperty", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("TextBlock", "MultiBinding", "Mode=\"TwoWay\"", "", "Child.ReadOnly", true, false)]
+    [InlineData("TextBlock", "MultiBinding", "Mode=\"OneWayToSource\"", "", "Child.ReadOnly", true, false)]
+    [InlineData("TextBox", "PriorityBinding", "", "", "Child.ReadOnly", false, false)]
+    [InlineData("TextBox", "PriorityBinding", "", "Mode=\"Default\"", "Child.ReadOnly", false, false)]
+    [InlineData("TextBox", "PriorityBinding", "", "Mode=\"OneWay\"", "Child.ReadOnly", true, false)]
+    [InlineData("TextBox", "MultiBinding", "", "", "Child.ReadOnly", false, false)]
+    [InlineData("TextBox", "MultiBinding", "Mode=\"OneWay\"", "", "Child.ReadOnly", true, false)]
+    [InlineData("TextBox", "MultiBinding", "Mode=\"twoWAY\"", "", "Child.ReadOnly", false, false)]
+    [InlineData("TextBox", "MultiBinding", "Mode=\"TwoWay\"", "Mode=\"OneWay\"", "Child.ReadOnly", true, false)]
+    [InlineData("TextBox", "MultiBinding", "Mode=\"0\"", "", "Child.ReadOnly", false, false)]
+    [InlineData("TextBox", "MultiBinding", "Mode=\"OneWayToSource\"", "", "Child.ReadOnly", false, false)]
+    [InlineData("TextBox", "PriorityBinding", "", "", "Child.Count", true, true)]
+    [InlineData("TextBox", "MultiBinding", "Mode=\"Default\"", "", "Child.Count", true, true)]
+    public void Default_on_direct_aggregate_children_uses_the_proven_parent_write_mode(
+        string target, string collection, string parentOptions, string childOptions, string path, bool success, bool writable)
+    {
+        var fixture = Prepare($"""
+            <{target}>
+                <{target}.Text>
+                    <{collection} {parentOptions}>
+                        <wx:Bind Path="{path}" {childOptions} />
+                    </{collection}>
+                </{target}.Text>
+            </{target}>
+            """);
+
+        if (!success)
+        {
+            fixture.AssertFailure("TX0215");
+            var error = Assert.Single(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "TX0215");
+            Assert.Contains("must end at a property with a public, non-init setter", error.Message, StringComparison.Ordinal);
+            Assert.Contains("Mode=OneWay", error.Message, StringComparison.Ordinal);
+            return;
+        }
+
+        fixture.AssertSuccess(1);
+        Assert.Contains(childOptions.Contains("OneWay", StringComparison.Ordinal) ? "BindingMode.OneWay" : "BindingMode.Default",
+            fixture.Result.GeneratedSource, StringComparison.Ordinal);
         if (writable)
             Assert.Contains("(__source, __value) => __source.@Count = __value", fixture.Result.GeneratedSource, StringComparison.Ordinal);
         else
@@ -747,6 +928,15 @@ public sealed class NativeTwoWayBindingTests
     [InlineData("TreeViewItem", "IsSelected")]
     [InlineData("DatePicker", "SelectedDate")]
     [InlineData("Calendar", "SelectedDate")]
+    [InlineData("MenuItem", "IsChecked")]
+    [InlineData("ListBoxItem", "IsSelected")]
+    [InlineData("ListViewItem", "IsSelected")]
+    [InlineData("ComboBoxItem", "IsSelected")]
+    [InlineData("TabItem", "IsSelected")]
+    [InlineData("DataGridRow", "IsSelected")]
+    [InlineData("Calendar", "DisplayDate")]
+    [InlineData("DatePicker", "DisplayDate")]
+    [InlineData("ProgressBar", "Value")]
     public void Omitted_mode_follows_native_metadata_on_stock_editable_targets(string control, string property)
     {
         var targetType = typeof(System.Windows.Controls.TextBox).Assembly.GetType(
@@ -761,7 +951,8 @@ public sealed class NativeTwoWayBindingTests
         var path = property switch
         {
             "SelectedDate" => "Child.DueDate",
-            "IsSelected" or "IsExpanded" => "Child.Flag",
+            "DisplayDate" => "Child.DisplayDate",
+            "IsChecked" or "IsSelected" or "IsExpanded" => "Child.Flag",
             _ => "Child.Count"
         };
         var fixture = Prepare($"<{controlName} {property}=\"{{wx:Bind {path}}}\" />");
@@ -813,15 +1004,17 @@ public sealed class NativeTwoWayBindingTests
         Assert.Empty(fixture.Result.Diagnostics);
     }
 
-    [Fact]
-    public void Default_leaves_custom_target_metadata_to_wpf()
+    [Theory]
+    [InlineData("TextBox", "Text", "ReadOnly")]
+    [InlineData("MenuItem", "IsChecked", "ReadOnlyFlag")]
+    public void Default_leaves_custom_target_metadata_to_wpf(string stockControl, string property, string path)
     {
-        const string customControl = """
+        var customControl = $$"""
             namespace NativePrepareFixture
             {
-                public sealed class DisplayEditor : System.Windows.Controls.TextBox
+                public sealed class DisplayEditor : System.Windows.Controls.{{stockControl}}
                 {
-                    static DisplayEditor() => TextProperty.OverrideMetadata(typeof(DisplayEditor), new DisplayMetadata());
+                    static DisplayEditor() => {{property}}Property.OverrideMetadata(typeof(DisplayEditor), new DisplayMetadata());
 
                     private sealed class DisplayMetadata : System.Windows.FrameworkPropertyMetadata
                     {
@@ -836,7 +1029,7 @@ public sealed class NativeTwoWayBindingTests
             }
             """;
         var fixture = NativeTestSchema.Prepare(
-            """<local:DisplayEditor Text="{wx:Bind Child.ReadOnly}" />""",
+            $$"""<local:DisplayEditor {{property}}="{wx:Bind Child.{{path}}}" />""",
             dataType: "local:WriteRoot", extraSource: Models + customControl);
 
         fixture.AssertSuccess(1);
@@ -863,6 +1056,111 @@ public sealed class NativeTwoWayBindingTests
         var fixture = NativeTestSchema.Prepare(
             """<TextBox local:DisplayText.Text="{wx:Bind Child.ReadOnly}" />""",
             dataType: "local:WriteRoot", extraSource: Models + attachedOwner);
+
+        fixture.AssertSuccess(1);
+        Assert.Contains("BindingMode.Default", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("__WXSG_WritableProperty", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_qualified_stock_selector_alias_keeps_default_write_validation()
+    {
+        var fixture = Prepare("""
+            <Border xmlns:wpf="clr-namespace:System.Windows.Controls.Primitives;assembly=PresentationFramework"
+                    wpf:Selector.IsSelected="{wx:Bind Child.ReadOnlyFlag}" />
+            """);
+
+        fixture.AssertFailure("TX0215");
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, issue => issue.IsError);
+        Assert.Equal(3, diagnostic.Line);
+        Assert.Equal(9, diagnostic.Column);
+        Assert.Contains("Use Mode=OneWay", diagnostic.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("", "BindingMode.Default")]
+    [InlineData(", Mode=TwoWay", "BindingMode.TwoWay")]
+    public void Attached_selector_binding_keeps_stock_mode_and_writer(string mode, string emittedMode)
+    {
+        var metadata = Assert.IsType<System.Windows.FrameworkPropertyMetadata>(
+            System.Windows.Controls.Primitives.Selector.IsSelectedProperty.GetMetadata(typeof(System.Windows.Controls.Border)));
+        Assert.True(metadata.BindsTwoWayByDefault);
+        Assert.Equal(System.Windows.Data.UpdateSourceTrigger.PropertyChanged, metadata.DefaultUpdateSourceTrigger);
+
+        var fixture = Prepare("<Border Selector.IsSelected=\"{wx:Bind Child.Flag" + mode + "}\" />");
+
+        fixture.AssertSuccess(1);
+        Assert.Contains(emittedMode, fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("(__source, __value) => __source.@Flag = __value", fixture.Result.GeneratedSource,
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Border", "Selector.IsSelected", "ElementName=SelectionHost")]
+    [InlineData("CheckBox", "IsChecked", "ElementName=SelectionHost")]
+    [InlineData("Border", "Selector.IsSelected",
+        "RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type local:SelectionSource}}")]
+    public void Default_allows_runtime_lookup_on_unsealed_explicit_source_paths(string target, string member, string source)
+    {
+        const string model = """
+            namespace NativePrepareFixture
+            {
+                public sealed class SelectionSource : System.Windows.Controls.ContentControl
+                {
+                    public SelectionModel Polymorphic => new WritableSelectionModel();
+                    public FixedSelectionModel Exact => new();
+                }
+
+                public class SelectionModel : System.ComponentModel.INotifyPropertyChanged
+                {
+                    public bool Flag => false;
+                    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+                }
+
+                public sealed class WritableSelectionModel : SelectionModel
+                {
+                    public new bool Flag { get; set; }
+                }
+
+                public sealed class FixedSelectionModel : SelectionModel { }
+            }
+            """;
+        NativeFixture Bind(string path, string mode = "") => NativeTestSchema.Prepare(
+            "<local:SelectionSource x:Name=\"SelectionHost\"><" + target + " " + member + "=\"{wx:Bind " +
+            path + ", " + source + mode + "}\" /></local:SelectionSource>",
+            dataType: null, extraSource: model);
+
+        var polymorphic = Bind("Polymorphic.Flag");
+        polymorphic.AssertSuccess(1);
+        Assert.Contains("BindingMode.Default", polymorphic.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("PropertyPath(\"Polymorphic.Flag\", (object[])null)", polymorphic.Result.GeneratedSource,
+            StringComparison.Ordinal);
+        Bind("Exact.Flag").AssertFailure("TX0215");
+        Bind("Polymorphic.Flag", ", Mode=TwoWay").AssertFailure("TX0215");
+    }
+
+    [Theory]
+    [InlineData("<local:CustomSelectionBorder Selector.IsSelected='{wx:Bind Child.ReadOnlyFlag}' />")]
+    [InlineData("<Border local:Selector.IsSelected='{wx:Bind Child.ReadOnlyFlag}' />")]
+    public void Custom_selection_metadata_keeps_WPF_default_resolution(string markup)
+    {
+        const string controls = """
+            namespace NativePrepareFixture
+            {
+                public sealed class CustomSelectionBorder : System.Windows.Controls.Border { }
+
+                public static class Selector
+                {
+                    public static readonly System.Windows.DependencyProperty IsSelectedProperty =
+                        System.Windows.DependencyProperty.RegisterAttached("IsSelected", typeof(bool), typeof(Selector),
+                            new System.Windows.FrameworkPropertyMetadata(false));
+
+                    public static bool GetIsSelected(System.Windows.DependencyObject target) => (bool)target.GetValue(IsSelectedProperty);
+                    public static void SetIsSelected(System.Windows.DependencyObject target, bool value) => target.SetValue(IsSelectedProperty, value);
+                }
+            }
+            """;
+        var fixture = NativeTestSchema.Prepare(markup, dataType: "local:WriteRoot", extraSource: Models + controls);
 
         fixture.AssertSuccess(1);
         Assert.Contains("BindingMode.Default", fixture.Result.GeneratedSource, StringComparison.Ordinal);

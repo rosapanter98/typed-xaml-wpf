@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.WPF.Emission;
 using XamlToCSharpGenerator.WPF.Native;
@@ -33,15 +34,17 @@ internal sealed class BindingContext
         WpfElementSource.PageScope? nativeElementNames = null,
         Dictionary<(int Line, int Column), ImmutableArray<(string Name, string Value)>>? nativeBindingArguments = null,
         Dictionary<(int Line, int Column), string>? nativeStockBindings = null,
-        ImmutableArray<WpfNativePathCorrection>.Builder? nativePathCorrections = null,
+        WpfNativePathQuery? nativePathQuery = null,
         Action<DiagnosticInfo, XamlPropertyAssignment, int, string>? recordMissingBindingMember = null,
-        PropertyDescriptorEmitter.SharedScope? sharedDescriptors = null)
+        PropertyDescriptorEmitter.SharedScope? sharedDescriptors = null,
+        Action<DiagnosticInfo, XamlPropertyAssignment, TextSpan>? recordAttributeValueSpan = null)
     {
         NativeElementNames = nativeElementNames;
         NativeBindingArguments = nativeBindingArguments;
         NativeStockBindings = nativeStockBindings;
-        NativePathCorrections = nativePathCorrections;
+        NativePathQuery = nativePathQuery;
         RecordMissingBindingMember = recordMissingBindingMember;
+        RecordAttributeValueSpan = recordAttributeValueSpan;
         SharedDescriptors = sharedDescriptors;
         NativeTemplateFactoryOwner = nativeTemplateFactoryOwner;
         ValidationSession = validationSession;
@@ -75,30 +78,31 @@ internal sealed class BindingContext
     public Dictionary<(int Line, int Column), string>? NativeStockBindings { get; }
 
     // The editor collects corrections in a separate serial Native pass.
-    public ImmutableArray<WpfNativePathCorrection>.Builder? NativePathCorrections { get; }
+    public WpfNativePathQuery? NativePathQuery { get; }
     public Action<DiagnosticInfo, XamlPropertyAssignment, int, string>? RecordMissingBindingMember { get; }
+    public Action<DiagnosticInfo, XamlPropertyAssignment, TextSpan>? RecordAttributeValueSpan { get; }
     public PropertyDescriptorEmitter.SharedScope? SharedDescriptors { get; }
 
     public BindingContext WithElementNames() => NativeElementNamesAllowed ? this : new(
         Document, Compilation, XmlnsMap, Diagnostics, StrictMode, CSharpExpressionsEnabled,
         ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces,
         CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, new WpfElementSource.PageScope(this),
-        NativeBindingArguments, NativeStockBindings, NativePathCorrections, RecordMissingBindingMember, SharedDescriptors);
+        NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan);
 
     public BindingContext WithoutElementNames() => !NativeElementNamesAllowed ? this : new(
         Document, Compilation, XmlnsMap, Diagnostics, StrictMode, CSharpExpressionsEnabled,
         ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces,
-        CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, null, NativeBindingArguments, NativeStockBindings, NativePathCorrections, RecordMissingBindingMember, SharedDescriptors);
+        CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, null, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan);
 
     public BindingContext WithoutCompiledBindings() => new(
         Document, Compilation, XmlnsMap, Diagnostics, StrictMode, CSharpExpressionsEnabled,
-        ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces, false, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathCorrections, RecordMissingBindingMember, SharedDescriptors);
+        ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces, false, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan);
 
     // Reopen only a scope with an explicit context contract: a typed template
     // body or one proven direct Native Style setter value.
     public BindingContext WithCompiledBindings() => CompiledBindingsAllowed ? this : new(
         Document, Compilation, XmlnsMap, Diagnostics, StrictMode, CSharpExpressionsEnabled,
-        ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces, true, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathCorrections, RecordMissingBindingMember, SharedDescriptors);
+        ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces, true, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan);
 
     public INamedTypeSymbol? DataType { get; }
 
@@ -106,12 +110,12 @@ internal sealed class BindingContext
 
     public BindingContext WithDataType(INamedTypeSymbol? dataType, MissingDataTypeReason missingTypeReason = MissingDataTypeReason.None) => new(
         Document, Compilation, XmlnsMap, Diagnostics, StrictMode,
-        CSharpExpressionsEnabled, ImplicitCSharpExpressionsEnabled, dataType, missingTypeReason, XmlNamespaces, CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathCorrections, RecordMissingBindingMember, SharedDescriptors);
+        CSharpExpressionsEnabled, ImplicitCSharpExpressionsEnabled, dataType, missingTypeReason, XmlNamespaces, CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan);
 
     public BindingContext WithXmlNamespaces(ImmutableDictionary<string, string>? xmlNamespaces) =>
         xmlNamespaces is null || ReferenceEquals(xmlNamespaces, XmlNamespaces) ? this : new(
             Document, Compilation, XmlnsMap, Diagnostics, StrictMode,
-            CSharpExpressionsEnabled, ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, xmlNamespaces, CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathCorrections, RecordMissingBindingMember, SharedDescriptors);
+            CSharpExpressionsEnabled, ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, xmlNamespaces, CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan);
 
     public ImmutableDictionary<string, string> XmlNamespaces { get; }
 
@@ -129,15 +133,17 @@ internal sealed class BindingContext
 
     public bool ImplicitCSharpExpressionsEnabled { get; }
 
-    public void AddUnknownTypeDiagnostic(string xmlTypeName, int line, int column)
+    public void AddUnknownTypeDiagnostic(string xmlTypeName, int line, int column, string? unresolvedTypeArgument = null)
     {
         Diagnostics.Add(new DiagnosticInfo(
             WxsgUnknownTypeDiagnosticId,
-            "Unknown XAML type '" + xmlTypeName + "'.",
+            unresolvedTypeArgument is null
+                ? "Unknown XAML type '" + xmlTypeName + "'."
+                : "Cannot resolve x:TypeArguments type '" + unresolvedTypeArgument + "' on '" + xmlTypeName + "'.",
             Document.FilePath,
             line,
             column,
-            StrictMode));
+            StrictMode || unresolvedTypeArgument is not null));
     }
 
     public void AddUnknownPropertyDiagnostic(string propertyName, string ownerTypeName, int line, int column)

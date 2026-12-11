@@ -11,19 +11,21 @@ resources.
 
 ## Try the checkout demo
 
-Both editors run the same equipment loan workflow with a shared ViewModel.
-The demo uses SQLite by default and supports an optional MySQL connection.
-From a clone on Windows with the .NET 11 SDK installed, run the sample with
-the published package.
+Equipment Checkout is a standalone sample in this repository. Its stock WPF
+and Typed XAML editors share a ViewModel so you can compare the XAML for the
+same workflow. EF Core, SQLite, and optional MySQL support belong to the sample.
+
+To run it against the published NuGet package, clone the repository and run
+these commands on Windows with the .NET 11 SDK installed.
 
 ~~~powershell
 Set-Location samples/EquipmentCheckout
 dotnet run
 ~~~
 
-[Build and run the demo](https://github.com/rosapanter98/typed-xaml-wpf/tree/main/samples/EquipmentCheckout) ·
-[Stock WPF XAML](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/StockEditor.xaml) ·
-[Typed XAML](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/samples/EquipmentCheckout/Views/CompiledEditor.xaml)
+[Build and run the demo](samples/EquipmentCheckout) ·
+[Stock WPF XAML](samples/EquipmentCheckout/Views/StockEditor.xaml) ·
+[Typed XAML](samples/EquipmentCheckout/Views/CompiledEditor.xaml)
 
 ## What changes in your XAML
 
@@ -31,20 +33,22 @@ dotnet run
 | --- | --- |
 | `Text="{Binding EditorTitle}"` | `Text="{tx:Bind EditorTitle}"` checks the property at build time. |
 | A converter resource for Boolean visibility | `Visibility="{tx:Visible IsEmpty}"` |
-| A converter or a calculated view-model property for a display label | `{tx:Expression ...}` handles small C# expressions and supported patterns. |
+| A converter or a calculated view-model property for a display label | `{tx:Expression Code="ItemCount > 0"}` checks the expression at build time. |
+| An event handler that forwards to the view model | From v1.0, [`{tx:Call SearchAsync()}`](docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) checks the method and its arguments. |
 | Standard XAML namespace headers on each view | Selected pages can omit the standard headers. Assembly mappings can share app namespaces too. |
-| Untyped bindings in templates, styles, and grid columns | Declare a type for the scope. `tx:RowType` can cover several DataGrid columns. |
+| Untyped bindings in templates, styles, and grid columns | Use `tx:Scope.DataType` for a scope and `tx:Grid.RowType` for DataGrid columns. |
+| Repeated child margins in a stack panel | Set `tx:StackPanel.Spacing="8"` on the panel. |
 
 You can start with one page and keep your WPF bindings, converters, and
 `MultiBinding` or `PriorityBinding` where they fit. See the
-[WPF before-and-after examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md).
+[WPF before-and-after examples](docs/SimpleXaml.md).
 
 ## Quickstart
 
 Use Windows with the .NET 8, 9, 10, or 11 SDK. The Native backend is the
 default, discovers typed XAML pages automatically from their markup, and adds
 no app runtime DLL. See the
-[compatibility guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#tested-compatibility)
+[0.2 compatibility guide](docs/NativeDevelopment.md#development-build-compatibility-and-settings)
 for tested SDKs, IDE coverage, and SourceGen details.
 
 ### 1. Create a WPF project and install the packages
@@ -73,7 +77,7 @@ Replace `MainWindow.xaml` with the following.
         Title="Typed XAML quickstart" Width="340" Height="180">
     <StackPanel Margin="16" tx:StackPanel.Spacing="8">
         <TextBox Text="{tx:Bind EditorTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-        <TextBlock Text='{tx:Expression ItemCount is > 0 ? "Items ready" : "No items"}' />
+        <TextBlock Text='{tx:Expression Code="ItemCount is > 0 ? \"Items ready\" : \"No items\""}' />
         <Button Content="Clear" Command="{tx:Bind ClearCommand}" />
     </StackPanel>
 </Window>
@@ -120,14 +124,25 @@ To see the compile-time check, close the window, change `EditorTitle` to
 If you are migrating from LeXtudio's `XamlToCSharpGenerator.Generator.WPF`
 package, replace the original reference with `TypedXaml.Wpf`.
 
-[More XAML examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
-[Contributor guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md) ·
-[WPF feature coverage](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/WpfCompatibility.md) ·
-[Migration and package-free ejection](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md) ·
-[SourceGen compatibility](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SourceGen.md) ·
-[Compare WPF binding libraries](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/BindingComparison.md)
+[More XAML examples](docs/SimpleXaml.md) ·
+[Contributor guide](docs/NativeDevelopment.md) ·
+[WPF feature coverage](docs/WpfCompatibility.md) ·
+[Migration and package-free ejection](docs/Migration.md) ·
+[SourceGen compatibility](docs/SourceGen.md) ·
+[Inspect generated bindings](docs/NativePublication.md#read-a-generated-binding) ·
+[Compare WPF binding libraries](docs/BindingComparison.md)
 
 Compare stock WPF and Typed XAML side by side in the [examples gallery](https://rosapanter98.github.io/typed-xaml-wpf/).
+The [syntax reference](docs/SimpleXaml.md) leads with the forms the Visual Studio
+XAML schema understands and labels the shortcuts Native accepts at build time.
+
+## Optional migration and editor tools
+
+Starting with v1.0, install the migration CLI with
+`dotnet tool install --global TypedXaml.Wpf.Tool`.
+
+For Visual Studio 17.8 or later, download and open
+`TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
 
 ## Releases and compatibility
 
@@ -135,18 +150,25 @@ Compare stock WPF and Typed XAML side by side in the [examples gallery](https://
 diagnostics, defaults to Native, and discovers typed pages from their markup.
 Upgrading from `0.1.0`? Rename `WpfXsg*` properties, `urn:wxsg`, and `WXSG*`
 suppressions (`TX0302` / `TX0229` flag any remaining legacy settings). See the
-[compatibility guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#tested-compatibility)
+[0.2 compatibility guide](docs/NativeDevelopment.md#development-build-compatibility-and-settings)
 for SDK and IDE coverage.
 
 The 0.x series may change these contracts. Starting with 1.0, patch and minor
 releases preserve the documented XAML syntax, MSBuild settings, diagnostic IDs,
 and build host requirements for valid projects. Compatibility-breaking changes
 require a new major version and migration notes.
-[Changelog](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/CHANGELOG.md).
+[Changelog](CHANGELOG.md).
 
 ## Performance measurements
 
-The build benchmark used `0.2.0-alpha.82` on one Windows x64 workstation.
+For projects that keep their view models in a referenced library, an
+implementation-only change can rebuild the model DLL and reuse the prepared
+XAML. [When a C# edit rebuilds typed XAML](docs/NativeDevelopment.md#when-a-c-edit-rebuilds-typed-xaml)
+
+On December 11, 2026, we compared the local `0.3.0-rc.9` package with
+stock WPF on one Windows x64 workstation under normal development load.
+[Compiler source snapshot](https://github.com/rosapanter98/typed-xaml-wpf/commit/9d6baaa)
+
 Both build variants target `net8.0-windows` with SDK 10.0.405. Each view has
 two one-way bindings and a local control that exercises WPF's second markup
 pass. The table reports median elapsed seconds from three Release runs per case.
@@ -155,24 +177,26 @@ Restore and MSBuild Clean run outside the timer. The edit changes one literal
 
 | Views | Clean, stock / Native | One XAML edit, stock / Native | No-op, stock / Native |
 | ---: | ---: | ---: | ---: |
-| 10 | 2.39 / 4.05 | 2.30 / 3.88 | 0.49 / 0.58 |
-| 100 | 2.81 / 6.13 | 2.80 / 5.09 | 0.51 / 0.66 |
-| 500 | 4.26 / 14.75 | 4.26 / 9.53 | 0.54 / 0.98 |
+| 10 | 2.45 / 4.33 | 2.47 / 4.09 | 0.52 / 0.64 |
+| 100 | 2.96 / 6.17 | 2.83 / 5.58 | 0.54 / 0.69 |
+| 500 | 4.66 / 14.00 | 4.29 / 9.25 | 0.60 / 1.09 |
 
-The detached DataGrid benchmark used `0.2.0-alpha.82`, SDK 10.0.405, and
+The detached DataGrid benchmark used the same package, SDK 10.0.405, and
 .NET 8.0.34. Each grid held 10,000 source rows. All runs had 24 realized rows
 at the final scroll position. The table reports median milliseconds from
 seven measured pairs after three alternating warm-up pairs.
 
 | DataGrid workload | Stock WPF | Typed XAML |
 | --- | ---: | ---: |
-| Scroll to 100 positions and check the bound cell values | 277.67 | 266.92 |
-| Increment 10,000 source values and settle the realized bindings | 0.70 | 0.68 |
+| Scroll to 100 positions and check the bound cell values | 274.03 | 280.09 |
+| Increment 10,000 source values and settle the grid | 0.76 | 0.71 |
 
-Scroll samples ranged from 265.81 to 283.73 ms for stock WPF and 262.91 to
-278.85 ms for Typed XAML. The fixture measures layout, virtualization, and
-binding updates together. [Reproduce the benchmarks](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#benchmark-wpf-builds).
+Scroll samples ranged from 266.49 to 285.88 ms for stock WPF and 272.99 to
+295.01 ms for Typed XAML. The scroll test includes layout, virtualization, and
+binding work. The update test times model writes and verifies the last
+visible cell after the grid settles.
+[Reproduce the benchmarks](docs/NativeDevelopment.md#benchmark-wpf-builds).
 
 Based on [LeXtudio WXSG](https://github.com/lextudio/wxsg) and the
 [shared XAML compiler](https://github.com/rosapanter98/XamlToCSharpGenerator/tree/typed-xaml-support).
-[MIT license](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/LICENSE).
+[MIT license](LICENSE).

@@ -4,6 +4,8 @@ Typed XAML 0.1 used the WXSG prefix for its own diagnostics. Use the same
 four-digit suffix with `TX` in 0.2. Diagnostics produced by stock WPF, Roslyn,
 and other analyzers keep their original IDs.
 
+For `TX0700` through `TX0705`, see the [migration diagnostics](Migration.md#migration-diagnostics).
+
 ## Shared compiler diagnostics
 
 Typed XAML reports diagnostics from its shared compiler under the `TX` prefix.
@@ -36,6 +38,8 @@ Use x:Code only in a file with a class-backed root. Move code for classless mark
 ### TX0101
 
 Typed XAML could not resolve a XAML type. Check the element name, namespace mapping, and assembly reference.
+In the development build, SourceGen names an unresolved `x:TypeArguments` argument at the element that uses it.
+For example, if `x:TypeArguments="vm:Order"` fails, check that `vm` maps to the namespace containing `Order` at that element.
 
 ### TX0102
 
@@ -69,7 +73,7 @@ A runtime name could not be used. Check the reported name, its syntax, and other
 
 ### TX0201
 
-Typed XAML could not compile a reactive expression. Check the syntax, source members, and supported operations. See [display expressions](SimpleXaml.md#put-small-display-expressions-in-xaml).
+Typed XAML could not compile a reactive expression. Check its syntax and the properties on the declared model. In development builds, a misspelled model property such as `ItemCoutn` in `ItemCoutn > 0` is underlined when the compiler can locate it in the original XAML. The diagnostic suggests `ItemCount` if it is the only close match among readable properties. See [display expressions](SimpleXaml.md#put-small-display-expressions-in-xaml).
 
 ### TX0202
 
@@ -77,7 +81,7 @@ A binding or related markup extension has invalid options or arguments. Check th
 
 ### TX0210
 
-An ordinary `Binding` path does not match its declared source type. TX0210 is a warning from the optional `TypedXamlValidateBindings` check. In Native builds and editor analysis, simple markup paths highlight the missing member when its location can be verified. WPF still compiles the page and resolves the binding at runtime. Correct the property path or its declared source type. See [build-time binding checks](SimpleXaml.md#check-the-same-binding-at-build-time).
+An ordinary `Binding` path does not match its declared source type. TX0210 is a warning from the optional `TypedXamlValidateBindings` check. In Native builds and editor analysis, simple markup paths highlight the missing member when its location can be verified. In development builds, this includes literal `Path` attributes on `Binding` elements and annotated ancestor paths such as `DataContext.Customer.Naem`. WPF still compiles the page and resolves the binding at runtime. Correct the property path or its declared source type. See [build-time binding checks](SimpleXaml.md#check-the-same-binding-at-build-time).
 
 ### TX0211
 
@@ -86,6 +90,12 @@ Typed binding-path validation requires a C# project with build analyzers enabled
 ### TX0215
 
 A compiled binding could not be generated. Check the path, source type, binding mode, and target property in the diagnostic. See [compiled bindings](SimpleXaml.md#check-the-same-binding-at-build-time).
+
+If the message asks for an explicit type inside an item template, check
+which collection supplies its rows. A derived view can hide a collection
+on the named root. Declare the shared row type on the template with
+`x:DataType`, or use WPF `Binding` when the rows have no common contract.
+[Row type inference](SimpleXaml.md#infer-a-row-type-from-itemssource)
 
 For a supported attribute path with a unique compiler-verified replacement,
 the optional [Visual Studio Quick Actions extension](Migration.md#convert-a-binding-from-visual-studio) can correct the misspelled property.
@@ -112,7 +122,9 @@ Native preparation rejected the XAML construct or could not preserve its ownersh
 
 The first member of a simple `ElementName` or `RelativeSource Self` path
 could not be found on the known WPF element. Check its spelling and the
-binding source. This advisory is part of `TypedXamlValidateBindings`.
+binding source. The development compiler and editor underline that member in
+ordinary bindings and the `tx:Self` shorthand when its authored location can
+be verified. This advisory is part of `TypedXamlValidateBindings`.
 
 ### TX0220
 
@@ -134,7 +146,10 @@ The dependency-property assignment cannot be generated. Check the dependency pro
 
 A stock WPF target such as `TextBox.Text` binds TwoWay by default, but the
 ordinary binding has a read-only source. Use `Mode=OneWay` for display or
-provide a public setter for editing. This advisory is part of
+provide a public setter for editing. In the development build, the warning
+requires a path whose runtime receiver types cannot change which property WPF
+selects. For example, a derived view model can hide a get-only base property
+with a writable property of the same name. This advisory is part of
 `TypedXamlValidateBindings`.
 
 ### TX0225
@@ -143,7 +158,17 @@ The authored `CommandParameter` has a type the bound generic command cannot
 accept. Compare the parameter's binding or value with the argument type on
 the CommunityToolkit relay interface, Prism `DelegateCommand<T>`, or ReactiveUI
 `ReactiveCommand<TParam, TResult>`. For an object-valued WPF command parameter,
-an untyped XAML literal is a string.
+an untyped XAML literal is a string. To pass a Boolean to a command expecting
+`bool`, use a `System.Boolean` property element. A custom control can also
+coerce the parameter before the command sees it. Development builds also check
+Prism 9's `AsyncDelegateCommand<T>`. For example, an untyped literal such as
+`CommandParameter="SelectedRow"` passes the text itself. Use
+`CommandParameter="{tx:Bind SelectedRow}"` to pass the row object.
+
+For a command taking `Visibility`, pass an enum member such as
+`CommandParameter="{x:Static Visibility.Hidden}"`. The development build checks
+the enum type and underlines an incompatible member reference in the editor.
+[Typed command parameters](SimpleXaml.md#check-a-command-parameter)
 
 ### TX0226
 
@@ -184,15 +209,26 @@ the property names along that path. This advisory is part of
 
 ### TX0231
 
-Two available dictionaries contribute distinct declarations of the same literal
-string key to one merge. The message identifies both declarations. Check that
-the higher-priority declaration is the intended override.
+Two available dictionaries contribute distinct declarations of the same string
+key to one merge. The message identifies both declarations. Check that
+the higher-priority declaration is the intended override. When a dictionary
+loads a `Source` and appends `MergedDictionaries`, keys defined directly in
+the source win first, followed by appended merges and then the source's own
+merges.
 
 ### TX0232
 
 A stock resource dictionary contains two explicit declarations of the same
-literal string key. Rename or remove one declaration. String keys are
-case-sensitive.
+string key. Rename or remove one declaration. String keys are case-sensitive.
+The resource-key audit recognizes literal keys and public string constants
+referenced through `x:Static` on a type in the current project.
+
+### TX0233
+
+A `tx:Call` event binding could not be compiled. Check the event, the source
+type, and the method and argument types in the diagnostic. A `When` guard
+requires a Boolean expression and owns that element's `IsEnabled` binding.
+[Typed event calls](SimpleXaml.md#call-a-view-model-method-from-a-wpf-event)
 
 ## Build configuration and Native preparation
 
@@ -221,11 +257,11 @@ The backend or build configuration cannot support the requested compilation. Ver
 
 ### TX0305
 
-WPF did not produce the BAML expected by SourceGen. Check preceding markup errors and the item's build action.
+SourceGen could not embed the expected compiled XAML (BAML). Check the preceding markup errors and the page's build action. If the diagnostic names a generated BAML file, check that the file exists and can be read, then rebuild. The task leaves the assembly and symbols intact when a resource cannot be read.
 
 ### TX0306
 
-The Native host or its output management failed. Check the message for manifest ownership, compiler loading, cancellation, or cleanup details. See [Native publication](NativePublication.md).
+If the message names a file that changed during Native preparation, let the save or code generation finish and rebuild. The last successful build remains available. For other host failures, the message identifies the problem with manifest ownership, compiler loading, cancellation, or cleanup. See [Native publication](NativePublication.md).
 
 ### TX0307
 

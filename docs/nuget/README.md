@@ -29,7 +29,7 @@ Native is enabled by default. Replace `MainWindow.xaml` with:
         Title="Name demo" Width="320" Height="160">
     <StackPanel Margin="16" tx:StackPanel.Spacing="8">
         <TextBox Text="{tx:Bind Name, UpdateSourceTrigger=PropertyChanged}" />
-        <TextBlock Text="{tx:Expression Code='Name.Length is > 0 ? &quot;Ready&quot; : &quot;Enter a name&quot;'}" />
+        <TextBlock Text='{tx:Expression Code="Name.Length is > 0 ? \"Ready\" : \"Enter a name\""}' />
     </StackPanel>
 </Window>
 ~~~
@@ -76,7 +76,7 @@ Run `dotnet run`. Typing updates the view model and the label. Misspelling
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
 
-[WPF examples](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
+[Before-and-after gallery](https://rosapanter98.github.io/typed-xaml-wpf/) · [XAML syntax guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
 [Equipment Checkout demo](https://github.com/rosapanter98/typed-xaml-wpf/tree/main/samples/EquipmentCheckout) ·
 [SDK and IDE compatibility](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#tested-compatibility) ·
 [Migration and ejection](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md) ·

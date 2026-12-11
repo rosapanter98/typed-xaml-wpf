@@ -29,6 +29,12 @@ internal static class Program
         var componentKey = new ComponentResourceKey(typeof(ThemeMarker), "ComponentAccent");
         CheckComponentAccent(dictionary[componentKey], "direct WPF component key");
         CheckComponentAccent(Named<Border>(view, "ComponentAccentSurface").Background, "style component resource");
+        Require(Named<Border>(view, "EditorSurface").Padding == new Thickness(2, 4, 6, 8),
+            "app-local resource keyed by a constant from FeatureLib");
+        var layout = Named<Border>(view, "ComponentAccentSurface");
+        Require(layout.Padding == new Thickness(4, 8, 4, 8), "pack dictionary thickness");
+        Require(layout.CornerRadius == new CornerRadius(3), "pack dictionary corner radius");
+        Require(Named<ColumnDefinition>(view, "LayoutColumn").Width == new GridLength(2, GridUnitType.Star), "pack dictionary grid length");
         CheckAccent(dictionary["SharedAccent"], "direct WPF pack URI");
         CheckAccent(Named<Border>(view, "AppSurface").Background, "App typed resource");
         CheckAccent(Named<Border>(feature, "FeatureSurface").Background, "FeatureLib typed resource");
@@ -38,6 +44,8 @@ internal static class Program
         Require(Named<TextBlock>(feature, "FeatureLabel").Text == "FeatureLib compiled binding", "FeatureLib binding");
         Require(Equals(Named<Border>(feature, "SharedBadge").Tag, "Wxsg.SolutionResources.SharedThemesLib"),
             "SharedControlsLib's reference to SharedThemesLib");
+        Require(Named<TextBlock>(feature, "SharedBadgeLabel").Text == "Shared controls caption",
+            "FeatureLib binding to a control resolved through its shared XML namespace");
 
         CheckFramework(typeof(AppView), ".NETCoreApp,Version=v10.0");
         CheckFramework(feature.GetType(), ".NETCoreApp,Version=v10.0");
@@ -45,10 +53,10 @@ internal static class Program
         CheckFramework(typeof(ThemeMarker), ".NETCoreApp,Version=v8.0");
 
         application.Shutdown();
-        Console.WriteLine("Native solution resources: 14 runtime checks passed.");
+        Console.WriteLine("Native solution resources: 19 runtime checks passed.");
     }
 
-    private static T Named<T>(FrameworkElement owner, string name) where T : FrameworkElement =>
+    private static T Named<T>(FrameworkElement owner, string name) where T : DependencyObject =>
         owner.FindName(name) as T ?? throw new InvalidOperationException("WPF did not load element " + name + ".");
 
     private static void CheckFramework(Type loadedType, string expected) =>

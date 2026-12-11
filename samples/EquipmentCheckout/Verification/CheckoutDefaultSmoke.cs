@@ -111,6 +111,7 @@ internal static class CheckoutDefaultSmoke
         var adjuster = AppSmoke.Named<EditableNumberBox>(view, "Adjuster");
         var statusPreview = AppSmoke.Named<TextBox>(view, "StatusPreview");
         var details = AppSmoke.Named<Expander>(view, "Details");
+        var showDetails = AppSmoke.Named<MenuItem>(view, "ShowDetails");
 
         RequireBinding(editor, TextBox.TextProperty, BindingMode.Default);
         RequireBinding(display, TextBlock.TextProperty, BindingMode.Default);
@@ -119,6 +120,7 @@ internal static class CheckoutDefaultSmoke
         RequireBinding(adjuster, DefaultNumberBox.ValueProperty, BindingMode.Default);
         RequireBinding(statusPreview, TextBox.TextProperty, BindingMode.OneWay);
         RequireBinding(details, Expander.IsExpandedProperty, BindingMode.Default);
+        RequireBinding(showDetails, MenuItem.IsCheckedProperty, BindingMode.Default);
         Require(details.Background is SolidColorBrush accent && accent.Color == Colors.OrangeRed &&
             details.TryFindResource("DetailsAccent") is Color laterColor && laterColor == Colors.Blue,
             "A later parent Resources declaration must stay invisible to the earlier StaticResource lookup.");
@@ -159,7 +161,10 @@ internal static class CheckoutDefaultSmoke
         Require(details.IsExpanded, "The expanded state must follow source notifications.");
         details.SetCurrentValue(Expander.IsExpandedProperty, false);
         HeadlessWindow.Pump();
-        Require(!draft.DetailsExpanded, "WPF must pick writeback for Expander.IsExpanded.");
+        Require(!draft.DetailsExpanded && !showDetails.IsChecked, "Collapsing details must clear the model and menu check.");
+        showDetails.SetCurrentValue(MenuItem.IsCheckedProperty, true);
+        HeadlessWindow.Pump();
+        Require(draft.DetailsExpanded && details.IsExpanded, "Checking the menu item must expand details through the model.");
 
         var replacement = new DefaultDispatchDraft { Number = 10 };
         replacement.SetStatus("Replacement");
@@ -167,6 +172,7 @@ internal static class CheckoutDefaultSmoke
         HeadlessWindow.Pump();
         Require(display.Text == "Replacement" && statusPreview.Text == "Replacement" && editor.Text == replacement.Caption &&
             indicator.Value == 10 && adjuster.Value == 10, "Both metadata paths must follow a new DataContext.");
+        Require(!showDetails.IsChecked && draft.DetailsExpanded, "The menu must follow the replacement draft.");
         adjuster.SetCurrentValue(DefaultNumberBox.ValueProperty, 11);
         HeadlessWindow.Pump();
         Require(replacement.Number == 11 && draft.Number == 8, "The overridden default must write only to the replacement draft.");

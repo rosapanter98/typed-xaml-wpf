@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
 if (!$IsWindows) { throw 'The WPF quickstart verification requires Windows.' }
 if (![IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $OutputRoot)) {
     throw 'Use a fresh absolute OutputRoot.'
@@ -147,6 +148,26 @@ try {
         [IO.File]::WriteAllText($view, $xaml)
         [IO.File]::WriteAllText((Join-Path (Get-Location).ProviderPath 'MainWindow.xaml.cs'), $code)
         Invoke-QuickstartDotNet 'build' @('build', '--no-restore', '--disable-build-servers', '-p:UseSharedCompilation=false')
+        $prefix = 'Typed XAML (net8.0-windows)'
+        if (Select-String -LiteralPath (Join-Path $run 'build.log') -SimpleMatch "$prefix prepared", "$prefix generated C#" -Quiet) {
+            throw 'The default quickstart build printed opt-in generated file paths.'
+        }
+        Invoke-QuickstartDotNet 'inspect' @('build', '--no-restore', '--disable-build-servers', '-p:UseSharedCompilation=false', '-p:TypedXamlEmitGeneratedFiles=true')
+        $publication = Read-WxsgPublication (Join-Path (Get-Location).ProviderPath 'obj/Debug/net8.0-windows/wxsg')
+        $expectedPaths = @(
+            foreach ($page in $publication.Document.SelectNodes('/NativeOutputs/Page')) {
+                "$prefix prepared $($page.GetAttribute('OriginalPath')) -> $($page.GetAttribute('Path'))"
+            }
+            foreach ($source in $publication.Document.SelectNodes('/NativeOutputs/Source')) {
+                "$prefix generated C# -> $($source.GetAttribute('Path'))"
+            }
+        )
+        $reportedPaths = @(Get-Content -LiteralPath (Join-Path $run 'inspect.log') | ForEach-Object Trim |
+            Where-Object { $_.StartsWith("$prefix prepared ") -or $_.StartsWith("$prefix generated C# ") })
+        if ($expectedPaths.Count -lt 2 -or !$reportedPaths.Count -or
+            (Compare-Object $expectedPaths $reportedPaths -CaseSensitive)) {
+            throw 'Opt-in build output must identify every authored page, prepared XAML file and generated source in the active publication.'
+        }
         $bin = Join-Path (Get-Location).ProviderPath 'bin/Debug/net8.0-windows'
         $dlls = @(Get-ChildItem -LiteralPath $bin -Filter '*.dll' -Recurse -File)
         $appAssembly = Join-Path $bin 'NameDemo.dll'
@@ -197,6 +218,7 @@ try {
         PackageReadme = $readmePath
         DeveloperGuideSnippetsMatch = $true
         ProjectOnlyAddsPackageReference = $true
+        InspectedOutputPaths = $reportedPaths.Count
         AddedRuntimeDlls = 0
         Runtime = $runtime
         TypoDiagnostic = $errors[0]

@@ -190,12 +190,6 @@ namespace XamlToCSharpGenerator.Build.Tasks
                     if (string.IsNullOrEmpty(bamlPath))
                         bamlPath = Path.GetFullPath(item.ItemSpec);
 
-                    if (!File.Exists(bamlPath))
-                    {
-                        Log.LogWarning("WxsgInjectBaml: BAML file not found, skipping: {0}", bamlPath);
-                        continue;
-                    }
-
                     // Determine the resource key. By convention WPF uses:
                     // lowercase relative path with forward slashes, e.g.
                     // "controls/treeview/sharptreeview.baml"
@@ -220,7 +214,17 @@ namespace XamlToCSharpGenerator.Build.Tasks
                         resourceKey = rel;
                     }
 
-                    var bamlBytes = File.ReadAllBytes(bamlPath);
+                    byte[] bamlBytes;
+                    try
+                    {
+                        bamlBytes = File.ReadAllBytes(bamlPath);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Log.LogError(null, "TX0305", null, bamlPath, 0, 0, 0, 0,
+                            "Cannot read the generated WPF resource: {0}", ex.Message);
+                        return false;
+                    }
                     const string streamTypeName = "ResourceTypeCode.Stream";
                     entries[resourceKey] = (streamTypeName, CreateStreamResourceData(bamlBytes));
                     Log.LogMessage(MessageImportance.Normal,

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -10,6 +11,7 @@ using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Framework;
+using XamlToCSharpGenerator.WPF.Models;
 
 namespace XamlToCSharpGenerator.WPF.Native;
 
@@ -22,21 +24,42 @@ internal sealed partial class WpfNativeResourceLookup
     private readonly BindingContext context;
     private readonly IReadOnlyList<XamlDocumentModel> documents;
     private readonly IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources;
+    private readonly ImmutableHashSet<string> resourceConstants;
     private readonly Dictionary<XamlObjectNode, (XamlObjectNode Parent, XamlPropertyElement? Property)> parents = new();
     private string? presentationPrefix;
+    private bool? applicationResourcesCanChange;
+    private WpfNativeResourceLookup? authoredDocumentOnly;
+    internal Action<DiagnosticInfo, XamlPropertyAssignment, string>? RecordLiteralKey { get; init; }
+
+    internal WpfNativeResourceLookup(BindingContext context)
+        : this(context, Array.Empty<XamlDocumentModel>(), Array.Empty<WpfNativeReferencedResourceDictionary>())
+    {
+    }
 
     internal WpfNativeResourceLookup(BindingContext context, IReadOnlyList<XamlDocumentModel> documents,
-        IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources)
+        IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources, ImmutableHashSet<string>? resourceConstants = null)
     {
+        this.resourceConstants = resourceConstants ?? ImmutableHashSet<string>.Empty;
         this.context = context;
         this.documents = documents;
         this.referencedResources = referencedResources;
+    }
+
+    internal XamlObjectNode? FindAuthoredStaticResource(XamlObjectNode requester, string key, XamlPropertyAssignment position)
+    {
+        // Ordinary binding diagnostics and migration can see the current document
+        // even when the project or referenced dictionary catalog is unavailable.
+        var lookup = documents.Count == 0 && referencedResources.Count == 0
+            ? this : authoredDocumentOnly ??= new WpfNativeResourceLookup(context);
+        var result = lookup.FindResource(requester, key, context.Document, position, TargetKind.Property, requestingSetterStyle: null);
+        return result.State == LookupState.Found ? result.Entry : null;
     }
 
     internal bool TryRewrite(XElement root, XamlObjectNode node, INamedTypeSymbol? nodeType, XamlPropertyAssignment assignment,
         BindingContext valueContext, WpfNativeStyleScope? setterScope, out string? replacement)
     {
         replacement = null;
+        string? verifiedToken = null;
         var raw = assignment.Value.Trim();
         if (!IsResourceHead(raw, valueContext))
         {
@@ -59,39 +82,55 @@ internal sealed partial class WpfNativeResourceLookup
             return true;
         }
 
+        verifiedToken = token;
         var requestingDocument = context.Document;
         var isSetterValue = WpfNativeStyleScope.IsSetterProperty(assignment.PropertyName, assignment.XmlNamespace,
             node, nodeType, valueContext, "Value");
+        XamlObjectNode? owningStyle = null;
         TemplateSetterTarget? templateSetter = null;
         var setterValueType = isSetterValue
-            ? GetSetterValueType(node, nodeType, assignment, valueContext, setterScope, out templateSetter)
+            ? GetSetterValueType(node, nodeType, assignment, valueContext, setterScope, out owningStyle, out templateSetter)
             : null;
         var kind = isSetterValue ? TargetKind.Property : GetTargetKind(node, nodeType, assignment, valueContext);
-        var result = FindResource(node, key, requestingDocument, assignment, kind, templateSetter?.Style);
+        var result = FindResource(node, key, requestingDocument, assignment, kind, owningStyle);
         if (result.State == LookupState.Missing)
         {
-            Report("Resource key '" + key + "' was not found in the XAML dictionaries in scope.");
-            return true;
+            if (!ApplicationResourcesCanChange(result))
+            {
+                Report("Resource key '" + key + "' was not found in the XAML dictionaries in scope.");
+                return true;
+            }
+            Warn("Resource key '" + key + "' was not found in the XAML dictionaries in scope. " +
+                "Application initialization can supply the key. WPF resolves it at load time.");
         }
-        if (result.State == LookupState.Unknown)
+        else if (result.State == LookupState.CacheDependentNull)
+            Warn("Resource '" + key + "' may resolve to a merged value after WPF caches its primary null. The result depends on lookup order.");
+        else if (result.State == LookupState.Unknown)
             Warn("Resource key '" + key + "' could not be verified because a higher-priority dictionary or the application's resources are unavailable at build time. WPF resolves it at load time.");
         else
         {
             var targetType = isSetterValue ? setterValueType : ResolveTargetType(node, nodeType, assignment, valueContext);
             if (targetType is null || !TryGetResourceType(result.Entry!, result.AssemblyName, out var sourceType))
                 Warn("The value type of Resource '" + key + "' or its target property could not be verified. WPF assigns it at load time.");
-            else if (!IsAssignable(sourceType, targetType))
+            else
             {
-                Report("Resource '" + key + "' has value type '" + (sourceType?.ToDisplayString() ?? "null") +
-                    "', which cannot be assigned to '" + targetType.ToDisplayString() + "'.");
-                return true;
-            }
-            else if ((kind != TargetKind.Property || templateSetter is not null) &&
-                     FindTargetMismatch(node, nodeType, valueContext, kind, result, sourceType as INamedTypeSymbol, key,
-                         templateSetter) is { } mismatch)
-            {
-                Report(mismatch);
-                return true;
+                string? mismatch = null;
+                if (!IsAssignable(sourceType, targetType))
+                    mismatch = "Resource '" + key + "' has value type '" + (sourceType?.ToDisplayString() ?? "null") +
+                        "', which cannot be assigned to '" + targetType.ToDisplayString() + "'.";
+                else if (kind != TargetKind.Property || templateSetter is not null)
+                    mismatch = FindTargetMismatch(node, nodeType, valueContext, kind, result, sourceType as INamedTypeSymbol,
+                        key, templateSetter);
+
+                if (mismatch is not null)
+                {
+                    if (!ApplicationResourcesCanChange(result))
+                    {
+                        Report(mismatch);
+                        return true;
+                    }
+                    Warn(mismatch + " Application initialization can replace the resource. WPF resolves it at load time.");
+                }
             }
         }
 
@@ -100,8 +139,12 @@ internal sealed partial class WpfNativeResourceLookup
 
         void Report(string message) => AddDiagnostic("TX0227", message, true);
         void Warn(string message) => AddDiagnostic("TX0228", message, false);
-        void AddDiagnostic(string id, string message, bool error) => valueContext.Diagnostics.Add(new DiagnosticInfo(
-            id, message, valueContext.Document.FilePath, assignment.Line, assignment.Column, error));
+        void AddDiagnostic(string id, string message, bool error)
+        {
+            var diagnostic = new DiagnosticInfo(id, message, valueContext.Document.FilePath, assignment.Line, assignment.Column, error);
+            valueContext.Diagnostics.Add(diagnostic);
+            if (verifiedToken is not null) RecordLiteralKey?.Invoke(diagnostic, assignment, verifiedToken);
+        }
     }
 
     private bool ContainsNestedResource(string raw, BindingContext valueContext)
@@ -142,8 +185,10 @@ internal sealed partial class WpfNativeResourceLookup
             assignment.XmlNamespace, valueContext, out _, out _, out var targetType, out _, out _) ? targetType : null;
 
     private ITypeSymbol? GetSetterValueType(XamlObjectNode node, INamedTypeSymbol? nodeType, XamlPropertyAssignment assignment,
-        BindingContext valueContext, WpfNativeStyleScope? setterScope, out TemplateSetterTarget? templateSetter)
+        BindingContext valueContext, WpfNativeStyleScope? setterScope, out XamlObjectNode? owningStyle,
+        out TemplateSetterTarget? templateSetter)
     {
+        owningStyle = null;
         templateSetter = null;
         if (parents.Count == 0) IndexParents(context.Document.RootObject);
         var hasParent = parents.TryGetValue(node, out var parent);
@@ -154,6 +199,7 @@ internal sealed partial class WpfNativeResourceLookup
             styleContext.WithXmlNamespaces(parent.Property.XmlNamespaces), "Setters"));
         if (setterScope is null && belongsToSetters)
             setterScope = WpfNativeStyleScope.Create(parent.Parent, styleType, styleContext, normalizedObjectTarget: null);
+        setterScope ??= FindStockStyleTriggerSetterScope(node, nodeType, out owningStyle);
         if (setterScope is null) return null;
         var quiet = new BindingContext(valueContext.Document, valueContext.Compilation, valueContext.XmlnsMap,
             ImmutableArray.CreateBuilder<DiagnosticInfo>(), valueContext.StrictMode,
@@ -170,17 +216,54 @@ internal sealed partial class WpfNativeResourceLookup
                 styleContext.WithXmlNamespaces(property.XmlNamespaces), "System.Windows", "Style", "Setters", respectExplicitOwner: true)) &&
             node is { Condition: null, FactoryMethod: null } && node.ConstructorArguments.IsDefaultOrEmpty &&
             parent.Parent is { Condition: null, FactoryMethod: null } && parent.Parent.ConstructorArguments.IsDefaultOrEmpty &&
-            (!context.Document.IsClassBacked || !ReferenceEquals(parent.Parent, context.Document.RootObject)) &&
-            identifier is { Name: "TemplateProperty" } && IsWpfType(identifier.ContainingType, "Control", "System.Windows.Controls") &&
-            setterScope.TargetType is { TypeKind: TypeKind.Class } target &&
-            TypeMemberFinder.IsSameOrDerivedFrom(target, identifier.ContainingType))
+            (!context.Document.IsClassBacked || !ReferenceEquals(parent.Parent, context.Document.RootObject)))
         {
             var setters = parent.Property?.ObjectValues ?? parent.Parent.ChildObjects;
-            if (setters.Any(setter => ReferenceEquals(setter, node)))
-                templateSetter = new TemplateSetterTarget(parent.Parent, target, setterScope, setters);
+            if (!setters.Any(setter => ReferenceEquals(setter, node))) return valueType;
+            owningStyle = parent.Parent;
+            if (identifier is { Name: "TemplateProperty" } && IsWpfType(identifier.ContainingType, "Control", "System.Windows.Controls") &&
+                setterScope.TargetType is { TypeKind: TypeKind.Class } target &&
+                TypeMemberFinder.IsSameOrDerivedFrom(target, identifier.ContainingType))
+                templateSetter = new TemplateSetterTarget(target, setterScope, setters);
         }
 
         return valueType;
+    }
+
+    private WpfNativeStyleScope? FindStockStyleTriggerSetterScope(XamlObjectNode setter, INamedTypeSymbol? setterType,
+        out XamlObjectNode? owningStyle)
+    {
+        owningStyle = null;
+        if (!IsWpfType(setterType, "Setter") || setter is not { Condition: null, FactoryMethod: null } ||
+            !setter.ConstructorArguments.IsDefaultOrEmpty ||
+            !parents.TryGetValue(setter, out var setterParent) ||
+            !parents.TryGetValue(setterParent.Parent, out var triggerParent) ||
+            triggerParent.Property is not { Condition: null } triggers)
+            return null;
+
+        var trigger = setterParent.Parent;
+        var style = triggerParent.Parent;
+        var triggerType = ResolveType(trigger);
+        var styleType = ResolveType(style);
+        if (triggerType?.Name is not ("Trigger" or "DataTrigger" or "MultiTrigger" or "MultiDataTrigger") ||
+            !IsWpfType(triggerType, triggerType.Name) || !IsWpfType(styleType, "Style") ||
+            trigger is not { Condition: null, FactoryMethod: null } || !trigger.ConstructorArguments.IsDefaultOrEmpty ||
+            style is not { Condition: null, FactoryMethod: null } || !style.ConstructorArguments.IsDefaultOrEmpty ||
+            context.Document.IsClassBacked && ReferenceEquals(style, context.Document.RootObject))
+            return null;
+
+        if (!WpfNativeMarkupRewriter.IsCanonicalProperty(triggers.PropertyName, triggers.XmlNamespace, style.XmlNamespace,
+                styleType, context.WithXmlNamespaces(triggers.XmlNamespaces), "System.Windows", "Style", "Triggers", respectExplicitOwner: true))
+            return null;
+
+        if (setterParent.Property is { } setters &&
+            (setters.Condition is not null || !WpfNativeMarkupRewriter.IsCanonicalProperty(
+                setters.PropertyName, setters.XmlNamespace, trigger.XmlNamespace, triggerType, context.WithXmlNamespaces(setters.XmlNamespaces),
+                "System.Windows", triggerType.Name, "Setters", respectExplicitOwner: true)))
+            return null;
+
+        owningStyle = style;
+        return WpfNativeStyleScope.Create(style, styleType, context.WithXmlNamespaces(style.XmlNamespaces), normalizedObjectTarget: null);
     }
 
     private bool HasLaterTemplateSetter(XamlObjectNode node, TemplateSetterTarget target)
@@ -206,13 +289,16 @@ internal sealed partial class WpfNativeResourceLookup
     private bool TryGetResourceType(XamlObjectNode entry, string? assemblyName, out ITypeSymbol? symbol)
     {
         symbol = null;
-        if (entry.XmlNamespace == WpfXmlNamespaces.Xaml && entry.XmlTypeName == "Null") return true;
+        if (IsNullResource(entry)) return true;
         if (entry.FactoryMethod is not null) return false;
         symbol = ResolveType(entry, assemblyName);
         if (symbol is not INamedTypeSymbol resourceType || symbol.TypeKind == TypeKind.Error || IsMarkupExtensionType(resourceType))
             return false;
         return true;
     }
+
+    private static bool IsNullResource(XamlObjectNode? entry) =>
+        entry is { XmlNamespace: WpfXmlNamespaces.Xaml, XmlTypeName: "Null" };
 
     private TargetKind GetTargetKind(XamlObjectNode node, INamedTypeSymbol? nodeType,
         XamlPropertyAssignment assignment, BindingContext valueContext)
@@ -234,8 +320,7 @@ internal sealed partial class WpfNativeResourceLookup
     private string? FindTargetMismatch(XamlObjectNode node, INamedTypeSymbol? nodeType, BindingContext valueContext,
         TargetKind kind, Lookup result, INamedTypeSymbol? sourceType, string key, TemplateSetterTarget? templateSetter)
     {
-        // Referenced BAML catalogs preserve resource CLR types but do not carry TargetType.
-        if (result.AssemblyName is not null || nodeType is null || sourceType is null) return null;
+        if (nodeType is null || sourceType is null) return null;
         var (sourceNamespace, sourceName) = kind == TargetKind.ControlTemplate || templateSetter is not null
             ? ("System.Windows.Controls", "ControlTemplate")
             : ("System.Windows", "Style");
@@ -263,7 +348,9 @@ internal sealed partial class WpfNativeResourceLookup
 
         var entry = result.Entry!;
         var entryContext = context.WithXmlNamespaces(entry.XmlNamespaces);
-        var required = WpfNativeMarkupRewriter.ResolveTargetType(entry, sourceType, entryContext, sourceNamespace, sourceName);
+        var required = result.AssemblyName is null
+            ? WpfNativeMarkupRewriter.ResolveTargetType(entry, sourceType, entryContext, sourceNamespace, sourceName)
+            : ResolveReferencedTargetType(entry);
         // A missing or runtime TargetType is not evidence of a mismatch. WPF also treats
         // its default IFrameworkInputElement target specially, so only enforce proven element types.
         if (receiver is null || required is null || !IsFrameworkElementType(receiver) || !IsFrameworkElementType(required) ||
@@ -282,6 +369,18 @@ internal sealed partial class WpfNativeResourceLookup
             templateSetter is not null ? "cannot be used by a Template setter in a Style targeting " : "cannot be applied to ";
         return "Resource '" + key + "' is a " + sourceName + " targeting '" + required.ToDisplayString() + "', which " +
             detail + "'" + receiver.ToDisplayString() + "'.";
+    }
+
+    private INamedTypeSymbol? ResolveReferencedTargetType(XamlObjectNode entry)
+    {
+        var metadata = entry.PropertyAssignments.FirstOrDefault(assignment =>
+            assignment is { XmlNamespace: WpfBamlResourceMetadata.XmlNamespace, PropertyName: WpfBamlResourceMetadata.TargetTypeId, Condition: null });
+        if (metadata is null || !short.TryParse(metadata.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var id) ||
+            WpfKnownTypeCatalog.GetBamlTypeName(id) is not { } name)
+            return null;
+
+        var known = WpfKnownTypeCatalog.Entries[name];
+        return WpfKnownTypeResolver.TryResolve(known.ClrNamespace, name, context.Compilation, out var type) ? type : null;
     }
 
     private bool IsFrameworkElementType(INamedTypeSymbol type)
@@ -310,10 +409,14 @@ internal sealed partial class WpfNativeResourceLookup
         XamlObjectNode? child = null;
         XamlPropertyElement? childProperty = null;
         var trackElementOrder = kind == TargetKind.Property;
+        WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkTemplate", context.Compilation, out var frameworkTemplate);
+        var insideTemplate = false;
         for (var current = node; ; current = parents[current].Parent)
         {
             var type = ResolveType(current);
             var isRequester = ReferenceEquals(current, node);
+            insideTemplate = insideTemplate || (type is not null && frameworkTemplate is not null &&
+                TypeMemberFinder.IsSameOrDerivedFrom(type, frameworkTemplate));
             // A template or other non-element owner can defer construction of its children.
             trackElementOrder = trackElementOrder && current.Condition is null && childProperty?.Condition is null &&
                 type is not null && IsFrameworkElementType(type);
@@ -322,14 +425,22 @@ internal sealed partial class WpfNativeResourceLookup
                     : child is not null ? (child.Line, child.Column)
                     : (assignment.Line, assignment.Column)
                 : null;
-            var result = GetDictionaryKind(type) switch
+            var dictionary = GetDictionaryKind(type);
+            var fromMergedChild = dictionary == DictionaryKind.Stock && childProperty is not null &&
+                IsDictionaryProperty(current, type, childProperty.PropertyName, childProperty.XmlNamespace,
+                    childProperty.XmlNamespaces, "MergedDictionaries");
+            var result = dictionary switch
             {
-                DictionaryKind.Stock => FindInDictionary(document, current, key, child, visited),
+                // Template expansion can choose a resource after the containing
+                // dictionary has finished loading, even when WPF prefetched an earlier sibling.
+                DictionaryKind.Stock when insideTemplate && fromMergedChild => Lookup.Unknown,
+                DictionaryKind.Stock => FindInDictionary(document, current, key, child, visited,
+                    beforePrimaryEntries: fromMergedChild),
                 DictionaryKind.Custom => Lookup.Unknown,
                 _ => FindInOwnerResources(document, current, key, child, childProperty, visited,
                     isRequester && kind == TargetKind.BasedOn ? assignment : null,
                     isRequester && kind is TargetKind.Style or TargetKind.ControlTemplate,
-                    ReferenceEquals(current, requestingSetterStyle) && ReferenceEquals(child, node) ? node : null,
+                    ReferenceEquals(current, requestingSetterStyle) ? node : null,
                     requestPosition)
             };
 
@@ -349,13 +460,35 @@ internal sealed partial class WpfNativeResourceLookup
         }
         // A library or an editor snapshot may acquire resources from a host application.
         if (application is null) return Lookup.Unknown;
-        return FindInOwnerResources(application, application.RootObject, key, null, null, visited);
+        return FindInOwnerResources(application, application.RootObject, key, null, null, visited) with { Application = application };
+    }
+
+    // Only an otherwise conclusive missing or incompatible application lookup
+    // needs this check. Keep successful authored type checks quiet.
+    private bool ApplicationResourcesCanChange(Lookup result) =>
+        result.Application is { } app && (applicationResourcesCanChange ??= HasCustomApplicationInitialization(app));
+
+    private bool HasCustomApplicationInitialization(XamlDocumentModel app)
+    {
+        if (!app.IsClassBacked) return false;
+        if (!CodeBlockRegistry.Get(app).IsEmpty) return true;
+        if (app.RootObject.PropertyAssignments.Any(assignment => !assignment.IsAttached &&
+                assignment.XmlNamespace.Length == 0 && assignment.PropertyName is "Startup" or "Activated"))
+            return true;
+
+        var compilation = context.Compilation;
+        var owner = compilation.Assembly.GetTypeByMetadataName(app.ClassFullName!);
+        return owner is not null &&
+            (owner.GetMembers().Any(member => CanRunTypeInitializationCode(member) ||
+                member is IMethodSymbol { Name: "OnStartup" or "OnActivated", IsOverride: true }) ||
+            owner.InstanceConstructors.Any(constructor => !constructor.IsImplicitlyDeclared &&
+                !HasProvenResourceConstruction(compilation, owner, constructor, allowCodeAfterMarkup: false)));
     }
 
     private Lookup FindInOwnerResources(XamlDocumentModel document, XamlObjectNode node, string key,
         XamlObjectNode? child, XamlPropertyElement? childProperty, HashSet<string> visited,
         XamlPropertyAssignment? requestingBasedOn = null, bool deferOwnResources = false,
-        XamlObjectNode? requestingTemplateSetter = null, (int Line, int Column)? requestPosition = null)
+        XamlObjectNode? requestingStyleSetter = null, (int Line, int Column)? requestPosition = null)
     {
         var type = ResolveType(node);
         if (node.PropertyAssignments.Any(value => IsResources(node, type, value.PropertyName,
@@ -384,11 +517,11 @@ internal sealed partial class WpfNativeResourceLookup
         else if (MayHaveConstructedResources())
             return Lookup.Unknown;
         // Direct Style and Template attributes can resolve before the element's Resources are assigned.
-        // The same applies to a Template setter when its owning Style declares its Resources later.
+        // A setter can likewise resolve before its owning Style declares its Resources.
         if (local.State != LookupState.Missing)
         {
-            var laterStyleResources = requestingTemplateSetter is not null &&
-                (resources[0].Line, resources[0].Column).CompareTo((requestingTemplateSetter.Line, requestingTemplateSetter.Column)) > 0;
+            var laterStyleResources = requestingStyleSetter is not null &&
+                (resources[0].Line, resources[0].Column).CompareTo((requestingStyleSetter.Line, requestingStyleSetter.Column)) > 0;
             return deferOwnResources || laterStyleResources ? Lookup.Unknown : local;
         }
         var scoped = context.WithXmlNamespaces(node.XmlNamespaces);
@@ -426,25 +559,12 @@ internal sealed partial class WpfNativeResourceLookup
                 constructedType.InstanceConstructors.Length != 1 ||
                 constructedType.InstanceConstructors[0] is not
                     { DeclaredAccessibility: Accessibility.Public } constructor ||
-                constructedType.GetMembers().Any(CanRunInitializationCode))
+                // WPF base constructors can call overrides and use metadata initialized by the subclass.
+                constructedType.GetMembers().Any(member => !member.IsStatic && member.IsOverride || CanRunTypeInitializationCode(member)))
                 return false;
             return constructor.IsImplicitlyDeclared && constructor.Parameters.IsEmpty ||
-                hydratedRoot && LoadsMarkupBeforeCustomCode(context.Compilation, constructedType, constructor);
+                hydratedRoot && HasProvenResourceConstruction(context.Compilation, constructedType, constructor, allowCodeAfterMarkup: true);
         }
-
-        // WPF base constructors can call overrides and use metadata initialized by the subclass.
-        static bool CanRunInitializationCode(ISymbol member) =>
-            (!member.IsStatic && member.IsOverride) ||
-            member is IMethodSymbol { MethodKind: MethodKind.StaticConstructor, IsImplicitlyDeclared: false } ||
-            (member is not IFieldSymbol { IsConst: true } && member.DeclaringSyntaxReferences.Any(HasInitializer));
-
-        static bool HasInitializer(SyntaxReference reference) => reference.GetSyntax() switch
-        {
-            VariableDeclaratorSyntax variable => variable.Initializer is not null,
-            PropertyDeclarationSyntax property => property.Initializer is not null,
-            EventFieldDeclarationSyntax field => field.Declaration.Variables.Any(variable => variable.Initializer is not null),
-            _ => false,
-        };
 
         bool IsLaterElementResources(XamlPropertyElement property)
         {
@@ -461,7 +581,19 @@ internal sealed partial class WpfNativeResourceLookup
         }
     }
 
-    private static bool LoadsMarkupBeforeCustomCode(Compilation compilation, INamedTypeSymbol owner, IMethodSymbol constructor)
+    private static bool CanRunTypeInitializationCode(ISymbol member) =>
+        member is IMethodSymbol { MethodKind: MethodKind.StaticConstructor, IsImplicitlyDeclared: false } ||
+        member is not IFieldSymbol { IsConst: true } && member.DeclaringSyntaxReferences.Any(reference =>
+            reference.GetSyntax() switch
+            {
+                VariableDeclaratorSyntax variable => variable.Initializer is not null,
+                PropertyDeclarationSyntax property => property.Initializer is not null,
+                EventFieldDeclarationSyntax field => field.Declaration.Variables.Any(variable => variable.Initializer is not null),
+                _ => false,
+            });
+
+    private static bool HasProvenResourceConstruction(Compilation compilation, INamedTypeSymbol owner,
+        IMethodSymbol constructor, bool allowCodeAfterMarkup)
     {
         if (constructor.DeclaringSyntaxReferences.Length != 1 ||
             constructor.DeclaringSyntaxReferences[0].GetSyntax() is not ConstructorDeclarationSyntax declaration ||
@@ -477,10 +609,15 @@ internal sealed partial class WpfNativeResourceLookup
         foreach (var statement in declaration.Body.Statements)
         {
             if (statement is not ExpressionStatementSyntax expression) return false;
-            if (IsMarkupInitialization(expression.Expression)) return true;
-            if (!IsParameterFieldStore(expression)) return false;
+            if (IsMarkupInitialization(expression.Expression))
+            {
+                if (allowCodeAfterMarkup) return true;
+            }
+            else if (!IsParameterFieldStore(expression)) return false;
         }
-        return false;
+        // An Application can change resources after its own markup loads, before
+        // a later view uses them. An empty or field-store-only constructor is safe.
+        return !allowCodeAfterMarkup;
 
         bool IsMarkupInitialization(ExpressionSyntax expression)
         {
@@ -492,7 +629,9 @@ internal sealed partial class WpfNativeResourceLookup
 
             var target = model.GetSymbolInfo(invocation);
             if (target.Symbol is { } symbol)
-                return SymbolEqualityComparer.Default.Equals(symbol.ContainingType, owner) && IsGeneratedMarkupInitializer(symbol);
+                return SymbolEqualityComparer.Default.Equals(symbol.ContainingType, owner) && symbol is IMethodSymbol
+                    { MethodKind: MethodKind.Ordinary, IsStatic: false, Arity: 0, Parameters.IsEmpty: true, ReturnsVoid: true } method &&
+                    IsGeneratedMarkupMethod(method);
 
             // Before WPF generates InitializeComponent, an ordinary self call can be unresolved.
             return target.CandidateSymbols.IsEmpty && owner.GetMembers("InitializeComponent").IsEmpty;
@@ -515,14 +654,13 @@ internal sealed partial class WpfNativeResourceLookup
             SymbolEqualityComparer.Default.Equals(field.ContainingType, owner) &&
             SymbolEqualityComparer.Default.Equals(parameter.ContainingSymbol, constructor) &&
             compilation.ClassifyCommonConversion(parameter.Type, field.Type).IsIdentity;
-
-        static bool IsGeneratedMarkupInitializer(ISymbol member) =>
-            member is IMethodSymbol { MethodKind: MethodKind.Ordinary, IsStatic: false, Arity: 0, Parameters.IsEmpty: true, ReturnsVoid: true } &&
-            member.GetAttributes().Any(attribute =>
-                attribute.AttributeClass?.ToDisplayString() == "System.CodeDom.Compiler.GeneratedCodeAttribute" &&
-                attribute.ConstructorArguments.Length == 2 &&
-                attribute.ConstructorArguments[0].Value is "PresentationBuildTasks" or WpfNativeDesignTimeCompiler.GeneratorName);
     }
+
+    private static bool IsGeneratedMarkupMethod(IMethodSymbol method) =>
+        method.GetAttributes().Any(attribute =>
+            attribute.AttributeClass?.ToDisplayString() == "System.CodeDom.Compiler.GeneratedCodeAttribute" &&
+            attribute.ConstructorArguments.Length == 2 &&
+            attribute.ConstructorArguments[0].Value is "PresentationBuildTasks" or WpfNativeDesignTimeCompiler.GeneratorName);
 
     private Lookup FindInResources(XamlDocumentModel document, XamlPropertyElement resources, string key,
         XamlObjectNode? before, HashSet<string> visited, out bool replaced)
@@ -549,31 +687,118 @@ internal sealed partial class WpfNativeResourceLookup
     }
 
     private Lookup FindInDictionary(XamlDocumentModel document, XamlObjectNode dictionary, string key,
-        XamlObjectNode? before, HashSet<string> visited, string? assemblyName = null)
+        XamlObjectNode? before, HashSet<string> visited, string? assemblyName = null,
+        bool beforePrimaryEntries = false, DictionaryPart part = DictionaryPart.All)
     {
         if (dictionary.Condition is not null) return Lookup.Unknown;
-        var local = FindEntry(dictionary.ChildObjects, key, before, assemblyName);
-        if (local.State != LookupState.Missing) return local;
-
-        if (!TryGetDictionaryLinks(dictionary, out var merged, out var source)) return Lookup.Unknown;
-        // WPF prefers the primary dictionary, then checks merged dictionaries in reverse order.
-        for (int i = merged.Length - 1; i >= 0; i--)
+        // While WPF reads a merged child, the containing dictionary's authored
+        // primary entries are still deferred. A Source value may already be loaded.
+        if (!beforePrimaryEntries && part != DictionaryPart.Merges)
         {
-            var child = merged[i];
+            var local = FindEntry(dictionary.ChildObjects, key, before, assemblyName);
+            if (local.State != LookupState.Missing)
+            {
+                if (part == DictionaryPart.Primary || !IsLiteralNullResource(local))
+                    return local;
+                var fallback = TryGetDictionaryLinks(dictionary, out var localMerges, out var localSource) &&
+                    localSource is null
+                    ? FindInMergedDictionaries(document, localMerges, key, before, visited, assemblyName)
+                    : Lookup.Unknown;
+                return ResolvePrimaryNull(local, fallback);
+            }
+        }
+
+        if (!TryGetDictionaryLinks(dictionary, out var merges, out var source))
+            return Lookup.Unknown;
+        if (source is null)
+            return part == DictionaryPart.Primary ? Lookup.Missing :
+                FindInMergedDictionaries(document, merges, key, before, visited, assemblyName);
+
+        if (!TryResolveDictionary(document, assemblyName, source, out var target, out var targetAssembly) ||
+            !HasKnownSourcedEntries(target, targetAssembly))
+            return Lookup.Unknown;
+
+        // A simple Source forwards the whole search. With appended merges, check
+        // the sourced primary first, then the appended merges and the sourced merges.
+        if (part == DictionaryPart.Primary || part == DictionaryPart.All && merges.IsEmpty)
+            return FindInSource(part);
+        if (part == DictionaryPart.All)
+        {
+            var primary = FindInSource(DictionaryPart.Primary);
+            if (primary.State != LookupState.Missing)
+                return IsLiteralNullResource(primary) ? ResolvePrimaryNull(primary, FindMergedValues()) : primary;
+        }
+
+        return FindMergedValues();
+
+        Lookup FindMergedValues()
+        {
+            // The sourced primary search has finished. An appended sibling can load
+            // that same file again without being in a recursive dictionary cycle.
+            var appended = FindInMergedDictionaries(document, merges, key, before, visited, assemblyName);
+            if (appended.State != LookupState.Missing && !appended.StableNull) return appended;
+            var sourcedMerges = FindInSource(DictionaryPart.Merges);
+            return sourcedMerges.State == LookupState.Missing ? appended : sourcedMerges;
+        }
+
+        Lookup FindInSource(DictionaryPart sourcePart)
+        {
+            var identity = DictionaryIdentity(target, targetAssembly);
+            if (!visited.Add(identity)) return Lookup.Unknown;
+            var result = FindInDictionary(target, target.RootObject, key, null, visited, targetAssembly, part: sourcePart);
+            visited.Remove(identity);
+            return result;
+        }
+    }
+
+    private static bool IsLiteralNullResource(Lookup lookup) =>
+        lookup.Entry is { FactoryMethod: null } entry && IsNullResource(entry) &&
+        entry.ConstructorArguments.IsDefaultOrEmpty;
+
+    private static Lookup ResolvePrimaryNull(Lookup primary, Lookup merged)
+    {
+        // The first read can inflate a deferred primary entry to null. Once
+        // it is cached as null, WPF may continue the search through the merges.
+        return primary.Entry?.IsShared == false || merged.State == LookupState.Missing || merged.StableNull
+            ? primary with { StableNull = true }
+            : Lookup.CacheDependentNull;
+    }
+
+    private bool HasKnownSourcedEntries(XamlDocumentModel document, string? assemblyName)
+    {
+        if (!document.IsClassBacked) return true;
+        // Source loads the x:Class instance. Its constructor can replace even a primary entry
+        // after InitializeComponent. Referenced catalogs carry XAML without the author's C#.
+        if (assemblyName is not null || !CodeBlockRegistry.Get(document).IsEmpty) return false;
+        var compilation = context.Compilation;
+        var owner = compilation.Assembly.GetTypeByMetadataName(document.ClassFullName!);
+        return owner is not null && !owner.DeclaringSyntaxReferences.IsDefaultOrEmpty &&
+            (GetDictionaryKind(owner.BaseType) == DictionaryKind.Stock || owner.BaseType?.SpecialType == SpecialType.System_Object) &&
+            // EndInit, XAML event handlers and other authored callbacks can also change entries.
+            !owner.GetMembers().Any(member => CanRunTypeInitializationCode(member) || member is IMethodSymbol
+                { IsImplicitlyDeclared: false, MethodKind: not MethodKind.Constructor } method && !IsGeneratedMarkupMethod(method)) &&
+            owner.InstanceConstructors.All(constructor => constructor.IsImplicitlyDeclared ||
+                HasProvenResourceConstruction(compilation, owner, constructor, allowCodeAfterMarkup: false));
+    }
+
+    private Lookup FindInMergedDictionaries(XamlDocumentModel document, ImmutableArray<XamlObjectNode> merges, string key,
+        XamlObjectNode? before, HashSet<string> visited, string? assemblyName)
+    {
+        var nullMatch = Lookup.Missing;
+        for (var i = merges.Length - 1; i >= 0; i--)
+        {
+            var child = merges[i];
             if (!IsBefore(child, before)) continue;
             if (!IsResourceDictionary(child)) return Lookup.Unknown;
             var found = FindInDictionary(document, child, key, null, visited, assemblyName);
-            if (found.State != LookupState.Missing) return found;
-        }
+            if (found.State == LookupState.Missing) continue;
+            if (!found.StableNull) return IsNullResource(found.Entry) ? Lookup.Unknown : found;
 
-        if (source is null) return Lookup.Missing;
-        if (!TryResolveDictionary(document, assemblyName, source, out var target, out var targetAssembly))
-            return Lookup.Unknown;
-        var identity = DictionaryIdentity(target, targetAssembly);
-        if (!visited.Add(identity)) return Lookup.Unknown;
-        var result = FindInDictionary(target, target.RootObject, key, null, visited, targetAssembly);
-        visited.Remove(identity);
-        return result;
+            // A merged value of null does not stop WPF's search, but the key
+            // still belongs to this dictionary if no non-null sibling supplies it.
+            nullMatch = found;
+        }
+        return nullMatch;
     }
 
     private bool TryGetDictionaryLinks(XamlObjectNode dictionary, out ImmutableArray<XamlObjectNode> merged,
@@ -589,7 +814,7 @@ internal sealed partial class WpfNativeResourceLookup
         var sourceElements = dictionary.PropertyElements.Where(value => IsDictionaryProperty(dictionary, type,
             value.PropertyName, value.XmlNamespace, value.XmlNamespaces, "Source")).ToArray();
         if (merges.Length > 1 || sources.Length + sourceElements.Length > 1 ||
-            merges.Length != 0 && (sources.Length != 0 || sourceElements.Length != 0))
+            merges.Length != 0 && sourceElements.Length != 0)
             return false;
         if (merges.Length == 1)
         {
@@ -627,27 +852,107 @@ internal sealed partial class WpfNativeResourceLookup
     private static string DictionaryIdentity(XamlDocumentModel document, string? assemblyName) =>
         assemblyName is null ? document.FilePath : assemblyName + "|" + document.TargetPath;
 
+    // WPF's {} escape makes the rest of an x:Key literal, including an empty string.
+    internal static string? ReadLiteralKey(string raw) =>
+        raw.StartsWith("{}", StringComparison.Ordinal) ? raw.Substring(2) :
+        raw.StartsWith("{", StringComparison.Ordinal) ? null : raw;
+
     private Lookup FindEntry(IEnumerable<XamlObjectNode> entries, string key, XamlObjectNode? before, string? assemblyName = null)
     {
         XamlObjectNode? found = null;
         var unknownKey = false;
         foreach (var entry in entries)
         {
-            if (entry.Key is not { } entryKey || !IsBefore(entry, before)) continue;
-            if (entryKey.StartsWith("{}", StringComparison.Ordinal))
-                entryKey = entryKey.Substring(2);
-            else if (entryKey.StartsWith("{", StringComparison.Ordinal))
-            {
-                var scoped = context.WithXmlNamespaces(entry.XmlNamespaces);
-                unknownKey |= !parser.TryParseMarkupExtension(entryKey, out var markup) || !IsNonStringKey(markup.Name, scoped);
-                continue;
-            }
+            if (entry.Key is not { } raw || !IsBefore(entry, before)) continue;
+            var (entryKey, unresolved) = ReadStringKey(raw, entry.XmlNamespaces, assemblyName);
+            unknownKey |= unresolved;
             if (!string.Equals(entryKey, key, StringComparison.Ordinal)) continue;
             if (found is not null || entry.Condition is not null) return Lookup.Unknown;
             found = entry;
         }
         if (found is not null) return new Lookup(LookupState.Found, found, assemblyName);
         return unknownKey ? Lookup.Unknown : Lookup.Missing;
+    }
+
+    private (string? Text, bool Unresolved) ReadStringKey(string raw, ImmutableDictionary<string, string>? namespaces,
+        string? assemblyName)
+    {
+        if (ReadLiteralKey(raw) is { } literal) return (literal, false);
+        if (!parser.TryParseMarkupExtension(raw, out var markup)) return (null, true);
+
+        var scoped = context.WithXmlNamespaces(namespaces);
+        if (ReadStaticMember(markup, scoped) is { } member)
+        {
+            if (IsSystemColorResourceKey(member.Owner, member.Name, scoped)) return (null, false);
+            if (assemblyName is null && ReadStaticStringConstant(member.Owner, member.Name, scoped) is { } constant)
+                return (constant, false);
+        }
+        return (null, !IsNonStringKey(markup.Name, scoped));
+    }
+
+    private static (string Owner, string Name)? ReadStaticMember(MarkupExtensionInfo markup, BindingContext context)
+    {
+        if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(markup.Name, ':', out var extensionAlias, out var extension) ||
+            extension != "Static" || !context.XmlNamespaces.TryGetValue(extensionAlias, out var extensionNamespace) ||
+            extensionNamespace != WpfXmlNamespaces.Xaml || markup.Arguments.Length != 1 ||
+            markup.Arguments[0] is { IsNamed: true, Name: not "Member" })
+            return null;
+
+        var member = XamlQuotedValueSemantics.TrimAndUnquote(markup.Arguments[0].Value);
+        return XamlTokenSplitSemantics.TrySplitAtFirstSeparator(member, '.', out var owner, out var name)
+            ? (owner, name) : null;
+    }
+
+    private static bool IsSystemColorResourceKey(string owner, string name, BindingContext context)
+    {
+        // WPF's SystemColors keys compare by system resource ID and cannot match a string.
+        if (!WpfNativeMarkupRewriter.TryResolveTypeQName(owner, context, out var xmlNamespace, out var typeName, out var type) ||
+            typeName != "SystemColors" || type is null ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows", "ResourceKey", context.Compilation, out var keyType) || keyType is null ||
+            !SymbolEqualityComparer.Default.Equals(type, keyType.ContainingAssembly.GetTypeByMetadataName("System.Windows.SystemColors")))
+            return false;
+
+        if (xmlNamespace != WpfXmlNamespaces.Presentation &&
+            !(XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(xmlNamespace, out var clr, out var assembly) &&
+              clr == "System.Windows" && string.Equals(assembly, keyType.ContainingAssembly.Name, StringComparison.OrdinalIgnoreCase)))
+            return false;
+
+        return type.GetMembers(name).OfType<IPropertySymbol>().Any(property =>
+            property is { IsStatic: true, GetMethod.DeclaredAccessibility: Accessibility.Public } &&
+            SymbolEqualityComparer.Default.Equals(property.Type, keyType));
+    }
+
+    private string? ReadStaticStringConstant(string owner, string fieldName, BindingContext context)
+    {
+        if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(owner, ':', out var ownerAlias, out var ownerName) ||
+            !context.XmlNamespaces.TryGetValue(ownerAlias, out var ownerNamespace) ||
+            !ownerNamespace.StartsWith("clr-namespace:", StringComparison.Ordinal) ||
+            !XamlXmlNamespaceSemantics.TryExtractClrNamespaceReference(ownerNamespace, out var clrNamespace, out var assembly))
+            return null;
+
+        var ownerAssembly = context.Compilation.Assembly;
+        var external = assembly is not null && !string.Equals(assembly, ownerAssembly.Name, StringComparison.OrdinalIgnoreCase);
+        if (external)
+        {
+            if (resourceConstants.IsEmpty) return null;
+            var references = context.Compilation.SourceModule.ReferencedAssemblySymbols
+                .Where(reference => string.Equals(reference.Name, assembly, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+            if (references.Length != 1) return null;
+            ownerAssembly = references[0];
+        }
+
+        var metadataName = clrNamespace + "." + ownerName;
+        if (ownerAssembly.GetTypeByMetadataName(metadataName) is not { DeclaredAccessibility: Accessibility.Public, Arity: 0 } ownerType ||
+            !SymbolEqualityComparer.Default.Equals(ownerAssembly, ownerType.ContainingAssembly)) return null;
+        var members = ownerType.GetMembers(fieldName);
+        if (members.Length != 1 || members[0] is not IFieldSymbol
+            { DeclaredAccessibility: Accessibility.Public, IsConst: true, Type.SpecialType: SpecialType.System_String, ConstantValue: string value }) return null;
+        if (!external) return value;
+
+        using var hash = System.Security.Cryptography.SHA256.Create();
+        return ownerType.ContainingType is null &&
+            WpfResourceConstantFingerprint.Compute(hash, ownerAssembly.Identity.GetDisplayName(), metadataName, fieldName, value) is { } proof &&
+            resourceConstants.Contains(proof) ? value : null;
     }
 
     private static bool IsNonStringKey(string extensionName, BindingContext context)
@@ -690,18 +995,15 @@ internal sealed partial class WpfNativeResourceLookup
             value = value.Substring(ApplicationPackPrefix.Length);
         }
         if (value.Length == 0 || value.StartsWith("{", StringComparison.Ordinal) || value.StartsWith("//", StringComparison.Ordinal) ||
-            value.IndexOfAny(new[] { ':', '?', '#', '%' }) >= 0)
+            value.IndexOfAny(new[] { ':', '?', '#' }) >= 0)
             return false;
         value = value.TrimStart('/');
         int component = value.IndexOf(";component/", StringComparison.OrdinalIgnoreCase);
         if (component >= 0)
         {
-            var componentName = value.Substring(0, component);
             // With a relative Source, WPF retains the directory of the containing
             // pack URI. An embedded ;component segment is not an assembly root.
-            if (!rooted || componentName.Length == 0 || componentName.IndexOfAny(new[] { '/', ';' }) >= 0) return false;
-            assembly = string.Equals(componentName, context.Compilation.AssemblyName, StringComparison.OrdinalIgnoreCase)
-                ? null : componentName;
+            if (!rooted || !TryResolveComponentAssembly(value.Substring(0, component), out assembly)) return false;
             rooted = true;
             value = value.Substring(component + ";component/".Length);
         }
@@ -711,6 +1013,11 @@ internal sealed partial class WpfNativeResourceLookup
             // assembly, which a referenced dictionary does not identify.
             return false;
         }
+
+        // Local pages and referenced BAML catalogs expose an MSBuild logical path.
+        // Decode URI spaces once; other escapes can change path structure or identify a literal percent.
+        value = value.Replace("%20", " ");
+        if (value.IndexOf('%') >= 0) return false;
 
         var owner = ownerPath.Replace('\\', '/');
         int lastSeparator = owner.LastIndexOf('/');
@@ -731,6 +1038,46 @@ internal sealed partial class WpfNativeResourceLookup
         return path.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase);
     }
 
+    private bool TryResolveComponentAssembly(string segment, out string? assembly)
+    {
+        assembly = null;
+        var parts = segment.Split(';');
+        var name = parts[0].Replace("%20", " ");
+        if (name.Length == 0 || name.IndexOfAny(new[] { '/', '%' }) >= 0 || parts.Length > 3) return false;
+
+        bool local = string.Equals(name, context.Compilation.AssemblyName, StringComparison.OrdinalIgnoreCase);
+        assembly = local ? null : name;
+        // Relative paths already have an owner. An explicit component name asks WPF
+        // to resolve a neutral assembly even when it names the compiling project.
+        if (parts.Length == 1) return !local || string.IsNullOrEmpty(context.Compilation.Assembly.Identity.CultureName);
+
+        var matches = context.Compilation.SourceModule.ReferencedAssemblySymbols
+            .Where(reference => string.Equals(reference.Name, name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if (local ? matches.Length != 0 : matches.Length != 1) return false;
+        var identity = (local ? context.Compilation.Assembly : matches[0]).Identity;
+        // Pack component URIs request the neutral assembly, even for localized resource dictionaries.
+        if (!string.IsNullOrEmpty(identity.CultureName)) return false;
+
+        bool hasVersion = false, hasToken = false;
+        foreach (var qualifier in parts.Skip(1))
+        {
+            if (qualifier.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+            {
+                if (hasVersion || !Version.TryParse(qualifier.Substring(1), out var version) || !identity.Version.Equals(version))
+                    return false;
+                hasVersion = true;
+            }
+            else
+            {
+                if (hasToken || identity.PublicKeyToken.IsDefaultOrEmpty || !string.Equals(qualifier,
+                    BitConverter.ToString(identity.PublicKeyToken.ToArray()).Replace("-", ""), StringComparison.OrdinalIgnoreCase))
+                    return false;
+                hasToken = true;
+            }
+        }
+        return true;
+    }
+
     private bool IsResources(XamlObjectNode node, INamedTypeSymbol? type, string name, string xmlNamespace,
         ImmutableDictionary<string, string>? namespaces)
     {
@@ -745,7 +1092,7 @@ internal sealed partial class WpfNativeResourceLookup
     private bool IsDictionaryProperty(XamlObjectNode node, INamedTypeSymbol? type, string name, string xmlNamespace,
         ImmutableDictionary<string, string>? namespaces, string member) =>
         WpfNativeMarkupRewriter.IsCanonicalProperty(name, xmlNamespace, node.XmlNamespace, type,
-            context.WithXmlNamespaces(namespaces), "System.Windows", "ResourceDictionary", member);
+            context.WithXmlNamespaces(namespaces), "System.Windows", "ResourceDictionary", member, respectExplicitOwner: true);
 
     private bool IsResourceDictionary(XamlObjectNode node) => GetDictionaryKind(ResolveType(node)) == DictionaryKind.Stock;
 
@@ -806,16 +1153,20 @@ internal sealed partial class WpfNativeResourceLookup
             }
     }
 
-    private readonly record struct TemplateSetterTarget(XamlObjectNode Style, INamedTypeSymbol ControlType,
+    private enum DictionaryPart { All, Primary, Merges }
+
+    private readonly record struct TemplateSetterTarget(INamedTypeSymbol ControlType,
         WpfNativeStyleScope Scope, ImmutableArray<XamlObjectNode> Setters);
 
     private enum TargetKind { Property, Style, BasedOn, ControlTemplate }
 
-    private enum LookupState { Missing, Found, Unknown }
+    private enum LookupState { Missing, Found, Unknown, CacheDependentNull }
 
-    private readonly record struct Lookup(LookupState State, XamlObjectNode? Entry, string? AssemblyName = null)
+    private readonly record struct Lookup(LookupState State, XamlObjectNode? Entry, string? AssemblyName = null,
+        XamlDocumentModel? Application = null, bool StableNull = false)
     {
         internal static Lookup Missing => new(LookupState.Missing, null);
         internal static Lookup Unknown => new(LookupState.Unknown, null);
+        internal static Lookup CacheDependentNull => new(LookupState.CacheDependentNull, null);
     }
 }

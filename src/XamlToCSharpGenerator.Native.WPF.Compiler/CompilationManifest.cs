@@ -2,12 +2,14 @@ using System.Collections.Immutable;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis.CSharp;
+using XamlToCSharpGenerator.Build.Tasks;
 
 namespace XamlToCSharpGenerator.Native.WPF.Compiler;
 
 internal sealed class CompilationManifest
 {
     internal required string AssemblyName { get; init; }
+    internal string? ResourceConstantFingerprints { get; init; }
     internal bool ValidateResourceKeys { get; init; }
     internal required string ProjectDirectory { get; init; }
     internal required string IntermediateDirectory { get; init; }
@@ -20,6 +22,14 @@ internal sealed class CompilationManifest
     internal required ImmutableArray<ManifestItem> Pages { get; init; }
     internal required ImmutableArray<ManifestItem> ContextPages { get; init; }
     internal required ImmutableArray<ManifestItem> ReferencedResourcePages { get; init; }
+
+    private static string? ReadResourceConstantSnapshot(XElement root)
+    {
+        var snapshot = (string?)root.Attribute(XName.Get("ResourceConstantFingerprints", NativeInputFile.SnapshotNamespace));
+        if (string.IsNullOrEmpty(snapshot)) return null;
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(snapshot)));
+        return string.Equals(digest, (string?)root.Attribute("ResourceConstantDigest"), StringComparison.Ordinal) ? snapshot : null;
+    }
 
     internal static CompilationManifest Read(string path)
     {
@@ -52,6 +62,7 @@ internal sealed class CompilationManifest
             Arguments = CSharpCommandLineParser.Default.Parse(arguments, project, sdkDirectory: null, additionalReferenceDirectories: null),
             Sources = sources, References = Items(root, "References", project), Analyzers = Items(root, "Analyzers", project),
             AdditionalFiles = Items(root, "AdditionalFiles", project), AnalyzerConfigs = Items(root, "AnalyzerConfigs", project),
+            ResourceConstantFingerprints = ReadResourceConstantSnapshot(root),
             ValidateResourceKeys = (bool?)root.Attribute("ValidateResourceKeys") ?? false,
             Pages = Items(root, "Pages", project),
             ContextPages = Items(root, "ContextPages", project),
@@ -79,8 +90,11 @@ internal sealed class CompilationManifest
         {
             var path = Required(item, "Path");
             path = Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(project, path));
-            items.Add(new ManifestItem(path, item.Attributes().Where(attribute => attribute.Name.LocalName != "Path")
-                .ToImmutableDictionary(attribute => attribute.Name.LocalName, attribute => attribute.Value, StringComparer.OrdinalIgnoreCase)));
+            var snapshotHash = (string?)item.Attribute(XName.Get(NativeInputFile.SnapshotHashAttribute, NativeInputFile.SnapshotNamespace));
+            var metadata = item.Attributes().Where(attribute => !attribute.IsNamespaceDeclaration &&
+                attribute.Name.LocalName != "Path" && attribute.Name.NamespaceName != NativeInputFile.SnapshotNamespace)
+                .ToImmutableDictionary(attribute => attribute.Name.LocalName, attribute => attribute.Value, StringComparer.OrdinalIgnoreCase);
+            items.Add(new ManifestItem(path, metadata, snapshotHash ?? ""));
         }
         return items.ToImmutable();
     }
@@ -90,7 +104,10 @@ internal sealed class CompilationManifest
             throw new InvalidDataException("Missing manifest attribute " + attribute + ".");
 }
 
-internal sealed record ManifestItem(string Path, ImmutableDictionary<string, string> Metadata)
+internal sealed record ManifestItem(string Path, ImmutableDictionary<string, string> Metadata, string SnapshotHash)
 {
     internal string Get(string name) => Metadata.TryGetValue(name, out var value) ? value : string.Empty;
+
+    internal Stream OpenInput() => NativeInputFile.OpenRead(Path, SnapshotHash);
+    internal string ReadInputText() => NativeInputFile.ReadAllText(Path, SnapshotHash);
 }

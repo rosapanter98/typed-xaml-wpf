@@ -54,7 +54,12 @@ internal static class WpfNativeDesignTimeSupport
             production.CancellationToken.ThrowIfCancellationRequested();
             try
             {
-                if (parser.Parse(input.Input).Document is { } document) documents.Add(document);
+                if (parser.Parse(input.Input).Document is not { } document) continue;
+                documents.Add(document);
+                // The companion analyzer reports invalid declarations against their authored XAML.
+                var source = WpfNativeResourceKeyClass.GetDeclarations(document, production.CancellationToken);
+                if (source.Length != 0)
+                    production.AddSource(WpfNativeResourceKeyClass.HintName(document), SourceText.From(source, Encoding.UTF8));
             }
             catch (Exception error) when (WpfCompilerCallback.IsRecoverable(error))
             {
@@ -66,8 +71,7 @@ internal static class WpfNativeDesignTimeSupport
         var knownDocuments = documents.ToImmutable();
         foreach (var input in selected)
         {
-            // Namespace-only dictionaries have no C# owner or design-time declarations.
-            // Their original buffers are checked by the post-generation analyzer.
+            // Classless dictionaries have no view members to generate.
             if (input.NamespaceOnly || failedDocuments.Contains(input.Input.FilePath)) continue;
             WpfCompilerCallback.Run("generating Native design-time declarations", production.CancellationToken,
                 production.ReportDiagnostic, () =>
@@ -101,7 +105,8 @@ internal static class WpfNativeDesignTimeSupport
 
     internal static IEnumerable<DesignTimeInput> GetInputs(
         ImmutableArray<AdditionalText> files, AnalyzerConfigOptionsProvider provider, CancellationToken cancellationToken,
-        Action<AdditionalText, Diagnostic> reportFailure, bool reportReadFailures = true, bool includeResourceContext = false)
+        Action<AdditionalText, Diagnostic> reportFailure, bool reportReadFailures = true, bool includeResourceContext = false,
+        WpfNativeXamlDiscovery? discovery = null)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files.OrderBy(file => file.Path, StringComparer.Ordinal))
@@ -114,16 +119,15 @@ internal static class WpfNativeDesignTimeSupport
             try
             {
                 var metadata = provider.GetOptions(file);
-                metadata.TryGetValue("build_metadata.AdditionalFiles.SourceItemGroup", out var group);
-                var application = string.Equals(group, "WxsgNativeApplicationDefinition", StringComparison.OrdinalIgnoreCase);
-                var dictionary = string.Equals(group, "WxsgNativeResourceDictionary", StringComparison.OrdinalIgnoreCase);
-                var selected = application || dictionary || string.Equals(group, "WxsgNativePage", StringComparison.OrdinalIgnoreCase);
-                string? target;
-                if (selected)
-                {
-                    metadata.TryGetValue("build_metadata.AdditionalFiles.TargetPath", out target);
-                }
-                else
+                var item = WpfNativeDesignTimeItem.Read(metadata, includeMigration: discovery is not null);
+                var selected = item?.Selected == true;
+                var application = item?.Application == true;
+                var dictionary = item is { Selected: true, Dictionary: true };
+                var automatic = item is not null && discovery is not null && (!selected ||
+                    metadata.TryGetValue("build_metadata.AdditionalFiles.TypedXamlAutomaticSelection", out var automaticSelection) &&
+                    bool.TryParse(automaticSelection, out var runDiscovery) && runDiscovery);
+                var target = item?.TargetPath;
+                if (item is null)
                 {
                     if (!includeResourceContext ||
                         !metadata.TryGetValue("build_metadata._TypedXamlResourceContext.TargetPath", out target) ||
@@ -133,11 +137,27 @@ internal static class WpfNativeDesignTimeSupport
 
                 if (!seen.Add(path.Replace('\\', '/'))) continue;
                 var text = ReadXamlText(file, cancellationToken,
-                    reportReadFailures && !contextOnly ? diagnostic => reportFailure(file, diagnostic) : null);
+                    reportReadFailures && !contextOnly && selected ? diagnostic => reportFailure(file, diagnostic) : null);
                 if (text is null) continue;
+
+                var source = text.ToString();
+                // Selection for executable builds and editor declarations still follows the saved file.
+                // Recheck only diagnostics against the live buffer so the first or last marker takes effect immediately.
+                if (automatic)
+                {
+                    if (discovery!.IsAutomaticCandidate(source, application, out var isResourceDictionary, out var hasClass))
+                    {
+                        dictionary = isResourceDictionary && !hasClass;
+                    }
+                    else
+                    {
+                        if (!application && !isResourceDictionary) continue;
+                        contextOnly = true;
+                    }
+                }
                 input = new DesignTimeInput(file, text, new XamlFileInput(path,
                     string.IsNullOrWhiteSpace(target) ? Path.GetFileName(path) : target!,
-                    application ? "ApplicationDefinition" : "Page", text.ToString()), dictionary, contextOnly);
+                    application ? "ApplicationDefinition" : "Page", source), dictionary, contextOnly);
             }
             catch (Exception error) when (WpfCompilerCallback.IsRecoverable(error))
             {

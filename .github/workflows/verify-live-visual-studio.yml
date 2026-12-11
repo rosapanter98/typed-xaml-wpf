@@ -15,6 +15,9 @@ on:
       visual-studio:
         required: true
         type: string
+      require-visual-studio-floor:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,11 +26,17 @@ jobs:
   live-editor:
     name: Live Visual Studio ${{ inputs.visual-studio }} XAML editor and Designer
     runs-on: ${{ inputs.visual-studio == '2022' && 'windows-2022' || 'windows-2025' }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.require-visual-studio-floor && 180 || 30 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Install the pinned Visual Studio 2022 17.8 IDE
+        if: inputs.require-visual-studio-floor
+        timeout-minutes: 150
+        shell: pwsh
+        run: ./eng/Install-VisualStudioFloor.ps1
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -36,7 +45,7 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         id: fixture-sdk
         with:
-          dotnet-version: ${{ inputs.visual-studio == '2022' && '10.0.1xx' || '10.0.4xx' }}
+          dotnet-version: ${{ inputs.require-visual-studio-floor && '8.0.100' || (inputs.visual-studio == '2022' && '10.0.1xx' || '10.0.4xx') }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -47,6 +56,7 @@ jobs:
         shell: pwsh
         env:
           VISUAL_STUDIO: ${{ inputs.visual-studio }}
+          REQUIRE_VISUAL_STUDIO_FLOOR: ${{ inputs.require-visual-studio-floor }}
           FIXTURE_SDK_VERSION: ${{ steps.fixture-sdk.outputs.dotnet-version }}
           PACKAGE_HASH: ${{ inputs.package-sha256 }}
           VSIX_HASH: ${{ inputs.vsix-sha256 }}
@@ -60,13 +70,20 @@ jobs:
               throw 'The editor artifacts do not match the verified producer archives.'
           }
 
-          $sdkBand = switch ($env:VISUAL_STUDIO) {
-              '2022' { '1' }
-              '2026' { '4' }
-              default { throw "Unsupported Visual Studio generation '$env:VISUAL_STUDIO'." }
-          }
-          if ($env:FIXTURE_SDK_VERSION -notmatch "^10\.0\.${sdkBand}[0-9]{2}$") {
-              throw "The Visual Studio $env:VISUAL_STUDIO fixture requires an installed .NET 10.0.${sdkBand}xx SDK."
+          $requireFloor = $env:REQUIRE_VISUAL_STUDIO_FLOOR -ceq 'true'
+          if ($requireFloor) {
+              if ($env:VISUAL_STUDIO -cne '2022' -or $env:FIXTURE_SDK_VERSION -cne '8.0.100') {
+                  throw 'The minimum IDE check requires Visual Studio 2022 and SDK 8.0.100.'
+              }
+          } else {
+              $sdkBand = switch ($env:VISUAL_STUDIO) {
+                  '2022' { '1' }
+                  '2026' { '4' }
+                  default { throw "Unsupported Visual Studio generation '$env:VISUAL_STUDIO'." }
+              }
+              if ($env:FIXTURE_SDK_VERSION -notmatch "^10\.0\.${sdkBand}[0-9]{2}$") {
+                  throw "The Visual Studio $env:VISUAL_STUDIO fixture requires an installed .NET 10.0.${sdkBand}xx SDK."
+              }
           }
 
           $parameters = @{
@@ -75,7 +92,9 @@ jobs:
               VisualStudio = $env:VISUAL_STUDIO
               OutputRoot = $output
               IncludeCompletion = $true
+              IncludeMemberCompletion = $true
               IncludeDesigner = $true
+              RequireVisualStudioFloor = $requireFloor
               FixtureSdkVersion = $env:FIXTURE_SDK_VERSION
           }
           & ./eng/Test-VisualStudioLive.ps1 @parameters
@@ -86,18 +105,24 @@ jobs:
               $result.FixtureDesktopMSBuildRuntimeType -cne 'Full' -or
               $result.FixtureDesktopSdk -cne $env:FIXTURE_SDK_VERSION -or
               $result.FixtureSdk -cne $env:FIXTURE_SDK_VERSION -or
+              $result.CompletionPassed -ne $true -or $result.MemberCompletionPassed -ne $true -or
               !(Test-Path -LiteralPath $result.CompletionReport -PathType Leaf) -or
               $designer.Passed -ne $true -or $designer.VisualStudio -cne $env:VISUAL_STUDIO -or
               $designer.InstanceVersion -cne $result.InstanceVersion -or $designer.PackageSHA256 -cne $env:PACKAGE_HASH) {
               throw 'The live editor and Designer did not verify the producer archives.'
+          }
+          if ($requireFloor -and ($result.VisualStudioFloor -cne '17.8' -or $result.InstanceVersion -cne '17.8.36227.8')) {
+              throw 'The live editor did not verify the pinned Visual Studio 17.8.23 installation.'
           }
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Visual Studio $($result.InstanceVersion) passed XAML editor and Designer tests on SDK $($result.FixtureDesktopSdk) with TypedXaml.Wpf $($result.PackageVersion) and VSIX $($result.VsixVersion)."
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: typed-xaml-live-vs${{ inputs.visual-studio }}-${{ github.run_attempt }}
+          name: typed-xaml-live-vs${{ inputs.visual-studio }}${{ inputs.require-visual-studio-floor && '-floor' || '' }}-${{ github.run_attempt }}
           path: |
+            ${{ runner.temp }}/typed-xaml-vs-floor/result.json
+            ${{ runner.temp }}/typed-xaml-vs-floor/setup-logs/*.log
             ${{ runner.temp }}/typed-xaml-live-editor/result.json
             ${{ runner.temp }}/typed-xaml-live-editor/*.log
             ${{ runner.temp }}/typed-xaml-live-editor/ide/*.json

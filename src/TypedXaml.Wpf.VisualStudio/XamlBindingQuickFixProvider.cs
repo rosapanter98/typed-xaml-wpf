@@ -24,6 +24,7 @@ using XamlToCSharpGenerator.Compiler;
 using XamlToCSharpGenerator.Core.Configuration;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.WPF.Binding;
+using XamlToCSharpGenerator.Generator.WPF;
 using XamlToCSharpGenerator.WPF.Framework;
 
 namespace TypedXaml.Wpf.VisualStudio;
@@ -123,6 +124,18 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
     internal static async Task<WpfBindingMigrationQuickFix?> FindProjectFixAsync(Project project, string path,
         string text, TextSpan selection, CancellationToken token)
     {
+        var selected = await GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
+        if (selected is not { } scope) return null;
+        var (input, compilation, generatorOptions, dictionary) = scope;
+        var conversion = dictionary ? null :
+            WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, token);
+        return conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
+            namespaceOnly: dictionary, token);
+    }
+
+    internal static async Task<(XamlFileInput Input, Compilation Compilation, GeneratorOptions Options, bool Dictionary)?>
+        GetEditorInputAsync(Project project, string path, string text, CancellationToken token)
+    {
         if (project.Language != LanguageNames.CSharp) return null;
         var options = project.AnalyzerOptions;
         var provider = options.AnalyzerConfigOptionsProvider;
@@ -136,17 +149,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var matchingFiles = options.AdditionalFiles.Where(file => PathsEqual(file.Path, path)).ToArray();
         if (matchingFiles.Length != 1) return null;
         var metadata = provider.GetOptions(matchingFiles[0]);
-        if (!metadata.TryGetValue("build_metadata.AdditionalFiles.SourceItemGroup", out var itemGroup) ||
-            !metadata.TryGetValue("build_metadata.AdditionalFiles.TargetPath", out var targetPath) ||
-            string.IsNullOrWhiteSpace(targetPath))
-            return null;
-        var sourceItemGroup = itemGroup switch
-        {
-            "WxsgNativePage" or "TypedXamlMigrationPage" => "Page",
-            "WxsgNativeApplicationDefinition" or "TypedXamlMigrationApplicationDefinition" => "ApplicationDefinition",
-            _ => null
-        };
-        if (sourceItemGroup is null) return null;
+        var item = WpfNativeDesignTimeItem.Read(metadata, includeMigration: true);
+        if (item is not { } page || string.IsNullOrWhiteSpace(page.TargetPath)) return null;
 
         var compilation = await project.GetCompilationAsync(token).ConfigureAwait(false);
         if (compilation is null) return null;
@@ -154,9 +158,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
             options.AdditionalFiles, WpfFrameworkProfile.Instance, out var issues, token);
         if (issues.Any(issue => issue.Severity == XamlSourceGenConfigurationIssueSeverity.Error))
             return null;
-        var input = new XamlFileInput(path, targetPath!, sourceItemGroup, text);
-        return WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, token) ??
-            WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions, token);
+        var input = new XamlFileInput(path, page.TargetPath!, page.Application ? "ApplicationDefinition" : "Page", text);
+        return (input, compilation, generatorOptions, page.Dictionary);
     }
 
     private static bool IsTrue(AnalyzerConfigOptions options, string property)
@@ -169,13 +172,15 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
 
     private static bool SameFix(WpfBindingMigrationQuickFix first, WpfBindingMigrationQuickFix second)
         => first.AttributeSpan.Equals(second.AttributeSpan) && first.Edits.SequenceEqual(second.Edits) &&
+           first.IsPrefixCompletion == second.IsPrefixCompletion &&
            string.Equals(first.SuggestedMember, second.SuggestedMember, StringComparison.Ordinal) &&
            string.Equals(first.SourceSnapshot, second.SourceSnapshot, StringComparison.Ordinal);
 
     private static string GetActionLabel(WpfBindingMigrationQuickFix fix)
     {
         if (fix.SuggestedMember is { } suggested)
-            return "Replace binding property with '" + suggested + "'";
+            return fix.IsPrefixCompletion ? "Complete binding property with '" + suggested + "'" :
+                "Replace binding property with '" + suggested + "'";
 
         return fix.Edits.Any(edit => edit.OldText.Length == 0 &&
             edit.NewText.IndexOf(":Scope.DataType=", StringComparison.Ordinal) >= 0)

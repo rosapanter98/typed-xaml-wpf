@@ -43,6 +43,7 @@ internal static partial class Program
         var preview = Path.Combine(inputs.Run, "preview.png");
         var time = Stopwatch.StartNew();
         DesignerEvent? last = null;
+        DesignerEvent? initialPreview = null;
         while (!ide.HasExited && time.Elapsed < TimeSpan.FromSeconds(55))
         {
             try
@@ -55,7 +56,11 @@ internal static partial class Program
                     catch (JsonException) { continue; }
                     if (data is null || data.Case != testCase || !data.IsLoaded || !data.IsInDesignMode) continue;
                     last = data;
-                    if (!MatchesExpectedObservation(data)) continue;
+                    if (testCase == "WithData" && data.Text == "Title from d:DataContext" && data.ModelTitle == data.Text)
+                        initialPreview = data;
+                    if (!MatchesExpectedObservation(data) ||
+                        testCase == "WithData" && initialPreview?.ProcessId != data.ProcessId)
+                        continue;
 
                     using var surface = Process.GetProcessById(data.ProcessId);
                     RequireOwned(surface.Handle, job);
@@ -63,17 +68,19 @@ internal static partial class Program
                         Native.HandleName(Native.GetThreadDesktop((uint)thread.Id)) == inputs.Suffix))
                         throw new InvalidOperationException("The rendering process did not use the owned private desktop.");
 
-                    var errors = ReadDesignerErrors(dte, inputs);
+                    var firstSample = new { StartedUtc = DateTime.UtcNow, ScopedErrors = ReadDesignerErrors(dte, inputs) };
                     Thread.Sleep(1000);
-                    errors = errors.Concat(ReadDesignerErrors(dte, inputs)).Distinct().ToArray();
+                    var secondSample = new { StartedUtc = DateTime.UtcNow, ScopedErrors = ReadDesignerErrors(dte, inputs) };
+                    var errors = firstSample.ScopedErrors.Concat(secondSample.ScopedErrors).Distinct().ToArray();
                     var unexpectedErrors = errors.Where(error => error.Level == vsBuildErrorLevel.vsBuildErrorLevelHigh &&
                         !IsExpectedLegacyTypeError(error, legacyTypeLine)).ToArray();
                     var (previewHash, unavailableReason) = KeepVerifiedPreview(data, inputs.Run, preview);
                     WriteReceipt(inputs.Run, "designer-observation.json", new
                     {
-                        Case = testCase, Event = data, ProcessExecutable = surface.MainModule?.FileName,
+                        Case = testCase, Event = data, InitialPreview = initialPreview, ProcessExecutable = surface.MainModule?.FileName,
                         HostOwnedByJob = true, HostDesktop = inputs.Suffix,
                         ObservationPassed = unexpectedErrors.Length == 0, ErrorListSamples = 2,
+                        ScopedErrorSamples = new[] { firstSample, secondSample },
                         ScopedErrors = errors, UnexpectedErrors = unexpectedErrors,
                         Preview = previewHash is null ? null : preview, PreviewSHA256 = previewHash,
                         PreviewUnavailableReason = unavailableReason
@@ -140,7 +147,9 @@ internal static partial class Program
         return data.Case switch
         {
             "Stock" => designModel && data.Text == title,
-            "WithData" => designModel && data.Text == "Typed design label",
+            "WithData" => data.ModelType == "TypedXaml.DesignerSmoke.EditorModel" &&
+                data.ModelTitle == "Updated by the design model" && data.Text == data.ModelTitle &&
+                data.BindingMode == "OneWay" && data.ValidationAccesses == 0,
             "WithoutData" => data.Text == "" && data.ModelType is null && data.ModelTitle is null,
             "Legacy" => designModel && data.Text == "Legacy design label",
             _ => false
@@ -191,7 +200,8 @@ internal static partial class Program
         catch (ArgumentException) { return false; }
     }
 
-    private sealed record DesignerEvent(string Case, string Text, string? ModelType, string? ModelTitle, bool IsLoaded,
+    private sealed record DesignerEvent(string Case, string Text, string? ModelType, string? ModelTitle,
+        int? ValidationAccesses, string? BindingMode, bool IsLoaded,
         bool IsInDesignMode, int ProcessId, string ProcessName, string? Capture, string? CaptureSHA256, string? CaptureError);
 
     private sealed record DesignerError(string File, int Line, int Column, vsBuildErrorLevel Level, string Description);

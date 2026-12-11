@@ -42,11 +42,16 @@ $intermediate = Join-Path $obj 'release'
 $config = Join-Path $OutputRoot 'NuGet.Config'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 New-Item -ItemType Directory -Path $source, $analyzerSource, $feed | Out-Null
-foreach ($name in @("$fixtureName.csproj", 'PeerView.xaml', 'Program.cs')) {
+foreach ($name in @("$fixtureName.csproj", 'PeerView.xaml', 'Theme.xaml', 'Program.cs', 'PeerLabel.cs.txt')) {
     Copy-Item -LiteralPath (Join-Path $repo "tests/$fixtureName/$name") -Destination $source
 }
 foreach ($name in "$analyzerName.csproj", 'ProbeLabelAnalyzer.cs') {
     Copy-Item -LiteralPath (Join-Path $repo "tests/$analyzerName/$name") -Destination $analyzerSource
+}
+$configGenerator = Join-Path $OutputRoot 'NativePeerConfigGenerator'
+[void][IO.Directory]::CreateDirectory($configGenerator)
+foreach ($name in 'NativePeerConfigGenerator.csproj', 'PeerConfigGenerator.cs') {
+    Copy-Item -LiteralPath (Join-Path $repo "tests/NativePeerConfigGenerator/$name") -Destination $configGenerator
 }
 Copy-Item -LiteralPath $archive -Destination $feed
 # Exact package-ID mapping reserves the candidate for the verified local feed.
@@ -77,6 +82,7 @@ $settings = @{
     DOTNET_NOLOGO = 'true'
     DOTNET_CLI_USE_MSBUILD_SERVER = '0'
     MSBUILDDISABLENODEREUSE = '1'
+    _WxsgPackagedTaskAssembly = ''
     NUGET_PACKAGES = $packages
     NUGET_HTTP_CACHE_PATH = (Join-Path $OutputRoot 'http-cache')
     NUGET_PLUGINS_CACHE_PATH = (Join-Path $OutputRoot 'plugins')
@@ -127,34 +133,66 @@ function Read-CscPeerDiagnostics([string]$Program, [string[]]$Projects) {
     }
 }
 
-function Get-CscPeerTimings([string]$Log, [string[]]$Projects, [string[]]$ExpectedGenerators) {
-    $content = Get-Content -LiteralPath $Log -Raw
-    $task = '(?ms)^Task "Csc"\r?\n(?<Output>(?:(?!^Task "Csc"\r?$).)*?)^Done executing task "Csc"\.\r?\n^Done building target "CoreCompile" in project "(?<Project>[^"]+)"\.'
-    $cscTasks = [regex]::Matches($content, $task)
-    foreach ($project in $Projects) {
-        $reportedTasks = @($cscTasks | Where-Object { $_.Groups['Project'].Value -ceq $project })
-        if ($reportedTasks.Count -ne 1) { throw "Expected one Csc report for $project. See $Log." }
-        $output = $reportedTasks[0].Groups['Output'].Value
-        $headers = [regex]::Matches($output, '(?m)^[ \t]*Total generator execution time: (?<Total>\d+\.\d+) seconds\.\r?$')
-        if ($headers.Count -ne 1) { throw "Expected one generator timing table in the Csc report for $project." }
-        $timing = $headers[0]
-        $table = $output.Substring($timing.Index + $timing.Length)
-        $row = '(?m)^[ \t]*(?<Seconds><?\d+\.\d+)[ \t]+<?\d+[ \t]+(?<Name>[\w.]+)[ \t]*\r?$'
-        $generators = @(foreach ($item in [regex]::Matches($table, $row)) {
-            $name = $item.Groups['Name'].Value
-            if ($name -cin $ExpectedGenerators) {
-                [pscustomobject]@{ Name = $name; ReportedSeconds = $item.Groups['Seconds'].Value }
-            }
-        })
-        if ($generators.Count -ne $ExpectedGenerators.Count -or
-            @($generators.Name | Sort-Object -Unique).Count -ne $ExpectedGenerators.Count) {
-            throw "The Csc report for $project did not contain exactly one row for each observed peer generator."
+function Test-ResourceAuditAnalyzerReuse {
+    $audit = Join-Path $OutputRoot 'resource-audit'
+    New-Item -ItemType Directory -Path $audit | Out-Null
+    $project = Join-Path $audit 'Audit.proj'
+    $page = Join-Path $audit 'Palette.xaml'
+    $sourceFile = Join-Path $audit 'Audit.cs'
+    'internal sealed class AuditMarker { }' | Set-Content -LiteralPath $sourceFile
+    '<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><SolidColorBrush x:Key="Accent" Color="Coral" /></ResourceDictionary>' |
+        Set-Content -LiteralPath $page
+    $peer = Join-Path $audit 'NativePeerConfigGenerator.dll'
+    $originalPeer = @($manifest.SelectNodes('/NativeCompilation/Analyzers/Item') | Where-Object {
+        [IO.Path]::GetFileName($_.GetAttribute('Path')) -ceq 'NativePeerConfigGenerator.dll'
+    })
+    if ($originalPeer.Count -ne 1) { throw 'Expected the built peer generator in the real compilation.' }
+    Copy-Item -LiteralPath $originalPeer[0].GetAttribute('Path') -Destination $peer
+    $task = Join-Path (Split-Path -Parent $cached) 'buildTransitive/tasks/net8.0/XamlToCSharpGenerator.Build.Tasks.dll'
+    $references = $manifest.SelectNodes('/NativeCompilation/References/Item').GetAttribute('Path') -join ';'
+    @'
+<Project>
+  <UsingTask TaskName="WxsgPrepareNativeXaml" AssemblyFile="__TASK__" />
+  <ItemGroup>
+    <Palette Include="__PAGE__" TargetPath="Palette.xaml" WxsgPhysicalTargetPath="Palette.xaml" SourceItemGroup="Page" WxsgNamespaceOnly="true" />
+    <Selected Include="@(Palette)" Condition="'$(Selection)' == 'selected'" />
+    <AuditReference Include="__REFERENCES__" />
+  </ItemGroup>
+  <Target Name="Audit">
+    <WxsgPrepareNativeXaml Pages="@(Selected)" ContextPages="@(Palette)" ValidateResourceKeys="true"
+        Sources="__SOURCE__" Analyzers="__PEER__" References="@(AuditReference)" CompilerAssembly="__COMPILER__"
+        ProjectDirectory="$(MSBuildProjectDirectory)" IntermediateDirectory="$(MSBuildProjectDirectory)/$(Selection)"
+        ProjectName="Audit" AssemblyName="NativePeerResourceAudit" />
+  </Target>
+</Project>
+'@.Replace('__TASK__', [Security.SecurityElement]::Escape($task)).
+        Replace('__PAGE__', [Security.SecurityElement]::Escape($page)).
+        Replace('__SOURCE__', [Security.SecurityElement]::Escape($sourceFile)).
+        Replace('__REFERENCES__', [Security.SecurityElement]::Escape($references)).
+        Replace('__PEER__', [Security.SecurityElement]::Escape($peer)).
+        Replace('__COMPILER__', [Security.SecurityElement]::Escape($compiler)) | Set-Content -LiteralPath $project
+
+    function Read-Audit([string]$Mode, [string]$Phase, [int]$PageCount) {
+        Run-Step "audit-$Mode-$Phase" 'dotnet' @('msbuild', $project, '-t:Audit', "-p:Selection=$Mode", '-nr:false', '-v:quiet')
+        $publication = Read-WxsgPublication (Join-Path $audit "$Mode/wxsg")
+        [xml]$context = Get-Content -LiteralPath $publication.InputsPath -Raw
+        if ($publication.Document.SelectNodes('/NativeOutputs/Page').Count -ne $PageCount -or
+            $context.SelectSingleNode('/NativeCompilation/Analyzers/Item')?.GetAttribute('Path') -cne $peer) {
+            throw 'The publication did not retain the expected page selection and analyzer identity.'
         }
-        [pscustomobject]@{
-            Project = $project
-            TotalGeneratorSeconds = $timing.Groups['Total'].Value
-            ComparablePeerGenerators = $generators
-        }
+        $publication
+    }
+    $stock = Read-Audit 'stock' 'seed' 0
+    $selected = Read-Audit 'selected' 'seed' 1
+    $originalTimestamp = [IO.File]::GetLastWriteTimeUtc($peer)
+    [IO.File]::SetLastWriteTimeUtc($peer, $originalTimestamp.AddSeconds(2))
+    if ([IO.File]::GetLastWriteTimeUtc($peer) -eq $originalTimestamp) { throw 'The peer timestamp did not change.' }
+
+    $stockEdit = Read-Audit 'stock' 'touch' 0
+    $selectedEdit = Read-Audit 'selected' 'touch' 1
+    if ($stockEdit.ManifestPath -cne $stock.ManifestPath -or $stockEdit.InputsPath -cne $stock.InputsPath -or
+        $selectedEdit.InputSignature -ceq $selected.InputSignature -or $selectedEdit.ManifestPath -ceq $selected.ManifestPath) {
+        throw 'An analyzer change must preserve an audit-only publication and refresh selected-page preparation.'
     }
 }
 
@@ -190,8 +228,12 @@ try {
     } else {
         @('--verbosity', 'normal')
     }
-    Run-Step 'build' 'dotnet' (@('build', $project, '-c', 'Release', '--artifacts-path', $artifacts,
-        '--no-restore', '--disable-build-servers') + $buildOptions + $common)
+    $buildArguments = @('build', $project, '-c', 'Release', '--artifacts-path', $artifacts,
+        '--no-restore', '--disable-build-servers') + $buildOptions + $common
+    Run-Step 'build' 'dotnet' $buildArguments
+    if (Select-String -LiteralPath (Join-Path $OutputRoot 'build.log') -Pattern "TX0228: Resource key 'Accent'" -Quiet) {
+        throw 'Native could not check the type of the brush in the dictionary using the peer namespace.'
+    }
     $temporary = @(Get-Content -LiteralPath (Join-Path $OutputRoot 'temporary-compile.txt'))
     $preparations = @(Get-Content -LiteralPath (Join-Path $OutputRoot 'native-prepare.txt'))
     if ($temporary.Count -ne 1 -or $temporary[0] -notmatch ('^' + $fixtureName + '_\w+_wpftmp$') -or
@@ -205,8 +247,8 @@ try {
 
     $cscDiagnostics = @(Read-CscPeerDiagnostics (Join-Path $source 'Program.cs') @($temporary[0], $fixtureName))
     $bin = Join-Path $artifacts "bin/$fixtureName/release"
-    if (Get-ChildItem -LiteralPath $bin -File -Recurse -Filter "$analyzerName.dll") {
-        throw 'The diagnostic analyzer leaked into the WPF runtime output.'
+    if (Get-ChildItem -LiteralPath $bin -File -Recurse | Where-Object Name -in "$analyzerName.dll", 'NativePeerConfigGenerator.dll') {
+        throw 'A test analyzer or generator leaked into the WPF runtime output.'
     }
     $binary = Join-Path $bin "$fixtureName.dll"
     $runtimeMessage = 'Native ReactiveUI peer smoke passed.'
@@ -234,7 +276,10 @@ try {
     $phase = @($report.Phases | Where-Object Name -ceq 'run-peer-generators')
     $reactive = @($report.Generators | Where-Object Name -clike 'ReactiveUI.*')
     $toolkit = @($report.Generators | Where-Object Name -clike 'CommunityToolkit.Mvvm.SourceGenerators.*')
+    $configPeer = 'NativePeerConfigGenerator.PeerConfigGenerator'
+    $configPeerTiming = @($report.Generators | Where-Object Name -ceq $configPeer)
     if ($report.Succeeded -ne $true -or $phase.Count -ne 1 -or
+        $configPeerTiming.Count -ne 1 -or
         $reactive.Name -cnotcontains 'ReactiveUI.SourceGenerators.ReactiveGenerator' -or
         $reactive.Name -cnotcontains 'ReactiveUI.SourceGenerators.ReactiveCommandGenerator' -or
         $toolkit.Name -cnotcontains 'CommunityToolkit.Mvvm.SourceGenerators.ObservablePropertyGenerator' -or
@@ -248,8 +293,18 @@ try {
     }
     $csc = @(if ($CompareCompilerTimings) {
         $log = Join-Path $OutputRoot 'build.log'
-        Get-CscPeerTimings $log @("$($temporary[0]).csproj", "$fixtureName.csproj") @($reactive.Name + $toolkit.Name)
+        Get-CscPeerTimings $log @("$($temporary[0]).csproj", "$fixtureName.csproj") @($reactive.Name + $toolkit.Name + $configPeer)
     })
+    # Change only the additional file. The next build must update the value seen by the real view.
+    $peerInput = Join-Path $source 'PeerLabel.cs.txt'
+    $updatedLabel = 'Updated peer metadata'
+    $original = [IO.File]::ReadAllText($peerInput)
+    [IO.File]::WriteAllText($peerInput, $original.Replace('From peer metadata', $updatedLabel))
+    Run-Step 'metadata-edit-build' 'dotnet' $buildArguments
+    Run-Step 'metadata-edit-runtime' 'dotnet' @($binary, $updatedLabel)
+
+    Test-ResourceAuditAnalyzerReuse
+
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $hash -or
         (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $hash) {
         throw 'The verified package or restored package changed.'
@@ -267,6 +322,8 @@ try {
         NativePreparationRuns = $preparations.Count
         NativePeerReplayMilliseconds = $phase[0].Milliseconds
         NativeGeneratorDriverMilliseconds = $report.GeneratorDriverMilliseconds
+        ConfigurationGenerator = $configPeer
+        NativeConfigurationGeneratorMilliseconds = $configPeerTiming[0].Milliseconds
         NativeReactiveUIGenerators = $reactive
         NativeToolkitGenerators = $toolkit
         CscPasses = $csc
@@ -274,6 +331,7 @@ try {
         CustomAnalyzerNativeDiagnostics = 0
         CustomAnalyzerRuntimeDlls = 0
         RuntimeResult = $runtimeMessage
+        ResourceAuditAnalyzerReuse = $true
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
     Get-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
 }

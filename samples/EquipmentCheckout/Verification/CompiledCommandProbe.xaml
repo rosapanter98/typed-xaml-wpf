@@ -15,10 +15,17 @@
     </ControlTemplate>
   </UserControl.Resources>
   <UserControl.InputBindings>
+    <KeyBinding Key="F6" Command="{tx:Bind OpenCheckoutCommand}" CommandParameter="{= Selection?.CheckoutId ?? 0}" />
     <KeyBinding Key="F9" Command="{tx:Bind Draft.SubmitCommand}" CommandParameter="{tx:Bind Selection}" />
+    <KeyBinding Key="F8" Command="{tx:Bind ShortcutDraft.SubmitCommand, ElementName=ShortcutInput}" CommandParameter="{tx:Bind Selection}" />
+    <KeyBinding Key="F7" Command="{tx:Bind SetFilterCommand}">
+      <KeyBinding.CommandParameter>
+        <x:Static Member="local:CheckoutFilter.Returned" />
+      </KeyBinding.CommandParameter>
+    </KeyBinding>
   </UserControl.InputBindings>
   <StackPanel>
-    <TextBox x:Name="ShortcutInput" />
+    <local:CheckoutShortcutInput x:Name="ShortcutInput" />
     <Button x:Name="SubmitDraft" Content="Submit checkout"
             Command="{tx:Bind RecentDrafts[0].SubmitCommand}"
             CommandParameter="{tx:Bind RecentSelections[0]}" />

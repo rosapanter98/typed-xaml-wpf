@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -7,7 +6,6 @@ using System.Reflection.PortableExecutable;
 using System.Resources;
 using System.Security.Cryptography;
 using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -103,6 +101,33 @@ public sealed class SourceGenBamlSigningTests
         }
     }
 
+    [Fact]
+    public async Task MissingGeneratedBamlFailsWithoutPublishingAPartialAssembly()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var directory = Directory.CreateTempSubdirectory("typed xaml missing baml ");
+        try
+        {
+            using var key = CreateKey();
+            var assemblyPath = EmitFixture(directory.FullName, key, delaySign: false, publicSign: false);
+            var pdbPath = Path.ChangeExtension(assemblyPath, ".pdb");
+            var assembly = File.ReadAllBytes(assemblyPath);
+            var symbols = File.ReadAllBytes(pdbPath);
+            var missing = Path.Combine(directory.FullName, "Missing view.baml");
+            var result = await InjectBaml(assemblyPath, Path.Combine(directory.FullName, "fixture.snk"), false, false, missing);
+
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("TX0305", result.Text);
+            Assert.Contains(missing, result.Text, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(assembly, File.ReadAllBytes(assemblyPath));
+            Assert.Equal(symbols, File.ReadAllBytes(pdbPath));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static RSACryptoServiceProvider CreateKey() =>
         new(1024, new CspParameters { Flags = CspProviderFlags.CreateEphemeralKey });
 
@@ -125,7 +150,7 @@ public sealed class SourceGenBamlSigningTests
         return assemblyPath;
     }
 
-    private static async Task<(int ExitCode, string Text)> InjectBaml(string assemblyPath, string keyPath, bool delaySign, bool publicSign)
+    private static async Task<(int ExitCode, string Text)> InjectBaml(string assemblyPath, string keyPath, bool delaySign, bool publicSign, params string[] additionalBaml)
     {
         var directory = Path.GetDirectoryName(assemblyPath)!;
         var bamlPath = Path.Combine(directory, "late.baml");
@@ -137,35 +162,11 @@ public sealed class SourceGenBamlSigningTests
             new XElement("UsingTask", new XAttribute("TaskName", taskName), new XAttribute("AssemblyFile", taskAssembly)),
             new XElement("Target", new XAttribute("Name", "Inject"),
                 new XElement(taskName, new XAttribute("AssemblyPath", assemblyPath), new XAttribute("AssemblyName", "SigningProbe"),
-                    new XAttribute("ProjectDirectory", directory), new XAttribute("BamlFiles", bamlPath),
+                    new XAttribute("ProjectDirectory", directory), new XAttribute("BamlFiles", string.Join(";", new[] { bamlPath }.Concat(additionalBaml))),
                     new XAttribute("StrongNameKeyFile", keyPath), new XAttribute("DelaySign", delaySign),
                     new XAttribute("PublicSign", publicSign)))).Save(projectPath);
 
-        var startup = new ProcessStartInfo("dotnet")
-        {
-            WorkingDirectory = directory,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        foreach (var argument in new[] { "msbuild", projectPath, "-nologo", "-nodeReuse:false", "-target:Inject", "-verbosity:normal" })
-            startup.ArgumentList.Add(argument);
-        using var process = Process.Start(startup)!;
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
-        try
-        {
-            await process.WaitForExitAsync(timeout.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync();
-            throw;
-        }
-        return (process.ExitCode, await stdout + await stderr);
+        return await BuildTaskTestHost.Run(projectPath, "Inject");
     }
 
     private static void VerifySignature(PEHeaders headers, byte[] image, byte[] signature, RSA key)

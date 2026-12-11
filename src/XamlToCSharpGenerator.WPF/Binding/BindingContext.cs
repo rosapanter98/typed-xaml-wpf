@@ -11,6 +11,9 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 
 internal enum MissingDataTypeReason { None, ScopeBoundary, InvalidDeclaration }
 
+internal delegate void MissingBindingMemberReporter(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment,
+    int index, string member, Func<string?>? suggestReplacement = null);
+
 internal sealed class BindingContext
 {
     private const string WxsgUnknownTypeDiagnosticId = "TX0101";
@@ -35,7 +38,7 @@ internal sealed class BindingContext
         Dictionary<(int Line, int Column), ImmutableArray<(string Name, string Value)>>? nativeBindingArguments = null,
         Dictionary<(int Line, int Column), string>? nativeStockBindings = null,
         WpfNativePathQuery? nativePathQuery = null,
-        Action<DiagnosticInfo, XamlPropertyAssignment, int, string>? recordMissingBindingMember = null,
+        MissingBindingMemberReporter? recordMissingBindingMember = null,
         PropertyDescriptorEmitter.SharedScope? sharedDescriptors = null,
         Action<DiagnosticInfo, XamlPropertyAssignment, TextSpan>? recordAttributeValueSpan = null,
         string? nativeDefaultBindMode = null)
@@ -83,7 +86,7 @@ internal sealed class BindingContext
 
     // The editor collects corrections in a separate serial Native pass.
     public WpfNativePathQuery? NativePathQuery { get; }
-    public Action<DiagnosticInfo, XamlPropertyAssignment, int, string>? RecordMissingBindingMember { get; }
+    public MissingBindingMemberReporter? RecordMissingBindingMember { get; }
     public Action<DiagnosticInfo, XamlPropertyAssignment, TextSpan>? RecordAttributeValueSpan { get; }
     public PropertyDescriptorEmitter.SharedScope? SharedDescriptors { get; }
 

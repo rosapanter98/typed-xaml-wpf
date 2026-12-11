@@ -202,8 +202,15 @@ keep their existing build behavior. The entire edit is one undo step.
 The same Quick Actions menu can fix a misspelled property in a compiled
 binding. For example, use **Replace binding property with 'Name'** on
 `{tx:Bind Customer.Naem}` when `Customer.Name` resolves in every owning target.
-The action changes just the misspelled identifier. If the compiler cannot
-verify a unique repair, use the diagnostic to inspect the path manually.
+The action changes just the misspelled identifier. With
+`TypedXamlValidateBindings` enabled, the development extension also offers the
+same repair for an ordinary binding with a declared source type. For example,
+it can change `{Binding Customer.Naem, Mode=OneWay}` to
+`{Binding Customer.Name, Mode=OneWay}` and keep the stock binding and all its
+options. A stock page with a typed template can use the action before Native
+selection. The action requires sealed source types along the path. A read-only
+property can be suggested when the binding explicitly uses `OneWay` or
+`OneTime`. Use the diagnostic to review paths without a verified repair.
 The development extension also offers this repair in typed data templates in
 classless resource dictionaries. Place the caret on the underlined member in
 the dictionary itself. In a `DataGridTextColumn`, the action checks the row

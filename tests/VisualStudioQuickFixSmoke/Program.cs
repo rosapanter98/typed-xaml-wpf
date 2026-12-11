@@ -42,6 +42,10 @@ internal static class Program
         namespace QuickFixFixture
         {
             public partial class View : UserControl { }
+            public sealed class CustomEditor : TextBox { }
+
+            public class BaseModel { public string State { get; set; } }
+            public sealed class DerivedModel : BaseModel { public string Stale { get; set; } }
 
             public sealed class CheckoutRow : INotifyPropertyChanged
             {
@@ -59,6 +63,8 @@ internal static class Program
         #endif
                 public CheckoutRow[] Rows { get; } = new CheckoutRow[0];
                 public string LabelParent { get; set; }
+                public string ChoiceA { get; set; }
+                public string ChoiceB { get; set; }
                 public string DisplayText { get; set; }
                 public string DisplayTitle => "";
                 public ViewModel Owner => this;
@@ -384,6 +390,54 @@ internal static class Program
         Require((await AnalyzeAsync(explicitSelection, ordinary).ConfigureAwait(false))
             .Any(diagnostic => diagnostic.Diagnostic.Id == "TX0210"),
             "A page explicitly selected for compilation should still diagnose an ordinary binding.");
+
+        var stockTypo = ordinaryWithNoMarker.Replace("{Binding Naem}",
+            "{Binding Path=Owner.Naem, Mode=OneWay, StringFormat='{}{0}'}");
+        var stockFix = await FindStockFix(explicitSelection, stockTypo, "Naem").ConfigureAwait(false);
+        Require(stockFix is { SuggestedMember: "Name" } && stockFix.TryApply(stockTypo, out var repairedStock) &&
+            repairedStock == stockTypo.Replace("Owner.Naem", "Owner.Name"),
+            "The ordinary repair must keep stock markup and change only the misspelled member.");
+        Require((await AnalyzeAsync(explicitSelection, SourceText.From(stockTypo.Replace("Owner.Naem", "Owner.Name")))
+            .ConfigureAwait(false)).All(diagnostic => diagnostic.Diagnostic.Id != "TX0210"),
+            "The corrected ordinary path must pass binding validation.");
+
+        Require(await FindStockFix(automatic, stockTypo, "Naem").ConfigureAwait(false) is { SuggestedMember: "Name" },
+            "A stock page with a typed template can get a repair before Native selection.");
+
+        var brokenSuffix = stockTypo.Replace("Owner.Naem", "Owner.Naem.Missing");
+        Require(await FindStockFix(explicitSelection, brokenSuffix, "Naem").ConfigureAwait(false) is null,
+            "The suggestion must check the rest of the corrected path.");
+
+        var ambiguousTypo = ordinaryWithNoMarker.Replace("{Binding Naem}", "{Binding Choice}");
+        Require(await FindStockFix(explicitSelection, ambiguousTypo, "Choice").ConfigureAwait(false) is null,
+            "Tied ordinary path repairs should be withheld.");
+
+        var readOnlyTypo = ordinaryWithNoMarker.Replace("TextBlock", "TextBox")
+            .Replace("{Binding Naem}", "{Binding DisplayTtile}");
+        Require(await FindStockFix(explicitSelection, readOnlyTypo, "DisplayTtile").ConfigureAwait(false) is null,
+            "A default TwoWay binding must not get a getter-only repair.");
+        var customDefault = readOnlyTypo.Replace("TextBox", "local:CustomEditor");
+        Require(await FindStockFix(explicitSelection, customDefault, "DisplayTtile").ConfigureAwait(false) is null,
+            "An unknown default binding mode must not get a getter-only repair.");
+        var explicitOneWay = customDefault.Replace("{Binding DisplayTtile}", "{Binding DisplayTtile, Mode=OneWay}");
+        Require(await FindStockFix(explicitSelection, explicitOneWay, "DisplayTtile").ConfigureAwait(false)
+            is { SuggestedMember: "DisplayTitle" },
+            "An explicit OneWay binding can use the getter-only repair.");
+
+        var runtimeMember = ordinaryWithNoMarker.Replace("local:ViewModel", "local:BaseModel")
+            .Replace("{Binding Naem}", "{Binding Stale}");
+        Require(await FindStockFix(explicitSelection, runtimeMember, "Stale").ConfigureAwait(false) is null,
+            "A derived runtime source may already provide the member.");
+
+        var validationOff = opened.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage")));
+        Require(await FindStockFix(validationOff, stockTypo, "Naem").ConfigureAwait(false) is null,
+            "The ordinary repair should follow the ordinary binding validation opt-in.");
+
+        Task<WpfBindingMigrationQuickFix?> FindStockFix(Solution state, string text, string member) =>
+            XamlBindingQuickFixProvider.FindProjectFixAsync(state.GetProject(projectId)!, path, text,
+                new TextSpan(text.IndexOf(member, StringComparison.Ordinal), 0), CancellationToken.None);
+
         var excluded = opened.WithAnalyzerConfigDocumentText(configId,
             SourceText.From(CreateConfig(path, itemGroup: "Resource")));
         Require((await AnalyzeAsync(excluded, brokenText).ConfigureAwait(false)).IsEmpty,

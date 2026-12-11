@@ -119,6 +119,19 @@ public static class WpfBindingMigrationService
         return fix;
     }
 
+    /// <summary>Finds a verified spelling repair for a stock WPF binding in typed scope.</summary>
+    public static WpfBindingMigrationQuickFix? FindOrdinaryTypoFix(XamlFileInput input, Compilation compilation,
+        TextSpan selection, GeneratorOptions options, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!CanFindFix(input, compilation, selection))
+            return null;
+
+        var (document, diagnostics) = CreateParser(compilation, options).Parse(input);
+        return document is null || diagnostics.Any(diagnostic => diagnostic.IsError) ? null :
+            WpfBindingPathValidator.FindOrdinaryTypoFix(document, compilation, input.Text, selection, cancellationToken);
+    }
+
     private static bool CanFindFix(XamlFileInput input, Compilation compilation, TextSpan selection) =>
         compilation.Language == LanguageNames.CSharp && input.SourceItemGroup is ("Page" or "ApplicationDefinition") &&
         selection.End <= input.Text.Length;

@@ -362,7 +362,8 @@ public sealed class WpfNativeBindingCompiler
                 (diagnosticSpans ??= ImmutableDictionary.CreateBuilder<DiagnosticInfo, TextSpan>())[diagnostic] = span;
         }
 
-        void RecordMissingBindingMember(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment, int segmentIndex, string member)
+        void RecordMissingBindingMember(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment, int segmentIndex,
+            string member, Func<string?>? _)
         {
             authoredValues ??= new WpfBindingMigrationEdits(input.Text, capture.Document.Root);
             if (authoredValues.FindPathMemberSpan(assignment.Line, assignment.Column, assignment.Value, segmentIndex, member) is { } span)

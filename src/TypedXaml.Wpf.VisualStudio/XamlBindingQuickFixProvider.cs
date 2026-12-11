@@ -129,8 +129,13 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var (input, compilation, generatorOptions, dictionary) = scope;
         var conversion = dictionary ? null :
             WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, token);
-        return conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
+        var fix = conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
             namespaceOnly: dictionary, token);
+        if (fix is not null || dictionary ||
+            !IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, "TypedXamlValidateBindings"))
+            return fix;
+
+        return WpfBindingMigrationService.FindOrdinaryTypoFix(input, compilation, selection, generatorOptions, token);
     }
 
     internal static async Task<(XamlFileInput Input, Compilation Compilation, GeneratorOptions Options, bool Dictionary)?>

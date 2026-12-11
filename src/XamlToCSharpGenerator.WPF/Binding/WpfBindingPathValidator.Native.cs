@@ -141,7 +141,9 @@ internal static partial class WpfBindingPathValidator
         if (!markup.NamedArguments.Keys.Any(HasExplicitSource) && TryGetMarkupPath(markup, out var path))
         {
             var sourceType = ValidatePath(path, mode, context, assignment.Line, assignment.Column,
-                defaultTwoWayTarget: defaultTwoWayTarget, authoredAssignment: assignment);
+                defaultTwoWayTarget: defaultTwoWayTarget, authoredAssignment: assignment,
+                allowTypoRepair: node.Condition is null &&
+                    !markup.NamedArguments.Keys.Any(name => string.Equals(name, "BindsDirectlyToSource", StringComparison.OrdinalIgnoreCase)));
             if (assignment.PropertyName == "ItemsSource" && itemsSourceType is not null && elementTarget is not null &&
                 sourceType is not null && !IsWpfView(sourceType))
                 ValidateItemPaths(assignment, node, elementTarget, itemsSourceType, context);

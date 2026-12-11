@@ -55,7 +55,8 @@ internal static partial class WpfBindingPathValidator
             nativeRowTypes: !resourceDictionary, recordMissingBindingMember: RecordMissingBindingMember, preparation: preparation);
         return diagnostics.Select(Locate).ToImmutableArray();
 
-        void RecordMissingBindingMember(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment, int index, string member)
+        void RecordMissingBindingMember(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment, int index,
+            string member, Func<string?>? _)
         {
             if (!attempted)
             {
@@ -89,11 +90,41 @@ internal static partial class WpfBindingPathValidator
         });
     }
 
+    internal static WpfBindingMigrationQuickFix? FindOrdinaryTypoFix(XamlDocumentModel document, Compilation compilation,
+        string source, TextSpan selection, CancellationToken cancellationToken)
+    {
+        if (!document.IsValid || !document.IsClassBacked ||
+            WpfBindingMigrationEdits.TryRead(source, document.XmlNamespaces) is not { } authored ||
+            !authored.HasSelectedBind(selection, ordinaryBinding: true))
+            return null;
+
+        WpfBindingMigrationQuickFix? fix = null;
+        var ambiguous = false;
+        ValidateCore(document, compilation, cancellationToken, resourceDictionary: false, nativeRowTypes: true,
+            recordMissingBindingMember: RecordMissingMember);
+        return ambiguous ? null : fix;
+
+        void RecordMissingMember(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment, int index,
+            string member, Func<string?>? suggestReplacement)
+        {
+            if (suggestReplacement is null ||
+                authored.FindOrdinaryPathMemberSpan(assignment.Line, assignment.Column, assignment.Value, index, member) is not { } span ||
+                !(selection.IsEmpty ? span.Contains(selection.Start) : span.Contains(selection)) ||
+                suggestReplacement() is not { } replacement ||
+                authored.PlanTypo(assignment.Line, assignment.Column, assignment.Value, index, member, replacement,
+                    ordinaryBinding: true) is not { } plan)
+                return;
+
+            ambiguous |= fix is not null;
+            fix = new WpfBindingMigrationQuickFix(plan.AttributeSpan, plan.Edits, source, replacement);
+        }
+    }
+
     private static ImmutableArray<DiagnosticInfo> ValidateCore(XamlDocumentModel document, Compilation compilation,
         CancellationToken cancellationToken, bool resourceDictionary, bool nativeRowTypes = false,
         ImmutableArray<WpfBindingMigrationFinding>.Builder? findings = null,
         WpfBindingMigrationEdits? migrationEdits = null,
-        Action<DiagnosticInfo, XamlPropertyAssignment, int, string>? recordMissingBindingMember = null, WpfNativeBindingCompilation? preparation = null)
+        MissingBindingMemberReporter? recordMissingBindingMember = null, WpfNativeBindingCompilation? preparation = null)
     {
         var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
         var context = new BindingContext(document, compilation, XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(compilation),
@@ -332,7 +363,8 @@ internal static partial class WpfBindingPathValidator
     private static bool HasExplicitSource(string name) => name is "Source" or "RelativeSource" or "ElementName" or "XPath";
 
     private static ITypeSymbol? ValidatePath(string path, string? mode, BindingContext context, int line, int column,
-        bool ancestorDataContext = false, string? defaultTwoWayTarget = null, XamlPropertyAssignment? authoredAssignment = null)
+        bool ancestorDataContext = false, string? defaultTwoWayTarget = null, XamlPropertyAssignment? authoredAssignment = null,
+        bool allowTypoRepair = false)
     {
         var authoredPath = NormalizePath(path);
         path = authoredPath;
@@ -350,8 +382,16 @@ internal static partial class WpfBindingPathValidator
             var diagnostic = new DiagnosticInfo(DiagnosticId, "Binding path '" + authoredPath + "': " + error,
                 context.Document.FilePath, line, column, IsError: false);
             context.Diagnostics.Add(diagnostic);
-            if (authoredAssignment is { Condition: null } && check.MissingMember is { } missing)
-                context.RecordMissingBindingMember?.Invoke(diagnostic, authoredAssignment, ancestorDataContext ? missing.Index + 1 : missing.Index, missing.Name);
+            if (authoredAssignment is { Condition: null } && check.MissingMember is { } missing &&
+                context.RecordMissingBindingMember is { } record)
+            {
+                // A custom target can inherit or override BindsTwoWayByDefault.
+                var repairMode = effectiveMode == "Default" ? "TwoWay" : effectiveMode;
+                record(diagnostic, authoredAssignment, ancestorDataContext ? missing.Index + 1 : missing.Index, missing.Name,
+                    allowTypoRepair && missing.Receiver is { } receiver
+                        ? () => SuggestOrdinaryMember(path, repairMode, context.DataType, receiver, missing.Index, missing.Name)
+                        : null);
+            }
         }
         else if (defaultTwoWayTarget is not null && effectiveMode == "Default" && check.Endpoint is { } endpoint &&
             endpoint.SetMethod?.DeclaredAccessibility != Accessibility.Public)
@@ -366,8 +406,35 @@ internal static partial class WpfBindingPathValidator
 
     private static string NormalizeMode(string? mode) => mode is null ? "Default" : NormalizePath(mode);
 
-    private static (ITypeSymbol? ValueType, IPropertySymbol? Endpoint, string? Error, (int Index, string Name)? MissingMember)
-        CheckPath(string path, string mode, ITypeSymbol? source, bool requireStableEndpoint = false)
+    private static string? SuggestOrdinaryMember(string path, string mode, ITypeSymbol? source, INamedTypeSymbol receiver,
+        int index, string misspelling)
+    {
+        if (!receiver.IsSealed)
+            return null;
+
+        var spelling = new WpfPropertySpelling(misspelling);
+        foreach (var property in TypeMemberFinder.EnumerateInstanceMemberLookupTypes(receiver)
+                     .SelectMany(type => type.GetMembers().OfType<IPropertySymbol>()))
+        {
+            if (property.CanBeReferencedByName && WpfCompiledBinding.IsSupportedPathProperty(property, mode == "OneWayToSource"))
+                spelling.Consider(property.Name);
+        }
+
+        if (spelling.IsAmbiguous || spelling.Best is not { } replacement)
+            return null;
+
+        var members = path.Split('.');
+        members[index] = replacement;
+        var revised = CheckPath(string.Join(".", members), mode, source, requireStablePath: true);
+        return revised.Error is null && revised.Endpoint is { } endpoint &&
+            (mode is not ("TwoWay" or "OneWayToSource") ||
+             endpoint.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
+                ? replacement : null;
+    }
+
+    private static (ITypeSymbol? ValueType, IPropertySymbol? Endpoint, string? Error,
+        (int Index, string Name, INamedTypeSymbol? Receiver)? MissingMember) CheckPath(string path, string mode, ITypeSymbol? source,
+        bool requireStableEndpoint = false, bool requireStablePath = false)
     {
         if (source is null || mode is not ("Default" or "OneWay" or "OneTime" or "TwoWay" or "OneWayToSource"))
             return default;
@@ -376,10 +443,14 @@ internal static partial class WpfBindingPathValidator
         var stableEndpoint = true;
         for (var index = 0; index < segments.Length; index++)
         {
-            if (IsRuntimeShaped(source)) return default;
+            if (IsRuntimeShaped(source) || requireStablePath && source is not INamedTypeSymbol { IsSealed: true })
+                return default;
             var name = segments[index].MemberName;
-            var property = TypeMemberFinder.FindProperty(source as INamedTypeSymbol, name);
-            if (property?.IsStatic == true) return default; // Native static-property semantics remain outside instance-path validation.
+            var receiver = source as INamedTypeSymbol;
+            var property = TypeMemberFinder.FindProperty(receiver, name);
+            if (property?.IsStatic == true || requireStablePath && property is not null &&
+                !WpfCompiledBinding.HasUnambiguousPropertyIdentity(receiver!, property))
+                return default;
             var endpoint = index == segments.Length - 1;
             var reads = !endpoint || mode != "OneWayToSource";
             var writes = endpoint && mode is "TwoWay" or "OneWayToSource";
@@ -392,14 +463,14 @@ internal static partial class WpfBindingPathValidator
             {
                 // WPF resolves every member on the runtime receiver. A derived
                 // source can hide even a getter-only property with a writable one.
-                if (requireStableEndpoint && (source is not INamedTypeSymbol receiver ||
+                if (requireStableEndpoint && (receiver is null ||
                     receiver.IsReferenceType && !receiver.IsSealed ||
                     !WpfCompiledBinding.HasUnambiguousPropertyIdentity(receiver, property)))
                     stableEndpoint = false;
                 if (writes && stableEndpoint && property.SetMethod?.DeclaredAccessibility != Accessibility.Public)
                     error = "Property '" + name + "' on '" + source.ToDisplayString() + "' requires a public setter for " + mode + ".";
             }
-            if (error is not null) return (null, null, error, property is null ? (index, name) : null);
+            if (error is not null) return (null, null, error, property is null ? (index, name, receiver) : null);
             endpointProperty = property!;
             source = endpointProperty.Type;
         }

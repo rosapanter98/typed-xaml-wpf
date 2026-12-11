@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With ordinary binding validation enabled, Visual Studio Quick Actions can
+  repair a verified typo in a stock WPF binding and preserve its options.
+
 - A guarded async `tx:Call` event now waits for the current invocation on
   that receiver to finish before accepting another event.
 

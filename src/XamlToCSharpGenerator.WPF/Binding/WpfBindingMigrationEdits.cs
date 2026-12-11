@@ -134,7 +134,7 @@ internal sealed class WpfBindingMigrationEdits
         return new EditPlan(TextSpan.FromBounds(attributeStart, valueEnd + 1), edits.ToImmutable());
     }
 
-    internal bool HasSelectedBind(TextSpan selection)
+    internal bool HasSelectedBind(TextSpan selection, bool ordinaryBinding = false)
     {
         foreach (var entry in attributes)
         {
@@ -142,13 +142,13 @@ internal sealed class WpfBindingMigrationEdits
             var attributeStart = lineStarts[line - 1] + column - 1;
             var attribute = entry.Value;
             if (attributeStart > selection.Start ||
-                attribute.Value.IndexOf(":Bind", StringComparison.Ordinal) < 0 ||
+                attribute.Value.IndexOf(ordinaryBinding ? "Binding" : ":Bind", StringComparison.Ordinal) < 0 ||
                 !TryGetValueSpan(attribute, out _, out var valueEnd))
                 continue;
 
             var span = TextSpan.FromBounds(attributeStart, valueEnd + 1);
             if ((selection.IsEmpty ? span.Contains(selection.Start) : span.Contains(selection)) &&
-                TryReadBindingHead(attribute.Value, out _, out _))
+                TryReadBindingHead(attribute.Value, out _, out _, ordinaryBinding))
                 return true;
         }
 
@@ -187,18 +187,21 @@ internal sealed class WpfBindingMigrationEdits
         => TryGetVerifiedPathMember(line, column, originalValue, segmentIndex, member, out var span, out _, out _,
             ordinaryBinding: true) ? span : null;
 
-    internal EditPlan? PlanTypo(int line, int column, string originalValue, int segmentIndex, string oldMember, string newMember)
+    internal EditPlan? PlanTypo(int line, int column, string originalValue, int segmentIndex, string oldMember,
+        string newMember, bool ordinaryBinding = false)
     {
         if (!TryGetVerifiedPathMember(line, column, originalValue, segmentIndex, oldMember,
-                out var authoredMember, out var attributeSpan, out var oldToken))
+                out var authoredMember, out var attributeSpan, out var oldToken, ordinaryBinding) ||
+            ordinaryBinding && oldToken.Text != oldMember)
             return null;
 
-        // Keep an authored escaped identifier even when the new member does not need escaping.
-        var newTokenText = oldToken.Text.StartsWith("@", StringComparison.Ordinal) &&
+        // Only a typed binding uses C# escaping in its authored path.
+        var newTokenText = !ordinaryBinding && oldToken.Text.StartsWith("@", StringComparison.Ordinal) &&
             !newMember.StartsWith("@", StringComparison.Ordinal) ? "@" + newMember : newMember;
-        var newToken = SyntaxFactory.ParseToken(newTokenText);
+        var tokenText = ordinaryBinding ? "@" + newTokenText : newTokenText;
+        var newToken = SyntaxFactory.ParseToken(tokenText);
         if (!newToken.IsKind(SyntaxKind.IdentifierToken) || newToken.ContainsDiagnostics ||
-            newToken.Text != newTokenText || newToken.ValueText == oldMember)
+            newToken.Text != tokenText || newToken.ValueText == oldMember)
             return null;
 
         var replacement = new WpfBindingMigrationEdit(authoredMember.Start,

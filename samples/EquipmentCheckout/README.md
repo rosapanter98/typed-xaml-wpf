@@ -36,6 +36,12 @@ Windows CI runs the checkout workflow and extended binding probes against
 fresh SQLite using both the published and candidate packages. It checks the
 built app for Typed XAML tooling DLLs. [Package smoke script](../../eng/Test-EquipmentCheckoutPackage.ps1)
 
+## Open the typed checkout lookup
+
+The checkout history lookup uses `tx:Call` for keyboard and button events.
+Enable it with `CheckoutIncludeCall=true` and a v1.0 package, then run the
+app with `--call-demo`. [Typed event example and command](../../docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event)
+
 ## Try a local library build
 
 Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The repository builds the library with .NET 10 and the sample uses .NET 11. From the repository root:

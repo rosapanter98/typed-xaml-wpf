@@ -17,6 +17,12 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+#if CHECKOUT_INCLUDE_CALL
+        if (args is ["--call-demo"])
+            return CheckoutLookup.Run(null);
+        if (args is ["--verify-call", var callOutput] && !string.IsNullOrWhiteSpace(callOutput) && !callOutput.StartsWith("--", StringComparison.Ordinal))
+            return CheckoutLookup.Run(Path.GetFullPath(callOutput));
+#endif
 #if !CHECKOUT_INCLUDE_VERIFICATION
         if (args is [var probe, ..] && probe.StartsWith("--verify", StringComparison.Ordinal))
         {
@@ -119,6 +125,9 @@ internal static class Program
             case ["--help"]:
                 Console.WriteLine(usage);
                 Console.WriteLine(VerificationCommand);
+#if CHECKOUT_INCLUDE_CALL
+                Console.WriteLine("EquipmentCheckout --call-demo | --verify-call <output-folder>");
+#endif
                 return 0;
             default:
                 Console.Error.WriteLine(usage);
@@ -126,12 +135,7 @@ internal static class Program
         }
 
         string? mySql = Environment.GetEnvironmentVariable("CHECKOUT_MYSQL");
-        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        app.Resources.MergedDictionaries.Add(new ResourceDictionary
-        {
-            Source = new Uri("/EquipmentCheckout;component/Views/Theme.xaml", UriKind.Relative)
-        });
-
+        var app = CreateApplication();
         app.Dispatcher.InvokeAsync(async () =>
         {
             try
@@ -208,6 +212,16 @@ internal static class Program
         return app.Run();
     }
 
-    private static string LocalDataDirectory() =>
+    internal static Application CreateApplication()
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/EquipmentCheckout;component/Views/Theme.xaml", UriKind.Relative)
+        });
+        return app;
+    }
+
+    internal static string LocalDataDirectory() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TypedXaml", "EquipmentCheckout");
 }

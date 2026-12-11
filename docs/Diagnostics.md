@@ -223,6 +223,13 @@ string key. Rename or remove one declaration. String keys are case-sensitive.
 The resource-key audit recognizes literal keys and public string constants
 referenced through `x:Static` on a type in the current project.
 
+### TX0233
+
+A `tx:Call` event binding could not be compiled. Check the event, the source
+type, and the method and argument types in the diagnostic. A `When` guard
+requires a Boolean expression and owns that element's `IsEnabled` binding.
+[Typed event calls](SimpleXaml.md#call-a-view-model-method-from-a-wpf-event)
+
 ## Build configuration and Native preparation
 
 ### TX0300

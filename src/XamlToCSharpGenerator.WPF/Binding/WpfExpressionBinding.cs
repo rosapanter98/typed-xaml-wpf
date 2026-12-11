@@ -24,7 +24,7 @@ internal static class WpfExpressionBinding
 {
     public static bool TryBind(XamlPropertyAssignment assignment, ITypeSymbol targetType, BindingContext context, out string expression,
         INamedTypeSymbol? targetOwner = null, string? targetProperty = null, ITypeSymbol? provenTargetType = null,
-        Action<WpfCompiledBinding.BoundValueType>? captureBoxedResult = null)
+        Action<WpfCompiledBinding.BoundValueType>? captureBoxedResult = null, bool eventGuard = false)
     {
         expression = string.Empty;
         var options = WpfExpressionOptions.Parse(assignment.Value, context);
@@ -140,7 +140,7 @@ internal static class WpfExpressionBinding
             expression = "new global::System.Windows.Data.Binding()";
             return true;
         }
-        if (!rewriter.HasModelProperty && rewriter.Elements.Count == 0)
+        if (!eventGuard && !rewriter.HasModelProperty && rewriter.Elements.Count == 0)
         {
             if (options is null) return false;
             Report(context, assignment, "An explicit expression must read at least one ViewModel property.");
@@ -326,7 +326,7 @@ internal static class WpfExpressionBinding
 
         var evaluate = new StringBuilder().AppendLine("{");
         var rootBindings = new List<string>();
-        if (rewriter.HasModelProperty)
+        if (rewriter.HasModelProperty || eventGuard)
             AddRoot("new global::System.Windows.Data.Binding(\".\")", modelName, "__context", "DataContext");
         foreach (var element in rewriter.Elements)
             AddRoot("new global::System.Windows.Data.Binding { ElementName = " +
@@ -353,7 +353,8 @@ internal static class WpfExpressionBinding
         }
         var observers = string.Join(", ", observerBindings);
         expression = "new global::System.Windows.Data.MultiBinding { Mode = global::System.Windows.Data.BindingMode.OneWay, " +
-            (options?.Fallback is { } fallback ? "FallbackValue = " + fallback.Expression + ", " : string.Empty) +
+            (eventGuard ? "FallbackValue = false, " :
+                options?.Fallback is { } fallback ? "FallbackValue = " + fallback.Expression + ", " : string.Empty) +
             (options?.TargetNullValue is { } targetNull ? "TargetNullValue = " + targetNull.Expression + ", " : string.Empty) +
             (options?.StringFormatExpression is { } format ? "StringFormat = " + format + ", " : string.Empty) +
             "Converter = new __WXSG_ExpressionConverter(__values => " + evaluate + ", " + authored.TraceLiteral +
@@ -585,6 +586,16 @@ internal static class WpfExpressionBinding
         return true;
     }
 
+    internal static ExpressionSyntax? RewriteCallExpression(ExpressionSyntax expression, BindingContext context,
+        bool eventOperands, out string? error)
+    {
+        var rewriter = new PropertyRewriter(context.DataType!, context.Compilation.GetSpecialType(SpecialType.System_Object),
+            context, explicitElement: null, allowDirectElements: false, eventOperands);
+        var rewritten = (ExpressionSyntax)rewriter.Visit(expression)!;
+        error = rewriter.Error;
+        return error is null ? rewritten : null;
+    }
+
     private sealed record ElementInput(string Name, INamedTypeSymbol Type, string Variable);
 
     private sealed class PropertyRewriter : CSharpSyntaxRewriter
@@ -595,12 +606,13 @@ internal static class WpfExpressionBinding
         private readonly Compilation compilation;
         private readonly ElementInput? explicitElement;
         private readonly bool allowDirectElements;
+        private readonly bool eventOperands;
         private List<ElementInput>? elements;
         private HashSet<string>? knownValueProviders;
         private Dictionary<string, IFieldSymbol>? enumConstants;
         private Dictionary<string, IPropertySymbol>? localizedFormats;
         public PropertyRewriter(INamedTypeSymbol dataType, ITypeSymbol targetType, BindingContext context,
-            ElementInput? explicitElement, bool allowDirectElements)
+            ElementInput? explicitElement, bool allowDirectElements, bool eventOperands = false)
         {
             this.dataType = dataType;
             this.targetType = targetType;
@@ -608,6 +620,7 @@ internal static class WpfExpressionBinding
             compilation = context.Compilation;
             this.explicitElement = explicitElement;
             this.allowDirectElements = allowDirectElements;
+            this.eventOperands = eventOperands;
         }
         public bool HasModelProperty { get; private set; }
         public bool UsesExplicitElement { get; private set; }
@@ -825,6 +838,7 @@ internal static class WpfExpressionBinding
                 _ => null
             };
             return root is not null && (explicitElement is not null && root == "Element" ||
+                eventOperands && root is ("sender" or "args") ||
                 TypeMemberFinder.EnumerateInstanceMemberLookupTypes(dataType)
                     .Any(type => !type.GetMembers(root).IsDefaultOrEmpty));
         }
@@ -897,6 +911,8 @@ internal static class WpfExpressionBinding
             if (node.Parent is MemberAccessExpressionSyntax member && member.Name == node ||
                 node.Parent is MemberBindingExpressionSyntax) return node;
             var name = node.Identifier.ValueText;
+            if (eventOperands && name is ("sender" or "args"))
+                return SyntaxFactory.IdentifierName("__" + name).WithTriviaFrom(node);
             if (explicitElement is not null && name == "Element")
             {
                 UsesExplicitElement = true;

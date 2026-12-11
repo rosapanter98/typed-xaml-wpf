@@ -11,6 +11,7 @@
     <CheckoutUsesPublishedSettings Condition="'$(CheckoutPackageVersion)' == '0.1.0'">true</CheckoutUsesPublishedSettings>
     <CheckoutIncludeVerification Condition="'$(CheckoutIncludeVerification)' == ''">false</CheckoutIncludeVerification>
     <DefineConstants Condition="'$(CheckoutIncludeVerification)' == 'true'">$(DefineConstants);CHECKOUT_INCLUDE_VERIFICATION</DefineConstants>
+    <DefineConstants Condition="'$(CheckoutIncludeCall)' == 'true'">$(DefineConstants);CHECKOUT_INCLUDE_CALL</DefineConstants>
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
     <RunAnalyzersDuringLiveAnalysis>true</RunAnalyzersDuringLiveAnalysis>
     <RestoreAdditionalProjectSources Condition="'$(CheckoutLocalFeed)' != ''">$(RestoreAdditionalProjectSources);$(CheckoutLocalFeed)</RestoreAdditionalProjectSources>
@@ -40,5 +41,9 @@
     <Page Update="Views\CompiledEditor.xaml" WpfXsgCompile="true" />
     <Compile Include="Verification\AppSmoke.cs;Verification\BusyWriteSmoke.cs;Verification\HeadlessWindow.cs"
              Condition="'$(CheckoutIncludeVerification)' == 'true'" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutIncludeCall)' != 'true'">
+    <Page Remove="Views\CheckoutLookup.xaml" />
+    <Compile Remove="Views\CheckoutLookup.xaml.cs" />
   </ItemGroup>
 </Project>

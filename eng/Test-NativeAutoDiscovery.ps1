@@ -177,6 +177,8 @@ public sealed class Model : INotifyPropertyChanged
     }
 
     public bool Ready => Name.Length != 0;
+    public int PreviewCallCount { get; private set; }
+    public void PreviewCall(Button sender, RoutedEventArgs args) => PreviewCallCount++;
 
 #if TYPED_XAML_ENABLED
     public string TypedName => Name;
@@ -346,6 +348,8 @@ internal static class Program
               </Button>
               <TextBlock Name="QuotedExpression"
                          Text="{tx:Expression Code='Name.Length is > 0 ? &quot;Ready&quot; : &quot;Enter a name&quot;'}" />
+              <Button Name="CallPreview" Click="{tx:Call PreviewCall(sender, args), When='!Ready'}" />
+              <TextBox KeyDown="{tx:Call PreviewKeyDown(sender, args)}" />
             </StackPanel>
             """;
         var panel = (StackPanel)System.Windows.Markup.XamlReader.Parse(xaml);
@@ -367,7 +371,12 @@ internal static class Program
             ((DataGridTextColumn)grid.Columns[0]).Binding is not Binding { Source: null, Mode: BindingMode.OneTime })
             throw new InvalidOperationException("The stock WPF reader did not get inert editor values.");
 
-        panel.DataContext = new Model();
+        var model = new Model();
+        panel.DataContext = model;
+        var callPreview = (Button)panel.FindName("CallPreview");
+        callPreview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, callPreview));
+        if (model.PreviewCallCount != 0 || !callPreview.IsEnabled)
+            throw new InvalidOperationException("Event preview must neither call the model nor apply the guard.");
         if (BindingOperations.IsDataBound((TextBlock)panel.Children[0], TextBlock.TextProperty) ||
             ((TextBlock)panel.Children[0]).Text != "")
             throw new InvalidOperationException("A preview opt-in must remain inert in the stock, non-Designer reader.");

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A guarded async `tx:Call` event now waits for the current invocation on
+  that receiver to finish before accepting another event.
+
 - Native `tx:Focus.When` requests keyboard focus once when a checked
   Boolean becomes true and its control is ready in the active window.
 

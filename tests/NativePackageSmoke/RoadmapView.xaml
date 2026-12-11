@@ -75,5 +75,10 @@
       <TextBox x:Name="AliasFocusEditor" IsEnabled="False" Visibility="Collapsed"
                tx:FocusWhen="{tx:Bind IsAliasEditing}" />
     </StackPanel>
+    <StackPanel x:Name="EventCallScope" tx:Scope.DataType="local:RoadmapEventCallModel">
+      <Button x:Name="GuardedEventTask" Click="{tx:Call SendAsync(), When='CanSend'}" />
+      <Button x:Name="GuardedEventValueTask" Click="{tx:Call SendValueAsync(), When='CanSend'}" />
+      <Button x:Name="UnguardedEventTask" Click="{tx:Call SendAsync()}" />
+    </StackPanel>
   </StackPanel>
 </UserControl>

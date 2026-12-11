@@ -1,5 +1,14 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis.CSharp;
 using Xunit;
@@ -9,6 +18,7 @@ namespace Wxsg.Native.Tests;
 public sealed class NativeTypedCallTests
 {
     private const string CallModel = """
+        using System.Collections.Generic;
         using System.ComponentModel;
         using System.Threading.Tasks;
         using System.Windows;
@@ -26,6 +36,17 @@ public sealed class NativeTypedCallTests
             public Task SearchAsync(TextBox sender, KeyEventArgs args) => Task.CompletedTask;
             public ValueTask Remember(string equipment, int quantity) => default;
             public int Count() => 1;
+
+            public List<TaskCompletionSource> PendingCalls { get; } = new();
+            public Task SaveTask() => StartCall();
+            public ValueTask SaveValueTask() => new(StartCall());
+
+            private Task StartCall()
+            {
+                var completion = new TaskCompletionSource();
+                PendingCalls.Add(completion);
+                return completion.Task;
+            }
         }
         """;
 
@@ -62,5 +83,110 @@ public sealed class NativeTypedCallTests
         fixture.AssertFailure("TX0233");
         var diagnostic = Assert.Single(fixture.Result.Diagnostics, item => item.Id == "TX0233" && item.IsError);
         Assert.Equal(NativeTestSchema.FilePath, diagnostic.FilePath);
+    }
+
+    [Theory]
+    [InlineData("SaveTask")]
+    [InlineData("SaveValueTask")]
+    public void Guarded_async_handlers_block_only_the_pending_receiver_and_resume_after_completion(string method)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <StackPanel>
+              <Button x:Name="Guarded" Click="{wx:Call {{method}}(), When=CanEdit}" />
+              <Button x:Name="Alternate" Click="{wx:Call {{method}}(), When=CanEdit}" />
+              <Button x:Name="Unguarded" Click="{wx:Call {{method}}()}" />
+            </StackPanel>
+            """, dataType: "local:CallModel", extraSource: CallModel);
+        Assert.True(fixture.Result.Success, string.Join(Environment.NewLine, fixture.Result.Diagnostics));
+
+        var compilation = fixture.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource));
+        using var image = new MemoryStream();
+        var emitted = compilation.Emit(image, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
+        var assembly = Assembly.Load(image.ToArray());
+        var viewType = assembly.GetType("NativePrepareFixture.View", throwOnError: true)!;
+        var modelType = assembly.GetType("NativePrepareFixture.CallModel", throwOnError: true)!;
+        var prepared = XDocument.Parse(fixture.Result.PreparedXaml);
+        XNamespace wpf = NativeTestSchema.Presentation;
+        XNamespace xaml = NativeTestSchema.Xaml;
+
+        InSta(() =>
+        {
+            var view = Activator.CreateInstance(viewType)!;
+            var model = Activator.CreateInstance(modelType)!;
+            var replacement = Activator.CreateInstance(modelType)!;
+            var pendingProperty = modelType.GetProperty("PendingCalls")!;
+            var pending = Assert.IsType<List<TaskCompletionSource>>(pendingProperty.GetValue(model));
+            var newPending = Assert.IsType<List<TaskCompletionSource>>(pendingProperty.GetValue(replacement));
+            var first = new Button { DataContext = model };
+            var second = new Button { DataContext = model };
+            var guarded = ReadHandler("Guarded");
+            var alternate = ReadHandler("Alternate");
+            var unguarded = ReadHandler("Unguarded");
+            var args = new RoutedEventArgs(Button.ClickEvent);
+
+            try
+            {
+                guarded(first, args);
+                guarded(first, args);
+                var running = Assert.Single(pending);
+
+                guarded(second, args);
+                alternate(first, args);
+                alternate(first, args);
+                Assert.Equal(3, pending.Count);
+
+                unguarded(first, args);
+                unguarded(first, args);
+                Assert.Equal(5, pending.Count);
+
+                first.DataContext = replacement;
+                guarded(first, args);
+                Assert.Empty(newPending);
+
+                running.SetResult();
+                Pump();
+                guarded(first, args);
+                Assert.Single(newPending);
+
+                guarded(second, args);
+                alternate(first, args);
+                Assert.Equal(5, pending.Count);
+                Assert.Single(newPending);
+            }
+            finally
+            {
+                foreach (var call in pending.Concat(newPending)) call.TrySetResult();
+                Pump();
+            }
+
+            RoutedEventHandler ReadHandler(string elementName)
+            {
+                var button = Assert.Single(prepared.Descendants(wpf + "Button"),
+                    element => (string?)element.Attribute(xaml + "Name") == elementName);
+                var preparedName = Assert.IsType<XAttribute>(button.Attribute("Click")).Value;
+                var reflected = viewType.GetMethod(preparedName, BindingFlags.NonPublic | BindingFlags.Instance);
+                Assert.NotNull(reflected);
+                return reflected.CreateDelegate<RoutedEventHandler>(view);
+            }
+        });
+    }
+
+    private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(static () => { }, DispatcherPriority.ApplicationIdle);
+
+    private static void InSta(Action test)
+    {
+        ExceptionDispatchInfo? error = null;
+        var thread = new Thread(() =>
+        {
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            try { dispatcher.Invoke(test, DispatcherPriority.Normal); }
+            catch (Exception failure) { error = ExceptionDispatchInfo.Capture(failure); }
+            finally { dispatcher.InvokeShutdown(); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(20)), "Detached WPF event test did not finish.");
+        error?.Throw();
     }
 }

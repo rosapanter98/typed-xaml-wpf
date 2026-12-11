@@ -917,8 +917,10 @@ methods on the UI dispatcher.
 `When` takes a Boolean expression over the view model. It supplies the
 element's `IsEnabled` binding and is checked again before the call, including
 for an event raised from code. Put the guard on one event per element and
-use that guard as the element's enabled rule. For a reusable command with
-shared execution state, keep using WPF's `Command` binding.
+use that guard as the element's enabled rule. A guarded `Task` or
+`ValueTask` call admits one invocation at a time for that receiver and
+event. For a reusable command with shared execution state, keep using
+WPF's `Command` binding.
 
 The [Equipment Checkout lookup view](../samples/EquipmentCheckout/Views/CheckoutLookup.xaml)
 uses both events. Set `$version` to an available package version from 0.3.0

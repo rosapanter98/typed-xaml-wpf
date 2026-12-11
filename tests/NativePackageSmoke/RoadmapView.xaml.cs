@@ -110,6 +110,7 @@ internal static partial class Program
         RunTypedStateMatches(view);
         RunTypedShortcuts(view);
         RunTypedFocus(view);
+        RunGuardedEventCalls(view);
 
         void VerifyOwningControl()
         {

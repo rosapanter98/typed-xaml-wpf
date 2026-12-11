@@ -103,15 +103,17 @@ internal sealed class WpfNativeEventCalls
 
         handler = "__WXSG_Call_" + assignment.Line.ToString(CultureInfo.InvariantCulture) +
             "_" + assignment.Column.ToString(CultureInfo.InvariantCulture);
-        if (owner.GetMembers(handler).Length != 0)
+        var inFlightField = awaits && guardExpression is not null ? handler + "_InFlight" : null;
+        if (owner.GetMembers(handler).Length != 0 ||
+            inFlightField is not null && owner.GetMembers(inFlightField).Length != 0)
         {
-            Report(context, assignment, "The generated tx:Call handler conflicts with a method already declared on the view.");
+            Report(context, assignment, "The generated tx:Call handler or its execution state conflicts with a member already declared on the view.");
             handler = null;
             return true;
         }
 
         calls.Add((assignment.Line, assignment.Column),
-            new Call(handler, receiverName, senderType, argsType, modelName, rewritten, awaits, guardExpression));
+            new Call(handler, receiverName, senderType, argsType, modelName, rewritten, awaits, guardExpression, inFlightField));
         return true;
     }
 
@@ -210,6 +212,14 @@ internal sealed class WpfNativeEventCalls
         builder.AppendLine("{");
         foreach (var call in calls.Values.OrderBy(call => call.Handler, StringComparer.Ordinal))
         {
+            var pendingField = call.InFlightField;
+            if (pendingField is not null)
+            {
+                var tableType = "global::System.Runtime.CompilerServices.ConditionalWeakTable<" + call.ReceiverType + ", object>";
+                builder.Append("    private static readonly ").Append(tableType).Append(' ').Append(pendingField)
+                    .Append(" = new ").Append(tableType).AppendLine("();");
+            }
+
             builder.Append("    private ").Append(call.Awaits ? "async " : "").Append("void ").Append(call.Handler)
                 .Append('(').Append(call.SenderType).Append(" __origin, ").Append(call.ArgsType).AppendLine(" __args)");
             builder.AppendLine("    {");
@@ -217,7 +227,22 @@ internal sealed class WpfNativeEventCalls
                 .Append(" __sender) || !(__sender.DataContext is ").Append(call.ModelType).AppendLine(" __context)) return;");
             if (call.Guard is not null)
                 builder.Append("        if (!__sender.IsEnabled || !(").Append(call.Guard).AppendLine(")) return;");
-            builder.Append("        ").Append(call.Awaits ? "await " : "").Append(call.Invocation).AppendLine(";");
+            if (pendingField is not null)
+            {
+                // A WPF event and its captured continuation use the receiver's Dispatcher.
+                builder.Append("        if (").Append(pendingField).AppendLine(".TryGetValue(__sender, out _)) return;");
+                builder.Append("        ").Append(pendingField).AppendLine(".Add(__sender, new object());");
+                builder.AppendLine("        try");
+                builder.AppendLine("        {");
+                builder.Append("            await ").Append(call.Invocation).AppendLine(";");
+                builder.AppendLine("        }");
+                builder.AppendLine("        finally");
+                builder.AppendLine("        {");
+                builder.Append("            ").Append(pendingField).AppendLine(".Remove(__sender);");
+                builder.AppendLine("        }");
+            }
+            else
+                builder.Append("        ").Append(call.Awaits ? "await " : "").Append(call.Invocation).AppendLine(";");
             builder.AppendLine("    }");
         }
         builder.AppendLine("}");
@@ -310,5 +335,5 @@ internal sealed class WpfNativeEventCalls
     }
 
     private sealed record Call(string Handler, string ReceiverType, string SenderType, string ArgsType, string ModelType,
-        string Invocation, bool Awaits, string? Guard);
+        string Invocation, bool Awaits, string? Guard, string? InFlightField);
 }

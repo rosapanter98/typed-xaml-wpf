@@ -22,6 +22,60 @@ namespace Wxsg.Native.Tests;
 
 public sealed class WpfXamlInputFailureTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Migration_scan_reports_resource_facts_only_on_request(bool requested)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <UserControl.Resources><ResourceDictionary x:Key="SuppliesDictionary">
+              <SolidColorBrush x:Key="Accent" />
+              <SolidColorBrush x:Key="Unused" />
+            </ResourceDictionary></UserControl.Resources>
+            <StackPanel>
+              <Border Background="{Binding FallbackValue={StaticResource A\,B}}" />
+              <Border Background="{DynamicResource A\=B}" />
+              <Border Background="{StaticResource ResourceKey=A\{B}" />
+              <Border Tag="{tx:Resource TypedKey}" xmlns:tx="urn:typed-xaml" />
+              <Border Background="{StaticResource {x:Static local:ResourceKeys.Brush}}" />
+              <Border><Border.Background><StaticResourceExtension ResourceKey="Inline" /></Border.Background></Border>
+              <Border><Border.Background><StaticResource ResourceKey="Short" /></Border.Background></Border>
+              <Border><Border.Background><DynamicResource ResourceKey="ShortDynamic" /></Border.Background></Border>
+              <Border><Border.Background><StaticResourceExtension xmlns:fake="urn:foreign"
+                  xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="fake">
+                <fake:StaticResourceExtension.ResourceKey>Ignored</fake:StaticResourceExtension.ResourceKey>
+                <StaticResourceExtension.ResourceKey>ObjectKey</StaticResourceExtension.ResourceKey>
+              </StaticResourceExtension></Border.Background></Border>
+            </StackPanel>
+            """, dataType: null, extraSource: "namespace NativePrepareFixture; public static class ResourceKeys { public const string Brush = \"Accent\"; }");
+        var file = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text));
+        var settings = new Dictionary<string, string>
+        {
+            ["build_property.TypedXamlAnalyzeMigration"] = "true",
+            ["build_property.TypedXamlAnalyzeResources"] = requested ? "true" : "false",
+            ["build_property.TypedXamlMigrationProject"] = "Demo.csproj",
+            ["build_property.TargetFramework"] = "net8.0-windows"
+        };
+        var options = new OptionsProvider(native: true, globalOverrides: settings,
+            itemMetadata: new Dictionary<string, IReadOnlyDictionary<string, string>>
+            {
+                [file.Path] = new Dictionary<string, string> { ["build_metadata.AdditionalFiles.TypedXamlMigrationItem"] = "Page" }
+            });
+        var analysis = fixture.Compilation.WithAnalyzers([new WpfMigrationAnalyzer()], new AnalyzerOptions([file], options));
+        var diagnostics = await analysis.GetAnalyzerDiagnosticsAsync(TestContext.Current.CancellationToken);
+        var coverage = Assert.Single(diagnostics, d => d.Id == "TX0700");
+        Assert.Equal(requested, coverage.Properties.TryGetValue("TypedXamlResourceInventory", out var serialized));
+        if (!requested) return;
+
+        using var json = System.Text.Json.JsonDocument.Parse(serialized!);
+        var root = json.RootElement;
+        Assert.False(root.GetProperty("HasUnresolvedReferences").GetBoolean());
+        Assert.Equal(["Accent", "Unused"], root.GetProperty("Declarations").EnumerateArray()
+            .Select(d => d.GetProperty("Key").GetString()).ToArray());
+        Assert.Equal(["A,B", "A=B", "Accent", "A{B", "Inline", "ObjectKey", "Short", "ShortDynamic", "TypedKey"],
+            root.GetProperty("References").EnumerateArray().Select(key => key.GetString()).ToArray());
+    }
+
     private const string UnreadablePath = "Views/AUnreadable.xaml";
 
     [Fact]

@@ -754,7 +754,7 @@ internal sealed partial class WpfNativeResourceLookup
         foreach (var entry in entries)
         {
             if (entry.Key is not { } raw || !IsBefore(entry, before)) continue;
-            var (entryKey, unresolved) = ReadStringKey(raw, entry, assemblyName);
+            var (entryKey, unresolved) = ReadStringKey(raw, entry.XmlNamespaces, assemblyName);
             unknownKey |= unresolved;
             if (!string.Equals(entryKey, key, StringComparison.Ordinal)) continue;
             if (found is not null || entry.Condition is not null) return Lookup.Unknown;
@@ -764,12 +764,13 @@ internal sealed partial class WpfNativeResourceLookup
         return unknownKey ? Lookup.Unknown : Lookup.Missing;
     }
 
-    private (string? Text, bool Unresolved) ReadStringKey(string raw, XamlObjectNode entry, string? assemblyName)
+    private (string? Text, bool Unresolved) ReadStringKey(string raw, ImmutableDictionary<string, string>? namespaces,
+        string? assemblyName)
     {
         if (ReadLiteralKey(raw) is { } literal) return (literal, false);
         if (!parser.TryParseMarkupExtension(raw, out var markup)) return (null, true);
 
-        var scoped = context.WithXmlNamespaces(entry.XmlNamespaces);
+        var scoped = context.WithXmlNamespaces(namespaces);
         if (ReadStaticMember(markup, scoped) is { } member)
         {
             if (IsSystemColorResourceKey(member.Owner, member.Name, scoped)) return (null, false);

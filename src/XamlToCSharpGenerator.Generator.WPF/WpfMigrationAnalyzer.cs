@@ -14,6 +14,7 @@ using XamlToCSharpGenerator.Core.Configuration;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Framework;
+using XamlToCSharpGenerator.WPF.Native;
 
 namespace XamlToCSharpGenerator.Generator.WPF;
 
@@ -71,6 +72,8 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
             var parser = WpfBindingMigrationService.CreateParser(context.Compilation, options);
             var scanned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var counts = new Dictionary<WpfBindingMigrationKind, int>();
+            var resources = WpfNativeDesignTimeSupport.IsTrue(provider.GlobalOptions, "TypedXamlAnalyzeResources")
+                ? new WpfNativeResourceLookup.ResourceInventory() : null;
 
             foreach (var file in context.Options.AdditionalFiles.OrderBy(file => file.Path, StringComparer.Ordinal))
             {
@@ -92,6 +95,9 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
                     ReportIncomplete(context, path, "The migration scan could not read the XAML document.");
                     return;
                 }
+
+                if (resources is not null)
+                    WpfNativeResourceLookup.CollectInventory(document, context.Compilation, resources, context.CancellationToken);
 
                 string? sourceHash = null;
                 foreach (var finding in WpfSemanticBinder.ClassifyMigrationBindings(document, authored,
@@ -120,6 +126,8 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
 
             var coverageProperties = ImmutableDictionary<string, string?>.Empty
                 .Add("TypedXamlFiles", JsonSerializer.Serialize(scanned.OrderBy(file => file, StringComparer.Ordinal).ToArray()));
+            if (resources is not null)
+                coverageProperties = coverageProperties.Add("TypedXamlResourceInventory", JsonSerializer.Serialize(resources));
             context.ReportDiagnostic(Diagnostic.Create(Coverage, Location.None, coverageProperties, scanned.Count, project, framework,
                 Count(WpfBindingMigrationKind.Valid), Count(WpfBindingMigrationKind.Broken),
                 Count(WpfBindingMigrationKind.Convertible), Count(WpfBindingMigrationKind.Unverified)));

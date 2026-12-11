@@ -131,7 +131,7 @@ internal sealed partial class WpfNativeResourceLookup
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (entry.Condition is not null || entry.Key is not { } raw ||
-                    lookup.ReadStringKey(raw, entry, assemblyName).Text is not { } key)
+                    lookup.ReadStringKey(raw, entry.XmlNamespaces, assemblyName).Text is not { } key)
                     continue;
 
                 var declaration = new KeyDeclaration(document, entry, assemblyName);

@@ -33,9 +33,11 @@ dotnet run
 | --- | --- |
 | `Text="{Binding EditorTitle}"` | `Text="{tx:Bind EditorTitle}"` checks the property at build time. |
 | A converter resource for Boolean visibility | `Visibility="{tx:Visible IsEmpty}"` |
-| A converter or a calculated view-model property for a display label | `{tx:Expression ...}` handles small C# expressions and supported patterns. |
+| A converter or a calculated view-model property for a display label | `{tx:Expression Code="ItemCount > 0"}` checks the expression at build time. |
+| An event handler that forwards to the view model | From v1.0, [`{tx:Call SearchAsync()}`](docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) checks the method and its arguments. |
 | Standard XAML namespace headers on each view | Selected pages can omit the standard headers. Assembly mappings can share app namespaces too. |
-| Untyped bindings in templates, styles, and grid columns | Declare a type for the scope. `tx:RowType` can cover several DataGrid columns. |
+| Untyped bindings in templates, styles, and grid columns | Use `tx:Scope.DataType` for a scope and `tx:Grid.RowType` for DataGrid columns. |
+| Repeated child margins in a stack panel | Set `tx:StackPanel.Spacing="8"` on the panel. |
 
 You can start with one page and keep your WPF bindings, converters, and
 `MultiBinding` or `PriorityBinding` where they fit. See the
@@ -131,6 +133,16 @@ package, replace the original reference with `TypedXaml.Wpf`.
 [Compare WPF binding libraries](docs/BindingComparison.md)
 
 Compare stock WPF and Typed XAML side by side in the [examples gallery](https://rosapanter98.github.io/typed-xaml-wpf/).
+The [syntax reference](docs/SimpleXaml.md) leads with the forms the Visual Studio
+XAML schema understands and labels the shortcuts Native accepts at build time.
+
+## Optional migration and editor tools
+
+Starting with v1.0, install the migration CLI with
+`dotnet tool install --global TypedXaml.Wpf.Tool`.
+
+For Visual Studio 17.8 or later, download and open
+`TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
 
 ## Releases and compatibility
 

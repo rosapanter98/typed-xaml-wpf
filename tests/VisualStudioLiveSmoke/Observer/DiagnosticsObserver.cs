@@ -583,14 +583,26 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             const string originalName = "Name";
             const string renamed = "RenamedTitle";
             const string declaration = "public string Name =>";
-            var modelPath = Path.Combine(Path.GetDirectoryName(fixture)!, "Views.cs");
+            const string projectName = "DesignerProbe.csproj";
+            var fixtureDirectory = Path.GetDirectoryName(fixture)!;
+            var modelPath = Path.Combine(fixtureDirectory, "Views.cs");
             var modelHash = HashFile(modelPath);
             var xamlSnapshot = buffer.CurrentSnapshot;
+
+            var solution = (IVsSolution?)Package.GetGlobalService(typeof(SVsSolution))
+                ?? throw new InvalidOperationException($"{scenario}: no Visual Studio solution service.");
+            ErrorHandler.ThrowOnFailure(solution.GetProjectOfUniqueName(projectName, out var hierarchy));
+            if (hierarchy is not IVsProject project ||
+                project.GetMkDocument(VSConstants.VSITEMID_ROOT, out var projectPath) < 0 ||
+                !PathsEqual(projectPath, Path.Combine(fixtureDirectory, projectName)) ||
+                project.IsDocumentInProject(modelPath, out var found, new VSDOCUMENTPRIORITY[1], out var itemId) < 0 ||
+                found == 0 || itemId == VSConstants.VSITEMID_NIL)
+                throw new InvalidOperationException($"{scenario}: {projectName} does not own the fixture C# document.");
 
             var adapters = editorAdapters ?? throw new InvalidOperationException($"{scenario}: no Visual Studio editor adapters.");
             var manager = (IVsInvisibleEditorManager?)Package.GetGlobalService(typeof(SVsInvisibleEditorManager))
                 ?? throw new InvalidOperationException($"{scenario}: no Visual Studio invisible editor manager.");
-            ErrorHandler.ThrowOnFailure(manager.RegisterInvisibleEditor(modelPath, null, 0, null, out var invisibleEditor));
+            ErrorHandler.ThrowOnFailure(manager.RegisterInvisibleEditor(modelPath, project, 0, null, out var invisibleEditor));
             try
             {
                 var textLinesId = typeof(IVsTextLines).GUID;
@@ -633,6 +645,32 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     await WaitForDiagnosticAsync(scenario, DiagnosticCode, "EC_ERROR", PredefinedErrorTypeNames.OtherError,
                         xamlOffset, originalName, "EditorModel");
                     VerifyUnchangedFiles(expectedRenamed);
+                }
+                catch (TimeoutException)
+                {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                    var snapshot = buffer.CurrentSnapshot;
+                    var rows = table.Find(fixture, DiagnosticCode).ToArray();
+                    Write(run, $"{scenario}.Timeout.Code={DiagnosticCode}; RenamedBuffer={model.CurrentSnapshot.GetText() == expectedRenamed}; " +
+                        $"XamlSnapshotUnchanged={ReferenceEquals(snapshot, xamlSnapshot)}; Rows={rows.Length}");
+                    foreach (var row in rows)
+                        Write(run, $"{scenario}.Timeout.Row.Line={row.Line + 1}; Column={row.Column + 1}; Severity={row.Severity}; HelpLink={row.HelpLink}; Message={row.Message}");
+                    try
+                    {
+                        var marks = GetDiagnosticTags(tags, snapshot, includeAllTypes: true).Where(tag =>
+                            (tag.Span.Start.Position < xamlOffset + originalName.Length && tag.Span.End.Position > xamlOffset) ||
+                            tag.Tooltip.IndexOf(DiagnosticCode, StringComparison.Ordinal) >= 0 ||
+                            tag.Tooltip.IndexOf("Compiled binding:", StringComparison.Ordinal) >= 0).ToArray();
+                        Write(run, $"{scenario}.Timeout.Tags={marks.Length}");
+                        foreach (var tag in marks)
+                            Write(run, $"{scenario}.Timeout.Tag.Span=[{tag.Span.Start.Position}..{tag.Span.End.Position}); " +
+                                $"Text={tag.Span.GetText()}; Type={tag.Type}; Tooltip={tag.Tooltip}");
+                    }
+                    catch (Exception error)
+                    {
+                        Write(run, $"{scenario}.Timeout.TagEvidenceError={error}");
+                    }
+                    throw;
                 }
                 finally
                 {
@@ -827,11 +865,12 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         tooltip.StartsWith("Resource '", StringComparison.Ordinal) && tooltip.IndexOf(ResourceTypeMessage, StringComparison.Ordinal) >= 0;
 
     private static (SnapshotSpan Span, string Type, string Tooltip)[] GetDiagnosticTags(
-        ITagAggregator<IErrorTag> tags, ITextSnapshot snapshot)
+        ITagAggregator<IErrorTag> tags, ITextSnapshot snapshot, bool includeAllTypes = false)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         return tags.GetTags(new SnapshotSpan(snapshot, 0, snapshot.Length))
-            .Where(tag => string.Equals(tag.Tag.ErrorType, PredefinedErrorTypeNames.OtherError, StringComparison.OrdinalIgnoreCase) ||
+            .Where(tag => includeAllTypes ||
+                string.Equals(tag.Tag.ErrorType, PredefinedErrorTypeNames.OtherError, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(tag.Tag.ErrorType, PredefinedErrorTypeNames.Warning, StringComparison.OrdinalIgnoreCase))
             .SelectMany(tag => tag.Span.GetSpans(snapshot).Select(span =>
                 (span, tag.Tag.ErrorType, TooltipText(tag.Tag.ToolTipContent))))

@@ -427,6 +427,10 @@ Add `-IncludeCompletion` to check the XAML completion lists in Visual Studio
 stock and Typed XAML candidates. It restores the buffer and caret after
 each check and records the candidates in the editor log.
 
+Add `-IncludeMemberCompletion` to check that List Members offers a view-model
+property inside a quoted `tx:Bind` path and that Tab replaces just the partial
+property name. The hosted IDE workflow runs both completion checks.
+
 Add `-IncludeDesigner` to check real WPF views in the Designer in separate
 private profiles. The four cases cover stock design data, the typed preview
 with a changing design model, the typed preview with a null context, and a

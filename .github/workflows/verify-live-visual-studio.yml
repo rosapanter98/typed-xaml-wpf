@@ -75,6 +75,7 @@ jobs:
               VisualStudio = $env:VISUAL_STUDIO
               OutputRoot = $output
               IncludeCompletion = $true
+              IncludeMemberCompletion = $true
               IncludeDesigner = $true
               FixtureSdkVersion = $env:FIXTURE_SDK_VERSION
           }
@@ -86,6 +87,7 @@ jobs:
               $result.FixtureDesktopMSBuildRuntimeType -cne 'Full' -or
               $result.FixtureDesktopSdk -cne $env:FIXTURE_SDK_VERSION -or
               $result.FixtureSdk -cne $env:FIXTURE_SDK_VERSION -or
+              $result.CompletionPassed -ne $true -or $result.MemberCompletionPassed -ne $true -or
               !(Test-Path -LiteralPath $result.CompletionReport -PathType Leaf) -or
               $designer.Passed -ne $true -or $designer.VisualStudio -cne $env:VISUAL_STUDIO -or
               $designer.InstanceVersion -cne $result.InstanceVersion -or $designer.PackageSHA256 -cne $env:PACKAGE_HASH) {

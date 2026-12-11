@@ -778,6 +778,22 @@ project. WPF ran the temporary project compilation and the final C#
 compilation with CommunityToolkit.Mvvm available to both. The temporary
 project ran zero Native preparations in that build.
 
+A separate pilot on SDK 10.0.405 built 17 projects containing 118 XAML files
+with `0.2.1-alpha.134`. Two projects opted in with one typed view each. Two
+detached app heads loaded the shared control, observed changes to a dependency
+property on its inherited data context, and wrote an edit back to the source.
+The typed head also invoked a Toolkit-generated command. The stock head and a
+shared library received the transitive NuGet reference and produced no Native
+output. Both heads shipped zero Typed XAML runtime assemblies.
+
+| Two-head pilot | Clean | Shared XAML edit | No-op |
+| --- | ---: | ---: | ---: |
+| Stock WPF | 41.47 s | 42.17 s | 1.76 s |
+| Typed XAML | 50.96 s | 40.76 s | 1.97 s |
+
+Each cell is one observation under uncontrolled machine load. The no-op kept
+the previous Native output in both opted-in projects.
+
 ## Build and publish the documentation site
 
 Browse the [before-and-after gallery](https://rosapanter98.github.io/typed-xaml-wpf/) for the published examples.

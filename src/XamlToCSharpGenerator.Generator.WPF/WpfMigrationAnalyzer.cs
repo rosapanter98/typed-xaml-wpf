@@ -8,6 +8,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using XamlToCSharpGenerator.Compiler;
 using XamlToCSharpGenerator.Core.Configuration;
@@ -18,7 +20,7 @@ using XamlToCSharpGenerator.WPF.Native;
 
 namespace XamlToCSharpGenerator.Generator.WPF;
 
-/// <summary>Reports ordinary WPF binding migration findings during a requested project build.</summary>
+/// <summary>Reports WPF binding migration findings during a requested project build.</summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
 {
@@ -75,6 +77,26 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
             var resources = WpfNativeDesignTimeSupport.IsTrue(provider.GlobalOptions, "TypedXamlAnalyzeResources")
                 ? new WpfNativeResourceLookup.ResourceInventory() : null;
 
+            provider.GlobalOptions.TryGetValue("build_property.TypedXamlRenamePreviewProperty", out var propertyName);
+            provider.GlobalOptions.TryGetValue("build_property.TypedXamlRenamePreviewNewName", out var newName);
+            var preview = !string.IsNullOrEmpty(propertyName) &&
+                provider.GlobalOptions.TryGetValue("build_property.TypedXamlRenamePreviewProjectHash", out var previewProjectHash) &&
+                previewProjectHash == HashText(Path.GetFullPath(project!).ToUpperInvariant())
+                    ? new List<RenamePreviewEdit>() : null;
+            var renameProperty = preview is not null
+                ? FindDeclaredProperty(context.Compilation, propertyName!, context.CancellationToken) : null;
+            if (preview is not null && (string.IsNullOrEmpty(newName) || !SyntaxFacts.IsValidIdentifier(newName) ||
+                SyntaxFacts.GetKeywordKind(newName) != SyntaxKind.None || newName.StartsWith("@", StringComparison.Ordinal)))
+            {
+                ReportIncomplete(context, path, "The rename preview requires a new C# property identifier.");
+                return;
+            }
+            if (renameProperty is not null && renameProperty.ContainingType.GetMembers(newName!).Length != 0)
+            {
+                ReportIncomplete(context, path, "The declared source type already has a member named '" + newName + "'.");
+                return;
+            }
+
             foreach (var file in context.Options.AdditionalFiles.OrderBy(file => file.Path, StringComparer.Ordinal))
             {
                 context.CancellationToken.ThrowIfCancellationRequested();
@@ -89,7 +111,8 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
                 }
 
                 var authored = text.ToString();
-                var (document, _) = parser.Parse(new XamlFileInput(path, Path.GetFileName(path), group, authored));
+                var input = new XamlFileInput(path, Path.GetFileName(path), group, authored);
+                var (document, _) = parser.Parse(input);
                 if (document is not { IsValid: true })
                 {
                     ReportIncomplete(context, path, "The migration scan could not read the XAML document.");
@@ -98,6 +121,17 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
 
                 if (resources is not null)
                     WpfNativeResourceLookup.CollectInventory(document, context.Compilation, resources, context.CancellationToken);
+
+                if (preview is not null && renameProperty is not null)
+                {
+                    foreach (var edit in WpfBindingRenameService.FindDirectPropertyEdits(input, context.Compilation,
+                                 renameProperty, newName!, options, context.CancellationToken))
+                    {
+                        var location = text.Lines.GetLinePosition(edit.Start);
+                        preview.Add(new RenamePreviewEdit(path, location.Line + 1, location.Character + 1,
+                            edit.OldText, edit.NewText));
+                    }
+                }
 
                 string? sourceHash = null;
                 foreach (var finding in WpfSemanticBinder.ClassifyMigrationBindings(document, authored,
@@ -116,7 +150,7 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
                     var properties = finding.Kind == WpfBindingMigrationKind.Convertible && !finding.Edits.IsDefaultOrEmpty
                         ? ImmutableDictionary<string, string?>.Empty
                             .Add("TypedXamlEdits", JsonSerializer.Serialize(finding.Edits))
-                            .Add("TypedXamlSourceHash", sourceHash ??= HashAuthoredText(authored))
+                            .Add("TypedXamlSourceHash", sourceHash ??= HashText(authored))
                         : null;
                     context.ReportDiagnostic(Diagnostic.Create(descriptor, location, properties, message));
                     counts.TryGetValue(finding.Kind, out var count);
@@ -129,6 +163,9 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
                 .Add("TypedXamlMigrationEditProof", "StableClrPropertyV1");
             if (resources is not null)
                 coverageProperties = coverageProperties.Add("TypedXamlResourceInventory", JsonSerializer.Serialize(resources));
+            if (preview is not null)
+                coverageProperties = coverageProperties.Add("TypedXamlRenamePreview",
+                    JsonSerializer.Serialize(new { Found = renameProperty is not null, Edits = preview }));
             context.ReportDiagnostic(Diagnostic.Create(Coverage, Location.None, coverageProperties, scanned.Count, project, framework,
                 Count(WpfBindingMigrationKind.Valid), Count(WpfBindingMigrationKind.Broken),
                 Count(WpfBindingMigrationKind.Convertible), Count(WpfBindingMigrationKind.Unverified)));
@@ -142,7 +179,26 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static string HashAuthoredText(string text)
+    private sealed record RenamePreviewEdit(string File, int Line, int Column, string OldText, string NewText);
+
+    private static IPropertySymbol? FindDeclaredProperty(Compilation compilation, string qualifiedName, System.Threading.CancellationToken token)
+    {
+        var separator = qualifiedName.LastIndexOf('.');
+        if (separator <= 0 || separator == qualifiedName.Length - 1)
+            return null;
+
+        var type = compilation.Assembly.GetTypeByMetadataName(qualifiedName.Substring(0, separator));
+        if (type is not { TypeKind: TypeKind.Class })
+            return null;
+
+        var members = type.GetMembers(qualifiedName.Substring(separator + 1));
+        return members.Length == 1 &&
+            members[0] is IPropertySymbol { IsStatic: false, IsIndexer: false, DeclaredAccessibility: Accessibility.Public } property &&
+            property.DeclaringSyntaxReferences.Length == 1 &&
+            property.DeclaringSyntaxReferences[0].GetSyntax(token) is PropertyDeclarationSyntax ? property : null;
+    }
+
+    private static string HashText(string text)
     {
         using var hash = SHA256.Create();
         return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "");

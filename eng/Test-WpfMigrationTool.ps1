@@ -474,6 +474,7 @@ try {
 
     $runtimeChecked = $false
     $nativeAnalysisChecked = $false
+    $renamePreviewChecked = $false
     $nativeMigrationChecked = $false
     $ejectionChecked = $false
     $libraryHash = $null
@@ -556,6 +557,7 @@ try {
         $runtimeXaml = $runtimeXaml.Replace('mc:Ignorable="d"', 'mc:Ignorable="d" mc:ProcessContent="d:StackPanel"')
         $extraControls = @(
             '        <TextBlock x:Name="RemainingStock" Text="{Binding Name, Mode=OneWay}" />',
+            '        <TextBlock x:Name="RenamePreviewMarker" Text="{tx:Bind Path=ReadOnlyName, Mode=OneWay}" />',
             '        <TextBlock x:Name="VisibilityMarker" Visibility="{tx:Visible IsBusy, Hidden=True}" />',
             '        <TextBlock x:Name="ExpressionMarker" Text=''{= Name + " checkout"}'' d:Text="Preview &amp; checkout" />',
             '        <d:TextBlock x:Name="DesignOnlyPreview" Text="Designer layout guide" />',
@@ -723,6 +725,30 @@ internal static class Program
                 throw "Analysis of a partially migrated Native project did not report its authored stock binding. $nativeReport"
             }
             $nativeAnalysisChecked = $true
+
+            # EditorModel.ReadOnlyName is declared in source. The legal stock binding to it
+            # must remain untouched while the Native preview identifies the typed member span.
+            $renameSite = Select-String -LiteralPath $primaryXaml -SimpleMatch 'x:Name="RenamePreviewMarker"'
+            $renameColumn = $renameSite.Line.IndexOf('ReadOnlyName', [StringComparison]::Ordinal) + 1
+            $expectedEdit = [regex]::Escape($primaryXaml) +
+                '\(' + $renameSite.LineNumber + ',' + $renameColumn + '\) \[[^\]]+\] ReadOnlyName -> DisplayName$'
+            $renameArguments = @('typed-xaml','analyze',$primaryProject,'--rename-preview',
+                'WpfMigrationSmoke.EditorModel.ReadOnlyName','DisplayName','--scratch',$scratch)
+            $renamePreview = Run-DotNet 'rename-preview-native' $renameArguments
+            $renameEdits = @($renamePreview -split '\r?\n' | Where-Object { $_ -cmatch '\(\d+,\d+\) \[[^\]]+\] .+ -> .+$' })
+            if ($renameEdits.Count -ne 1 -or $renameEdits[0] -cnotmatch $expectedEdit -or
+                $renamePreview -cnotmatch 'XAML rename preview: 1 candidate edit\(s\)\.' -or
+                (Read-SourceSnapshot) -cne $beforeEjection -or
+                (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1)) {
+                throw "The rename preview did not report just the typed member edit or left changes behind. $renamePreview"
+            }
+            $null = Run-DotNet 'reject-rename-preview-resources' ($renameArguments + '--resources') 2
+            if ((Read-SourceSnapshot) -cne $beforeEjection -or
+                (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1)) {
+                throw 'Rejecting the conflicting rename preview and resource options left changes behind.'
+            }
+            $renamePreviewChecked = $true
+
             $nativeArgs = @('typed-xaml','migrate',$primaryProject,'--scratch',$scratch)
             $stockDisplaySite = Select-String -LiteralPath $primaryXaml -SimpleMatch 'x:Name="StockDisplay"'
             $displayLocation = '(?m)^' + [regex]::Escape($primaryXaml) + '\(' + $stockDisplaySite.LineNumber + ',\d+\)'
@@ -1038,6 +1064,7 @@ public sealed class OptionalCardModel : INotifyPropertyChanged
     $result = [pscustomobject]@{ Passed = $true; PackageVersion = $PackageVersion; PackageSHA256 = $hash
         ToolPackage = $archive; LibraryPackageSHA256 = $libraryHash
         ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; ResourceInventoryReport = $true; NativeProjectAnalysis = $nativeAnalysisChecked
+        NativeRenamePreview = $renamePreviewChecked
         NativeProjectMigration = $nativeMigrationChecked; EjectionSharedSiblingProtected = $nativeMigrationChecked
         PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; GeneratedCompileItemsVerified = $ejectionChecked; ImportedCompileMetadataPreserved = $ejectionChecked; EjectionOptionalPageMembershipVerified = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
     if ($consumerDotNet) {

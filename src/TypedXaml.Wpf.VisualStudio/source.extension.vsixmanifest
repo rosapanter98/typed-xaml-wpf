@@ -3,7 +3,7 @@
   <Metadata>
     <Identity Id="TypedXaml.Wpf.VisualStudio" Version="|%CurrentProject%;GetVsixVersion|" Language="en-US" Publisher="rosapanter98" />
     <DisplayName>Typed XAML for WPF Quick Actions</DisplayName>
-    <Description xml:space="preserve">Convert WPF bindings to checked Typed XAML bindings from the XAML editor.</Description>
+    <Description xml:space="preserve">Get Typed XAML completion and diagnostics, convert WPF bindings, and repair binding paths in the XAML editor.</Description>
     <License>LICENSE</License>
   </Metadata>
   <Installation>

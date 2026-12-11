@@ -33,7 +33,7 @@ dotnet run
 | --- | --- |
 | `Text="{Binding EditorTitle}"` | `Text="{tx:Bind EditorTitle}"` checks the property at build time. |
 | A converter resource for Boolean visibility | `Visibility="{tx:Visible IsEmpty}"` |
-| An editable field with a formatting and parsing converter | [`{tx:Bind FormatKm(DistanceMeters), BindBack=ParseKm, Mode=TwoWay}`](docs/SimpleXaml.md#write-an-edited-value-back-through-a-method) in the development build. |
+| An editable field with a formatting and parsing converter | [`{tx:Bind FormatKm(DistanceMeters), BindBack=ParseKm, Mode=TwoWay}`](docs/SimpleXaml.md#write-an-edited-value-back-through-a-method) in 0.5.0 and later. |
 | A converter or a calculated view-model property for a display label | `{tx:Expression Code="ItemCount > 0"}` checks the expression at build time. |
 | An event handler that forwards to the view model | [`{tx:Call SearchAsync()}`](docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) checks the method and its arguments. It requires a 0.3.0 or later build. |
 | Standard XAML namespace headers on each view | Selected pages can omit the standard headers. Assembly mappings can share app namespaces too. |
@@ -57,7 +57,7 @@ for tested SDKs, IDE coverage, and SourceGen details.
 ```powershell
 dotnet new wpf -n CheckoutDemo
 Set-Location CheckoutDemo
-dotnet add package TypedXaml.Wpf --version 0.3.0
+dotnet add package TypedXaml.Wpf --version 0.5.0
 dotnet add package CommunityToolkit.Mvvm --version 8.4.2
 ```
 
@@ -139,9 +139,10 @@ XAML schema understands and labels the shortcuts Native accepts at build time.
 
 ## Optional migration and editor tools
 
-Install the migration CLI with `dotnet tool install --global TypedXaml.Wpf.Tool`
-when the CLI package is published. For a candidate build, use the
-[workflow artifact install](docs/Migration.md#install-the-tool-from-a-workflow-build).
+Install the matching migration CLI with
+`dotnet tool install --global TypedXaml.Wpf.Tool --version 0.5.0`.
+It can preview direct typed XAML references before you rename a ViewModel
+property. [Migration guide](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property)
 
 For Visual Studio 17.8 or later, download and open
 `TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).

@@ -51,6 +51,25 @@ project that already uses the Native package. It reports ordinary bindings at
 their original XAML locations. Run `migrate` to preview which of those bindings
 the tool can convert in place.
 
+## Preview XAML references before renaming a ViewModel property
+
+From the project that declares the property, preview its direct Native binding
+references while the old name still builds. Use the matching 0.5.0 package and
+CLI.
+
+~~~powershell
+dotnet typed-xaml analyze .\OrdersApp.csproj --rename-preview OrdersApp.OrderEditor.Name DisplayName
+~~~
+
+The report gives the authored file, line, and column for each compiler-verified
+direct inline `tx:Bind` and shows the proposed member replacement. It uses the
+declared CLR property, so a binding with the same spelling on another model
+stays outside that property's report.
+
+The command only reports proposed edits. Use your C# rename tool for C# references
+and review the reported XAML locations. Also review stock bindings, expressions,
+nested paths, and runtime lookups, which fall outside this preview.
+
 ## Inventory resource references
 
 The development tool can report explicit string resource keys that have no
@@ -72,8 +91,8 @@ runtime lookups can still use a resource listed here.
 
 ## Install the CLI and Visual Studio extension
 
-Install a published CLI from NuGet.org with
-`dotnet tool install --global TypedXaml.Wpf.Tool`.
+Install the CLI for TypedXaml.Wpf 0.5.0 from NuGet.org with
+`dotnet tool install --global TypedXaml.Wpf.Tool --version 0.5.0`.
 
 For Visual Studio 17.8 or later, download and open
 `TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
@@ -203,7 +222,7 @@ The same Quick Actions menu can fix a misspelled property in a compiled
 binding. For example, use **Replace binding property with 'Name'** on
 `{tx:Bind Customer.Naem}` when `Customer.Name` resolves in every owning target.
 The action changes just the misspelled identifier. With
-`TypedXamlValidateBindings` enabled, the development extension also offers the
+`TypedXamlValidateBindings` enabled, the 0.5.0 extension also offers the
 same repair for an ordinary binding with a declared source type. For example,
 it can change `{Binding Customer.Naem, Mode=OneWay}` to
 `{Binding Customer.Name, Mode=OneWay}` and keep the stock binding and all its

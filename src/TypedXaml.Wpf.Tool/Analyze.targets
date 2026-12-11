@@ -30,6 +30,9 @@
       <RunAnalyzers>true</RunAnalyzers>
       <TypedXamlAnalyzeMigration>true</TypedXamlAnalyzeMigration>
       <TypedXamlAnalyzeResources Condition="'$(_TypedXamlRequestResourceInventory)' == 'true'">true</TypedXamlAnalyzeResources>
+      <TypedXamlRenamePreviewProperty>$(_TypedXamlRenamePreviewProperty)</TypedXamlRenamePreviewProperty>
+      <TypedXamlRenamePreviewNewName>$(_TypedXamlRenamePreviewNewName)</TypedXamlRenamePreviewNewName>
+      <TypedXamlRenamePreviewProjectHash>$(_TypedXamlRenamePreviewProjectHash)</TypedXamlRenamePreviewProjectHash>
       <TypedXamlMigrationProject>$(MSBuildProjectFullPath)</TypedXamlMigrationProject>
       <_TypedXamlMigrationScanFile>$(_TypedXamlMigrationRoot)reports\$([System.Guid]::NewGuid().ToString('N'))</_TypedXamlMigrationScanFile>
       <ErrorLog>$(_TypedXamlMigrationScanFile).sarif,version=2.1</ErrorLog>
@@ -39,6 +42,8 @@
       <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlMigrationItem" />
       <CompilerVisibleProperty Include="TypedXamlAnalyzeMigration;TypedXamlMigrationProject;TargetFramework" />
       <CompilerVisibleProperty Include="TypedXamlAnalyzeResources" Condition="'$(_TypedXamlRequestResourceInventory)' == 'true'" />
+      <CompilerVisibleProperty Include="TypedXamlRenamePreviewProperty;TypedXamlRenamePreviewNewName;TypedXamlRenamePreviewProjectHash"
+                               Condition="'$(TypedXamlRenamePreviewProperty)' != ''" />
     </ItemGroup>
   </Target>
 

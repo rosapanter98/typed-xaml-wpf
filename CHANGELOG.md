@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## [0.5.0]
+
+- The migration CLI can preview verified references in direct Native WPF
+  bindings before you rename a declared ViewModel property.
 
 - With ordinary binding validation enabled, Visual Studio Quick Actions can
   repair a verified typo in a stock WPF binding and preserve its options.
@@ -335,6 +338,7 @@
 - First preview of `TypedXaml.Wpf` with Native compiled bindings, inline C#
   expressions, visibility helpers, and the SourceGen backend.
 
+[0.5.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.5.0
 [0.3.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.3.0
 [0.2.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.2.0
 [0.1.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.1.0

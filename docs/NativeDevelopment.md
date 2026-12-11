@@ -324,6 +324,14 @@ the corresponding assembly filenames to skip during Native preparation.
 The names include the extension and match case-insensitively. The normal C#
 compiler still receives those generators.
 
+Use `<TypedXamlNativeSkipPeerAssemblies>*</TypedXamlNativeSkipPeerAssemblies>`
+in a development build to skip all peer generators during Native preparation.
+Use this when typed XAML does not depend on generated members, types,
+namespace mappings, or configuration from this project's generators. For
+example, an ordinary `{Binding RemoveCommand}` can still use a generated
+command at runtime. A `{tx:Bind RemoveCommand}` needs the declaration while
+Native checks the markup.
+
 When upgrading a local WXSG build that used `WpfXsgNativeSkipPeerAssemblies`,
 rename the property and change semicolon separators to commas.
 

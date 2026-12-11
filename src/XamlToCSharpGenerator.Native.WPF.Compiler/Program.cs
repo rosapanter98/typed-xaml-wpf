@@ -291,7 +291,8 @@ internal static class Program
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         // A resource-only audit reads WPF dictionary declarations and does not
         // need generated model members.
-        var peerCandidates = inputs.Length != 0 ? manifest.Analyzers : ImmutableArray<ManifestItem>.Empty;
+        var peerCandidates = inputs.Length != 0 && skippedPeers?.Contains("*") != true
+            ? manifest.Analyzers : ImmutableArray<ManifestItem>.Empty;
         var loader = new PeerAnalyzerAssemblyLoader();
         // Skipped assemblies can still be dependencies of generators that run.
         foreach (var analyzer in peerCandidates) loader.AddDependencyLocation(analyzer.Path);

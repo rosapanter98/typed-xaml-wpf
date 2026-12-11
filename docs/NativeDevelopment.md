@@ -31,8 +31,7 @@ later, create a WPF app and install Typed XAML.
 ~~~powershell
 dotnet new wpf -n NameDemo
 Set-Location NameDemo
-dotnet add package TypedXaml.Wpf --version $version --no-restore
-dotnet restore --source $feed
+dotnet add package TypedXaml.Wpf --version 0.2.0
 ~~~
 
 Replace `MainWindow.xaml` with:
@@ -132,7 +131,9 @@ The package-only smoke test reuses a verified archive and runs against one
 pinned SDK at a time. It checks compiled and stock views, live updates,
 a resource dictionary, removal of the last discovery signal, and explicit opt-out.
 
-### Development build compatibility and settings
+<a name="development-build-compatibility-and-settings"></a>
+
+### Compatibility and build settings
 
 The same `0.2.0-alpha.82` archive passed the package-only Native smoke with
 x64 .NET SDKs 8.0.100, 9.0.321, 10.0.405, 11.0.100, and 11.0.101. The
@@ -174,7 +175,7 @@ key lets Typed XAML sign the rewritten assembly. Delay and public signing keep
 their original signature reservation and CLR flag. Unsupported signing settings
 report TX0312. Native uses WPF's own BAML and signing pipeline.
 
-Installing the development package in a C# WPF project enables the Native
+Installing TypedXaml.Wpf 0.2.0 in a C# WPF project enables the Native
 backend. It prepares class-backed pages and applications or genuine WPF
 resource dictionaries when saved XAML declares the Typed XAML namespace
 or uses `x:DataType`. Existing stock WPF markup stays in the normal WPF build.
@@ -190,7 +191,7 @@ controls whether Typed XAML runs in the project.
 
 ## Editor and Hot Reload coverage
 
-The development package supplies the `urn:typed-xaml` markup-extension schema
+TypedXaml.Wpf 0.2.0 supplies the `urn:typed-xaml` markup-extension schema
 for direct C# WPF consumers in non-compiling design-time builds. The package
 selects the schema for the project's target framework, including
 `net8.0-windows` and .NET Framework 4.8. Its XML documentation accompanies the

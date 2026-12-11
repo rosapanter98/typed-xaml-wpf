@@ -330,11 +330,12 @@ The archive also passed Native automatic discovery and single-file publish
 on x64 with SDK 8.0.100. The bundled WPF app ran its binding and resource
 checks, and the ordinary build contained zero added runtime DLLs.
 
-The `0.3.0-rc.4` archive passed the signed Native quickstart on desktop
-MSBuild 17.8.43 with SDK 8.0.100 and Roslyn 4.8. The MVVM Toolkit fixture
-used the source generator in Native preparation and both WPF C# passes.
-The running view wrote back to a generated property, updated a typed
-expression, and executed a generated command.
+The `0.3.0-rc.10` archive passed the signed Native quickstart on standalone
+desktop MSBuild 17.8.43 with SDK 8.0.100 and Roslyn 4.8. The MVVM Toolkit
+fixture used the source generator in Native preparation and both WPF C#
+passes. The running view wrote back to a generated property, updated a typed
+expression, and executed a generated command. Both builds shipped zero
+Typed XAML runtime DLLs.
 
 The `0.3.0-rc.9` package and matching extension passed live diagnostics,
 stock and typed List Members, and typed property completion with Tab in
@@ -344,6 +345,10 @@ restoring the buffer cleared both Error List entries. An early stock Designer
 run timed out after reporting `CLIPBRD_E_CANT_OPEN`. A later private run with
 those same artifacts passed all four Designer previews and verified the
 expected Quick Action edits and one-step undo.
+
+The matching `0.3.0-rc.10` package and extension passed diagnostics, both
+completion checks, and all four hash-verified Designer previews on the
+same Visual Studio 2026 and SDK versions.
 
 ## Skip peer generators in Native preparation
 
@@ -473,8 +478,10 @@ The harness captures the loaded Designer view off-screen. For the text cases
 it checks for dark text pixels within the drawing bounds and an opaque,
 near-white background outside them. The blank view must be near-white
 throughout. The receipt records the PNG hash when the capture passes and
-the reason when a preview is unavailable. Each valid observation requires
-the expected design data and diagnostics.
+the reason when a preview is unavailable. The qualification requires the
+expected design data, diagnostics, and a hash-verified preview for all four
+cases. The receipt separates the loaded-view observations from the previews
+so a capture failure still leaves usable diagnostics.
 
 To use a GitHub-hosted IDE, manually run **Windows CI** with
 **Run the live XAML editor and Designer smoke in Visual Studio 2022** enabled.

@@ -181,7 +181,8 @@ function Invoke-DesignerQualification([string]$HostExecutable, [string]$Solution
         $capture = Join-Path $caseOutput 'preview.png'
         $safeToRemove = $false
         $failure = $null
-        $passed = $false
+        $observationPassed = $false
+        $previewVerified = $false
         try {
             Invoke-Logged $HostExecutable "designer-$case" @('--designer',$devenv,$Solution,$caseOutput,$caseSuffix,$caseXaml) | Out-Null
             $caseResult = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
@@ -197,17 +198,18 @@ function Invoke-DesignerQualification([string]$HostExecutable, [string]$Solution
                 $observation.HostDesktop -cne $caseSuffix) {
                 throw 'The live Designer did not produce the expected private observation.'
             }
+            $observationPassed = $true
             if ($observation.Preview) {
                 if ($observation.Preview -ine $capture -or $observation.PreviewUnavailableReason -or
                     !(Test-Path -LiteralPath $capture -PathType Leaf) -or
                     (Get-FileHash -LiteralPath $capture).Hash -cne $observation.PreviewSHA256) {
                     throw 'The Designer preview did not match its receipt.'
                 }
+                $previewVerified = $true
             } elseif ($observation.PreviewSHA256 -or (Test-Path -LiteralPath $capture) -or
                 [string]::IsNullOrWhiteSpace($observation.PreviewUnavailableReason)) {
                 throw 'The Designer receipt did not explain the unavailable preview.'
             }
-            $passed = $true
         } catch {
             $failure = $_.Exception.Message
         } finally {
@@ -219,19 +221,23 @@ function Invoke-DesignerQualification([string]$HostExecutable, [string]$Solution
             Remove-PrivateProfiles $caseProfiles $profileName $safeToRemove
         }
         [pscustomobject]@{
-            Name = $case; Passed = $passed; Error = $failure
+            Name = $case; Passed = $observationPassed -and $previewVerified; Error = $failure
+            ObservationPassed = $observationPassed; PreviewVerified = $previewVerified
             Report = $report; Launcher = $caseLauncherReport; Observation = $caseObservation
-            Preview = $(if ($passed) { $observation.Preview })
-            PreviewUnavailableReason = $(if ($passed) { $observation.PreviewUnavailableReason })
+            Preview = $(if ($previewVerified) { $observation.Preview })
+            PreviewUnavailableReason = $(if ($observationPassed) { $observation.PreviewUnavailableReason })
         }
-        if ($case -eq 'Stock' -and !$passed) { break }
+        if ($case -eq 'Stock' -and !$observationPassed) { break }
     })
 
     $sourceFilesIntact = @($inputFiles | Where-Object { (Get-FileHash -LiteralPath $_.Path).Hash -cne $_.Hash }).Count -eq 0
-    $qualified = $cases.Count -eq 4 -and @($cases | Where-Object Passed -ne $true).Count -eq 0 -and $sourceFilesIntact
+    $observationsPassed = $cases.Count -eq 4 -and @($cases | Where-Object ObservationPassed -ne $true).Count -eq 0
+    $previewsVerified = $cases.Count -eq 4 -and @($cases | Where-Object PreviewVerified -ne $true).Count -eq 0
+    $qualified = $observationsPassed -and $previewsVerified -and $sourceFilesIntact
     $summary = Join-Path $designerRoot 'result.json'
     [pscustomobject]@{
-        Passed = $qualified; VisualStudio = $VisualStudio; InstanceVersion = $instance.installationVersion
+        Passed = $qualified; ObservationsPassed = $observationsPassed; PreviewsVerified = $previewsVerified
+        VisualStudio = $VisualStudio; InstanceVersion = $instance.installationVersion
         PackageVersion = $package.PackageVersion; PackageSHA256 = $package.PackageSHA256
         AuthoredFilesIntact = $sourceFilesIntact; Cases = $cases
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $summary

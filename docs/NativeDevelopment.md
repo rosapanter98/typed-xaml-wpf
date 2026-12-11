@@ -336,6 +336,15 @@ used the source generator in Native preparation and both WPF C# passes.
 The running view wrote back to a generated property, updated a typed
 expression, and executed a generated command.
 
+The `0.3.0-rc.9` package and matching extension passed live diagnostics,
+stock and typed List Members, and typed property completion with Tab in
+Visual Studio 2026 18.12.12412.261 with SDK 8.0.428. In the unsaved binding
+objects, the underline covered the full invalid replacement value, and
+restoring the buffer cleared both Error List entries. The stock Designer
+control timed out before reporting its load. Its activity log recorded
+`CLIPBRD_E_CANT_OPEN`. A retry stopped earlier at the existing root Quick
+Action check, so the Designer result for this candidate remains open.
+
 ## Skip peer generators in Native preparation
 
 Native runs the project's source generators before checking typed XAML so

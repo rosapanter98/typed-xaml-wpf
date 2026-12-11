@@ -25,6 +25,15 @@
     <Page Include="NativeView.xaml" TypedXamlCompile="false" />
     <Page Include="Resources.xaml" TypedXamlCompile="true" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(NativePackageIncludeRoadmap)' == 'true'">
+    <DefineConstants>$(DefineConstants);NATIVE_PACKAGE_ROADMAP_PROBE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(NativePackageIncludeRoadmap)' == 'true'">
+    <Page Include="RoadmapView.xaml" TypedXamlCompile="true" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(NativePackageIncludeRoadmap)' != 'true'">
+    <Compile Remove="RoadmapView.xaml.cs" />
+  </ItemGroup>
   <Target Name="RequireWxsgPackageVersion" BeforeTargets="CollectPackageReferences;PrepareForBuild">
     <Error Condition="'$(WxsgPackageVersion)' == ''"
            Text="Specify WxsgPackageVersion when restoring or building the package smoke test." />

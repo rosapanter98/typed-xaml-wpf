@@ -1,0 +1,26 @@
+<UserControl x:Class="Wxsg.NativePackageSmoke.RoadmapView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:local="clr-namespace:Wxsg.NativePackageSmoke"
+             tx:Scope.DataType="local:RoadmapSmokeModel"
+             tx:Scope.DefaultBindMode="OneTime">
+  <UserControl.Resources>
+    <BooleanToVisibilityConverter x:Key="BooleanVisibility" />
+    <local:RoadmapDistanceConverter x:Key="Distance" />
+  </UserControl.Resources>
+  <StackPanel>
+    <TextBlock x:Name="Snapshot" Text="{tx:Bind Name}" />
+    <TextBlock x:Name="Live" Text="{tx:Bind Name, Mode=OneWay}" />
+    <TextBlock x:Name="StockLive" Text="{Binding Name}" />
+    <Button x:Name="RecordName" Click="{tx:Call Record(Name), When='CanRun'}" />
+    <Border x:Name="TypedVisibility" Visibility="{tx:Bind CanRun, Mode=OneWay}" />
+    <Border x:Name="StockVisibility" Visibility="{Binding CanRun, Converter={StaticResource BooleanVisibility}}" />
+    <TextBox x:Name="TypedDistance"
+             Text="{tx:Bind FormatDistance(Meters), BindBack=ParseDistance, Mode=TwoWay,
+                            UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+    <TextBox x:Name="StockDistance"
+             Text="{Binding Meters, Converter={StaticResource Distance}, Mode=TwoWay,
+                            UpdateSourceTrigger=PropertyChanged}" />
+  </StackPanel>
+</UserControl>

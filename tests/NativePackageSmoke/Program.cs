@@ -443,6 +443,9 @@ internal static partial class Program
         Pump();
         Check(rowOne.Text == "live row" && rowTwo.Text == "live row" && typedCaption.Text == "old row",
             "Detached template bindings must observe updates and root replacement independently.");
+#if NATIVE_PACKAGE_ROADMAP_PROBE
+        RunRoadmapBindings();
+#endif
         Check(Application.Current is null
                 && new FrameworkElement[] { selected, native, typedCaption, ready, nativeCaption, rowOne, rowTwo }
                     .All(element => PresentationSource.FromVisual(element) is null && !element.IsKeyboardFocusWithin)

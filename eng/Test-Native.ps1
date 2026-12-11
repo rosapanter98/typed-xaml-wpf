@@ -239,7 +239,8 @@ try {
     $smokeArtifacts = Join-Path $OutputRoot 'smoke'
     Run-DotNet 'build-package-smoke' (@('build', 'tests/NativePackageSmoke/NativePackageSmoke.csproj',
         '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $smokeArtifacts,
-        "-p:WxsgPackageVersion=$PackageVersion", "-p:RestoreConfigFile=$consumerConfig") + $common)
+        '-p:NativePackageIncludeRoadmap=true', "-p:WxsgPackageVersion=$PackageVersion",
+        "-p:RestoreConfigFile=$consumerConfig") + $common)
     . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
     $packaged = Read-WxsgPublication (Join-Path $smokeArtifacts 'obj/NativePackageSmoke/release/wxsg')
     $bindingSupport = @($packaged.Document.SelectNodes("/NativeOutputs/Source[@Kind='BindingSupport']"))
@@ -267,7 +268,8 @@ try {
             '-c', 'Release', '-f', 'net10.0-windows', '-r', 'win-x64', '--self-contained', 'false',
             '--artifacts-path', (Join-Path $OutputRoot 'single-file-build'), '-o', $bundle,
             '-p:PublishSingleFile=true', '-p:UseAppHost=true', '-p:DebugType=embedded',
-            "-p:WxsgPackageVersion=$PackageVersion", "-p:RestoreConfigFile=$consumerConfig") + $common)
+            '-p:NativePackageIncludeRoadmap=true', "-p:WxsgPackageVersion=$PackageVersion",
+            "-p:RestoreConfigFile=$consumerConfig") + $common)
         $executable = Join-Path $bundle 'NativePackageSmoke.exe'
         $bundleFiles = @(Get-ChildItem -LiteralPath $bundle -File -Recurse)
         if ($bundleFiles.Count -ne 1 -or $bundleFiles[0].FullName -ine $executable) {

@@ -690,7 +690,9 @@ Dictionary paths and assembly names can contain URI-escaped spaces. For example,
 dictionary from the `Checkout Themes` assembly. In development builds, Native
 checks this lookup when the version and any public key token match the assembly
 known at build time. If the identity differs, Native reports `TX0228` and
-leaves assembly resolution to WPF.
+leaves assembly resolution to WPF. A `fr-FR` project reference, for example,
+cannot establish the type of a resource in the neutral assembly WPF requests
+for `/ThemeLibrary;component/Palette.xaml`.
 
 In the development build, a merged dictionary loaded with `Source` can
 replace its entries in code. For example, its XAML might declare a `Color`

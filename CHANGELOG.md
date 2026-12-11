@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Typed bindings preserve escaped quote characters in `FallbackValue`,
+  `TargetNullValue`, `StringFormat`, and `ConverterParameter`.
+- Resource checks follow versioned and signed WPF pack URIs when the assembly
+  identity matches. For a culture-specific reference, WPF resolves the neutral
+  theme at runtime. [Referencing a theme dictionary](docs/SimpleXaml.md#check-a-resource-key-and-value-type)
 - Inline `DataGrid.RowDetailsTemplate` bindings can use the stock grid's inferred
   row type. For hierarchical templates in trees and menus, declare the header
   type. WPF can reuse the template for children with a different type.

@@ -1832,6 +1832,23 @@ public sealed class NativeTypedResourceTests
         Assert.Equal(diagnostic == "TX0227", actual.IsError);
     }
 
+    [Theory]
+    [InlineData(false, true, "TX0227")]
+    [InlineData(true, true, "TX0228")]
+    [InlineData(true, false, "TX0227")]
+    public void Local_component_URI_requires_neutral_identity_while_relative_lookup_checks_local_pages(
+        bool nonNeutral, bool componentUri, string expected)
+    {
+        var schema = NativeTestSchema.Prepare("", dataType: null,
+            extraSource: nonNeutral ? """[assembly: System.Reflection.AssemblyCulture("fr-FR")]""" : "");
+        var source = componentUri ? $"/{schema.Compilation.AssemblyName};component/Themes/Palette.xaml" : "../Themes/Palette.xaml";
+        var fixture = Prepare(ResourceFromMergedDictionary(source), "urn:typed-xaml",
+            [Dictionary("Themes/Palette.xaml", """<Color x:Key="Accent" />""")], [], schema: schema);
+        var actual = Assert.Single(fixture.Result.Diagnostics);
+        Assert.Equal(expected, actual.Id);
+        Assert.Equal(expected == "TX0227", actual.IsError);
+    }
+
     [Fact]
     public void Qualified_pack_URI_cannot_use_a_non_neutral_theme_assembly_as_proof()
     {
@@ -2190,9 +2207,9 @@ public sealed class NativeTypedResourceTests
     private static NativeFixture Prepare(string body, string xmlNamespace, XamlFileInput[] context,
         (string AssemblyName, XamlFileInput Input)[] referenced, string extraSource = "",
         string rootType = "UserControl", string className = "NativePrepareFixture.View", SyntaxTree? preMarkupSource = null,
-        MetadataReference? reference = null)
+        MetadataReference? reference = null, NativeFixture? schema = null)
     {
-        var schema = NativeTestSchema.Prepare("", dataType: null, extraSource: extraSource, reference: reference);
+        schema ??= NativeTestSchema.Prepare("", dataType: null, extraSource: extraSource, reference: reference);
         // Before WPF generates the partial class, InitializeComponent may be unresolved in authored code.
         if (preMarkupSource is not null)
             schema = schema with { Compilation = schema.Compilation.AddSyntaxTrees(preMarkupSource) };

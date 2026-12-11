@@ -90,7 +90,8 @@ internal static class NativeProjectResourceCatalog
             catch (Exception error) when (error is IOException or ArgumentException or BadImageFormatException or
                 NotSupportedException or InvalidOperationException) { }
         }
-        if (localized.Contains(assemblyName)) return;
+        // WPF resolves the neutral component assembly before applying satellite fallback.
+        if (!string.IsNullOrEmpty(assembly.Name.Culture) || localized.Contains(assemblyName)) return;
         var resource = assembly.MainModule.Resources.OfType<EmbeddedResource>().SingleOrDefault(item =>
             StringComparer.OrdinalIgnoreCase.Equals(item.Name, assemblyName + ".g.resources"));
         if (resource is null || HasAdjacentSatellite(assemblyFile, assemblyName)) return;

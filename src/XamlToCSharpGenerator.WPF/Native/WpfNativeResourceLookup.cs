@@ -939,7 +939,9 @@ internal sealed partial class WpfNativeResourceLookup
 
         bool local = string.Equals(name, context.Compilation.AssemblyName, StringComparison.OrdinalIgnoreCase);
         assembly = local ? null : name;
-        if (parts.Length == 1) return true;
+        // Relative paths already have an owner. An explicit component name asks WPF
+        // to resolve a neutral assembly even when it names the compiling project.
+        if (parts.Length == 1) return !local || string.IsNullOrEmpty(context.Compilation.Assembly.Identity.CultureName);
 
         var matches = context.Compilation.SourceModule.ReferencedAssemblySymbols
             .Where(reference => string.Equals(reference.Name, name, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();

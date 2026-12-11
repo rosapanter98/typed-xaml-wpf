@@ -51,6 +51,12 @@ row type with `x:DataType` on the column or `tx:RowType` on the grid, or use
 [supported ItemsSource inference](SimpleXaml.md#infer-a-row-type-from-itemssource).
 Set `SortMemberPath` explicitly when an aggregate column needs to sort.
 
+A stock checkbox column's cell uses nullable Boolean. WPF can reuse the
+cell binding for clipboard and automation, which can accept other values
+such as text. Native checks `FallbackValue` and `TargetNullValue` against
+the cell type when the column declares a separate clipboard binding that
+the compiler can verify.
+
 A stock template column's inline `CellTemplate` and `CellEditingTemplate`
 use the owning grid's row type when it can be established. Inside a typed
 template in a standalone resource dictionary, a supported `ItemsSource` path

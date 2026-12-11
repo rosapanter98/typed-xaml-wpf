@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- Native checks literal replacements on typed `PriorityBinding` children
-  when the collection targets a known WPF dependency property directly.
+- Native checks literal replacements on typed `PriorityBinding` and
+  `MultiBinding` children when the collection targets a known WPF dependency
+  property directly. The XAML editor validates object-form bindings and
+  underlines an invalid replacement value where it was authored.
 
 - Native checks built-in WPF style and control template targets carried in
   a referenced project's compiled resource dictionary.
@@ -11,9 +13,10 @@
 - A typed inline item template requires an explicit type when an inline
   container style redirects its content or a container style selector can run.
 
-- Native checks literal `FallbackValue` and `TargetNullValue` entries on
-  stock DataGrid checkbox-column bindings against the cell's nullable
-  Boolean type.
+- Native checks replacement values on stock DataGrid checkbox columns
+  against the cell's nullable Boolean type when the column supplies a
+  separate clipboard binding. When WPF reuses the cell binding for clipboard
+  and automation, it can also use replacement values such as text.
 
 - Native catches get-only source paths for more stock WPF properties that
   default to two-way binding, including popup `IsOpen` and window state.

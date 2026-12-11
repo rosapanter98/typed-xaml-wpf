@@ -6,6 +6,7 @@ using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Emission;
@@ -192,7 +193,7 @@ internal static class WpfCompiledBinding
         BindCore(markup, path, null, "Bindings", false, null, context, requiresDependencyPropertyTarget: false,
             allowTwoWay, out expression, out _, out bindingKind,
             columnUse: retainClipboardWriter ? ColumnUse.PrimaryMultiBindingChild : ColumnUse.None,
-            objectForm: true, deferredLiteralTarget: deferredLiteralTarget);
+            objectAttributes: assignments, deferredLiteralTarget: deferredLiteralTarget);
     }
 
     private static bool TryBindCore(XamlPropertyAssignment assignment, INamedTypeSymbol targetOwner, string targetProperty,
@@ -216,9 +217,11 @@ internal static class WpfCompiledBinding
     private static bool BindCore(MarkupExtensionInfo markup, XamlPropertyAssignment assignment, INamedTypeSymbol? targetOwner,
         string targetProperty, bool attached, INamedTypeSymbol? targetObjectType, BindingContext context,
         bool requiresDependencyPropertyTarget, bool allowTwoWay, out string expression, out string sortPath, out string bindingKind,
-        ColumnUse columnUse = ColumnUse.None, bool objectForm = false, Action<BoundValueType>? captureValueType = null,
-        bool allowDeferredPathCorrection = false, ITypeSymbol? deferredLiteralTarget = null)
+        ColumnUse columnUse = ColumnUse.None, ImmutableArray<XamlPropertyAssignment> objectAttributes = default,
+        Action<BoundValueType>? captureValueType = null, bool allowDeferredPathCorrection = false,
+        ITypeSymbol? deferredLiteralTarget = null)
     {
+        var objectForm = !objectAttributes.IsDefault;
         sortPath = string.Empty;
         bindingKind = BindingKind;
         expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode.OneWay }";
@@ -335,6 +338,7 @@ internal static class WpfCompiledBinding
         var fallbackTarget = requiresDependencyPropertyTarget && targetOwner is not null &&
             (markup.NamedArguments.ContainsKey("FallbackValue") || markup.NamedArguments.ContainsKey("TargetNullValue"))
             ? WpfBindingLiteral.ResolveTargetType(targetOwner, targetProperty, context) : deferredLiteralTarget;
+        XamlPropertyAssignment? failedReplacement = null;
         // ImmutableDictionary enumeration can differ across compiler processes.
         // Options are literals; emit a stable order without changing evaluation.
         foreach (var option in markup.Arguments.Where(option => option.IsNamed).OrderBy(option => option.Name, StringComparer.Ordinal))
@@ -426,7 +430,7 @@ internal static class WpfCompiledBinding
                     var kind = WpfMarkupExtensionSemantics.Classify(nested.Name, context);
                     if (kind == XamlMarkupExtensionKind.Null && nested.Arguments.IsEmpty)
                     {
-                        if (isFallbackOption) failure ??= new WpfBindingLiteral(null).Validate(name, fallbackTarget, context.Compilation);
+                        if (isFallbackOption) ValidateReplacement(option, null);
                         options.Add(name + " = null");
                         continue;
                     }
@@ -436,17 +440,18 @@ internal static class WpfCompiledBinding
                         continue;
                     }
                 }
-                failure ??= name switch
-                {
-                    "Converter" => "Converter requires StaticResource, x:Static, or x:Null.",
-                    "ConverterParameter" => "ConverterParameter requires a literal, StaticResource, x:Static, or x:Null.",
-                    _ => "Option '" + name + "' accepts a literal or x:Null only in this prototype."
-                };
+                if (failure is null)
+                    SetOptionFailure(option, name switch
+                    {
+                        "Converter" => "Converter requires StaticResource, x:Static, or x:Null.",
+                        "ConverterParameter" => "ConverterParameter requires a literal, StaticResource, x:Static, or x:Null.",
+                        _ => "Option '" + name + "' accepts a literal or x:Null only in this prototype."
+                    });
                 continue;
             }
             if (name == "Converter")
             { failure ??= "Converter requires StaticResource, x:Static, or x:Null."; continue; }
-            if (isFallbackOption) failure ??= new WpfBindingLiteral(value).Validate(name, fallbackTarget, context.Compilation);
+            if (isFallbackOption) ValidateReplacement(option, value);
             var literal = CodeGenUtilities.EscapeStringLiteral(value);
             var optionExpression = name == "ConverterCulture"
                 ? "global::System.Globalization.CultureInfo.GetCultureInfoByIetfLanguageTag(" + literal + ")"
@@ -504,7 +509,10 @@ internal static class WpfCompiledBinding
         }
         if (failure is not null)
         {
-            var diagnostic = Report(context, assignment.Line, assignment.Column, failure);
+            var failedAttribute = failedReplacement ?? assignment;
+            var diagnostic = Report(context, failedAttribute.Line, failedAttribute.Column, failure);
+            if (failedReplacement is { Value.Length: > 0 })
+                context.RecordAttributeValueSpan?.Invoke(diagnostic, failedAttribute, new TextSpan(0, failedAttribute.Value.Length));
             if (!objectForm && assignment.Condition is null && missingMember is { } missing)
                 context.RecordMissingBindingMember?.Invoke(diagnostic, assignment, missing.SegmentIndex, missing.Name);
             return true;
@@ -561,6 +569,22 @@ internal static class WpfCompiledBinding
             "Path = new global::System.Windows.PropertyPath(" + CodeGenUtilities.EscapeStringLiteral(pathFormat) + ", " +
             parameters + ")" + (options.Count == 0 ? "" : ", " + string.Join(", ", options)) + " }";
         return true;
+
+        void ValidateReplacement(MarkupExtensionArgument option, string? value)
+        {
+            if (failure is null)
+                SetOptionFailure(option, new WpfBindingLiteral(value).Validate(option.Name!, fallbackTarget, context.Compilation));
+        }
+
+        void SetOptionFailure(MarkupExtensionArgument option, string? message)
+        {
+            if (message is null) return;
+            failure = message;
+            // The synthetic argument's position is the object's original attribute index.
+            // Keep Path as the binding location for generation and source diagnostics.
+            if (objectForm && option.Name is ("FallbackValue" or "TargetNullValue"))
+                failedReplacement = objectAttributes[option.Position];
+        }
 
         bool RequiresWriter(List<PathStep> resolvedSteps, Compilation resolvedCompilation)
         {

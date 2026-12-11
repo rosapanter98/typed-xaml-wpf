@@ -269,7 +269,7 @@ public sealed class WpfNativeBindingCompiler
             nativeTemplateFactoryOwner: factoryOwner, validationSession: validationSession, nativeBindingArguments: nativeBindingArguments,
             nativeStockBindings: nativeStockBindings, nativePathQuery: pathQuery,
             recordMissingBindingMember: includeDiagnosticSpans ? RecordMissingBindingMember : null, sharedDescriptors: sharedDescriptors,
-            recordExpressionMember: RecordExpressionMember);
+            recordAttributeValueSpan: RecordAttributeValueSpan);
         if (!namespaceOnly && document.IsClassBacked && WpfElementSource.IsUsed(document.RootObject, context))
             context = context.WithElementNames();
         var keyClass = capture.Document.Root.Attribute(XName.Get("ResourceKeys.Class", WpfXmlNamespaces.TypedXaml));
@@ -333,7 +333,7 @@ public sealed class WpfNativeBindingCompiler
                 (diagnosticSpans ??= ImmutableDictionary.CreateBuilder<DiagnosticInfo, TextSpan>())[diagnostic] = span;
         }
 
-        void RecordExpressionMember(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment, TextSpan decodedSpan)
+        void RecordAttributeValueSpan(DiagnosticInfo diagnostic, XamlPropertyAssignment assignment, TextSpan decodedSpan)
         {
             authoredValues ??= new WpfBindingMigrationEdits(input.Text, capture.Document.Root);
             if (authoredValues.FindAttributeValueSpan(assignment, decodedSpan) is { } span)
@@ -787,7 +787,7 @@ public sealed class WpfNativeBindingCompiler
                     allowTwoWay: bindingCollectionScope?.AllowTwoWay ?? !namespaceOnly,
                     retainClipboardWriter: bindingCollectionScope is { IsPrimaryColumn: true } &&
                         parentBindingCollection == "MultiBinding",
-                    deferredLiteralTarget: parentBindingCollection == "PriorityBinding" ? bindingCollectionScope?.DeferredLiteralTarget : null);
+                    deferredLiteralTarget: bindingCollectionScope?.DeferredLiteralTarget);
                 return;
             }
             var message = "Compiler-only " + node.XmlTypeName +
@@ -1039,7 +1039,7 @@ public sealed class WpfNativeBindingCompiler
     {
         if (property.ObjectValues.Length != 1) return null;
         var collection = property.ObjectValues[0].XmlTypeName;
-        if (collection != "PriorityBinding" && (!namespaceOnly || collection != "MultiBinding") ||
+        if (collection is not ("MultiBinding" or "PriorityBinding") ||
             namespaceOnly && (!context.CompiledBindingsAllowed || context.DataType is null))
             return null;
 
@@ -1054,10 +1054,9 @@ public sealed class WpfNativeBindingCompiler
             !WpfCompiledBinding.HasWritableDependencyProperty(authoredOwner, propertyName, attached, context))
             return null;
 
-        // WPF attaches each priority child to the same dependency property as the collection.
-        // The caller passes this target only to immediate children of a stock PriorityBinding.
-        var literalTarget = collection == "PriorityBinding"
-            ? WpfBindingLiteral.ResolveTargetType(authoredOwner, propertyName, context) : null;
+        // WPF applies each immediate child to the direct dependency property, including
+        // children whose contributions go through a parent IMultiValueConverter.
+        var literalTarget = WpfBindingLiteral.ResolveTargetType(authoredOwner, propertyName, context);
         return new BindingCollectionScope(DeferredSourceType: null, AllowTwoWay: true, DeferredLiteralTarget: literalTarget);
     }
 

@@ -327,6 +327,40 @@ internal static class Program
         Require((await AnalyzeAsync(opened, repaired).ConfigureAwait(false)).IsEmpty,
             "An unsaved repair should clear the new diagnostic.");
 
+        foreach (var option in new[] { "FallbackValue", "TargetNullValue" })
+        {
+            var priorityBinding = $$"""
+                <CheckBox>
+                    <CheckBox.IsChecked>
+                        <PriorityBinding>
+                            <tx:Bind Path="Name"
+                                     Mode="OneWay"
+                                     {{option}}="M&#97;ybe" />
+                        </PriorityBinding>
+                    </CheckBox.IsChecked>
+                </CheckBox>
+                """;
+            var invalidReplacement = SourceText.From(brokenText.ToString().Replace(
+                """<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", priorityBinding));
+            var replacementErrors = await AnalyzeAsync(opened, invalidReplacement).ConfigureAwait(false);
+            Require(replacementErrors.Length == 1 && replacementErrors[0].Diagnostic.Id == "TX0215" &&
+                invalidReplacement.ToString(replacementErrors[0].Diagnostic.Location.SourceSpan) == "M&#97;ybe",
+                "An unsaved " + option + " error should underline the complete authored value. Observed: " +
+                string.Join(" | ", replacementErrors.Select(error =>
+                    error.Message + " [" + invalidReplacement.ToString(error.Diagnostic.Location.SourceSpan) + "]")));
+
+            var fixedReplacement = SourceText.From(invalidReplacement.ToString().Replace("M&#97;ybe", "True"));
+            Require((await AnalyzeAsync(opened, fixedReplacement).ConfigureAwait(false)).IsEmpty,
+                "An unsaved " + option + " repair should clear the binding error.");
+        }
+
+        var misplacedBinding = SourceText.From(brokenText.ToString().Replace(
+            """<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", """<tx:Bind Path="Name" />"""));
+        var misplacedErrors = await AnalyzeAsync(opened, misplacedBinding).ConfigureAwait(false);
+        Require(misplacedErrors.Length == 1 && misplacedErrors[0].Diagnostic.Id == "TX0215" &&
+            misplacedErrors[0].Message.Contains("object elements are not supported"),
+            "Native analysis should reject object-form tx:Bind outside a binding collection.");
+
         const string ordinaryWithNoMarker = """
             <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" x:Class="QuickFixFixture.View" xmlns:local="clr-namespace:QuickFixFixture">

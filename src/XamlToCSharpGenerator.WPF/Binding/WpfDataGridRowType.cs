@@ -10,6 +10,8 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 /// <summary>Native-only row contracts for canonical DataGrid column binding members.</summary>
 internal static class WpfDataGridRowType
 {
+    private static readonly MarkupExpressionParser ClipboardBindingParser = new();
+
     internal static bool IsDeclaration(XamlPropertyAssignment assignment) =>
         IsDeclaration(assignment.XmlNamespace, assignment.PropertyName);
 
@@ -140,6 +142,7 @@ internal static class WpfDataGridRowType
 
     internal static bool IsClipboardContentBindingProperty(string name, string propertyXmlNamespace,
         string objectXmlNamespace, INamedTypeSymbol? columnType, BindingContext context) =>
+        XamlPropertyTokenSemantics.IsPropertyElementName(name, "ClipboardContentBinding") &&
         IsDataGridColumn(columnType, context) &&
         IsCanonicalProperty(ResolveProperty(name, propertyXmlNamespace, objectXmlNamespace, columnType, context),
             "DataGridColumn", "ClipboardContentBinding", context);
@@ -185,14 +188,48 @@ internal static class WpfDataGridRowType
         if (bindingMember != "Binding" || columnType is not { Name: "DataGridCheckBoxColumn" } ||
             !SymbolEqualityComparer.Default.Equals(columnType, FrameworkType("DataGridCheckBoxColumn", context)) ||
             node is not { Condition: null, FactoryMethod: null } || !node.ConstructorArguments.IsDefaultOrEmpty ||
-            context.Document.IsClassBacked && ReferenceEquals(node, context.Document.RootObject))
+            context.Document.IsClassBacked && ReferenceEquals(node, context.Document.RootObject) ||
+            !HasSeparateClipboardBinding(node, columnType, context))
             return null;
 
-        // Stock display and editing cells both use ToggleButton.IsChecked.
+        // Stock display and editing cells both use ToggleButton.IsChecked. Without a separate
+        // binding, WPF reuses Binding for object-typed clipboard and string-typed automation.
         return WpfKnownTypeResolver.TryResolve("System.Windows.Controls.Primitives", "ToggleButton",
                 context.Compilation, out var toggleButton) && toggleButton is not null
             ? WpfBindingLiteral.ResolveTargetType(toggleButton, "IsChecked", context)
             : null;
+    }
+
+    private static bool HasSeparateClipboardBinding(XamlObjectNode node, INamedTypeSymbol columnType, BindingContext context)
+    {
+        context = context.WithXmlNamespaces(node.XmlNamespaces);
+        var attributes = node.PropertyAssignments.Where(assignment => IsClipboardContentBindingProperty(
+            assignment.PropertyName, assignment.XmlNamespace, node.XmlNamespace, columnType, context)).Take(2).ToArray();
+        var properties = node.PropertyElements.Where(property => IsClipboardContentBindingProperty(
+            property.PropertyName, property.XmlNamespace, node.XmlNamespace, columnType,
+            context.WithXmlNamespaces(property.XmlNamespaces))).Take(2).ToArray();
+        if (attributes.Length + properties.Length != 1) return false;
+
+        if (attributes.Length == 1)
+        {
+            var attribute = attributes[0];
+            return attribute.Condition is null && (WpfCompiledBinding.IsDirectMarker(attribute.Value, context) ||
+                WpfMarkupExtensionSemantics.IsMarkupAttribute(attribute.Value) &&
+                ClipboardBindingParser.TryParseMarkupExtension(attribute.Value, out var markup) &&
+                IsStockBindingType(WpfMarkupExtensionSemantics.ResolveCustom(markup.Name, context).Type));
+        }
+
+        var property = properties[0];
+        if (property.Condition is not null || property.ObjectValues.Length != 1 || !property.Attributes.IsDefaultOrEmpty ||
+            !string.IsNullOrWhiteSpace(property.RawTextContent ?? property.TextContent)) return false;
+        var value = property.ObjectValues[0];
+        return value.Condition is null && value.FactoryMethod is null && value.ConstructorArguments.IsDefaultOrEmpty &&
+            IsStockBindingType(TypeResolver.ResolveTypeSymbol(value.XmlNamespace, value.XmlTypeName,
+                value.TypeArguments, context.WithXmlNamespaces(property.XmlNamespaces).WithXmlNamespaces(value.XmlNamespaces)));
+
+        bool IsStockBindingType(INamedTypeSymbol? type) => type is { Name: "Binding" or "MultiBinding" or "PriorityBinding" } &&
+            WpfKnownTypeResolver.TryResolve("System.Windows.Data", type.Name, context.Compilation, out var stock) &&
+            SymbolEqualityComparer.Default.Equals(stock, type);
     }
 
     internal static bool IsExactComboBoxColumn(INamedTypeSymbol? columnType, BindingContext context) =>

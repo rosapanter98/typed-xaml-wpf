@@ -128,16 +128,19 @@ public sealed class NativeClasslessTemplateBindingTests
     }
 
     [Theory]
-    [InlineData("Maybe", false)]
-    [InlineData("True", true)]
-    public void Classless_template_priority_replacements_use_the_direct_target_type(string replacement, bool valid)
+    [InlineData("PriorityBinding", "Maybe", false)]
+    [InlineData("PriorityBinding", "True", true)]
+    [InlineData("MultiBinding", "Maybe", false)]
+    [InlineData("MultiBinding", "True", true)]
+    public void Classless_template_collection_replacements_use_the_direct_target_type(
+        string collection, string replacement, bool valid)
     {
         var fixture = Prepare(Template($$"""
             <CheckBox>
                 <CheckBox.IsChecked>
-                    <PriorityBinding>
+                    <{{collection}} StringFormat="{}{0}">
                         <wx:Bind Path="Flag" Mode="OneWay" TargetNullValue="{{replacement}}" />
-                    </PriorityBinding>
+                    </{{collection}}>
                 </CheckBox.IsChecked>
             </CheckBox>
             """));

@@ -223,6 +223,9 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         await ObserveCommandParameterAsync("TypeCommandParameter", "x:Type TypeName=", "Button",
             "System.Type", "after-unsaved-type-command-parameter", "StcokNmae");
 
+        await ObserveReplacementAsync("FallbackValue");
+        await ObserveReplacementAsync("TargetNullValue");
+
         await ObserveMigrationAsync("Migration", stockMember, stock, "Text=\"{tx:Bind StockName, Mode=OneWay}\"");
         await ObserveMigrationAsync("Migration.EditableDefault", "EditableName",
             "Text=\"{Binding EditableName}\"", "Text=\"{tx:Bind EditableName}\"");
@@ -519,8 +522,36 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 Replace(buffer, offset, typo, member);
         }
 
+        async Task ObserveReplacementAsync(string option)
+        {
+            const string original = "<TextBlock Text=\"{Binding StockName}\" />";
+            const string value = "Maybe";
+            var invalid = "<CheckBox><CheckBox.IsChecked><PriorityBinding><tx:Bind Path=\"Name\"\n" +
+                " Mode=\"OneWay\" " + option + "=\"" + value + "\" />" +
+                "</PriorityBinding></CheckBox.IsChecked></CheckBox>";
+            var start = AttributeStart(original);
+            var valueStart = start + invalid.IndexOf(value, StringComparison.Ordinal);
+            try
+            {
+                Replace(buffer, start, original, invalid);
+                await WaitForDiagnosticAsync(option, DiagnosticCode, "EC_ERROR", PredefinedErrorTypeNames.OtherError,
+                    valueStart, value, option + " cannot be converted", requireValueInMessage: false);
+                AssertBuffer(initial.Remove(start, original.Length).Insert(start, invalid), option + " diagnostic");
+            }
+            finally
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                RestoreTypo(start, invalid, original);
+            }
+
+            await WaitUntilAsync(view, option + ": cleared TX0215 row and underline",
+                () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+            AssertBuffer(initial, option + " cleanup");
+            Write(run, option + ".Repair.RowCleared=True; TagCleared=True; BufferRestored=True; DiskIntact=True");
+        }
+
         async Task WaitForDiagnosticAsync(string scenario, string code, string severity, string tagType,
-            int offset, string typo, string messagePart)
+            int offset, string typo, string messagePart, bool requireValueInMessage = true)
         {
             var expectedHelpLink = DiagnosticHelp + code.ToLowerInvariant();
             await WaitUntilAsync(view, $"{scenario}: {code} row and exact {typo} underline", () =>
@@ -530,7 +561,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 var column = offset - line.Start.Position;
                 var row = table.Find(fixture, code).FirstOrDefault(candidate =>
                     candidate.Line == line.LineNumber && candidate.Column == column && candidate.Severity == severity &&
-                    candidate.Message.IndexOf("'" + typo + "'", StringComparison.Ordinal) >= 0 &&
+                    (!requireValueInMessage || candidate.Message.IndexOf("'" + typo + "'", StringComparison.Ordinal) >= 0) &&
                     candidate.Message.IndexOf(messagePart, StringComparison.Ordinal) >= 0);
                 if (row is null || !GetDiagnosticTags(tags, snapshot).Any(tag =>
                     string.Equals(tag.Type, tagType, StringComparison.OrdinalIgnoreCase) &&

@@ -200,6 +200,10 @@ public sealed class WpfNativeDesignTimeCompiler
                 Report(node.Line, node.Column, "Conditional XAML declarations are not supported by native design-time view declarations.");
                 return;
             }
+            // Native binding preparation owns object-form tx:Bind. It does not declare a WPF field.
+            if (!isRoot && node.XmlTypeName == "Bind" && WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace))
+                return;
+
             var type = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, current);
             if (type is null || !IsClosedType(type))
             {

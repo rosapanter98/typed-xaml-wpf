@@ -1,4 +1,6 @@
 using System;
+using System.Xml;
+using System.Xml.Linq;
 using Xunit;
 
 namespace Wxsg.Native.Tests;
@@ -231,6 +233,7 @@ public sealed class NativeBindingLiteralTests
     [InlineData("CheckBox", "CheckBox.IsChecked", "FallbackValue", "Maybe", "bool")]
     [InlineData("CheckBox", "CheckBox.IsChecked", "TargetNullValue", "Maybe", "bool")]
     [InlineData("Border", "Grid.Row", "FallbackValue", "missing", "int")]
+    [InlineData("Border", "Grid.Row", "TargetNullValue", "{x:Null}", "int")]
     [InlineData("CheckBox", "CheckBox.IsChecked", "FallbackValue", "True", null)]
     [InlineData("CheckBox", "CheckBox.IsChecked", "TargetNullValue", "{x:Null}", null)]
     [InlineData("Border", "Grid.Row", "FallbackValue", "5", null)]
@@ -242,10 +245,94 @@ public sealed class NativeBindingLiteralTests
               <{{property}}>
                 <PriorityBinding>
                   <PriorityBinding.Bindings>
-                    <wx:Bind Path="Count" Mode="OneWay" {{option}}="{{value}}"
+                    <wx:Bind Path="Count" Mode="OneWay"
+                             {{option}}="{{value}}"
                              Converter="{StaticResource ConvertValue}" StringFormat="{}{0}" />
                   </PriorityBinding.Bindings>
                 </PriorityBinding>
+              </{{property}}>
+            </{{control}}>
+            """);
+        if (invalidType is not null)
+        {
+            fixture.AssertFailure("TX0215");
+            var error = Assert.Single(fixture.Result.Diagnostics);
+            Assert.Contains(option + " cannot be converted to target property type '" + invalidType + "'",
+                error.Message, StringComparison.Ordinal);
+            var location = ChildAttributeLocation(fixture, option);
+            Assert.Equal(fixture.Input.FilePath, error.FilePath);
+            Assert.Equal(location.LineNumber, error.Line);
+            Assert.Equal(location.LinePosition, error.Column);
+            var span = fixture.Result.DiagnosticSpans[error];
+            Assert.Equal(value, fixture.Input.Text.Substring(span.Start, span.Length));
+        }
+        else
+        {
+            fixture.AssertSuccess(1);
+            Assert.Contains(option + " = " + (value == "{x:Null}" ? "null" : "\"" + value + "\""),
+                fixture.Result.GeneratedSource, StringComparison.Ordinal);
+            var path = ChildAttributeLocation(fixture, "Path");
+            Assert.Contains($"{fixture.Input.FilePath}({path.LineNumber},{path.LinePosition})",
+                fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("Countt", "OneWay", "5", "10", "Path", "Path 'Countt'")]
+    [InlineData("Count", "Unsupported", "bad", "bad", "Path", "Use Mode=Default")]
+    [InlineData("Countt", "OneWay", "Bad &amp; value", "bad", "FallbackValue", "FallbackValue cannot be converted")]
+    [InlineData("Count", "OneWay", "{StaticResource Missing}", "10", "FallbackValue", "accepts a literal or x:Null")]
+    [InlineData("Count", "OneWay", "", "10", "FallbackValue", "FallbackValue cannot be converted")]
+    public void Object_form_replacement_locations_keep_first_error_order(
+        string path, string mode, string fallback, string targetNull, string reportedAttribute, string expectedMessage)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <Border>
+              <Grid.Row>
+                <PriorityBinding>
+                  <wx:Bind Path="{{path}}" Mode="{{mode}}"
+                           TargetNullValue="{{targetNull}}"
+                           FallbackValue="{{fallback}}" />
+                </PriorityBinding>
+              </Grid.Row>
+            </Border>
+            """);
+        fixture.AssertFailure("TX0215");
+        var error = Assert.Single(fixture.Result.Diagnostics);
+        var location = ChildAttributeLocation(fixture, reportedAttribute);
+        Assert.Equal(fixture.Input.FilePath, error.FilePath);
+        Assert.Equal(location.LineNumber, error.Line);
+        Assert.Equal(location.LinePosition, error.Column);
+        Assert.Contains(expectedMessage, error.Message, StringComparison.Ordinal);
+        if (reportedAttribute == "FallbackValue" && fallback.Length > 0)
+        {
+            var span = fixture.Result.DiagnosticSpans[error];
+            Assert.Equal(fallback, fixture.Input.Text.Substring(span.Start, span.Length));
+        }
+        else
+            Assert.Empty(fixture.Result.DiagnosticSpans);
+    }
+
+    private static IXmlLineInfo ChildAttributeLocation(NativeFixture fixture, string name) =>
+        (IXmlLineInfo)Assert.Single(XDocument.Parse(fixture.Input.Text, LoadOptions.SetLineInfo)
+            .Descendants(XName.Get("Bind", "urn:typed-xaml")).Attributes(name));
+
+    [Theory]
+    [InlineData("CheckBox", "CheckBox.IsChecked", "FallbackValue", "Maybe", "bool")]
+    [InlineData("CheckBox", "CheckBox.IsChecked", "TargetNullValue", "Maybe", "bool")]
+    [InlineData("Border", "Grid.Row", "FallbackValue", "missing", "int")]
+    [InlineData("CheckBox", "CheckBox.IsChecked", "FallbackValue", "True", null)]
+    [InlineData("CheckBox", "CheckBox.IsChecked", "TargetNullValue", "{x:Null}", null)]
+    [InlineData("Border", "Grid.Row", "FallbackValue", "5", null)]
+    public void A_direct_multi_binding_child_replacement_uses_the_registered_target_type(
+        string control, string property, string option, string value, string? invalidType)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <{{control}}>
+              <{{property}}>
+                <MultiBinding Converter="{StaticResource CombineValues}">
+                  <wx:Bind Path="Count" Mode="OneWay" {{option}}="{{value}}" />
+                </MultiBinding>
               </{{property}}>
             </{{control}}>
             """);
@@ -261,22 +348,6 @@ public sealed class NativeBindingLiteralTests
             Assert.Contains(option + " = " + (value == "{x:Null}" ? "null" : "\"" + value + "\""),
                 fixture.Result.GeneratedSource, StringComparison.Ordinal);
         }
-    }
-
-    [Fact]
-    public void A_direct_multi_binding_child_keeps_its_replacement_for_WPF()
-    {
-        var fixture = NativeTestSchema.Prepare("""
-            <CheckBox>
-              <CheckBox.IsChecked>
-                <MultiBinding Converter="{StaticResource CombineValues}">
-                  <wx:Bind Path="Count" Mode="OneWay" FallbackValue="Maybe" />
-                </MultiBinding>
-              </CheckBox.IsChecked>
-            </CheckBox>
-            """);
-        fixture.AssertSuccess(1);
-        Assert.Contains("FallbackValue = \"Maybe\"", fixture.Result.GeneratedSource, StringComparison.Ordinal);
     }
 
     [Fact]

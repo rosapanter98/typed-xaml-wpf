@@ -133,7 +133,7 @@ internal static class WpfExpressionBinding
         if (rewriter.Error is not null)
         {
             var diagnostic = Report(context, assignment.Line, assignment.Column, rewriter.Error);
-            if (context.RecordExpressionMember is { } record && rewriter.MissingModelMember is { } member &&
+            if (context.RecordAttributeValueSpan is { } record && rewriter.MissingModelMember is { } member &&
                 FindMemberInMarkup(assignment.Value, code, member, context) is { } span)
                 record(diagnostic, assignment, span);
             expression = "new global::System.Windows.Data.Binding()";
@@ -912,7 +912,7 @@ internal static class WpfExpressionBinding
             if (Error is null)
             {
                 Error = "'" + name + "' is not a public readable property on " + dataType.Name + ".";
-                if (context.RecordExpressionMember is not null)
+                if (context.RecordAttributeValueSpan is not null)
                 {
                     MissingModelMember = node.Identifier;
                     if (SuggestReadableProperty(name) is { } suggestion)

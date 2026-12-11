@@ -41,6 +41,13 @@ internal static class Program
         {
             public partial class View : UserControl { }
 
+            public sealed class CheckoutRow : INotifyPropertyChanged
+            {
+                public string LabelCode { get; set; }
+                public string LabelText { get; set; }
+                public event PropertyChangedEventHandler PropertyChanged;
+            }
+
             public sealed class ViewModel : INotifyPropertyChanged
             {
         #if ALTERNATE_FRAMEWORK
@@ -48,6 +55,8 @@ internal static class Program
         #else
                 public string Name { get; set; } = "Quick fix";
         #endif
+                public CheckoutRow[] Rows { get; } = new CheckoutRow[0];
+                public string LabelParent { get; set; }
                 public string DisplayText { get; set; }
                 public string DisplayTitle => "";
                 public ViewModel Owner => this;
@@ -214,6 +223,28 @@ internal static class Program
             Require(members is not null && members.Members.SequenceEqual(expectedMembers) &&
                 markup.Substring(members.Span.Start, members.Span.Length) == "Dis",
                 "List Members did not honor the terminal receiver, editable target and authored replacement span: " + memberPath);
+        }
+
+        foreach (var itemsBinding in new[] { "{Binding Rows}", "{tx:Bind Rows}" })
+        {
+            foreach (var (body, rowBinding) in new[]
+            {
+                ("""<DataGrid ItemsSource="ROWS"><DataGrid.Columns><DataGridTextColumn Binding="CELL" /></DataGrid.Columns></DataGrid>""",
+                    "{tx:Bind Lab}"),
+                ("""<ListBox ItemsSource="ROWS"><ListBox.ItemTemplate><DataTemplate><TextBlock Text="CELL" /></DataTemplate></ListBox.ItemTemplate></ListBox>""",
+                    "{tx:Bind Path='Lab', Mode=OneWay}")
+            })
+            {
+                var markup = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""",
+                    body.Replace("ROWS", itemsBinding).Replace("CELL", rowBinding));
+                var caret = markup.IndexOf("Lab", StringComparison.Ordinal) + 3;
+                var list = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { typedContext },
+                    new[] { projectPath }, path, markup, caret, token).ConfigureAwait(false);
+                Require(list is not null && list.Members.SequenceEqual(new[] { "LabelCode", "LabelText" }) &&
+                    markup.Substring(list.Span.Start, list.Span.Length) == "Lab",
+                    "Expected row properties for " + body + " with " + itemsBinding + ", got " +
+                    (list is null ? "no member list" : string.Join(", ", list.Members)));
+            }
         }
 
         var quotedPath = typedXaml.Replace("Path=Naem", "Path='Owner.Dis'");

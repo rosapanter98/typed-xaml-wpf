@@ -1001,7 +1001,7 @@ internal static class WpfCompiledBinding
         static bool SameCharacter(char left, char right) => char.ToUpperInvariant(left) == char.ToUpperInvariant(right);
     }
 
-    private static bool IsAmbientDependencyObject(INamedTypeSymbol type, Compilation compilation) =>
+    internal static bool IsAmbientDependencyObject(INamedTypeSymbol type, Compilation compilation) =>
         WpfKnownTypeResolver.TryResolve("System.Windows", "DependencyObject", compilation, out var dependencyObject) &&
         dependencyObject is not null && TypeMemberFinder.IsSameOrDerivedFrom(type, dependencyObject) &&
         !type.AllInterfaces.Any(candidate => candidate.SpecialType == SpecialType.System_Collections_IEnumerable);

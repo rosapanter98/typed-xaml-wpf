@@ -503,6 +503,16 @@ on the runtime object, where a derived type can hide a property with a different
 collection. Use `{tx:Bind}` when the declared path is the intended source, or
 declare the row type if every runtime collection supplies that type.
 
+In development builds, a sealed `DependencyObject` can expose its rows through
+a registered dependency property. For example, if `Picker.Rows` is registered as
+`ObservableCollection<CheckoutRow>`, `ItemsSource="{tx:Bind Rows}"` supplies
+`CheckoutRow` to an inline template or grid column. A nested path such as
+`Child.Rows` works when each receiver is sealed and each property has a known
+registration. Declare the row type explicitly for an unsealed receiver because
+a derived instance can register a different collection under the same name.
+For a custom items control that transforms its rows, declare their actual type
+with `x:DataType` on the template or `tx:RowType` on the grid.
+
 A collection can also be the DataContext. In the development build, if the
 declared type is a sealed `CheckoutGroup : ObservableCollection<CheckoutRow>`,
 `<ListBox ItemsSource="{Binding}">` gives its inline item template the

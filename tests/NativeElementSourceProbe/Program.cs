@@ -295,6 +295,19 @@ internal static class Program
         Pump();
         Equal("replacement", editor.Text);
         host.DataContext = null;
+
+        var files = (ListBox)view.FindName("PickerFiles");
+        first.Files = [new ChildModel { Name = "survey.csv" }];
+        files.DataContext = first;
+        Pump();
+        var text = (TextBlock)files.ItemTemplate.LoadContent();
+        text.DataContext = files.Items[0];
+        Pump();
+        Equal("survey.csv", text.Text);
+        first.Files[0].Name = "updated.csv";
+        Pump();
+        Equal("updated.csv", text.Text);
+        files.DataContext = null;
     }
 
     private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);

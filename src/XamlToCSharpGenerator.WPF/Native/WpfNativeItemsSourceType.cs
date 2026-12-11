@@ -71,12 +71,17 @@ internal static class WpfNativeItemsSourceType
         if (path is null) return null;
         if (usesStockLookup && (path.Length == 0 || path == "."))
             return GetItemType(source, context.Compilation, wholeSource: true);
-        if (!usesStockLookup && path.IndexOf('[') >= 0)
+        if (!usesStockLookup)
         {
-            // The compiled binding resolves each literal indexer and emits its typed accessor.
-            // Reuse its result so a rejected or ambiguous indexer cannot supply a row type.
-            bindingCapture = new BindingCapture(attributes[0], context.Compilation);
-            return null;
+            // A custom ItemsControl can coerce ItemsSource to another collection.
+            var stockTarget = SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, itemsControl.ContainingAssembly) &&
+                node.FactoryMethod is null && !(context.Document.IsClassBacked && ReferenceEquals(node, context.Document.RootObject));
+            if (path.IndexOf('[') >= 0 || stockTarget && WpfCompiledBinding.IsAmbientDependencyObject(source, context.Compilation))
+            {
+                // The binder resolves typed indexers and proves the runtime identity of named DP paths.
+                bindingCapture = new BindingCapture(attributes[0], context.Compilation);
+                return null;
+            }
         }
         if (!CompiledBindingPathParser.TryParse(path, out var segments, out var notCount, out _) ||
             notCount != 0 || segments.IsEmpty ||

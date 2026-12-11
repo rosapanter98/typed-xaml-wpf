@@ -67,6 +67,76 @@ public sealed class NativeItemsSourceInferenceTests
             """, dataType: scope, extraSource: Models).AssertFailure("TX0215");
     }
 
+    [Theory]
+    [InlineData("Rows")]
+    [InlineData("Next.Rows")]
+    public void Sealed_dependency_property_sources_supply_an_inline_template_and_grid_columns(string path)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <StackPanel>
+              <ListBox ItemsSource="{wx:Bind {{path}}}">
+                <ListBox.ItemTemplate>
+                  <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <DataGrid ItemsSource="{wx:Bind {{path}}}">
+                <DataGrid.Columns><DataGridTextColumn Binding="{wx:Bind RowOnly}" /></DataGrid.Columns>
+              </DataGrid>
+            </StackPanel>
+            """, dataType: "local:FinalRowPicker", extraSource: Models);
+        fixture.AssertSuccess(4);
+        Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("local:OpenRowPicker", "{wx:Bind Rows}")]
+    [InlineData("local:FinalRowPicker", "{wx:Bind Rows, FallbackValue={x:Null}}")]
+    public void A_polymorphic_or_modified_dependency_property_path_requires_an_explicit_row(
+        string dataType, string source)
+    {
+        var markup = $$"""
+            <ListBox ItemsSource="{{source}}">
+              <ListBox.ItemTemplate><DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate></ListBox.ItemTemplate>
+            </ListBox>
+            """;
+        var inferred = NativeTestSchema.Prepare(markup, dataType, extraSource: Models);
+        inferred.AssertFailure("TX0215");
+        Assert.Contains(inferred.Result.Diagnostics, d => d.Message.Contains("explicit, resolvable x:DataType", StringComparison.Ordinal));
+        NativeTestSchema.Prepare(markup.Replace("<DataTemplate>", "<DataTemplate x:DataType='local:ItemsRow'>"),
+            dataType, extraSource: Models).AssertSuccess(2);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Dependency_property_item_inference_defers_to_custom_items_controls(bool classBackedRoot)
+    {
+        const string body = """
+            <ListBox.ItemTemplate>
+              <DataTemplate><TextBlock Text="{wx:Bind RowOnly}" /></DataTemplate>
+            </ListBox.ItemTemplate>
+            """;
+        var fixture = NativeTestSchema.Prepare($$"""
+            <local:OpenSelfItemsRoot ItemsSource="{wx:Bind Rows}">{{body}}</local:OpenSelfItemsRoot>
+            """, dataType: "local:FinalRowPicker", extraSource: Models);
+        if (classBackedRoot)
+        {
+            var input = fixture.Input with
+            {
+                Text = $$"""
+                    <ListBox xmlns="{{NativeTestSchema.Presentation}}" xmlns:x="{{NativeTestSchema.Xaml}}"
+                             xmlns:wx="urn:typed-xaml" xmlns:local="clr-namespace:NativePrepareFixture"
+                             x:Class="NativePrepareFixture.OpenSelfItemsRoot" x:DataType="local:FinalRowPicker"
+                             ItemsSource="{wx:Bind Rows}">{{body}}</ListBox>
+                    """
+            };
+            fixture = fixture with { Input = input, Result = new WpfNativeBindingCompiler().Prepare(input,
+                fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken) };
+        }
+        fixture.AssertFailure("TX0215");
+        Assert.Contains(fixture.Result.Diagnostics, d => d.Message.Contains("explicit, resolvable x:DataType", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Explicit_grid_and_column_types_override_inference_in_their_respective_scopes()
     {
@@ -1170,6 +1240,20 @@ public sealed class NativeItemsSourceInferenceTests
                 public IAmbiguousRows Ambiguous => throw new NotImplementedException();
                 public BaseCatalog Catalog { get; } = new DerivedCatalog();
                 public DescriptorCatalog DescriptorCatalog { get; } = new();
+            }
+
+            public class OpenRowPicker : System.Windows.DependencyObject
+            {
+                public static readonly System.Windows.DependencyProperty RowsProperty =
+                    System.Windows.DependencyProperty.Register(nameof(Rows), typeof(ObservableCollection<ItemsRow>), typeof(OpenRowPicker));
+                public ObservableCollection<ItemsRow> Rows => (ObservableCollection<ItemsRow>)GetValue(RowsProperty);
+            }
+
+            public sealed class FinalRowPicker : OpenRowPicker
+            {
+                public static readonly System.Windows.DependencyProperty NextProperty =
+                    System.Windows.DependencyProperty.Register(nameof(Next), typeof(FinalRowPicker), typeof(FinalRowPicker));
+                public FinalRowPicker Next => (FinalRowPicker)GetValue(NextProperty);
             }
 
             public class NamedCatalog : System.Windows.FrameworkElement

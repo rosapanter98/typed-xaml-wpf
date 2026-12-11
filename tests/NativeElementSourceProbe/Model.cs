@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows;
 
@@ -55,6 +56,15 @@ public class FileSelection : DependencyObject
 
 public sealed class DerivedFileSelection : FileSelection
 {
+    public static readonly DependencyProperty FilesProperty =
+        DependencyProperty.Register(nameof(Files), typeof(ObservableCollection<ChildModel>), typeof(DerivedFileSelection));
+
+    public ObservableCollection<ChildModel> Files
+    {
+        get => (ObservableCollection<ChildModel>)GetValue(FilesProperty);
+        set => SetValue(FilesProperty, value);
+    }
+
     public new static readonly DependencyProperty SelectedFileProperty =
         DependencyProperty.Register(nameof(SelectedFile), typeof(string), typeof(DerivedFileSelection));
 

@@ -49,6 +49,11 @@
         <Border x:Name="PickerHost" DataContext="{x:Null}" x:DataType="local:FileSelection">
             <TextBox x:Name="FileEditor" Text="{wx:Bind Child.SelectedFile, UpdateSourceTrigger=PropertyChanged}" />
         </Border>
+        <ListBox x:Name="PickerFiles" DataContext="{x:Null}" x:DataType="local:DerivedFileSelection" ItemsSource="{wx:Bind Files}">
+            <ListBox.ItemTemplate>
+                <DataTemplate><TextBlock Text="{wx:Bind Name}" /></DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
         <TextBox x:Name="Editor" />
     </Grid>
 </UserControl>

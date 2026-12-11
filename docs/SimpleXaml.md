@@ -63,11 +63,11 @@ that property current when `ItemCount` changes. The calculated property could be
 view, you can put the rule there instead.
 
 ```xml
-<TextBlock Text="{tx:Expression Code='ItemCount is > 0 ? &quot;Items ready&quot; : &quot;No items&quot;'}" />
+<TextBlock Text='{tx:Expression Code="ItemCount is > 0 ? \"Items ready\" : \"No items\""}' />
 ```
 
-Quote the expression in `Code` and escape C# double quotes as `&quot;` in the XML
-attribute. Simple patterns such as `ItemCount is > 0` and `Child is { }` work on values the
+Single quotes delimit the XML attribute. Inside the double-quoted `Code`
+argument, write each C# string delimiter as `\"`. Simple patterns such as `ItemCount is > 0` and `Child is { }` work on values the
 compiler can observe. The [development build](#match-properties-in-an-expression)
 also observes readable members in property patterns. Keep a named view-model
 property when the rule is shared or reads better there.

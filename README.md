@@ -75,7 +75,7 @@ Replace `MainWindow.xaml` with the following.
         Title="Typed XAML quickstart" Width="340" Height="180">
     <StackPanel Margin="16" tx:StackPanel.Spacing="8">
         <TextBox Text="{tx:Bind EditorTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-        <TextBlock Text='{tx:Expression ItemCount is > 0 ? "Items ready" : "No items"}' />
+        <TextBlock Text='{tx:Expression Code="ItemCount is > 0 ? \"Items ready\" : \"No items\""}' />
         <Button Content="Clear" Command="{tx:Bind ClearCommand}" />
     </StackPanel>
 </Window>

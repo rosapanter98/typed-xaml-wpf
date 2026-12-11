@@ -133,6 +133,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
 
         await ObserveModelRenameAsync();
         await ObserveTypoAsync("Root", "Text=\"{tx:Bind Name}\"", "Name", "Nmae");
+        await ObserveTypoAsync("DataGridColumn", "Binding=\"{tx:Bind Equipment, Mode=OneWay}\"", "Equipment", "Equipemnt");
         await ObserveTypoAsync("GridViewColumn", "DisplayMemberBinding=\"{tx:Bind Equipment}\"", "Equipment", "Equipemnt");
         await ObserveTypoAsync("GridViewCellTemplate", "Text=\"{tx:Bind Location}\"", "Location", "Locaiton");
         const string stockMember = "StockName";
@@ -178,6 +179,16 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     tag.Span.Start.Position == stockMemberOffset &&
                     string.Equals(tag.Type, PredefinedErrorTypeNames.Warning, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("The original ordinary binding warning survived reanalysis.");
+
+            const string quotedExpression = "Text='{tx:Expression Code=\"Name.Length > 0 ? \\\"Ready\\\" : \\\"Empty\\\"\"}'";
+            var expressionLine = snapshot.GetLineFromPosition(AttributeStart(quotedExpression));
+            var expressionRows = table.Find(fixture, "TX0201").Where(row => row.Line == expressionLine.LineNumber).ToArray();
+            var expressionTags = tags.GetTags(expressionLine.Extent).Select(tag =>
+                tag.Tag.ErrorType + ": " + TooltipText(tag.Tag.ToolTipContent)).Distinct().ToArray();
+            if (expressionRows.Length != 0 || expressionTags.Length != 0)
+                throw new InvalidOperationException("Quoted expression has editor diagnostics: " +
+                    string.Join(" | ", expressionRows.Select(row => row.Message).Concat(expressionTags)));
+            Write(run, $"QuotedExpression.Line={expressionLine.LineNumber + 1}; ReactiveErrorListRows=0; EditorErrorTags=0; ReanalysisVerified=True");
         }
         finally
         {

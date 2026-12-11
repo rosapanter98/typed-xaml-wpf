@@ -453,7 +453,9 @@ on a separate private desktop with .NET 8.0.0, including with software
 rendering. Capturing that control at zero opacity reproduced the old failure
 counts. A current failure receipt also reports pixel alpha counts and visual
 state to help diagnose the live host. A verified 17.8 Designer preview is
-still pending.
+still pending. For a pixel check, use a connected Windows desktop and
+verify that the stock WPF control renders first. A successful window capture can
+still return an entirely black image.
 
 Publishing a stable 1.x version automatically runs live XAML editor and
 Designer qualification in Visual Studio 2022 and 2026. For a prerelease or a
@@ -574,6 +576,27 @@ When the gate overrides the compiler to Roslyn 4.8, it also selects the
 Roslyn 4.8 analyzer API so the SDK chooses Toolkit's compatible Roslyn 4.3
 asset. Alpha.82 passed this check on desktop MSBuild 17.8.43 and 18.12.3 with
 SDK 8.0.100 and Csc 4.8. The release workflow runs the same SDK and compiler floor.
+
+### When a C# edit rebuilds typed XAML
+
+If your views use a model library through a normal `ProjectReference`, the
+WPF project sees the library's reference assembly. A method-body edit in
+the library can change what the running app does while letting Native reuse
+the prepared XAML. Keep a model's source generator in the project that
+declares the model so its generated public properties appear in that
+reference assembly.
+
+A body edit inside the WPF project can affect its bindings. In a test with
+SDK 8.0.100, a generator read a method's string literal to choose the name
+of a public property. Changing the literal removed `OldLabel`, and Native
+reported `TX0215` on the XAML that still used it. The WPF project's own
+reference assembly still described the previous build at that point.
+
+With the same generator in a referenced model project, changing an unrelated
+method produced a new model DLL and the running view saw the new value.
+Native skipped preparation. Changing the literal that named the generated
+property updated the model's reference assembly and produced the same XAML
+error.
 
 ## Benchmark WPF builds
 

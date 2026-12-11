@@ -149,6 +149,10 @@ require a new major version and migration notes.
 
 ## Performance measurements
 
+For projects that keep their view models in a referenced library, an
+implementation-only change can rebuild the model DLL and reuse the prepared
+XAML. [When a C# edit rebuilds typed XAML](docs/NativeDevelopment.md#when-a-c-edit-rebuilds-typed-xaml)
+
 On December 10, 2026, we compared the local `0.2.1-local.aliases` package with
 stock WPF on one Windows x64 workstation under normal development load.
 [Compiler source snapshot](https://github.com/rosapanter98/typed-xaml-wpf/commit/088cb1a)

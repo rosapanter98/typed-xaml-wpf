@@ -82,6 +82,7 @@ $settings = @{
     DOTNET_NOLOGO = 'true'
     DOTNET_CLI_USE_MSBUILD_SERVER = '0'
     MSBUILDDISABLENODEREUSE = '1'
+    _WxsgPackagedTaskAssembly = ''
     NUGET_PACKAGES = $packages
     NUGET_HTTP_CACHE_PATH = (Join-Path $OutputRoot 'http-cache')
     NUGET_PLUGINS_CACHE_PATH = (Join-Path $OutputRoot 'plugins')
@@ -129,6 +130,69 @@ function Read-CscPeerDiagnostics([string]$Program, [string[]]$Projects) {
             Line = $region.startLine
             Column = $region.startColumn
         }
+    }
+}
+
+function Test-ResourceAuditAnalyzerReuse {
+    $audit = Join-Path $OutputRoot 'resource-audit'
+    New-Item -ItemType Directory -Path $audit | Out-Null
+    $project = Join-Path $audit 'Audit.proj'
+    $page = Join-Path $audit 'Palette.xaml'
+    $sourceFile = Join-Path $audit 'Audit.cs'
+    'internal sealed class AuditMarker { }' | Set-Content -LiteralPath $sourceFile
+    '<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><SolidColorBrush x:Key="Accent" Color="Coral" /></ResourceDictionary>' |
+        Set-Content -LiteralPath $page
+    $peer = Join-Path $audit 'NativePeerConfigGenerator.dll'
+    $originalPeer = @($manifest.SelectNodes('/NativeCompilation/Analyzers/Item') | Where-Object {
+        [IO.Path]::GetFileName($_.GetAttribute('Path')) -ceq 'NativePeerConfigGenerator.dll'
+    })
+    if ($originalPeer.Count -ne 1) { throw 'Expected the built peer generator in the real compilation.' }
+    Copy-Item -LiteralPath $originalPeer[0].GetAttribute('Path') -Destination $peer
+    $task = Join-Path (Split-Path -Parent $cached) 'buildTransitive/tasks/net8.0/XamlToCSharpGenerator.Build.Tasks.dll'
+    $references = $manifest.SelectNodes('/NativeCompilation/References/Item').GetAttribute('Path') -join ';'
+    @'
+<Project>
+  <UsingTask TaskName="WxsgPrepareNativeXaml" AssemblyFile="__TASK__" />
+  <ItemGroup>
+    <Palette Include="__PAGE__" TargetPath="Palette.xaml" WxsgPhysicalTargetPath="Palette.xaml" SourceItemGroup="Page" WxsgNamespaceOnly="true" />
+    <Selected Include="@(Palette)" Condition="'$(Selection)' == 'selected'" />
+    <AuditReference Include="__REFERENCES__" />
+  </ItemGroup>
+  <Target Name="Audit">
+    <WxsgPrepareNativeXaml Pages="@(Selected)" ContextPages="@(Palette)" ValidateResourceKeys="true"
+        Sources="__SOURCE__" Analyzers="__PEER__" References="@(AuditReference)" CompilerAssembly="__COMPILER__"
+        ProjectDirectory="$(MSBuildProjectDirectory)" IntermediateDirectory="$(MSBuildProjectDirectory)/$(Selection)"
+        ProjectName="Audit" AssemblyName="NativePeerResourceAudit" />
+  </Target>
+</Project>
+'@.Replace('__TASK__', [Security.SecurityElement]::Escape($task)).
+        Replace('__PAGE__', [Security.SecurityElement]::Escape($page)).
+        Replace('__SOURCE__', [Security.SecurityElement]::Escape($sourceFile)).
+        Replace('__REFERENCES__', [Security.SecurityElement]::Escape($references)).
+        Replace('__PEER__', [Security.SecurityElement]::Escape($peer)).
+        Replace('__COMPILER__', [Security.SecurityElement]::Escape($compiler)) | Set-Content -LiteralPath $project
+
+    function Read-Audit([string]$Mode, [string]$Phase, [int]$PageCount) {
+        Run-Step "audit-$Mode-$Phase" 'dotnet' @('msbuild', $project, '-t:Audit', "-p:Selection=$Mode", '-nr:false', '-v:quiet')
+        $publication = Read-WxsgPublication (Join-Path $audit "$Mode/wxsg")
+        [xml]$context = Get-Content -LiteralPath $publication.InputsPath -Raw
+        if ($publication.Document.SelectNodes('/NativeOutputs/Page').Count -ne $PageCount -or
+            $context.SelectSingleNode('/NativeCompilation/Analyzers/Item')?.GetAttribute('Path') -cne $peer) {
+            throw 'The publication did not retain the expected page selection and analyzer identity.'
+        }
+        $publication
+    }
+    $stock = Read-Audit 'stock' 'seed' 0
+    $selected = Read-Audit 'selected' 'seed' 1
+    $originalTimestamp = [IO.File]::GetLastWriteTimeUtc($peer)
+    [IO.File]::SetLastWriteTimeUtc($peer, $originalTimestamp.AddSeconds(2))
+    if ([IO.File]::GetLastWriteTimeUtc($peer) -eq $originalTimestamp) { throw 'The peer timestamp did not change.' }
+
+    $stockEdit = Read-Audit 'stock' 'touch' 0
+    $selectedEdit = Read-Audit 'selected' 'touch' 1
+    if ($stockEdit.ManifestPath -cne $stock.ManifestPath -or $stockEdit.InputsPath -cne $stock.InputsPath -or
+        $selectedEdit.InputSignature -ceq $selected.InputSignature -or $selectedEdit.ManifestPath -ceq $selected.ManifestPath) {
+        throw 'An analyzer change must preserve an audit-only publication and refresh selected-page preparation.'
     }
 }
 
@@ -239,6 +303,8 @@ try {
     Run-Step 'metadata-edit-build' 'dotnet' $buildArguments
     Run-Step 'metadata-edit-runtime' 'dotnet' @($binary, $updatedLabel)
 
+    Test-ResourceAuditAnalyzerReuse
+
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $hash -or
         (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $hash) {
         throw 'The verified package or restored package changed.'
@@ -265,6 +331,7 @@ try {
         CustomAnalyzerNativeDiagnostics = 0
         CustomAnalyzerRuntimeDlls = 0
         RuntimeResult = $runtimeMessage
+        ResourceAuditAnalyzerReuse = $true
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
     Get-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
 }

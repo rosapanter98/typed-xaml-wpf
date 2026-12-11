@@ -312,12 +312,21 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         if (launch is null)
             return HashText(hash, "native-empty-inputs-v1\n" + manifest.OuterXml);
 
+        // The compiler does not load peer generators for a resource-only audit.
+        // Keep their identities in the forwarded manifest for the real WPF build.
+        var preparePeers = Pages.Length != 0;
+        var taskAssembly = GetType().Assembly.Location;
         var paths = new SortedSet<string>(StringComparer.OrdinalIgnoreCase)
-        { CompilerAssembly, launch.CompilerAssembly, GetType().Assembly.Location };
+        { CompilerAssembly, launch.CompilerAssembly, taskAssembly };
         foreach (XmlElement item in manifest.SelectNodes("/NativeCompilation/*[not(self::ReferencedResourcePages)]/Item")!)
-            paths.Add(item.GetAttribute("Path"));
-        // Generator dependencies can change without changing the analyzer's own timestamp.
+            if (preparePeers || item.ParentNode?.Name != "Analyzers")
+                paths.Add(item.GetAttribute("Path"));
+
+        // Keep both compiler directories and preserve any existing coverage of the
+        // task's own directory when it also contains a declared analyzer.
+        var taskFolder = Path.GetDirectoryName(taskAssembly);
         foreach (var folder in Analyzers.Select(item => Path.GetDirectoryName(FullPath(item.ItemSpec))!)
+                     .Where(folder => preparePeers || string.Equals(folder, taskFolder, StringComparison.OrdinalIgnoreCase))
                      .Append(Path.GetDirectoryName(CompilerAssembly)!)
                      .Append(Path.GetDirectoryName(launch.CompilerAssembly)!)
                      .Distinct(StringComparer.OrdinalIgnoreCase))

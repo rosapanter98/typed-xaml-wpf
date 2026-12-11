@@ -24,6 +24,12 @@
 - A WPF project using Windows-1252 can bind to C# properties such as `Résumé`.
   Generated accessors now tell the C# compiler which encoding to read.
 - SourceGen reports an unresolved `x:TypeArguments` type at its XAML element (`TX0101`).
+- A Native view can bind to registered dependency properties on an inherited
+  `DataContext`, including dotted paths. WPF handles notifications, source
+  replacement, and TwoWay writes. [Example](docs/SimpleXaml.md#bind-to-a-dependency-property-on-the-datacontext)
+- Literal text and dictionary keys retain WPF's leading-space and escape
+  semantics. The migration tool also preserves these literals when a project
+  uses an older analyzer.
 - The migration tool finds ordinary bindings in partially migrated Native projects.
   It can preview and apply single-binding replacements on pages compiled by Native
   for every owning target, then rebuilds and checks the edited pages.
@@ -41,8 +47,10 @@
   `ItemsSource` reads a typed collection from a named element in the same scope.
 - Native checks the default TwoWay binding on stock `Selector.IsSelected` targets
   and reports malformed `GridLength` replacements on grid columns and rows.
-- Native checks `FallbackValue` and `TargetNullValue` literals on GUID and `TimeSpan` targets
-  and fully specified `yyyy-MM-dd` dates on date targets, including nullable targets.
+- Native checks `FallbackValue` and `TargetNullValue` literals for WPF brushes,
+  colors, and layout types, as well as GUIDs, `TimeSpan`, and fully specified
+  `yyyy-MM-dd` dates, including nullable targets. Errors point to the binding
+  that supplied the value.
 
 ## [0.2.0] · 2026-12-10
 

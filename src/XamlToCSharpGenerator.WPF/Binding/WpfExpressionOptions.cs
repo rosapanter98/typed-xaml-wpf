@@ -151,7 +151,7 @@ internal sealed class WpfExpressionOptions
                 var quoted = XamlQuotedValueSemantics.IsWrapped(raw);
                 if (raw.Length > 0 && (raw[0] is '\'' or '"') && !quoted)
                     return Failure("StringFormat has an unmatched quote.");
-                var literal = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value);
+                var literal = WpfBindingLiteral.ReadMarkupText(argument);
                 if (XamlQuotedValueSemantics.UnquoteWrapped(raw).StartsWith("{}", StringComparison.Ordinal)) literal = literal.Substring(2);
                 else if (raw.StartsWith("{", StringComparison.Ordinal))
                 {

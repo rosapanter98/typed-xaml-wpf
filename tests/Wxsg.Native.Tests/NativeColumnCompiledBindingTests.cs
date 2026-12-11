@@ -265,6 +265,18 @@ public sealed class NativeColumnCompiledBindingTests
         Assert.Equal("ManifestLabel", Assert.Single(Steps(binding)).Name);
     }
 
+    [Fact]
+    public void Column_binding_preserves_escaped_quotes_in_format_and_converter_parameter()
+    {
+        var fixture = Prepare("""
+            <DataGridTextColumn Binding="{wx:Bind Quantity, StringFormat=\'{0}\', ConverterParameter=\&quot;pending\&quot;}" />
+            """, "local:EditableColumnRow");
+        var (_, binding) = Factory(fixture);
+
+        Assert.Equal("'{0}'", binding.StringFormat);
+        Assert.Equal("\"pending\"", binding.ConverterParameter);
+    }
+
     [Theory]
     [InlineData("  &apos;dock&apos;  ", "  'dock'  ")]
     [InlineData("{}{StaticResource Literal}", "{StaticResource Literal}")]

@@ -82,13 +82,15 @@ public sealed class NativeExpressionFormatTests
               <TextBlock Text="{wx:Expression Count, StringFormat={}{0:D4}}" />
               <TextBlock Text="{e:Expression Count, StringFormat='Value: {0}, ready'}" />
               <TextBlock Text="{wx:Expression Count, StringFormat='{x:Null}'}" />
+              <TextBlock Text="{wx:Expression Count, StringFormat=\'{0}\'}" />
             </StackPanel>
             """);
-        var (assembly, bindings) = Factories(fixture, 3);
+        var (assembly, bindings) = Factories(fixture, 4);
         var model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.FormatModel", true)!)!;
         Assert.Equal("{0:D4}", bindings[0].StringFormat);
         Assert.Equal("Value: {0}, ready", bindings[1].StringFormat);
         Assert.Equal("{x:Null}", bindings[2].StringFormat);
+        Assert.Equal("'12'", string.Format(CultureInfo.InvariantCulture, bindings[3].StringFormat, 12));
         Assert.All(bindings, binding => Assert.Equal(12, Assert.IsType<int>(Evaluate(binding, model))));
     }
 

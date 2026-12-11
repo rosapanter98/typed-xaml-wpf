@@ -341,7 +341,7 @@ internal static class WpfCompiledBinding
             // arguments use quotes to delimit a literal value.
             var preserveXmlValue = objectForm && (isConversionOption || isLiteralOption);
             var value = preserveXmlValue ? option.Value :
-                isFallbackOption ? WpfBindingLiteral.ReadMarkupText(option) :
+                isFallbackOption || name is "StringFormat" or "ConverterParameter" ? WpfBindingLiteral.ReadMarkupText(option) :
                 XamlQuotedValueSemantics.TrimAndUnquote(option.Value);
             if (name is "Path" or "Mode" or "ElementName" or "RelativeSource") continue;
             if (allowsSourceOptions && name == "UpdateSourceTrigger")

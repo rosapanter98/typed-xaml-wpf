@@ -193,6 +193,23 @@ Opt a standalone resource dictionary in with its own `TypedXamlCompile` item.
 The [package smoke sample](../tests/NativePackageSmoke) has larger examples
 with templates, dictionary styles, and triggers.
 
+## Bind to a dependency property on the DataContext
+
+In the development build, a Native view can bind directly to dependency properties
+on its inherited `DataContext`. For example, if a file picker supplies itself as
+the editor's data context and registers `SelectedFile` as a dependency property, the editor can use this binding.
+
+~~~xml
+<TextBox x:DataType="local:FilePicker"
+         Text="{tx:Bind SelectedFile, UpdateSourceTrigger=PropertyChanged}" />
+~~~
+
+WPF observes `SelectedFile` and writes edits back through the dependency property.
+`x:DataType` tells the compiler which type to check. The view still supplies the
+data context at runtime. Dotted paths such as `Selection.SelectedFile` also work
+when each member is a registered dependency property. Use ordinary `{Binding}`
+for a runtime-only path that the compiler cannot verify.
+
 ## Bind to a named element or ancestor
 
 In a selected Native view, direct bindings can use `ElementName`,

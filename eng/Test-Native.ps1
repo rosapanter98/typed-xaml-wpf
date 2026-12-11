@@ -461,13 +461,13 @@ try {
         $elementJson = Join-Path $OutputRoot 'element-sources.json'
         Run-DotNet 'element-sources' @((Join-Path $elementArtifacts 'bin/NativeElementSourceProbe/release/NativeElementSourceProbe.dll'), $elementJson)
         $elementRuntime = Get-Content -LiteralPath $elementJson -Raw | ConvertFrom-Json
-        if ($elementRuntime.Passed -ne $true -or @($elementRuntime.Checks).Count -ne 10 -or
+        if ($elementRuntime.Passed -ne $true -or @($elementRuntime.Checks).Count -ne 11 -or
             @($elementRuntime.Checks | Where-Object Passed -ne $true).Count -ne 0 -or
             $elementRuntime.LoadedEvents -ne 0 -or $elementRuntime.ApplicationCreated -ne $false -or
             $elementRuntime.FocusUnchanged -ne $true -or $elementRuntime.ForegroundUnchanged -ne $true) {
             throw 'The stock-versus-Native named-source runtime checks did not pass.'
         }
-        $elementSourceResult = [pscustomobject]@{ Passed=$true; Checks=10; Pages=1; Factories=1; Runtime=$elementRuntime }
+        $elementSourceResult = [pscustomobject]@{ Passed=$true; Checks=11; Pages=1; Factories=1; Runtime=$elementRuntime }
     }
     $compilerFolderPublish = $null
     if (!$ExistingPackage) {

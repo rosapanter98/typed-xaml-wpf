@@ -7,6 +7,88 @@ namespace Wxsg.Native.Tests;
 
 public sealed class NativeTwoWayBindingTests
 {
+    private const string DependencySources = """
+        using System.Windows;
+        namespace NativePrepareFixture;
+        public class Picker : System.Windows.Controls.UserControl
+        {
+            public static readonly DependencyProperty SelectedFileProperty =
+                DependencyProperty.Register(nameof(SelectedFile), typeof(string), typeof(Picker));
+            public string SelectedFile => (string)GetValue(SelectedFileProperty);
+            public static readonly DependencyProperty ChildProperty =
+                DependencyProperty.Register(nameof(Child), typeof(Picker), typeof(Picker));
+            public Picker Child => (Picker)GetValue(ChildProperty);
+            private static readonly DependencyPropertyKey LockedKey =
+                DependencyProperty.RegisterReadOnly(nameof(Locked), typeof(string), typeof(Picker), new PropertyMetadata(""));
+            public static readonly DependencyProperty LockedProperty = LockedKey.DependencyProperty;
+            public string Locked => (string)GetValue(LockedProperty);
+            public string ClrOnly => "";
+        }
+        public sealed class FinalPicker : Picker
+        {
+            private static readonly DependencyPropertyKey FinalLockedKey =
+                DependencyProperty.RegisterReadOnly(nameof(FinalLocked), typeof(string), typeof(FinalPicker), new PropertyMetadata(""));
+            public static readonly DependencyProperty FinalLockedProperty = FinalLockedKey.DependencyProperty;
+            public string FinalLocked => (string)GetValue(FinalLockedProperty);
+            public static readonly DependencyProperty AlternateField =
+                DependencyProperty.Register(nameof(Locked), typeof(string), typeof(FinalPicker));
+        }
+        public sealed class OpaquePicker : DependencyObject
+        {
+            public static readonly DependencyProperty ValueProperty = RegisterValue();
+            private static DependencyProperty RegisterValue() => DependencyProperty.Register("Value", typeof(string), typeof(OpaquePicker));
+            public string Value => (string)GetValue(ValueProperty);
+        }
+        """;
+
+    [Theory]
+    [InlineData("SelectedFile", "Default")]
+    [InlineData("SelectedFile", "TwoWay")]
+    [InlineData("SelectedFile", "OneWayToSource")]
+    [InlineData("Child.SelectedFile", "OneWay")]
+    [InlineData("Locked", "OneWay")]
+    public void Ambient_dependency_properties_use_a_named_WPF_path(string path, string mode)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""<TextBox Text="{wx:Bind {{path}}, Mode={{mode}}, FallbackValue=initial}" />""",
+            dataType: "local:Picker", extraSource: DependencySources);
+        fixture.AssertSuccess(1);
+        Assert.Contains("PropertyPath(\"" + path + "\", (object[])null)", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("WritableProperty<", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("RelativeSource =", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("local:Picker", "Locked", "TwoWay")]
+    [InlineData("local:FinalPicker", "Locked", "Default")]
+    [InlineData("local:FinalPicker", "Locked", "OneWayToSource")]
+    [InlineData("TextBox", "Text", "TwoWay")]
+    public void Ambient_dependency_property_writes_use_runtime_registration_when_writability_is_unknown(
+        string type, string path, string mode)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""<TextBox Text="{wx:Bind {{path}}, Mode={{mode}}}" />""",
+            dataType: type, extraSource: DependencySources);
+        fixture.AssertSuccess(1);
+    }
+
+    [Theory]
+    [InlineData("Picker", "ClrOnly", "OneWay", "registered dependency property")]
+    [InlineData("Picker", "Child.ClrOnly", "OneWay", "registered dependency property")]
+    [InlineData("OpaquePicker", "Value", "OneWay", "registered dependency property")]
+    [InlineData("Picker", "SelectedFiel", "OneWay", "SelectedFiel")]
+    [InlineData("FinalPicker", "FinalLocked", "TwoWay", "read-only WPF dependency property")]
+    [InlineData("FinalPicker", "FinalLocked", "Default", "read-only WPF dependency property")]
+    public void Ambient_dependency_properties_require_a_checked_registration_and_writable_endpoint(
+        string type, string path, string mode, string reason)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""<TextBox Text="{wx:Bind {{path}}, Mode={{mode}}}" />""",
+            dataType: "local:" + type, extraSource: DependencySources);
+        fixture.AssertFailure("TX0215");
+        var error = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+        Assert.Equal(2, error.Line);
+        Assert.Equal(10, error.Column);
+    }
+
     private const string Models = """
         namespace NativePrepareFixture
         {

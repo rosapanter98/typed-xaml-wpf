@@ -259,6 +259,11 @@ internal static class WpfCompiledBinding
         var hasIndexers = path.IndexOf('[') >= 0;
         var startsWithIndexer = hasIndexers && path[0] == '[';
         var dataType = context.DataType;
+        var ambientDependencyPath = !explicitSource && !hasIndexers && requiresDependencyPropertyTarget &&
+            context.NativeBindingArguments is not null && dataType is not null &&
+            IsAmbientDependencyObject(dataType, context.Compilation);
+        var nativeSourcePath = explicitSource || ambientDependencyPath;
+        if (ambientDependencyPath) requiresNotifications = false;
         if (context.Compilation.Language != LanguageNames.CSharp ||
             !context.Document.IsClassBacked && context.NativeTemplateFactoryOwner is null)
             failure ??= "This prototype requires a C# class-backed generated view.";
@@ -266,7 +271,7 @@ internal static class WpfCompiledBinding
             failure ??= "This deferred resource, style or column target requires native Binding.";
         else if (dataType is null)
             failure ??= "This scope requires an explicit, resolvable x:DataType; use Binding for dynamic contexts.";
-        else if (!startsWithIndexer && !IsReadSource(dataType, requiresNotifications, explicitSource))
+        else if (!startsWithIndexer && !IsReadSource(dataType, requiresNotifications, nativeSourcePath))
             failure ??= explicitSource
                 ? "The selected WPF source must have a statically resolvable CLR type; use Binding for dynamic sources."
                 : "x:DataType must be an ordinary reference-type " +
@@ -445,7 +450,7 @@ internal static class WpfCompiledBinding
         var allowReadOnlyValues = explicitSource && mode is ("OneWay" or "OneTime" or "Default");
         (int SegmentIndex, string Name)? missingMember = null;
         Compilation pathCompilation = context.Compilation;
-        if (failure is null && !TryResolvePath(memberNames, indexedAccess, context, requiresNotifications, explicitSource,
+        if (failure is null && !TryResolvePath(memberNames, indexedAccess, context, requiresNotifications, nativeSourcePath, ambientDependencyPath,
                 mode, allowReadOnlyValues, out steps, out sourceRegistration, out var pathError, out var suggestion,
                 out missingMember, out pathCompilation))
         {
@@ -457,11 +462,11 @@ internal static class WpfCompiledBinding
             {
                 var repairedPath = (string[])memberNames.Clone();
                 repairedPath[fix.SegmentIndex] = fix.NewMember[0] == '@' ? fix.NewMember.Substring(1) : fix.NewMember;
-                if (TryResolvePath(repairedPath, null, context, requiresNotifications, explicitSource, mode,
+                if (TryResolvePath(repairedPath, null, context, requiresNotifications, nativeSourcePath, ambientDependencyPath, mode,
                         allowReadOnlyValues, out var repairedSteps, out var repairedSourceRegistration, out _, out _, out _,
                         out var repairedCompilation) &&
                     (!RequiresWriter(repairedSteps, repairedCompilation) || GetWriteFailure(context, repairedSteps[repairedSteps.Count - 1],
-                        string.Join(".", repairedPath), mode, repairedSourceRegistration, explicitSource) is null))
+                        string.Join(".", repairedPath), mode, repairedSourceRegistration, explicitSource, ambientDependencyPath) is null))
                 {
                     corrections.Add(new WpfNativePathCorrection(assignment.Line, assignment.Column, assignment.Value,
                         fix.SegmentIndex, fix.OldMember, fix.NewMember, fix.IsPrefixCompletion));
@@ -472,7 +477,7 @@ internal static class WpfCompiledBinding
         var requiresWriter = failure is null && RequiresWriter(steps, pathCompilation);
         if (failure is null && canWriteSource && (!explicitSource || requiresWriter || steps[steps.Count - 1].IndexArgument is not null))
         {
-            var writeFailure = GetWriteFailure(context, steps[steps.Count - 1], path, mode, sourceRegistration, explicitSource);
+            var writeFailure = GetWriteFailure(context, steps[steps.Count - 1], path, mode, sourceRegistration, explicitSource, ambientDependencyPath);
             emitsWriter = writeFailure is null;
             // Preserve Mode=Default for emission. Only require a writer when the
             // authored mode or a known stock target establishes TwoWay behavior.
@@ -494,11 +499,11 @@ internal static class WpfCompiledBinding
         if (nativeArguments is not null)
             context.NativeBindingArguments![(assignment.Line, assignment.Column)] = nativeArguments
                 .OrderBy(argument => argument.Position).Select(argument => (argument.Name, argument.Value)).ToImmutableArray();
-        var emitsDescriptorWriter = emitsWriter && (!explicitSource || steps[steps.Count - 1].IndexArgument is not null);
+        var emitsDescriptorWriter = emitsWriter && (!nativeSourcePath || steps[steps.Count - 1].IndexArgument is not null);
         if (emitsDescriptorWriter) bindingKind = TwoWayBindingKind;
         sortPath = string.Join(".", memberNames);
         if (stockOptions is not null &&
-            (explicitSource || (mode != "Default" || emitsWriter) && steps.All(HasStockPropertyIdentity)))
+            (nativeSourcePath || (mode != "Default" || emitsWriter) && steps.All(HasStockPropertyIdentity)))
         {
             context.NativeStockBindings![(assignment.Line, assignment.Column)] =
                 "{Binding Path=" + sortPath + ", Mode=" + mode +
@@ -529,7 +534,7 @@ internal static class WpfCompiledBinding
                 AddPathParameter(PropertyDescriptorEmitter.EmitAccessor(step.Receiver, step.ValueType, accessorName, "__source => " + access,
                     writable ? access + " = __value" : null, location, shared: context.SharedDescriptors));
             }
-            else if (explicitSource)
+            else if (nativeSourcePath)
                 pathParts.Add(step.Property!.Name);
             else
                 AddPathParameter(EmitObservedProperty((INamedTypeSymbol)step.Receiver, step.Property!, writable, location, context));
@@ -542,17 +547,21 @@ internal static class WpfCompiledBinding
         return true;
 
         bool RequiresWriter(List<PathStep> resolvedSteps, Compilation resolvedCompilation)
-            // An explicit non-indexed source keeps WPF's runtime name lookup. A
-            // derived receiver may supply a writable member in place of the CLR leaf.
-            => writesSource || defaultWritesSource && (!explicitSource ||
+        {
+            // A native name path can resolve a different registration on a derived runtime receiver.
+            if (ambientDependencyPath)
+                return (writesSource || defaultWritesSource) && HasStableExplicitSourcePath(resolvedSteps, resolvedCompilation, exactRoot: false);
+            return writesSource || defaultWritesSource && (!explicitSource ||
                 resolvedSteps[resolvedSteps.Count - 1].IndexArgument is not null ||
                 HasStableExplicitSourcePath(resolvedSteps, resolvedCompilation, exactNamedSource,
                     allowValueReceivers: true, allowStringLength: true));
+        }
 
         bool CanCaptureValueType()
         {
             var names = markup.NamedArguments.Keys;
-            if (!explicitSource) return names.All(name => name is "Path" or "Mode");
+            if (!explicitSource) return names.All(name => name is "Path" or "Mode") &&
+                (!ambientDependencyPath || HasStableExplicitSourcePath(steps, pathCompilation, exactRoot: false));
             if (hasIndexers || mode is not ("Default" or "OneWay" or "OneTime")) return false;
             if (targetProperty == "ItemsSource")
             {
@@ -740,8 +749,17 @@ internal static class WpfCompiledBinding
 
     private static string? GetWriteFailure(BindingContext context,
         PathStep destination, string path, string mode,
-        WpfDependencyPropertyRegistration? sourceRegistration, bool explicitSource)
+        WpfDependencyPropertyRegistration? sourceRegistration, bool explicitSource, bool ambientDependencyPath)
     {
+        if (ambientDependencyPath)
+        {
+            // Stock WPF writes the DP without calling its CLR setter. A field on a base class
+            // does not rule out a nearer registration under a different field name.
+            if (sourceRegistration is { IsReadOnly: true } &&
+                sourceRegistration.OwnerTypes.Any(owner => SymbolEqualityComparer.Default.Equals(owner, destination.Receiver)))
+                return "Path '" + path + "' ends at a read-only WPF dependency property for Mode=" + mode + ".";
+            return null;
+        }
         // A stock WPF path can resolve a dependency property by its registered
         // name and write it without using its CLR wrapper. A missing conventionally
         // named field does not establish that WPF will use the CLR setter.
@@ -786,7 +804,7 @@ internal static class WpfCompiledBinding
         return true;
     }
 
-    private static bool TryResolvePath(string[] names, string? indexedAccess, BindingContext context, bool requiresNotifications, bool explicitSource,
+    private static bool TryResolvePath(string[] names, string? indexedAccess, BindingContext context, bool requiresNotifications, bool nativeSourcePath, bool ambientDependencyPath,
         string mode, bool allowReadOnlyValues,
         out List<PathStep> steps,
         out WpfDependencyPropertyRegistration? sourceRegistration, out string? error, out MissingPropertySuggestion? suggestion,
@@ -829,7 +847,7 @@ internal static class WpfCompiledBinding
                 if (indexedAccess is null && missing.Name.Span == diagnostic.Location.SourceSpan)
                     missingMember = (segmentIndex, missing.Name.Identifier.ValueText);
                 suggestion = SuggestMissingProperty(validation, missing.Name, missing.Access, segmentIndex, mode,
-                    requiresNotifications, explicitSource, allowReadOnlyValues, context.NativePathCorrections is not null);
+                    requiresNotifications, nativeSourcePath, allowReadOnlyValues, context.NativePathCorrections is not null);
                 if (suggestion is { IsPrefixCompletion: false } fix) error += " Did you mean '" + fix.NewMember + "'?";
             }
             return false;
@@ -862,9 +880,9 @@ internal static class WpfCompiledBinding
             }
             var member = (MemberAccessExpressionSyntax)step;
             var receiverType = model.GetTypeInfo(member.Expression).Type as INamedTypeSymbol;
-            if (receiverType is null || !IsReadSource(receiverType, requiresNotifications, explicitSource, allowReadOnlyValues))
+            if (receiverType is null || !IsReadSource(receiverType, requiresNotifications, nativeSourcePath, allowReadOnlyValues))
             {
-                error = explicitSource
+                error = nativeSourcePath
                     ? "Receiver of '" + member.Name + "' cannot be resolved by a statically checked WPF path; use Binding for this source."
                     : "Receiver of '" + member.Name + "' must be an ordinary reference-type " +
                       (requiresNotifications ? "INotifyPropertyChanged " : "") + "source; use Binding for providers, collections or value receivers.";
@@ -873,8 +891,9 @@ internal static class WpfCompiledBinding
             if (model.GetSymbolInfo(member).Symbol is not IPropertySymbol property ||
                 !IsSupportedPathProperty(property, allowSetterOnlyLeaf && ReferenceEquals(member, leaf)))
             { error = "'" + member.Name + "' must be a public readable instance property on '" + receiverType.ToDisplayString() + "'."; return false; }
-            if (explicitSource &&
-                WpfExplicitBindingSource.FindDependencyProperty(receiverType, property, validation.Compilation, out var registration) is { } field)
+            WpfDependencyPropertyRegistration? registration = null;
+            if (nativeSourcePath &&
+                WpfExplicitBindingSource.FindDependencyProperty(receiverType, property, validation.Compilation, out registration) is { } field)
             {
                 if (!SymbolEqualityComparer.Default.Equals(field.ContainingType, property.ContainingType) ||
                     registration is not null && !SymbolEqualityComparer.Default.Equals(registration.ValueType, property.Type))
@@ -883,6 +902,12 @@ internal static class WpfCompiledBinding
                     return false;
                 }
                 if (ReferenceEquals(member, leaf)) sourceRegistration = registration;
+            }
+            if (ambientDependencyPath && (registration is null || !IsAmbientDependencyObject(receiverType, validation.Compilation) ||
+                !WpfExplicitBindingSource.HasProvenDependencyValueType(receiverType, property, validation.Compilation)))
+            {
+                error = "'" + property.Name + "' must be a proven registered dependency property on the ambient source; use Binding for runtime lookup.";
+                return false;
             }
             // Receiver type, rather than declaring owner, retains x:DataType guards,
             // inherited/hidden member identity and explicit interface dispatch.
@@ -975,6 +1000,11 @@ internal static class WpfCompiledBinding
 
         static bool SameCharacter(char left, char right) => char.ToUpperInvariant(left) == char.ToUpperInvariant(right);
     }
+
+    private static bool IsAmbientDependencyObject(INamedTypeSymbol type, Compilation compilation) =>
+        WpfKnownTypeResolver.TryResolve("System.Windows", "DependencyObject", compilation, out var dependencyObject) &&
+        dependencyObject is not null && TypeMemberFinder.IsSameOrDerivedFrom(type, dependencyObject) &&
+        !type.AllInterfaces.Any(candidate => candidate.SpecialType == SpecialType.System_Collections_IEnumerable);
 
     internal static bool IsReadSource(INamedTypeSymbol type, bool requiresNotifications, bool explicitSource,
         bool allowReadOnlyValues = false)

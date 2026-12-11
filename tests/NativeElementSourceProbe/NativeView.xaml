@@ -46,6 +46,9 @@
                 </Style>
             </FrameworkElement.Style>
         </local:ShadowStyleTextBlock>
+        <Border x:Name="PickerHost" DataContext="{x:Null}" x:DataType="local:FileSelection">
+            <TextBox x:Name="FileEditor" Text="{wx:Bind Child.SelectedFile, UpdateSourceTrigger=PropertyChanged}" />
+        </Border>
         <TextBox x:Name="Editor" />
     </Grid>
 </UserControl>

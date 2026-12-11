@@ -80,6 +80,9 @@
                 </Style>
             </FrameworkElement.Style>
         </local:ShadowStyleTextBlock>
+        <Border x:Name="PickerHost" DataContext="{x:Null}">
+            <TextBox x:Name="FileEditor" Text="{Binding Child.SelectedFile, UpdateSourceTrigger=PropertyChanged}" />
+        </Border>
         <TextBox x:Name="Editor" />
     </Grid>
 </UserControl>

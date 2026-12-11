@@ -12,5 +12,8 @@
         <TextBox Text="{Binding Name, Mode=TwoWay}" />
         <TextBlock Text="{Binding Path=Tag, RelativeSource={RelativeSource Self}}" />
         <TextBox Text="{Binding ReadOnlyName}" />
+        <TextBlock Text=" {Binding Path=Name, Mode=OneWay}" />
+        <TextBlock Text="&#x20;{Binding Path=Name, Mode=OneWay}" />
+        <TextBlock Text=" {Binding Path=Missing, Mode=OneWay}" />
     </StackPanel>
 </UserControl>

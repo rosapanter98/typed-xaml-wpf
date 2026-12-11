@@ -10,6 +10,20 @@ namespace Wxsg.Native.Tests;
 
 public sealed class WpfBindingMigrationQuickFixTests
 {
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("&#x20;")]
+    public void Keeps_text_with_whitespace_before_a_binding_literal(string leadingSpace)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <TextBlock Text="{{leadingSpace}}{Binding Path=Name, Mode=OneWay}" />
+            """);
+        var selection = new TextSpan(fixture.Input.Text.IndexOf("Path=Name", StringComparison.Ordinal), 0);
+
+        Assert.Null(WpfBindingMigrationService.FindQuickFix(fixture.Input, fixture.Compilation, selection,
+            fixture.Options, TestContext.Current.CancellationToken));
+    }
+
     [Fact]
     public void Finds_only_the_exact_multiline_binding_attribute_and_preserves_unrelated_text()
     {

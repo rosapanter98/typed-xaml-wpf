@@ -409,7 +409,9 @@ internal static partial class WpfBindingPathValidator
         BindingContext context, ImmutableArray<WpfBindingMigrationFinding>.Builder findings,
         WpfBindingMigrationEdits? migrationEdits, DesignTypeHint? designHint)
     {
-        if (!MarkupParser.TryParseMarkupExtension(assignment.Value, out var markup) ||
+        // Stock WPF treats an attribute with leading whitespace before the brace as literal text.
+        if (!assignment.Value.StartsWith("{", StringComparison.Ordinal) ||
+            !MarkupParser.TryParseMarkupExtension(assignment.Value, out var markup) ||
             WpfMarkupExtensionSemantics.Classify(markup.Name, context) != XamlMarkupExtensionKind.Binding) return;
 
         var path = markup.PositionalArguments.IsEmpty ? "" : markup.PositionalArguments[0];
@@ -444,7 +446,7 @@ internal static partial class WpfBindingPathValidator
         var editableText = effectiveMode == "TwoWay" && designHint is null &&
             directProperty && assignment.PropertyName == "Text" && node.FactoryMethod is null &&
             node.XmlNamespace == WpfXmlNamespaces.Presentation &&
-            assignment.Value.StartsWith("{", StringComparison.Ordinal) && assignment.Value.EndsWith("}", StringComparison.Ordinal) &&
+            assignment.Value.EndsWith("}", StringComparison.Ordinal) &&
             WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "TextBox", context.Compilation, out var stockTextBox) &&
             stockTextBox is not null && SymbolEqualityComparer.Default.Equals(type, stockTextBox) &&
             markup.Arguments.All(argument => !argument.IsNamed || argument.Name is "Path" or "Mode" or "UpdateSourceTrigger") &&

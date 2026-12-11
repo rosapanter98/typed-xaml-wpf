@@ -107,7 +107,9 @@ The preview shows the binding replacements and any namespace or type
 declarations to add. Review each view's runtime `DataContext` when
 the source type comes from a design hint. The tool rewrites supported
 `TextBlock.Text` bindings to an explicit `OneWay` typed binding and carries the
-design type into `tx:Scope.DataType` where needed.
+design type into `tx:Scope.DataType` where needed. Text such as
+`" {Binding Path=Name, Mode=OneWay}"` has a leading space before the brace.
+WPF displays it literally. The development tool leaves it unchanged.
 
 In the development tool, an editable stock `TextBox` can also be converted.
 The view needs an authored runtime binding scope, such as

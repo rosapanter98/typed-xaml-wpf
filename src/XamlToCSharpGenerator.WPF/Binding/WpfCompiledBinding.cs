@@ -69,6 +69,13 @@ internal static class WpfCompiledBinding
             requiresDependencyPropertyTarget: true, allowTwoWay, out expression, out _, out bindingKind,
             captureValueType: captureValueType);
 
+    internal static void BindOwningView(MarkupExtensionInfo markup, XamlPropertyAssignment assignment,
+        INamedTypeSymbol targetOwner, string targetProperty, bool attached, INamedTypeSymbol targetObjectType,
+        BindingContext context, WpfNativeOwningViewBindings.Source source, out string expression, out string bindingKind) =>
+        BindCore(markup, assignment, targetOwner, targetProperty, attached, targetObjectType, context,
+            requiresDependencyPropertyTarget: true, allowTwoWay: true, out expression, out _, out bindingKind,
+            owningViewSource: source);
+
     internal static bool TryBindNativeColumn(XamlPropertyAssignment assignment, XamlObjectNode node,
         INamedTypeSymbol? columnType, BindingContext context, out string expression, out string sortPath, out string bindingKind)
     {
@@ -220,7 +227,8 @@ internal static class WpfCompiledBinding
         bool requiresDependencyPropertyTarget, bool allowTwoWay, out string expression, out string sortPath, out string bindingKind,
         ColumnUse columnUse = ColumnUse.None, ImmutableArray<XamlPropertyAssignment> objectAttributes = default,
         Action<BoundValueType>? captureValueType = null, bool allowDeferredPathCorrection = false,
-        ITypeSymbol? deferredLiteralTarget = null, bool defaultChildWritesSource = false)
+        ITypeSymbol? deferredLiteralTarget = null, bool defaultChildWritesSource = false,
+        WpfNativeOwningViewBindings.Source? owningViewSource = null)
     {
         var objectForm = !objectAttributes.IsDefault;
         sortPath = string.Empty;
@@ -256,6 +264,11 @@ internal static class WpfCompiledBinding
         };
         var explicitSource = WpfExplicitBindingSource.TryResolve(markup, targetObjectType, context,
             requiresDependencyPropertyTarget, out var sourceType, out var sourceOption, out var sourceError, out var exactNamedSource);
+        if (owningViewSource is { } lexicalSource)
+        {
+            explicitSource = true;
+            sourceType = lexicalSource.Receiver;
+        }
         if (explicitSource)
         {
             failure ??= sourceError;
@@ -329,7 +342,7 @@ internal static class WpfCompiledBinding
         var options = new List<string>();
         if (sourceOption is not null) options.Add(sourceOption);
         var stockOptions = context.NativeStockBindings is not null && requiresDependencyPropertyTarget && !objectForm &&
-            !hasIndexers && !hasBindBack
+            !hasIndexers && !hasBindBack && owningViewSource is null
             ? new List<string>()
             : null;
         if (stockOptions is not null && explicitSource)
@@ -499,7 +512,9 @@ internal static class WpfCompiledBinding
             (memberNames.Length == 1 || TryResolvePath(memberNames.Take(memberNames.Length - 1).ToArray(), null,
                 context, requiresNotifications, false, false, "OneWay", false, out _, out _, out _, out _, out _, out _))
             ? query : null;
-        if (failure is null && !TryResolvePath(memberNames, indexedAccess, context, requiresNotifications, nativeSourcePath, ambientDependencyPath,
+        if (failure is null && owningViewSource is { } exactSource)
+            steps.Add(new PathStep(exactSource.Receiver, exactSource.Property.Type, exactSource.Property, null));
+        else if (failure is null && !TryResolvePath(memberNames, indexedAccess, context, requiresNotifications, nativeSourcePath, ambientDependencyPath,
                 mode, allowReadOnlyValues, out steps, out sourceRegistration, out var pathError, out var suggestion,
                 out missingMember, out pathCompilation, memberQuery, defaultWritesSource))
         {
@@ -524,7 +539,12 @@ internal static class WpfCompiledBinding
         }
         var emitsWriter = false;
         var requiresWriter = failure is null && RequiresWriter(steps, pathCompilation);
-        if (failure is null && canWriteSource && (!explicitSource || requiresWriter || steps[steps.Count - 1].IndexArgument is not null))
+        if (owningViewSource is { } owningView)
+        {
+            if (requiresWriter && !owningView.IsWritable)
+                failure = "Path '" + path + "' is a read-only WPF dependency property for Mode=" + mode + ".";
+        }
+        else if (failure is null && canWriteSource && (!explicitSource || requiresWriter || steps[steps.Count - 1].IndexArgument is not null))
         {
             var writeFailure = GetWriteFailure(context, steps[steps.Count - 1], path, mode, sourceRegistration, explicitSource, ambientDependencyPath);
             emitsWriter = writeFailure is null;
@@ -597,6 +617,8 @@ internal static class WpfCompiledBinding
                 AddPathParameter(PropertyDescriptorEmitter.EmitAccessor(step.Receiver, step.ValueType, accessorName, "__source => " + access,
                     writable ? access + " = __value" : null, location, shared: context.SharedDescriptors));
             }
+            else if (owningViewSource is { Field: var sourceField })
+                AddPathParameter(sourceField.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ".@" + sourceField.Name);
             else if (nativeSourcePath)
                 pathParts.Add(step.Property!.Name);
             else
@@ -630,6 +652,7 @@ internal static class WpfCompiledBinding
 
         bool RequiresWriter(List<PathStep> resolvedSteps, Compilation resolvedCompilation)
         {
+            if (owningViewSource is not null) return writesSource || defaultWritesSource;
             // A native name path can resolve a different registration on a derived runtime receiver.
             if (ambientDependencyPath)
                 return (writesSource || defaultWritesSource) && HasStableExplicitSourcePath(resolvedSteps, resolvedCompilation, exactRoot: false);
@@ -642,6 +665,7 @@ internal static class WpfCompiledBinding
         bool CanCaptureValueType()
         {
             var names = markup.NamedArguments.Keys;
+            if (owningViewSource is not null) return names.All(IsTypePreservingPathOption);
             if (!explicitSource) return names.All(IsTypePreservingPathOption) &&
                 (!ambientDependencyPath || HasStableExplicitSourcePath(steps, pathCompilation, exactRoot: false));
             if (hasIndexers || mode is not ("Default" or "OneWay" or "OneTime")) return false;

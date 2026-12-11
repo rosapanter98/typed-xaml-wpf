@@ -9,10 +9,13 @@
     <BooleanToVisibilityConverter x:Key="BooleanVisibility" />
     <local:RoadmapDistanceConverter x:Key="Distance" />
   </UserControl.Resources>
-  <StackPanel>
+  <StackPanel x:Name="RoadmapPanel">
     <TextBlock x:Name="Snapshot" Text="{tx:Bind Name}" />
     <TextBlock x:Name="Live" Text="{tx:Bind Name, Mode=OneWay}" />
     <TextBlock x:Name="StockLive" Text="{Binding Name}" />
+    <TextBox x:Name="OwnedCaption"
+             Text="{tx:Control Caption, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+    <TextBox x:Name="StockCaption" />
     <Button x:Name="RecordName" Click="{tx:Call Record(Name), When='CanRun'}" />
     <Border x:Name="TypedVisibility" Visibility="{tx:Bind CanRun, Mode=OneWay}" />
     <Border x:Name="StockVisibility" Visibility="{Binding CanRun, Converter={StaticResource BooleanVisibility}}" />

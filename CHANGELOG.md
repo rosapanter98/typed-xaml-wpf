@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native `tx:Control` binds a child to a checked dependency property on its
+  owning `UserControl` while preserving the inherited data context.
+
 - Native `tx:ContentControl.Load` creates an inline template when its Boolean
   binding becomes true and clears it when the condition becomes false.
 

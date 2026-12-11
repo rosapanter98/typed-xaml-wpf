@@ -10,7 +10,16 @@ namespace Wxsg.NativePackageSmoke;
 
 public partial class RoadmapView : UserControl
 {
+    public static readonly DependencyProperty CaptionProperty =
+        DependencyProperty.Register(nameof(Caption), typeof(string), typeof(RoadmapView), new PropertyMetadata(""));
+
     public RoadmapView() => InitializeComponent();
+
+    public string Caption
+    {
+        get => (string)GetValue(CaptionProperty);
+        set => SetValue(CaptionProperty, value);
+    }
 }
 
 internal static partial class Program
@@ -94,6 +103,71 @@ internal static partial class Program
         Require(freshDetails is { Text: "replacement" } && !ReferenceEquals(details, freshDetails) &&
                 RoadmapDetailsText.Constructions == initialDetailsCount + 2,
             "Reloading must create a fresh subtree with the replacement data context.");
+
+        VerifyOwningControl();
+
+        void VerifyOwningControl()
+        {
+            var nested = new RoadmapView { Caption = "nested caption" };
+            view.Caption = "outer caption";
+            SetStockCaptionBinding(view);
+            SetStockCaptionBinding(nested);
+            Pump();
+            Require(view.Name.Length == 0 && nested.Name.Length == 0 &&
+                    view.OwnedCaption.Text == "outer caption" && view.StockCaption.Text == view.OwnedCaption.Text &&
+                    nested.OwnedCaption.Text == "nested caption" && nested.StockCaption.Text == nested.OwnedCaption.Text,
+                "Each unnamed view must bind to its own caption as an explicit stock source would.");
+
+            view.RoadmapPanel.Children.Add(nested);
+            Pump();
+            Require(ReferenceEquals(nested.DataContext, replacement) && nested.Live.Text == "replacement",
+                "An owning-view binding must leave the nested view's inherited data context available.");
+
+            var nestedModel = new RoadmapSmokeModel { Name = "nested model" };
+            nested.DataContext = nestedModel;
+            nested.Caption = "updated nested caption";
+            view.Caption = "updated outer caption";
+            Pump();
+            Require(nested.Live.Text == "nested model" && view.Live.Text == "replacement" &&
+                    view.OwnedCaption.Text == "updated outer caption" && view.StockCaption.Text == view.OwnedCaption.Text &&
+                    nested.OwnedCaption.Text == "updated nested caption" && nested.StockCaption.Text == nested.OwnedCaption.Text,
+                "Caption updates and data context bindings must remain independent for both view instances.");
+
+            foreach (var editor in new[] { view.OwnedCaption, view.StockCaption })
+            {
+                view.RoadmapPanel.Children.Remove(editor);
+                nested.RoadmapPanel.Children.Add(editor);
+            }
+
+            Pump();
+            Require(ReferenceEquals(view.OwnedCaption.DataContext, nestedModel) &&
+                    view.OwnedCaption.Text == "updated outer caption" && view.StockCaption.Text == view.OwnedCaption.Text,
+                "Moving a child below a same-class view must keep its authored owner and inherit the new data context.");
+
+            view.OwnedCaption.SetCurrentValue(TextBox.TextProperty, "edited outer caption");
+            nested.OwnedCaption.SetCurrentValue(TextBox.TextProperty, "edited nested caption");
+            Pump();
+            Require(view.Caption == "edited outer caption" && view.StockCaption.Text == view.Caption &&
+                    nested.Caption == "edited nested caption" && nested.StockCaption.Text == nested.Caption,
+                "Both typed edits must write to their original owning view and update the stock bindings.");
+
+            nested.StockCaption.SetCurrentValue(TextBox.TextProperty, "stock edit");
+            Pump();
+            Require(nested.Caption == "stock edit" && nested.OwnedCaption.Text == "stock edit" &&
+                    view.Caption == "edited outer caption" && PresentationSource.FromVisual(nested) is null &&
+                    !nested.IsKeyboardFocusWithin,
+                "A stock edit must refresh the matching typed editor while both controls stay detached.");
+        }
+
+        static void SetStockCaptionBinding(RoadmapView owner)
+        {
+            owner.StockCaption.SetBinding(TextBox.TextProperty, new Binding(nameof(RoadmapView.Caption))
+            {
+                Source = owner,
+                Mode = BindingMode.TwoWay,
+                UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
+            });
+        }
 
         RoadmapDetailsText? RealizeDetails()
         {

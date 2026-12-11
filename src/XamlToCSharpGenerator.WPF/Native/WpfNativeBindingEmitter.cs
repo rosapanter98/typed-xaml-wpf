@@ -26,6 +26,8 @@ internal static class WpfNativeBindingEmitter
     internal static string ExtensionTypeName(string name, string baseType)
         => name + (baseType == MultiBindingType ? "MultiExtension" : "Extension");
 
+    internal static string OwningViewSourceExtensionTypeName(string name) => name + "OwningViewSourceExtension";
+
     // Native XAML applies the compiler's binding initialization to the object created by BAML.
     internal static bool TryLower(string valueExpression, CSharpParseOptions? parseOptions, string? sharedSupportOwner,
         out MarkupBinding binding)
@@ -115,7 +117,8 @@ internal static class WpfNativeBindingEmitter
         ImmutableArray<MarkupBinding> markupBindings,
         WpfNativeBindingSupport support,
         string? factoryOwnerName = null,
-        bool includeLocalSupport = true)
+        bool includeLocalSupport = true,
+        bool includeOwningViewSource = false)
     {
         if (bindings.IsDefaultOrEmpty)
         {
@@ -232,6 +235,19 @@ internal static class WpfNativeBindingEmitter
             builder.AppendLine(memberIndent + "}");
             builder.AppendLine(indent + "}");
             builder.AppendLine();
+        }
+        if (includeOwningViewSource)
+        {
+            builder.AppendLine(indent + "public sealed class " + OwningViewSourceExtensionTypeName(extensionTypeName) +
+                " : global::System.Windows.Markup.MarkupExtension");
+            builder.AppendLine(indent + "{");
+            builder.AppendLine(memberIndent + "public override object ProvideValue(global::System.IServiceProvider serviceProvider)");
+            builder.AppendLine(memberIndent + "{");
+            builder.AppendLine(memberIndent + "    var provider = serviceProvider?.GetService(typeof(global::System.Xaml.IRootObjectProvider)) as global::System.Xaml.IRootObjectProvider;");
+            builder.AppendLine(memberIndent + "    return provider?.RootObject as " + ownerTypeName +
+                " ?? throw new global::System.InvalidOperationException(\"Typed XAML could not resolve the lexical owning view.\");");
+            builder.AppendLine(memberIndent + "}");
+            builder.AppendLine(indent + "}");
         }
         if (hasNamespace)
         {

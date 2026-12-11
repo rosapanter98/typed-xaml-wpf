@@ -1100,6 +1100,37 @@ Self` or `RelativeSource TemplatedParent`. Use the second form inside a
 control template. The shorthand accepts regular binding options such as
 `Mode`, converters, and fallback values. Each form supplies its own source.
 
+### Bind a child to its owning UserControl
+
+Use `tx:Control` when a child reads a dependency property exposed by the
+`UserControl` that declares the child.
+
+~~~xml
+<UserControl x:Class="CheckoutDemo.Views.CheckoutCard"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tx="urn:typed-xaml">
+    <StackPanel>
+        <TextBox Text="{tx:Control Caption, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock Text="{Binding Status}" />
+    </StackPanel>
+</UserControl>
+~~~
+
+The compiler checks the `Caption` dependency property on `CheckoutCard`.
+WPF reads and updates that particular control instance, even when cards of
+the same class are nested. The ordinary `Status` binding still reads the
+inherited data context. The owning control needs only its `x:Class` to
+identify the source.
+
+Use `tx:Control` on a child dependency property in the view's own
+namescope. WPF's target metadata supplies the default binding direction
+unless the view sets `tx:Scope.DefaultBindMode`. Set `Mode=OneWay` when
+displaying a read-only owner property in an editable child control.
+
+Inside a control template, use `tx:TemplatedParent` to select the control
+that the template is applied to.
+
 ### Check ordinary bindings that read from another control
 
 With `TypedXamlValidateBindings` enabled, Native can check the first member

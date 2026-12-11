@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Compiled bindings report `TX0402` with the authored XAML location when a
+  getter throws `FormatException`. WPF continues to apply its normal
+  fallback and retry behavior.
+
 - Native checks literal replacements on typed `PriorityBinding` and
   `MultiBinding` children when the collection targets a known WPF dependency
   property directly. The XAML editor validates object-form bindings and

@@ -108,6 +108,7 @@ internal static partial class WpfBindingPathValidator
         INamedTypeSymbol? elementTarget, Lazy<PageNames>? pageNames, INamedTypeSymbol? itemsSourceType)
     {
         var value = assignment.Value;
+        if (!WpfMarkupExtensionSemantics.IsMarkupAttribute(value)) return;
         var mayHaveAnnotation = pageNames is not null && value.IndexOf(":DataType", StringComparison.Ordinal) >= 0;
         var mayHaveElementSource = elementTarget is not null && !assignment.IsAttached && assignment.XmlNamespace.Length == 0 &&
             assignment.Condition is null && (value.IndexOf("RelativeSource", StringComparison.Ordinal) >= 0 ||

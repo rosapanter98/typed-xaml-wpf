@@ -14,6 +14,10 @@ internal static class WpfMarkupExtensionSemantics
 {
     private static readonly ConditionalWeakTable<Compilation, SelectionCache> Selections = new();
 
+    // Stock WPF decides whether an XML attribute is markup before trimming whitespace.
+    internal static bool IsMarkupAttribute(string value) =>
+        value.StartsWith("{", StringComparison.Ordinal) && !value.StartsWith("{}", StringComparison.Ordinal);
+
     internal readonly struct Resolution
     {
         internal Resolution(INamedTypeSymbol? type, string? error = null) { Type = type; Error = error; }

@@ -409,8 +409,7 @@ internal static partial class WpfBindingPathValidator
         BindingContext context, ImmutableArray<WpfBindingMigrationFinding>.Builder findings,
         WpfBindingMigrationEdits? migrationEdits, DesignTypeHint? designHint)
     {
-        // Stock WPF treats an attribute with leading whitespace before the brace as literal text.
-        if (!assignment.Value.StartsWith("{", StringComparison.Ordinal) ||
+        if (!WpfMarkupExtensionSemantics.IsMarkupAttribute(assignment.Value) ||
             !MarkupParser.TryParseMarkupExtension(assignment.Value, out var markup) ||
             WpfMarkupExtensionSemantics.Classify(markup.Name, context) != XamlMarkupExtensionKind.Binding) return;
 

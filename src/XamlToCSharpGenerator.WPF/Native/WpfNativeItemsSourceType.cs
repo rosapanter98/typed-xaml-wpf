@@ -114,9 +114,11 @@ internal static class WpfNativeItemsSourceType
     private static string? ReadAttributePath(XamlPropertyAssignment assignment, BindingContext context, out bool usesStockLookup)
     {
         usesStockLookup = true;
-        if (assignment.Condition is not null || !Parser.TryParseMarkupExtension(assignment.Value, out var markup)) return null;
+        if (assignment.Condition is not null ||
+            !Parser.TryParseMarkupExtension(assignment.Value, out var markup)) return null;
         usesStockLookup = WpfMarkupExtensionSemantics.Classify(markup.Name, context) == XamlMarkupExtensionKind.Binding;
-        if (!usesStockLookup && !WpfCompiledBinding.IsDirectMarker(assignment.Value, context)) return null;
+        if (usesStockLookup ? !WpfMarkupExtensionSemantics.IsMarkupAttribute(assignment.Value) :
+            !WpfCompiledBinding.IsDirectMarker(assignment.Value, context)) return null;
 
         string? path = null;
         var sawMode = false;

@@ -529,6 +529,7 @@ public sealed class NativeItemsSourceInferenceTests
     }
 
     [Theory]
+    [InlineData(" {Binding Rows}")]
     [InlineData("{Binding MixedRows}")]
     [InlineData("{Binding UntypedRows}")]
     [InlineData("{Binding ObjectRows}")]

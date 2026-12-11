@@ -12,6 +12,35 @@ public class NativeOrdinaryBindingAdviceTests
     private static readonly XNamespace Xaml = NativeTestSchema.Xaml;
 
     [Theory]
+    [InlineData(" ")]
+    [InlineData("&#x20;")]
+    public void Native_keeps_literal_binding_text_and_reports_only_the_authored_binding(string space)
+    {
+        const string ancestor = "{Binding DataContext.Name, RelativeSource={RelativeSource AncestorType=ListBox}, x:DataType=local:RowModel}";
+        var fixture = NativeTestSchema.Prepare($$$"""
+            <StackPanel>
+              <TextBlock Text="{{{space}}}{Binding LiteralMissing}" />
+              <TextBlock Text="{{{space}}}{{{ancestor}}}" />
+              <TextBlock Text="{{{space}}}{Binding Source={x:Type ui:SourceLabel}}" />
+              <TextBlock Text="&#123;Binding ActualMissing}" />
+            </StackPanel>
+            """, declarations: "xmlns:ui=\"urn:native-tests:controls\"");
+        fixture.AssertSuccess(0);
+        var texts = XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Presentation + "TextBlock")
+            .Select(element => (string?)element.Attribute("Text")).ToArray();
+        Assert.Equal(new[] { " {Binding LiteralMissing}", " " + ancestor, " {Binding Source={x:Type ui:SourceLabel}}", "{Binding ActualMissing}" }, texts);
+
+        var issue = Assert.Single(WpfSemanticBinder.ValidateNativeBindingPaths(fixture.ParseOriginal(), fixture.Compilation,
+            TestContext.Current.CancellationToken));
+        Assert.Equal("TX0210", issue.Id);
+        Assert.False(issue.IsError);
+        Assert.Contains("ActualMissing", issue.Message, StringComparison.Ordinal);
+        Assert.Equal(NativeTestSchema.FilePath, issue.FilePath);
+        Assert.Equal(6, issue.Line);
+        Assert.Equal(14, issue.Column);
+    }
+
+    [Theory]
     [InlineData("{wx:Self PlacementTarget.DataContext}", "{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}")]
     [InlineData("{alias:Self Path=PlacementTarget, Converter={StaticResource C}, ConverterParameter='a,b'}",
         "{Binding Path=PlacementTarget, Converter={StaticResource C}, ConverterParameter='a,b', RelativeSource={RelativeSource Self}}")]

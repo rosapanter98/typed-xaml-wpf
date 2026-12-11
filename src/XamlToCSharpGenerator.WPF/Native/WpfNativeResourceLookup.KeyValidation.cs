@@ -130,7 +130,8 @@ internal sealed partial class WpfNativeResourceLookup
             foreach (var entry in entries)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (entry.Condition is not null || entry.Key is not { } raw || ReadLiteralKey(raw) is not { } key)
+                if (entry.Condition is not null || entry.Key is not { } raw ||
+                    lookup.ReadStringKey(raw, entry, assemblyName).Text is not { } key)
                     continue;
 
                 var declaration = new KeyDeclaration(document, entry, assemblyName);

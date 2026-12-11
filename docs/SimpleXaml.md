@@ -741,16 +741,18 @@ Set this project property to enable the Native build audit.
 </PropertyGroup>
 ~~~
 
-`TX0231` points out literal string keys declared in different dictionaries in
+`TX0231` points out string keys declared in different dictionaries in
 the same merge. The warning gives both locations so you can check whether the
 override was intentional. WPF still gives priority to the primary dictionary
-and then the last matching merge. `TX0232` reports duplicate literal string
-keys declared in a single dictionary.
+and then the last matching merge. `TX0232` reports duplicate string keys in a
+single dictionary. In the development build, both checks recognize a key
+such as `x:Key="{x:Static local:ThemeKeys.Accent}"` when `Accent` is a public
+string constant on a public type in the project.
 
 The audit follows stock dictionaries and literal `Source` paths available to
 the build, including supported project-reference pack dictionaries. Each
-`Resources` scope is checked independently. Runtime dictionaries and keys
-supplied by markup extensions are resolved by WPF. [Resource diagnostics](Diagnostics.md#tx0231)
+`Resources` scope is checked independently. WPF resolves runtime dictionaries
+and keys supplied by static getters or custom markup extensions. [Resource diagnostics](Diagnostics.md#tx0231)
 
 ### Check a command parameter
 

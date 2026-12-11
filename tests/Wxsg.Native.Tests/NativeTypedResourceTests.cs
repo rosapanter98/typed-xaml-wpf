@@ -2011,10 +2011,60 @@ public sealed class NativeTypedResourceTests
         Assert.Empty(AuditKeys([app], [("External.Themes", colors)]));
     }
 
-    private static DiagnosticInfo[] AuditKeys(XamlFileInput[] context,
-        (string AssemblyName, XamlFileInput Input)[]? referenced = null)
+    [Theory]
+    [InlineData("Constant", "TX0232")]
+    [InlineData("Runtime", null)]
+    [InlineData("DifferentCase", null)]
+    public void Resource_key_audit_compares_proven_local_static_keys_with_literals(string member, string? expected)
     {
-        var schema = NativeTestSchema.Prepare("", dataType: null);
+        var dictionary = Dictionary("Colors.xaml", $$"""
+            <SolidColorBrush x:Key="Accent" />
+            <Color xmlns:keys="clr-namespace:NativePrepareFixture" x:Key="{x:Static keys:AuditKeys.{{member}}}" />
+            """);
+
+        var diagnostics = AuditKeys([dictionary], extraSource: AuditKeyDeclarations);
+        if (expected is null) Assert.Empty(diagnostics);
+        else
+        {
+            var duplicate = Assert.Single(diagnostics);
+            Assert.Equal(expected, duplicate.Id);
+            Assert.True(duplicate.IsError);
+            Assert.Equal(2, duplicate.Line);
+        }
+    }
+
+    [Fact]
+    public void Resource_key_audit_reports_a_local_constant_shadowed_in_a_later_merge()
+    {
+        var first = Dictionary("Themes/Light.xaml",
+            """<Color xmlns:keys="clr-namespace:NativePrepareFixture" x:Key="{x:Static Member=keys:AuditKeys.Constant}" />""");
+        var second = Dictionary("Themes/Dark.xaml", """<SolidColorBrush x:Key="Accent" />""");
+        var app = App("""
+            <ResourceDictionary><ResourceDictionary.MergedDictionaries>
+              <ResourceDictionary Source="../Themes/Light.xaml" />
+              <ResourceDictionary Source="../Themes/Dark.xaml" />
+            </ResourceDictionary.MergedDictionaries></ResourceDictionary>
+            """);
+        var warning = Assert.Single(AuditKeys([app, first, second], extraSource: AuditKeyDeclarations));
+        Assert.Equal("TX0231", warning.Id);
+        Assert.False(warning.IsError);
+        Assert.Contains("Accent", warning.Message, StringComparison.Ordinal);
+    }
+
+    private const string AuditKeyDeclarations = """
+        namespace NativePrepareFixture;
+        public static class AuditKeys
+        {
+            public const string Constant = "Accent";
+            public const string DifferentCase = "accent";
+            public static string Runtime => "Accent";
+        }
+        """;
+
+    private static DiagnosticInfo[] AuditKeys(XamlFileInput[] context,
+        (string AssemblyName, XamlFileInput Input)[]? referenced = null, string extraSource = "")
+    {
+        var schema = NativeTestSchema.Prepare("", dataType: null, extraSource: extraSource);
         var compiler = CreateCompiler(schema, context, referenced ?? []);
         return compiler.ValidateResourceKeys(schema.Compilation, TestContext.Current.CancellationToken).ToArray();
     }

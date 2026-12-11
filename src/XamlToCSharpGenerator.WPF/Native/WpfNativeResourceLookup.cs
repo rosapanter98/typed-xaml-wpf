@@ -754,33 +754,29 @@ internal sealed partial class WpfNativeResourceLookup
         foreach (var entry in entries)
         {
             if (entry.Key is not { } raw || !IsBefore(entry, before)) continue;
-            var entryKey = ReadLiteralKey(raw);
-            if (entryKey is null)
-            {
-                if (!parser.TryParseMarkupExtension(raw, out var markup))
-                {
-                    unknownKey = true;
-                    continue;
-                }
-
-                var scoped = context.WithXmlNamespaces(entry.XmlNamespaces);
-                if (ReadStaticMember(markup, scoped) is { } member)
-                {
-                    if (IsSystemColorResourceKey(member.Owner, member.Name, scoped)) continue;
-                    if (assemblyName is null) entryKey = ReadLocalStaticKey(member.Owner, member.Name, scoped);
-                }
-                if (entryKey is null)
-                {
-                    unknownKey |= !IsNonStringKey(markup.Name, scoped);
-                    continue;
-                }
-            }
+            var (entryKey, unresolved) = ReadStringKey(raw, entry, assemblyName);
+            unknownKey |= unresolved;
             if (!string.Equals(entryKey, key, StringComparison.Ordinal)) continue;
             if (found is not null || entry.Condition is not null) return Lookup.Unknown;
             found = entry;
         }
         if (found is not null) return new Lookup(LookupState.Found, found, assemblyName);
         return unknownKey ? Lookup.Unknown : Lookup.Missing;
+    }
+
+    private (string? Text, bool Unresolved) ReadStringKey(string raw, XamlObjectNode entry, string? assemblyName)
+    {
+        if (ReadLiteralKey(raw) is { } literal) return (literal, false);
+        if (!parser.TryParseMarkupExtension(raw, out var markup)) return (null, true);
+
+        var scoped = context.WithXmlNamespaces(entry.XmlNamespaces);
+        if (ReadStaticMember(markup, scoped) is { } member)
+        {
+            if (IsSystemColorResourceKey(member.Owner, member.Name, scoped)) return (null, false);
+            if (assemblyName is null && ReadLocalStaticKey(member.Owner, member.Name, scoped) is { } constant)
+                return (constant, false);
+        }
+        return (null, !IsNonStringKey(markup.Name, scoped));
     }
 
     private static (string Owner, string Name)? ReadStaticMember(MarkupExtensionInfo markup, BindingContext context)

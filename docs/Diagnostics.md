@@ -206,15 +206,16 @@ the property names along that path. This advisory is part of
 
 ### TX0231
 
-Two available dictionaries contribute distinct declarations of the same literal
-string key to one merge. The message identifies both declarations. Check that
+Two available dictionaries contribute distinct declarations of the same string
+key to one merge. The message identifies both declarations. Check that
 the higher-priority declaration is the intended override.
 
 ### TX0232
 
 A stock resource dictionary contains two explicit declarations of the same
-literal string key. Rename or remove one declaration. String keys are
-case-sensitive.
+string key. Rename or remove one declaration. String keys are case-sensitive.
+The resource-key audit recognizes literal keys and public string constants
+referenced through `x:Static` on a type in the current project.
 
 ## Build configuration and Native preparation
 

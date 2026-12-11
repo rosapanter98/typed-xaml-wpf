@@ -112,7 +112,7 @@ public sealed class WpfNativeBindingCompiler
         GeneratorOptions? options, bool namespaceOnly, CancellationToken cancellationToken)
         => PrepareCore(input, compilation, options, cancellationToken, namespaceOnly, includeDiagnosticSpans: true);
 
-    /// <summary>Audits literal keys in the project's stock resource dictionaries and their known merges.</summary>
+    /// <summary>Audits known string keys in the project's stock resource dictionaries and their known merges.</summary>
     public ImmutableArray<DiagnosticInfo> ValidateResourceKeys(Compilation compilation, CancellationToken cancellationToken = default)
     {
         var document = resourceDocuments.FirstOrDefault(candidate => candidate.IsValid);

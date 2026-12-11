@@ -421,6 +421,15 @@ that spelling. Rebuild to apply a change to the spacing value itself.
 
 ### Bind a Boolean without a converter
 
+The development build can use an ordinary typed Boolean binding on a
+`Visibility` property. `true` shows the element and `false` collapses it.
+
+~~~xml
+<Border Visibility="{tx:Bind HasSelection}" />
+~~~
+
+Use `tx:Visible` when you need a condition or want `Hidden` to reserve layout space.
+
 ~~~xml
 <Button Content="Save" IsEnabled="{tx:Not IsBusy}" />
 <TextBlock Text="Waiting" Visibility="{tx:Visible IsBusy, Hidden=True}" />

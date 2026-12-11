@@ -13,6 +13,31 @@ namespace Wxsg.Native.Tests;
 
 public sealed class NativeVisibilityExpressionTests
 {
+    [Fact]
+    public void A_typed_Boolean_on_Visibility_uses_the_stock_converter()
+    {
+        var fixture = NativeTestSchema.Prepare("""<Border Visibility="{wx:Bind Flag, FallbackValue=Hidden}" />""");
+
+        var (_, binding) = Factory<System.Windows.Data.Binding>(fixture);
+        var converter = Assert.IsType<System.Windows.Controls.BooleanToVisibilityConverter>(binding.Converter);
+        Assert.Equal("Hidden", binding.FallbackValue);
+        Assert.Equal(System.Windows.Visibility.Visible,
+            converter.Convert(true, typeof(System.Windows.Visibility), null!, CultureInfo.InvariantCulture));
+        Assert.Equal(System.Windows.Visibility.Collapsed,
+            converter.Convert(false, typeof(System.Windows.Visibility), null!, CultureInfo.InvariantCulture));
+    }
+
+    [Theory]
+    [InlineData("""<Border Visibility="{wx:Bind Flag, Converter={x:Null}}" />""")]
+    [InlineData("""<Border IsEnabled="{wx:Bind Flag}" />""")]
+    [InlineData("""<Border Visibility="{wx:Bind Count}" />""")]
+    public void Auto_visibility_leaves_explicit_converters_and_other_types_alone(string body)
+    {
+        var (_, binding) = Factory<System.Windows.Data.Binding>(NativeTestSchema.Prepare(body));
+
+        Assert.Null(binding.Converter);
+    }
+
     [Theory]
     [InlineData("Expression")]
     [InlineData("Not")]

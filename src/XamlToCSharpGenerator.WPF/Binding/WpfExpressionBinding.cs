@@ -158,7 +158,7 @@ internal static class WpfExpressionBinding
         var visibilityWhenFalse = options?.VisibilityWhenFalse;
         if (visibilityWhenFalse is not null)
         {
-            if (!SymbolEqualityComparer.Default.Equals(targetType, CanonicalVisibility(context.Compilation)))
+            if (!SymbolEqualityComparer.Default.Equals(targetType, WpfVisibilityBinding.ResolveType(context.Compilation)))
             {
                 Report(context, assignment, "Visible requires a canonical WPF Visibility target.");
                 expression = "new global::System.Windows.Data.Binding()";
@@ -202,7 +202,7 @@ internal static class WpfExpressionBinding
                 expression = "new global::System.Windows.Data.Binding()";
                 return true;
             }
-            var canonical = CanonicalVisibility(validationCompilation);
+            var canonical = WpfVisibilityBinding.ResolveType(validationCompilation);
             var whenTrue = semanticModel.GetSymbolInfo(conditional.WhenTrue).Symbol as IFieldSymbol;
             var whenFalse = semanticModel.GetSymbolInfo(conditional.WhenFalse).Symbol as IFieldSymbol;
             if (canonical is null || whenTrue?.Name != "Visible" || whenFalse?.Name != visibilityWhenFalse ||
@@ -319,7 +319,7 @@ internal static class WpfExpressionBinding
                 writable: false, authored, context);
             expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode.OneWay, " +
                 "Path = new global::System.Windows.PropertyPath(\"(0)\", " + descriptor + "), " +
-                "Converter = new global::System.Windows.Controls.BooleanToVisibilityConverter()" +
+                WpfVisibilityBinding.ConverterInitializer +
                 VisibilityFallback(options) + " }";
             return true;
         }
@@ -391,15 +391,7 @@ internal static class WpfExpressionBinding
         source is { IsSealed: true, TypeKind: TypeKind.Class } &&
         WpfCompiledBinding.IsReadSource(source, requiresNotifications: true, explicitSource: false) &&
         !source.AllInterfaces.Any(type => type.ToDisplayString() == "System.ComponentModel.INotifyDataErrorInfo") &&
-        HasStockVisibilityConverter(compilation);
-
-    private static bool HasStockVisibilityConverter(Compilation compilation)
-    {
-        const string name = "System.Windows.Controls.BooleanToVisibilityConverter";
-        return WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement", compilation, out var element) &&
-            element?.ContainingAssembly.GetTypeByMetadataName(name) is { } converter &&
-            SymbolEqualityComparer.Default.Equals(converter, compilation.GetTypeByMetadataName(name));
-    }
+        WpfVisibilityBinding.HasConverter(compilation);
 
     private static string? BindValidationError(WpfExpressionOptions options, ITypeSymbol targetType,
         BindingContext context, XamlPropertyAssignment assignment, ExpressionSyntax syntax, out string expression)
@@ -409,7 +401,7 @@ internal static class WpfExpressionBinding
         if (options.ElementName is not null || options.AncestorType is not null || options.AncestorDataType is not null ||
             options.StringFormatExpression is not null)
             return "Validation expressions use the current DataContext and cannot use ElementName, ancestor options or StringFormat.";
-        if (visibility && !SymbolEqualityComparer.Default.Equals(targetType, CanonicalVisibility(context.Compilation)))
+        if (visibility && !SymbolEqualityComparer.Default.Equals(targetType, WpfVisibilityBinding.ResolveType(context.Compilation)))
             return "Visible requires a canonical WPF Visibility target.";
         if (!visibility && targetType.SpecialType is not (SpecialType.System_String or SpecialType.System_Object))
             return "Error requires a text or object target.";
@@ -467,7 +459,7 @@ internal static class WpfExpressionBinding
         expression = "new global::System.Windows.Data.Binding()";
         if (!classBackedNative)
             return "Ancestor visibility requires a class-backed Native XAML view.";
-        if (!SymbolEqualityComparer.Default.Equals(targetType, CanonicalVisibility(context.Compilation)))
+        if (!SymbolEqualityComparer.Default.Equals(targetType, WpfVisibilityBinding.ResolveType(context.Compilation)))
             return "AncestorType and an ancestor context type require tx:Visible on a canonical WPF Visibility target.";
         if (options.AncestorType is not { } ancestorToken || options.AncestorDataType is not { } dataTypeToken)
             return "Ancestor visibility requires both AncestorType and the ancestor context type (DataType or x:DataType).";
@@ -501,9 +493,9 @@ internal static class WpfExpressionBinding
         var binding = "new global::System.Windows.Data.Binding(" + path + ") { Mode = global::System.Windows.Data.BindingMode.OneWay, " +
             "RelativeSource = new global::System.Windows.Data.RelativeSource(global::System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(" +
             ancestorName + "), 1)";
-        if (options.VisibilityWhenFalse == "Collapsed" && HasStockVisibilityConverter(context.Compilation))
+        if (options.VisibilityWhenFalse == "Collapsed" && WpfVisibilityBinding.HasConverter(context.Compilation))
         {
-            expression = binding + ", Converter = new global::System.Windows.Controls.BooleanToVisibilityConverter()" +
+            expression = binding + ", " + WpfVisibilityBinding.ConverterInitializer +
                 VisibilityFallback(options) + " }";
             return null;
         }
@@ -519,11 +511,6 @@ internal static class WpfExpressionBinding
 
     private static string VisibilityFallback(WpfExpressionOptions options) =>
         options.Fallback is { } fallback ? ", FallbackValue = " + fallback.Expression : "";
-
-    private static ITypeSymbol? CanonicalVisibility(Compilation compilation) =>
-        WpfKnownTypeResolver.TryResolve("System.Windows", "UIElement", compilation, out var owner) && owner is not null
-            ? owner.GetMembers("Visibility").OfType<IPropertySymbol>().SingleOrDefault()?.Type
-            : null;
 
     private static void Report(BindingContext context, XamlPropertyAssignment assignment, string message)
         => Report(context, assignment.Line, assignment.Column, message);

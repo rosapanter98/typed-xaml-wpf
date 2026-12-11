@@ -556,6 +556,16 @@ internal static class WpfCompiledBinding
         var emitsDescriptorWriter = emitsWriter && (!nativeSourcePath || steps[steps.Count - 1].IndexArgument is not null);
         if (emitsDescriptorWriter) bindingKind = TwoWayBindingKind;
         sortPath = string.Join(".", memberNames);
+        if (context.NativeBindingArguments is not null && requiresDependencyPropertyTarget && !attached &&
+            mode != "OneWayToSource" && steps[steps.Count - 1].ValueType.SpecialType == SpecialType.System_Boolean &&
+            !markup.NamedArguments.Keys.Any(name => name is "Converter" or "ConverterParameter" or "ConverterCulture") &&
+            WpfVisibilityBinding.ResolveType(context.Compilation) is { } visibility &&
+            SymbolEqualityComparer.Default.Equals(visibility, WpfBindingLiteral.ResolveTargetType(targetOwner!, targetProperty, context)) &&
+            WpfVisibilityBinding.HasConverter(context.Compilation))
+        {
+            options.Add(WpfVisibilityBinding.ConverterInitializer);
+            stockOptions = null;
+        }
         if (stockOptions is not null &&
             (nativeSourcePath || (mode != "Default" || emitsWriter) && steps.All(HasStockPropertyIdentity)))
         {

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Native `tx:Bind` maps a Boolean to `Visible` or `Collapsed` when the
+  target is a WPF `Visibility` property.
+
 - Native `tx:Bind` supports a checked format method and reverse `BindBack` method
   on editable properties. Reverse calls follow WPF source-update timing and
   validation.

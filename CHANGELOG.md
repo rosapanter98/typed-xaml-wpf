@@ -5,6 +5,9 @@
 - Inline `DataGrid.RowDetailsTemplate` bindings can use the stock grid's inferred
   row type. For hierarchical templates in trees and menus, declare the header
   type. WPF can reuse the template for children with a different type.
+- The migration tool's optional `analyze --resources` scan locates explicit string
+  keys without a recognized XAML reference across the supplied projects.
+- Quick Actions can repair a typed binding typo inside a classless resource dictionary.
 - With automatic page selection, editor diagnostics follow unsaved XAML edits.
   Adding the first typed binding to a stock page can now flag a misspelled path
   before you save it.

@@ -229,7 +229,12 @@ try {
     <Page Include="../Primary/Editor.xaml" Link="Editor.xaml" Condition="'$(TargetFramework)' == 'net8.0-windows'" />
     <Page Include="../PRIMARY/Editor.xaml" Link="Editor.xaml" Condition="'$(TargetFramework)' != 'net8.0-windows'" />
     <Page Include="../Primary/Templates.xaml" Link="Templates.xaml" />
+    <Page Remove="InventoryUse.xaml" Condition="'$(TargetFramework)' != 'net8.0-windows'" />
   </ItemGroup>
+  <Target Name="OmitResourceInventoryRequest" BeforeTargets="GenerateMSBuildEditorConfigFileCore"
+          Condition="'$(TypedXamlMigrationSmokeSuppressResourceInventory)' == 'true'">
+    <ItemGroup><CompilerVisibleProperty Remove="TypedXamlAnalyzeResources" /></ItemGroup>
+  </Target>
 </Project>
 '@ | Set-Content -LiteralPath $caseProject
     $custom = Join-Path $workspace 'Custom'
@@ -276,6 +281,32 @@ try {
         @{ sdk = @{ version = $ConsumerSdk; rollForward = 'disable' } } | ConvertTo-Json |
             Set-Content -LiteralPath (Join-Path $workspace 'global.json')
     }
+    @'
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <SolidColorBrush x:Key="AcrossFrameworks" Color="Gold" />
+  <SolidColorBrush x:Key="InventoryCandidate" Color="Coral" />
+</ResourceDictionary>
+'@ | Set-Content -LiteralPath (Join-Path $primary 'Inventory.xaml')
+    @'
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+  <Style TargetType="TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AcrossFrameworks}" />
+  </Style>
+</ResourceDictionary>
+'@ | Set-Content -LiteralPath (Join-Path $caseOwner.FullName 'InventoryUse.xaml')
+    @'
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:WpfMigrationSmoke">
+  <Style TargetType="TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource ResourceKey={x:Static local:InventoryKeys.Runtime}}" />
+  </Style>
+</ResourceDictionary>
+'@ | Set-Content -LiteralPath (Join-Path $companion 'InventoryUnresolved.xaml')
+    'namespace WpfMigrationSmoke; public static class InventoryKeys { public static string Runtime => "InventoryCandidate"; }' |
+        Set-Content -LiteralPath (Join-Path $companion 'InventoryKeys.cs')
+
     $primaryXaml = Join-Path $primary 'Editor.xaml'
     $companionXaml = Join-Path $companion 'Editor.xaml'
     # Exercise UTF-8 BOM preservation in addition to the original BOM-free fixture.
@@ -307,6 +338,42 @@ try {
         Assert-Findings $report 1
         $report = Run-DotNet 'analyze-solution' @('typed-xaml','analyze',$solution,'--scratch',$scratch)
         Assert-Findings $report 2
+        if ($report -match 'Resource inventory:') { throw 'Resource inventory must be opt-in.' }
+        $inventoryReport = Run-DotNet 'analyze-resources-multitarget' @('typed-xaml','analyze',$caseProject,'--resources','--scratch',$scratch)
+        if ($inventoryReport -notmatch 'Resource inventory: 2 declaration\(s\), 1 referenced key\(s\)\.' -or
+            [regex]::Matches($inventoryReport, '(?m)Inventory\.xaml\(4,\d+\) "InventoryCandidate"').Count -ne 1 -or
+            $inventoryReport -match '"AcrossFrameworks"|Resource candidates withheld') {
+            throw "The inventory lost a declaration, authoring location, or reference from another project or target framework. $inventoryReport"
+        }
+        $unresolvedInventory = Run-DotNet 'analyze-resources-unresolved' @('typed-xaml','analyze',$solution,'--resources','--scratch',$scratch)
+        if ($unresolvedInventory -notmatch 'Resource candidates withheld' -or $unresolvedInventory -match '"InventoryCandidate"') {
+            throw "A runtime resource key must suppress inventory candidates across the scanned projects. $unresolvedInventory"
+        }
+        $previousInventorySetting = $env:TypedXamlMigrationSmokeSuppressResourceInventory
+        try {
+            $env:TypedXamlMigrationSmokeSuppressResourceInventory = 'true'
+            $missingInventory = Run-DotNet 'analyze-resources-missing-coverage' @('typed-xaml','analyze',$caseProject,'--resources','--scratch',$scratch) 1
+            if ($missingInventory -notmatch 'No Typed XAML resource inventory for .*CaseOwner\.csproj' -or
+                $missingInventory -match 'Resource inventory:|"InventoryCandidate"') {
+                throw "The tool treated missing analyzer coverage as an empty inventory. $missingInventory"
+            }
+        } finally {
+            $env:TypedXamlMigrationSmokeSuppressResourceInventory = $previousInventorySetting
+        }
+        $null = Run-DotNet 'reject-migrate-resources' @('typed-xaml','migrate',$caseProject,'--resources','--scratch',$scratch) 2
+        if ((Read-SourceSnapshot) -cne $before -or (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1)) {
+            throw 'The resource report changed authored source or left temporary outputs.'
+        }
+        # Keep the stock inventory fixtures out of the migration and ejection cases below.
+        foreach ($inventoryFile in @(
+            (Join-Path $primary 'Inventory.xaml'),
+            (Join-Path $caseOwner.FullName 'InventoryUse.xaml'),
+            (Join-Path $companion 'InventoryUnresolved.xaml'),
+            (Join-Path $companion 'InventoryKeys.cs')
+        )) {
+            Remove-Item -LiteralPath $inventoryFile
+        }
+        $before = Read-SourceSnapshot
         $caseReport = Run-DotNet 'analyze-multitarget-linked-path-case' @('typed-xaml','analyze',$caseProject,'--scratch',$scratch)
         Assert-Findings $caseReport 2
         if ($caseReport -notmatch '(?i)Editor\.xaml\(10,20\) \[net8\.0-windows, net8\.0-windows8\.0\] Convertible') {
@@ -895,7 +962,7 @@ public sealed class OptionalCardModel : INotifyPropertyChanged
 
     $result = [pscustomobject]@{ Passed = $true; PackageVersion = $PackageVersion; PackageSHA256 = $hash
         ToolPackage = $archive; LibraryPackageSHA256 = $libraryHash
-        ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; NativeProjectAnalysis = $nativeAnalysisChecked
+        ConsumerSdk = $sdk; ProjectReport = $true; SolutionReport = $true; ResourceInventoryReport = $true; NativeProjectAnalysis = $nativeAnalysisChecked
         NativeProjectMigration = $nativeMigrationChecked; EjectionSharedSiblingProtected = $nativeMigrationChecked
         PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; GeneratedCompileItemsVerified = $ejectionChecked; ImportedCompileMetadataPreserved = $ejectionChecked; EjectionOptionalPageMembershipVerified = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
     if ($consumerDotNet) {

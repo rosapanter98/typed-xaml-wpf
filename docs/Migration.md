@@ -5,7 +5,7 @@ SDK-style C# WPF project or solution. The scanned project can keep its existing
 WPF code and package references during the analysis.
 
 ~~~powershell
-dotnet typed-xaml analyze .\EquipmentCheckout.sln
+dotnet typed-xaml analyze .\samples\EquipmentCheckout\EquipmentCheckout.csproj
 ~~~
 
 Run from the target repository so the build uses its `global.json`. Pass
@@ -51,6 +51,25 @@ project that already uses the Native package. It reports ordinary bindings at
 their original XAML locations. Run `migrate` to preview which of those bindings
 the tool can convert in place.
 
+## Inventory resource references
+
+The development tool can report explicit string resource keys that have no
+observed reference in the scanned XAML.
+
+~~~powershell
+dotnet typed-xaml analyze .\samples\EquipmentCheckout\EquipmentCheckout.csproj --resources
+~~~
+
+The inventory combines references from the scanned projects and target
+frameworks. It recognizes stock `StaticResource` and `DynamicResource` lookups,
+including nested markup, and Typed XAML's `tx:Resource`. It lists each candidate at its authored file, line, and column.
+Unresolved resource references or incomplete project coverage suppress the
+candidate list. A Native project also needs an installed analyzer that
+supports this scan. The tool reports missing inventory support for that project.
+
+Treat these locations as review leads. Code, external consumers, themes, or
+runtime lookups can still use a resource listed here.
+
 ## Install the tool from a workflow build
 
 Download and extract the matching `typed-xaml-wpf-tooling` artifact from a
@@ -59,7 +78,7 @@ successful release verification run. Use the version from the downloaded
 
 ~~~powershell
 dotnet tool install --global TypedXaml.Wpf.Tool --version $version --add-source $artifactDirectory
-dotnet typed-xaml analyze .\EquipmentCheckout.sln
+dotnet typed-xaml analyze .\samples\EquipmentCheckout\EquipmentCheckout.csproj
 ~~~
 
 ## Try the development tool from source
@@ -99,8 +118,8 @@ the consumer checks.
 ## Convert verified bindings
 
 ~~~powershell
-dotnet typed-xaml migrate .\EquipmentCheckout.sln
-dotnet typed-xaml migrate .\EquipmentCheckout.sln --apply
+dotnet typed-xaml migrate .\samples\EquipmentCheckout\EquipmentCheckout.csproj
+dotnet typed-xaml migrate .\samples\EquipmentCheckout\EquipmentCheckout.csproj --apply
 ~~~
 
 The preview shows the binding replacements and any namespace or type
@@ -166,6 +185,9 @@ binding. For example, use **Replace binding property with 'Name'** on
 `{tx:Bind Customer.Naem}` when `Customer.Name` resolves in every owning target.
 The action changes just the misspelled identifier. If the compiler cannot
 verify a unique repair, use the diagnostic to inspect the path manually.
+The development extension also offers this repair in typed data templates in
+classless resource dictionaries. Place the caret on the underlined member in
+the dictionary itself.
 
 For open XAML files, the VSIX shows diagnostics from loaded C# targets that
 own the file and have the current editor text. Matching findings share one

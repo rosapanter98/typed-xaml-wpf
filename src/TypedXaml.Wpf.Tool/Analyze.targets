@@ -29,6 +29,7 @@
     <PropertyGroup>
       <RunAnalyzers>true</RunAnalyzers>
       <TypedXamlAnalyzeMigration>true</TypedXamlAnalyzeMigration>
+      <TypedXamlAnalyzeResources Condition="'$(_TypedXamlRequestResourceInventory)' == 'true'">true</TypedXamlAnalyzeResources>
       <TypedXamlMigrationProject>$(MSBuildProjectFullPath)</TypedXamlMigrationProject>
       <_TypedXamlMigrationScanFile>$(_TypedXamlMigrationRoot)reports\$([System.Guid]::NewGuid().ToString('N'))</_TypedXamlMigrationScanFile>
       <ErrorLog>$(_TypedXamlMigrationScanFile).sarif,version=2.1</ErrorLog>
@@ -37,6 +38,7 @@
       <Analyzer Include="$(_TypedXamlMigrationRoot)analyzers\*.dll" Condition="'@(_TypedXamlMigrationExistingAnalyzer)' == ''" />
       <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlMigrationItem" />
       <CompilerVisibleProperty Include="TypedXamlAnalyzeMigration;TypedXamlMigrationProject;TargetFramework" />
+      <CompilerVisibleProperty Include="TypedXamlAnalyzeResources" Condition="'$(_TypedXamlRequestResourceInventory)' == 'true'" />
     </ItemGroup>
   </Target>
 

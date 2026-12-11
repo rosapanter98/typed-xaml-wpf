@@ -8,7 +8,7 @@ namespace TypedXaml.Wpf.Tool;
 internal static partial class Program
 {
     private const string Usage = """
-        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>]
+        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources]
         dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--apply]
         dotnet typed-xaml eject <project.csproj> [--scratch <directory>] [--apply]
         """;
@@ -21,7 +21,7 @@ internal static partial class Program
             return 0;
         }
 
-        if (!TryReadOptions(args, out var apply, out var scratchOption))
+        if (!TryReadOptions(args, out var apply, out var resources, out var scratchOption))
         {
             Console.Error.WriteLine(Usage);
             return 2;
@@ -71,8 +71,10 @@ internal static partial class Program
 
             MigrationAnalysis analysis;
             using (var run = new ToolRun(scratch))
-                analysis = await run.BuildAndReadAsync(input, cancellation.Token);
+                analysis = await run.BuildAndReadAsync(input, cancellation.Token, resources);
             PrintReport(analysis.Reports);
+            if (resources)
+                PrintResourceInventory(analysis);
             if (args[0] == "migrate")
                 await MigrateAsync(input, analysis, apply, scratch, cancellation.Token);
             return 0;
@@ -94,10 +96,10 @@ internal static partial class Program
         }
     }
 
-    private static bool TryReadOptions(string[] args, out bool apply, out string? scratch)
+    private static bool TryReadOptions(string[] args, out bool apply, out bool resources, out string? scratch)
     {
-
         apply = false;
+        resources = false;
         scratch = null;
         if (args.Length < 2 || args[0] is not ("analyze" or "migrate" or "eject") || args[1].StartsWith("-", StringComparison.Ordinal))
             return false;
@@ -109,6 +111,8 @@ internal static partial class Program
                 scratch = args[++index];
             else if (args[index] == "--apply" && args[0] != "analyze" && !apply)
                 apply = true;
+            else if (args[index] == "--resources" && args[0] == "analyze" && !resources)
+                resources = true;
             else
                 return false;
         }
@@ -163,7 +167,7 @@ internal static partial class Program
     private sealed record BindingFinding(BindingState State, string Message, string File, int Line, int Column,
         EditPlan? Plan);
     private sealed record ProjectScan(string Project, string Framework, IReadOnlySet<string> Files,
-        IReadOnlyList<BindingFinding> Findings, IReadOnlySet<string>? NativePages)
+        IReadOnlyList<BindingFinding> Findings, IReadOnlySet<string>? NativePages, ResourceInventory? Resources)
     {
         public int XamlFiles => Files.Count;
     }
@@ -185,7 +189,7 @@ internal static partial class Program
             Directory.CreateDirectory(workspace);
         }
 
-        public async Task<MigrationAnalysis> BuildAndReadAsync(string project, CancellationToken token)
+        public async Task<MigrationAnalysis> BuildAndReadAsync(string project, CancellationToken token, bool resources = false)
         {
             token.ThrowIfCancellationRequested();
             if (workspace.Contains(',') || workspace.Contains(';'))
@@ -215,12 +219,13 @@ internal static partial class Program
                 $"-p:CustomAfterMicrosoftCommonTargets={targets}"
             })
                 start.ArgumentList.Add(argument);
+            if (resources) start.ArgumentList.Add("-p:_TypedXamlRequestResourceInventory=true");
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the .NET SDK.");
             await WaitForSdkAsync(process, token);
             if (process.ExitCode != 0)
                 throw new InvalidOperationException("The build failed. A complete Typed XAML migration report is unavailable.");
 
-            var reports = ReadReports(Path.Combine(workspace, "reports"));
+            var reports = ReadReports(Path.Combine(workspace, "reports"), resources);
             await hookChecks.CheckReportedProjectsAsync(reports, token);
             return new MigrationAnalysis(reports, hookChecks.KnownSources);
         }
@@ -270,7 +275,7 @@ internal static partial class Program
         }
     }
 
-    private static IReadOnlyList<ProjectScan> ReadReports(string directory)
+    private static IReadOnlyList<ProjectScan> ReadReports(string directory, bool resources)
     {
         var receipts = Directory.GetFiles(directory, "*.scan");
         if (receipts.Length == 0)
@@ -278,7 +283,7 @@ internal static partial class Program
         var reports = new List<ProjectScan>(receipts.Length);
         foreach (var receipt in receipts)
         {
-            try { reports.Add(ReadReport(receipt)); }
+            try { reports.Add(ReadReport(receipt, resources)); }
             catch (Exception error) when (error is KeyNotFoundException or FormatException or
                                          OverflowException or IndexOutOfRangeException)
             {
@@ -288,7 +293,7 @@ internal static partial class Program
         return reports;
     }
 
-    private static ProjectScan ReadReport(string receipt)
+    private static ProjectScan ReadReport(string receipt, bool resources)
     {
         var context = File.ReadAllLines(receipt);
         if (context.Length != 4 || !Path.IsPathFullyQualified(context[0]) || string.IsNullOrWhiteSpace(context[1]) ||
@@ -303,6 +308,7 @@ internal static partial class Program
         using var report = JsonDocument.Parse(stream);
         Match? coverage = null;
         IReadOnlySet<string>? xamlFiles = null;
+        string? resourcesJson = null;
         var findings = new List<BindingFinding>();
         foreach (var run in report.RootElement.GetProperty("runs").EnumerateArray())
         {
@@ -322,6 +328,7 @@ internal static partial class Program
                         throw IncompleteReport(context);
                     xamlFiles = files.Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
                     if (xamlFiles.Count != files.Length) throw IncompleteReport(context);
+                    if (resources) resourcesJson = ReadCustomProperty(result, "TypedXamlResourceInventory");
                     continue;
                 }
 
@@ -353,7 +360,8 @@ internal static partial class Program
         findings.RemoveAll(finding => finding.Plan is { } plan && plan.Edits.Any(edit =>
             edit.OldText.Length > 0 && !StartsWithMarkupBrace(edit.OldText)));
         var nativePages = context[3] == "Native" ? ReadNativeMigrationPages(receipt, context, xamlFiles!) : null;
-        return new ProjectScan(context[0], context[1], xamlFiles!, findings, nativePages);
+        var inventory = resources ? ReadResourceInventory(resourcesJson, xamlFiles!, context[0], context[1]) : null;
+        return new ProjectScan(context[0], context[1], xamlFiles!, findings, nativePages, inventory);
     }
 
     private static bool StartsWithMarkupBrace(string authoredValue)

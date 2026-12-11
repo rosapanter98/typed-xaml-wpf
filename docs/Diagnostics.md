@@ -160,7 +160,10 @@ the CommunityToolkit relay interface, Prism `DelegateCommand<T>`, or ReactiveUI
 `ReactiveCommand<TParam, TResult>`. For an object-valued WPF command parameter,
 an untyped XAML literal is a string. To pass a Boolean to a command expecting
 `bool`, use a `System.Boolean` property element. A custom control can also
-coerce the parameter before the command sees it.
+coerce the parameter before the command sees it. Development builds also check
+Prism 9's `AsyncDelegateCommand<T>`. For example, an untyped literal such as
+`CommandParameter="SelectedRow"` passes the text itself. Use
+`CommandParameter="{tx:Bind SelectedRow}"` to pass the row object.
 
 For a command taking `Visibility`, pass an enum member such as
 `CommandParameter="{x:Static Visibility.Hidden}"`. The development build checks

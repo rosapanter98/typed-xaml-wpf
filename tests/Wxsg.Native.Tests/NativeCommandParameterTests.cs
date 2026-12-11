@@ -525,6 +525,49 @@ public sealed class NativeCommandParameterTests
     }
 
     [Theory]
+    [InlineData("Prism", "Quantity", "42", false)]
+    [InlineData("Prism", "Quantity", "{x:Null}", false)]
+    [InlineData("Prism", "OptionalQuantity", "{x:Null}", true)]
+    [InlineData("Prism", "Label", "42", true)]
+    [InlineData("Prism", "State", "{x:Static local:PrismModel.Number}", true)]
+    [InlineData("Prism", "State", "{x:Static local:PrismModel.Unsigned}", false)]
+    [InlineData("Prism", "OptionalState", "{x:Static local:PrismModel.Number}", false)]
+    [InlineData("Prism", "Quantity", "{x:Static local:PrismModel.Today}", true)]
+    [InlineData("Prism", "OptionalQuantity", "{x:Static local:PrismModel.Today}", false)]
+    [InlineData("OtherLibrary", "Quantity", "42", true)]
+    public void Prism_async_delegate_commands_check_the_boxed_argument(string assembly, string command,
+        string parameter, bool valid)
+    {
+        var contracts = CreateCommandReference(assembly, """
+            namespace Prism.Commands;
+            public abstract class AsyncDelegateCommand<T> : System.Windows.Input.ICommand
+            {
+                public abstract event System.EventHandler CanExecuteChanged;
+                public abstract bool CanExecute(object parameter);
+                public abstract void Execute(object parameter);
+            }
+            """);
+        var fixture = NativeTestSchema.Prepare(Element(command, parameter), dataType: "local:PrismModel",
+            declarations: """xmlns:tx="urn:typed-xaml" """, reference: contracts, extraSource: """
+            namespace NativePrepareFixture;
+            using Prism.Commands;
+            public class PrismModel : Model
+            {
+                public const int Number = 1;
+                public const uint Unsigned = 1;
+                public const System.DayOfWeek Today = System.DayOfWeek.Monday;
+                public AsyncDelegateCommand<System.DayOfWeek> State => throw new System.NotImplementedException();
+                public AsyncDelegateCommand<System.DayOfWeek?> OptionalState => throw new System.NotImplementedException();
+                public AsyncDelegateCommand<int> Quantity => throw new System.NotImplementedException();
+                public AsyncDelegateCommand<int?> OptionalQuantity => throw new System.NotImplementedException();
+                public AsyncDelegateCommand<string> Label => throw new System.NotImplementedException();
+            }
+            """);
+        if (valid) fixture.AssertSuccess(1);
+        else fixture.AssertFailure("TX0225");
+    }
+
+    [Theory]
     [InlineData("42")]
     [InlineData("{tx:Bind TextValue}")]
     public void Reports_a_non_null_reactive_command_parameter_type_mismatch(string parameter)

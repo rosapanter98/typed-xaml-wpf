@@ -15,6 +15,8 @@ internal static class WpfNativeCommandParameterValidation
 {
     private static readonly MarkupExpressionParser Parser = new();
 
+    private enum ParameterHandling { Standard, NullAsDefault, DirectCast }
+
     internal readonly record struct ElementParameter(int Line, int Column, ITypeSymbol? BoxedType);
 
     internal sealed class BindingCapture(XamlPropertyAssignment command, XamlPropertyAssignment? parameter,
@@ -66,7 +68,7 @@ internal static class WpfNativeCommandParameterValidation
     {
         if (capture is null || capture.CommandValue is not { } commandValue ||
             commandValue.Type is not INamedTypeSymbol commandType ||
-            GetParameterContract(commandType, out var usesDefaultForNull) is not { } expected)
+            GetParameterContract(commandType, out var handling) is not { } expected)
             return;
         var command = capture.Command;
         var parameter = capture.Parameter;
@@ -158,13 +160,13 @@ internal static class WpfNativeCommandParameterValidation
             }
         }
 
-        if (!IsKnownType(actual) || CanPassBoxedValue(actual, expected, compilation))
+        if (!IsKnownType(actual) || CanPassBoxedValue(actual, expected, compilation, handling))
             return;
         Report("'" + actual.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) + "'");
 
         void ValidateNull()
         {
-            if (!usesDefaultForNull && expected.IsValueType && SymbolEqualityComparer.Default.Equals(UnwrapNullable(expected), expected))
+            if (handling != ParameterHandling.NullAsDefault && expected.IsValueType && SymbolEqualityComparer.Default.Equals(UnwrapNullable(expected), expected))
                 Report("null");
         }
 
@@ -343,23 +345,24 @@ internal static class WpfNativeCommandParameterValidation
         }
     }
 
-    private static ITypeSymbol? GetParameterContract(INamedTypeSymbol commandType, out bool usesDefaultForNull)
+    private static ITypeSymbol? GetParameterContract(INamedTypeSymbol commandType, out ParameterHandling handling)
     {
-        usesDefaultForNull = false;
+        handling = ParameterHandling.Standard;
         if (commandType.MetadataName == "ReactiveCommand`2" &&
             commandType.ContainingNamespace.ToDisplayString() == "ReactiveUI" &&
             commandType.ContainingAssembly.Name == "ReactiveUI")
         {
             // ReactiveCommand executes a null ICommand argument as default(TParam).
-            usesDefaultForNull = true;
+            handling = ParameterHandling.NullAsDefault;
             var reactiveParameter = commandType.TypeArguments[0];
             return IsKnownType(reactiveParameter) ? reactiveParameter : null;
         }
 
-        if (commandType.MetadataName == "DelegateCommand`1" &&
+        if (commandType.MetadataName is ("DelegateCommand`1" or "AsyncDelegateCommand`1") &&
             commandType.ContainingNamespace.ToDisplayString() == "Prism.Commands" &&
             commandType.ContainingAssembly.Name == "Prism")
         {
+            handling = ParameterHandling.DirectCast;
             var prismParameter = commandType.TypeArguments[0];
             return IsKnownType(prismParameter) ? prismParameter : null;
         }
@@ -388,9 +391,20 @@ internal static class WpfNativeCommandParameterValidation
         type is INamedTypeSymbol named && named.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
             ? named.TypeArguments[0] : type;
 
-    private static bool CanPassBoxedValue(ITypeSymbol actual, ITypeSymbol expected, CSharpCompilation compilation)
+    private static bool CanPassBoxedValue(ITypeSymbol actual, ITypeSymbol expected, CSharpCompilation compilation,
+        ParameterHandling handling)
     {
-        var conversion = compilation.ClassifyConversion(UnwrapNullable(actual), UnwrapNullable(expected));
+        // Prism casts its boxed argument directly. The CLR permits an enum and its exact underlying
+        // integral type to unbox to each other, except when the destination is Nullable<T>.
+        var source = UnwrapNullable(actual);
+        if (handling == ParameterHandling.DirectCast && (source.TypeKind == TypeKind.Enum || expected.TypeKind == TypeKind.Enum))
+        {
+            var sourceStorage = (source as INamedTypeSymbol)?.EnumUnderlyingType ?? source;
+            var targetStorage = (expected as INamedTypeSymbol)?.EnumUnderlyingType ?? expected;
+            if (SymbolEqualityComparer.Default.Equals(sourceStorage, targetStorage)) return true;
+        }
+
+        var conversion = compilation.ClassifyConversion(source, UnwrapNullable(expected));
         // These commands receive the boxed WPF value. A numeric or user-defined conversion here
         // would require changing the object that WPF actually passes to Execute.
         return conversion.Exists && (conversion.IsIdentity || conversion.IsReference || conversion.IsBoxing || conversion.IsUnboxing);

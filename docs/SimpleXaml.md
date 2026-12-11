@@ -770,6 +770,7 @@ and keys supplied by static getters or custom markup extensions. [Resource diagn
 Native compares a direct typed parameter binding or a literal with the command's
 argument type. It supports CommunityToolkit generic relay interfaces, Prism's
 `DelegateCommand<T>`, and ReactiveUI's `ReactiveCommand<TParam, TResult>`.
+Development builds also check Prism 9's `AsyncDelegateCommand<T>`.
 The command and argument paths can both include indexers, such as
 `Drafts[0].RemoveCommand` and `RecentSelections[0]`. ReactiveUI uses
 `default(TParam)` for an explicit null argument.

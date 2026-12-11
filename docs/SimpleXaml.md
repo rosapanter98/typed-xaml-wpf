@@ -639,6 +639,9 @@ cell template of a stock GridViewColumn under its inline GridView.
 Native checks the literal key against the XAML resources it can inspect and
 checks the resource's type against the target property. In the development build,
 editor diagnostics underline the authored key, including XML escapes within its name.
+In a stock `Style.Triggers` setter, Native uses the style's `TargetType` to
+check the property. For instance, a `Color` resource used for a button
+background reports `TX0227` where the setter requires a `Brush`.
 For a known WPF style
 applied to a control, it also checks `Style.TargetType`. For `Style.BasedOn`,
 the base style's target must accept the derived style's target when both types

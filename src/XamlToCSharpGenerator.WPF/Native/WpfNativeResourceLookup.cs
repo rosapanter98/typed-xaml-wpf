@@ -180,6 +180,7 @@ internal sealed partial class WpfNativeResourceLookup
             styleContext.WithXmlNamespaces(parent.Property.XmlNamespaces), "Setters"));
         if (setterScope is null && belongsToSetters)
             setterScope = WpfNativeStyleScope.Create(parent.Parent, styleType, styleContext, normalizedObjectTarget: null);
+        setterScope ??= FindStockStyleTriggerSetterScope(node, nodeType, out owningStyle);
         if (setterScope is null) return null;
         var quiet = new BindingContext(valueContext.Document, valueContext.Compilation, valueContext.XmlnsMap,
             ImmutableArray.CreateBuilder<DiagnosticInfo>(), valueContext.StrictMode,
@@ -208,6 +209,42 @@ internal sealed partial class WpfNativeResourceLookup
         }
 
         return valueType;
+    }
+
+    private WpfNativeStyleScope? FindStockStyleTriggerSetterScope(XamlObjectNode setter, INamedTypeSymbol? setterType,
+        out XamlObjectNode? owningStyle)
+    {
+        owningStyle = null;
+        if (!IsWpfType(setterType, "Setter") || setter is not { Condition: null, FactoryMethod: null } ||
+            !setter.ConstructorArguments.IsDefaultOrEmpty ||
+            !parents.TryGetValue(setter, out var setterParent) ||
+            !parents.TryGetValue(setterParent.Parent, out var triggerParent) ||
+            triggerParent.Property is not { Condition: null } triggers)
+            return null;
+
+        var trigger = setterParent.Parent;
+        var style = triggerParent.Parent;
+        var triggerType = ResolveType(trigger);
+        var styleType = ResolveType(style);
+        if (triggerType?.Name is not ("Trigger" or "DataTrigger" or "MultiTrigger" or "MultiDataTrigger") ||
+            !IsWpfType(triggerType, triggerType.Name) || !IsWpfType(styleType, "Style") ||
+            trigger is not { Condition: null, FactoryMethod: null } || !trigger.ConstructorArguments.IsDefaultOrEmpty ||
+            style is not { Condition: null, FactoryMethod: null } || !style.ConstructorArguments.IsDefaultOrEmpty ||
+            context.Document.IsClassBacked && ReferenceEquals(style, context.Document.RootObject))
+            return null;
+
+        if (!WpfNativeMarkupRewriter.IsCanonicalProperty(triggers.PropertyName, triggers.XmlNamespace, style.XmlNamespace,
+                styleType, context.WithXmlNamespaces(triggers.XmlNamespaces), "System.Windows", "Style", "Triggers", respectExplicitOwner: true))
+            return null;
+
+        if (setterParent.Property is { } setters &&
+            (setters.Condition is not null || !WpfNativeMarkupRewriter.IsCanonicalProperty(
+                setters.PropertyName, setters.XmlNamespace, trigger.XmlNamespace, triggerType, context.WithXmlNamespaces(setters.XmlNamespaces),
+                "System.Windows", triggerType.Name, "Setters", respectExplicitOwner: true)))
+            return null;
+
+        owningStyle = style;
+        return WpfNativeStyleScope.Create(style, styleType, context.WithXmlNamespaces(style.XmlNamespaces), normalizedObjectTarget: null);
     }
 
     private bool HasLaterTemplateSetter(XamlObjectNode node, TemplateSetterTarget target)
@@ -368,7 +405,7 @@ internal sealed partial class WpfNativeResourceLookup
                 _ => FindInOwnerResources(document, current, key, child, childProperty, visited,
                     isRequester && kind == TargetKind.BasedOn ? assignment : null,
                     isRequester && kind is TargetKind.Style or TargetKind.ControlTemplate,
-                    ReferenceEquals(current, requestingSetterStyle) && ReferenceEquals(child, node) ? node : null,
+                    ReferenceEquals(current, requestingSetterStyle) ? node : null,
                     requestPosition)
             };
 
@@ -445,7 +482,7 @@ internal sealed partial class WpfNativeResourceLookup
         else if (MayHaveConstructedResources())
             return Lookup.Unknown;
         // Direct Style and Template attributes can resolve before the element's Resources are assigned.
-        // A direct setter can likewise resolve before its owning Style declares its Resources.
+        // A setter can likewise resolve before its owning Style declares its Resources.
         if (local.State != LookupState.Missing)
         {
             var laterStyleResources = requestingStyleSetter is not null &&

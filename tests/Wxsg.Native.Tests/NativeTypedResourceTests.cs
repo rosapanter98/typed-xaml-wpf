@@ -1751,6 +1751,120 @@ public sealed class NativeTypedResourceTests
     }
 
     [Theory]
+    [InlineData("Trigger", false, true)]
+    [InlineData("Trigger", true, false)]
+    [InlineData("DataTrigger", false, false)]
+    [InlineData("DataTrigger", true, true)]
+    [InlineData("MultiTrigger", true, false)]
+    [InlineData("MultiDataTrigger", false, true)]
+    public void Style_trigger_setters_check_the_resource_against_the_style_target(
+        string trigger, bool explicitSetters, bool compatible)
+    {
+        var resource = compatible ? """<SolidColorBrush x:Key="Accent" Color="Blue" />"""
+            : """<Color x:Key="Accent">Blue</Color>""";
+        var setter = """<Setter Property="Background" Value="{tx:Resource Accent}" />""";
+        var setters = explicitSetters ? $"<{trigger}.Setters>{setter}</{trigger}.Setters>" : setter;
+        var condition = trigger switch
+        {
+            "Trigger" => """ Property="IsEnabled" Value="True">""",
+            "DataTrigger" => """ Binding="{Binding Enabled}" Value="True">""",
+            "MultiTrigger" => """><MultiTrigger.Conditions><Condition Property="IsEnabled" Value="True" /></MultiTrigger.Conditions>""",
+            _ => """><MultiDataTrigger.Conditions><Condition Binding="{Binding Enabled}" Value="True" /></MultiDataTrigger.Conditions>"""
+        };
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+                {{resource}}
+                <Style TargetType="Button">
+                    <Style.Triggers><{{trigger}}{{condition}}{{setters}}</{{trigger}}></Style.Triggers>
+                </Style>
+            </UserControl.Resources>
+            """);
+
+        if (compatible)
+        {
+            fixture.AssertSuccess(0);
+            Assert.Empty(fixture.Result.Diagnostics);
+        }
+        else
+        {
+            fixture.AssertFailure("TX0227");
+            Assert.Contains("System.Windows.Media.Brush", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Style_trigger_setter_can_defer_a_resource_declared_later_in_its_style()
+    {
+        var fixture = Prepare("""
+            <UserControl.Resources>
+                <SolidColorBrush x:Key="Accent" Color="Blue" />
+                <Style TargetType="Button">
+                    <Style.Triggers>
+                        <Trigger Property="IsEnabled" Value="True">
+                            <Setter Property="Background" Value="{tx:Resource Accent}" />
+                        </Trigger>
+                    </Style.Triggers>
+                    <Style.Resources><Color x:Key="Accent">Green</Color></Style.Resources>
+                </Style>
+            </UserControl.Resources>
+            """);
+
+        fixture.AssertSuccess(0);
+        Assert.Equal("TX0228", Assert.Single(fixture.Result.Diagnostics).Id);
+    }
+
+    [Fact]
+    public void A_named_template_trigger_setter_does_not_take_its_style_target_type()
+    {
+        var fixture = Prepare("""
+            <UserControl.Resources>
+                <SolidColorBrush x:Key="Accent" Color="Blue" />
+                <Style TargetType="Button">
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Chrome" />
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsEnabled" Value="True">
+                                        <Setter TargetName="Chrome" Property="Background" Value="{tx:Resource Accent}" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </UserControl.Resources>
+            """);
+
+        fixture.AssertSuccess(0);
+        Assert.Equal("TX0228", Assert.Single(fixture.Result.Diagnostics).Id);
+    }
+
+    [Fact]
+    public void A_nested_style_trigger_uses_the_nested_styles_target()
+    {
+        var fixture = Prepare("""
+            <UserControl.Resources>
+                <SolidColorBrush x:Key="Accent" Color="Blue" />
+                <Style TargetType="Button">
+                    <Style.Resources>
+                        <Style x:Key="Inner" TargetType="TextBox">
+                            <Style.Triggers>
+                                <Trigger Property="IsEnabled" Value="True">
+                                    <Setter Property="MaxLength" Value="{tx:Resource Accent}" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Style.Resources>
+                </Style>
+            </UserControl.Resources>
+            """);
+
+        fixture.AssertFailure("TX0227");
+        Assert.Contains("'int'", Assert.Single(fixture.Result.Diagnostics).Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("{tx:Resource}")]
     [InlineData("{tx:Resource {x:Type Border}}")]
     [InlineData("{Binding Converter={tx:Resource Converter}}")]

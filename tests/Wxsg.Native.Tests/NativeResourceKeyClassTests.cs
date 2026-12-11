@@ -23,7 +23,7 @@ public sealed class NativeResourceKeyClassTests
     public void Emits_exact_direct_keys_as_stable_compile_time_constants()
     {
         string[] keys = ["Accent", "Accent.Brush", "Accent-Brush", "Accent_Brush", "accent", "class", "Key_002D",
-                         "ThemeKeys", "ToString", "{}", "{}{literal}", "line\nquote\"slash\\", "A\u200BB", "line\u2028paragraph\u2029"];
+                         "ThemeKeys", "ToString", "{}", "{}{literal}", " {x:Type Button}", "{}{Binding Path=Missing}", "line\nquote\"slash\\", "A\u200BB", "line\u2028paragraph\u2029"];
         var entries = keys.Select(Key).ToArray();
         var dictionary = Dictionary("Shop.ThemeKeys", entries);
         dictionary.Add(

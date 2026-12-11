@@ -14,6 +14,31 @@ namespace Wxsg.Native.Tests;
 
 public sealed class NativeTypedResourceTests
 {
+    [Fact]
+    public void Marks_up_only_resource_keys_starting_with_an_unescaped_opening_brace()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <UserControl.Resources>
+              <SolidColorBrush x:Key=" {Binding Source={x:Type ui:SourceLabel}}" />
+              <SolidColorBrush x:Key="&#32;{x:Type ui:SourceLabel}" />
+              <SolidColorBrush x:Key="{}{x:Type ui:SourceLabel}" />
+              <SolidColorBrush x:Key="&#123;x:Type ui:SourceLabel}" />
+            </UserControl.Resources>
+            """, declarations: """xmlns:ui="urn:native-tests:controls" """);
+        fixture.AssertSuccess(0);
+
+        var entries = XDocument.Parse(fixture.Result.PreparedXaml).Descendants(XName.Get("SolidColorBrush", NativeTestSchema.Presentation)).ToArray();
+        var key = XName.Get("Key", NativeTestSchema.Xaml);
+        Assert.Equal(" {Binding Source={x:Type ui:SourceLabel}}", (string?)entries[0].Attribute(key));
+        Assert.Equal(" {x:Type ui:SourceLabel}", (string?)entries[1].Attribute(key));
+        Assert.Equal("{}{x:Type ui:SourceLabel}", (string?)entries[2].Attribute(key));
+        var typeKey = entries[3].Attribute(key)!.Value;
+        Assert.StartsWith("{x:Type ", typeKey, StringComparison.Ordinal);
+        Assert.EndsWith(":SourceLabel}", typeKey, StringComparison.Ordinal);
+        var prefix = typeKey["{x:Type ".Length..typeKey.LastIndexOf(':')];
+        Assert.Equal("clr-namespace:NativePrepareFixture.Mapped", entries[3].GetNamespaceOfPrefix(prefix)?.NamespaceName);
+    }
+
     private const string DerivedDictionary = """
         namespace NativePrepareFixture;
         public sealed class ThemeDictionary : System.Windows.ResourceDictionary { }

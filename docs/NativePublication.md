@@ -162,9 +162,7 @@ __wxsgBinding.UpdateSourceTrigger = global::System.Windows.Data.UpdateSourceTrig
 ~~~
 
 **Expression, ID 1** creates a one-way `MultiBinding`. Its child bindings
-observe the model and `ItemCount`. When that count changes, WPF calls the
-generated converter, which evaluates
-`__context.@ItemCount is > 0 ? "Items ready" : "No items"`.
+observe the model and `ItemCount`.
 
 ~~~csharp
 __wxsgBinding.Bindings.Add(new global::System.Windows.Data.Binding("."));
@@ -176,6 +174,13 @@ __wxsgBinding.Bindings.Add(new global::System.Windows.Data.Binding
 });
 ~~~
 
+When the count changes, WPF calls the generated converter. After checking the
+model's type, the converter returns the computed text.
+
+~~~csharp
+return (object)((__context.@ItemCount is > 0 ? "Items ready" : "No items"));
+~~~
+
 **Visible, ID 2** uses a one-way `Binding` for this simple Boolean
 property. Its descriptor reads `IsBusy`, and WPF's converter maps the
 result to `Visible` or `Collapsed`. A computed test such as
@@ -183,6 +188,10 @@ result to `Visible` or `Collapsed`. A computed test such as
 Coalesce a nullable Boolean explicitly, for example `IsBusy ?? false`.
 
 ~~~csharp
+__wxsgBinding.Mode = global::System.Windows.Data.BindingMode.OneWay;
+__wxsgBinding.Path = new global::System.Windows.PropertyPath("(0)",
+    new global::__TypedXamlNativeDescriptors_73AF1CC0EC27642EF8464EA6.__WXSG_ObservedProperty<global::MyApp.ViewModels.OrdersViewModel, bool>(
+        "IsBusy", __source => __source.@IsBusy));
 __wxsgBinding.Converter = new global::System.Windows.Controls.BooleanToVisibilityConverter();
 __wxsgBinding.FallbackValue = "Collapsed";
 ~~~

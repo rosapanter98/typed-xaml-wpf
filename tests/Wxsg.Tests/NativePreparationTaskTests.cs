@@ -11,8 +11,12 @@ namespace Wxsg.Tests;
 
 public sealed class NativePreparationTaskTests
 {
-    [Fact]
-    public async Task AnIncompleteCandidatePreservesBothPreparedPagesUntilACompleteRetry()
+    private const int WorkerTimeoutSeconds = 8;
+
+    [Theory]
+    [InlineData("omit")]
+    [InlineData("timeout")]
+    public async Task FailedPreparationPreservesBothPreparedPagesUntilACompleteRetry(string workerFault)
     {
         var directory = Directory.CreateTempSubdirectory("typed xaml native preparation ");
         try
@@ -22,7 +26,7 @@ public sealed class NativePreparationTaskTests
             var store = Path.Combine(intermediate, "wxsg");
             var records = Path.Combine(store, "native");
             var staging = Path.Combine(store, "native-staging");
-            var omitted = Path.Combine(root, "omit second page");
+            var fault = Path.Combine(root, "candidate fault");
             var first = Path.Combine(root, "Loan colors.xaml");
             var second = Path.Combine(root, "Return colors.xaml");
             File.WriteAllText(first, Dictionary("Loan", "Gold"));
@@ -37,7 +41,7 @@ public sealed class NativePreparationTaskTests
                     new XElement("WxsgPrepareNativeXaml", new XAttribute("Pages", "@(SelectedPage)"),
                         new XAttribute("CompilerAssembly", worker), new XAttribute("ProjectDirectory", root),
                         new XAttribute("IntermediateDirectory", intermediate), new XAttribute("AssemblyName", "Prepare"),
-                        new XAttribute("ProjectName", "Prepare"),
+                        new XAttribute("ProjectName", "Prepare"), new XAttribute("TimeoutSeconds", WorkerTimeoutSeconds),
                         new XElement("Output", new XAttribute("TaskParameter", "PreparationSkipped"), new XAttribute("PropertyName", "Reused")),
                         new XElement("Output", new XAttribute("TaskParameter", "PreparedPages"), new XAttribute("ItemName", "Prepared"))),
                     new XElement("Message", new XAttribute("Importance", "high"),
@@ -52,18 +56,25 @@ public sealed class NativePreparationTaskTests
             Assert.Equal(Dictionary("Return", "Coral"), File.ReadAllText(originalPages[1]));
             var lastGood = Snapshot(store);
 
-            // Request a new publication, then simulate an otherwise complete worker response
-            // whose page list silently omits the second original.
             File.WriteAllText(first, Dictionary("Loan", "OrangeRed"));
-            File.WriteAllText(omitted, "");
+            File.WriteAllText(fault, workerFault);
             var failed = await BuildTaskTestHost.Run(project, "Prepare");
             Assert.NotEqual(0, failed.ExitCode);
-            Assert.Contains("error TX0306: Native output omitted a selected Page.", failed.Text, StringComparison.Ordinal);
+            if (workerFault == "timeout")
+            {
+                Assert.Contains($"error TX0306: The Native compiler did not finish within {WorkerTimeoutSeconds} seconds.",
+                    failed.Text, StringComparison.Ordinal);
+                // The worker publishes this receipt after writing both private outputs.
+                var discarded = ReadPages(Path.Combine(root, "completed candidate.xml"));
+                Assert.All(discarded, path => Assert.False(File.Exists(path)));
+            }
+            else
+                Assert.Contains("error TX0306: Native output omitted a selected Page.", failed.Text, StringComparison.Ordinal);
             Assert.DoesNotContain("MSB4018", failed.Text);
             Assert.Equal(lastGood, Snapshot(store));
             Assert.Empty(Directory.EnumerateFileSystemEntries(staging));
 
-            File.Delete(omitted);
+            File.Delete(fault);
             var retry = await BuildTaskTestHost.Run(project, "Prepare");
             Assert.True(retry.ExitCode == 0, retry.Text);
             Assert.Contains($"Reused=False, originals=[{first};{second}]", retry.Text, StringComparison.OrdinalIgnoreCase);
@@ -118,16 +129,19 @@ public sealed class NativePreparationTaskTests
         const string source = """
             using System.IO;
             using System.Linq;
+            using System.Threading;
             using System.Xml.Linq;
 
             var request = XDocument.Load(args[0]).Root!;
-            var omit = File.Exists(Path.Combine((string)request.Attribute("ProjectDirectory")!, "omit second page"));
+            var project = (string)request.Attribute("ProjectDirectory")!;
+            var faultPath = Path.Combine(project, "candidate fault");
+            var fault = File.Exists(faultPath) ? File.ReadAllText(faultPath) : "";
             var originals = request.Element("Pages")!.Elements("Item").ToArray();
             if (originals.Length != 2) return 5;
             var candidate = args[2];
             Directory.CreateDirectory(candidate);
             var result = new XElement("NativeOutputs");
-            foreach (var original in originals.Take(omit ? 1 : originals.Length))
+            foreach (var original in originals.Take(fault == "omit" ? 1 : originals.Length))
             {
                 var input = (string)original.Attribute("Path")!;
                 var path = Path.Combine(candidate, Path.GetFileName(input));
@@ -140,6 +154,11 @@ public sealed class NativePreparationTaskTests
             var manifest = Path.Combine(candidate, "outputs.xml");
             result.Add(new XElement("File", new XAttribute("Path", manifest)));
             result.Save(manifest);
+            if (fault == "timeout")
+            {
+                File.Copy(manifest, Path.Combine(project, "completed candidate.xml"));
+                Thread.Sleep(Timeout.Infinite);
+            }
             return 0;
             """;
 

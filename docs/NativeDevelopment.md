@@ -312,6 +312,14 @@ The Visual Studio template probe checked authored source URIs and lines at
 startup. WPF reported a generic pack URI for the replacement template visuals
 created by Hot Reload.
 
+The local `0.3.0-rc.1` archive passed live diagnostics, List Members, typed
+property completion with Tab, and all four Designer cases in Visual Studio
+2026 18.12.12412.261 with SDK 8.0.428. Stock and typed previews loaded with
+their expected design data. The Designer also captured the view without a
+design model and reported the expected diagnostics for the legacy markup.
+The same archive passed the SourceGen validation runtime probe on .NET
+Framework 4.8 with desktop MSBuild 17.8.43 and SDK 8.0.100.
+
 ## Skip peer generators in Native preparation
 
 Native runs the project's source generators before checking typed XAML so

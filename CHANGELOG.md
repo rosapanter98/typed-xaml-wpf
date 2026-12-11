@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- The Visual Studio extension completes typed binding properties in List
+  Members. Pressing Tab replaces the property segment under the caret.
+  Tab and Enter keep stock WPF completion available in the same session.
+- Native reports a misspelled model property in an expression (`TX0201`) at
+  the original token when it can verify the location. A single close match
+  among readable properties appears as a spelling suggestion.
+- `tx:Error` and `HasError` update sibling fields when reading a validation
+  error raises `ErrorsChanged` with a null or empty property name.
+- Native discovers typed views that use aliases set in
+  `TypedXamlGlobalXmlnsPrefixes`. With `TypedXamlEmitGeneratedFiles=true`,
+  it prints the paths of the prepared XAML and generated C#.
+- `TypedXamlNativeSkipPeerAssemblies` can exclude source generators from the
+  Native compiler pass. MSBuild still runs them for normal C# compilation.
+- Visual Basic SourceGen preserves compiled event handlers and WPF
+  `StartupUri` when starting the app.
+
 - The Visual Studio Quick Action can fix misspelled row properties in typed
   DataGrid column bindings, clipboard bindings, and hyperlink labels.
 - Computed `CommandParameter` values are checked against typed commands. For
@@ -14,6 +30,8 @@
 - Resource checks follow versioned and signed WPF pack URIs when the assembly
   identity matches. For a culture-specific reference, WPF resolves the neutral
   theme at runtime. [Referencing a theme dictionary](docs/SimpleXaml.md#check-a-resource-key-and-value-type)
+- Native continues to infer item and row types when `ItemsSource` enables
+  WPF source or target update notifications.
 - Inline `DataGrid.RowDetailsTemplate` bindings can use the stock grid's inferred
   row type. For hierarchical templates in trees and menus, declare the header
   type. WPF can reuse the template for children with a different type.

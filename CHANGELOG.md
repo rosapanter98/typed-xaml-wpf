@@ -4,11 +4,15 @@
 
 - Inline `DataGrid.RowDetailsTemplate` bindings can use the stock grid's inferred
   row type. A template with its own declared data type keeps that scope.
+- With automatic page selection, editor diagnostics follow unsaved XAML edits.
+  Adding the first typed binding to a stock page can now flag a misspelled path
+  before you save it.
 - Native checks public constants passed through `{x:Static}` to typed commands.
   An incompatible constant now reports `TX0225` at build time.
 - Native defers a typed resource lookup to WPF when a merged dictionary can
   replace the entry in code. Known entries in closer dictionaries still receive
-  compile-time type checks.
+  compile-time type checks. Ignored design markup in a nested dictionary no longer
+  hides errors in the resources WPF actually loads.
 - Visual Basic SourceGen preserves `x:Shared="false"` in compiled resource
   dictionaries. A reference to `App.Themes` now keeps its assembly name when
   the application itself is named `App`. Normalized pages retain their XML encoding.
@@ -45,6 +49,8 @@
   can consume the classes emitted by `tx:ResourceKeys.Class`.
 - Native infers template and grid row types when a direct `tx:Bind` on
   `ItemsSource` reads a typed collection from a named element in the same scope.
+  On stock WPF controls, a sealed `DependencyObject` data context can also supply
+  the collection through a registered dependency property.
 - Native checks the default TwoWay binding on stock `Selector.IsSelected` targets
   and reports malformed `GridLength` replacements on grid columns and rows.
 - Native checks `FallbackValue` and `TargetNullValue` literals for WPF brushes,

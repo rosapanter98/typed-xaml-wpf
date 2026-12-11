@@ -8,6 +8,7 @@ param(
     [switch]$IncludeDesigner,
     [switch]$IncludeCompletion,
     [switch]$IncludeMemberCompletion,
+    [switch]$IncludeOrdinaryBindingQuickAction,
     [ValidatePattern('^(?:8|10)\.[0-9]+\.[0-9]+$')][string]$FixtureSdkVersion,
     [switch]$RequireVisualStudioFloor
 )
@@ -321,6 +322,7 @@ $environment = @{
     NUGET_SCRATCH = (Join-Path $OutputRoot 'nuget-scratch')
     TYPED_XAML_LIVE_COMPLETION = $(if ($IncludeCompletion) { '1' } else { '0' })
     TYPED_XAML_LIVE_MEMBER_COMPLETION = $(if ($IncludeMemberCompletion) { '1' } else { '0' })
+    TYPED_XAML_LIVE_ORDINARY_QUICK_ACTION = $(if ($IncludeOrdinaryBindingQuickAction) { '1' } else { '0' })
     TYPED_XAML_LIVE_VS_FLOOR = $(if ($RequireVisualStudioFloor) { '1' } else { '0' })
     TYPED_XAML_RELEASE_VSIX_VERSION = $vsix.VsixVersion
     TYPED_XAML_RELEASE_ASSEMBLY_SHA = ''
@@ -426,6 +428,15 @@ try {
         $result | Add-Member -NotePropertyName MemberCompletionPassed -NotePropertyValue $memberPassed
         if (!$memberPassed) {
             $qualificationFailures.Add("The live typed binding member completion did not pass. See $memberReport.")
+        }
+    }
+    if ($IncludeOrdinaryBindingQuickAction) {
+        $ordinaryReport = Join-Path $ideOutput 'diagnostics.log'
+        $ordinaryPassed = (Test-Path -LiteralPath $ordinaryReport -PathType Leaf) -and
+            (Select-String -LiteralPath $ordinaryReport -SimpleMatch 'OrdinaryBindingOptions.QuickAction.Applied=True; DiagnosticCleared=True; OneUndoRestoredTypo=True; DiskIntact=True' -CaseSensitive -Quiet)
+        $result | Add-Member -NotePropertyName OrdinaryBindingQuickActionPassed -NotePropertyValue $ordinaryPassed
+        if (!$ordinaryPassed) {
+            $qualificationFailures.Add("The live ordinary binding Quick Action did not pass. See $ordinaryReport.")
         }
     }
     if ($IncludeDesigner) {

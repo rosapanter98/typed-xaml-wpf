@@ -136,6 +136,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         await ObserveTypoAsync("DataGridColumn", "Binding=\"{tx:Bind Equipment, Mode=OneWay}\"", "Equipment", "Equipemnt");
         await ObserveTypoAsync("GridViewColumn", "DisplayMemberBinding=\"{tx:Bind Equipment}\"", "Equipment", "Equipemnt");
         await ObserveTypoAsync("GridViewCellTemplate", "Text=\"{tx:Bind Location}\"", "Location", "Locaiton");
+        if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_ORDINARY_QUICK_ACTION") == "1")
+            await ObserveOrdinaryQuickActionAsync();
         const string stockMember = "StockName";
         const string stockTypo = "StcokName";
         const string stock = "Text=\"{Binding " + stockMember + "}\"";
@@ -701,6 +703,62 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             {
                 Marshal.ReleaseComObject(invisibleEditor);
             }
+        }
+
+        async Task ObserveOrdinaryQuickActionAsync()
+        {
+            const string scenario = "OrdinaryBindingOptions";
+            const string attribute = "Text=\"{Binding Path=StockName, Mode=OneWay, StringFormat='{}{0}'}\"";
+            const string member = "StockName";
+            const string typo = "StocckName";
+            const string witnessAttribute = "Tag=\"{Binding Name}\"";
+            const string witnessMember = "Name";
+            const string witnessTypo = "Naem";
+            var offset = AttributeStart(attribute) + attribute.IndexOf(member, StringComparison.Ordinal);
+            var witnessOffset = AttributeStart(witnessAttribute) + witnessAttribute.IndexOf(witnessMember, StringComparison.Ordinal);
+            var brokenWitnessOffset = witnessOffset + typo.Length - member.Length;
+            var repaired = initial.Remove(witnessOffset, witnessMember.Length).Insert(witnessOffset, witnessTypo);
+            var broken = repaired.Remove(offset, member.Length).Insert(offset, typo);
+
+            try
+            {
+                Replace(buffer, offset, member, typo);
+                Replace(buffer, brokenWitnessOffset, witnessMember, witnessTypo);
+                AssertBuffer(broken, scenario);
+                await WaitForOrdinaryWarningAsync(scenario, offset, typo);
+                await WaitForOrdinaryWarningAsync(scenario + ".InitialWitness", brokenWitnessOffset, witnessTypo);
+                Capture(run, "after-unsaved-typo-" + scenario, view);
+
+                await ApplyQuickActionAsync(offset, "Replace binding property with '" + member + "'", repaired, scenario);
+
+                // The witness lies after the edit on the same line. Its original Error List column
+                // cannot match this assertion until the editor analyzes the repaired snapshot.
+                await WaitForOrdinaryWarningAsync(scenario + ".ReanalysisWitness", witnessOffset, witnessTypo);
+                var snapshot = buffer.CurrentSnapshot;
+                var line = snapshot.GetLineFromPosition(offset);
+                var column = offset - line.Start.Position;
+                if (table.Find(fixture, OrdinaryDiagnosticCode).Any(row => row.Line == line.LineNumber && row.Column == column) ||
+                    GetDiagnosticTags(tags, snapshot).Any(tag => tag.Span.Start.Position == offset))
+                    throw new InvalidOperationException($"{scenario}: the original warning survived reanalysis.");
+
+                Capture(run, "after-ordinary-binding-quick-action", view);
+                UndoTo(broken, scenario);
+                Write(run, $"{scenario}.QuickAction.Applied=True; DiagnosticCleared=True; OneUndoRestoredTypo=True; DiskIntact=True");
+            }
+            finally
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                RestoreTypo(offset, typo, member);
+                RestoreTypo(witnessOffset, witnessTypo, witnessMember);
+            }
+
+            await WaitUntilAsync(view, $"{scenario}: cleared TX0210 rows and underlines", () =>
+                IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+            AssertBuffer(initial, scenario + " cleanup");
+
+            Task WaitForOrdinaryWarningAsync(string phase, int position, string name) =>
+                WaitForDiagnosticAsync(phase, OrdinaryDiagnosticCode, "EC_WARNING", PredefinedErrorTypeNames.Warning,
+                    position, name, "is not an instance property");
         }
 
         async Task ObserveTypoAsync(string scenario, string attribute, string member, string typo)

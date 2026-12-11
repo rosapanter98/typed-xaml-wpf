@@ -284,6 +284,7 @@ sample values in the Designer.
 | Native binding diagnostic locations | In 0.2.0-alpha.60, Visual Studio 2026 underlined the missing member in an unsaved typed binding and the Error List pointed to its start. The probe covered a typo with a suggested repair, a missing member with no suggestion, and a C# rename with unchanged XAML. The .NET 8.0.100 compiler replay also checked the member column. |
 | Ordinary WPF binding warnings | Visual Studio 2026 18.12 with `0.2.0-alpha.82` underlined exactly the missing member of an unsaved stock `Binding` with `TypedXamlValidateBindings` enabled. The Error List highlighted the same line and column, and fresh analysis after repair cleared the warning without saving the XAML file. |
 | Live diagnostics across frameworks | Visual Studio 2026 loaded both `net8.0-windows` and `net10.0-windows` contexts for the same view. An unsaved C# rename in the .NET 10 branch produced one diagnostic with that target label. A typo shared by both targets produced one unlabelled diagnostic. Each repair cleared the Error List entry and editor underline. |
+| Ordinary binding Quick Actions | Visual Studio 2026 18.12 with SDK 8.0.428 and package 0.4.0-rc.1 repaired a stock `{Binding}` path through the live Quick Actions provider. The edit kept `Mode` and `StringFormat`, and one undo restored the typo. |
 | Command parameter diagnostics in the Visual Studio XAML editor | With `0.2.1-alpha.113` and SDK 8.0.100, Visual Studio 2026 18.12 flagged two unsaved arguments to a command expecting `Visibility`. It underlined `HorizontalAlignment.Right` in `x:Static` and only `Button` in `{x:Type TypeName=Button}`. In each case, replacing the argument with `{x:Static Visibility.Visible}` cleared the `TX0225` Error List entry and underline. |
 | Resource key diagnostics in the Visual Studio XAML editor | In Visual Studio 2026 18.12, the development extension underlined `Accent` in an unsaved `{tx:Resource Key='Accent'}` when a `Color` was used for `Border.Background`. The Error List pointed to the key. Changing it to the brush key cleared the underline and the Error List entry before saving. |
 | Project resources in design-time diagnostics | The alpha.74 package gate replays the captured SDK C# compiler arguments. Changing only a linked dictionary produced an authored `TX0227` diagnostic on an incompatible `Template` setter. Restoring the dictionary cleared the diagnostic. The same gate checks missing keys, value types, and renamed MVVM Toolkit properties. |
@@ -455,10 +456,10 @@ IDE with the .NET desktop workload and use a fresh absolute output directory.
 
 ~~~powershell
 & ./eng/Test-VisualStudioLive.ps1 -PackageVerificationRoot $packageRun `
-    -VsixVerificationRoot $vsixRun -VisualStudio 2022 -OutputRoot $liveRun
+    -VsixVerificationRoot $vsixRun -VisualStudio 2026 -OutputRoot $liveRun
 ~~~
 
-Use `-VisualStudio 2026` for that IDE generation. Pass `-FixtureSdkVersion 10.0.405`
+Select `-VisualStudio 2022` to test that IDE generation. Pass `-FixtureSdkVersion 10.0.405`
 to test the fixture with that exact installed SDK. With no override, the fixture
 selects .NET 8. The receipt records the SDK selected by the CLI and by desktop
 MSBuild from the chosen Visual Studio installation. The probe restores a .NET 8 WPF
@@ -476,6 +477,11 @@ each check and records the candidates in the editor log.
 Add `-IncludeMemberCompletion` to check that List Members offers a view-model
 property inside a quoted `tx:Bind` path and that Tab replaces just the partial
 property name. The hosted IDE workflow runs both completion checks.
+
+Add `-IncludeOrdinaryBindingQuickAction` to check the stock binding typo repair.
+The probe uses the editor's Quick Actions service, applies the VSIX action,
+and verifies that only the misspelled path member changed. It checks diagnostics
+after reanalysis and undoes the edit once to restore the original typo.
 
 Add `-IncludeDesigner` to check real WPF views in the Designer in separate
 private profiles. The four cases cover stock design data, the typed preview

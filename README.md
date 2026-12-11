@@ -49,7 +49,7 @@ You can start with one page and keep your WPF bindings, converters, and
 Use Windows with the .NET 8, 9, 10, or 11 SDK. The Native backend is the
 default, discovers typed XAML pages automatically from their markup, and adds
 no app runtime DLL. See the
-[0.2 compatibility guide](docs/NativeDevelopment.md#development-build-compatibility-and-settings)
+[Compatibility guide](docs/NativeDevelopment.md#development-build-compatibility-and-settings)
 for tested SDKs, IDE coverage, and SourceGen details.
 
 ### 1. Create a WPF project and install the packages
@@ -57,7 +57,7 @@ for tested SDKs, IDE coverage, and SourceGen details.
 ```powershell
 dotnet new wpf -n CheckoutDemo
 Set-Location CheckoutDemo
-dotnet add package TypedXaml.Wpf --version 0.2.0
+dotnet add package TypedXaml.Wpf --version 0.3.0
 dotnet add package CommunityToolkit.Mvvm --version 8.4.2
 ```
 

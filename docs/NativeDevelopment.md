@@ -2,7 +2,7 @@
 
 ## Tested compatibility
 
-TypedXaml.Wpf 0.2.0 uses the .NET 8 SDK analyzer baseline. To add it to a
+TypedXaml.Wpf uses the .NET 8 SDK analyzer baseline. To add it to a
 Windows WPF application, follow the [NuGet quickstart](../README.md#quickstart).
 The .NET 11 SDK is required to run the Equipment Checkout sample.
 
@@ -31,7 +31,7 @@ later, create a WPF app and install Typed XAML.
 ~~~powershell
 dotnet new wpf -n NameDemo
 Set-Location NameDemo
-dotnet add package TypedXaml.Wpf --version 0.2.0
+dotnet add package TypedXaml.Wpf --version $version --source $feed
 ~~~
 
 Replace `MainWindow.xaml` with:

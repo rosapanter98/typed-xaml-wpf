@@ -193,10 +193,16 @@ internal static class WpfNativeBindingEmitter
             PropertyDescriptorEmitter.EmitHelpers(builder, memberIndent, includeWritable: hasTwoWay);
         }
         if (bindings.Any(binding => binding.FrameworkPayload is not
-                { FrameworkId: "WPF", BindingKind: WpfCompiledBinding.BindingKind or WpfCompiledBinding.TwoWayBindingKind }))
+                { FrameworkId: "WPF", BindingKind: WpfCompiledBinding.BindingKind or WpfCompiledBinding.TwoWayBindingKind
+                    or WpfNativeShortcutCalls.BindingKind }))
         {
             builder.AppendLine();
             ExpressionBindingEmitter.EmitHelpers(builder, memberIndent);
+        }
+        if (bindings.Any(binding => binding.FrameworkPayload is { FrameworkId: "WPF", BindingKind: WpfNativeShortcutCalls.BindingKind }))
+        {
+            builder.AppendLine();
+            WpfNativeShortcutCommandEmitter.EmitHelpers(builder, memberIndent);
         }
         if (markupBindings.Any(binding => binding.Statements.Any(statement =>
                 statement.IndexOf(CollectionCountSignalEmitter.HelperName + ".For", StringComparison.Ordinal) >= 0)))

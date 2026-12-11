@@ -931,6 +931,25 @@ dotnet run -p:CheckoutIncludeCall=true "-p:CheckoutPackageVersion=$version" -- -
 
 For a locally packed version, also pass `-p:CheckoutLocalFeed` with its feed folder.
 
+### Call a view-model method from a keyboard shortcut
+
+In a class-backed Native view, declare a stock `KeyBinding` in the
+element's `InputBindings` collection. The method receives values read
+from the current typed data context when the gesture runs.
+
+~~~xml
+<Window.InputBindings>
+    <KeyBinding Gesture="Ctrl+S"
+                Command="{tx:Call SaveAsync(SelectedCheckout), When='CanSave'}" />
+</Window.InputBindings>
+~~~
+
+`When` supplies the command's `CanExecute` check. A running async call
+disables its shortcut until the call finishes. WPF still owns gesture
+matching and input routing. Use the view-model arguments in the call;
+the shortcut has no event `sender` or `args`, `CommandParameter`, or
+`CommandTarget`.
+
 ### Check a command parameter
 
 ~~~xml

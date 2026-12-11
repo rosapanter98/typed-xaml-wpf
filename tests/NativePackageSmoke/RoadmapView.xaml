@@ -56,5 +56,18 @@
         <tx:Case When="HasError" Template="{tx:Resource RoadmapErrorTemplate}" />
       </tx:Match.Cases>
     </ContentControl>
+    <Border x:Name="TypedShortcutHost" tx:Scope.DataType="local:RoadmapShortcutModel">
+      <Border.InputBindings>
+        <KeyBinding Gesture="Ctrl+S" Command="{tx:Call SaveAsync(Name), When='CanSave &amp;&amp; Selection.IsReady'}" />
+        <KeyBinding Key="F7" Command="{tx:Call Record(Name)}" />
+        <KeyBinding Key="F8" Command="{tx:Call RecordValueAsync(Name)}" />
+      </Border.InputBindings>
+    </Border>
+    <Border x:Name="StockShortcutHost" tx:Scope.DataType="local:RoadmapShortcutModel">
+      <Border.InputBindings>
+        <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+        <KeyBinding Key="F7" Command="{Binding RecordCommand}" />
+      </Border.InputBindings>
+    </Border>
   </StackPanel>
 </UserControl>

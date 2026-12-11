@@ -225,10 +225,12 @@ referenced through `x:Static` on a type in the current project.
 
 ### TX0233
 
-A `tx:Call` event binding could not be compiled. Check the event, the source
-type, and the method and argument types in the diagnostic. A `When` guard
-requires a Boolean expression and owns that element's `IsEnabled` binding.
-[Typed event calls](SimpleXaml.md#call-a-view-model-method-from-a-wpf-event)
+A `tx:Call` binding could not be compiled. Check the event or shortcut,
+the declared source type, and the method and argument types in the diagnostic.
+A `When` guard requires a Boolean expression. It supplies `IsEnabled` on an
+event binding and `CanExecute` on a keyboard shortcut.
+[Typed event calls](SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) ·
+[Typed keyboard shortcuts](SimpleXaml.md#call-a-view-model-method-from-a-keyboard-shortcut)
 
 ## Build configuration and Native preparation
 

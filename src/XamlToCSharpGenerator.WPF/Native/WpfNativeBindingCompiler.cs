@@ -826,7 +826,7 @@ public sealed class WpfNativeBindingCompiler
         ResourcePlacement resourcePlacement = ResourcePlacement.None, string? parentBindingCollection = null,
         BindingCollectionScope? bindingCollectionScope = null, INamedTypeSymbol? itemTemplateSource = null,
         INamedTypeSymbol? gridViewRowType = null, bool deferredCallScope = false,
-        INamedTypeSymbol? templateParentType = null)
+        INamedTypeSymbol? templateParentType = null, bool directInputBinding = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (WpfNativeOwningViewBindings.IsObject(node))
@@ -847,7 +847,7 @@ public sealed class WpfNativeBindingCompiler
         }
         if (node.XmlTypeName == "Call" && WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace))
         {
-            inherited.Diagnostics.Add(new DiagnosticInfo(WpfNativeEventCalls.DiagnosticId, "Use tx:Call directly on an event attribute.",
+            inherited.Diagnostics.Add(new DiagnosticInfo(WpfNativeEventCalls.DiagnosticId, "Use tx:Call directly on an event or KeyBinding Command attribute.",
                 inherited.Document.FilePath, node.Line, node.Column, IsError: true));
             return;
         }
@@ -1003,6 +1003,12 @@ public sealed class WpfNativeBindingCompiler
                 try
                 {
                     var receiver = WpfSemanticBinder.ResolveMemberReceiverType(node, scope.Type, context);
+                    if (WpfNativeShortcutCalls.TryBind(node, receiver, assignment, context,
+                            !namespaceOnly && !deferredCalls && directInputBinding, out var shortcut))
+                    {
+                        if (shortcut is not null) bindings.Add(shortcut);
+                        continue;
+                    }
                     if (eventCalls.TryBind(node, receiver, assignment, context,
                             !namespaceOnly && !deferredCalls && node.Condition is null, out var handler, out var guard))
                     {
@@ -1212,13 +1218,17 @@ public sealed class WpfNativeBindingCompiler
             var propertyTemplateParent = activeTemplateParent is not null && !isElementResources && !isTemplateResources &&
                 WpfNativeTemplateBindings.IsContentProperty(node, scope.Type, property, valueContext)
                 ? activeTemplateParent : null;
+            var inputBindings = !namespaceOnly && !deferredCalls &&
+                WpfNativeShortcutCalls.IsCollection(node, scope.Type, property, context.WithXmlNamespaces(property.XmlNamespaces));
+            if (inputBindings)
+                valueContext = valueContext.WithDataType(context.DataType, context.MissingTypeReason);
             foreach (var value in property.ObjectValues) Visit(value, valueContext, bindings, nativeMarkup, nativeValues,
                 cancellationToken, namespaceOnly, eventReceivers, eventCalls, deferredLoad, owningViewBindings, declarativeTriggers, stateMatches, boundItemsSourceTypes, recordMarkupArgument,
                 directSetterScope, nestedStyleScope, isInlineStyle,
                 directColumnHint, directTriggerScope, valueResourcePlacement,
                 isBindingCollection ? bindingCollectionOwner : null, collectionScope, directItemTemplateSource, directGridViewRowType,
                 deferredCallScope: deferredCalls || isElementResources || isTemplateResources || directSetterScope is not null,
-                templateParentType: propertyTemplateParent);
+                templateParentType: propertyTemplateParent, directInputBinding: inputBindings);
         }
     }
 

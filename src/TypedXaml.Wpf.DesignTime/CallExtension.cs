@@ -1,11 +1,12 @@
 using System;
 using System.Reflection;
+using System.Windows.Input;
 using System.Windows.Markup;
 
 namespace TypedXaml.Wpf.DesignTime;
 
-/// <summary>Designer schema for a typed WPF event-to-method binding.</summary>
-[MarkupExtensionReturnType(typeof(Delegate))]
+/// <summary>Designer schema for a typed WPF event or keyboard shortcut.</summary>
+[MarkupExtensionReturnType(typeof(object))]
 public sealed class CallExtension : MarkupExtension
 {
     private static readonly MethodInfo IgnoreHandler = typeof(CallExtension)
@@ -22,11 +23,18 @@ public sealed class CallExtension : MarkupExtension
     /// <summary>Gets or sets the optional Boolean guard.</summary>
     public string? When { get; set; }
 
-    /// <summary>Supplies an inert delegate of the target event's type in a XAML preview.</summary>
+    /// <summary>Supplies an inert event delegate or keyboard command in a XAML preview.</summary>
     public override object? ProvideValue(IServiceProvider serviceProvider)
     {
-        if (serviceProvider?.GetService(typeof(IProvideValueTarget)) is not IProvideValueTarget
-            { TargetProperty: EventInfo { EventHandlerType: { } handlerType } } ||
+        if (serviceProvider?.GetService(typeof(IProvideValueTarget)) is not IProvideValueTarget target)
+            return null;
+
+        if (ReferenceEquals(target.TargetProperty, InputBinding.CommandProperty) ||
+            target.TargetProperty is PropertyInfo { Name: nameof(InputBinding.Command), DeclaringType: var owner } &&
+            owner == typeof(InputBinding))
+            return InactiveCommand.Instance;
+
+        if (target.TargetProperty is not EventInfo { EventHandlerType: { } handlerType } ||
             handlerType.GetMethod("Invoke") is not { ReturnType: var returnType } invoke ||
             returnType != typeof(void) ||
             invoke.GetParameters() is not { Length: 2 } parameters ||
@@ -40,4 +48,15 @@ public sealed class CallExtension : MarkupExtension
     private static bool IsUnsupported(Type type) => type.IsByRef || type.IsPointer || type.ContainsGenericParameters;
 
     private static void IgnoreEvent<TSender, TArgs>(TSender sender, TArgs args) { }
+
+    private sealed class InactiveCommand : ICommand
+    {
+        internal static readonly InactiveCommand Instance = new();
+
+        public event EventHandler? CanExecuteChanged { add { } remove { } }
+
+        public bool CanExecute(object? parameter) => false;
+
+        public void Execute(object? parameter) { }
+    }
 }

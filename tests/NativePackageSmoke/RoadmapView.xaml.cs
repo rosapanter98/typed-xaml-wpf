@@ -108,6 +108,7 @@ internal static partial class Program
         RunTypedTemplateBindings(view);
         RunDeclarativeTriggers(view);
         RunTypedStateMatches(view);
+        RunTypedShortcuts(view);
 
         void VerifyOwningControl()
         {

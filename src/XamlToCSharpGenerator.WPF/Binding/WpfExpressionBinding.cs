@@ -31,10 +31,21 @@ internal static class WpfExpressionBinding
         TryBind(assignment, context.Compilation.GetSpecialType(SpecialType.System_Boolean), context.WithoutElementNames(),
             out expression, declarativeTriggerCode: code);
 
+    internal static bool TryBindShortcutGuard(XamlPropertyAssignment assignment, BindingContext context,
+        string code, out IReadOnlyList<string> observers)
+    {
+        IReadOnlyList<string>? captured = null;
+        TryBind(assignment, context.Compilation.GetSpecialType(SpecialType.System_Boolean), context.WithoutElementNames(),
+            out _, declarativeTriggerCode: code, captureObservers: bindings => captured = bindings);
+        observers = captured ?? Array.Empty<string>();
+        return captured is not null;
+    }
+
     public static bool TryBind(XamlPropertyAssignment assignment, ITypeSymbol targetType, BindingContext context, out string expression,
         INamedTypeSymbol? targetOwner = null, string? targetProperty = null, ITypeSymbol? provenTargetType = null,
         Action<WpfCompiledBinding.BoundValueType>? captureBoxedResult = null, bool eventGuard = false,
-        INamedTypeSymbol? templateParentType = null, string? declarativeTriggerCode = null)
+        INamedTypeSymbol? templateParentType = null, string? declarativeTriggerCode = null,
+        Action<IReadOnlyList<string>>? captureObservers = null)
     {
         expression = string.Empty;
         var templateParent = templateParentType is not null;
@@ -385,6 +396,11 @@ internal static class WpfExpressionBinding
             if (WpfExpressionPaths.EmitCollectionCountBinding(path, element?.Type ?? context.DataType,
                     element?.Name, authored, context, templateParent) is { } collectionBinding)
                 observerBindings.Add(collectionBinding);
+        }
+        if (captureObservers is not null)
+        {
+            captureObservers(observerBindings);
+            return true;
         }
         var observers = string.Join(", ", observerBindings);
         expression = "new global::System.Windows.Data.MultiBinding { Mode = global::System.Windows.Data.BindingMode.OneWay, " +

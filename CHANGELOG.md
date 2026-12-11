@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Native `tx:Call` can connect a stock `KeyBinding.Command` to a checked
+  view-model method. It supports a Boolean guard and blocks repeat
+  execution while an async method is running.
+
 - Native `tx:Match.Cases` selects the first content template whose checked
   condition is true. Supply a default template for the remaining states.
 

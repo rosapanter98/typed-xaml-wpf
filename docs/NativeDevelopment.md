@@ -337,6 +337,13 @@ passes. The running view wrote back to a generated property, updated a typed
 expression, and executed a generated command. Both builds shipped zero
 Typed XAML runtime DLLs.
 
+The `0.3.0-validation-isolation.1` archive passed the packaged async and
+validation lifetime tests on the same standalone toolset, including shared
+bindings and dispatcher shutdown. The app output contained only its own DLL.
+The same archive using SourceGen on SDK 8.0.100 and Roslyn 4.8 read one
+changed validation item in a detached 50-control shared-binding test,
+matching the stock WPF control.
+
 The `0.3.0-rc.9` package and matching extension passed live diagnostics,
 stock and typed List Members, and typed property completion with Tab in
 Visual Studio 2026 18.12.12412.261 with SDK 8.0.428. In the unsaved binding

@@ -3,7 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:tx="urn:typed-xaml"
              xmlns:local="clr-namespace:Wxsg.SolutionResources.FeatureLib"
-             xmlns:controls="clr-namespace:Wxsg.SolutionResources.SharedControlsLib;assembly=Wxsg.SolutionResources.SharedControlsLib"
+             xmlns:controls="urn:typed-xaml-solution-controls"
              x:DataType="local:FeatureModel">
   <UserControl.Resources>
     <ResourceDictionary>
@@ -23,6 +23,7 @@
     <StackPanel>
       <TextBlock x:Name="FeatureLabel" Text="{tx:Bind Label, Mode=OneTime}" />
       <controls:SharedBadge x:Name="SharedBadge" />
+      <TextBlock x:Name="SharedBadgeLabel" Text="{tx:Bind Caption, ElementName=SharedBadge, Mode=OneTime}" />
     </StackPanel>
   </Border>
 </UserControl>

@@ -44,6 +44,8 @@ internal static class Program
         Require(Named<TextBlock>(feature, "FeatureLabel").Text == "FeatureLib compiled binding", "FeatureLib binding");
         Require(Equals(Named<Border>(feature, "SharedBadge").Tag, "Wxsg.SolutionResources.SharedThemesLib"),
             "SharedControlsLib's reference to SharedThemesLib");
+        Require(Named<TextBlock>(feature, "SharedBadgeLabel").Text == "Shared controls caption",
+            "FeatureLib binding to a control resolved through its shared XML namespace");
 
         CheckFramework(typeof(AppView), ".NETCoreApp,Version=v10.0");
         CheckFramework(feature.GetType(), ".NETCoreApp,Version=v10.0");
@@ -51,7 +53,7 @@ internal static class Program
         CheckFramework(typeof(ThemeMarker), ".NETCoreApp,Version=v8.0");
 
         application.Shutdown();
-        Console.WriteLine("Native solution resources: 18 runtime checks passed.");
+        Console.WriteLine("Native solution resources: 19 runtime checks passed.");
     }
 
     private static T Named<T>(FrameworkElement owner, string name) where T : DependencyObject =>

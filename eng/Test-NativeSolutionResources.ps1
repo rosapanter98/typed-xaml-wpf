@@ -53,7 +53,7 @@ $projectGraph = [ordered]@{
     SharedThemesLib = @{ Framework = 'net8.0-windows'; Reference = ''; DirectPackage = $false }
     IndirectConsumer = @{ Framework = 'net10.0-windows'; Reference = 'FeatureLib'; DirectPackage = $false; TransitivePackage = $true }
 }
-$runtimeCheckCount = 18
+$runtimeCheckCount = 19
 New-Item -ItemType Directory -Path $OutputRoot | Out-Null
 foreach ($file in Get-ChildItem -LiteralPath $fixtureSource -File -Recurse) {
     $relative = [IO.Path]::GetRelativePath($fixtureSource, $file.FullName)

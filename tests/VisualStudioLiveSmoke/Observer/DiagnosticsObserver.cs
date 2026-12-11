@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,12 +17,14 @@ using Microsoft.VisualStudio.Editor;
 using Microsoft.VisualStudio.Language.Intellisense;
 using Microsoft.VisualStudio.OLE.Interop;
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Shell.TableManager;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Adornments;
 using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Text.Operations;
 using Microsoft.VisualStudio.Text.Tagging;
+using Microsoft.VisualStudio.TextManager.Interop;
 using Microsoft.VisualStudio.Utilities;
 
 namespace TypedXaml.VisualStudioLiveSmoke;
@@ -128,6 +131,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         Write(run, "Baseline.NoDiagnosticRow=True; NoErrorTag=True");
         Capture(run, "before-valid", view);
 
+        await ObserveModelRenameAsync();
         await ObserveTypoAsync("Root", "Text=\"{tx:Bind Name}\"", "Name", "Nmae");
         await ObserveTypoAsync("GridViewColumn", "DisplayMemberBinding=\"{tx:Bind Equipment}\"", "Equipment", "Equipemnt");
         await ObserveTypoAsync("GridViewCellTemplate", "Text=\"{tx:Bind Location}\"", "Location", "Locaiton");
@@ -459,6 +463,94 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 Write(run, $"{scenario}.Typo.Code={code}; Line={line.LineNumber + 1}; Column={column + 1}; Span=[{offset}..{offset + typo.Length}); Text={typo}; Severity={severity}; Tag={tagType}; HelpLink={row.HelpLink}; Message={row.Message}");
                 return true;
             });
+        }
+
+        async Task ObserveModelRenameAsync()
+        {
+            const string scenario = "ViewModelRename";
+            const string originalName = "Name";
+            const string renamed = "RenamedTitle";
+            const string declaration = "public string Name =>";
+            var modelPath = Path.Combine(Path.GetDirectoryName(fixture)!, "Views.cs");
+            var modelHash = HashFile(modelPath);
+            var xamlSnapshot = buffer.CurrentSnapshot;
+
+            var adapters = editorAdapters ?? throw new InvalidOperationException($"{scenario}: no Visual Studio editor adapters.");
+            var manager = (IVsInvisibleEditorManager?)Package.GetGlobalService(typeof(SVsInvisibleEditorManager))
+                ?? throw new InvalidOperationException($"{scenario}: no Visual Studio invisible editor manager.");
+            ErrorHandler.ThrowOnFailure(manager.RegisterInvisibleEditor(modelPath, null, 0, null, out var invisibleEditor));
+            try
+            {
+                var textLinesId = typeof(IVsTextLines).GUID;
+                ErrorHandler.ThrowOnFailure(invisibleEditor.GetDocData(0, ref textLinesId, out var documentData));
+                ITextBuffer model;
+                IOleUndoManager nativeUndo;
+                try
+                {
+                    var textLines = (IVsTextLines)Marshal.GetObjectForIUnknown(documentData);
+                    ErrorHandler.ThrowOnFailure(textLines.GetUndoManager(out nativeUndo));
+                    model = adapters.GetDocumentBuffer(textLines)
+                        ?? throw new InvalidOperationException($"{scenario}: no C# text buffer.");
+                }
+                finally
+                {
+                    Marshal.Release(documentData);
+                }
+
+                if (!documents.TryGetTextDocument(model, out var modelDocument) || !PathsEqual(modelDocument.FilePath, modelPath))
+                    throw new InvalidOperationException($"{scenario}: the buffer does not own the fixture's C# document.");
+                var before = model.CurrentSnapshot.GetText();
+                var declarationStart = before.IndexOf(declaration, StringComparison.Ordinal);
+                if (declarationStart < 0 || before.IndexOf(declaration, declarationStart + declaration.Length, StringComparison.Ordinal) >= 0)
+                    throw new InvalidOperationException($"{scenario}: the fixture does not have one exact property declaration.");
+                var modelOffset = declarationStart + "public string ".Length;
+                var xamlOffset = AttributeStart("Text=\"{tx:Bind Name}\"") + "Text=\"{tx:Bind ".Length;
+                var expectedRenamed = before.Remove(modelOffset, originalName.Length).Insert(modelOffset, renamed);
+                var undo = undoManagers.GetTextBufferUndoManager(model).TextBufferUndoHistory;
+
+                var renameLabel = "Rename fixture ViewModel property " + Guid.NewGuid().ToString("N");
+
+                using (var edit = undo.CreateTransaction(renameLabel))
+                {
+                    Replace(model, modelOffset, originalName, renamed);
+                    edit.Complete();
+                }
+
+                try
+                {
+                    await WaitForDiagnosticAsync(scenario, DiagnosticCode, "EC_ERROR", PredefinedErrorTypeNames.OtherError,
+                        xamlOffset, originalName, "EditorModel");
+                    VerifyUnchangedFiles(expectedRenamed);
+                }
+                finally
+                {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                    // The native C# editor does not expose LastUndoTransaction on its managed history.
+                    // Compare its current top-level description to this probe's unique transaction label.
+                    nativeUndo.GetLastUndoDescription(out var nextUndo);
+                    if (!undo.CanUndo || !string.Equals(nextUndo, renameLabel, StringComparison.Ordinal))
+                        throw new InvalidOperationException($"{scenario}: the probe's C# rename is no longer the next undo step.");
+                    undo.Undo(1);
+                    VerifyUnchangedFiles(before);
+                }
+
+                await WaitUntilAsync(view, $"{scenario}: C# undo cleared TX0215",
+                    () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+                VerifyUnchangedFiles(before);
+                Write(run, $"{scenario}.UnsavedCSharpRename=True; XamlSnapshotUnchanged=True; OwnedUndoTransaction=True; DiagnosticClearedByOneUndo=True; DiskIntact=True");
+
+                void VerifyUnchangedFiles(string expectedCSharp)
+                {
+                    if (!ReferenceEquals(buffer.CurrentSnapshot, xamlSnapshot) ||
+                        model.CurrentSnapshot.GetText() != expectedCSharp ||
+                        HashFile(fixture) != initialHash || HashFile(modelPath) != modelHash)
+                        throw new InvalidOperationException($"{scenario}: the C# snapshot, unchanged XAML snapshot, or on-disk source did not match.");
+                }
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(invisibleEditor);
+            }
         }
 
         async Task ObserveTypoAsync(string scenario, string attribute, string member, string typo)

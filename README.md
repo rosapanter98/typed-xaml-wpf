@@ -33,6 +33,7 @@ dotnet run
 | --- | --- |
 | `Text="{Binding EditorTitle}"` | `Text="{tx:Bind EditorTitle}"` checks the property at build time. |
 | A converter resource for Boolean visibility | `Visibility="{tx:Visible IsEmpty}"` |
+| An editable field with a formatting and parsing converter | [`{tx:Bind FormatKm(DistanceMeters), BindBack=ParseKm, Mode=TwoWay}`](docs/SimpleXaml.md#write-an-edited-value-back-through-a-method) in the development build. |
 | A converter or a calculated view-model property for a display label | `{tx:Expression Code="ItemCount > 0"}` checks the expression at build time. |
 | An event handler that forwards to the view model | From v1.0, [`{tx:Call SearchAsync()}`](docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) checks the method and its arguments. |
 | Standard XAML namespace headers on each view | Selected pages can omit the standard headers. Assembly mappings can share app namespaces too. |

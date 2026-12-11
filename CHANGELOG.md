@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Native `tx:Bind` supports a checked format method and reverse `BindBack` method
+  on editable properties. Reverse calls follow WPF source-update timing and
+  validation.
+
 - Set `tx:Scope.DefaultBindMode` on a Native view to share a binding mode
   across its typed bindings. An explicit binding mode overrides the view.
 

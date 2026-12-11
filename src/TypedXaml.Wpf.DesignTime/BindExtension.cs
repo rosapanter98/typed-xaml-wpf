@@ -15,13 +15,16 @@ public sealed class BindExtension : MarkupExtension
     /// <summary>Creates a descriptor with a named path.</summary>
     public BindExtension() { }
 
-    /// <summary>Creates a descriptor with a positional property path.</summary>
-    /// <param name="path">The property path from the binding source.</param>
+    /// <summary>Creates a descriptor with a positional property path or function call.</summary>
+    /// <param name="path">The property path or function call on the binding source.</param>
     public BindExtension(string path) => Path = path;
 
-    /// <summary>Gets or sets the property path from the declared source type.</summary>
+    /// <summary>Gets or sets the property path or function call on the declared source type.</summary>
     [ConstructorArgument("path")]
     public string Path { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the method that handles target edits in a two-way function binding.</summary>
+    public string? BindBack { get; set; }
 
     /// <summary>Gets or sets the binding direction. Native supports Default on eligible targets.</summary>
     public BindingMode Mode { get; set; } = BindingMode.Default;
@@ -86,7 +89,7 @@ public sealed class BindExtension : MarkupExtension
     /// <summary>Returns a read-only display binding in opted-in Designer views, or an inert target default.</summary>
     public override object? ProvideValue(IServiceProvider serviceProvider)
     {
-        if (Mode is BindingMode.Default or BindingMode.OneWay &&
+        if (Mode is BindingMode.Default or BindingMode.OneWay && BindBack is null &&
             ElementName is null && RelativeSource is null && Converter is null && ConverterCulture is null &&
             ConverterParameter is null && FallbackValue is null && TargetNullValue is null && StringFormat is null &&
             BindingGroupName is null && UpdateSourceTrigger == UpdateSourceTrigger.Default && Delay == 0 && Debounce == 0 &&

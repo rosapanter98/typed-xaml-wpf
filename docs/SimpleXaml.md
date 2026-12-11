@@ -829,6 +829,35 @@ the build, including supported project-reference pack dictionaries. Each
 `Resources` scope is checked independently. WPF resolves runtime dictionaries
 and keys supplied by static getters or custom markup extensions. [Resource diagnostics](Diagnostics.md#tx0231)
 
+### Write an edited value back through a method
+
+Use `BindBack` to format a value for an editor and turn the edit back into
+a value for the view model.
+
+~~~xml
+<TextBox Text="{tx:Bind FormatKm(DistanceMeters), BindBack=ParseKm, Mode=TwoWay,
+                         ValidatesOnExceptions=True}" />
+~~~
+
+~~~csharp
+public string FormatKm(decimal meters) => (meters / 1000m).ToString("0.##");
+
+public decimal ParseKm(string text) => decimal.Parse(text) * 1000m;
+~~~
+
+The forward method takes one directly named, readable property. Raise
+`PropertyChanged` for that property when its value changes. The reverse
+method receives the edited value and can return the new property value or
+return `void` and update the model itself. The compiler checks both calls
+and the setter for a returned value.
+
+This works on writable dependency properties in typed, class-backed Native
+views. Use a TwoWay mode. WPF controls when to send edits to the source via
+`UpdateSourceTrigger`, and `ValidatesOnExceptions=True` turns thrown parse
+errors into WPF validation errors. The reverse method runs at the source
+update stage. A binding that needs custom converter options can use WPF's
+`IValueConverter`.
+
 ### Call a view-model method from a WPF event
 
 In v1.0, `tx:Call` connects a WPF event on a class-backed Native view to an

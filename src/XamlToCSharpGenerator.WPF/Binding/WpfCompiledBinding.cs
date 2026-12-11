@@ -266,10 +266,21 @@ internal static class WpfCompiledBinding
         var path = markup.PositionalArguments.Length == 1 ? markup.PositionalArguments[0] :
             markup.NamedArguments.TryGetValue("Path", out var namedPath) ? namedPath : "";
         path = XamlQuotedValueSemantics.TrimAndUnquote(path).Trim();
-        var hasIndexers = path.IndexOf('[') >= 0;
+        var hasBindBack = markup.NamedArguments.TryGetValue("BindBack", out var bindBack);
+        if (hasBindBack)
+        {
+            if (!allowTwoWay || !requiresDependencyPropertyTarget || !context.Document.IsClassBacked ||
+                explicitSource || attached || context.NativeBindingArguments is null)
+                failure ??= "BindBack requires a direct Native dependency-property binding to a typed DataContext.";
+            else if (mode != "TwoWay" && !defaultWritesSource)
+                failure ??= "BindBack requires a TwoWay binding. Set Mode=TwoWay.";
+            else if (markup.NamedArguments.Keys.Any(name => name is "Converter" or "ConverterParameter" or "ConverterCulture"))
+                failure ??= "BindBack cannot be combined with converter options.";
+        }
+        var hasIndexers = !hasBindBack && path.IndexOf('[') >= 0;
         var startsWithIndexer = hasIndexers && path[0] == '[';
         var dataType = context.DataType;
-        var ambientDependencyPath = !explicitSource && !hasIndexers && requiresDependencyPropertyTarget &&
+        var ambientDependencyPath = !explicitSource && !hasBindBack && !hasIndexers && requiresDependencyPropertyTarget &&
             context.NativeBindingArguments is not null && dataType is not null &&
             IsAmbientDependencyObject(dataType, context.Compilation);
         var nativeSourcePath = explicitSource || ambientDependencyPath;
@@ -311,13 +322,14 @@ internal static class WpfCompiledBinding
                     failure ??= "Use a single nonnegative integer or double-quoted string literal in each indexer.";
             }
         }
-        else if (!TryParsePath(path, out memberNames))
+        else if (!hasBindBack && !TryParsePath(path, out memberNames))
             failure ??= "Use a dotted chain of readable properties; conditional access, calls and operators require another binding form.";
         if (markup.Arguments.Where(argument => argument.IsNamed).GroupBy(argument => argument.Name, StringComparer.OrdinalIgnoreCase).Any(group => group.Count() > 1))
             failure ??= "Repeated options are not supported.";
         var options = new List<string>();
         if (sourceOption is not null) options.Add(sourceOption);
-        var stockOptions = context.NativeStockBindings is not null && requiresDependencyPropertyTarget && !objectForm && !hasIndexers
+        var stockOptions = context.NativeStockBindings is not null && requiresDependencyPropertyTarget && !objectForm &&
+            !hasIndexers && !hasBindBack
             ? new List<string>()
             : null;
         if (stockOptions is not null && explicitSource)
@@ -354,7 +366,7 @@ internal static class WpfCompiledBinding
             var value = preserveXmlValue ? option.Value :
                 isFallbackOption || name is "StringFormat" or "ConverterParameter" ? WpfBindingLiteral.ReadMarkupText(option) :
                 XamlQuotedValueSemantics.TrimAndUnquote(option.Value);
-            if (name is "Path" or "Mode" or "ElementName" or "RelativeSource") continue;
+            if (name is "Path" or "Mode" or "ElementName" or "RelativeSource" or "BindBack") continue;
             if (allowsSourceOptions && name == "UpdateSourceTrigger")
             {
                 if (value is "Default" or "PropertyChanged" or "LostFocus" or "Explicit")
@@ -459,6 +471,21 @@ internal static class WpfCompiledBinding
                 : literal;
             options.Add(name + " = " + optionExpression);
         }
+        var location = new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column);
+        if (hasBindBack && failure is null)
+        {
+            var targetType = WpfBindingLiteral.ResolveTargetType(targetOwner!, targetProperty, context);
+            if (targetType is null)
+                failure = "BindBack requires a statically known dependency-property value type.";
+            else if (WpfBindBack.TryEmit(path, XamlQuotedValueSemantics.TrimAndUnquote(bindBack!).Trim(),
+                         dataType!, targetType, context, location, out var accessor, out failure))
+            {
+                expression = EmitBinding("(0)", accessor);
+                bindingKind = TwoWayBindingKind;
+                return true;
+            }
+        }
+
         var steps = new List<PathStep>();
         WpfDependencyPropertyRegistration? sourceRegistration = null;
         var allowReadOnlyValues = explicitSource && mode is ("OneWay" or "OneTime" or "Default");
@@ -539,7 +566,6 @@ internal static class WpfCompiledBinding
 
         var pathParts = new List<string>();
         var pathParameters = new List<string>();
-        var location = new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column);
         for (var index = 0; index < steps.Count; index++)
         {
             var step = steps[index];
@@ -568,10 +594,13 @@ internal static class WpfCompiledBinding
         }
         var pathFormat = string.Join(".", pathParts);
         var parameters = pathParameters.Count == 0 ? "(object[])null" : string.Join(", ", pathParameters);
-        expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode." + mode + ", " +
-            "Path = new global::System.Windows.PropertyPath(" + CodeGenUtilities.EscapeStringLiteral(pathFormat) + ", " +
-            parameters + ")" + (options.Count == 0 ? "" : ", " + string.Join(", ", options)) + " }";
+        expression = EmitBinding(pathFormat, parameters);
         return true;
+
+        string EmitBinding(string format, string propertyPathParameters) =>
+            "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode." + mode + ", " +
+            "Path = new global::System.Windows.PropertyPath(" + CodeGenUtilities.EscapeStringLiteral(format) + ", " +
+            propertyPathParameters + ")" + (options.Count == 0 ? "" : ", " + string.Join(", ", options)) + " }";
 
         void ValidateReplacement(MarkupExtensionArgument option, string? value)
         {

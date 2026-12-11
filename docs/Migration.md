@@ -70,7 +70,15 @@ supports this scan. The tool reports missing inventory support for that project.
 Treat these locations as review leads. Code, external consumers, themes, or
 runtime lookups can still use a resource listed here.
 
-## Install the tool from a workflow build
+## Install the CLI and Visual Studio extension
+
+Starting with v1.0, install the CLI from NuGet.org with
+`dotnet tool install --global TypedXaml.Wpf.Tool`.
+
+For Visual Studio 17.8 or later, download and open
+`TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
+
+### Install the tool from a workflow build
 
 Download and extract the matching `typed-xaml-wpf-tooling` artifact from a
 successful release verification run. Use the version from the downloaded
@@ -227,7 +235,7 @@ isolated IDE probe invoked them on unsaved text, restored each edit with one
 undo, and rebuilt the edited .NET 8 project. Popup rendering still needs an
 interactive check.
 
-Use the VSIX from the same release-verification run as the NuGet package.
+Use the `TypedXaml.Wpf.VisualStudio.vsix` asset for the same release as your NuGet package.
 Visual Studio displays a four-part numeric extension version derived from the
 package version. It orders alpha, beta, preview, release candidate, and stable
 builds in that sequence for the same major, minor, and patch.

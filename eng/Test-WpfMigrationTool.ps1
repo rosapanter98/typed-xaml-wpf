@@ -194,6 +194,24 @@ try {
         '-p:NuGetAudit=false', "-p:Version=$PackageVersion", "-p:PackageVersion=$PackageVersion")
     $archive = Join-Path $feed "TypedXaml.Wpf.Tool.$PackageVersion.nupkg"
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+    $toolPackage = [IO.Compression.ZipFile]::OpenRead($archive)
+    try {
+        $required = @('TypedXaml.Wpf.Tool.nuspec', 'LICENSE', 'notices/XamlToCSharpGenerator/LICENSE',
+            'notices/dotnet-wpf-LICENSE.txt')
+        foreach ($dependency in @('System.Text.Json', 'System.Text.Encodings.Web', 'Microsoft.Bcl.AsyncInterfaces')) {
+            $required += "notices/$dependency/LICENSE.TXT", "notices/$dependency/THIRD-PARTY-NOTICES.TXT"
+        }
+        foreach ($name in $required) {
+            if ($null -eq $toolPackage.GetEntry($name)) { throw "The CLI package is missing $name." }
+        }
+        $reader = [IO.StreamReader]::new($toolPackage.GetEntry('TypedXaml.Wpf.Tool.nuspec').Open())
+        try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        $metadata = $manifest.package.metadata
+        if ($metadata.id -cne 'TypedXaml.Wpf.Tool' -or $metadata.version -cne $PackageVersion -or
+            $metadata.license.InnerText -cne 'MIT' -or $metadata.packageTypes.packageType.name -cne 'DotnetTool') {
+            throw 'The CLI archive did not have the expected ID, version, license, and tool package type.'
+        }
+    } finally { $toolPackage.Dispose() }
     $escapedFeed = [Security.SecurityElement]::Escape($feed)
     "<configuration><packageSources><clear/><add key='local' value='$escapedFeed'/></packageSources></configuration>" |
         Set-Content -LiteralPath $config

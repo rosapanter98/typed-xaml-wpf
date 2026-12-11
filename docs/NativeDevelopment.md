@@ -964,7 +964,7 @@ The WPF package has no dependency on that host, so the fork keeps its current
 pin. [Upstream previewer change](https://github.com/wieslawsoltes/XamlToCSharpGenerator/pull/44).
 
 Set up [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
-for the personal NuGet account that will own the package.
+for the personal NuGet account that will own both packages.
 
 | Policy field | Value |
 | --- | --- |
@@ -972,7 +972,7 @@ for the personal NuGet account that will own the package.
 | Repository | `typed-xaml-wpf` |
 | Workflow file | `publish-nuget.yml` |
 | Environment | Leave empty |
-| Package pattern | `TypedXaml.Wpf` |
+| Package patterns | `TypedXaml.Wpf` and `TypedXaml.Wpf.Tool`, one per line |
 | Scope | Push new packages and package versions |
 
 Set the GitHub Actions repository variable `NUGET_USER` to that account's
@@ -1025,14 +1025,16 @@ publish option enabled. Set `$releaseTag` to the tag for the version in
 gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $releaseTag -f publish=true
 ```
 
-Before requesting a NuGet publishing key, the publish job checks that the
-public tag still points to the verified commit.
+Before publishing, the workflow checks that the public tag still points to
+the verified commit. It publishes the library, CLI tool, and library symbols
+to NuGet.org. The GitHub release receives the verified library archives and
+`TypedXaml.Wpf.VisualStudio.vsix`.
 
-If the package job succeeds and the symbol job fails, select **Re-run failed
-jobs** in the same Actions run or use `gh run rerun <run-id> --failed`. The
-verified artifact must still be available. The symbol job reuses it and
-requests a fresh publishing key.
+Use **Re-run failed jobs** or `gh run rerun <run-id> --failed` if a later job fails.
+The verified artifacts must still be available. NuGet jobs request fresh
+publishing keys when they rerun.
 
-Once both jobs succeed and NuGet lists the version, create a matching GitHub
-Release with release notes. Clone release tags with `--recurse-submodules` to
-fetch the pinned compiler.
+Create a draft GitHub release for the tag to supply your own release notes.
+The workflow preserves an existing release's notes and draft state. If no
+release exists, it creates one with generated notes. Clone release tags with
+`--recurse-submodules` to fetch the pinned compiler.

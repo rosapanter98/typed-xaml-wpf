@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the package for the selected release tag
+        description: Publish the library and CLI for the selected release tag and attach the verified release assets
         type: boolean
         default: false
       recover-symbols-run:
@@ -37,6 +37,9 @@ jobs:
       qualify-visual-studio: ${{ steps.verify.outputs.qualify-visual-studio }}
       live-editor-artifact-id: ${{ steps.live-editor-artifact.outputs.artifact-id }}
       vsix-sha256: ${{ steps.quick-action.outputs.vsix-sha256 }}
+      tool-archive: ${{ steps.migration.outputs.tool-archive }}
+      tool-sha256: ${{ steps.migration.outputs.tool-sha256 }}
+      tooling-artifact-id: ${{ steps.tooling-artifact.outputs.artifact-id }}
     steps:
       - name: Preserve Git source line endings
         shell: pwsh
@@ -373,10 +376,13 @@ jobs:
           if ($result.Passed -ne $true -or $result.MigratedAppRan -ne $true -or $result.EjectedAppRan -ne $true -or
               $result.ConsumerSdk -cne '8.0.100' -or $result.PackageVersion -cne $candidate.PackageVersion -or
               $result.LibraryPackageSHA256 -cne $env:VERIFIED_SHA256 -or
+              [IO.Path]::GetFileName($result.ToolPackage) -cne "TypedXaml.Wpf.Tool.$($candidate.PackageVersion).nupkg" -or
               (Get-FileHash -LiteralPath $result.ToolPackage).Hash -cne $result.PackageSHA256) {
               throw 'Migration and package-free ejection did not pass with the verified release package.'
           }
           "tool-package=$($result.ToolPackage)" >> $env:GITHUB_OUTPUT
+          "tool-archive=$([IO.Path]::GetFileName($result.ToolPackage))" >> $env:GITHUB_OUTPUT
+          "tool-sha256=$($result.PackageSHA256)" >> $env:GITHUB_OUTPUT
 
       - name: Test the Visual Studio XAML Quick Action
         id: quick-action
@@ -396,6 +402,7 @@ jobs:
           "vsix-sha256=$($result.VsixSHA256)" >> $env:GITHUB_OUTPUT
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: tooling-artifact
         with:
           name: typed-xaml-wpf-tooling-${{ github.run_attempt }}
           path: |
@@ -552,8 +559,13 @@ jobs:
        (needs.verify.outputs.qualify-visual-studio == 'false' && needs.live-editor.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.verify.outputs.artifact-id }}
@@ -586,30 +598,7 @@ jobs:
               throw 'The downloaded symbols do not match the verified archive.'
           }
 
-          $tag = $env:GITHUB_REF
-          if ($env:PACKAGE_VERSION -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$' -or
-              $tag -cne "refs/tags/v$env:PACKAGE_VERSION" -or $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') {
-              throw 'Expected the exact release tag and commit for the verified package version.'
-          }
-          $peeledTag = "$tag^{}"
-          $PSNativeCommandUseErrorActionPreference = $false
-          $tagRefs = @(& git ls-remote --exit-code --tags https://github.com/rosapanter98/typed-xaml-wpf.git $tag $peeledTag)
-          if ($LASTEXITCODE -eq 2) { throw "Release tag $tag no longer exists." }
-          if ($LASTEXITCODE -ne 0) { throw "Could not look up release tag $tag." }
-
-          $refs = @{}
-          foreach ($line in $tagRefs) {
-              $sha, $ref = $line -split "`t", 2
-              if ($sha -cnotmatch '^[0-9a-f]{40}$' -or ($ref -cne $tag -and $ref -cne $peeledTag) -or $refs.ContainsKey($ref)) {
-                  throw "Unexpected Git response for release tag $tag."
-              }
-              $refs[$ref] = $sha
-          }
-          if (!$refs.ContainsKey($tag)) { throw "Release tag $tag no longer exists." }
-          $remoteCommit = $refs[$peeledTag] ?? $refs[$tag]
-          if ($remoteCommit -cne $env:GITHUB_SHA) {
-              throw "Release tag $tag now resolves to $remoteCommit. Expected $env:GITHUB_SHA."
-          }
+          & ./eng/Assert-TypedXamlReleaseTag.ps1 -Version $env:PACKAGE_VERSION
 
       - name: Sign in to NuGet with Trusted Publishing
         id: nuget
@@ -624,6 +613,60 @@ jobs:
           NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
         run: |
           dotnet nuget push (Join-Path package $env:PACKAGE_FILE) --source https://api.nuget.org/v3/index.json --no-symbols
+          exit $LASTEXITCODE
+
+  publish-tool:
+    needs: [verify, publish]
+    if: >-
+      !cancelled() &&
+      inputs.publish &&
+      inputs.recover-symbols-run == '' &&
+      needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.tooling-artifact-id }}
+          path: tooling
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.4xx'
+
+      - name: Check the CLI package before signing in
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
+          TOOL_FILE: ${{ needs.verify.outputs.tool-archive }}
+          TOOL_HASH: ${{ needs.verify.outputs.tool-sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./eng/Assert-TypedXamlReleaseTag.ps1 -Version $env:PACKAGE_VERSION
+          if ($env:TOOL_FILE -cne "TypedXaml.Wpf.Tool.$env:PACKAGE_VERSION.nupkg" -or
+              (Get-FileHash -LiteralPath (Join-Path tooling $env:TOOL_FILE)).Hash -cne $env:TOOL_HASH) {
+              throw 'The downloaded CLI package does not match the verified archive.'
+          }
+
+      - name: Sign in to NuGet with Trusted Publishing
+        id: nuget
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      - name: Publish the verified CLI package
+        shell: pwsh
+        env:
+          TOOL_FILE: ${{ needs.verify.outputs.tool-archive }}
+          NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet nuget push (Join-Path tooling $env:TOOL_FILE) --source https://api.nuget.org/v3/index.json --no-symbols
           exit $LASTEXITCODE
 
   recover-symbols-source:
@@ -788,3 +831,40 @@ jobs:
           if (!$env:NUGET_SYMBOL_API_KEY) { throw 'Trusted Publishing did not return a NuGet API key.' }
           dotnet nuget push (Join-Path package $env:SYMBOLS_FILE) --source https://api.nuget.org/v3/index.json --symbol-api-key $env:NUGET_SYMBOL_API_KEY
           exit $LASTEXITCODE
+
+  release-assets:
+    needs: [verify, publish-tool, publish-symbols]
+    if: >-
+      !cancelled() &&
+      inputs.publish &&
+      inputs.recover-symbols-run == '' &&
+      needs.publish-tool.result == 'success' &&
+      needs.publish-symbols.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          path: package
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.tooling-artifact-id }}
+          path: tooling
+
+      - name: Attach the verified archives to the GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
+          PACKAGE_HASH: ${{ needs.verify.outputs.sha256 }}
+          SYMBOLS_HASH: ${{ needs.verify.outputs.symbols-sha256 }}
+          VSIX_HASH: ${{ needs.verify.outputs.vsix-sha256 }}
+        run: |
+          & ./eng/Publish-TypedXamlReleaseAssets.ps1 -Version $env:PACKAGE_VERSION -PackageDirectory package -PackageHash $env:PACKAGE_HASH -SymbolsHash $env:SYMBOLS_HASH -ToolingDirectory tooling -VsixHash $env:VSIX_HASH

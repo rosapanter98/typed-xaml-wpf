@@ -26,6 +26,15 @@
                       ExcludeAssets="all" GeneratePathProperty="true" />
     <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="8.0.0" PrivateAssets="all"
                       ExcludeAssets="all" GeneratePathProperty="true" />
+    <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
+    <None Include="..\..\external\XamlToCSharpGenerator\LICENSE" Pack="true" PackagePath="notices/XamlToCSharpGenerator/" />
+    <None Include="..\..\notices\dotnet-wpf-LICENSE.txt" Pack="true" PackagePath="notices/dotnet-wpf-LICENSE.txt" />
+    <None Include="$(PkgSystem_Text_Json)/LICENSE.TXT;$(PkgSystem_Text_Json)/THIRD-PARTY-NOTICES.TXT"
+          Pack="true" PackagePath="notices/System.Text.Json/" />
+    <None Include="$(PkgSystem_Text_Encodings_Web)/LICENSE.TXT;$(PkgSystem_Text_Encodings_Web)/THIRD-PARTY-NOTICES.TXT"
+          Pack="true" PackagePath="notices/System.Text.Encodings.Web/" />
+    <None Include="$(PkgMicrosoft_Bcl_AsyncInterfaces)/LICENSE.TXT;$(PkgMicrosoft_Bcl_AsyncInterfaces)/THIRD-PARTY-NOTICES.TXT"
+          Pack="true" PackagePath="notices/Microsoft.Bcl.AsyncInterfaces/" />
     <None Update="Analyze.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativePublicationStore.cs" Link="NativePublicationStore.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativeXamlSourceMap.cs" Link="NativeXamlSourceMap.cs" />

@@ -189,6 +189,19 @@ The development extension also offers this repair in typed data templates in
 classless resource dictionaries. Place the caret on the underlined member in
 the dictionary itself.
 
+In the development VSIX, use **Edit → IntelliSense → List Members** (typically
+`Ctrl+Space`) with the caret at a property in a `tx:Bind` attribute. For example,
+if the declared view model exposes `StockCount` and `StockName`, `{tx:Bind Sto}`
+offers both. Select a property and press `Tab` to replace just that member.
+The same command works on a dotted path such as `{tx:Bind Path='Owner.Sto', Mode=OneWay}`.
+It uses `tx:Scope.DataType` or `x:DataType` without requiring `d:DataContext`.
+
+List Members uses the current buffer and shows properties shared by the loaded
+owning projects and target frameworks. Invoke it again after editing a prefix.
+It supports simple property paths on the ambient model. Visual Studio's XAML
+completion supplies markup extension names and options such as `Debounce`.
+Use `Ctrl+.` for a diagnostic repair.
+
 For open XAML files, the VSIX shows diagnostics from loaded C# targets that
 own the file and have the current editor text. Matching findings share one
 Error List entry. When a finding applies to a subset of targets or some

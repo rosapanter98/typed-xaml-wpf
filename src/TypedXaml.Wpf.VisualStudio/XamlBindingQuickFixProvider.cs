@@ -124,6 +124,18 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
     internal static async Task<WpfBindingMigrationQuickFix?> FindProjectFixAsync(Project project, string path,
         string text, TextSpan selection, CancellationToken token)
     {
+        var selected = await GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
+        if (selected is not { } scope) return null;
+        var (input, compilation, generatorOptions, dictionary) = scope;
+        var conversion = dictionary ? null :
+            WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, token);
+        return conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
+            namespaceOnly: dictionary, token);
+    }
+
+    internal static async Task<(XamlFileInput Input, Compilation Compilation, GeneratorOptions Options, bool Dictionary)?>
+        GetEditorInputAsync(Project project, string path, string text, CancellationToken token)
+    {
         if (project.Language != LanguageNames.CSharp) return null;
         var options = project.AnalyzerOptions;
         var provider = options.AnalyzerConfigOptionsProvider;
@@ -147,10 +159,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         if (issues.Any(issue => issue.Severity == XamlSourceGenConfigurationIssueSeverity.Error))
             return null;
         var input = new XamlFileInput(path, page.TargetPath!, page.Application ? "ApplicationDefinition" : "Page", text);
-        var conversion = page.Dictionary ? null :
-            WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, token);
-        return conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
-            namespaceOnly: page.Dictionary, token);
+        return (input, compilation, generatorOptions, page.Dictionary);
     }
 
     private static bool IsTrue(AnalyzerConfigOptions options, string property)

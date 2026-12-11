@@ -48,6 +48,9 @@ internal static class Program
         #else
                 public string Name { get; set; } = "Quick fix";
         #endif
+                public string DisplayText { get; set; }
+                public string DisplayTitle => "";
+                public ViewModel Owner => this;
                 public string StockReference => throw new System.InvalidOperationException();
                 public event PropertyChangedEventHandler PropertyChanged
                 {
@@ -196,6 +199,30 @@ internal static class Program
         Require(completion is { SuggestedMember: "StockReference", IsPrefixCompletion: true } &&
             completion.TryApply(partialXaml, out var completed) && completed == partialXaml.Replace("Path=Stoc", "Path=StockReference"),
             "The editor did not complete the property from the authored type scope.");
+
+        foreach (var (target, memberPath, expectedMembers) in new[]
+        {
+            ("TextBlock", "Dis", new[] { "DisplayText", "DisplayTitle" }),
+            ("TextBlock", "Owner.Dis", new[] { "DisplayText", "DisplayTitle" }),
+            ("TextBox", "Dis", new[] { "DisplayText" })
+        })
+        {
+            var markup = typedXaml.Replace("TextBlock", target).Replace("Path=Naem, Mode=OneWay", memberPath);
+            var caret = markup.IndexOf(memberPath + "}", StringComparison.Ordinal) + memberPath.Length;
+            var members = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { typedContext },
+                new[] { projectPath }, path, markup, caret, token).ConfigureAwait(false);
+            Require(members is not null && members.Members.SequenceEqual(expectedMembers) &&
+                markup.Substring(members.Span.Start, members.Span.Length) == "Dis",
+                "List Members did not honor the terminal receiver, editable target and authored replacement span: " + memberPath);
+        }
+
+        var quotedPath = typedXaml.Replace("Path=Naem", "Path='Owner.Dis'");
+        var quotedCaret = quotedPath.IndexOf("Dis'", StringComparison.Ordinal) + 3;
+        var quotedList = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { typedContext },
+            new[] { projectPath }, path, quotedPath, quotedCaret, token).ConfigureAwait(false);
+        Require(quotedList is not null && quotedList.Members.SequenceEqual(new[] { "DisplayText", "DisplayTitle" }) &&
+            quotedPath.Substring(quotedList.Span.Start, quotedList.Span.Length) == "Dis",
+            "Quoted Path completion should preserve the receiver, quote and other binding options.");
 
         var renamedTypedContext = typedContext.Solution.WithDocumentText(sourceId,
             SourceText.From(ModelSource.Replace(" Name ", " EquipmentLabel "))).GetProject(projectId)!;
@@ -354,6 +381,19 @@ internal static class Program
             SourceText.From(CreateConfig(path, itemGroup: "VendorOwned", targetFramework: "net481", targetFrameworks: frameworks)));
         Require(await FindAgreedTypedAsync(optedOutTarget).ConfigureAwait(false) is null,
             "A linked file opted out by one target framework received a typed correction.");
+        var memberMarkup = typedXaml.Replace("Path=Naem", "Path=Dis");
+        var memberCaret = memberMarkup.IndexOf("Path=Dis", StringComparison.Ordinal) + "Path=Dis".Length;
+        Task<WpfBindingMemberCompletion?> ListMembers(Solution active) => XamlBindingMemberCompletionProvider.FindMembersAsync(
+            active.Projects.ToArray(), owners, path, memberMarkup, memberCaret, CancellationToken.None);
+        var oneTargetHasTitle = typedTargets.WithDocumentText(secondSourceId,
+            SourceText.From(ModelSource.Replace("DisplayTitle", "OtherTitle")));
+        Require((await ListMembers(oneTargetHasTitle).ConfigureAwait(false)) is { } sharedMembers &&
+            sharedMembers.Members.SequenceEqual(new[] { "DisplayText" }),
+            "The member list offered a property unavailable in a linked file's second framework.");
+        Require(await ListMembers(optedOutTarget).ConfigureAwait(false) is null &&
+            await ListMembers(typedTargets.RemoveProject(secondProjectId)).ConfigureAwait(false) is null,
+            "The member list ignored an opted-out or missing framework.");
+
         var differingTargets = typedTargets.WithDocumentText(secondSourceId, SourceText.From(ModelSource.Replace(" Name ", " Neam ")));
         Require(await XamlBindingQuickFixProvider.FindProjectFixAsync(differingTargets.GetProject(secondProjectId)!,
                     path, typedXaml, typedSelection, CancellationToken.None).ConfigureAwait(false) is { SuggestedMember: "Neam" },

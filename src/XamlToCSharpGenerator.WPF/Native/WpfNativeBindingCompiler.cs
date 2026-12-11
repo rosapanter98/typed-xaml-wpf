@@ -134,8 +134,16 @@ public sealed class WpfNativeBindingCompiler
         var corrections = ImmutableArray.CreateBuilder<WpfNativePathCorrection>();
         var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false);
         compiler.PrepareOnce(input, compilation, options, cancellationToken, namespaceOnly,
-            validationSession: null, pathCorrections: corrections);
+            validationSession: null, pathQuery: new WpfNativePathQuery { Corrections = corrections });
         return corrections.ToImmutable();
+    }
+
+    internal static void CollectPathMembers(XamlFileInput input, Compilation compilation, GeneratorOptions options,
+        bool namespaceOnly, WpfNativePathQuery query, CancellationToken cancellationToken)
+    {
+        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false);
+        compiler.PrepareOnce(input, compilation, options, cancellationToken, namespaceOnly, validationSession: null,
+            pathQuery: query);
     }
 
     private WpfNativeBindingCompilation PrepareCore(XamlFileInput input, Compilation compilation,
@@ -174,7 +182,7 @@ public sealed class WpfNativeBindingCompiler
 
     private WpfNativeBindingCompilation PrepareOnce(XamlFileInput input, Compilation compilation,
         GeneratorOptions? options, CancellationToken cancellationToken, bool namespaceOnly,
-        WpfBindingValidationSession? validationSession, ImmutableArray<WpfNativePathCorrection>.Builder? pathCorrections = null,
+        WpfBindingValidationSession? validationSession, WpfNativePathQuery? pathQuery = null,
         bool includeDiagnosticSpans = false)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
@@ -259,7 +267,7 @@ public sealed class WpfNativeBindingCompiler
             XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(compilation), diagnostics,
             options.StrictMode, options.CSharpExpressionsEnabled, options.ImplicitCSharpExpressionsEnabled,
             nativeTemplateFactoryOwner: factoryOwner, validationSession: validationSession, nativeBindingArguments: nativeBindingArguments,
-            nativeStockBindings: nativeStockBindings, nativePathCorrections: pathCorrections,
+            nativeStockBindings: nativeStockBindings, nativePathQuery: pathQuery,
             recordMissingBindingMember: includeDiagnosticSpans ? RecordMissingBindingMember : null, sharedDescriptors: sharedDescriptors);
         if (!namespaceOnly && document.IsClassBacked && WpfElementSource.IsUsed(document.RootObject, context))
             context = context.WithElementNames();

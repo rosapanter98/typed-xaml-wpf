@@ -1,0 +1,215 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.ComponentModel.Composition;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.CodeAnalysis;
+using Microsoft.VisualStudio;
+using Microsoft.VisualStudio.Editor;
+using Microsoft.VisualStudio.Language.Intellisense;
+using Microsoft.VisualStudio.LanguageServices;
+using Microsoft.VisualStudio.OLE.Interop;
+using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Shell.Interop;
+using Microsoft.VisualStudio.Text;
+using Microsoft.VisualStudio.Text.Editor;
+using Microsoft.VisualStudio.TextManager.Interop;
+using Microsoft.VisualStudio.Utilities;
+using XamlToCSharpGenerator.WPF.Binding;
+
+namespace TypedXaml.Wpf.VisualStudio;
+
+[Export(typeof(IVsTextViewCreationListener))]
+[Export(typeof(ICompletionSourceProvider))]
+[Name("Typed XAML binding members")]
+[ContentType("XAML")]
+[TextViewRole(PredefinedTextViewRoles.Editable)]
+internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationListener, ICompletionSourceProvider
+{
+    [Import] internal IVsEditorAdaptersFactoryService Adapters = null!;
+    [Import] internal ICompletionBroker Completion = null!;
+    [Import] internal ITextDocumentFactoryService Documents = null!;
+    [Import] internal VisualStudioWorkspace Workspace = null!;
+    [Import(typeof(SVsServiceProvider))] internal System.IServiceProvider Services = null!;
+
+    public void VsTextViewCreated(IVsTextView adapter)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (Adapters.GetWpfTextView(adapter) is { } view)
+            view.Properties.GetOrCreateSingletonProperty(() => new ListMembersCommand(this, adapter, view));
+    }
+
+    public ICompletionSource TryCreateCompletionSource(ITextBuffer textBuffer) => new Source(textBuffer);
+
+    internal static async Task<WpfBindingMemberCompletion?> FindMembersAsync(IReadOnlyCollection<Project> contexts,
+        IReadOnlyCollection<string> owners, string path, string text, int caret, CancellationToken token)
+    {
+        var projects = contexts.Where(p => p.Language == LanguageNames.CSharp).ToArray();
+        if (!XamlBindingQuickFixProvider.HasCompleteFrameworkCoverage(projects, owners)) return null;
+        WpfBindingMemberCompletion? common = null;
+        foreach (var project in projects)
+        {
+            token.ThrowIfCancellationRequested();
+            var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
+            if (scope is not { } s || WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
+                    caret, token) is not { } current || common is not null && common.Span != current.Span)
+                return null;
+            common = common is null ? current : common with
+            {
+                Members = common.Members.Intersect(current.Members, StringComparer.Ordinal).ToImmutableArray()
+            };
+            if (common.Members.IsEmpty) return null;
+        }
+        return common;
+    }
+
+    private sealed class Source(ITextBuffer buffer) : ICompletionSource
+    {
+        public void AugmentCompletionSession(ICompletionSession session, IList<CompletionSet> sets)
+        {
+            if (!session.Properties.TryGetProperty(typeof(Source), out CompletionSet set) ||
+                set.ApplicableTo.TextBuffer != buffer) return;
+            sets.Insert(0, set);
+        }
+
+        public void Dispose() { }
+    }
+
+    // The WPF XAML editor uses the synchronous completion broker. Leave its command and
+    // completion sources in place while resolving the current Roslyn compilations off the UI thread.
+    private sealed class ListMembersCommand : IOleCommandTarget
+    {
+        private readonly XamlBindingMemberCompletionProvider provider;
+        private readonly IWpfTextView view;
+        private readonly IOleCommandTarget next;
+        private CancellationTokenSource? pending;
+        private (ICompletionSession Session, CompletionSet Set, ITextSnapshot Snapshot, Solution Solution,
+            string Path, IReadOnlyCollection<string> Owners)? active;
+
+        internal ListMembersCommand(XamlBindingMemberCompletionProvider provider, IVsTextView adapter, IWpfTextView view)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            this.provider = provider;
+            this.view = view;
+            ErrorHandler.ThrowOnFailure(adapter.AddCommandFilter(this, out next));
+            view.Closed += (_, _) => pending?.Cancel();
+        }
+
+        public int QueryStatus(ref Guid group, uint count, OLECMD[] commands, IntPtr text)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            return next.QueryStatus(ref group, count, commands, text);
+        }
+
+        public int Exec(ref Guid group, uint id, uint options, IntPtr input, IntPtr output)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var show = group == VSConstants.VSStd2K && id == (uint)VSConstants.VSStd2KCmdID.SHOWMEMBERLIST;
+            pending?.Cancel();
+            if (group == VSConstants.VSStd2K && active is { } list && !list.Session.IsDismissed)
+            {
+                var commit = id is (uint)VSConstants.VSStd2KCmdID.TAB or (uint)VSConstants.VSStd2KCmdID.RETURN;
+                if (commit && ReferenceEquals(list.Session.SelectedCompletionSet, list.Set) &&
+                    list.Set.SelectionStatus is { Completion: not null } selection &&
+                    (selection.IsSelected || id == (uint)VSConstants.VSStd2KCmdID.TAB) &&
+                    ReferenceEquals(list.Snapshot.TextBuffer.CurrentSnapshot, list.Snapshot) &&
+                    view.Caret.Position.Point.GetPoint(list.Snapshot, PositionAffinity.Predecessor) is { } caretPosition &&
+                    list.Set.ApplicableTo.GetSpan(list.Snapshot) is var applicable &&
+                    applicable.Start <= caretPosition && caretPosition <= applicable.End &&
+                    ReferenceEquals(provider.Workspace.CurrentSolution, list.Solution) &&
+                    provider.Services.GetService(typeof(SVsSolution)) is IVsSolution vs &&
+                    XamlProjectOwnership.FindOwners(vs, list.Path) is { } owners &&
+                    new HashSet<string>(list.Owners, StringComparer.OrdinalIgnoreCase).SetEquals(owners))
+                {
+                    list.Session.Commit();
+                    return VSConstants.S_OK;
+                }
+                if (commit || show || id == (uint)VSConstants.VSStd2KCmdID.CANCEL) list.Session.Dismiss();
+            }
+            var hr = next.Exec(ref group, id, options, input, output);
+            if (!show || view.IsClosed) return hr;
+            var point = view.Caret.Position.Point.GetPoint(b => b.ContentType.IsOfType("XAML") &&
+                provider.Documents.TryGetTextDocument(b, out _), PositionAffinity.Predecessor);
+            if (point is not { } caret || !provider.Documents.TryGetTextDocument(caret.Snapshot.TextBuffer, out var doc) ||
+                !string.Equals(Path.GetExtension(doc.FilePath), ".xaml", StringComparison.OrdinalIgnoreCase)) return hr;
+            // Avoid querying the solution for regular element, attribute, or stock Binding completion.
+            var start = caret.Position;
+            while (start > 0 && caret.Snapshot[start - 1] is not ('{' or '}' or '<' or '>')) start--;
+            if (start == 0 || caret.Snapshot[start - 1] != '{') return hr;
+            var head = caret.Snapshot.GetText(start, caret.Position - start);
+            var extension = head.IndexOf(":Bind", StringComparison.Ordinal);
+            if (extension < 0 || extension + 5 >= head.Length || !char.IsWhiteSpace(head[extension + 5])) return hr;
+            var path = Path.GetFullPath(doc.FilePath);
+            var request = new CancellationTokenSource();
+            pending = request;
+            _ = ThreadHelper.JoinableTaskFactory.RunAsync(() => ShowAsync(path, caret, request));
+            return hr;
+        }
+
+        private async Task ShowAsync(string path, SnapshotPoint caret, CancellationTokenSource request)
+        {
+            var token = request.Token;
+            try
+            {
+                var snapshot = caret.Snapshot;
+                if (provider.Services.GetService(typeof(SVsSolution)) is not IVsSolution vs ||
+                    XamlProjectOwnership.FindOwners(vs, path) is not { Count: > 0 } owners) return;
+                var solution = provider.Workspace.CurrentSolution;
+                var contexts = solution.Projects.Where(p => p.FilePath is { } file &&
+                    owners.Contains(file, StringComparer.OrdinalIgnoreCase)).ToArray();
+                var result = await Task.Run(() => FindMembersAsync(contexts, owners, path, snapshot.GetText(),
+                    caret.Position, token), token).ConfigureAwait(false);
+                if (result is null) return;
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                if (view.IsClosed || snapshot.TextBuffer.CurrentSnapshot != snapshot ||
+                    !ReferenceEquals(solution, provider.Workspace.CurrentSolution) ||
+                    view.Caret.Position.Point.GetPoint(snapshot, PositionAffinity.Predecessor) != caret ||
+                    XamlProjectOwnership.FindOwners(vs, path) is not { } now ||
+                    !new HashSet<string>(owners, StringComparer.OrdinalIgnoreCase).SetEquals(now)) return;
+
+                var set = new CompletionSet("TypedXamlMembers", "Binding properties",
+                    snapshot.CreateTrackingSpan(result.Span.Start, result.Span.Length, SpanTrackingMode.EdgeInclusive),
+                    result.Members.Select(name => new Completion(name) { InsertionText = name }), null);
+                var point = snapshot.CreateTrackingPoint(caret.Position, PointTrackingMode.Positive);
+                // Reuse an active editor session when it admits supplemental sources.
+                var session = provider.Completion.GetSessions(view).FirstOrDefault(s =>
+                    !s.IsDismissed && s.GetTriggerPoint(snapshot) == caret);
+                if (session is not null)
+                {
+                    session.Properties[typeof(Source)] = set;
+                    session.Recalculate();
+                }
+                if (session is null || session.IsDismissed || !session.CompletionSets.Contains(set))
+                {
+                    session = provider.Completion.CreateCompletionSession(view, point, true);
+                    session.Properties.AddProperty(typeof(Source), set);
+                    session.Start();
+                }
+                if (session.IsDismissed || !session.CompletionSets.Contains(set)) return;
+                session.SelectedCompletionSet = set;
+                active = (session, set, snapshot, solution, path, owners);
+                session.Dismissed += (sender, _) =>
+                {
+                    if (ReferenceEquals(active?.Session, sender)) active = null;
+                };
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or
+                ArgumentException or InvalidOperationException)
+            {
+                Trace.TraceWarning("Typed XAML member completion could not analyze the active view: {0}", error.Message);
+            }
+            finally
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                if (ReferenceEquals(pending, request)) pending = null;
+                request.Dispose();
+            }
+        }
+    }
+}

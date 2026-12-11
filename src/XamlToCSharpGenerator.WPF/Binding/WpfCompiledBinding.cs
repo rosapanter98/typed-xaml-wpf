@@ -450,12 +450,20 @@ internal static class WpfCompiledBinding
         var allowReadOnlyValues = explicitSource && mode is ("OneWay" or "OneTime" or "Default");
         (int SegmentIndex, string Name)? missingMember = null;
         Compilation pathCompilation = context.Compilation;
+        // The member list describes a terminal property on an already supported ambient path.
+        // A successful C# member lookup alone would also accept unsupported intermediate receivers.
+        var memberQuery = context.NativePathQuery is { ProbeMember: { } probe } query && failure is null &&
+            !explicitSource && !ambientDependencyPath && !objectForm && !attached && indexedAccess is null &&
+            memberNames.Length > 0 && memberNames[memberNames.Length - 1] == probe &&
+            (memberNames.Length == 1 || TryResolvePath(memberNames.Take(memberNames.Length - 1).ToArray(), null,
+                context, requiresNotifications, false, false, "OneWay", false, out _, out _, out _, out _, out _, out _))
+            ? query : null;
         if (failure is null && !TryResolvePath(memberNames, indexedAccess, context, requiresNotifications, nativeSourcePath, ambientDependencyPath,
                 mode, allowReadOnlyValues, out steps, out sourceRegistration, out var pathError, out var suggestion,
-                out missingMember, out pathCompilation))
+                out missingMember, out pathCompilation, memberQuery, defaultWritesSource))
         {
             failure = "Path '" + path + "': " + pathError;
-            if (context.NativePathCorrections is { } corrections && suggestion is { } fix &&
+            if (context.NativePathQuery?.Corrections is { } corrections && suggestion is { } fix &&
                 indexedAccess is null && (requiresDependencyPropertyTarget || allowDeferredPathCorrection) && !objectForm && !attached &&
                 assignment.XmlNamespace.Length == 0 && assignment.Condition is null &&
                 fix.SegmentIndex < memberNames.Length && memberNames[fix.SegmentIndex] == fix.OldMember)
@@ -808,7 +816,8 @@ internal static class WpfCompiledBinding
         string mode, bool allowReadOnlyValues,
         out List<PathStep> steps,
         out WpfDependencyPropertyRegistration? sourceRegistration, out string? error, out MissingPropertySuggestion? suggestion,
-        out (int SegmentIndex, string Name)? missingMember, out Compilation pathCompilation)
+        out (int SegmentIndex, string Name)? missingMember, out Compilation pathCompilation,
+        WpfNativePathQuery? memberQuery = null, bool requireCompletionSetter = false)
     {
         pathCompilation = context.Compilation;
         steps = new List<PathStep>();
@@ -847,7 +856,8 @@ internal static class WpfCompiledBinding
                 if (indexedAccess is null && missing.Name.Span == diagnostic.Location.SourceSpan)
                     missingMember = (segmentIndex, missing.Name.Identifier.ValueText);
                 suggestion = SuggestMissingProperty(validation, missing.Name, missing.Access, segmentIndex, mode,
-                    requiresNotifications, nativeSourcePath, allowReadOnlyValues, context.NativePathCorrections is not null);
+                    requiresNotifications, nativeSourcePath, allowReadOnlyValues, context.NativePathQuery?.Corrections is not null,
+                    memberQuery, requireCompletionSetter);
                 if (suggestion is { IsPrefixCompletion: false } fix) error += " Did you mean '" + fix.NewMember + "'?";
             }
             return false;
@@ -933,7 +943,8 @@ internal static class WpfCompiledBinding
 
     private static MissingPropertySuggestion? SuggestMissingProperty(WpfBindingValidationContext.Snapshot validation,
         IdentifierNameSyntax name, MemberAccessExpressionSyntax member, int segmentIndex, string mode,
-        bool requiresNotifications, bool explicitSource, bool allowReadOnlyValues, bool allowPrefixCompletion)
+        bool requiresNotifications, bool explicitSource, bool allowReadOnlyValues, bool allowPrefixCompletion,
+        WpfNativePathQuery? pathQuery, bool requireCompletionSetter)
     {
         if (validation.Model.GetTypeInfo(member.Expression).Type is not INamedTypeSymbol receiver ||
             !IsReadSource(receiver, requiresNotifications, explicitSource, allowReadOnlyValues)) return null;
@@ -952,6 +963,10 @@ internal static class WpfCompiledBinding
             if (!property.CanBeReferencedByName || !IsSupportedPathProperty(property, allowSetterOnly) ||
                 requiresSetter && property.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
                 continue;
+
+            if (misspelling == pathQuery?.ProbeMember && property.Name.StartsWith(pathQuery.Prefix, StringComparison.OrdinalIgnoreCase) &&
+                (!requireCompletionSetter || property.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false }))
+                pathQuery.Members!.Add(SyntaxFacts.GetKeywordKind(property.Name) == SyntaxKind.None ? property.Name : "@" + property.Name);
 
             if (allowPrefixCompletion && misspelling.Length >= 2 && property.Name.Length > misspelling.Length &&
                 property.Name.StartsWith(misspelling, StringComparison.OrdinalIgnoreCase))

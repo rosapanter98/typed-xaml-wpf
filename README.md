@@ -153,9 +153,9 @@ For projects that keep their view models in a referenced library, an
 implementation-only change can rebuild the model DLL and reuse the prepared
 XAML. [When a C# edit rebuilds typed XAML](docs/NativeDevelopment.md#when-a-c-edit-rebuilds-typed-xaml)
 
-On December 10, 2026, we compared the local `0.2.1-local.aliases` package with
+On December 11, 2026, we compared the local `0.3.0-rc.9` package with
 stock WPF on one Windows x64 workstation under normal development load.
-[Compiler source snapshot](https://github.com/rosapanter98/typed-xaml-wpf/commit/088cb1a)
+[Compiler source snapshot](https://github.com/rosapanter98/typed-xaml-wpf/commit/9d6baaa)
 
 Both build variants target `net8.0-windows` with SDK 10.0.405. Each view has
 two one-way bindings and a local control that exercises WPF's second markup
@@ -165,9 +165,9 @@ Restore and MSBuild Clean run outside the timer. The edit changes one literal
 
 | Views | Clean, stock / Native | One XAML edit, stock / Native | No-op, stock / Native |
 | ---: | ---: | ---: | ---: |
-| 10 | 2.58 / 4.39 | 2.67 / 4.74 | 0.54 / 0.80 |
-| 100 | 4.20 / 10.79 | 3.75 / 8.08 | 0.77 / 1.32 |
-| 500 | 5.22 / 18.16 | 5.95 / 11.88 | 0.71 / 1.15 |
+| 10 | 2.45 / 4.33 | 2.47 / 4.09 | 0.52 / 0.64 |
+| 100 | 2.96 / 6.17 | 2.83 / 5.58 | 0.54 / 0.69 |
+| 500 | 4.66 / 14.00 | 4.29 / 9.25 | 0.60 / 1.09 |
 
 The detached DataGrid benchmark used the same package, SDK 10.0.405, and
 .NET 8.0.34. Each grid held 10,000 source rows. All runs had 24 realized rows
@@ -176,11 +176,11 @@ seven measured pairs after three alternating warm-up pairs.
 
 | DataGrid workload | Stock WPF | Typed XAML |
 | --- | ---: | ---: |
-| Scroll to 100 positions and check the bound cell values | 277.87 | 294.41 |
-| Increment 10,000 source values and settle the grid | 0.76 | 0.78 |
+| Scroll to 100 positions and check the bound cell values | 274.03 | 280.09 |
+| Increment 10,000 source values and settle the grid | 0.76 | 0.71 |
 
-Scroll samples ranged from 270.74 to 320.24 ms for stock WPF and 265.93 to
-315.01 ms for Typed XAML. The scroll test includes layout, virtualization, and
+Scroll samples ranged from 266.49 to 285.88 ms for stock WPF and 272.99 to
+295.01 ms for Typed XAML. The scroll test includes layout, virtualization, and
 binding work. The update test times model writes and verifies the last
 visible cell after the grid settles.
 [Reproduce the benchmarks](docs/NativeDevelopment.md#benchmark-wpf-builds).

@@ -756,7 +756,7 @@ public sealed class WpfNativeBindingCompiler
 
     private readonly record struct TriggerBindingScope(string BindingOwner, INamedTypeSymbol? SourceType);
     private readonly record struct BindingCollectionScope(INamedTypeSymbol? DeferredSourceType, bool AllowTwoWay,
-        bool IsPrimaryColumn = false, ITypeSymbol? DeferredLiteralTarget = null);
+        bool IsPrimaryColumn = false, ITypeSymbol? DeferredLiteralTarget = null, bool DefaultChildWritesSource = false);
 
     private static void Visit(XamlObjectNode node, BindingContext inherited,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, WpfNativeMarkupRewriter nativeMarkup,
@@ -794,7 +794,8 @@ public sealed class WpfNativeBindingCompiler
                     allowTwoWay: bindingCollectionScope?.AllowTwoWay ?? !namespaceOnly,
                     retainClipboardWriter: bindingCollectionScope is { IsPrimaryColumn: true } &&
                         parentBindingCollection == "MultiBinding",
-                    deferredLiteralTarget: bindingCollectionScope?.DeferredLiteralTarget);
+                    deferredLiteralTarget: bindingCollectionScope?.DeferredLiteralTarget,
+                    defaultChildWritesSource: bindingCollectionScope?.DefaultChildWritesSource == true);
                 return;
             }
             var message = "Compiler-only " + node.XmlTypeName +
@@ -1045,8 +1046,8 @@ public sealed class WpfNativeBindingCompiler
         XamlPropertyElement property, BindingContext context, bool namespaceOnly)
     {
         if (property.ObjectValues.Length != 1) return null;
-        var collection = property.ObjectValues[0].XmlTypeName;
-        if (collection is not ("MultiBinding" or "PriorityBinding") ||
+        var collection = property.ObjectValues[0];
+        if (collection.XmlTypeName is not ("MultiBinding" or "PriorityBinding") ||
             namespaceOnly && (!context.CompiledBindingsAllowed || context.DataType is null))
             return null;
 
@@ -1064,7 +1065,42 @@ public sealed class WpfNativeBindingCompiler
         // WPF applies each immediate child to the direct dependency property, including
         // children whose contributions go through a parent IMultiValueConverter.
         var literalTarget = WpfBindingLiteral.ResolveTargetType(authoredOwner, propertyName, context);
-        return new BindingCollectionScope(DeferredSourceType: null, AllowTwoWay: true, DeferredLiteralTarget: literalTarget);
+        // An x:Class root or a factory can provide another receiver with different metadata.
+        var stockTargetWrites = !attached && node is { Condition: null, FactoryMethod: null } &&
+            (!context.Document.IsClassBacked || !ReferenceEquals(node, context.Document.RootObject)) &&
+            WpfCompiledBinding.IsStockEditableTarget(targetType, propertyName, context.Compilation);
+        return new BindingCollectionScope(DeferredSourceType: null, AllowTwoWay: true, DeferredLiteralTarget: literalTarget,
+            DefaultChildWritesSource: stockTargetWrites && UsesCollectionDefaultWriter(collection, context));
+    }
+
+    private static bool UsesCollectionDefaultWriter(XamlObjectNode collection,
+        BindingContext context)
+    {
+        if (collection is not { Condition: null, FactoryMethod: null } || !collection.ConstructorArguments.IsDefaultOrEmpty)
+            return false;
+        if (collection.XmlTypeName == "PriorityBinding") return true;
+
+        // Visit forwards this scope only for a canonical WPF binding collection.
+        // Let WPF interpret object-form, conditional, or markup-extension mode values.
+        if (collection.PropertyElements.Any(property => XamlPropertyTokenSemantics.IsPropertyElementName(property.PropertyName, "Mode")))
+            return false;
+        var modes = collection.PropertyAssignments
+            .Where(assignment => XamlPropertyTokenSemantics.IsPropertyElementName(assignment.PropertyName, "Mode")).Take(2).ToArray();
+        if (modes.Length == 0) return true;
+        if (modes.Length != 1 || modes[0] is not { Condition: null } mode ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows.Data", "MultiBinding", context.Compilation, out var multiBinding) ||
+            multiBinding is null ||
+            !WpfNativeMarkupRewriter.IsCanonicalProperty(mode.PropertyName, mode.XmlNamespace, collection.XmlNamespace,
+                multiBinding, context.WithXmlNamespaces(collection.XmlNamespaces), "System.Windows.Data", "MultiBinding", "Mode",
+                respectExplicitOwner: true))
+            return false;
+
+        var modeType = TypeMemberFinder.FindProperty(multiBinding, "Mode")?.Type as INamedTypeSymbol;
+        return WpfBindingEnumLiteral.GetDefinedInt32Member(mode.Value, modeType) switch
+        {
+            "Default" or "TwoWay" or "OneWayToSource" => true,
+            _ => false
+        };
     }
 
     private static void RewriteNativeBindingArguments(BindingContext context, (int Line, int Column) location,
@@ -1078,7 +1114,8 @@ public sealed class WpfNativeBindingCompiler
 
     private static void BindBindingCollectionChild(XamlObjectNode node, BindingContext context,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, string collectionOwner,
-        WpfNativeMarkupRewriter nativeMarkup, bool allowTwoWay, bool retainClipboardWriter, ITypeSymbol? deferredLiteralTarget)
+        WpfNativeMarkupRewriter nativeMarkup, bool allowTwoWay, bool retainClipboardWriter, ITypeSymbol? deferredLiteralTarget,
+        bool defaultChildWritesSource)
     {
         var path = node.PropertyAssignments.FirstOrDefault(assignment => assignment.PropertyName == "Path");
         if (path is null || node.Condition is not null || !string.IsNullOrWhiteSpace(node.TextContent) ||
@@ -1114,7 +1151,7 @@ public sealed class WpfNativeBindingCompiler
         try
         {
             WpfCompiledBinding.BindNativeCollectionChild(path, node.PropertyAssignments, context, allowTwoWay,
-                retainClipboardWriter, deferredLiteralTarget, out var expression, out var bindingKind);
+                retainClipboardWriter, deferredLiteralTarget, defaultChildWritesSource, out var expression, out var bindingKind);
             RewriteNativeBindingArguments(context, (path.Line, path.Column), nativeMarkup);
             bindings.Add(new ResolvedPropertyAssignment("Bindings", expression, null, null, path.Line, path.Column,
                 FrameworkPayload: new ResolvedFrameworkPropertyPayload("WPF", null, null, BindingKind: bindingKind)));

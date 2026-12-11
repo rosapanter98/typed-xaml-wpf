@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Default compiled children in direct MultiBinding and PriorityBinding
+  collections require a writable source when WPF would write to it.
+
 - Validation notifications refresh the bindings that observe the changed
   errors, including shared templates and multiple bindings on one element.
 

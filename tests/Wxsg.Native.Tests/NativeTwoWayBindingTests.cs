@@ -503,6 +503,51 @@ public sealed class NativeTwoWayBindingTests
     }
 
     [Theory]
+    [InlineData("TextBlock", "MultiBinding", "Mode=\"TwoWay\"", "", "Child.ReadOnly", true, false)]
+    [InlineData("TextBlock", "MultiBinding", "Mode=\"OneWayToSource\"", "", "Child.ReadOnly", true, false)]
+    [InlineData("TextBox", "PriorityBinding", "", "", "Child.ReadOnly", false, false)]
+    [InlineData("TextBox", "PriorityBinding", "", "Mode=\"Default\"", "Child.ReadOnly", false, false)]
+    [InlineData("TextBox", "PriorityBinding", "", "Mode=\"OneWay\"", "Child.ReadOnly", true, false)]
+    [InlineData("TextBox", "MultiBinding", "", "", "Child.ReadOnly", false, false)]
+    [InlineData("TextBox", "MultiBinding", "Mode=\"OneWay\"", "", "Child.ReadOnly", true, false)]
+    [InlineData("TextBox", "MultiBinding", "Mode=\"twoWAY\"", "", "Child.ReadOnly", false, false)]
+    [InlineData("TextBox", "MultiBinding", "Mode=\"TwoWay\"", "Mode=\"OneWay\"", "Child.ReadOnly", true, false)]
+    [InlineData("TextBox", "MultiBinding", "Mode=\"0\"", "", "Child.ReadOnly", false, false)]
+    [InlineData("TextBox", "MultiBinding", "Mode=\"OneWayToSource\"", "", "Child.ReadOnly", false, false)]
+    [InlineData("TextBox", "PriorityBinding", "", "", "Child.Count", true, true)]
+    [InlineData("TextBox", "MultiBinding", "Mode=\"Default\"", "", "Child.Count", true, true)]
+    public void Default_on_direct_aggregate_children_uses_the_proven_parent_write_mode(
+        string target, string collection, string parentOptions, string childOptions, string path, bool success, bool writable)
+    {
+        var fixture = Prepare($"""
+            <{target}>
+                <{target}.Text>
+                    <{collection} {parentOptions}>
+                        <wx:Bind Path="{path}" {childOptions} />
+                    </{collection}>
+                </{target}.Text>
+            </{target}>
+            """);
+
+        if (!success)
+        {
+            fixture.AssertFailure("TX0215");
+            var error = Assert.Single(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "TX0215");
+            Assert.Contains("must end at a property with a public, non-init setter", error.Message, StringComparison.Ordinal);
+            Assert.Contains("Mode=OneWay", error.Message, StringComparison.Ordinal);
+            return;
+        }
+
+        fixture.AssertSuccess(1);
+        Assert.Contains(childOptions.Contains("OneWay", StringComparison.Ordinal) ? "BindingMode.OneWay" : "BindingMode.Default",
+            fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        if (writable)
+            Assert.Contains("(__source, __value) => __source.@Count = __value", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        else
+            Assert.DoesNotContain("__WXSG_WritableProperty", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("PriorityBinding", "LostFocus")]
     [InlineData("PriorityBinding", "Explicit")]
     [InlineData("MultiBinding", "Default")]

@@ -182,7 +182,7 @@ internal static class WpfCompiledBinding
     internal static void BindNativeCollectionChild(XamlPropertyAssignment path,
         ImmutableArray<XamlPropertyAssignment> assignments, BindingContext context,
         bool allowTwoWay, bool retainClipboardWriter, ITypeSymbol? deferredLiteralTarget,
-        out string expression, out string bindingKind)
+        bool defaultChildWritesSource, out string expression, out string bindingKind)
     {
         // Pass object attributes as structured values so XML text is never reparsed as markup arguments.
         var arguments = assignments.Select((assignment, index) =>
@@ -193,7 +193,8 @@ internal static class WpfCompiledBinding
         BindCore(markup, path, null, "Bindings", false, null, context, requiresDependencyPropertyTarget: false,
             allowTwoWay, out expression, out _, out bindingKind,
             columnUse: retainClipboardWriter ? ColumnUse.PrimaryMultiBindingChild : ColumnUse.None,
-            objectAttributes: assignments, deferredLiteralTarget: deferredLiteralTarget);
+            objectAttributes: assignments, deferredLiteralTarget: deferredLiteralTarget,
+            defaultChildWritesSource: defaultChildWritesSource);
     }
 
     private static bool TryBindCore(XamlPropertyAssignment assignment, INamedTypeSymbol targetOwner, string targetProperty,
@@ -219,7 +220,7 @@ internal static class WpfCompiledBinding
         bool requiresDependencyPropertyTarget, bool allowTwoWay, out string expression, out string sortPath, out string bindingKind,
         ColumnUse columnUse = ColumnUse.None, ImmutableArray<XamlPropertyAssignment> objectAttributes = default,
         Action<BoundValueType>? captureValueType = null, bool allowDeferredPathCorrection = false,
-        ITypeSymbol? deferredLiteralTarget = null)
+        ITypeSymbol? deferredLiteralTarget = null, bool defaultChildWritesSource = false)
     {
         var objectForm = !objectAttributes.IsDefault;
         sortPath = string.Empty;
@@ -230,10 +231,10 @@ internal static class WpfCompiledBinding
             ? XamlQuotedValueSemantics.TrimAndUnquote(modeText).Trim() : defaultMode;
         var requiresNotifications = mode is not ("OneTime" or "OneWayToSource");
         var writesSource = mode is "TwoWay" or "OneWayToSource";
-        var defaultWritesSource = mode == "Default" && allowTwoWay && requiresDependencyPropertyTarget &&
-            targetObjectType is not null && (attached
+        var defaultWritesSource = mode == "Default" && allowTwoWay &&
+            (defaultChildWritesSource || requiresDependencyPropertyTarget && targetObjectType is not null && (attached
                 ? IsStockSelectorSelectionTarget(assignment, targetObjectType, context)
-                : IsStockEditableTarget(targetObjectType, targetProperty, context.Compilation));
+                : IsStockEditableTarget(targetObjectType, targetProperty, context.Compilation)));
         // WPF clones the effective clipboard binding as TwoWay during paste.
         // A direct primary OneWay binding makes the cell read-only. An editable
         // MultiBinding is cloned with its children, including OneWay children.
@@ -504,7 +505,9 @@ internal static class WpfCompiledBinding
             // authored mode or a known stock target establishes TwoWay behavior.
             if (requiresWriter && writeFailure is not null)
                 failure = defaultWritesSource
-                    ? writeFailure + " This target uses TwoWay for Mode=Default. Use Mode=OneWay to display the value."
+                    ? writeFailure + (defaultChildWritesSource
+                        ? " This binding collection requires a writer for Mode=Default. Use Mode=OneWay to display the value."
+                        : " This target uses TwoWay for Mode=Default. Use Mode=OneWay to display the value.")
                     : writeFailure;
         }
         if (failure is not null)

@@ -350,8 +350,27 @@ internal static partial class Program
             findings.Any(finding => !xamlFiles!.Contains(finding.File)) ||
             Enum.GetValues<BindingState>().Any(state => ReadCount(coverage.Groups[state.ToString()].Value) != findings.Count(finding => finding.State == state)))
             throw IncompleteReport(context);
+        findings.RemoveAll(finding => finding.Plan is { } plan && plan.Edits.Any(edit =>
+            edit.OldText.Length > 0 && !StartsWithMarkupBrace(edit.OldText)));
         var nativePages = context[3] == "Native" ? ReadNativeMigrationPages(receipt, context, xamlFiles!) : null;
         return new ProjectScan(context[0], context[1], xamlFiles!, findings, nativePages);
+    }
+
+    private static bool StartsWithMarkupBrace(string authoredValue)
+    {
+        // An installed Native analyzer can be older than this tool. Its edit
+        // replaces the entire raw value, so prove that WPF sees an opening brace
+        // as the first character, including when it is an XML character reference.
+        if (authoredValue[0] == '{') return true;
+        if (!authoredValue.StartsWith("&#", StringComparison.Ordinal)) return false;
+
+        var hex = authoredValue.Length > 2 && authoredValue[2] == 'x';
+        var start = hex ? 3 : 2;
+        var end = authoredValue.IndexOf(';');
+        return end > start &&
+            int.TryParse(authoredValue.AsSpan(start, end - start),
+                hex ? NumberStyles.AllowHexSpecifier : NumberStyles.None, CultureInfo.InvariantCulture, out var codePoint) &&
+            codePoint == '{';
     }
 
     private static IReadOnlySet<string> ReadNativeMigrationPages(string receipt, string[] context, IReadOnlySet<string> authoredFiles)

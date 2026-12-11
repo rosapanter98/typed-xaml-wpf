@@ -180,8 +180,8 @@ internal static class WpfExpressionBinding
         var validationTree = validation.Tree;
         var validationCompilation = validation.Compilation;
         var semanticModel = validation.Model;
-        var error = validation.Diagnostics
-            .FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error);
+        var useSwitchFallback = options?.Fallback is not null;
+        var error = validation.Diagnostics.FirstOrDefault(IsEvaluationError);
         if (error is not null)
         {
             Report(context, assignment, error.GetMessage());
@@ -256,7 +256,7 @@ internal static class WpfExpressionBinding
                 var conversionTree = conversionSnapshot.Tree;
                 var conversionCompilation = conversionSnapshot.Compilation;
                 var conversionModel = conversionSnapshot.Model;
-                var conversionError = conversionSnapshot.Diagnostics.FirstOrDefault(d => d.Severity == DiagnosticSeverity.Error);
+                var conversionError = conversionSnapshot.Diagnostics.FirstOrDefault(IsEvaluationError);
                 var namedTarget = conversionModel.GetTypeInfo(conversionTree.GetRoot().DescendantNodes()
                     .OfType<MethodDeclarationSyntax>().Single().ReturnType).Type;
                 if (conversionError is not null ||
@@ -327,7 +327,7 @@ internal static class WpfExpressionBinding
                 element.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), element.Variable,
                 "ElementName '" + element.Name + "'");
 
-        var evaluated = WpfExpressionPaths.RewriteReads(resultSyntax, semanticModel).ToString();
+        var evaluated = WpfExpressionPaths.RewriteReads(resultSyntax, semanticModel, useSwitchFallback).ToString();
         evaluate.AppendLine(authored.LineDirective);
         if (convertResult)
             evaluate.Append(targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
@@ -360,6 +360,12 @@ internal static class WpfExpressionBinding
             options?.Fallback is null && options?.TargetNullValue is null && options?.StringFormatExpression is null)
             captureBoxedResult(new WpfCompiledBinding.BoundValueType(resultType, (CSharpCompilation)validationCompilation));
         return true;
+
+        // The explicit fallback supplies the missing branch in generated code.
+        // A project may promote Roslyn's coverage warnings to errors in the probe.
+        bool IsEvaluationError(Diagnostic diagnostic) => diagnostic.Severity == DiagnosticSeverity.Error &&
+            !(useSwitchFallback && diagnostic.IsWarningAsError &&
+              diagnostic.Id is "CS8509" or "CS8524" or "CS8655" or "CS8846" or "CS8847");
 
         void AddRoot(string binding, string type, string variable, string sourceName)
         {

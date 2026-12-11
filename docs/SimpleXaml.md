@@ -436,6 +436,9 @@ Native also accepts the older `x:DataType` spelling inside this extension.
 
 Use a single-quoted XML attribute so C# strings can keep their double quotes.
 The switch uses an enum in the view's C# namespace and the standard WPF brushes.
+If no switch arm matches, the binding uses its explicit `FallbackValue` and
+reports `TX0401` in WPF's binding trace. A matching arm that returns null still
+uses the configured `TargetNullValue`.
 
 ### Use named controls in an expression
 

@@ -113,7 +113,12 @@ Pass `-LibraryPackage $archive` to build and run the migrated app and repeat
 the check after ejection. When the consumer SDK lives in a separate .NET
 installation, pass `-ConsumerSdk 8.0.100 -ConsumerDotNetRoot $dotnet8`. The
 script builds the tool with the repository SDK and uses the selected SDK for
-the consumer checks.
+the consumer checks. To also verify that the tool leaves unproven edits from
+an older Native analyzer unchanged, pass its archive as well.
+
+~~~powershell
+pwsh ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $run -LibraryPackage $archive -LegacyLibraryPackage $legacyArchive
+~~~
 
 ## Convert verified bindings
 
@@ -126,7 +131,10 @@ The preview shows the binding replacements and any namespace or type
 declarations to add. Review each view's runtime `DataContext` when
 the source type comes from a design hint. The tool rewrites supported
 `TextBlock.Text` bindings to an explicit `OneWay` typed binding and carries the
-design type into `tx:Scope.DataType` where needed. Text such as
+design type into `tx:Scope.DataType` where needed. The development tool
+requires a sealed source model that notifies property changes and a verified
+public string getter. This preserves the property WPF reads from the runtime
+model. Text such as
 `" {Binding Path=Name, Mode=OneWay}"` has a leading space before the brace.
 WPF displays it literally. The development tool leaves it unchanged.
 
@@ -161,7 +169,10 @@ pages that Native compiles in every project and target framework that includes
 the file. The view must already declare the binding scope and namespace. For
 example, `Text="{Binding Name}"` can become `Text="{tx:Bind Name, Mode=OneWay}"`
 with one edit. Stock pages, opted-out pages, and files that need new scope or
-namespace declarations are skipped. After applying, the tool rebuilds, checks
+namespace declarations are skipped. A project with an older Native analyzer
+that cannot verify the runtime property shows its conversion suggestions as
+`Unverified`. Update that package to preview or apply those conversions.
+After applying, the tool rebuilds, checks
 that the same targets still compile each edited page, and rolls back on failure.
 
 The tool edits XAML files under the project or solution directory.

@@ -12,12 +12,17 @@ public partial class Editor : UserControl
     }
 }
 
-public partial class EditorModel : ObservableObject
+public sealed partial class EditorModel : ObservableObject
 {
     [ObservableProperty]
     private string name = "Equipment";
 
     public string ReadOnlyName => Name;
+}
+
+public class OpenEditorModel
+{
+    public string ReadOnlyName => "Design sample";
 }
 
 public sealed class CheckoutRow

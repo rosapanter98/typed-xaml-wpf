@@ -125,7 +125,8 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
             }
 
             var coverageProperties = ImmutableDictionary<string, string?>.Empty
-                .Add("TypedXamlFiles", JsonSerializer.Serialize(scanned.OrderBy(file => file, StringComparer.Ordinal).ToArray()));
+                .Add("TypedXamlFiles", JsonSerializer.Serialize(scanned.OrderBy(file => file, StringComparer.Ordinal).ToArray()))
+                .Add("TypedXamlMigrationEditProof", "StableClrPropertyV1");
             if (resources is not null)
                 coverageProperties = coverageProperties.Add("TypedXamlResourceInventory", JsonSerializer.Serialize(resources));
             context.ReportDiagnostic(Diagnostic.Create(Coverage, Location.None, coverageProperties, scanned.Count, project, framework,

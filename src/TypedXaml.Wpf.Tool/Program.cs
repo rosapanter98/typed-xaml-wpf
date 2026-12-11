@@ -309,6 +309,7 @@ internal static partial class Program
         Match? coverage = null;
         IReadOnlySet<string>? xamlFiles = null;
         string? resourcesJson = null;
+        var hasStableEditProof = false;
         var findings = new List<BindingFinding>();
         foreach (var run in report.RootElement.GetProperty("runs").EnumerateArray())
         {
@@ -328,6 +329,7 @@ internal static partial class Program
                         throw IncompleteReport(context);
                     xamlFiles = files.Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
                     if (xamlFiles.Count != files.Length) throw IncompleteReport(context);
+                    hasStableEditProof = ReadCustomProperty(result, "TypedXamlMigrationEditProof") == "StableClrPropertyV1";
                     if (resources) resourcesJson = ReadCustomProperty(result, "TypedXamlResourceInventory");
                     continue;
                 }
@@ -359,6 +361,20 @@ internal static partial class Program
             throw IncompleteReport(context);
         findings.RemoveAll(finding => finding.Plan is { } plan && plan.Edits.Any(edit =>
             edit.OldText.Length > 0 && !StartsWithMarkupBrace(edit.OldText)));
+        if (!hasStableEditProof)
+        {
+            for (var index = 0; index < findings.Count; index++)
+            {
+                var finding = findings[index];
+                if (finding.State != BindingState.Convertible) continue;
+                findings[index] = finding with
+                {
+                    State = BindingState.Unverified,
+                    Message = "The installed TypedXaml.Wpf analyzer does not verify which CLR property WPF reads at runtime. Upgrade it to preview or apply this conversion.",
+                    Plan = null
+                };
+            }
+        }
         var nativePages = context[3] == "Native" ? ReadNativeMigrationPages(receipt, context, xamlFiles!) : null;
         var inventory = resources ? ReadResourceInventory(resourcesJson, xamlFiles!, context[0], context[1]) : null;
         return new ProjectScan(context[0], context[1], xamlFiles!, findings, nativePages, inventory);

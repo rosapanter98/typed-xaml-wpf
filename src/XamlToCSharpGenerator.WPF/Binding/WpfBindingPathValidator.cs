@@ -467,22 +467,20 @@ internal static partial class WpfBindingPathValidator
     private static bool HasSupportedConversionSource(BindingContext context, string path, bool requireWritable)
     {
         if (context.Compilation.Language != LanguageNames.CSharp || !SyntaxFacts.IsValidIdentifier(path) ||
-            context.DataType is not { } sourceType ||
+            context.DataType is not { TypeKind: TypeKind.Class, IsSealed: true } sourceType ||
             !context.Compilation.IsSymbolAccessibleWithin(sourceType, context.Compilation.Assembly) ||
             !WpfCompiledBinding.IsReadSource(sourceType, requiresNotifications: true, explicitSource: false))
             return false;
 
-        // An inherited name can be hidden by a non-property member. For conversion,
-        // require one directly declared property that the generated C# can access.
+        // WPF resolves the name against the runtime receiver, including hidden members.
+        // Keep late-bound paths in place unless the resulting member identity is stable.
         var members = sourceType.GetMembers(path);
         if (members.Length != 1 || members[0] is not IPropertySymbol { Type.SpecialType: SpecialType.System_String } property ||
-            !WpfCompiledBinding.IsSupportedPathProperty(property, allowSetterOnly: false))
+            !WpfCompiledBinding.IsSupportedPathProperty(property, allowSetterOnly: false) ||
+            !WpfCompiledBinding.HasUnambiguousPropertyIdentity(sourceType, property))
             return false;
 
-        // A writable WPF name path must identify the same property as generated C#.
-        return !requireWritable || sourceType is { TypeKind: TypeKind.Class, IsSealed: true } &&
-            property.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } &&
-            WpfCompiledBinding.HasUnambiguousPropertyIdentity(sourceType, property);
+        return !requireWritable || property.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false };
     }
 
     private static void AddMigrationFinding(ImmutableArray<WpfBindingMigrationFinding>.Builder findings, string path,

@@ -5,11 +5,13 @@ param(
     [ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$')][string]$PackageVersion,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$ConsumerSdk,
     [string]$LibraryPackage,
+    [string]$LegacyLibraryPackage,
     [string]$ConsumerDotNetRoot
 )
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'The WPF migration smoke requires Windows.' }
+if ($LegacyLibraryPackage -and !$LibraryPackage) { throw 'LegacyLibraryPackage requires LibraryPackage.' }
 if (![IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $OutputRoot)) {
     throw 'Use a fresh, absolute OutputRoot.'
 }
@@ -457,6 +459,7 @@ try {
     $nativeMigrationChecked = $false
     $ejectionChecked = $false
     $libraryHash = $null
+    $legacyLibraryHash = $null
     if ($LibraryPackage) {
         $library = Get-Item -LiteralPath $LibraryPackage
         if ($library.Name -notmatch '^TypedXaml\.Wpf\.(?<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.nupkg$') {
@@ -469,6 +472,18 @@ try {
         $libraryHash = (Get-FileHash -LiteralPath $library.FullName).Hash
         if ((Get-FileHash -LiteralPath (Join-Path $libraryFeed $library.Name)).Hash -cne $libraryHash) {
             throw 'The local library feed does not contain the verified archive.'
+        }
+        if ($LegacyLibraryPackage) {
+            $legacyLibrary = Get-Item -LiteralPath $LegacyLibraryPackage
+            if ($legacyLibrary.Name -cnotmatch '^TypedXaml\.Wpf\.(?<version>[^/\\]+)\.nupkg$' -or $Matches.version -eq $libraryVersion) {
+                throw 'Use a different local TypedXaml.Wpf package archive that predates migration edit proof.'
+            }
+            $legacyVersion = $Matches.version
+            $legacyLibraryHash = (Get-FileHash -LiteralPath $legacyLibrary.FullName).Hash
+            Copy-Item -LiteralPath $legacyLibrary.FullName -Destination $libraryFeed
+            if ((Get-FileHash -LiteralPath (Join-Path $libraryFeed $legacyLibrary.Name)).Hash -cne $legacyLibraryHash) {
+                throw 'The local library feed does not contain the verified legacy archive.'
+            }
         }
         $escapedLibraryFeed = [Security.SecurityElement]::Escape($libraryFeed)
         $runtimeConfig = Join-Path $OutputRoot 'Runtime.NuGet.Config'
@@ -538,14 +553,14 @@ try {
             '        <TextBlock x:Name="FallbackMarker" Text="{tx:Bind Name, Mode=OneWay, FallbackValue=Unavailable}" />',
             '        <StackPanel x:Name="PolymorphicScope" x:DataType="local:BaseEditorModel">',
             '            <TextBlock x:Name="BaseDisplay" Text="{tx:Bind Display, Mode=OneWay}" />',
+            '            <TextBlock x:Name="StockDisplay" Text="{Binding Display, Mode=OneWay}" />',
             '        </StackPanel>'
         ) -join [Environment]::NewLine
         [IO.File]::WriteAllText($primaryXaml, $runtimeXaml.Replace('    </StackPanel>',
             $extraControls + [Environment]::NewLine + '    </StackPanel>'))
         $modelSource = Join-Path $primary 'Editor.xaml.cs'
         $modelText = [IO.File]::ReadAllText($modelSource).Replace(
-            'public partial class EditorModel', 'public sealed partial class EditorModel').Replace(
-            '    public string ReadOnlyName', '    [ObservableProperty] private bool isBusy;' + [Environment]::NewLine + '    public string ReadOnlyName')
+            '    public string ReadOnlyName => Name;', '    [ObservableProperty] private bool isBusy;' + [Environment]::NewLine + '    public string ReadOnlyName => Name;')
         $polymorphicModel = @"
 public partial class OptedOut : UserControl { }
 
@@ -644,6 +659,8 @@ internal static class Program
         FlushBindings();
         if (fallback.Text != "Unavailable") throw new InvalidOperationException("The binding fallback did not survive ejection.");
         if (baseDisplay.Text != "Base label") throw new InvalidOperationException("The stock export changed which CLR property is read.");
+        var stockDisplay = (TextBlock)editor.FindName("StockDisplay");
+        if (stockDisplay.Text != "Derived label") throw new InvalidOperationException("Migration changed which CLR property the stock binding reads.");
         Console.WriteLine("WPF binding, visibility, and expression updated through MVVM Toolkit.");
         return 0;
 
@@ -685,6 +702,34 @@ internal static class Program
             }
             $nativeAnalysisChecked = $true
             $nativeArgs = @('typed-xaml','migrate',$primaryProject,'--scratch',$scratch)
+            $stockDisplaySite = Select-String -LiteralPath $primaryXaml -SimpleMatch 'x:Name="StockDisplay"'
+            $displayLocation = '(?m)^' + [regex]::Escape($primaryXaml) + '\(' + $stockDisplaySite.LineNumber + ',\d+\)'
+            if ($nativeReport -notmatch ($displayLocation + '.*Valid . Display:')) {
+                throw "Analysis did not retain the polymorphic display as a stock binding. $nativeReport"
+            }
+
+            if ($legacyLibraryHash) {
+                $projectText = [IO.File]::ReadAllText($primaryProject)
+                $legacyProject = $projectText.Replace("Version='$libraryVersion' PrivateAssets='all'", "Version='$legacyVersion' PrivateAssets='all'")
+                if ($legacyProject -ceq $projectText) { throw 'Could not select the legacy analyzer for the migration fixture.' }
+                [IO.File]::WriteAllText($primaryProject, $legacyProject)
+                try {
+                    $legacyBefore = Read-SourceSnapshot
+                    $legacyPreview = Run-DotNet 'migrate-legacy-native-preview' $nativeArgs
+                    $legacyApply = Run-DotNet 'migrate-legacy-native-apply' ($nativeArgs + '--apply')
+                    $legacyFinding = $displayLocation + '.*Unverified .*Upgrade it to preview or apply this conversion'
+                    if ($legacyPreview -notmatch $legacyFinding -or $legacyApply -notmatch $legacyFinding -or
+                        $legacyPreview -notmatch 'Would convert 0 binding\(s\) in 0 XAML file\(s\)' -or
+                        $legacyApply -notmatch 'Converted 0 binding\(s\) in 0 XAML file\(s\)' -or
+                        (Read-SourceSnapshot) -cne $legacyBefore) {
+                        throw "Migration used unproven edits from the legacy package. $legacyPreview $legacyApply"
+                    }
+                } finally {
+                    [IO.File]::WriteAllText($primaryProject, $projectText)
+                }
+                $beforeEjection = Read-SourceSnapshot
+            }
+
             $nativePreview = Run-DotNet 'migrate-native-preview' $nativeArgs
             if ($nativePreview -notmatch 'Would convert 2 binding\(s\) in 1 XAML file\(s\)' -or
                 $nativePreview -notmatch 'Skipping OptedOut\.xaml because it is not compiled by Native' -or
@@ -967,6 +1012,10 @@ public sealed class OptionalCardModel : INotifyPropertyChanged
         PreviewAndRollbackPreservedSources = $true; CustomImportRejected = $true; SharedPageProtected = $true; Applied = $true; MigratedAppRan = $runtimeChecked; EjectedAppRan = $ejectionChecked; LiteralBindingsVerified = $ejectionChecked; GeneratedCompileItemsVerified = $ejectionChecked; ImportedCompileMetadataPreserved = $ejectionChecked; EjectionOptionalPageMembershipVerified = $ejectionChecked; NestedDesignHintsPreserved = $ejectionChecked; ScopedDesignHintsPreserved = $ejectionChecked }
     if ($consumerDotNet) {
         $result | Add-Member -NotePropertyName ConsumerDotNet -NotePropertyValue $consumerDotNet
+    }
+    if ($legacyLibraryHash) {
+        $result | Add-Member -NotePropertyName LegacyLibraryPackageSHA256 -NotePropertyValue $legacyLibraryHash
+        $result | Add-Member -NotePropertyName LegacyNativePlansLeftUnchanged -NotePropertyValue $true
     }
     $result | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
 } finally {

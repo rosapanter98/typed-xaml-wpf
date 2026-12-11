@@ -125,11 +125,11 @@ public sealed class WpfNativeBindingCompiler
     }
 
     internal static ImmutableArray<WpfNativePathCorrection> FindPathCorrections(XamlFileInput input, Compilation compilation,
-        GeneratorOptions options, CancellationToken cancellationToken)
+        GeneratorOptions options, bool namespaceOnly, CancellationToken cancellationToken)
     {
         var corrections = ImmutableArray.CreateBuilder<WpfNativePathCorrection>();
         var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false);
-        compiler.PrepareOnce(input, compilation, options, cancellationToken, namespaceOnly: false,
+        compiler.PrepareOnce(input, compilation, options, cancellationToken, namespaceOnly,
             validationSession: null, pathCorrections: corrections);
         return corrections.ToImmutable();
     }

@@ -157,6 +157,31 @@ internal static class Program
         var dictionaryContext = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
             CreateConfig(path, itemGroup: "VendorOwned", migrationSidecar: "TypedXamlMigrationResourceDictionary")));
         await RequireUnavailable(dictionaryContext, path, "classless dictionary role").ConfigureAwait(false);
+        const string dictionaryMarkup = """
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                                xmlns:tx="urn:typed-xaml" xmlns:local="clr-namespace:QuickFixFixture">
+                <DataTemplate x:Key="Header" x:DataType="local:ViewModel">
+                    <TextBlock Text="{tx:Bind Naem}" ToolTip="{Binding Name}" />
+                </DataTemplate>
+            </ResourceDictionary>
+            """;
+        var dictionarySelection = new TextSpan(dictionaryMarkup.IndexOf("Naem", StringComparison.Ordinal), 0);
+        var selectedDictionary = solution.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, itemGroup: "WxsgNativeResourceDictionary")));
+        foreach (var state in new[] { selectedDictionary, dictionaryContext })
+        {
+            var dictionaryProject = state.GetProject(projectId)!;
+            var repair = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { dictionaryProject },
+                new[] { projectPath }, path, dictionaryMarkup, dictionarySelection, token).ConfigureAwait(false);
+            Require(repair is { SuggestedMember: "Name" } && repair.TryApply(dictionaryMarkup, out var repairedDictionary) &&
+                repairedDictionary == dictionaryMarkup.Replace("{tx:Bind Naem}", "{tx:Bind Name}"),
+                "A typed dictionary binding should repair only the selected member.");
+            var ordinary = new TextSpan(dictionaryMarkup.IndexOf("Binding Name", StringComparison.Ordinal), 0);
+            Require(await XamlBindingQuickFixProvider.FindProjectFixAsync(dictionaryProject, path, dictionaryMarkup,
+                ordinary, token).ConfigureAwait(false) is null, "Ordinary bindings in dictionaries must remain manual.");
+        }
+
         var selectedPage = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
             CreateConfig(path, itemGroup: "WxsgNativePage", migrationSidecar: "TypedXamlMigrationResourceDictionary")))
             .GetProject(projectId)!;

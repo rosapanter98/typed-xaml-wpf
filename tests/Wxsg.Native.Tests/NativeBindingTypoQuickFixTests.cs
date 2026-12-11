@@ -205,6 +205,48 @@ public sealed class NativeBindingTypoQuickFixTests
         var diagnostic = Assert.Single(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "TX0215");
         Assert.DoesNotContain("Did you mean", diagnostic.Message);
     }
+
+    [Theory]
+    [InlineData("TextBlock", "Capton", true)]
+    [InlineData("TextBox", "Capton", false)]
+    [InlineData("TextBlock", "Cest", false)]
+    public void Dictionary_corrections_require_a_unique_member_and_a_valid_repaired_binding(
+        string control, string typo, bool expectRepair)
+    {
+        var fixture = NativeTestSchema.Prepare("<Grid />", extraSource: """
+            namespace NativePrepareFixture;
+            public sealed class Header : Model
+            {
+                public string Caption => "Heading";
+                public string Cast => "";
+                public string Cost => "";
+            }
+            """);
+        var source = $$"""
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:tx="urn:typed-xaml"
+                xmlns:local="clr-namespace:NativePrepareFixture">
+              <DataTemplate x:Key="HeaderTemplate" x:DataType="local:Header">
+                <{{control}} Text="{tx:Bind {{typo}}}" />
+              </DataTemplate>
+            </ResourceDictionary>
+            """;
+        var input = fixture.Input with { Text = source };
+        var token = TestContext.Current.CancellationToken;
+        var fix = WpfBindingMigrationService.FindTypoFix(input, fixture.Compilation,
+            new TextSpan(source.IndexOf(typo, StringComparison.Ordinal), 0), fixture.Options, namespaceOnly: true, token);
+        if (!expectRepair)
+        {
+            Assert.Null(fix);
+            return;
+        }
+        Assert.NotNull(fix);
+        Assert.True(fix.TryApply(source, out var repaired));
+        Assert.Equal(source.Replace(typo, "Caption"), repaired);
+        Assert.True(new WpfNativeBindingCompiler().PrepareResourceDictionary(input with { Text = repaired },
+            fixture.Compilation, fixture.Options, token).Success);
+    }
+
     private static WpfBindingMigrationQuickFix? Find(NativeFixture fixture, TextSpan selection) =>
         WpfBindingMigrationService.FindTypoFix(fixture.Input, fixture.Compilation, selection,
             fixture.Options, TestContext.Current.CancellationToken);

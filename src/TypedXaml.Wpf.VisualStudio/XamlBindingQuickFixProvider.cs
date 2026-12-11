@@ -138,8 +138,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         if (matchingFiles.Length != 1) return null;
         var metadata = provider.GetOptions(matchingFiles[0]);
         var item = WpfNativeDesignTimeItem.Read(metadata, includeMigration: true);
-        // Migration and binding repair both require a class-backed document.
-        if (item is not { Dictionary: false } page || string.IsNullOrWhiteSpace(page.TargetPath)) return null;
+        if (item is not { } page || string.IsNullOrWhiteSpace(page.TargetPath)) return null;
 
         var compilation = await project.GetCompilationAsync(token).ConfigureAwait(false);
         if (compilation is null) return null;
@@ -148,8 +147,10 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         if (issues.Any(issue => issue.Severity == XamlSourceGenConfigurationIssueSeverity.Error))
             return null;
         var input = new XamlFileInput(path, page.TargetPath!, page.Application ? "ApplicationDefinition" : "Page", text);
-        return WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, token) ??
-            WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions, token);
+        var conversion = page.Dictionary ? null :
+            WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, token);
+        return conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
+            namespaceOnly: page.Dictionary, token);
     }
 
     private static bool IsTrue(AnalyzerConfigOptions options, string property)

@@ -116,7 +116,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 constantEvidence = constants.Snapshot;
             }
             var manifest = CreateManifest(referencedResources, constantEvidence);
-            var signature = InputSignature(manifest, launch, snapshotHashes);
+            var signature = InputSignature(manifest, launch, snapshotHashes, out var sharedInputs);
             NativePublication? publication;
             using (store.AcquireMutation(ThrowIfCancelled))
             {
@@ -144,16 +144,27 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 else
                 {
                     var inputs = Path.Combine(staging, NativeTemporaryContext.ManifestFileName);
-                    WriteIfChanged(inputs, CompilerRequest(manifest, referencedResources, constantEvidence, snapshotHashes));
+                    WriteIfChanged(inputs, CompilerRequest(manifest, referencedResources, constantEvidence, snapshotHashes,
+                        sharedInputs, publication));
                     var warnings = new List<BuildWarningEventArgs>();
                     if (!RunCompiler(launch, inputs, candidateRoot, warnings)) return false;
                     candidate = LoadXml(Path.Combine(candidateRoot, "outputs.xml"));
                     RecordWarnings(candidate, warnings);
+                    candidate.DocumentElement!.SetAttribute("SharedInputs", sharedInputs);
                 }
-                // Validate all selected ownership/return metadata before committing.
-                ReadOutputs(candidate, candidateRoot);
+                // Reused entries point to immutable objects and are validated with the full publication below.
+                var reused = candidate.SelectNodes("/NativeOutputs/Reuse")!;
+                if (reused.Count == 0) ReadOutputs(candidate, candidateRoot);
+                else
+                {
+                    foreach (XmlElement marker in reused)
+                        if (!snapshotHashes.TryGetValue(marker.GetAttribute("OriginalPath"), out var digest) ||
+                            digest != marker.GetAttribute("InputHash"))
+                            throw new InvalidDataException("Native reuse does not match the current input snapshot.");
+                    Log.LogMessage(MessageImportance.Low, "Typed XAML reused {0} of {1} prepared pages.", reused.Count, Pages.Length);
+                }
                 using var mutation = store.AcquireMutation(ThrowIfCancelled);
-                publication = store.Prepare(manifest, signature, candidate, candidateRoot, staging);
+                publication = store.Prepare(manifest, signature, candidate, candidateRoot, staging, publication);
                 ReadOutputs(publication.Document, store.ContentRoot);
                 ContextSources = new ITaskItem[] { new TaskItem(publication.ContextPath) };
                 WrittenFiles = publication.Files.Select(path => (ITaskItem)new TaskItem(path)).ToArray();
@@ -230,9 +241,27 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     }
 
     private static string CompilerRequest(XmlDocument manifest, ITaskItem[] referencedResources, string constantEvidence,
-        Dictionary<string, string> snapshotHashes)
+        Dictionary<string, string> snapshotHashes, string sharedInputs, NativePublication? previous)
     {
         var request = (XmlDocument)manifest.CloneNode(deep: true);
+        var prior = previous?.Document.DocumentElement;
+        // A full replay keeps warnings in authored order and applies the current diagnostic policy.
+        if (prior is not null && prior.GetAttribute("SharedInputs") == sharedInputs &&
+            prior.HasAttribute("BindingContext") && prior.SelectSingleNode("Warning") is null)
+        {
+            var pages = prior.SelectNodes("Page")!.Cast<XmlElement>()
+                .ToDictionary(page => page.GetAttribute("OriginalPath"), StringComparer.OrdinalIgnoreCase);
+            request.DocumentElement!.SetAttribute("PreviousBindingContext", NativeInputFile.SnapshotNamespace,
+                prior.GetAttribute("BindingContext"));
+            foreach (XmlElement item in request.SelectNodes("/NativeCompilation/Pages/Item")!)
+            {
+                var path = item.GetAttribute("Path");
+                if (pages.TryGetValue(path, out var page) && snapshotHashes.TryGetValue(path, out var digest) &&
+                    page.GetAttribute("InputHash") == digest)
+                    item.SetAttribute("PreviousSupport", NativeInputFile.SnapshotNamespace, page.GetAttribute("BindingSupport"));
+            }
+        }
+
         // Tie preparation to the text bytes already hashed into the signature.
         // These digests belong to this private request, not to the retained context.
         foreach (XmlElement item in request.SelectNodes(SnapshotItems)!)
@@ -320,8 +349,9 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     }
 
     private string InputSignature(XmlDocument manifest, NativeCompilerLaunch? launch,
-        Dictionary<string, string> snapshotHashes)
+        Dictionary<string, string> snapshotHashes, out string sharedInputs)
     {
+        sharedInputs = string.Empty;
         using var hash = SHA256.Create();
         // An empty publication forwards the declared parent context to WPF. The
         // temporary and final SDK compilers already track the actual file contents.
@@ -365,10 +395,15 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         }
         foreach (XmlElement item in manifest.SelectNodes("/NativeCompilation/References/Item")!)
             contentPaths.Add(item.GetAttribute("Path"));
-        var text = new StringBuilder(manifest.OuterXml).Append('\n').Append(launch.Identity);
+        // Page order, paths and metadata are shared. Only the contents of a selected page
+        // may vary independently, and the compiler must also prove its semantic context.
+        var selected = new HashSet<string>(Pages.Select(page => FullPath(page.ItemSpec)), StringComparer.OrdinalIgnoreCase);
+        var pageInputs = new StringBuilder();
+        var commonInputs = new StringBuilder(manifest.OuterXml).Append('\n').Append(launch.Identity);
         foreach (var path in paths)
         {
             ThrowIfCancelled();
+            var text = selected.Contains(path) ? pageInputs : commonInputs;
             var metadataSignature = FileSignature(path);
             text.Append('\n').Append(path).Append('|').Append(metadataSignature);
             if (!contentPaths.Contains(path)) continue;
@@ -385,7 +420,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             }
             text.Append('|').Append(digest);
         }
-        return HashText(hash, text.ToString());
+        sharedInputs = HashText(hash, commonInputs.ToString());
+        return HashText(hash, sharedInputs + pageInputs);
     }
 
     private static string HashText(SHA256 hash, string text) =>

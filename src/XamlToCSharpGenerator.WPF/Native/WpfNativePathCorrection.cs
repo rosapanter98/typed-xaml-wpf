@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 
 namespace XamlToCSharpGenerator.WPF.Native;
@@ -16,5 +17,6 @@ internal sealed class WpfNativePathQuery
     internal string? ProbeMember { get; init; }
     internal string Prefix { get; init; } = "";
     internal ImmutableSortedSet<string>.Builder? Members { get; init; }
-    internal Action<XamlPropertyAssignment, Compilation, IPropertySymbol>? RecordDirectProperty { get; init; }
+    internal Action<XamlPropertyAssignment, int, int, IPropertySymbol>? RecordPathProperty { get; init; }
+    internal Action<XamlPropertyAssignment, TextSpan, IPropertySymbol>? RecordExpressionProperty { get; init; }
 }

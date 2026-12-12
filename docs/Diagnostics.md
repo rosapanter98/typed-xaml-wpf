@@ -306,6 +306,12 @@ a separate `IntermediateOutputPath` for this project. If the directory
 belongs to this project and its recovery record is damaged, remove its
 intermediate outputs before building again.
 
+### TX0317
+
+The project explicitly selects the deprecated SourceGen backend. C# WPF projects
+can switch to Native. Projects that need SourceGen can continue using 0.6.x.
+[Migration steps and compatibility](SourceGen.md#migrating-from-sourcegen-in-06)
+
 ## Runtime binding traces
 
 Generated CLR accessors and expression evaluators use WPF's data binding trace

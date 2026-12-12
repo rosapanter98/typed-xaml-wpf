@@ -522,6 +522,17 @@ try {
         $publishCheck = Join-Path $OutputRoot 'compiler-publish-check'
         New-Item -ItemType Directory -Path $publishCheck | Out-Null
         $request.DocumentElement.SetAttribute('IntermediateDirectory', $publishCheck)
+        # Replaying a private request outside MSBuild must still export a complete standalone candidate.
+        $snapshotNamespace = 'urn:typed-xaml:native-input-snapshot'
+        $previous = $roadmapPublication.Document.DocumentElement
+        if ($previous.HasAttribute('BindingContext')) {
+            $null = $request.DocumentElement.SetAttribute('PreviousBindingContext', $snapshotNamespace, $previous.GetAttribute('BindingContext'))
+            foreach ($page in $request.SelectNodes('/NativeCompilation/Pages/Item')) {
+                $match = $previous.SelectNodes('Page') | Where-Object { $_.GetAttribute('OriginalPath') -eq $page.GetAttribute('Path') }
+                $null = $page.SetAttribute('PreviousSupport', $snapshotNamespace, $match.GetAttribute('BindingSupport'))
+                $null = $page.SetAttribute('NativeInputSHA256', $snapshotNamespace, $match.GetAttribute('InputHash'))
+            }
+        }
         $requestPath = Join-Path $publishCheck 'inputs.xml'
         [IO.File]::WriteAllText($requestPath, $request.OuterXml, [Text.UTF8Encoding]::new($false))
         $candidate = Join-Path $publishCheck 'wxsg/native-staging/one/candidate'

@@ -558,6 +558,8 @@ try {
         $extraControls = @(
             '        <TextBlock x:Name="RemainingStock" Text="{Binding Name, Mode=OneWay}" />',
             '        <TextBlock x:Name="RenamePreviewMarker" Text="{tx:Bind Path=ReadOnlyName, Mode=OneWay}" />',
+            '        <TextBlock x:Name="RenamePreviewNested" Text="{tx:Bind Owner.ReadOnlyName, Mode=OneWay}" />',
+            '        <TextBlock x:Name="RenamePreviewExpression" Text=''{= Owner.ReadOnlyName + "ReadOnlyName"}'' />',
             '        <TextBlock x:Name="VisibilityMarker" Visibility="{tx:Visible IsBusy, Hidden=True}" />',
             '        <TextBlock x:Name="ExpressionMarker" Text=''{= Name + " checkout"}'' d:Text="Preview &amp; checkout" />',
             '        <d:TextBlock x:Name="DesignOnlyPreview" Text="Designer layout guide" />',
@@ -580,7 +582,8 @@ try {
             $extraControls + [Environment]::NewLine + '    </StackPanel>'))
         $modelSource = Join-Path $primary 'Editor.xaml.cs'
         $modelText = [IO.File]::ReadAllText($modelSource).Replace(
-            '    public string ReadOnlyName => Name;', '    [ObservableProperty] private bool isBusy;' + [Environment]::NewLine + '    public string ReadOnlyName => Name;')
+            '    public string ReadOnlyName => Name;', '    [ObservableProperty] private bool isBusy;' + [Environment]::NewLine +
+            '    public EditorModel Owner => this;' + [Environment]::NewLine + '    public string ReadOnlyName => Name;')
         $polymorphicModel = @"
 public partial class OptedOut : UserControl { }
 
@@ -726,21 +729,26 @@ internal static class Program
             }
             $nativeAnalysisChecked = $true
 
-            # EditorModel.ReadOnlyName is declared in source. The legal stock binding to it
-            # must remain untouched while the Native preview identifies the typed member span.
-            $renameSite = Select-String -LiteralPath $primaryXaml -SimpleMatch 'x:Name="RenamePreviewMarker"'
-            $renameColumn = $renameSite.Line.IndexOf('ReadOnlyName', [StringComparison]::Ordinal) + 1
-            $expectedEdit = [regex]::Escape($primaryXaml) +
-                '\(' + $renameSite.LineNumber + ',' + $renameColumn + '\) \[[^\]]+\] ReadOnlyName -> DisplayName$'
+            # Only the property tokens are references. Exclude the stock binding and the string literal.
+            $renameSites = @(Select-String -LiteralPath $primaryXaml -SimpleMatch 'x:Name="RenamePreview')
             $renameArguments = @('typed-xaml','analyze',$primaryProject,'--rename-preview',
                 'WpfMigrationSmoke.EditorModel.ReadOnlyName','DisplayName','--scratch',$scratch)
             $renamePreview = Run-DotNet 'rename-preview-native' $renameArguments
             $renameEdits = @($renamePreview -split '\r?\n' | Where-Object { $_ -cmatch '\(\d+,\d+\) \[[^\]]+\] .+ -> .+$' })
-            if ($renameEdits.Count -ne 1 -or $renameEdits[0] -cnotmatch $expectedEdit -or
-                $renamePreview -cnotmatch 'XAML rename preview: 1 candidate edit\(s\)\.' -or
+            if ($renameSites.Count -ne 3 -or $renameEdits.Count -ne 3 -or
+                $renamePreview -cnotmatch 'XAML rename preview: 3 candidate edit\(s\)\.' -or
                 (Read-SourceSnapshot) -cne $beforeEjection -or
                 (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1)) {
-                throw "The rename preview did not report just the typed member edit or left changes behind. $renamePreview"
+                throw "The rename preview did not report three edits or left changes behind. $renamePreview"
+            }
+            for ($index = 0; $index -lt $renameSites.Count; $index++) {
+                $site = $renameSites[$index]
+                $column = $site.Line.IndexOf('ReadOnlyName', [StringComparison]::Ordinal) + 1
+                $expected = [regex]::Escape($primaryXaml) + '\(' + $site.LineNumber + ',' + $column +
+                    '\) \[[^\]]+\] ReadOnlyName -> DisplayName$'
+                if ($renameEdits[$index] -cnotmatch $expected) {
+                    throw "Unexpected XAML rename location. $renamePreview"
+                }
             }
             $null = Run-DotNet 'reject-rename-preview-resources' ($renameArguments + '--resources') 2
             if ((Read-SourceSnapshot) -cne $beforeEjection -or

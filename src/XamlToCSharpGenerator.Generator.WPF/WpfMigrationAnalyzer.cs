@@ -124,7 +124,7 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
 
                 if (preview is not null && renameProperty is not null)
                 {
-                    foreach (var edit in WpfBindingRenameService.FindDirectPropertyEdits(input, context.Compilation,
+                    foreach (var edit in WpfBindingRenameService.FindPropertyEdits(input, context.Compilation,
                                  renameProperty, newName!, options, context.CancellationToken))
                     {
                         var location = text.Lines.GetLinePosition(edit.Start);

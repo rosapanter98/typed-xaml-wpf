@@ -46,6 +46,7 @@ internal static class Program
             manifestPath = Path.GetFullPath(args[0]);
             var includeTimings = false;
             var sequentialValidation = false;
+            var reusePages = false;
             string? candidateOutputDirectory = null;
             string? cancellationEventName = null;
             for (var index = 1; index < args.Length; index++)
@@ -63,6 +64,9 @@ internal static class Program
                             throw new ArgumentException("--candidate requires an absolute output directory.");
                         candidateOutputDirectory = args[index];
                         break;
+                    case "--reuse-pages" when !reusePages:
+                        reusePages = true;
+                        break;
                     case "--cancel-event" when cancellationEventName is null:
                         if (++index == args.Length)
                             throw new ArgumentException("--cancel-event requires a Native preparation event name.");
@@ -73,6 +77,8 @@ internal static class Program
                 }
             }
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            if (reusePages && candidateOutputDirectory is null)
+                throw new ArgumentException("--reuse-pages requires a Native build task candidate.");
             using var cancellation = new CancellationTokenSource();
             using var cancellationSignal = OpenCancellationSignal(cancellationEventName, candidateOutputDirectory);
             var publicationGate = new object();
@@ -95,7 +101,7 @@ internal static class Program
                 if (includeTimings) timings = new NativePreparationTimings();
                 cancellation.Token.ThrowIfCancellationRequested();
                 timings?.BeginPhase("read-manifest");
-                var manifest = CompilationManifest.Read(manifestPath);
+                var manifest = CompilationManifest.Read(manifestPath, reusePages);
                 if (Report(manifest.Arguments.Errors, manifestPath)) return 1;
                 cancellation.Token.ThrowIfCancellationRequested();
 
@@ -250,12 +256,25 @@ internal static class Program
         // The context and selected items can carry different metadata for the same file.
         // Parse each item in its own role against the same snapshot of the authored text.
         var pageText = new Dictionary<string, string>(StringComparer.Ordinal);
+        var pageHashes = new Dictionary<string, string>(StringComparer.Ordinal);
         XamlFileInput ReadPage(ManifestItem page, bool selected)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!pageText.TryGetValue(page.Path, out var text))
             {
-                text = page.ReadInputText();
+                if (selected && manifest.Pages.Length > 1 && page.SnapshotHash.Length == 0)
+                {
+                    // Standalone replay has no MSBuild snapshot. Hash the same bytes we parse.
+                    var bytes = NativeInputFile.ReadAllBytes(page.Path);
+                    pageHashes.Add(page.Path, Convert.ToHexString(SHA256.HashData(bytes)));
+                    using var reader = new StreamReader(new MemoryStream(bytes, writable: false), Encoding.UTF8);
+                    text = reader.ReadToEnd();
+                }
+                else
+                {
+                    text = page.ReadInputText();
+                    if (selected) pageHashes.Add(page.Path, page.SnapshotHash);
+                }
                 if (selected) pageText.Add(page.Path, text);
             }
             return new XamlFileInput(page.Path, page.Get("TargetPath"), page.Get("SourceItemGroup"), text);
@@ -425,6 +444,20 @@ internal static class Program
             }
             if (failed) return false;
         }
+        // Peer generators can read any XAML file. Check their actual output and
+        // the shared resources before skipping even an untouched page.
+        var bindingContext = manifest.Pages.Length > 1
+            ? ComputeBindingContext(compilation.SyntaxTrees.Skip(trees.Length), documents, contextInputs, cancellationToken)
+            : null;
+        var reused = new Dictionary<string, WpfNativeBindingSupport>(StringComparer.OrdinalIgnoreCase);
+        if (bindingContext is not null && bindingContext == manifest.PreviousBindingContext)
+        {
+            foreach (var page in manifest.Pages)
+                if (page.SnapshotHash.Length == 64 && Enum.TryParse<WpfNativeBindingSupport>(page.PreviousSupport, out var support))
+                    reused.Add(page.Path, support);
+            inputs = inputs.Where(input => !reused.ContainsKey(input.Page.Path)).ToArray();
+        }
+
         var processors = Environment.ProcessorCount;
         // Leave capacity for other projects and inner builds.
         var maxWorkers = inputs.Length >= 256 && processors >= 16
@@ -554,9 +587,20 @@ internal static class Program
         var output = new XElement("NativeOutputs");
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var bindingSupport = WpfNativeBindingSupport.None;
-        for (var index = 0; index < preparations.Count; index++)
+        if (bindingContext is not null) output.SetAttributeValue("BindingContext", bindingContext);
+        var preparedIndex = 0;
+        foreach (var page in manifest.Pages)
         {
-            var (page, result, namespaceOnly) = preparations[index];
+            if (reused.TryGetValue(page.Path, out var previousSupport))
+            {
+                bindingSupport |= previousSupport;
+                output.Add(new XElement("Reuse", new XAttribute("OriginalPath", page.Path),
+                    new XAttribute("InputHash", page.SnapshotHash)));
+                continue;
+            }
+
+            var index = preparedIndex++;
+            var (_, result, namespaceOnly) = preparations[index];
             var physicalTarget = page.Get("PhysicalTargetPath");
             if (physicalTarget.Length == 0) physicalTarget = page.Get("TargetPath");
             // WPF flattens out-of-project generated filenames. A distinct storage
@@ -567,17 +611,24 @@ internal static class Program
             var preparedPath = Confined(outputRoot, Path.Combine("prepared", "view_" + storageId + ".xaml"));
             if (!files.TryAdd(preparedPath, result.PreparedXaml)) throw new InvalidDataException("Duplicate native page output: " + physicalTarget);
             eventProofs[index].Error?.Throw();
-            output.Add(new XElement("Page", new XAttribute("OriginalPath", page.Path), new XAttribute("Path", preparedPath),
+            var entry = new XElement("Page", new XAttribute("OriginalPath", page.Path), new XAttribute("Path", preparedPath),
                 new XAttribute("TargetPath", page.Get("TargetPath")), new XAttribute("PhysicalTargetPath", physicalTarget),
                 new XAttribute("SourceItemGroup", page.Get("SourceItemGroup")),
                 new XAttribute("NamespaceOnly", namespaceOnly ? "true" : "false"),
                 new XAttribute("SourceMap", result.SourceMap),
-                new XAttribute("CSharpEventProof", eventProofs[index].Proof)));
+                new XAttribute("CSharpEventProof", eventProofs[index].Proof));
+            output.Add(entry);
+            if (bindingContext is not null)
+            {
+                entry.SetAttributeValue("InputHash", pageHashes[page.Path]);
+                entry.SetAttributeValue("BindingSupport", result.BindingSupport);
+            }
             if (result.GeneratedSource.Length == 0) continue;
             bindingSupport |= result.BindingSupport;
             var sourcePath = Confined(outputRoot, Path.Combine("bindings", Relative(result.HintName)));
             if (!files.TryAdd(sourcePath, result.GeneratedSource)) throw new InvalidDataException("Duplicate binding source output: " + result.HintName);
-            output.Add(new XElement("Source", new XAttribute("Path", sourcePath)));
+            output.Add(new XElement("Source", new XAttribute("Path", sourcePath),
+                bindingContext is null ? null : new XAttribute("OriginalPath", page.Path)));
         }
         if (supportOwner is not null && bindingSupport != WpfNativeBindingSupport.None)
         {
@@ -599,6 +650,40 @@ internal static class Program
         cancellationToken.ThrowIfCancellationRequested();
         WriteIfChanged(outputManifestPath, new XDocument(output).ToString(SaveOptions.DisableFormatting));
         return true;
+    }
+
+    private static string ComputeBindingContext(IEnumerable<SyntaxTree> generatedTrees,
+        ImmutableArray<XamlDocumentModel> documents, XamlFileInput[] contextInputs, CancellationToken cancellationToken)
+    {
+        // The task has already matched all original C# inputs, references, settings,
+        // tooling and page identities. Include generated partial bases and resource keys.
+        using var hash = SHA256.Create();
+        using var buffer = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
+        using var writer = new BinaryWriter(buffer, Encoding.UTF8, leaveOpen: true);
+        foreach (var tree in generatedTrees)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            writer.Write(true);
+            writer.Write(tree.FilePath);
+            writer.Write(tree.GetText(cancellationToken).ToString());
+        }
+        writer.Write(false);
+
+        // Only ordinary view roots have page-local markup. A dictionary, application,
+        // unknown root or parse failure can affect resource lookup on another page.
+        var localViews = documents.Where(document => document.IsValid && document.RootObject is
+            { XmlNamespace: "http://schemas.microsoft.com/winfx/2006/xaml/presentation",
+              XmlTypeName: "Window" or "Page" or "UserControl" })
+            .Select(document => document.FilePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var input in contextInputs)
+        {
+            if (localViews.Contains(input.FilePath)) continue;
+            writer.Write(input.FilePath);
+            writer.Write(input.Text);
+        }
+        writer.Flush();
+        buffer.FlushFinalBlock();
+        return Convert.ToHexString(hash.Hash!);
     }
 
     private static string GetSharedBindingSupportOwner(Compilation compilation)

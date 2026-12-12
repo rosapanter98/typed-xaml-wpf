@@ -3,9 +3,27 @@
 In C# projects, SourceGen generates `InitializeComponent()` for WPF views. For the newer typed
 bindings path that uses standard WPF XAML compilation, start with the [README](../README.md).
 
+## Migrating from SourceGen in 0.6
+
+SourceGen is deprecated in 0.6.0. Builds that select it report [TX0317](Diagnostics.md#tx0317).
+The backend still runs in 0.6. Native is the default for C# WPF projects.
+
+1. Remove `<TypedXamlBackend>SourceGen</TypedXamlBackend>` and any SourceGen-only
+   settings. Keep the package reference and `<UseWPF>true</UseWPF>`.
+2. Give each class-backed view an explicit `x:Class`. Keep the standard WPF
+   `Page` and `ApplicationDefinition` items. Merge resource dictionaries
+   explicitly where you relied on automatic merging.
+3. Check markup that depends on SourceGen. For example, replace child
+   `x:TypeArguments` with a [concrete C# subclass](WpfCompatibility.md).
+   Rebuild and check resources, event handlers and bindings in the running app.
+
+Visual Basic projects and projects that require SourceGen-specific features
+can pin the package to 0.6.0. To keep the warning informational in builds
+that promote MSBuild warnings to errors, add `TX0317` to `MSBuildWarningsAsMessages`.
+
 ## Enable SourceGen
 
-In a C# or Visual Basic WPF project, reference `TypedXaml.Wpf` 0.2.0 and
+In a C# or Visual Basic WPF project, reference `TypedXaml.Wpf` 0.6.0 and
 select the SourceGen backend in the project file.
 [WPF feature coverage](WpfCompatibility.md)
 

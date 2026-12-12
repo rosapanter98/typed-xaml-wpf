@@ -16,10 +16,8 @@
     <ProjectReference Include="..\..\src\XamlToCSharpGenerator.Generator.WPF\XamlToCSharpGenerator.Generator.WPF.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="..\..\src\XamlToCSharpGenerator.WPF\Framework\WpfResourceConstantFingerprint.cs" Link="WpfResourceConstantFingerprint.cs" />
     <Compile Include="..\..\src\XamlToCSharpGenerator.Native.WPF.Compiler\NativeCSharpSourceParser.cs" Link="NativeCSharpSourceParser.cs" />
     <Compile Include="..\..\src\XamlToCSharpGenerator.Build.Tasks\NativeCompilerLaunch.cs" Link="NativeCompilerLaunch.cs" />
-    <Compile Include="..\..\src\XamlToCSharpGenerator.Build.Tasks\NativeXamlSourceMap.cs" Link="NativeXamlSourceMap.cs" />
     <Compile Include="..\..\src\XamlToCSharpGenerator.Build.Tasks\NativeCSharpLineEdits.cs" Link="NativeCSharpLineEdits.cs" />
     <Compile Include="..\..\src\XamlToCSharpGenerator.Native.WPF.Compiler\NativeCSharpLineMapper.cs" Link="NativeCSharpLineMapper.cs" />
     <Compile Include="..\..\src\XamlToCSharpGenerator.Native.WPF.Compiler\NativeCSharpEventProof.cs" Link="NativeCSharpEventProof.cs" />

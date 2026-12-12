@@ -16,6 +16,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Emit;
 using Microsoft.CodeAnalysis.Text;
+using XamlToCSharpGenerator.WPF.Native;
 using Xunit;
 
 namespace Wxsg.Native.Tests;
@@ -73,6 +74,55 @@ public sealed class NativeCompiledBindingRuntimeTests
             }
         }
         """;
+
+    [Fact]
+    public void Packaged_markup_initializes_independent_bindings_without_a_second_construction_factory()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBlock Text="{wx:Bind Name, Mode=OneWay}" />
+              <TextBlock Text="{= Count + 1}" />
+              <TextBlock Text="{wx:Bind Count, Mode=OneWay}" />
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(3);
+
+        const string owner = "global::__SharedBindingSupport";
+        var compiler = new WpfNativeBindingCompiler(true, [], [], false, owner, null);
+        var result = compiler.Prepare(fixture.Input, fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Equal(fixture.Result.PreparedXaml, result.PreparedXaml);
+        Assert.Equal(fixture.Result.SourceMap, result.SourceMap);
+        Assert.DoesNotContain("__WXSG_CreateNativeBinding_", result.GeneratedSource, StringComparison.Ordinal);
+
+        var support = WpfNativeBindingCompiler.EmitSharedBindingSupport(owner, result.BindingSupport);
+        var compilation = fixture.Compilation.AddSyntaxTrees(
+            CSharpSyntaxTree.ParseText(result.GeneratedSource), CSharpSyntaxTree.ParseText(support));
+        using var image = new MemoryStream();
+        var emitted = compilation.Emit(image, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
+        var assembly = Assembly.Load(image.ToArray());
+
+        var name = Create<Binding>(0);
+        var expression = Create<MultiBinding>(1);
+        var count = Create<Binding>(2);
+        Assert.Equal(BindingMode.OneWay, name.Mode);
+        Assert.Equal("Name", Descriptor(name).Name);
+        Assert.Equal("Count", Descriptor(count).Name);
+        Assert.NotSame(Descriptor(name), Descriptor(Create<Binding>(0)));
+        Assert.NotNull(expression.Converter);
+
+        T Create<T>(int id) where T : BindingBase
+        {
+            var extension = Assert.Single(assembly.GetTypes(), type => type.BaseType == typeof(T));
+            var binding = (T)Activator.CreateInstance(extension)!;
+            extension.GetProperty("Id")!.SetValue(binding, id);
+            return binding;
+        }
+
+        static PropertyDescriptor Descriptor(Binding binding) =>
+            Assert.IsAssignableFrom<PropertyDescriptor>(Assert.Single(binding.Path.PathParameters));
+    }
 
     [Fact]
     public void An_unavailable_index_traces_its_authored_location_and_uses_WPF_fallback()

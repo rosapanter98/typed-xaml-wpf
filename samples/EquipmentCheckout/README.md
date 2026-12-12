@@ -11,7 +11,7 @@ The app opens the Typed XAML editor by default. Use `--stock` to open the stock 
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
-The sample uses TypedXaml.Wpf 0.2.0 from NuGet. The package discovers typed views from their XAML. You can add a typed view without editing the project file. The stock editor still builds with ordinary WPF. [XamlNamespaces.cs](XamlNamespaces.cs) defines the shared XAML prefixes.
+The sample uses TypedXaml.Wpf 0.6.0 from NuGet. The package discovers typed views from their XAML. You can add a typed view without editing the project file. The stock editor still builds with ordinary WPF. [XamlNamespaces.cs](XamlNamespaces.cs) defines the shared XAML prefixes.
 
 ## Run the demo
 
@@ -39,8 +39,7 @@ built app for Typed XAML tooling DLLs. [Package smoke script](../../eng/Test-Equ
 ## Open the typed checkout lookup
 
 The checkout history lookup uses `tx:Call` for keyboard and button events.
-Enable it with `CheckoutIncludeCall=true` and a 0.3.0 or later build, then run
-the app with `--call-demo`. [Typed event example and command](../../docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event)
+Run `dotnet run -p:CheckoutIncludeCall=true -- --call-demo` from the sample directory. [Typed event example and command](../../docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event)
 
 ## Try a local library build
 
@@ -48,7 +47,7 @@ Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The reposi
 
 ~~~powershell
 git submodule update --init
-$version = '0.2.0-dev'
+$version = '0.6.0-dev'
 $feed = Join-Path (Get-Location).Path 'artifacts/local-packages'
 dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o $feed -p:Version=$version -p:PackageVersion=$version
 $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'

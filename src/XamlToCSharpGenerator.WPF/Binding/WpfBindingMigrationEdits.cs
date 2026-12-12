@@ -209,7 +209,7 @@ internal sealed class WpfBindingMigrationEdits
         return new EditPlan(attributeSpan, ImmutableArray.Create(replacement));
     }
 
-    private bool TryGetVerifiedPathMember(int line, int column, string originalValue, int segmentIndex, string member,
+    internal bool TryGetVerifiedPathMember(int line, int column, string originalValue, int segmentIndex, string member,
         out TextSpan authoredMember, out TextSpan attributeSpan, out SyntaxToken token, bool ordinaryBinding = false)
     {
         authoredMember = default;

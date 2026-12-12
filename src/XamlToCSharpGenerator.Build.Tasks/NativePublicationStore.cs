@@ -267,7 +267,7 @@ internal sealed class NativePublicationStore
     }
 
     internal NativePublication Prepare(XmlDocument request, string signature, XmlDocument candidate,
-        string candidateRoot, string stagingDirectory)
+        string candidateRoot, string stagingDirectory, NativePublication? previous = null)
     {
         RequireMutation();
         ValidateOwner(request);
@@ -304,6 +304,9 @@ internal sealed class NativePublicationStore
         if (!declared.SetEquals(expected))
             throw new InvalidDataException("Native candidate File entries do not match its generated outputs.");
 
+        if (root.SelectSingleNode("Reuse") is not null)
+            RestorePages(root, previous ?? throw new InvalidDataException("No previous Native publication."), dependencies);
+
         var (inputs, carrier) = InstallContext(request);
         dependencies.Add(inputs.Path, ("ContextInputs", inputs.Digest));
         dependencies.Add(carrier.Path, ("ContextCarrier", carrier.Digest));
@@ -339,6 +342,40 @@ internal sealed class NativePublicationStore
         if (!ValidateDependencies(prepared)) throw new InvalidDataException("Native publication dependencies changed during preparation.");
         checkpoint?.Invoke("before-commit");
         return prepared;
+    }
+
+    // Only the task's validated record can supply the paths and expected hashes.
+    // Verify all inherited dependencies again with the new record before commit.
+    private static void RestorePages(XmlElement root, NativePublication previous,
+        Dictionary<string, (string Kind, string ExpectedDigest)> dependencies)
+    {
+        var prior = previous.Document.DocumentElement!;
+        if (prior.SelectSingleNode("Warning") is not null ||
+            prior.GetAttribute("SharedInputs") != root.GetAttribute("SharedInputs") ||
+            prior.GetAttribute("BindingContext") != root.GetAttribute("BindingContext"))
+            throw new InvalidDataException("Native page reuse requires the same compilation context.");
+
+        var files = prior.SelectNodes("File")!.Cast<XmlElement>()
+            .ToDictionary(file => file.GetAttribute("Path"), StringComparer.OrdinalIgnoreCase);
+        var outputs = prior.SelectNodes("Page | Source")!.Cast<XmlElement>()
+            .ToLookup(item => item.GetAttribute("OriginalPath"), StringComparer.OrdinalIgnoreCase);
+        var names = new HashSet<string>(dependencies.Keys.Select(path => Path.GetFileName(path)), StringComparer.OrdinalIgnoreCase);
+        foreach (var marker in root.SelectNodes("Reuse")!.Cast<XmlElement>().ToArray())
+        {
+            var original = marker.GetAttribute("OriginalPath");
+            var entries = outputs[original];
+            if (entries.Count(item => item.Name == "Page" && item.GetAttribute("InputHash") == marker.GetAttribute("InputHash")) != 1)
+                throw new InvalidDataException("No matching Native page for " + original);
+            foreach (var entry in entries)
+            {
+                var path = entry.GetAttribute("Path");
+                if (!names.Add(Path.GetFileName(path)) || !files.TryGetValue(path, out var file))
+                    throw new InvalidDataException("Duplicate or missing Native output for " + original);
+                dependencies.Add(path, (file.GetAttribute("Kind"), file.GetAttribute("SHA256")));
+                root.InsertBefore(root.OwnerDocument!.ImportNode(entry, deep: true), marker);
+            }
+            root.RemoveChild(marker);
+        }
     }
 
     // Caller serializes cancellation observation with this commit. The destination

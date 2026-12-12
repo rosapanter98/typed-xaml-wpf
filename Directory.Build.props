@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <WxsgPackageId Condition="'$(WxsgPackageId)' == ''">TypedXaml.Wpf</WxsgPackageId>
-    <WxsgReleaseVersion>0.5.0</WxsgReleaseVersion>
+    <WxsgReleaseVersion>0.6.0</WxsgReleaseVersion>
 
     <!-- Keep sample and test fixtures on their existing analyzer settings. The library overrides these in src. -->
     <RunAnalyzersDuringBuild>false</RunAnalyzersDuringBuild>

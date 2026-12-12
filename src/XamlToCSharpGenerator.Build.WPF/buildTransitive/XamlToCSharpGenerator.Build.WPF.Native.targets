@@ -162,6 +162,8 @@
 
   <Target Name="_WxsgValidateBackend" BeforeTargets="PrepareForBuild"
           Condition="'$(TypedXamlEnabled)' == 'true'">
+    <Warning Code="TX0317" Condition="'$(TypedXamlBackend)' == 'SourceGen' and '$(_TargetAssemblyProjectName)' == '' and '$(DesignTimeBuild)' != 'true'"
+             Text="The SourceGen backend is deprecated. For C# WPF, migrate to Native and check any SourceGen-specific markup. Projects that require SourceGen can stay on 0.6.x. See https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SourceGen.md" />
     <Error Code="TX0304" Condition="'$(TypedXamlBackend)' != 'SourceGen' and '$(TypedXamlBackend)' != 'Native'"
            Text="TypedXamlBackend requires SourceGen or Native." />
     <Error Code="TX0304" Condition="'$(TypedXamlBackend)' == 'Native' and '$(WpfXsgCSharpMode)' != 'true'"

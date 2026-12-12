@@ -65,7 +65,7 @@ internal sealed class NativeCompilerLaunch
 
     internal int RunPreparation(string workingDirectory, int timeoutSeconds, Action throwIfCancelled,
         Action<string, bool> onLine, string input, string candidate) =>
-        RunCore(workingDirectory, timeoutSeconds, throwIfCancelled, onLine, true, input, "--candidate", candidate);
+        RunCore(workingDirectory, timeoutSeconds, throwIfCancelled, onLine, true, input, "--candidate", candidate, "--reuse-pages");
 
     internal int Run(string workingDirectory, int timeoutSeconds, Action throwIfCancelled,
         Action<string> onLine, params string[] arguments) =>

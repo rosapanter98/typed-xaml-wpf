@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.ComponentModel;
 using System.IO;
@@ -269,6 +270,17 @@ internal static class Program
             }
         }
 
+        Require(XamlBindingMemberCompletionProvider.CanTrigger("tx:Bind Path='Owner.", typedCharacter: true) &&
+            !XamlBindingMemberCompletionProvider.CanTrigger("tx:Bind Owner.D", typedCharacter: true) &&
+            !XamlBindingMemberCompletionProvider.CanTrigger("Binding Owner.", typedCharacter: true),
+            "Typing a dot should trigger member lookup only in a typed path.");
+        var afterDot = typedXaml.Replace("Path=Naem", "Path='Owner.'");
+        var dotCaret = afterDot.IndexOf("Owner.", StringComparison.Ordinal) + "Owner.".Length;
+        var afterDotList = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { typedContext },
+            new[] { projectPath }, path, afterDot, dotCaret, token).ConfigureAwait(false);
+        Require(afterDotList is not null && afterDotList.Span == new TextSpan(dotCaret, 0) &&
+            afterDotList.Members.Contains("DisplayTitle"), "Typing Owner. should list child members at the insertion point.");
+
         var quotedPath = typedXaml.Replace("Path=Naem", "Path='Owner.Dis'");
         var quotedCaret = quotedPath.IndexOf("Dis'", StringComparison.Ordinal) + 3;
         var quotedList = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { typedContext },
@@ -536,6 +548,7 @@ internal static class Program
         Require(await FindAgreedTypedAsync(differingTargets).ConfigureAwait(false) is null,
             "The editor accepted different typed binding corrections across target frameworks.");
 
+        await VerifyNavigationAsync(typedTargets, projectPath, path, typedXaml, secondProjectId).ConfigureAwait(false);
         await VerifyLiveDiagnosticCoverageAsync(typedTargets, firstProjectId, secondProjectId, secondSourceId,
             secondConfigId, projectPath, path, typedXaml, reference).ConfigureAwait(false);
 
@@ -549,6 +562,70 @@ internal static class Program
         Task<WpfBindingMigrationQuickFix?> FindAgreedAsync(Solution context) =>
             XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(context.Projects.ToArray(), owners,
                 path, EditorXaml, selection, CancellationToken.None);
+    }
+
+    private static async Task VerifyNavigationAsync(Solution targets, string projectPath, string path,
+        string typedXaml, ProjectId secondProjectId)
+    {
+        var source = ModelSource.Replace("string LabelCode", "string Name")
+            .Replace("ViewModel Owner => this;", "ViewModel Owner => this; public CheckoutRow Row => new CheckoutRow();");
+        var markup = typedXaml.Replace("""Text="{tx:Bind Path=Naem, Mode=OneWay}" """,
+            """Text="{tx:Bind Path='Owner.Name', Mode=OneWay}" Tag="{tx:Bind Row.Name}" ToolTip="{= Name + 'Name'}" """);
+        var disk = typedXaml.Replace("Path=Naem", "Path=Name");
+        foreach (var project in targets.Projects.ToArray())
+            targets = targets.WithDocumentText(project.DocumentIds.Single(), SourceText.From(source))
+                .WithAdditionalDocumentText(project.AdditionalDocumentIds.Single(), SourceText.From(disk));
+
+        var viewModelPath = Path.Combine(Path.GetDirectoryName(projectPath)!, "ViewModel.cs");
+        var property = new TextSpan(source.LastIndexOf("Name {", StringComparison.Ordinal), 4);
+        var pathName = new TextSpan(markup.IndexOf("Name'", StringComparison.Ordinal), 4);
+        var expressionName = new TextSpan(markup.IndexOf("Name +", StringComparison.Ordinal), 4);
+        var token = CancellationToken.None;
+        foreach (var selection in new[] { new TextSpan(pathName.Start + 1, 0), expressionName })
+        {
+            var target = await Definition(targets, selection).ConfigureAwait(false);
+            Require(target is not null && target.Path == viewModelPath && target.Span == property &&
+                target.Matches(source) && !target.Matches(ModelSource),
+                "Go to Definition must select the matching property in the current C# snapshot.");
+        }
+        Require(await Definition(targets, new TextSpan(markup.IndexOf("'Name'", StringComparison.Ordinal) + 2, 0))
+            .ConfigureAwait(false) is null, "A string literal was treated as a property.");
+        var differentDeclaration = targets.WithProjectParseOptions(secondProjectId,
+            CSharpParseOptions.Default.WithPreprocessorSymbols("ALTERNATE_FRAMEWORK"));
+        Require(await Definition(differentDeclaration, pathName).ConfigureAwait(false) is null &&
+            await Definition(targets.RemoveProject(secondProjectId), pathName).ConfigureAwait(false) is null,
+            "Go to Definition must wait for a common declaration in all owning frameworks.");
+
+        var searches = await XamlBindingNavigation.FindPropertiesAsync(targets, viewModelPath, () => SourceText.From(source),
+            new TextSpan(property.Start + 1, 0), token).ConfigureAwait(false);
+        Require(searches.Length == 2, "Each target must resolve the selected C# property in its own compilation.");
+        var differentUse = source.Replace("ViewModel Owner => this;", "ViewModel Owner => this; public object Read() => Name;");
+        var linked = differentDeclaration;
+        foreach (var project in linked.Projects.ToArray())
+            linked = linked.WithDocumentText(project.DocumentIds.Single(), SourceText.From(differentUse));
+        var sharedUse = new TextSpan(differentUse.IndexOf("Name;", StringComparison.Ordinal) + 1, 0);
+        Require((await XamlBindingNavigation.FindPropertiesAsync(linked, viewModelPath, () => SourceText.From(differentUse),
+            sharedUse, token).ConfigureAwait(false)).IsEmpty,
+            "A linked C# usage resolving to different declarations cannot share a reference list.");
+        var open = new Dictionary<string, SourceText?>(StringComparer.OrdinalIgnoreCase);
+        var saved = XamlBindingNavigation.FindReferences(searches, open, token);
+        Require(saved.Length == 1 && saved[0].Path == path && saved[0].Matches(disk),
+            "The same XAML reference across two target frameworks should appear once.");
+        open[path] = SourceText.From(markup);
+        var hits = XamlBindingNavigation.FindReferences(searches, open, token);
+        Require(hits.Select(hit => hit.Span).SequenceEqual(new[] { pathName, expressionName }) &&
+            hits.All(hit => hit.Path == path && hit.Matches(markup) && !hit.Matches(disk)) &&
+            hits[0].Label != hits[1].Label,
+            "Find References must include unsaved path and expression reads and exclude Row.Name and literals.");
+        open[path] = null;
+        Require(XamlBindingNavigation.FindReferences(searches, open, token).IsEmpty,
+            "An unavailable open buffer must not silently fall back to a saved file.");
+        Require((await XamlBindingNavigation.FindPropertiesAsync(targets, viewModelPath, () => SourceText.From(ModelSource),
+            property, token).ConfigureAwait(false)).IsEmpty, "A stale C# document offered references.");
+
+        Task<XamlBindingNavigation.Target?> Definition(Solution solution, TextSpan selection) =>
+            XamlBindingNavigation.FindDefinitionAsync(solution.Projects.ToArray(), new[] { projectPath },
+                path, markup, selection, token);
     }
 
     private static async Task VerifyLiveDiagnosticCoverageAsync(Solution targets, ProjectId firstId, ProjectId secondId,

@@ -164,7 +164,13 @@ internal static class WpfExpressionBinding
         var rewriter = new PropertyRewriter(context.DataType, targetType, context,
             elementType is null ? null : new ElementInput(options!.ElementName!, elementType, "__element"),
             explicitExpression && context.NativeElementNamesAllowed);
-        var rewritten = rewriter.Visit(syntax)!;
+        // Track authored identifiers only for editor/rename queries. Rewriting qualifies model
+        // properties and can replace other names (enum constants, element inputs) entirely.
+        var recordProperty = context.NativePathQuery?.RecordExpressionProperty;
+        var identifiers = recordProperty is null ? null :
+            syntax.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().ToArray();
+        var rewritten = rewriter.Visit(identifiers is null ? syntax : syntax.TrackNodes(identifiers))!;
+        var sourceExpression = rewritten;
         if (rewriter.Error is not null)
         {
             var diagnostic = Report(context, assignment.Line, assignment.Column, rewriter.Error);
@@ -350,6 +356,16 @@ internal static class WpfExpressionBinding
             expression = "new global::System.Windows.Data.Binding()";
             return true;
         }
+        if (recordProperty is not null && identifiers is not null && assignment.Condition is null)
+        {
+            foreach (var (member, property) in BoundSourceProperties(identifiers, sourceExpression, resultSyntax, semanticModel, options))
+            {
+                if (FindMemberInMarkup(assignment.Value, code, member, context, templateParent, declarativeTrigger,
+                        searchLaterOccurrences: true) is { } span)
+                    recordProperty(assignment, span, property);
+            }
+        }
+
         var authored = new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column);
         if (classBackedNative &&
             options is { VisibilityWhenFalse: "Collapsed", ElementName: null, StringFormatExpression: null } &&
@@ -573,8 +589,33 @@ internal static class WpfExpressionBinding
         return diagnostic;
     }
 
+    private static IEnumerable<(SyntaxToken, IPropertySymbol)> BoundSourceProperties(IdentifierNameSyntax[] identifiers,
+        SyntaxNode sourceExpression, ExpressionSyntax result, SemanticModel model, WpfExpressionOptions? options)
+    {
+        // The validation tree reparses the rewritten text inside (object)(...). Remove the
+        // compiler's optional Visible/Not wrapper before translating relative token offsets.
+        if (result is not ParenthesizedExpressionSyntax validated) yield break;
+        var operand = validated.Expression;
+        if (options?.VisibilityWhenFalse is not null && operand is ConditionalExpressionSyntax { Condition: ParenthesizedExpressionSyntax condition })
+            operand = condition.Expression;
+        else if (options?.NegatesBoolean == true && operand is PrefixUnaryExpressionSyntax { Operand: ParenthesizedExpressionSyntax negated })
+            operand = negated.Expression;
+        if (operand.ToString() != sourceExpression.ToString()) yield break;
+
+        foreach (var identifier in identifiers)
+        {
+            if (sourceExpression.GetCurrentNode(identifier) is not { } rewrittenName) continue;
+            var position = operand.SpanStart + rewrittenName.SpanStart - sourceExpression.SpanStart;
+            if (operand.FindToken(position).Parent is IdentifierNameSyntax boundName &&
+                boundName.Identifier.ValueText == identifier.Identifier.ValueText &&
+                model.GetSymbolInfo(boundName).Symbol is IPropertySymbol { IsStatic: false } property &&
+                SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, model.Compilation.Assembly))
+                yield return (identifier.Identifier, property);
+        }
+    }
+
     private static TextSpan? FindMemberInMarkup(string value, string code, SyntaxToken member, BindingContext context,
-        bool templateParent, bool declarativeTrigger)
+        bool templateParent, bool declarativeTrigger, bool searchLaterOccurrences = false)
     {
         // Mark the same occurrence in the markup and parse it again to prove the exact
         // token position after quote removal, escape decoding and expression normalization.
@@ -584,21 +625,24 @@ internal static class WpfExpressionBinding
              rawIndex >= 0 && index >= 0 && index < member.SpanStart;
              index = code.IndexOf(token, index + token.Length, StringComparison.Ordinal))
             rawIndex = value.IndexOf(token, rawIndex + token.Length, StringComparison.Ordinal);
-        if (rawIndex < 0) return null;
-
         const string marker = "/**/";
-        var marked = value.Insert(rawIndex + token.Length, marker);
-        string markedCode;
-        var markedOptions = templateParent ? WpfExpressionOptions.ParseTemplateParent(marked, context) :
-            WpfExpressionOptions.Parse(marked, context);
-        if (markedOptions is { Error: null } options)
-            markedCode = CSharpExpressionTextSemantics.NormalizeExpressionCode(options.Code);
-        else if (!TryGetExpressionCode(marked, context, out markedCode, out _))
+        var expected = code.Insert(member.Span.End, marker);
+        for (; rawIndex >= 0; rawIndex = value.IndexOf(token, rawIndex + 1, StringComparison.Ordinal))
         {
-            if (!declarativeTrigger) return null;
-            markedCode = CSharpExpressionTextSemantics.NormalizeExpressionCode(marked.Trim());
+            var marked = value.Insert(rawIndex + token.Length, marker);
+            string markedCode;
+            var markedOptions = templateParent ? WpfExpressionOptions.ParseTemplateParent(marked, context) :
+                WpfExpressionOptions.Parse(marked, context);
+            if (markedOptions is { Error: null } options)
+                markedCode = CSharpExpressionTextSemantics.NormalizeExpressionCode(options.Code);
+            else if (!TryGetExpressionCode(marked, context, out markedCode, out _))
+                markedCode = declarativeTrigger ? CSharpExpressionTextSemantics.NormalizeExpressionCode(marked.Trim()) : "";
+
+            if (markedCode == expected) return new TextSpan(rawIndex, token.Length);
+            // A preceding option or markup head may contain the property name too.
+            if (!searchLaterOccurrences) break;
         }
-        return markedCode == code.Insert(member.Span.End, marker) ? new TextSpan(rawIndex, token.Length) : null;
+        return null;
     }
 
     internal static bool IsCandidate(XamlPropertyAssignment assignment, BindingContext context) =>
@@ -966,7 +1010,10 @@ internal static class WpfExpressionBinding
             if (FindReadableModelProperty(name) is { } property)
             {
                 HasModelProperty = true;
-                return SyntaxFactory.ParseExpression("__context.@" + property.Name).WithTriviaFrom(node);
+                var access = (MemberAccessExpressionSyntax)SyntaxFactory.ParseExpression("__context.@" + property.Name);
+                if (context.NativePathQuery?.RecordExpressionProperty is not null)
+                    access = access.WithName(node.CopyAnnotationsTo(access.Name));
+                return access.WithTriviaFrom(node);
             }
             if (allowDirectElements && !IsModelRoot(node) &&
                 WpfElementSource.TryResolveDirect(name, context, out var type, out var error))

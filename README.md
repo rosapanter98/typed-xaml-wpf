@@ -57,7 +57,7 @@ for tested SDKs, IDE coverage, and SourceGen details.
 ```powershell
 dotnet new wpf -n CheckoutDemo
 Set-Location CheckoutDemo
-dotnet add package TypedXaml.Wpf --version 0.5.0
+dotnet add package TypedXaml.Wpf --version 0.6.0
 dotnet add package CommunityToolkit.Mvvm --version 8.4.2
 ```
 
@@ -129,7 +129,7 @@ package, replace the original reference with `TypedXaml.Wpf`.
 [Contributor guide](docs/NativeDevelopment.md) ·
 [WPF feature coverage](docs/WpfCompatibility.md) ·
 [Migration and package-free ejection](docs/Migration.md) ·
-[SourceGen compatibility](docs/SourceGen.md) ·
+[SourceGen deprecation and migration in 0.6](docs/SourceGen.md) ·
 [Inspect generated bindings](docs/NativePublication.md#read-a-generated-binding) ·
 [Compare WPF binding libraries](docs/BindingComparison.md)
 
@@ -140,12 +140,13 @@ XAML schema understands and labels the shortcuts Native accepts at build time.
 ## Optional migration and editor tools
 
 Install the matching migration CLI with
-`dotnet tool install --global TypedXaml.Wpf.Tool --version 0.5.0`.
-It can preview direct typed XAML references before you rename a ViewModel
-property. [Migration guide](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property)
+`dotnet tool install --global TypedXaml.Wpf.Tool --version 0.6.0`.
+Before renaming a view model property, preview its uses in [direct bindings,
+nested paths, and expressions](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property).
 
 For Visual Studio 17.8 or later, download and open
 `TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
+Use [Go to Definition and Find References in XAML](docs/Migration.md#navigate-between-xaml-and-c) under `Ctrl+.`.
 
 ## Releases and compatibility
 
@@ -163,6 +164,10 @@ require a new major version and migration notes.
 [Changelog](CHANGELOG.md).
 
 ## Performance measurements
+
+In 0.6.0, editing one view can
+[reuse the prepared XAML and binding code for unchanged views](docs/NativePublication.md#reuse-after-editing-a-view).
+WPF still runs its own markup and C# compilation steps.
 
 For projects that keep their view models in a referenced library, an
 implementation-only change can rebuild the model DLL and reuse the prepared

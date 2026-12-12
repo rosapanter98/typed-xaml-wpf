@@ -53,22 +53,24 @@ the tool can convert in place.
 
 ## Preview XAML references before renaming a ViewModel property
 
-From the project that declares the property, preview its direct Native binding
-references while the old name still builds. Use the matching 0.5.0 package and
-CLI.
+Run the preview in the Native project that declares the property while the old
+name still builds. Use matching 0.6.0 versions of the package and CLI to
+find both direct properties and references in nested paths and expressions.
 
 ~~~powershell
 dotnet typed-xaml analyze .\OrdersApp.csproj --rename-preview OrdersApp.OrderEditor.Name DisplayName
 ~~~
 
-The report gives the authored file, line, and column for each compiler-verified
-direct inline `tx:Bind` and shows the proposed member replacement. It uses the
-declared CLR property, so a binding with the same spelling on another model
-stays outside that property's report.
+The report gives the authored file, line, column, and proposed replacement for
+each verified read in inline `tx:Bind` paths and reactive expressions. For
+example, it can find `Name` in `{tx:Bind Name}`, `{tx:Bind Order.Name}`, and
+`{= Order.Name + ' details'}` when those reads refer to `OrderEditor.Name`.
+It checks each segment against the C# declaration, so a different model's
+`Name` and string literals stay out of the report.
 
-The command only reports proposed edits. Use your C# rename tool for C# references
-and review the reported XAML locations. Also review stock bindings, expressions,
-nested paths, and runtime lookups, which fall outside this preview.
+The preview leaves files unchanged. Use your C# rename tool for C# references
+and review the reported XAML locations. Check stock bindings, explicit binding
+sources, object-element syntax, indexers, and runtime lookups separately.
 
 ## Inventory resource references
 
@@ -91,8 +93,8 @@ runtime lookups can still use a resource listed here.
 
 ## Install the CLI and Visual Studio extension
 
-Install the CLI for TypedXaml.Wpf 0.5.0 from NuGet.org with
-`dotnet tool install --global TypedXaml.Wpf.Tool --version 0.5.0`.
+Install the CLI for TypedXaml.Wpf 0.6.0 from NuGet.org with
+`dotnet tool install --global TypedXaml.Wpf.Tool --version 0.6.0`.
 
 For Visual Studio 17.8 or later, download and open
 `TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
@@ -222,7 +224,7 @@ The same Quick Actions menu can fix a misspelled property in a compiled
 binding. For example, use **Replace binding property with 'Name'** on
 `{tx:Bind Customer.Naem}` when `Customer.Name` resolves in every owning target.
 The action changes just the misspelled identifier. With
-`TypedXamlValidateBindings` enabled, the 0.5.0 extension also offers the
+`TypedXamlValidateBindings` enabled, the extension also offers the
 same repair for an ordinary binding with a declared source type. For example,
 it can change `{Binding Customer.Naem, Mode=OneWay}` to
 `{Binding Customer.Name, Mode=OneWay}` and keep the stock binding and all its
@@ -230,14 +232,34 @@ options. A stock page with a typed template can use the action before Native
 selection. The action requires sealed source types along the path. A read-only
 property can be suggested when the binding explicitly uses `OneWay` or
 `OneTime`. Use the diagnostic to review paths without a verified repair.
-The development extension also offers this repair in typed data templates in
+The extension also offers this repair in typed data templates in
 classless resource dictionaries. Place the caret on the underlined member in
 the dictionary itself. In a `DataGridTextColumn`, the action checks the row
 that supplies the cell. For example, if the grid's rows expose `Equipment`,
 it can correct `Binding="{tx:Bind Equipemnt, Mode=OneWay}"` to `Equipment`
 and preserve the binding mode.
 
-In the development VSIX, use **Edit → IntelliSense → List Members** (typically
+### Navigate between XAML and C#
+
+With the 0.6.0 VSIX, open Quick Actions (`Ctrl+.`) on a property to navigate
+between XAML and C#.
+
+- In `{tx:Bind Owner.Name}` or `{= Owner.Name + ' ready'}`, choose **Go to
+  Definition** on `Owner` or `Name` to select that property's C# declaration.
+  The loaded owners and declared target frameworks must agree on the destination.
+- On the C# property, expand **Find References in XAML** to choose a file,
+  line and column. Invoking the action directly opens the first match.
+  The search uses current open buffers and the loaded project's XAML items.
+  Reopen Quick Actions if either document changes before you navigate.
+
+These actions cover compiler-resolved instance properties declared in the same
+project, including supported typed paths and reactive expressions. They skip
+ordinary WPF bindings, string literals and metadata-only declarations. Visual
+Studio's standard `F12` and `Shift+F12` commands keep their existing behavior.
+
+### Complete a typed property path
+
+Use **Edit → IntelliSense → List Members** (typically
 `Ctrl+Space`) with the caret at a property in a `tx:Bind` attribute. For example,
 if the declared view model exposes `StockCount` and `StockName`, `{tx:Bind Sto}`
 offers both. Select a property and press `Tab` to replace just that member.
@@ -245,7 +267,8 @@ The same command works on a dotted path such as `{tx:Bind Path='Owner.Sto', Mode
 It uses `tx:Scope.DataType` or `x:DataType` without requiring `d:DataContext`.
 
 List Members uses the current buffer and shows properties shared by the loaded
-owning projects and target frameworks. Invoke it again after editing a prefix.
+owning projects and target frameworks. Typing the dot in `{tx:Bind Owner.}`
+also requests members and typing the next letters narrows the list.
 It supports simple property paths on the ambient model. Visual Studio's XAML
 completion supplies markup extension names and options such as `Debounce`.
 Use `Ctrl+.` for a diagnostic repair.
@@ -256,7 +279,7 @@ Error List entry. When a finding applies to a subset of targets or some
 declared targets are still loading, the message identifies the targets that
 reported it.
 
-Visual Studio 2026 18.12 offered both actions in the live XAML editor. The
+Visual Studio 2026 18.12 offered binding conversion and typo repair. The
 isolated IDE probe invoked them on unsaved text, restored each edit with one
 undo, and rebuilt the edited .NET 8 project. Popup rendering still needs an
 interactive check.

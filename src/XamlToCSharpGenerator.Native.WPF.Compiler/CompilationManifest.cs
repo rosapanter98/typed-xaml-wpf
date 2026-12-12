@@ -11,6 +11,7 @@ internal sealed class CompilationManifest
     internal required string AssemblyName { get; init; }
     internal string? ResourceConstantFingerprints { get; init; }
     internal bool ValidateResourceKeys { get; init; }
+    internal string? PreviousBindingContext { get; init; }
     internal required string ProjectDirectory { get; init; }
     internal required string IntermediateDirectory { get; init; }
     internal required CSharpCommandLineArguments Arguments { get; init; }
@@ -31,7 +32,7 @@ internal sealed class CompilationManifest
         return string.Equals(digest, (string?)root.Attribute("ResourceConstantDigest"), StringComparison.Ordinal) ? snapshot : null;
     }
 
-    internal static CompilationManifest Read(string path)
+    internal static CompilationManifest Read(string path, bool reusePages = false)
     {
         using var reader = XmlReader.Create(path, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
         var root = XDocument.Load(reader).Root ?? throw new InvalidDataException("The manifest has no root.");
@@ -63,6 +64,9 @@ internal sealed class CompilationManifest
             Sources = sources, References = Items(root, "References", project), Analyzers = Items(root, "Analyzers", project),
             AdditionalFiles = Items(root, "AdditionalFiles", project), AnalyzerConfigs = Items(root, "AnalyzerConfigs", project),
             ResourceConstantFingerprints = ReadResourceConstantSnapshot(root),
+            // A standalone export must be self-contained even when replaying a private build request.
+            PreviousBindingContext = reusePages
+                ? (string?)root.Attribute(XName.Get("PreviousBindingContext", NativeInputFile.SnapshotNamespace)) : null,
             ValidateResourceKeys = (bool?)root.Attribute("ValidateResourceKeys") ?? false,
             Pages = Items(root, "Pages", project),
             ContextPages = Items(root, "ContextPages", project),
@@ -94,7 +98,10 @@ internal sealed class CompilationManifest
             var metadata = item.Attributes().Where(attribute => !attribute.IsNamespaceDeclaration &&
                 attribute.Name.LocalName != "Path" && attribute.Name.NamespaceName != NativeInputFile.SnapshotNamespace)
                 .ToImmutableDictionary(attribute => attribute.Name.LocalName, attribute => attribute.Value, StringComparer.OrdinalIgnoreCase);
-            items.Add(new ManifestItem(path, metadata, snapshotHash ?? ""));
+            items.Add(new ManifestItem(path, metadata, snapshotHash ?? "")
+            {
+                PreviousSupport = (string?)item.Attribute(XName.Get("PreviousSupport", NativeInputFile.SnapshotNamespace))
+            });
         }
         return items.ToImmutable();
     }
@@ -106,6 +113,7 @@ internal sealed class CompilationManifest
 
 internal sealed record ManifestItem(string Path, ImmutableDictionary<string, string> Metadata, string SnapshotHash)
 {
+    internal string? PreviousSupport { get; init; }
     internal string Get(string name) => Metadata.TryGetValue(name, out var value) ? value : string.Empty;
 
     internal Stream OpenInput() => NativeInputFile.OpenRead(Path, SnapshotHash);

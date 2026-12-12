@@ -346,6 +346,10 @@ try {
         -not ([IO.File]::ReadAllText($changed.Log)).Contains('WXSG native preparation completed for 2 pages.')) { throw 'Selected XAML content change did not invalidate the binding factory and state.' }
     $changed | Add-Member NoteProperty PreparationReused $false
     $changed | Add-Member NoteProperty SameLengthAndTimestampEdit $true
+    $supportsPageReuse = [version]($version.Split('-')[0]) -ge [version]'0.6.0'
+    if ($supportsPageReuse -and !(Select-String -LiteralPath $changed.Log -SimpleMatch 'Typed XAML reused 1 of 2 prepared pages.' -Quiet)) {
+        throw 'Editing the view must reuse the unchanged dictionary and its binding factory.'
+    }
 
     $bad = $edited.Replace('!IsBusy', '!NoSuchBusy')
     $lines = $bad -split "`n"
@@ -388,6 +392,31 @@ try {
     (Get-Item -LiteralPath $selected).LastWriteTimeUtc = $sourceTime
     $final = Build-Phase '09-xml-recovery'
     Assert-Same $changed.Native $final.Native 'XML recovery did not retain last-good native publication/state.'
+
+    if ($supportsPageReuse) {
+        # A dictionary edit can invalidate the type of a resource in an untouched view.
+        $dictionary = Join-Path $source 'Resources.xaml'
+        $originalDictionary = [IO.File]::ReadAllBytes($dictionary)
+        $resourceView = $edited.Replace('x:Name="Caption"', 'x:Name="Caption" Foreground="{wx:Resource Accent}"')
+        $merge = '<ResourceDictionary.MergedDictionaries><ResourceDictionary Source="Resources.xaml" /></ResourceDictionary.MergedDictionaries>'
+        $resourceView = $resourceView.Replace('<UserControl.Resources>', "<UserControl.Resources><ResourceDictionary>$merge")
+        $resourceView = $resourceView.Replace('</UserControl.Resources>', '</ResourceDictionary></UserControl.Resources>')
+        try {
+            [IO.File]::WriteAllText($selected, $resourceView)
+            $withBrush = Build-Phase '09a-shared-brush'
+            $wrongType = [IO.File]::ReadAllText($dictionary).Replace('<SolidColorBrush x:Key="Accent" Color="#FF336699" />',
+                '<Color x:Key="Accent">Red</Color>')
+            [IO.File]::WriteAllText($dictionary, $wrongType)
+            $invalidResource = Build-Phase '09b-shared-type-changed' -ExpectSuccess $false
+            if (!(Select-String -LiteralPath $invalidResource.Log -Pattern 'SelectedView\.xaml\(\d+,\d+\): error TX0227:.*Accent' -Quiet)) {
+                throw 'Changing only the dictionary must revalidate the original view.'
+            }
+            Assert-Same $withBrush.Native $invalidResource.Native 'Invalid shared resource changed the last-good publication.'
+        } finally {
+            [IO.File]::WriteAllBytes($dictionary, $originalDictionary)
+            [IO.File]::WriteAllText($selected, $edited)
+        }
+    }
 
     $projectConfig = Join-Path $source 'xaml-sourcegen.config.json'
     $validConfig = '{"schemaVersion":1}'

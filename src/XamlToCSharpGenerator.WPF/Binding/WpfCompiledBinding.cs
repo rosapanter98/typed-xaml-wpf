@@ -582,11 +582,16 @@ internal static class WpfCompiledBinding
                 context.RecordMissingBindingMember?.Invoke(diagnostic, assignment, missing.SegmentIndex, missing.Name);
             return true;
         }
-        if (context.NativePathQuery?.RecordDirectProperty is { } recordDirectProperty &&
+        if (context.NativePathQuery?.RecordPathProperty is { } recordPathProperty &&
             requiresDependencyPropertyTarget && !explicitSource && !ambientDependencyPath && !objectForm && !attached &&
             assignment is { Condition: null, XmlNamespace.Length: 0 } &&
-            memberNames.Length == 1 && indexedAccess is null && steps.Count == 1 && steps[0].Property is { } directProperty)
-            recordDirectProperty(assignment, pathCompilation, directProperty);
+            indexedAccess is null && steps.Count == memberNames.Length)
+        {
+            for (var index = 0; index < steps.Count; index++)
+                if (steps[index].Property is { } property &&
+                    SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, pathCompilation.Assembly))
+                    recordPathProperty(assignment, index, steps.Count, property);
+        }
 
         if (captureValueType is not null && requiresDependencyPropertyTarget && !objectForm && !attached &&
             mode != "OneWayToSource" && CanCaptureValueType())

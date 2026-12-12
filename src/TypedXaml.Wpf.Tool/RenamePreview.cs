@@ -82,7 +82,7 @@ internal static partial class Program
             throw new InvalidDataException($"CLR property '{request.Property}' was found in stock WPF only. The rename preview requires an active Typed XAML Native project.");
 
         Console.WriteLine($"Read-only XAML rename preview for '{request.Property}' to '{request.NewName}'.");
-        Console.WriteLine("Candidates cover supported, verified references in Native-prepared XAML.");
+        Console.WriteLine("Candidates cover verified typed binding paths and reactive expressions in Native-prepared XAML.");
         var count = 0;
         foreach (var report in reports.Where(report => report.RenamePreview is not null)
                      .OrderBy(report => report.Framework, StringComparer.Ordinal))

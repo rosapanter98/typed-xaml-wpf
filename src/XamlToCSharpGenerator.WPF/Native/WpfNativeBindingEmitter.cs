@@ -131,7 +131,6 @@ internal static class WpfNativeBindingEmitter
         var hasNamespace = !string.IsNullOrEmpty(namespaceName);
         var ownerName = CodeGenUtilities.EscapeIdentifier(factoryOwnerName ?? document.ClassName);
         var initializeName = "__WXSG_Initialize_" + CodeGenUtilities.EscapeIdentifier(extensionTypeName);
-        var factoryName = CodeGenUtilities.EscapeIdentifier(factoryMethodName);
         var bindingTypes = markupBindings.Select(binding => binding.BaseType).Distinct(StringComparer.Ordinal).ToArray();
         var ownerTypeName = CodeGenUtilities.QualifyType(
             hasNamespace ? namespaceName + "." + ownerName : ownerName);
@@ -149,22 +148,30 @@ internal static class WpfNativeBindingEmitter
 
         builder.AppendLine(indent + "partial class " + ownerName);
         builder.AppendLine(indent + "{");
-        builder.AppendLine(memberIndent + "internal static global::System.Windows.Data.BindingBase " + factoryName + "(int id)");
-        builder.AppendLine(memberIndent + "{");
-        builder.AppendLine(memberIndent + "    switch (id)");
-        builder.AppendLine(memberIndent + "    {");
-        for (var index = 0; index < bindings.Length; index++)
+        // Standalone preparations expose a factory for programmatic callers. In a
+        // packaged build BAML creates the binding and sets Id on the extension,
+        // so a second dispatch over the same IDs would never run.
+        if (includeLocalSupport)
         {
-            builder.AppendLine(memberIndent + "        case " + index.ToString(CultureInfo.InvariantCulture) +
-                ": return " + initializeName + "(new " + markupBindings[index].BaseType + "(), id);");
+            var factoryName = CodeGenUtilities.EscapeIdentifier(factoryMethodName);
+            builder.AppendLine(memberIndent + "internal static global::System.Windows.Data.BindingBase " + factoryName + "(int id)");
+            builder.AppendLine(memberIndent + "{");
+            builder.AppendLine(memberIndent + "    switch (id)");
+            builder.AppendLine(memberIndent + "    {");
+            for (var index = 0; index < bindings.Length; index++)
+            {
+                builder.AppendLine(memberIndent + "        case " + index.ToString(CultureInfo.InvariantCulture) +
+                    ": return " + initializeName + "(new " + markupBindings[index].BaseType + "(), id);");
+            }
+            builder.AppendLine(memberIndent + "        default: throw new global::System.ArgumentOutOfRangeException(nameof(id), id, \"Unknown compiled binding id.\");");
+            builder.AppendLine(memberIndent + "    }");
+            builder.AppendLine(memberIndent + "}");
+            builder.AppendLine();
         }
-        builder.AppendLine(memberIndent + "        default: throw new global::System.ArgumentOutOfRangeException(nameof(id), id, \"Unknown compiled binding id.\");");
-        builder.AppendLine(memberIndent + "    }");
-        builder.AppendLine(memberIndent + "}");
-        builder.AppendLine();
         foreach (var bindingType in bindingTypes)
         {
-            builder.AppendLine(memberIndent + "internal static " + bindingType + " " + initializeName +
+            var returnType = includeLocalSupport ? bindingType : "void";
+            builder.AppendLine(memberIndent + "internal static " + returnType + " " + initializeName +
                 "(" + bindingType + " " + BindingParameter + ", int id)");
             builder.AppendLine(memberIndent + "{");
             builder.AppendLine(memberIndent + "    switch (id)");
@@ -178,7 +185,7 @@ internal static class WpfNativeBindingEmitter
                 builder.AppendLine(memberIndent + "        case " + index.ToString(CultureInfo.InvariantCulture) + ":");
                 foreach (var statement in binding.Statements)
                     builder.AppendLine(memberIndent + "            " + statement);
-                builder.AppendLine(memberIndent + "            return " + BindingParameter + ";");
+                builder.AppendLine(memberIndent + "            return" + (includeLocalSupport ? " " + BindingParameter : "") + ";");
             }
             builder.AppendLine(memberIndent + "        default: throw new global::System.ArgumentOutOfRangeException(nameof(id), id, \"Unknown compiled binding id.\");");
             builder.AppendLine(memberIndent + "    }");

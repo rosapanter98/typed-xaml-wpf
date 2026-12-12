@@ -68,6 +68,13 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         return common;
     }
 
+    internal static bool CanTrigger(string head, bool typedCharacter)
+    {
+        if (typedCharacter && !head.EndsWith(".", StringComparison.Ordinal)) return false;
+        var extension = head.IndexOf(":Bind", StringComparison.Ordinal);
+        return extension > 0 && extension + 5 < head.Length && char.IsWhiteSpace(head[extension + 5]);
+    }
+
     internal static bool OwnsCommit(uint command, CompletionSet? selectedSet, CompletionSet typedSet) =>
         ReferenceEquals(selectedSet, typedSet) &&
         command is (uint)VSConstants.VSStd2KCmdID.TAB or (uint)VSConstants.VSStd2KCmdID.RETURN;
@@ -114,6 +121,9 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             var show = group == VSConstants.VSStd2K && id == (uint)VSConstants.VSStd2KCmdID.SHOWMEMBERLIST;
+            var typing = group == VSConstants.VSStd2K && id == (uint)VSConstants.VSStd2KCmdID.TYPECHAR;
+            var continuing = typing && (pending is not null || active is { } current && !current.Session.IsDismissed &&
+                ReferenceEquals(current.Session.SelectedCompletionSet, current.Set));
             pending?.Cancel();
             if (group == VSConstants.VSStd2K && active is { } list && !list.Session.IsDismissed)
             {
@@ -134,10 +144,18 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                     list.Session.Commit();
                     return VSConstants.S_OK;
                 }
-                if (commit || show || id == (uint)VSConstants.VSStd2KCmdID.CANCEL) list.Session.Dismiss();
+                if (commit || show || continuing || id == (uint)VSConstants.VSStd2KCmdID.CANCEL) list.Session.Dismiss();
             }
             var hr = next.Exec(ref group, id, options, input, output);
-            if (!show || view.IsClosed) return hr;
+            if ((!show && !typing) || view.IsClosed) return hr;
+            if (typing)
+            {
+                var position = view.Caret.Position.BufferPosition;
+                if (position.Position == 0) return hr;
+                var character = position.Snapshot[position.Position - 1];
+                if (character != '.' && !(continuing && (char.IsLetterOrDigit(character) || character is '_' or '@')))
+                    return hr;
+            }
             var point = view.Caret.Position.Point.GetPoint(b => b.ContentType.IsOfType("XAML") &&
                 provider.Documents.TryGetTextDocument(b, out _), PositionAffinity.Predecessor);
             if (point is not { } caret || !provider.Documents.TryGetTextDocument(caret.Snapshot.TextBuffer, out var doc) ||
@@ -147,8 +165,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             while (start > 0 && caret.Snapshot[start - 1] is not ('{' or '}' or '<' or '>')) start--;
             if (start == 0 || caret.Snapshot[start - 1] != '{') return hr;
             var head = caret.Snapshot.GetText(start, caret.Position - start);
-            var extension = head.IndexOf(":Bind", StringComparison.Ordinal);
-            if (extension < 0 || extension + 5 >= head.Length || !char.IsWhiteSpace(head[extension + 5])) return hr;
+            if (!CanTrigger(head, typing && !continuing)) return hr;
             var path = Path.GetFullPath(doc.FilePath);
             var request = new CancellationTokenSource();
             pending = request;

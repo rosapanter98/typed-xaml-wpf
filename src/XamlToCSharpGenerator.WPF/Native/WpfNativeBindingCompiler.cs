@@ -389,8 +389,9 @@ public sealed class WpfNativeBindingCompiler
         var attributes = xml.Root!.DescendantsAndSelf().Attributes()
             .Where(attribute => !attribute.IsNamespaceDeclaration)
             .GroupBy(attribute => Location(attribute)).ToDictionary(group => group.Key, group => group.ToArray());
-        var extensionName = "__WXSG_Binding_" + Identity(document);
-        var factoryName = "__WXSG_CreateNativeBinding_" + Identity(document);
+        var identity = Identity(document);
+        var extensionName = "__WXSG_Binding_" + identity;
+        var factoryName = "__WXSG_CreateNativeBinding_" + identity;
         var prefix = FindUnusedPrefix(xml.Root, settings.GlobalXmlnsPrefixes.Keys);
         var targets = new List<XAttribute>(ordered.Length);
         var stockTargets = preferStockBindings ? new List<(XAttribute Attribute, string Markup)>() : null;
@@ -528,7 +529,7 @@ public sealed class WpfNativeBindingCompiler
             var dictionarySource = WpfNativeBindingEmitter.Emit(document, extensionName, factoryName, adapters,
                 markupBindings.ToImmutable(), support, factoryOwner, includeLocalSupport: sharedDescriptors is null) + resourceKeySource;
             var dictionaryHint = dictionarySource.Length == 0
-                ? "dictionary_" + Identity(document) + ".native-dictionary.xaml"
+                ? "dictionary_" + identity + ".native-dictionary.xaml"
                 : factoryOwner + ".native-bindings.g.cs";
             return WithDiagnosticSpans(new WpfNativeBindingCompilation(true, prepared,
                 dictionarySource, dictionaryHint, ordered.Length, diagnostics.ToImmutable())

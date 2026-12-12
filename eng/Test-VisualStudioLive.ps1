@@ -8,6 +8,7 @@ param(
     [switch]$IncludeDesigner,
     [switch]$IncludeCompletion,
     [switch]$IncludeMemberCompletion,
+    [switch]$IncludeNavigation,
     [switch]$IncludeOrdinaryBindingQuickAction,
     [ValidatePattern('^(?:8|10)\.[0-9]+\.[0-9]+$')][string]$FixtureSdkVersion,
     [switch]$RequireVisualStudioFloor
@@ -322,6 +323,7 @@ $environment = @{
     NUGET_SCRATCH = (Join-Path $OutputRoot 'nuget-scratch')
     TYPED_XAML_LIVE_COMPLETION = $(if ($IncludeCompletion) { '1' } else { '0' })
     TYPED_XAML_LIVE_MEMBER_COMPLETION = $(if ($IncludeMemberCompletion) { '1' } else { '0' })
+    TYPED_XAML_LIVE_NAVIGATION = $(if ($IncludeNavigation) { '1' } else { '0' })
     TYPED_XAML_LIVE_ORDINARY_QUICK_ACTION = $(if ($IncludeOrdinaryBindingQuickAction) { '1' } else { '0' })
     TYPED_XAML_LIVE_VS_FLOOR = $(if ($RequireVisualStudioFloor) { '1' } else { '0' })
     TYPED_XAML_RELEASE_VSIX_VERSION = $vsix.VsixVersion
@@ -428,6 +430,15 @@ try {
         $result | Add-Member -NotePropertyName MemberCompletionPassed -NotePropertyValue $memberPassed
         if (!$memberPassed) {
             $qualificationFailures.Add("The live typed binding member completion did not pass. See $memberReport.")
+        }
+    }
+    if ($IncludeNavigation) {
+        $navigationReport = Join-Path $ideOutput 'diagnostics.log'
+        $navigationPassed = (Test-Path -LiteralPath $navigationReport -PathType Leaf) -and
+            (Select-String -LiteralPath $navigationReport -Pattern ' Navigation\.Passed=True$' -CaseSensitive -Quiet)
+        $result | Add-Member -NotePropertyName NavigationPassed -NotePropertyValue $navigationPassed
+        if (!$navigationPassed) {
+            $qualificationFailures.Add("The live XAML navigation checks did not pass. See $navigationReport.")
         }
     }
     if ($IncludeOrdinaryBindingQuickAction) {

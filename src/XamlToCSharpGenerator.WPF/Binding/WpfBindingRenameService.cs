@@ -1,13 +1,9 @@
-using System;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using XamlToCSharpGenerator.Core.Models;
-using XamlToCSharpGenerator.WPF.Framework;
-using XamlToCSharpGenerator.WPF.Native;
 
 namespace XamlToCSharpGenerator.WPF.Binding;
 
@@ -19,17 +15,22 @@ public static class WpfBindingRenameService
     /// The edits are valid only for the supplied XAML text and do not describe other binding forms.</remarks>
     public static ImmutableArray<WpfBindingMigrationEdit> FindDirectPropertyEdits(XamlFileInput input,
         Compilation compilation, IPropertySymbol property, string newName, GeneratorOptions options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        FindPropertyEdits(input, compilation, property, newName, options, cancellationToken, directOnly: true);
+
+    /// <summary>Finds references to the selected property in inline typed paths and reactive expressions.</summary>
+    public static ImmutableArray<WpfBindingMigrationEdit> FindPropertyEdits(XamlFileInput input,
+        Compilation compilation, IPropertySymbol property, string newName, GeneratorOptions options,
+        CancellationToken cancellationToken) =>
+        FindPropertyEdits(input, compilation, property, newName, options, cancellationToken, directOnly: false);
+
+    private static ImmutableArray<WpfBindingMigrationEdit> FindPropertyEdits(XamlFileInput input,
+        Compilation compilation, IPropertySymbol property, string newName, GeneratorOptions options,
+        CancellationToken cancellationToken, bool directOnly)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var declarations = property.DeclaringSyntaxReferences;
-        if (compilation.Language != LanguageNames.CSharp || input.SourceItemGroup is not ("Page" or "ApplicationDefinition") ||
-            property.IsStatic || property.IsIndexer || property.Name == newName || string.IsNullOrEmpty(newName) ||
-            declarations.Length != 1 ||
-            !compilation.ContainsSyntaxTree(declarations[0].SyntaxTree) ||
-            declarations[0].GetSyntax(cancellationToken) is not PropertyDeclarationSyntax propertySyntax ||
-            !SymbolEqualityComparer.Default.Equals(property.OriginalDefinition,
-                compilation.GetSemanticModel(declarations[0].SyntaxTree).GetDeclaredSymbol(propertySyntax, cancellationToken)))
+        if (property.IsStatic || property.IsIndexer || property.Name == newName || string.IsNullOrEmpty(newName) ||
+            !SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, compilation.Assembly))
             return ImmutableArray<WpfBindingMigrationEdit>.Empty;
 
         var escapedName = "@" + newName;
@@ -38,28 +39,12 @@ public static class WpfBindingRenameService
             token.Text != escapedName || token.ValueText != newName)
             return ImmutableArray<WpfBindingMigrationEdit>.Empty;
 
-        var parserSettings = WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options);
-        if (WpfBindingMigrationEdits.TryRead(input.Text, parserSettings.GlobalXmlnsPrefixes) is not { } authored)
-            return ImmutableArray<WpfBindingMigrationEdit>.Empty;
-
         var replacement = SyntaxFacts.GetKeywordKind(newName) == SyntaxKind.None ? newName : escapedName;
-        var edits = ImmutableArray.CreateBuilder<WpfBindingMigrationEdit>();
-        WpfNativeBindingCompiler.CollectPathMembers(input, compilation, options, namespaceOnly: false,
-            new WpfNativePathQuery { RecordDirectProperty = RecordDirectProperty }, cancellationToken);
-        return edits.Distinct().OrderBy(edit => edit.Start).ToImmutableArray();
-
-        void RecordDirectProperty(XamlPropertyAssignment assignment, Compilation pathCompilation, IPropertySymbol boundProperty)
-        {
-            if (boundProperty.Name != property.Name || !pathCompilation.ContainsSyntaxTree(declarations[0].SyntaxTree))
-                return;
-
-            // Native validation uses a compilation augmented with a synthetic accessor tree.
-            // Rebind the selected declaration there before comparing source symbols.
-            var target = pathCompilation.GetSemanticModel(declarations[0].SyntaxTree)
-                .GetDeclaredSymbol(propertySyntax, cancellationToken);
-            if (SymbolEqualityComparer.Default.Equals(boundProperty.OriginalDefinition, target) &&
-                authored.PlanTypo(assignment.Line, assignment.Column, assignment.Value, 0, property.Name, replacement) is { } plan)
-                edits.AddRange(plan.Edits);
-        }
+        return WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, cancellationToken, directOnly)
+            .Where(reference => SymbolEqualityComparer.Default.Equals(reference.Property, property.OriginalDefinition))
+            .Select(reference => new WpfBindingMigrationEdit(reference.Span.Start,
+                input.Text.Substring(reference.Span.Start, reference.Span.Length),
+                reference.IsEscaped ? escapedName : replacement))
+            .ToImmutableArray();
     }
 }

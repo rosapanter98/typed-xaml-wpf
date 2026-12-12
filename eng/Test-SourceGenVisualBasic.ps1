@@ -73,6 +73,11 @@ try {
         throw 'The packaged Visual Basic SourceGen build failed.'
     }
 
+    if ([version]($version.Split('-')[0]) -ge [version]'0.6.0' -and
+        !(Select-String -LiteralPath $buildLog -SimpleMatch 'TX0317' -Quiet)) {
+        throw 'The SourceGen sample built without its deprecation warning.'
+    }
+
     $cachedId = $packageId.ToLowerInvariant()
     $cachedVersion = $version.ToLowerInvariant()
     $cached = Join-Path $packages "$cachedId/$cachedVersion/$cachedId.$cachedVersion.nupkg"

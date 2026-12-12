@@ -60,6 +60,20 @@ temporary C# compile. Ordinary source-content edits keep the same validated
 publication and WPF compiles the edited inputs. Changing the forwarded
 settings or deselecting the last typed page updates the publication.
 
+### Reuse after editing a view
+
+For a project with several selected pages, a local edit to a standard WPF
+`Window`, `Page` or `UserControl` can reuse the prepared markup, binding
+factory, source map and event checks for untouched pages. The compiler still
+reads the current XAML and runs the project's generators. Changes to generated
+members, XAML base classes, application resources, dictionaries or other
+shared inputs trigger fresh preparation. A previous run with warnings also
+gets a full pass on edits, preserving the diagnostic order.
+
+The build task takes the reusable files from the last verified record. It
+checks their hashes again before committing the new publication. A diagnostic
+build log reports how many pages were reused.
+
 ### Inspect the output of a normal build
 
 Use this command in a project that references the development package.

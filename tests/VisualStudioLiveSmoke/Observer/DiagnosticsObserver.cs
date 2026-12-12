@@ -259,6 +259,81 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             Write(run, $"MemberCompletion.Passed={passed}");
         }
 
+        if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_NAVIGATION") == "1")
+            await ObserveNavigationAsync();
+
+        async Task ObserveNavigationAsync()
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            var token = timeout.Token;
+            var modelPath = Path.Combine(Path.GetDirectoryName(fixture)!, "Views.cs");
+            var modelHash = HashFile(modelPath);
+            var offset = AttributeStart("Text=\"{tx:Bind Name}\"") + "Text=\"{tx:Bind ".Length;
+            // Shift both references only in the editor. A saved-file lookup would select the wrong columns.
+            Replace(buffer, offset, "Name", "  Name");
+            try
+            {
+                using var definition = await FindActionAsync(view, buffer, offset + 3, "Go to Definition");
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                Capture(run, "before-go-to-definition", view);
+                definition.Invoke(token);
+                if (!VsShellUtilities.IsDocumentOpen(ServiceProvider.GlobalProvider, modelPath, VSConstants.LOGVIEWID_Code,
+                        out _, out _, out var frame) ||
+                    editorAdapters?.GetWpfTextView(VsShellUtilities.GetTextView(frame)) is not { } model ||
+                    FindDocument(model) is not { } document || !PathsEqual(document.FilePath, modelPath))
+                    throw new InvalidOperationException("Go to Definition did not open Views.cs.");
+                var selected = model.Selection.StreamSelectionSpan.SnapshotSpan;
+                var declaration = model.TextSnapshot.GetText().IndexOf("string Name =>", StringComparison.Ordinal);
+                if (declaration < 0 || selected.GetText() != "Name" || selected.Start.Position != declaration + "string ".Length)
+                    throw new InvalidOperationException("Go to Definition did not select EditorModel.Name.");
+                Write(run, "Navigation.Definition=Views.cs; Property=EditorModel.Name");
+                using var references = await FindActionAsync(model, document.TextBuffer, selected.Start.Position + 1,
+                    "Find References in XAML");
+                Capture(run, "after-go-to-definition", model);
+                var sets = await references.GetActionSetsAsync(token);
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                var hits = sets?.SelectMany(set => set.Actions)
+                    .Where(action => action.DisplayText.StartsWith("Live.xaml (", StringComparison.Ordinal)).ToArray();
+                if (hits is not { Length: 2 })
+                    throw new InvalidOperationException($"Expected two typed Name references in Live.xaml, found {hits?.Length ?? 0}.");
+                hits[1].Invoke(token);
+                var actual = view.Selection.StreamSelectionSpan.SnapshotSpan;
+                if (actual.GetText() != "Name" || actual.Start.Position != expressionOffset + 2 ||
+                    HashFile(modelPath) != modelHash || HashFile(fixture) != initialHash)
+                    throw new InvalidOperationException("Find References did not select the unsaved expression or changed a file.");
+                Capture(run, "after-find-references", view);
+                Write(run, "Navigation.References=2; SelectedExpression=True; DiskIntact=True");
+            }
+            finally
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                Replace(buffer, offset, "  Name", "Name");
+                AssertBuffer(initial, "Navigation cleanup");
+            }
+            Write(run, "Navigation.Passed=True");
+
+            async Task<ISuggestedAction> FindActionAsync(IWpfTextView editor, ITextBuffer subject, int position, string label)
+            {
+                while (true)
+                {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                    var product = broker.GetSuggestedActionsSources(editor, subject).OfType<IAsyncSuggestedActionsSource>()
+                        .SingleOrDefault(candidate => ReferenceEquals(candidate.GetType().Assembly, release));
+                    if (product is not null)
+                    {
+                        var collector = new ActionCollector();
+                        await product.GetSuggestedActionsAsync(codeFixCategory, new SnapshotSpan(subject.CurrentSnapshot, position, 0),
+                            ImmutableArray.Create<ISuggestedActionSetCollector>(collector), token);
+                        var action = collector.Sets.SelectMany(set => set.Actions)
+                            .SingleOrDefault(item => item.DisplayText.StartsWith(label, StringComparison.Ordinal));
+                        if (action is not null) return action;
+                    }
+                    await Task.Delay(250, token);
+                }
+            }
+        }
+
         async Task ObserveCommandParameterAsync(string scenario, string extension, string operand, string actualType, string captureName, string repairWitness)
         {
             const string valid = "x:Static Visibility.Visible";
@@ -1012,7 +1087,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             encoder.Frames.Add(BitmapFrame.Create(bitmap));
             using var output = File.Create(Path.Combine(run, stage + ".png"));
             encoder.Save(output);
-            Write(run, $"Capture={stage}.png; Surface=disposable XAML editor");
+            Write(run, $"Capture={stage}.png; Surface=disposable {view.TextBuffer.ContentType.TypeName} editor");
         }
         catch (Exception exception)
         {

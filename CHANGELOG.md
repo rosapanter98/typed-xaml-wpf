@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.0]
+
+- Editing a Native WPF view can reuse the prepared XAML and generated C# for
+  unchanged views. Changes to shared resources or generated model members
+  trigger fresh checks.
+- Native bindings emit less C# for each view in a multi-view project.
+- Rename preview follows individual properties through nested paths and
+  reactive expressions. It reports the proposed edits without changing files.
+- Visual Studio Quick Actions can jump from a typed property in XAML to its
+  C# declaration and find its XAML uses from C#. Typed binding completion
+  now opens after a dot and narrows as you type.
+- SourceGen still runs but reports [TX0317](docs/Diagnostics.md#tx0317).
+  See the [migration steps](docs/SourceGen.md#migrating-from-sourcegen-in-06).
+
 ## [0.5.0]
 
 - The migration CLI can preview verified references in direct Native WPF
@@ -338,6 +352,7 @@
 - First preview of `TypedXaml.Wpf` with Native compiled bindings, inline C#
   expressions, visibility helpers, and the SourceGen backend.
 
+[0.6.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.6.0
 [0.5.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.5.0
 [0.3.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.3.0
 [0.2.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.2.0

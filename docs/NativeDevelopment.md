@@ -478,6 +478,11 @@ Add `-IncludeMemberCompletion` to check that List Members offers a view-model
 property inside a quoted `tx:Bind` path and that Tab replaces just the partial
 property name. The hosted IDE workflow runs both completion checks.
 
+Add `-IncludeNavigation` to check the extension's Quick Actions in both directions.
+The probe shifts two references in the unsaved XAML buffer, opens the C# property
+declaration, then selects the expression from the XAML reference list. It checks
+both files on disk and restores the XAML buffer.
+
 Add `-IncludeOrdinaryBindingQuickAction` to check the stock binding typo repair.
 The probe uses the editor's Quick Actions service, applies the VSIX action,
 and verifies that only the misspelled path member changed. It checks diagnostics

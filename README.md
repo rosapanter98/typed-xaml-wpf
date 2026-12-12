@@ -33,9 +33,9 @@ dotnet run
 | --- | --- |
 | `Text="{Binding EditorTitle}"` | `Text="{tx:Bind EditorTitle}"` checks the property at build time. |
 | A converter resource for Boolean visibility | `Visibility="{tx:Visible IsEmpty}"` |
-| An editable field with a formatting and parsing converter | [`{tx:Bind FormatKm(DistanceMeters), BindBack=ParseKm, Mode=TwoWay}`](docs/SimpleXaml.md#write-an-edited-value-back-through-a-method) in 0.5.0 and later. |
+| An editable field with a formatting and parsing converter | [`{tx:Bind FormatKm(DistanceMeters), BindBack=ParseKm, Mode=TwoWay}`](docs/SimpleXaml.md#write-an-edited-value-back-through-a-method). |
 | A converter or a calculated view-model property for a display label | `{tx:Expression Code="ItemCount > 0"}` checks the expression at build time. |
-| An event handler that forwards to the view model | [`{tx:Call SearchAsync()}`](docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) checks the method and its arguments. It requires a 0.3.0 or later build. |
+| An event handler that forwards to the view model | [`{tx:Call SearchAsync()}`](docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) checks the method and its arguments. |
 | Standard XAML namespace headers on each view | Selected pages can omit the standard headers. Assembly mappings can share app namespaces too. |
 | Untyped bindings in templates, styles, and grid columns | Use `tx:Scope.DataType` for a scope and `tx:Grid.RowType` for DataGrid columns. |
 | Repeated child margins in a stack panel | Set `tx:StackPanel.Spacing="8"` on the panel. |
@@ -46,7 +46,7 @@ You can start with one page and keep your WPF bindings, converters, and
 
 ## Quickstart
 
-Use Windows with the .NET 8, 9, 10, or 11 SDK. The Native backend is the
+Use a C# WPF project on Windows with the .NET 8, 9, 10, or 11 SDK. Native is the
 default, discovers typed XAML pages automatically from their markup, and adds
 no app runtime DLL. See the
 [Compatibility guide](docs/NativeDevelopment.md#development-build-compatibility-and-settings)
@@ -57,7 +57,7 @@ for tested SDKs, IDE coverage, and SourceGen details.
 ```powershell
 dotnet new wpf -n CheckoutDemo
 Set-Location CheckoutDemo
-dotnet add package TypedXaml.Wpf --version 0.7.0
+dotnet add package TypedXaml.Wpf --version 0.8.0
 dotnet add package CommunityToolkit.Mvvm --version 8.4.2
 ```
 
@@ -140,9 +140,21 @@ XAML schema understands and labels the shortcuts Native accepts at build time.
 ## Optional migration and editor tools
 
 Install the matching migration CLI with
-`dotnet tool install --global TypedXaml.Wpf.Tool --version 0.7.0`.
+`dotnet tool install --global TypedXaml.Wpf.Tool --version 0.8.0`.
 Before renaming a view model property, preview its uses in [direct bindings,
 nested paths, and expressions](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property).
+
+For projects using the deprecated C# SourceGen backend, scan the solution and
+[preview the switch to Native](docs/Migration.md#switch-one-project-to-native)
+for one project at a time.
+
+~~~powershell
+dotnet typed-xaml analyze .\Orders.sln --sourcegen
+dotnet typed-xaml migrate .\Orders.csproj --sourcegen
+~~~
+
+Add `--apply` to the second command to edit the project. The CLI checks the
+Native build and rolls back the edit if verification fails.
 
 For Visual Studio 17.8 or later, download and open
 `TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
@@ -150,11 +162,14 @@ Use [Go to Definition and Find References in XAML](docs/Migration.md#navigate-be
 
 ## Releases and compatibility
 
-`0.2.0` uses `urn:typed-xaml`, `TypedXaml*` MSBuild settings, and `TX*`
-diagnostics, defaults to Native, and discovers typed pages from their markup.
+Native uses `urn:typed-xaml`, `TypedXaml*` MSBuild settings and `TX*` diagnostics.
+C# projects that rely on [SourceGen features](docs/SourceGen.md) can keep
+using that backend during migration. Visual Basic projects that need Typed
+XAML should [stay on 0.7.0](docs/SourceGen.md#visual-basic-projects).
+
 Upgrading from `0.1.0`? Rename `WpfXsg*` properties, `urn:wxsg`, and `WXSG*`
 suppressions (`TX0302` / `TX0229` flag any remaining legacy settings). See the
-[0.2 compatibility guide](docs/NativeDevelopment.md#development-build-compatibility-and-settings)
+[compatibility guide](docs/NativeDevelopment.md#development-build-compatibility-and-settings)
 for SDK and IDE coverage.
 
 The 0.x series may change these contracts. Starting with 1.0, patch and minor
@@ -173,36 +188,34 @@ For projects that keep their view models in a referenced library, an
 implementation-only change can rebuild the model DLL and reuse the prepared
 XAML. [When a C# edit rebuilds typed XAML](docs/NativeDevelopment.md#when-a-c-edit-rebuilds-typed-xaml)
 
-On December 11, 2026, we compared the local `0.3.0-rc.9` package with
-stock WPF on one Windows x64 workstation under normal development load.
-[Compiler source snapshot](https://github.com/rosapanter98/typed-xaml-wpf/commit/9d6baaa)
+We measured warm Release builds of 500 views on a Windows x64 workstation
+on December 12, 2026. Each view has two one-way bindings and a local control
+that exercises WPF's second markup pass. The edit changes one `Tag` value.
+The next build runs with no changes.
 
-Both build variants target `net8.0-windows` with SDK 10.0.405. Each view has
-two one-way bindings and a local control that exercises WPF's second markup
-pass. The table reports median elapsed seconds from three Release runs per case.
-Restore and MSBuild Clean run outside the timer. The edit changes one literal
-`Tag` attribute, and the no-op build runs again without a source change.
+| Median build time | Stock WPF | Native 0.7.0 | Native 0.8.0 candidate |
+| --- | ---: | ---: | ---: |
+| Edit one view | 2.29 s | 5.27 s | 5.18 s |
+| Build again unchanged | 0.66 s | 0.95 s | 1.01 s |
 
-| Views | Clean, stock / Native | One XAML edit, stock / Native | No-op, stock / Native |
-| ---: | ---: | ---: | ---: |
-| 10 | 2.45 / 4.33 | 2.47 / 4.09 | 0.52 / 0.64 |
-| 100 | 2.96 / 6.17 | 2.83 / 5.58 | 0.54 / 0.69 |
-| 500 | 4.66 / 14.00 | 4.29 / 9.25 | 0.60 / 1.09 |
+Each median covers 12 runs after warm-up, alternating project order. We used
+SDK 10.0.405 targeting `net8.0-windows`, one MSBuild node and a warm C#
+compiler server. Restore was outside the timer. Both Native versions reused
+499 views after the edit. The 0.8.0 candidate finished the edit faster than
+0.7.0 in only three of the 12 rounds, so the small difference in medians
+doesn't establish a consistent speedup.
 
-The detached DataGrid benchmark used the same package, SDK 10.0.405, and
-.NET 8.0.34. Each grid held 10,000 source rows. All runs had 24 realized rows
-at the final scroll position. The table reports median milliseconds from
-seven measured pairs after three alternating warm-up pairs.
+We also compared detached WPF DataGrids on .NET 8.0.34 with 10,000 source
+rows. The table shows medians from seven alternating pairs after three
+warm-up pairs. Both grids realized up to 24 rows at the final scroll position.
 
-| DataGrid workload | Stock WPF | Typed XAML |
+| DataGrid workload | Stock WPF | Native 0.8.0 candidate |
 | --- | ---: | ---: |
-| Scroll to 100 positions and check the bound cell values | 274.03 | 280.09 |
-| Increment 10,000 source values and settle the grid | 0.76 | 0.71 |
+| Scroll to 100 positions and check the bound cells | 264.06 ms | 261.01 ms |
+| Increment 10,000 values and let the grid settle | 0.70 ms | 0.69 ms |
 
-Scroll samples ranged from 266.49 to 285.88 ms for stock WPF and 272.99 to
-295.01 ms for Typed XAML. The scroll test includes layout, virtualization, and
-binding work. The update test times model writes and verifies the last
-visible cell after the grid settles.
+Scrolling includes layout, virtualization and binding work. The update
+test checks the last visible cell after the model changes.
 [Reproduce the benchmarks](docs/NativeDevelopment.md#benchmark-wpf-builds).
 
 Based on [LeXtudio WXSG](https://github.com/lextudio/wxsg) and the

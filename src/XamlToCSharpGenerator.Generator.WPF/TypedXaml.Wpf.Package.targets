@@ -1,6 +1,6 @@
 <Project>
   <Import Project="XamlToCSharpGenerator.Build.WPF.targets" />
-  <ItemGroup Condition="'$(UseWPF)' == 'true' and ('$(MSBuildProjectExtension)' == '.csproj' or '$(MSBuildProjectExtension)' == '.vbproj')">
+  <ItemGroup Condition="'$(UseWPF)' == 'true' and '$(MSBuildProjectExtension)' == '.csproj'">
     <Analyzer Include="$(MSBuildThisFileDirectory)..\tools\netstandard2.0\*.dll" />
   </ItemGroup>
 

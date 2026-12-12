@@ -38,7 +38,7 @@ Use x:Code only in a file with a class-backed root. Move code for classless mark
 ### TX0101
 
 Typed XAML could not resolve a XAML type. Check the element name, namespace mapping, and assembly reference.
-In the development build, SourceGen names an unresolved `x:TypeArguments` argument at the element that uses it.
+SourceGen names an unresolved `x:TypeArguments` argument at the element that uses it.
 For example, if `x:TypeArguments="vm:Order"` fails, check that `vm` maps to the namespace containing `Order` at that element.
 
 ### TX0102
@@ -73,7 +73,7 @@ A runtime name could not be used. Check the reported name, its syntax, and other
 
 ### TX0201
 
-Typed XAML could not compile a reactive expression. Check its syntax and the properties on the declared model. In development builds, a misspelled model property such as `ItemCoutn` in `ItemCoutn > 0` is underlined when the compiler can locate it in the original XAML. The diagnostic suggests `ItemCount` if it is the only close match among readable properties. See [display expressions](SimpleXaml.md#put-small-display-expressions-in-xaml).
+Typed XAML could not compile a reactive expression. Check its syntax and the properties on the declared model. A misspelled model property such as `ItemCoutn` in `ItemCoutn > 0` is underlined when the compiler can locate it in the original XAML. The diagnostic suggests `ItemCount` if it is the only close match among readable properties. See [display expressions](SimpleXaml.md#put-small-display-expressions-in-xaml).
 
 ### TX0202
 
@@ -81,7 +81,7 @@ A binding or related markup extension has invalid options or arguments. Check th
 
 ### TX0210
 
-An ordinary `Binding` path does not match its declared source type. TX0210 is a warning from the optional `TypedXamlValidateBindings` check. In Native builds and editor analysis, simple markup paths highlight the missing member when its location can be verified. In development builds, this includes literal `Path` attributes on `Binding` elements and annotated ancestor paths such as `DataContext.Customer.Naem`. WPF still compiles the page and resolves the binding at runtime. Correct the property path or its declared source type. See [build-time binding checks](SimpleXaml.md#check-the-same-binding-at-build-time).
+An ordinary `Binding` path does not match its declared source type. TX0210 is a warning from the optional `TypedXamlValidateBindings` check. In Native builds and editor analysis, simple markup paths highlight the missing member when its location can be verified. This includes literal `Path` attributes on `Binding` elements and annotated ancestor paths such as `DataContext.Customer.Naem`. WPF still compiles the page and resolves the binding at runtime. Correct the property path or its declared source type. See [build-time binding checks](SimpleXaml.md#check-the-same-binding-at-build-time).
 
 ### TX0211
 
@@ -146,7 +146,7 @@ The dependency-property assignment cannot be generated. Check the dependency pro
 
 A stock WPF target such as `TextBox.Text` binds TwoWay by default, but the
 ordinary binding has a read-only source. Use `Mode=OneWay` for display or
-provide a public setter for editing. In the development build, the warning
+provide a public setter for editing. The warning
 requires a path whose runtime receiver types cannot change which property WPF
 selects. For example, a derived view model can hide a get-only base property
 with a writable property of the same name. This advisory is part of
@@ -160,13 +160,13 @@ the CommunityToolkit relay interface, Prism `DelegateCommand<T>`, or ReactiveUI
 `ReactiveCommand<TParam, TResult>`. For an object-valued WPF command parameter,
 an untyped XAML literal is a string. To pass a Boolean to a command expecting
 `bool`, use a `System.Boolean` property element. A custom control can also
-coerce the parameter before the command sees it. Development builds also check
+coerce the parameter before the command sees it. Native also checks
 Prism 9's `AsyncDelegateCommand<T>`. For example, an untyped literal such as
 `CommandParameter="SelectedRow"` passes the text itself. Use
 `CommandParameter="{tx:Bind SelectedRow}"` to pass the row object.
 
 For a command taking `Visibility`, pass an enum member such as
-`CommandParameter="{x:Static Visibility.Hidden}"`. The development build checks
+`CommandParameter="{x:Static Visibility.Hidden}"`. Native checks
 the enum type and underlines an incompatible member reference in the editor.
 [Typed command parameters](SimpleXaml.md#check-a-command-parameter)
 
@@ -308,9 +308,16 @@ intermediate outputs before building again.
 
 ### TX0317
 
-The project explicitly selects the deprecated SourceGen backend. C# WPF projects
-can switch to Native. Projects that need SourceGen can continue using 0.7.x.
-[Migration steps and compatibility](SourceGen.md#migrating-from-sourcegen-in-06)
+The C# project explicitly selects the deprecated SourceGen backend. Use
+`dotnet typed-xaml analyze MyApp.csproj --sourcegen` with CLI 0.8.0 to
+[check for SourceGen dependencies](SourceGen.md#switch-a-c-project-to-native).
+C# projects can continue using SourceGen while migrating.
+
+### TX0318
+
+Typed XAML 0.8.0 removed Visual Basic support. In C#, remove
+`TypedXamlTargetLanguage` or set it to `CSharp`. For a VB application,
+[pin 0.7.0 or use standard WPF](SourceGen.md#visual-basic-projects).
 
 ## Runtime binding traces
 

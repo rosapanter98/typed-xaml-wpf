@@ -62,10 +62,10 @@ internal sealed class ProjectAnalyzerConfigOptionsProvider : AnalyzerConfigOptio
 internal sealed class ProjectAdditionalText : AdditionalText
 {
     private readonly SourceText text;
-    internal ProjectAdditionalText(ManifestItem item)
+    internal ProjectAdditionalText(string path, string content)
     {
-        Path = item.Path;
-        text = SourceText.From(item.ReadInputText(), Encoding.UTF8);
+        Path = path;
+        text = SourceText.From(content, Encoding.UTF8);
     }
     public override string Path { get; }
     public override SourceText GetText(CancellationToken cancellationToken = default) { cancellationToken.ThrowIfCancellationRequested(); return text; }

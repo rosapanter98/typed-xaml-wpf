@@ -77,12 +77,14 @@ build log reports how many pages were reused.
 For large projects the build task checks up to four files at once. It combines
 input hashes in the same order on every build. It also checks the contents of
 each generated file before reuse, even when the length and timestamp match.
-The compiler parses captured XAML text in parallel and processes the results
-in project order. WPF still decides which pages need its own markup passes.
+The compiler shares a verified XAML snapshot between peer generators and
+Native when the path and content hash match. Each role keeps its own item
+metadata. This cache lasts for one invocation. The compiler parses captured
+XAML text in parallel and processes the results in project order. WPF still decides which pages need its own markup passes.
 
 ### Inspect the output of a normal build
 
-Use this command in a project that references the development package.
+To list the files that Native prepared, run the following in the WPF project.
 
 ~~~powershell
 dotnet build -p:TypedXamlEmitGeneratedFiles=true

@@ -8,9 +8,10 @@ namespace TypedXaml.Wpf.Tool;
 internal static partial class Program
 {
     private const string Usage = """
-        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources]
+        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources | --sourcegen]
         dotnet typed-xaml analyze <project.csproj> --rename-preview <Namespace.Type.Property> <NewName> [--scratch <directory>]
         dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--apply]
+        dotnet typed-xaml migrate <project.csproj> --sourcegen [--scratch <directory>] [--apply]
         dotnet typed-xaml eject <project.csproj> [--scratch <directory>] [--apply]
         """;
 
@@ -22,7 +23,7 @@ internal static partial class Program
             return 0;
         }
 
-        if (!TryReadOptions(args, out var apply, out var resources, out var scratchOption, out var renamePreview))
+        if (!TryReadOptions(args, out var apply, out var analysisMode, out var scratchOption, out var renamePreview))
         {
             Console.Error.WriteLine(Usage);
             return 2;
@@ -76,6 +77,26 @@ internal static partial class Program
                 return 0;
             }
 
+            if (analysisMode == AnalysisMode.SourceGen)
+            {
+                if (args[0] == "migrate")
+                {
+                    if (!Path.GetExtension(input).Equals(".csproj", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Console.Error.WriteLine("Pass one C# WPF project to switch from SourceGen to Native.");
+                        return 2;
+                    }
+                    await MigrateSourceGenAsync(input, scratch, apply, cancellation.Token);
+                    return 0;
+                }
+
+                var report = new SourceGenReport();
+                await new ProjectHookChecks(input, report).CheckGraphAsync(cancellation.Token);
+                report.Print();
+                return 0;
+            }
+
+            var resources = analysisMode == AnalysisMode.Resources;
             MigrationAnalysis analysis;
             using (var run = new ToolRun(scratch))
                 analysis = await run.BuildAndReadAsync(input, cancellation.Token, resources, renamePreview);
@@ -109,11 +130,13 @@ internal static partial class Program
         }
     }
 
-    private static bool TryReadOptions(string[] args, out bool apply, out bool resources, out string? scratch,
+    private enum AnalysisMode { Bindings, Resources, SourceGen }
+
+    private static bool TryReadOptions(string[] args, out bool apply, out AnalysisMode mode, out string? scratch,
         out RenamePreviewRequest? renamePreview)
     {
         apply = false;
-        resources = false;
+        mode = AnalysisMode.Bindings;
         scratch = null;
         renamePreview = null;
         if (args.Length < 2 || args[0] is not ("analyze" or "migrate" or "eject") || args[1].StartsWith("-", StringComparison.Ordinal))
@@ -126,9 +149,12 @@ internal static partial class Program
                 scratch = args[++index];
             else if (args[index] == "--apply" && args[0] != "analyze" && !apply)
                 apply = true;
-            else if (args[index] == "--resources" && args[0] == "analyze" && !resources && renamePreview is null)
-                resources = true;
-            else if (args[index] == "--rename-preview" && args[0] == "analyze" && !resources && renamePreview is null &&
+            else if (args[index] == "--resources" && args[0] == "analyze" && mode == AnalysisMode.Bindings && renamePreview is null)
+                mode = AnalysisMode.Resources;
+            else if (args[index] == "--sourcegen" && args[0] is "analyze" or "migrate" &&
+                     mode == AnalysisMode.Bindings && renamePreview is null)
+                mode = AnalysisMode.SourceGen;
+            else if (args[index] == "--rename-preview" && args[0] == "analyze" && mode == AnalysisMode.Bindings && renamePreview is null &&
                 index + 2 < args.Length && TryReadRenamePreview(args[index + 1], args[index + 2], out renamePreview))
                 index += 2;
             else

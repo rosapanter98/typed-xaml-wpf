@@ -6,7 +6,7 @@ no app runtime DLLs.
 
 ## Start with one typed view
 
-On Windows with .NET SDK 8 or later, create a WPF project.
+On Windows with .NET SDK 8 or later, create a C# WPF project.
 
 ~~~powershell
 dotnet new wpf -n NameDemo
@@ -75,6 +75,16 @@ Run `dotnet run`. Typing updates the view model and the label. Misspelling
 
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
+
+## Upgrading from SourceGen
+
+C# projects can keep using the deprecated SourceGen backend during migration.
+The optional [CLI](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md#check-sourcegen-dependencies-before-switching-to-native)
+can identify settings and controls to review before switching to Native.
+For eligible projects, `dotnet typed-xaml migrate Orders.csproj --sourcegen`
+previews the change. Add `--apply` to switch and verify the Native build.
+Visual Basic projects that need Typed XAML should stay on
+[0.7.0](https://www.nuget.org/packages/TypedXaml.Wpf/0.7.0).
 
 [Before-and-after gallery](https://rosapanter98.github.io/typed-xaml-wpf/) · [XAML syntax guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
 [Equipment Checkout demo](https://github.com/rosapanter98/typed-xaml-wpf/tree/main/samples/EquipmentCheckout) ·

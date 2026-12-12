@@ -46,7 +46,6 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="$(MicrosoftCodeAnalysisVersion)" PrivateAssets="all" />
-    <PackageReference Include="Microsoft.CodeAnalysis.VisualBasic" Version="$(MicrosoftCodeAnalysisVersion)" PrivateAssets="all" />
     <!-- Desktop Roslyn does not supply the JSON configuration reader's dependencies. -->
     <PackageReference Include="System.Text.Json" Version="$(XamlToCSharpGeneratorJsonVersion)" PrivateAssets="all" GeneratePathProperty="true" />
     <PackageReference Include="System.Text.Encodings.Web" Version="8.0.0" PrivateAssets="all" GeneratePathProperty="true" />
@@ -74,7 +73,7 @@
     <None Include="$(MSBuildThisFileDirectory)..\..\notices\dotnet-wpf-LICENSE.txt" Pack="true" PackagePath="notices/dotnet-wpf-LICENSE.txt" />
   </ItemGroup>
 
-  <!-- One analyzer payload serves C# and Visual Basic. The direct build import registers it. -->
+  <!-- The direct build import registers the C# analyzer payload. -->
   <ItemGroup>
     <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
     <None Include="$(OutputPath)XamlToCSharpGenerator.WPF.dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
@@ -132,11 +131,13 @@
     <Error Condition="!Exists('$(_WxsgBuildTasksNet48Directory)XamlToCSharpGenerator.Build.Tasks.dll')"
            Text="The net48 task build did not report its output assembly." />
     <ItemGroup>
+      <!-- Only Mono.Cecil.dll is needed. Portable and embedded portable PDB support
+           lives in the core assembly. Omit the Mdb, Pdb and Rocks plug-ins. -->
       <None Include="$(_WxsgBuildTasksNet8Directory)*"
-            Exclude="$(_WxsgBuildTasksNet8Directory)Microsoft.Build.*;$(_WxsgBuildTasksNet8Directory)Microsoft.NET.StringTools.*;$(_WxsgBuildTasksNet8Directory)*.pdb"
+            Exclude="$(_WxsgBuildTasksNet8Directory)Microsoft.Build.*;$(_WxsgBuildTasksNet8Directory)Microsoft.NET.StringTools.*;$(_WxsgBuildTasksNet8Directory)*.pdb;$(_WxsgBuildTasksNet8Directory)Mono.Cecil.*.dll"
             Pack="true" PackagePath="buildTransitive\tasks\net8.0" Visible="false" />
       <None Include="$(_WxsgBuildTasksNet48Directory)*"
-            Exclude="$(_WxsgBuildTasksNet48Directory)Microsoft.Build.*;$(_WxsgBuildTasksNet48Directory)Microsoft.NET.StringTools.*;$(_WxsgBuildTasksNet48Directory)*.pdb"
+            Exclude="$(_WxsgBuildTasksNet48Directory)Microsoft.Build.*;$(_WxsgBuildTasksNet48Directory)Microsoft.NET.StringTools.*;$(_WxsgBuildTasksNet48Directory)*.pdb;$(_WxsgBuildTasksNet48Directory)Mono.Cecil.*.dll"
             Pack="true" PackagePath="buildTransitive\tasks\net48" Visible="false" />
       <_TypedXamlToolSymbol Include="$(_WxsgBuildTasksNet8Directory)XamlToCSharpGenerator.Build.Tasks.pdb"
                             TargetPath="buildTransitive/tasks/net8.0/XamlToCSharpGenerator.Build.Tasks.pdb" />

@@ -59,12 +59,7 @@ internal static partial class Program
         // The XML reader locates the authored tokens. Keep the rest of the text
         // unchanged, including encoding markers handled by the caller, quotes,
         // comments, and any sibling items on the same line.
-        var lineStarts = new List<int> { 0 };
-        for (var index = 0; index < source.Length; index++)
-        {
-            if (source[index] == '\r' && index + 1 < source.Length && source[index + 1] == '\n') index++;
-            if (source[index] is '\r' or '\n') lineStarts.Add(index + 1);
-        }
+        var lineStarts = ProjectLineStarts(source);
 
         var location = (IXmlLineInfo)item;
         var lineStart = lineStarts[location.LineNumber - 1];
@@ -159,6 +154,17 @@ internal static partial class Program
 
             throw new InvalidDataException($"{project}: Could not locate the project end tag for ejected compile items.");
         }
+    }
+
+    private static List<int> ProjectLineStarts(string source)
+    {
+        var lineStarts = new List<int> { 0 };
+        for (var index = 0; index < source.Length; index++)
+        {
+            if (source[index] == '\r' && index + 1 < source.Length && source[index + 1] == '\n') index++;
+            if (source[index] is '\r' or '\n') lineStarts.Add(index + 1);
+        }
+        return lineStarts;
     }
 
     private static string EscapeItemSpec(string fileName)

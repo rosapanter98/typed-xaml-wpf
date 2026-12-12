@@ -32,8 +32,12 @@ internal static class NativeInputFile
             throw new NativeInputChangedException(path,
                 "This input disappeared before Native preparation could read it. Restore the input and rebuild.", error);
         }
+#if NET8_0_OR_GREATER
+        var hash = Convert.ToHexString(SHA256.HashData(bytes));
+#else
         using var algorithm = SHA256.Create();
         var hash = BitConverter.ToString(algorithm.ComputeHash(bytes)).Replace("-", string.Empty);
+#endif
         if (!string.Equals(hash, expectedHash, StringComparison.Ordinal))
             throw new NativeInputChangedException(path);
         return new MemoryStream(bytes, writable: false);

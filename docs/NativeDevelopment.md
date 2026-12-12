@@ -135,22 +135,23 @@ a resource dictionary, removal of the last discovery signal, and explicit opt-ou
 
 ### Compatibility and build settings
 
-The same `0.2.0-alpha.82` archive passed the package-only Native smoke with
-x64 .NET SDKs 8.0.100, 9.0.321, 10.0.405, 11.0.100, and 11.0.101. The
-`net8.0-windows` consumer shipped zero additional runtime DLLs in each case.
-The 8.0.100 run also built and launched the single-file WPF executable.
-With alpha.74, a separate
-`net9.0-windows` fixture ran stock and typed template-setter cases on .NET 9.0.23
-with zero added runtime DLLs.
+Local Windows x64 tests covered the following scenarios with 0.8.0 development packages.
 
-Standalone desktop MSBuild 17.8.43 with SDK 8.0.100 and Roslyn 4.8 built
-the alpha.76 Native lifetime fixture and SourceGen signing fixture for
-`net8.0-windows`. The Native view, recycling, and async probes passed. The
-SourceGen app loaded its rewritten dictionary in all three signing modes.
-The alpha.74 SDK-style `net48` SourceGen fixture also ran with the desktop
-17.8 toolset and with SDK 10.0.405. The
-[editor and Hot Reload matrix](#editor-and-hot-reload-coverage) records
-interactive IDE coverage.
+| SDK | What ran |
+| --- | --- |
+| 8.0.100 | C# quickstart, two-way editing and typo diagnostics. The [Visual Basic migration check](SourceGen.md#visual-basic-projects) verified the error and the stock WPF opt-out. |
+| 9.0.321 and 11.0.101 | Automatic page selection, editor schema isolation and switching back to ordinary WPF. |
+| 10.0.405 | C# SourceGen signing with desktop MSBuild targeting `net8.0-windows` and `net48`. A separate seven-project Native consumer loaded all 500 views before and after a single XAML edit. |
+| 11.0.101 | Equipment Checkout with SQLite and its extended binding checks, with no added runtime DLLs. |
+
+A separate three-project Checkout test used a shared control library with
+CommunityToolkit.Mvvm and a stock WPF theme. Breaking a resource reference
+and renaming a generated observable property produced errors at the XAML
+use sites. The corrected views loaded without cleaning the build outputs.
+
+The [editor and Hot Reload matrix](#editor-and-hot-reload-coverage) lists
+interactive tests separately with their original tool and package versions.
+
 Native mapping of diagnostics from generated WPF C# to authored XAML runs with
 .NET MSBuild. The desktop MSBuild host skips that optional mapping. The separate
 Native compiler uses a .NET 8 or later runtime.
@@ -175,7 +176,7 @@ key lets Typed XAML sign the rewritten assembly. Delay and public signing keep
 their original signature reservation and CLR flag. Unsupported signing settings
 report TX0312. Native uses WPF's own BAML and signing pipeline.
 
-Installing TypedXaml.Wpf 0.2.0 in a C# WPF project enables the Native
+Installing TypedXaml.Wpf in a C# WPF project enables the Native
 backend. It prepares class-backed pages and applications or genuine WPF
 resource dictionaries when saved XAML declares the Typed XAML namespace
 or uses `x:DataType`. Existing stock WPF markup stays in the normal WPF build.
@@ -191,7 +192,7 @@ controls whether Typed XAML runs in the project.
 
 ## Editor and Hot Reload coverage
 
-TypedXaml.Wpf 0.2.0 supplies the `urn:typed-xaml` markup-extension schema
+TypedXaml.Wpf supplies the `urn:typed-xaml` markup-extension schema
 for direct C# WPF consumers in non-compiling design-time builds. The package
 selects the schema for the project's target framework, including
 `net8.0-windows` and .NET Framework 4.8. Its XML documentation accompanies the
@@ -260,7 +261,7 @@ scope:DataType="vm:CheckoutViewModel"
 
 Add `scope` to the existing `mc:Ignorable` list if the view already uses one.
 Use one type declaration per object. WPF skips the annotation and Native
-uses it to check binding paths. The development build also uses this
+uses it to check binding paths. Native also uses this
 annotation to discover the view. With NuGet 0.2.0, include
 `xmlns:tx="urn:typed-xaml"` or explicitly select the page in the project.
 
@@ -362,7 +363,7 @@ same Visual Studio 2026 and SDK versions.
 ## Skip peer generators in Native preparation
 
 Native runs the project's source generators before checking typed XAML so
-bindings can refer to generated properties. In the development build, a peer
+bindings can refer to generated properties. A peer
 generator can also read the constants from a dictionary with `tx:ResourceKeys.Class`.
 If that dictionary uses a prefix supplied by a peer, Native resolves the prefix
 and reruns the generators with the resulting key declarations. If a generator
@@ -383,7 +384,7 @@ The names include the extension and match case-insensitively. The normal C#
 compiler still receives those generators.
 
 Use `<TypedXamlNativeSkipPeerAssemblies>*</TypedXamlNativeSkipPeerAssemblies>`
-in a development build to skip all peer generators during Native preparation.
+to skip all peer generators during Native preparation.
 Use this when typed XAML does not depend on generated members, types,
 namespace mappings, or configuration from this project's generators. For
 example, an ordinary `{Binding RemoveCommand}` can still use a generated
@@ -692,10 +693,14 @@ For the C# edit, it checks that each app assembly changed and records whether
 Native reused its XAML publication. The output includes raw timings, medians,
 and the SDK and package used for the run.
 
-The [README](../README.md#performance-measurements) records the measured build
-and runtime results. Both tables use the local `0.2.1-local.aliases` archive
-with SHA-256 `567DB81068D70A9FA62D98D339DFBCCC7178FD141A3095712E2E27C27A3DCFCA`.
-[Compiler source snapshot](https://github.com/rosapanter98/typed-xaml-wpf/commit/088cb1a)
+The [README](../README.md#performance-measurements) reports **warm** edit
+and no-op measurements. The script above disables build servers for a
+separate cold comparison. To measure warm edits, reuse its restored fixtures
+and build each project with the pinned SDK's MSBuild, one node and normal
+C# compiler server reuse. Keep the same artifact paths and configuration.
+Change the literal `Tag` on one page before each build, then build again
+without changing the source. Alternate the project order, discard the warm-up
+round and compare medians.
 
 Run [Measure-WpfBindings.ps1](../eng/Measure-WpfBindings.ps1) with the same
 kind of verified package receipt and a fresh output folder. It builds two
@@ -709,9 +714,8 @@ bound value. The update workload increments every row, drains layout and
 binding work, and verifies the final visible value. The detached grids preserve
 keyboard focus and the output records every sample.
 
-Run from the repository root in PowerShell 7 on Windows. For the historical
-compiler, use the linked source snapshot. For another checkout, choose a
-different local package version. Use SDK 10.0.405 and install the .NET 8
+Run from the repository root in PowerShell 7 on Windows. Use SDK 10.0.405
+and install the .NET 8
 Desktop Runtime for the package smoke tests and DataGrid benchmark. Package
 verification builds the archive and writes the receipt that both benchmarks
 require. A fresh run records its own package hash and timings.
@@ -720,100 +724,27 @@ require. A fresh run records its own package hash and timings.
 git submodule update --init --recursive
 $run = Join-Path ([IO.Path]::GetTempPath()) ("typed-xaml-benchmark-" + [Guid]::NewGuid().ToString("N"))
 $verified = Join-Path $run "verified"
-./eng/Test-Native.ps1 -OutputRoot $verified -PackageVersion "0.2.1-local.aliases"
+./eng/Test-Native.ps1 -OutputRoot $verified
 ./eng/Measure-WpfBuild.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run "build") -SdkVersion 10.0.405
 ./eng/Measure-WpfBindings.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run "runtime") -SdkVersion 10.0.405
 ~~~
 
-In the earlier 500-view runs, the Native median for a single XAML edit was
-19.04 seconds on `0.2.0-alpha.51` and 18.14 seconds on `0.2.0-alpha.52`.
-Stock WPF moved from 6.02 to 5.85 seconds in the same runs, and the sample
-ranges overlapped.
+For a local edit, Native can reuse [unchanged pages](NativePublication.md#reuse-after-editing-a-view).
+Peer generators still run so a change to another view's generated members
+invalidates the relevant compilation context. WPF still owns markup and
+C# compilation. The temporary assembly task includes the first C# pass,
+so adding the task times together would count that pass twice.
 
-A standalone compiler replay used the same 500-view inputs for
-`0.2.0-alpha.51` and `0.2.0-alpha.52` across four pairs with alternating run
-order. Median process time dropped from 6.89 to 6.43 seconds. Event mapping
-proofs and staging together took 1.68 seconds on alpha.51 and 0.83 seconds on
-alpha.52. Every prepared XAML file, generated C# file, source map, and event
-proof matched, and the active publication stayed intact. Full build timings
-also include MSBuild's input checks and WPF markup compilation.
+Native can prepare pages and check event mappings on up to eight workers
+when there are at least 256 pages to process and the process sees at least
+16 logical processors. In a 500-view replay with one edited page, the 0.8.0
+candidate shared verified XAML inputs and reduced read operations from
+3,347 on 0.7.0 to 2,347. Both versions reused 499 pages and produced identical
+outputs for the changed view. That count covers one compiler process,
+excluding MSBuild and WPF.
 
-Three `0.2.0-alpha.72` replays of the current 500-view fixture took a median
-4.75 seconds for the standalone compiler process. Binding preparation and
-validation accounted for 3.09 seconds of managed time. Each replay reproduced
-all 500 prepared views and 500 generated binding sources, including the inline
-source maps, and left the active publication intact. This measures compiler
-preparation separately from MSBuild and WPF markup compilation.
-
-In six alternating pairs of the 500-view compiler replay, the process median
-was 4.34 seconds on `0.2.0-alpha.72` and 4.37 seconds on `0.2.0-alpha.73`.
-Every pair produced identical prepared pages, generated C#, source maps, and
-event proofs. An isolated 40-element source-map benchmark on .NET 8 measured
-12% fewer allocated bytes with preserved layout and 7% fewer with fallback
-serialization. The full replay showed similar wall time.
-
-On the 500-view fixture from the verified alpha.76 archive, four alternating
-before/after pairs used the same portable host and inputs. Only the WPF
-compiler library changed. Caching assembly namespace prefixes per Roslyn
-compilation lowered the median process time from 4.76 to 2.89 seconds and
-the median binding preparation and validation phase from 2.73 to 1.24
-seconds. Median sampled peak working set was 181 MiB before and 186 MiB
-after. All eight replays produced byte-identical prepared XAML and C# with
-identical source maps and event proofs. The active publication stayed intact.
-The replay measures compiler preparation separately from the full WPF build.
-In three full 500-view builds of alpha.77 with .NET SDK 10.0.405, the Native
-medians were 14.67 seconds clean, 10.39 seconds for one XAML edit, and 0.99
-seconds with no changes. The stock medians in that run were 4.33, 4.22, and
-0.55 seconds.
-
-In a separate alpha.77 MSBuild trace, a one-view edit took 10.67 seconds
-with Native and 4.24 seconds with stock WPF. Both ran two C# compiler
-passes, totaling 4.42 seconds for Native and 2.63 seconds for stock. Native
-preparation took 3.97 seconds. The temporary assembly task includes the
-first C# pass, so its timing overlaps the C# total.
-
-The 500 generated binding files contained identical read-only descriptor
-classes. A scratch prototype shared one class in the compiled assembly
-and retained separate descriptor instances for each binding. Across five
-alternating pairs of captured C# compiler requests, the temporary compile
-median moved from 2.06 to 1.69 seconds and the final compile median from
-2.07 to 1.71 seconds. Generated binding source went from 3.21 MB to 1.42 MB.
-Both replay assemblies loaded all 500 BAML views and produced all 1,000
-expected bound values. The prototype covers read-only descriptors and omits
-Native preparation and WPF markup compilation from its timings.
-
-Alpha.78 shares the descriptor implementation in normal Native builds.
-The packaged 500-view fixture published 500 view factories and one
-read-only support source. On SDK 10.0.405, three full builds had Native
-medians of 14.37 seconds clean, 9.48 seconds for one XAML edit, and 0.99
-seconds with no changes. Stock medians in that run were 4.19, 4.26, and
-0.57 seconds.
-
-A separate stock-only workload referenced TypedXaml.Wpf and compiled 500
-ordinary WPF views with a local control on SDK 10.0.405. Across four edits
-and their no-op builds, median Native preparation moved from 98 ms per edit
-and 64 ms per no-op in alpha.78 to 12 ms and 11 ms in alpha.79. The fixture
-kept one checksummed empty publication in alpha.79. The earlier run wrote a
-new record after each edit, for five records including the initial build.
-
-A detached replay of the 500-view `0.3.0-rc.9` build used the final
-benchmark manifest after the C# method edit. The worker took 2.55 seconds
-of managed time, including 1.09 seconds to prepare and validate bindings.
-It wrote to a temporary candidate directory and preserved the active
-publication. The [build timings](../README.md#performance-measurements)
-include the WPF markup and C# build steps.
-
-The development Native worker uses up to eight workers to prepare pages and
-prove event mappings when at least 256 pages are selected and the process
-reports at least 16 logical processors.
-
-In four alternating pairs of single-view edits on the 500-view fixture
-with SDK 10.0.405, the median full build took 9.85 seconds with four workers
-and 9.30 seconds with eight. Detached replays produced identical prepared
-XAML, generated C#, source maps, event proofs, and diagnostics. Their median
-process times were 2.83 and 2.47 seconds. The following no-op build kept its
-publication.
-
+[Historical benchmark notes](https://github.com/rosapanter98/typed-xaml-wpf/blob/v0.7.0/docs/NativeDevelopment.md#benchmark-wpf-builds)
+cover earlier compiler versions and experiments.
 
 ### Measure peer source generators
 

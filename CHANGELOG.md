@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.8.0]
+
+- **Breaking change for Visual Basic.** Use TypedXaml.Wpf 0.7.0 for VB
+  projects or [switch to standard WPF](docs/SourceGen.md#visual-basic-projects).
+  Unsupported configurations now report [TX0318](docs/Diagnostics.md#tx0318).
+- C# SourceGen remains available during migration. Run
+  [`dotnet typed-xaml analyze MyApp.sln --sourcegen`](docs/Migration.md#check-sourcegen-dependencies-before-switching-to-native)
+  to find affected projects, class inference settings, automatic resource
+  merges and generic child controls without editing the solution.
+- [Preview the switch to Native](docs/Migration.md#switch-one-project-to-native)
+  with `dotnet typed-xaml migrate MyApp.csproj --sourcegen`. For eligible
+  projects, `--apply` changes only the backend setting. It checks Debug and
+  Release inputs, builds the default configuration, and rolls back a failed edit.
+- Native reads a verified XAML snapshot once for peer generators and page
+  preparation. It still checks the content hash before sharing the text.
+- The package omits unused Mono.Cecil plug-ins for both MSBuild hosts.
+
 ## [0.7.0]
 
 - Native builds check large sets of files and parse XAML pages concurrently.
@@ -360,6 +377,7 @@
 - First preview of `TypedXaml.Wpf` with Native compiled bindings, inline C#
   expressions, visibility helpers, and the SourceGen backend.
 
+[0.8.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.8.0
 [0.7.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.7.0
 [0.6.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.6.0
 [0.5.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.5.0

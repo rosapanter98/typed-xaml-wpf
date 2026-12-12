@@ -866,12 +866,3 @@ public sealed class WpfXamlSourceGenerator : IIncrementalGenerator
             """";
     }
 }
-
-[Generator(LanguageNames.VisualBasic)]
-public sealed class WpfXamlVisualBasicSourceGenerator : IIncrementalGenerator
-{
-    public void Initialize(IncrementalGeneratorInitializationContext context)
-    {
-        XamlSourceGeneratorCompilerHost.Initialize(context, WpfFrameworkProfile.VisualBasicInstance);
-    }
-}

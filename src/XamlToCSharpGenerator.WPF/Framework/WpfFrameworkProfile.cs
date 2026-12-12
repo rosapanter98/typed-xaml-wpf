@@ -54,11 +54,12 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
     private static readonly IXamlFrameworkSemanticBinder SemanticBinderInstance =
         new WpfFrameworkSemanticBinder(new WpfSemanticBinder());
 
-    public static WpfFrameworkProfile Instance { get; } =
-        new("WPF", new WpfCodeEmitter());
+    private static readonly IXamlFrameworkEmitter EmitterInstance =
+        new WpfFrameworkEmitter(new WpfCodeEmitter());
 
-    public static WpfFrameworkProfile VisualBasicInstance { get; } =
-        new("WPF_VB", new WpfVisualBasicCodeEmitter());
+    public static WpfFrameworkProfile Instance { get; } = new();
+
+    private WpfFrameworkProfile() { }
 
     /// <summary>
     /// WPF reference assemblies do not reliably expose enough XmlnsDefinitionAttribute metadata
@@ -78,16 +79,7 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
         "System.Windows.Navigation",
         "System.Windows.Shapes");
 
-    private readonly string _profileId;
-    private readonly IXamlFrameworkEmitter _emitter;
-
-    private WpfFrameworkProfile(string profileId, IXamlCodeEmitter emitter)
-    {
-        _profileId = profileId;
-        _emitter = new WpfFrameworkEmitter(emitter);
-    }
-
-    public string Id => _profileId;
+    public string Id => "WPF";
 
     /// <inheritdoc />
     public DiagnosticDescriptor? GetDiagnosticDescriptor(string diagnosticId) => WpfDiagnosticCatalog.GetDescriptor(diagnosticId);
@@ -112,7 +104,7 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
 
     public IXamlFrameworkSemanticBinder CreateSemanticBinder() => SemanticBinderInstance;
 
-    public IXamlFrameworkEmitter CreateEmitter() => _emitter;
+    public IXamlFrameworkEmitter CreateEmitter() => EmitterInstance;
 
     /// <summary>
     /// WPF document enrichers extract features like x:Code blocks.

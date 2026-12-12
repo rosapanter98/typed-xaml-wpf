@@ -1,16 +1,15 @@
 # Typed XAML and standard WPF
 
 The Native backend prepares selected XAML before the standard WPF markup build.
-Choose SourceGen explicitly when you need it to generate `InitializeComponent`
-and the C# object graph. The table covers 0.2 and identifies features in the
-current development build.
+For existing projects that use the deprecated SourceGen backend, see the
+[SourceGen migration guide](SourceGen.md).
 
 | WPF feature | How Typed XAML uses it |
 | --- | --- |
-| `d:DataContext` and `Binding` | Keep `d:DataContext` for designer data. Add `tx:Scope.DataType` or `x:DataType` to declare the type for `tx:Bind`. Set the runtime `DataContext` as usual. A bad typed binding reports [TX0215](Diagnostics.md#tx0215). Optional `TypedXamlValidateBindings` checks ordinary `Binding` paths in supported C# scopes and reports warning [TX0210](Diagnostics.md#tx0210). In the development build, opt in with `tx:Scope.PreviewBindings="True"` to preview an existing design model through simple one-way bindings. [Designer setup](NativeDevelopment.md#editor-and-hot-reload-coverage) |
-| `DataTemplate.DataType` | WPF still uses the type to select a template. Native can also use a supported literal `DataType` as the binding scope. It can infer inline template and DataGrid row types from supported `ItemsSource` paths. Use `x:DataType` or `tx:RowType` to declare a scope explicitly. |
+| `d:DataContext` and `Binding` | Keep `d:DataContext` for designer data. Add `tx:Scope.DataType` or `x:DataType` to declare the type for `tx:Bind`. Set the runtime `DataContext` as usual. A bad typed binding reports [TX0215](Diagnostics.md#tx0215). Optional `TypedXamlValidateBindings` checks ordinary `Binding` paths in supported C# scopes and reports warning [TX0210](Diagnostics.md#tx0210). Opt in with `tx:Scope.PreviewBindings="True"` to preview an existing design model through simple one-way bindings. [Designer setup](NativeDevelopment.md#editor-and-hot-reload-coverage) |
+| `DataTemplate.DataType` | WPF still uses the type to select a template. Native can also use a supported literal `DataType` as the binding scope. It can infer inline template and DataGrid row types from supported `ItemsSource` paths. Use `tx:Scope.DataType` or `tx:Grid.RowType` to declare a scope explicitly. |
 | `Style.TargetType` and `Setter.Property` | A supported typed expression in a direct setter is checked against the property on the declared target type. WPF still applies styles, triggers, and templates. |
-| `StaticResource`, `DynamicResource`, `ComponentResourceKey`, and `x:Static` | Keep WPF's key forms where you need them. Native `tx:Resource` checks a literal string key and value type when the dictionary can be inspected. SourceGen validates supported `ComponentResourceKey` and `x:Static` forms. In the development build, a Native dictionary with `tx:ResourceKeys.Class` generates C# constants for its direct string keys. Use them from C# or ordinary WPF `x:Static`. [Resource key examples](SimpleXaml.md#use-resource-keys-from-c-unreleased) |
+| `StaticResource`, `DynamicResource`, `ComponentResourceKey`, and `x:Static` | Keep WPF's key forms where you need them. Native `tx:Resource` checks a literal string key and value type when the dictionary can be inspected. SourceGen validates supported `ComponentResourceKey` and `x:Static` forms. A Native dictionary with `tx:ResourceKeys.Class` generates C# constants for its direct string keys. Use them from C# or ordinary WPF `x:Static`. [Resource key examples](SimpleXaml.md#use-resource-keys-from-c) |
 | `{x:Type}` | It continues to produce a CLR `Type`. Native can report WPF markup errors. SourceGen reports an invalid inline type reference as [TX0204](Diagnostics.md#tx0204). |
 | StackPanel child margins | Native StackPanel spacing expands to ordinary local WPF margins. See the [spacing rules](SimpleXaml.md#add-spacing-between-stackpanel-children) for styles and runtime changes. |
 

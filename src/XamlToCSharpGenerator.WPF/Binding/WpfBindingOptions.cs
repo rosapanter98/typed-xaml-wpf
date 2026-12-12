@@ -53,7 +53,7 @@ internal static class WpfBindingOptions
 
     internal static bool Validate(MarkupExtensionInfo binding, BindingContext context, int line, int column)
     {
-        // Keep the legacy dictionary validation path for native/raw and VB documents.
+        // Validate the option dictionary for native and raw documents.
         if (!IsGeneratedCSharp(context))
         {
             var legacyValid = true;

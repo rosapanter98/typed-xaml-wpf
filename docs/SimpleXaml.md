@@ -85,8 +85,8 @@ label is reused or the
 expression is easier to read in C#.
 
 Simple patterns such as `ItemCount is > 0` and `Child is { }` work on values
-the compiler can observe. The [development build](#match-properties-in-an-expression)
-also observes readable members in property patterns. Native compiles the
+the compiler can observe. Native also observes readable members in
+[property patterns](#match-properties-in-an-expression). Native compiles the
 shorter spelling below. The stock editor flags `{= ...}` as a markup syntax error.
 
 ```xml
@@ -222,7 +222,7 @@ with templates, dictionary styles, and triggers.
 
 ## Bind to a dependency property on the DataContext
 
-In the development build, a Native view can bind directly to dependency properties
+A Native view can bind directly to dependency properties
 on its inherited `DataContext`. For example, if a file picker supplies itself as
 the editor's data context and registers `SelectedFile` as a dependency property, the editor can use this binding.
 
@@ -450,7 +450,7 @@ build shorthand for `tx:ContentControl.Load`.
 
 ### Bind a Boolean without a converter
 
-The development build can use an ordinary typed Boolean binding on a
+You can use an ordinary typed Boolean binding on a
 `Visibility` property. `true` shows the element and `false` collapses it.
 
 ~~~xml
@@ -586,7 +586,7 @@ the header template for descendants, and a container style can replace
 `Header` even when children have a separate template. Use a shared interface
 if every header implements it, or give each template its own row type.
 
-In development builds, a sealed `DependencyObject` can expose its rows through
+A sealed `DependencyObject` can expose its rows through
 a registered dependency property. For example, if `Picker.Rows` is registered as
 `ObservableCollection<CheckoutRow>`, `ItemsSource="{tx:Bind Rows}"` supplies
 `CheckoutRow` to an inline template or grid column. A nested path such as
@@ -596,7 +596,7 @@ a derived instance can register a different collection under the same name.
 For a custom items control that transforms its rows, declare their actual type
 with `tx:Scope.DataType` on the template or `tx:Grid.RowType` on the grid.
 
-A collection can also be the DataContext. In the development build, if the
+A collection can also be the DataContext. If the
 declared type is a sealed `CheckoutGroup : ObservableCollection<CheckoutRow>`,
 `<ListBox ItemsSource="{Binding}">` gives its inline item template the
 `CheckoutRow` type. The template can use `{tx:Bind Equipment}` directly.
@@ -606,13 +606,13 @@ nongeneric enumerator, list indexer, or `ICollection.CopyTo`, declare the
 displayed row type explicitly. Collection change events should describe those rows.
 
 For collections implementing `IListSource`, WPF gets the displayed items from
-`GetList()`. In the development build, a sealed typed `DataTable` that inherits
+`GetList()`. A sealed typed `DataTable` that inherits
 the framework list implementation supplies `DataRowView` items. Use ordinary
 `{Binding ColumnName}` in its row template so WPF can resolve data columns.
 For custom list sources or view factories, declare the row type explicitly
 when the template needs a checked binding.
 
-In development builds after 0.2.0, a compiled DataContext path can also
+A compiled DataContext path can also
 infer rows through a literal indexer. For example, if each group's `Rows`
 property is an `ObservableCollection<CheckoutRow>`, then
 `ItemsSource="{tx:Bind Groups[0].Rows}"` gives an inline template or grid
@@ -624,7 +624,7 @@ bindings on stock text, checkbox, hyperlink, and combo box columns.
 Only stock WPF property elements provide `ItemsSource` or `ItemTemplate`
 evidence. Ignorable wrappers in a different XML namespace stay in the markup.
 
-In development builds after 0.2.0, a typed `ElementName` source can also
+A typed `ElementName` source can also
 provide the row type. For example, name the owning `UserControl` with
 `x:Name="Root"`, seal its code-behind class, and expose a public
 `IReadOnlyList<EquipmentItem> Equipment` property on its code-behind. Native
@@ -663,7 +663,7 @@ key. An inline `ContentTemplate` can also declare its WPF type in a
 `DataTemplate.DataType` property element with
 `<x:Type TypeName="vm:CheckoutRow" />`.
 
-In the development build, an inline `DataGrid.RowDetailsTemplate` on a stock
+An inline `DataGrid.RowDetailsTemplate` on a stock
 `DataGrid` gets the same row type. For example, when `Rows` contains
 `CheckoutRow` objects, the details can bind directly to `Equipment`. If the items can be
 `DataGridRow` containers themselves, or the grid is a custom class-backed
@@ -699,8 +699,8 @@ cell template of a stock GridViewColumn under its inline GridView.
 ~~~
 
 Native checks the literal key against the XAML resources it can inspect and
-checks the resource's type against the target property. In the development build,
-editor diagnostics underline the authored key, including XML escapes within its name.
+checks the resource's type against the target property. Editor
+diagnostics underline the authored key, including XML escapes within its name.
 In a stock `Style.Triggers` setter, Native uses the style's `TargetType` to
 check the property. For instance, a `Color` resource used for a button
 background reports `TX0227` where the setter requires a `Brush`.
@@ -728,7 +728,7 @@ control, and WPF can let a later setter replace an earlier template.
 Application resources,
 local merged dictionaries and ordinary project-reference pack dictionaries
 can participate in lookup. For stock WPF project references, Native reads the
-compiled BAML in the resolved reference assembly. The development build checks
+compiled BAML in the resolved reference assembly. Native checks
 layout values such as `Thickness`, `CornerRadius`, and `GridLength` from a shared
 theme. For example, a `Thickness` can supply `Border.Padding`. Using that key for
 `Border.CornerRadius` produces `TX0227` at the assignment. Native also checks
@@ -744,26 +744,26 @@ entries. Native checks the string key independently. Use WPF's
 references, package dictionaries, and other cases with unavailable evidence
 defer to WPF. When a view reads a loaded dictionary, its primary entries
 take precedence over its merges. When there is no primary entry, the last
-matching merge wins. In the development build, a theme override keyed by
+matching merge wins. A theme override keyed by
 `{x:Static SystemColors.HighlightBrushKey}` can coexist with an `Accent`
 string key. A control using `Background="{tx:Resource Accent}"` still gets a
 build error if the visible `Accent` is a `Color` instead of a `Brush`.
 
-In the development build, Native also checks a dictionary that sets
+Native also checks a dictionary that sets
 `Source="Base.xaml"` and adds entries to `MergedDictionaries`. A key declared
 directly in `Base.xaml` wins. If the key comes from one of its merges, a
 later merge on the outer dictionary can override it. Each relative URI is
 resolved from the file that declares it.
 Dictionary paths and assembly names can contain URI-escaped spaces. For example,
 `Source="/Checkout%20Themes;v2.3.4.0;component/Themes/Palette.xaml"` loads a
-dictionary from the `Checkout Themes` assembly. In development builds, Native
+dictionary from the `Checkout Themes` assembly. Native
 checks this lookup when the version and any public key token match the assembly
 known at build time. If the identity differs, Native reports `TX0228` and
 leaves assembly resolution to WPF. A `fr-FR` project reference, for example,
 cannot establish the type of a resource in the neutral assembly WPF requests
 for `/ThemeLibrary;component/Palette.xaml`.
 
-In the development build, a merged dictionary loaded with `Source` can
+A merged dictionary loaded with `Source` can
 replace its entries in code. For example, its XAML might declare a `Color`
 and its constructor replace it with a `Brush`. When Native cannot establish
 the final entry, `{tx:Resource}` reports `TX0228` and lets WPF load the value.
@@ -779,7 +779,7 @@ containing dictionary through an inline merge, Native reports `TX0228`
 and leaves that lookup to WPF. Resources verified in a closer scope are
 still checked at build time.
 
-A local dictionary in the development build can also use
+A local dictionary can also use
 `x:Key="{x:Static local:ThemeKeys.Accent}"` where `local` maps to the project's
 CLR namespace and `Accent` is a public string constant. A lookup such as
 `Background="{tx:Resource Accent}"` checks the winning entry's type when the
@@ -798,7 +798,7 @@ can declare `public const string EditorPadding = "EditorPadding"` on
 </Border>
 ~~~
 
-The development build checks that the compiler reference and the assembly
+Native checks that the compiler reference and the assembly
 supplied to the app agree on the constant. Using this thickness for
 `Border.CornerRadius` reports `TX0227`. When that agreement cannot be
 established, or the key comes from a static getter, WPF resolves it at runtime.
@@ -820,7 +820,9 @@ A compatible authored key and a verified key in a closer scope retain their
 usual checks.
 [Resource diagnostics](Diagnostics.md#tx0227)
 
-### Use resource keys from C# (unreleased)
+<a name="use-resource-keys-from-c-unreleased"></a>
+
+### Use resource keys from C#
 
 Give a Native dictionary a class name to expose its direct string keys as C# constants.
 
@@ -858,7 +860,7 @@ Set this project property to enable the Native build audit.
 the same merge. The warning gives both locations so you can check whether the
 override was intentional. WPF still gives priority to the primary dictionary
 and then the last matching merge. `TX0232` reports duplicate string keys in a
-single dictionary. In the development build, both checks recognize a key
+single dictionary. Both checks recognize a key
 such as `x:Key="{x:Static local:ThemeKeys.Accent}"` when `Accent` is a public
 string constant on a public type in the project.
 
@@ -980,12 +982,12 @@ editor-facing spelling, and `tx:FocusWhen` is a Native build alias.
 Native compares a direct typed parameter binding or a literal with the command's
 argument type. It supports CommunityToolkit generic relay interfaces, Prism's
 `DelegateCommand<T>`, and ReactiveUI's `ReactiveCommand<TParam, TResult>`.
-Development builds also check Prism 9's `AsyncDelegateCommand<T>`.
+Native also checks Prism 9's `AsyncDelegateCommand<T>`.
 The command and argument paths can both include indexers, such as
 `Drafts[0].RemoveCommand` and `RecentSelections[0]`. ReactiveUI uses
 `default(TParam)` for an explicit null argument.
 
-In the development version after 0.2.0, the command and its parameter can
+The command and its parameter can
 come from different sources. For example, the button below gets its command
 from a named checkout panel and passes the selected checkout from its own
 data context.
@@ -999,10 +1001,10 @@ data context.
 If the command expects a checkout and the parameter supplies its integer ID,
 Native reports `TX0225` on `CommandParameter`. The same check applies to a
 typed ancestor when the compiler can establish which members WPF will read.
-In the development build this also covers stock `KeyBinding` and `MouseBinding`.
+This also covers stock `KeyBinding` and `MouseBinding`.
 The [checkout shortcut example](../samples/EquipmentCheckout/Verification/CompiledCommandProbe.xaml)
 gets its F8 command from a named control and passes the current selection.
-The development build also checks inline expression parameters. The sample's
+Native also checks inline expression parameters. The sample's
 F6 shortcut passes an integer checkout ID. If `OpenCheckoutCommand` expects a
 checkout object, the build reports `TX0225` on the parameter.
 
@@ -1027,7 +1029,7 @@ With `sys` mapped to `clr-namespace:System;assembly=mscorlib`,
 `True` and `False` case-insensitively with surrounding whitespace.
 Bare attributes such as `CommandParameter="True"` pass a string.
 
-The development build checks stock `x:Static` values that name public constants
+Native checks stock `x:Static` values that name public constants
 and enum members. For example, a `const string` passed to an integer command
 reports `TX0225`. Both `CommandParameter="{x:Static local:CheckoutState.Returned}"`
 and `<x:Static Member="local:CheckoutState.Returned" />` in a `CommandParameter`
@@ -1051,7 +1053,7 @@ property as text. `HasError(Email)` shows the element while that property has
 an error. Add `Hidden=True` to keep the element's layout space when the
 property has no errors. Raise `ErrorsChanged(nameof(Email))` after changing
 that field's errors. A null or empty property name refreshes validation for
-all fields. In development builds this also works when `GetErrors` for one
+all fields. This also works when `GetErrors` for one
 field updates another field and raises the notification. Changing the view's
 data context switches both bindings to the new model.
 
@@ -1099,7 +1101,7 @@ an explicit `TargetNullValue` handles the null case. For example, a
 
 The compiler checks literal replacements when it can prove the target
 dependency-property type and the conversion uses a known primitive, a
-`Guid`, a `TimeSpan` (development build), or an enum without a custom converter.
+`Guid`, a `TimeSpan`, or an enum without a custom converter.
 For example, `FallbackValue=00:02:09` supplies 129 seconds to a `TimeSpan`
 target. An invalid interval reports an error at the binding. On `DateTime` and nullable
 `DateTime` targets it checks fully specified dates written as `yyyy-MM-dd`.
@@ -1108,7 +1110,7 @@ Other date spellings pass through to WPF, including yearless dates whose
 validity can change between build and use. WPF converts values at runtime and handles custom
 converters, dynamic targets, and dependency-property validation rules.
 
-In the development build, a literal `Thickness` replacement takes one, two, or four
+A literal `Thickness` replacement takes one, two, or four
 components. A `CornerRadius` takes one or four. Separate components with whitespace
 or commas and quote a list containing commas, for example `FallbackValue='1in,2px'`.
 Each corner radius must be a number. Thickness also accepts `Auto` and the length
@@ -1308,7 +1310,7 @@ target property's metadata. For example, a `TextBox.Text` binding can write to t
 
 For a built-in target with a known TwoWay default, a read-only data-context path reports
 [TX0215](Diagnostics.md#tx0215) at build time. Set `Mode=OneWay` when the control
-should display a get-only property. In the development build this check also
+should display a get-only property. This check also
 covers a checkable menu item. For example, `IsChecked="{tx:Bind ShowDetails}"`
 on a stock `MenuItem` needs a writable `ShowDetails` property so clicking the
 item can update the model. On a stock `Border`, the attached `Selector.IsSelected`

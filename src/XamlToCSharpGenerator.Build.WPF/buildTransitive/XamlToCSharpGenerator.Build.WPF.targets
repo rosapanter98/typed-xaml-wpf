@@ -2,7 +2,9 @@
   <PropertyGroup>
     <!-- The same targets are imported by repository samples. Only the NuGet
          import carries the Native tool payload alongside the targets. -->
-    <_TypedXamlPackagedWpf Condition="'$(UseWPF)' == 'true' and '$(MSBuildProjectExtension)' == '.csproj' and
+    <!-- Direct VB references also need validation unless the project explicitly opts out. -->
+    <_TypedXamlPackagedWpf Condition="'$(UseWPF)' == 'true' and
+        ('$(MSBuildProjectExtension)' == '.csproj' or '$(MSBuildProjectExtension)' == '.vbproj') and
         (Exists('$(MSBuildThisFileDirectory)native\net8.0\XamlToCSharpGenerator.Native.WPF.Compiler.dll') or
          Exists('$(MSBuildThisFileDirectory)..\buildTransitive\native\net8.0\XamlToCSharpGenerator.Native.WPF.Compiler.dll'))">true</_TypedXamlPackagedWpf>
     <TypedXamlBackend Condition="'$(TypedXamlBackend)' == '' and '$(_TypedXamlPackagedWpf)' == 'true'">Native</TypedXamlBackend>
@@ -90,8 +92,6 @@
   <PropertyGroup>
     <WpfXsgTargetLanguageNormalized Condition="'$(TypedXamlTargetLanguage)' == 'C#'">CSharp</WpfXsgTargetLanguageNormalized>
     <WpfXsgTargetLanguageNormalized Condition="'$(TypedXamlTargetLanguage)' == 'CSharp'">CSharp</WpfXsgTargetLanguageNormalized>
-    <WpfXsgTargetLanguageNormalized Condition="'$(TypedXamlTargetLanguage)' == 'VB'">VisualBasic</WpfXsgTargetLanguageNormalized>
-    <WpfXsgTargetLanguageNormalized Condition="'$(TypedXamlTargetLanguage)' == 'VisualBasic'">VisualBasic</WpfXsgTargetLanguageNormalized>
     <WpfXsgTargetLanguageNormalized Condition="'$(TypedXamlTargetLanguage)' == 'F#'">FSharp</WpfXsgTargetLanguageNormalized>
     <WpfXsgTargetLanguageNormalized Condition="'$(TypedXamlTargetLanguage)' == 'FSharp'">FSharp</WpfXsgTargetLanguageNormalized>
     <WpfXsgTargetLanguageNormalized Condition="'$(WpfXsgTargetLanguageNormalized)' == ''">CSharp</WpfXsgTargetLanguageNormalized>
@@ -99,10 +99,9 @@
     <!-- $(Language) is set by Microsoft.CSharp.targets which is imported via SDK.targets — after
          this file. Fall back to $(MSBuildProjectExtension) which is always available. -->
     <WpfXsgCSharpMode Condition="'$(WpfXsgTargetLanguageNormalized)' == 'CSharp' and ('$(Language)' == 'C#' or '$(MSBuildProjectExtension)' == '.csproj')">true</WpfXsgCSharpMode>
-    <WpfXsgVisualBasicMode Condition="'$(WpfXsgTargetLanguageNormalized)' == 'VisualBasic' and ('$(Language)' == 'VB' or '$(MSBuildProjectExtension)' == '.vbproj')">true</WpfXsgVisualBasicMode>
     <WpfXsgFSharpMode Condition="'$(WpfXsgTargetLanguageNormalized)' == 'FSharp' and ('$(Language)' == 'F#' or '$(MSBuildProjectExtension)' == '.fsproj')">true</WpfXsgFSharpMode>
 
-    <WpfXsgLanguageSupported Condition="'$(WpfXsgLanguageSupported)' == '' and ('$(WpfXsgCSharpMode)' == 'true' or '$(WpfXsgVisualBasicMode)' == 'true' or '$(WpfXsgFSharpMode)' == 'true')">true</WpfXsgLanguageSupported>
+    <WpfXsgLanguageSupported Condition="'$(WpfXsgLanguageSupported)' == '' and ('$(WpfXsgCSharpMode)' == 'true' or '$(WpfXsgFSharpMode)' == 'true')">true</WpfXsgLanguageSupported>
     <WpfXsgLanguageSupported Condition="'$(WpfXsgLanguageSupported)' == ''">false</WpfXsgLanguageSupported>
 
     <_TypedXamlSourceGenEnabled Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'SourceGen' and
@@ -117,16 +116,16 @@
     <TypedXamlGlobalXmlnsPrefixes
       Condition="'$(TypedXamlGlobalXmlnsPrefixes)' == '' and '$(RootNamespace)' != '' and '$(TypedXamlEnabled)' == 'true' and '$(WpfXsgLanguageSupported)' == 'true'"
       >local=clr-namespace:$(RootNamespace)</TypedXamlGlobalXmlnsPrefixes>
-
-    <!--
-      VB WPF templates commonly use unqualified x:Class values (for example "MainWindow").
-      Enable path/root-namespace class inference so AXSG can map those to
-      $(RootNamespace).<FileName> and bind the existing partial class.
-    -->
-    <TypedXamlInferClassFromPath
-      Condition="'$(TypedXamlInferClassFromPath)' == '' and '$(WpfXsgVisualBasicMode)' == 'true'"
-      >true</TypedXamlInferClassFromPath>
   </PropertyGroup>
+
+  <Target Name="_TypedXamlRejectVisualBasic"
+          BeforeTargets="PrepareForBuild;_WxsgPrepareXamlCSharp;_WxsgSelectNativeXaml"
+          Condition="'$(TypedXamlEnabled)' == 'true' and
+                     ('$(MSBuildProjectExtension)' == '.vbproj' or '$(Language)' == 'VB' or
+                      '$(TypedXamlTargetLanguage)' == 'VB' or '$(TypedXamlTargetLanguage)' == 'VisualBasic')">
+    <Error Code="TX0318"
+           Text="TypedXaml.Wpf no longer supports Visual Basic. For VB, pin TypedXaml.Wpf to 0.7.x or remove it to use stock WPF. In C# projects, remove TypedXamlTargetLanguage or set it to CSharp." />
+  </Target>
 
   <!-- Semicolons in the public alias list start comments in Roslyn's editorconfig reader. -->
   <Target Name="_TypedXamlPrepareXmlnsPrefixes" BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun"
@@ -304,66 +303,7 @@
     </ItemGroup>
   </Target>
 
-  <!-- VB does not normally load the C# Roslyn assembly our analyzer uses.
-       Register the selected compiler's copy with the analyzer loader only. -->
-  <Target Name="_TypedXamlRegisterVisualBasicAnalyzerDependency"
-          BeforeTargets="CoreCompile"
-          Condition="'$(_TypedXamlSourceGenEnabled)' == 'true' and '$(WpfXsgVisualBasicMode)' == 'true'">
-    <PropertyGroup>
-      <_TypedXamlVbCompilerDirectory>$(RoslynTargetsPath)</_TypedXamlVbCompilerDirectory>
-      <!-- SDK targets keep the compiler in bincore, including desktop MSBuild's binfx wrapper. -->
-      <_TypedXamlVbCoreTargetsDirectory Condition="'$(VisualBasicCoreTargetsPath)' != ''">$([System.IO.Path]::GetDirectoryName('$(VisualBasicCoreTargetsPath)'))</_TypedXamlVbCoreTargetsDirectory>
-      <_TypedXamlVbCompilerDirectory Condition="'$(VbcToolPath)' == '' and '$(_TypedXamlVbCoreTargetsDirectory)' != '' and
-          !Exists('$(_TypedXamlVbCompilerDirectory)/vbc.exe') and !Exists('$(_TypedXamlVbCompilerDirectory)/vbc.dll') and
-          Exists('$(_TypedXamlVbCoreTargetsDirectory)/bincore/vbc.dll')">$(_TypedXamlVbCoreTargetsDirectory)/bincore</_TypedXamlVbCompilerDirectory>
-      <_TypedXamlVbCompilerDirectory Condition="'$(VbcToolPath)' != ''">$(VbcToolPath)</_TypedXamlVbCompilerDirectory>
-      <_TypedXamlVbCSharpAssembly Condition="'$(_TypedXamlVbCompilerDirectory)' != ''">$([MSBuild]::NormalizePath('$(_TypedXamlVbCompilerDirectory)', 'Microsoft.CodeAnalysis.CSharp.dll'))</_TypedXamlVbCSharpAssembly>
-    </PropertyGroup>
-    <ItemGroup Condition="'$(_TypedXamlVbCSharpAssembly)' != '' and Exists('$(_TypedXamlVbCSharpAssembly)')">
-      <Analyzer Include="$(_TypedXamlVbCSharpAssembly)" Exclude="@(Analyzer)" />
-    </ItemGroup>
-  </Target>
-
-  <Target Name="_WxsgPrepareXamlVisualBasic"
-          BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun"
-      Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgVisualBasicMode)' == 'true'">
-    <ItemGroup>
-      <AdditionalFiles Include="@(Page)">
-        <SourceItemGroup>Page</SourceItemGroup>
-        <TargetPath>%(Page.RecursiveDir)%(Page.Filename)%(Page.Extension)</TargetPath>
-      </AdditionalFiles>
-
-      <AdditionalFiles Include="@(ApplicationDefinition)">
-        <SourceItemGroup>ApplicationDefinition</SourceItemGroup>
-        <TargetPath>%(ApplicationDefinition.RecursiveDir)%(ApplicationDefinition.Filename)%(ApplicationDefinition.Extension)</TargetPath>
-      </AdditionalFiles>
-    </ItemGroup>
-  </Target>
-
-  <!--
-    Inline MSBuild task: preprocesses each classless XAML file before it is embedded
-    as a raw resource.
-
-    Strip x:Shared attributes — valid only in compiled BAML; the raw-XAML parser
-    (used when WPF loads pack:// resources that are not BAML) rejects them with
-    "Shared attribute can be used only in compiled resource dictionaries."
-
-    Do not add assembly=$(AssemblyName) to bare same-assembly clr-namespace values.
-    WPF can instantiate internal same-assembly types from raw XAML only when the
-    namespace remains local; forcing an explicit assembly makes those types look
-    external and can fail with "Cannot create unknown type".
-
-    Same-assembly x:Static member tokens are different: WPF's raw StaticExtension
-    does not infer the current assembly from a bare clr-namespace prefix, so rewrite
-    only those tokens to a clr-namespace:...;assembly=... member reference while
-    leaving the xmlns declaration itself unchanged.
-
-    The Link metadata is set so MSBuild embeds the processed copy under the same
-    pack URI path as the original.
-  -->
-
-
-  <!-- Legacy VB/F# preprocessing only. The C# backend compiles its pending
+  <!-- Legacy F# preprocessing only. The C# backend compiles its pending
        classless BAML from the original Page. Only changed items need replacement
        here so WPF can keep its normal incremental paths for unchanged markup. -->
   <Target Name="_WxsgPreprocessClasslessXaml"

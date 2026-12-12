@@ -278,8 +278,19 @@ internal static class Program
         timings?.BeginPhase("read-analyzer-config");
         var optionsProvider = new ProjectAnalyzerConfigOptionsProvider(manifest);
         if (Report(optionsProvider.Diagnostics, manifestPath)) return false;
+        // Selected XAML is also an AdditionalFile for peer generators. Share the
+        // verified text within this preparation only, keeping each item's metadata.
+        var pageText = new Dictionary<(string Path, string SnapshotHash), string>();
+        AdditionalText ReadAdditionalFile(ManifestItem item)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var text = item.ReadInputText();
+            if (item.SnapshotHash.Length != 0) pageText.Add((item.Path, item.SnapshotHash), text);
+            return new ProjectAdditionalText(item.Path, text);
+        }
+
         var additionalFiles = manifest.AdditionalFiles.DistinctBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
-            .Select(item => (AdditionalText)new ProjectAdditionalText(item)).ToImmutableArray();
+            .Select(ReadAdditionalFile).ToImmutableArray();
         timings?.BeginPhase("parse-csharp");
         var sourceItems = new Dictionary<string, ManifestItem>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in manifest.Sources) sourceItems.TryAdd(item.Path, item);
@@ -300,27 +311,26 @@ internal static class Program
         timings?.BeginPhase("parse-xaml-and-augment-compilation");
         // The context and selected items can carry different metadata for the same file.
         // Parse each item in its own role against the same snapshot of the authored text.
-        var pageText = new Dictionary<string, string>(StringComparer.Ordinal);
-        var pageHashes = new Dictionary<string, string>(StringComparer.Ordinal);
+        var replayHashes = new Dictionary<string, string>(StringComparer.Ordinal);
         XamlFileInput ReadPage(ManifestItem page, bool selected)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!pageText.TryGetValue(page.Path, out var text))
+            var key = (page.Path, page.SnapshotHash);
+            if (!pageText.TryGetValue(key, out var text))
             {
                 if (selected && manifest.Pages.Length > 1 && page.SnapshotHash.Length == 0)
                 {
                     // Standalone replay has no MSBuild snapshot. Hash the same bytes we parse.
                     var bytes = NativeInputFile.ReadAllBytes(page.Path);
-                    pageHashes.Add(page.Path, Convert.ToHexString(SHA256.HashData(bytes)));
+                    replayHashes.Add(page.Path, Convert.ToHexString(SHA256.HashData(bytes)));
                     using var reader = new StreamReader(new MemoryStream(bytes, writable: false), Encoding.UTF8);
                     text = reader.ReadToEnd();
                 }
                 else
                 {
                     text = page.ReadInputText();
-                    if (selected) pageHashes.Add(page.Path, page.SnapshotHash);
                 }
-                if (selected) pageText.Add(page.Path, text);
+                if (selected) pageText.Add(key, text);
             }
             return new XamlFileInput(page.Path, page.Get("TargetPath"), page.Get("SourceItemGroup"), text);
         }
@@ -651,7 +661,7 @@ internal static class Program
             output.Add(entry);
             if (bindingContext is not null)
             {
-                entry.SetAttributeValue("InputHash", pageHashes[page.Path]);
+                entry.SetAttributeValue("InputHash", page.SnapshotHash.Length == 0 ? replayHashes[page.Path] : page.SnapshotHash);
                 entry.SetAttributeValue("BindingSupport", result.BindingSupport);
             }
             if (result.GeneratedSource.Length == 0) continue;

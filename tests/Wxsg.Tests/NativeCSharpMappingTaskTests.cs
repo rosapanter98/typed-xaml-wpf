@@ -8,6 +8,41 @@ namespace Wxsg.Tests;
 
 public sealed class NativeCSharpMappingTaskTests
 {
+    [Fact]
+    public async Task StockFileWithoutHookupsReportsSelectedCompilerWithoutReadingItsPayload()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml line mapping ");
+        try
+        {
+            var assembly = Path.Combine(AppContext.BaseDirectory, "XamlToCSharpGenerator.Build.Tasks.dll");
+            var project = Path.Combine(directory.FullName, "Map.proj");
+            var generated = Path.Combine(directory.FullName, "Loan editor.g.cs");
+            var compiler = Path.Combine(directory.FullName, "compiler.dll");
+            File.WriteAllText(generated, "partial class Editor { }");
+            new XElement("Project",
+                new XElement("UsingTask", new XAttribute("TaskName", "WxsgMapNativeCSharp"), new XAttribute("AssemblyFile", assembly)),
+                new XElement("Target", new XAttribute("Name", "Map"),
+                    new XElement("WxsgMapNativeCSharp", new XAttribute("GeneratedCodeFiles", generated),
+                        new XAttribute("ProjectDirectory", directory.FullName), new XAttribute("IntermediateDirectory", "obj"),
+                        new XAttribute("CompilerAssembly", compiler),
+                        new XElement("Output", new XAttribute("TaskParameter", "ResolvedCompilerAssembly"), new XAttribute("PropertyName", "Compiler")),
+                        new XElement("Output", new XAttribute("TaskParameter", "MappingSkipped"), new XAttribute("PropertyName", "Skipped")),
+                        new XElement("Output", new XAttribute("TaskParameter", "HelperInvoked"), new XAttribute("PropertyName", "Called"))),
+                    new XElement("Message", new XAttribute("Importance", "high"),
+                        new XAttribute("Text", "Skipped=$(Skipped), helper=$(Called), compiler=$(Compiler)")))).Save(project);
+
+            using var lockedPayload = File.Open(compiler, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            var result = await BuildTaskTestHost.Run(project, "Map");
+            Assert.True(result.ExitCode == 0, result.Text);
+            Assert.Contains($"Skipped=True, helper=False, compiler={compiler}", result.Text, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("partial class Editor { }", File.ReadAllText(generated));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

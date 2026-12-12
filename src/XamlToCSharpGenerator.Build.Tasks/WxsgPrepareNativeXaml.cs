@@ -126,9 +126,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 {
                     ReplayWarnings(publication!.Document);
                     if (Log.HasLoggedErrors) return false;
-                    ReadOutputs(publication.Document, store.ContentRoot);
-                    ContextSources = new ITaskItem[] { new TaskItem(publication.ContextPath) };
-                    WrittenFiles = publication.Files.Select(path => (ITaskItem)new TaskItem(path)).ToArray();
+                    SetOutputs(publication);
                 }
             }
             if (!PreparationSkipped)
@@ -152,10 +150,11 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     RecordWarnings(candidate, warnings);
                     candidate.DocumentElement!.SetAttribute("SharedInputs", sharedInputs);
                 }
-                // Reused entries point to immutable objects and are validated with the full publication below.
+                // Reject incomplete candidates before installing any immutable files. Build
+                // MSBuild items only from the final publication, never from private staging.
+                ValidateSelection(candidate);
                 var reused = candidate.SelectNodes("/NativeOutputs/Reuse")!;
-                if (reused.Count == 0) ReadOutputs(candidate, candidateRoot);
-                else
+                if (reused.Count != 0)
                 {
                     foreach (XmlElement marker in reused)
                         if (!snapshotHashes.TryGetValue(marker.GetAttribute("OriginalPath"), out var digest) ||
@@ -164,20 +163,16 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     Log.LogMessage(MessageImportance.Low, "Typed XAML reused {0} of {1} prepared pages.", reused.Count, Pages.Length);
                 }
                 using var mutation = store.AcquireMutation(ThrowIfCancelled);
-                publication = store.Prepare(manifest, signature, candidate, candidateRoot, staging, publication);
-                ReadOutputs(publication.Document, store.ContentRoot);
-                ContextSources = new ITaskItem[] { new TaskItem(publication.ContextPath) };
-                WrittenFiles = publication.Files.Select(path => (ITaskItem)new TaskItem(path)).ToArray();
-                var current = store.ReadCurrent();
+                var prepared = store.Prepare(manifest, signature, candidate, candidateRoot, staging, publication);
+                SetOutputs(prepared);
                 lock (gate)
                 {
                     if (cancelled) return false;
-                    if (current is not null && current.Document.OuterXml == publication.Document.OuterXml)
-                        publication = current;
-                    else
-                        store.Commit(publication);
+                    // The build holds the exclusive intermediate lease. A matching record
+                    // already returned above, and Prepare verified every new or reused file.
+                    // Only the standalone CLI allows overlapping publishers.
+                    store.Commit(prepared);
                 }
-                WrittenFiles = publication.Files.Select(path => (ITaskItem)new TaskItem(path)).ToArray();
             }
             Log.LogMessage(MessageImportance.Low, PreparationSkipped
                 ? "WXSG native preparation is unchanged; reused {0} prepared pages."
@@ -400,25 +395,25 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         var selected = new HashSet<string>(Pages.Select(page => FullPath(page.ItemSpec)), StringComparer.OrdinalIgnoreCase);
         var pageInputs = new StringBuilder();
         var commonInputs = new StringBuilder(manifest.OuterXml).Append('\n').Append(launch.Identity);
-        foreach (var path in paths)
+        // Workers only read the captured metadata and existing snapshots. Fold the
+        // results in the original sorted order after all parallel reads have joined.
+        (string Path, string Metadata, string? Digest) ReadSignature(string path)
         {
             ThrowIfCancelled();
+            var metadata = FileSignature(path);
+            if (!contentPaths.Contains(path) || metadata == NativeInputFile.MissingSnapshot)
+                return (path, metadata, null);
+            if (snapshotHashes.TryGetValue(path, out var cached)) return (path, metadata, cached);
+            using var stream = NativeInputFile.OpenRead(path);
+            return (path, metadata, NativeFileBatch.Hash(stream));
+        }
+
+        foreach (var (path, metadata, digest) in NativeFileBatch.Read(paths.ToArray(), ReadSignature))
+        {
             var text = selected.Contains(path) ? pageInputs : commonInputs;
-            var metadataSignature = FileSignature(path);
-            text.Append('\n').Append(path).Append('|').Append(metadataSignature);
-            if (!contentPaths.Contains(path)) continue;
-            if (metadataSignature == NativeInputFile.MissingSnapshot)
-            {
-                if (snapshotPaths.Contains(path)) snapshotHashes[path] = NativeInputFile.MissingSnapshot;
-                continue;
-            }
-            if (!snapshotHashes.TryGetValue(path, out var digest))
-            {
-                using var stream = NativeInputFile.OpenRead(path);
-                digest = BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", string.Empty);
-                if (snapshotPaths.Contains(path)) snapshotHashes.Add(path, digest);
-            }
-            text.Append('|').Append(digest);
+            text.Append('\n').Append(path).Append('|').Append(metadata);
+            if (snapshotPaths.Contains(path)) snapshotHashes[path] = digest ?? NativeInputFile.MissingSnapshot;
+            if (digest != null) text.Append('|').Append(digest);
         }
         sharedInputs = HashText(hash, commonInputs.ToString());
         return HashText(hash, sharedInputs + pageInputs);
@@ -434,45 +429,42 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture) : NativeInputFile.MissingSnapshot;
     }
 
-    private void ReadOutputs(XmlDocument xml, string nativeRoot)
+    private void ValidateSelection(XmlDocument candidate)
     {
-        if (xml.DocumentElement?.Name != "NativeOutputs") throw new InvalidOperationException("Invalid native output manifest.");
+        var remaining = new HashSet<string>(Pages.Select(page => FullPath(page.ItemSpec)), StringComparer.OrdinalIgnoreCase);
+        foreach (XmlElement entry in candidate.SelectNodes("/NativeOutputs/Page | /NativeOutputs/Reuse")!)
+            if (!remaining.Remove(FullPath(entry.GetAttribute("OriginalPath"))))
+                throw new InvalidOperationException("Native output does not match a selected original Page.");
+        if (remaining.Count != 0) throw new InvalidOperationException("Native output omitted a selected Page.");
+    }
+
+    // ReadCurrentForOwner and Prepare both verify the complete file set, confined paths,
+    // sizes, timestamps and hashes. Do not re-open or re-stat the same paths per item.
+    private void SetOutputs(NativePublication publication)
+    {
+        var xml = publication.Document;
         var originals = Pages.ToDictionary(item => FullPath(item.ItemSpec), StringComparer.OrdinalIgnoreCase);
-        var pages = new List<ITaskItem>();
-        var sources = new List<ITaskItem>();
-        var files = new List<ITaskItem>();
+        var pages = new List<ITaskItem>(Pages.Length);
         foreach (XmlElement entry in xml.SelectNodes("/NativeOutputs/Page")!)
         {
             var original = FullPath(entry.GetAttribute("OriginalPath"));
             if (!originals.TryGetValue(original, out var input))
                 throw new InvalidOperationException("Native output does not match a selected original Page.");
-            var item = new TaskItem(CheckedOutput(entry.GetAttribute("Path"), nativeRoot));
+            originals.Remove(original);
+            var item = new TaskItem(entry.GetAttribute("Path"));
             input.CopyMetadataTo(item);
             item.SetMetadata("WxsgOriginalPath", original);
             item.SetMetadata("TargetPath", input.GetMetadata("WxsgOriginalTargetPath"));
             item.SetMetadata("Link", input.GetMetadata("WxsgPhysicalTargetPath"));
             item.SetMetadata("SourceItemGroup", input.GetMetadata("SourceItemGroup"));
             pages.Add(item);
-            if (!originals.Remove(original)) throw new InvalidOperationException("Duplicate native output.");
         }
         if (originals.Count != 0) throw new InvalidOperationException("Native output omitted a selected Page.");
-        foreach (XmlElement entry in xml.SelectNodes("/NativeOutputs/Source")!)
-            sources.Add(new TaskItem(CheckedOutput(entry.GetAttribute("Path"), nativeRoot)));
-        foreach (XmlElement entry in xml.SelectNodes("/NativeOutputs/File")!)
-            files.Add(new TaskItem(CheckedOutput(entry.GetAttribute("Path"), nativeRoot)));
         PreparedPages = pages.ToArray();
-        GeneratedSources = sources.ToArray();
-        WrittenFiles = files.Concat(pages).Concat(sources).GroupBy(item => item.ItemSpec, StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.First()).ToArray();
-    }
-
-    private static string CheckedOutput(string path, string nativeRoot)
-    {
-        var full = Path.GetFullPath(path);
-        var root = Path.GetFullPath(nativeRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !File.Exists(full))
-            throw new InvalidOperationException("Native output is missing or outside the intermediate native directory.");
-        return full;
+        GeneratedSources = xml.SelectNodes("/NativeOutputs/Source")!.Cast<XmlElement>()
+            .Select(entry => (ITaskItem)new TaskItem(entry.GetAttribute("Path"))).ToArray();
+        ContextSources = new ITaskItem[] { new TaskItem(publication.ContextPath) };
+        WrittenFiles = publication.Files.Select(path => (ITaskItem)new TaskItem(path)).ToArray();
     }
 
     private bool RunCompiler(NativeCompilerLaunch launch, string inputsPath, string candidateDirectory,

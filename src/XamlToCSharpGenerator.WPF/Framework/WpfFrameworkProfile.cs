@@ -220,10 +220,8 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
 
     private static bool IsXmlnsPrefixAttribute(AttributeData attribute)
     {
-        return string.Equals(
-            attribute.AttributeClass?.ToDisplayString(),
-            WpfXmlnsPrefixAttributeMetadataName,
-            StringComparison.Ordinal);
+        return attribute.AttributeClass is { Name: "XmlnsPrefixAttribute" } type &&
+            string.Equals(type.ToDisplayString(), WpfXmlnsPrefixAttributeMetadataName, StringComparison.Ordinal);
     }
 
     private static IEnumerable<IAssemblySymbol> EnumerateAssemblies(Compilation compilation)

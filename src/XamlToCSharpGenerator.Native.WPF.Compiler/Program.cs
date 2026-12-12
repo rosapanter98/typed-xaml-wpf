@@ -217,6 +217,51 @@ internal static class Program
         }
     }
 
+    private static int PageWorkerLimit(int pageCount)
+    {
+        // Leave capacity for other projects and inner builds.
+        var processors = Environment.ProcessorCount;
+        return pageCount >= 256 && processors >= 16 ? 8 : Math.Min(4, processors);
+    }
+
+    private static ImmutableArray<XamlDocumentModel> ParseContext(XamlFileInput[] inputs,
+        SimpleXamlDocumentParser parser, CancellationToken cancellationToken)
+    {
+        // Only parse captured text in parallel. Replay results and failures in manifest order
+        // so augmentation and peer-generated namespace retries see the same documents.
+        var maxWorkers = PageWorkerLimit(inputs.Length);
+        var results = maxWorkers > 1 && inputs.Length >= 3
+            ? new (XamlDocumentModel? Document, ExceptionDispatchInfo? Error)[inputs.Length]
+            : null;
+        if (results is not null)
+        {
+            Parallel.For(0, inputs.Length, new ParallelOptions
+            {
+                CancellationToken = cancellationToken,
+                MaxDegreeOfParallelism = maxWorkers
+            }, index =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try { results[index].Document = parser.Parse(inputs[index]).Document; }
+                catch (Exception exception)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    results[index].Error = ExceptionDispatchInfo.Capture(exception);
+                }
+            });
+        }
+
+        var parsed = ImmutableArray.CreateBuilder<XamlDocumentModel>(inputs.Length);
+        for (var index = 0; index < inputs.Length; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (results is not null) results[index].Error?.Throw();
+            var document = results is null ? parser.Parse(inputs[index]).Document : results[index].Document;
+            if (document is not null) parsed.Add(document);
+        }
+        return parsed.ToImmutable();
+    }
+
     private static bool Prepare(CompilationManifest manifest, string manifestPath, CancellationToken cancellationToken,
         NativePreparationTimings? timings, string candidateOutputDirectory, bool useBatchedValidation)
     {
@@ -291,17 +336,7 @@ internal static class Program
         var contextInputs = manifest.ContextPages.Concat(manifest.Pages)
             .DistinctBy(page => page.Path, StringComparer.OrdinalIgnoreCase)
             .Select(page => ReadPage(page, selected: false)).ToArray();
-        ImmutableArray<XamlDocumentModel> ParseContext()
-        {
-            var parsed = ImmutableArray.CreateBuilder<XamlDocumentModel>();
-            foreach (var input in contextInputs)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (parser.Parse(input).Document is { } document) parsed.Add(document);
-            }
-            return parsed.ToImmutable();
-        }
-        var documents = ParseContext();
+        var documents = ParseContext(contextInputs, parser, cancellationToken);
         compilation = profile.PrepareCompilation(compilation, documents, cancellationToken);
 
         timings?.BeginPhase("discover-peer-generators");
@@ -367,7 +402,7 @@ internal static class Program
                 parserSettings = finalSettings;
                 parser = new SimpleXamlDocumentParser(finalSettings.GlobalXmlnsPrefixes, finalSettings.AllowImplicitDefaultXmlns,
                     finalSettings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
-                documents = ParseContext();
+                documents = ParseContext(contextInputs, parser, cancellationToken);
                 var updatedKeys = ReadSelectedKeys();
                 // A peer may supply the XML prefix that makes a dictionary readable.
                 // Replay only if that changed the C# declarations seen by the peers.
@@ -458,11 +493,7 @@ internal static class Program
             inputs = inputs.Where(input => !reused.ContainsKey(input.Page.Path)).ToArray();
         }
 
-        var processors = Environment.ProcessorCount;
-        // Leave capacity for other projects and inner builds.
-        var maxWorkers = inputs.Length >= 256 && processors >= 16
-            ? 8
-            : Math.Min(4, processors);
+        var maxWorkers = PageWorkerLimit(inputs.Length);
         var preparedPages = maxWorkers > 1 && inputs.Length >= 3
             ? new (WpfNativeBindingCompilation? Result, bool NamespaceOnly, ExceptionDispatchInfo? Error)[inputs.Length]
             : null;

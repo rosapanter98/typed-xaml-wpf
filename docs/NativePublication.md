@@ -74,6 +74,12 @@ The build task takes the reusable files from the last verified record. It
 checks their hashes again before committing the new publication. A diagnostic
 build log reports how many pages were reused.
 
+For large projects the build task checks up to four files at once. It combines
+input hashes in the same order on every build. It also checks the contents of
+each generated file before reuse, even when the length and timestamp match.
+The compiler parses captured XAML text in parallel and processes the results
+in project order. WPF still decides which pages need its own markup passes.
+
 ### Inspect the output of a normal build
 
 Use this command in a project that references the development package.

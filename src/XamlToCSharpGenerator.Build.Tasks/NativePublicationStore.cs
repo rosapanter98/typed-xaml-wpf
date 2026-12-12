@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Runtime.ExceptionServices;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -281,10 +283,22 @@ internal sealed class NativePublicationStore
         foreach (XmlNode file in root.SelectNodes("File")!.Cast<XmlNode>().ToArray()) root.RemoveChild(file);
         var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var dependencies = new Dictionary<string, (string Kind, string ExpectedDigest)>(StringComparer.OrdinalIgnoreCase);
-        var generated = root.SelectNodes("Page | Source")!.Cast<XmlElement>().ToArray();
-        foreach (var entry in generated)
+        var generated = root.SelectNodes("Page | Source")!.Cast<XmlElement>()
+            .Select(entry => (Entry: entry, Source: Confined(candidateRoot, entry.GetAttribute("Path")))).ToArray();
+        // Check the entire staging inventory before installing even the first object.
+        // A failed first build otherwise leaves partial content without an ownership record.
+        var declared = new HashSet<string>(candidate.SelectNodes("/NativeOutputs/File")!.Cast<XmlElement>()
+            .Select(file => Confined(candidateRoot, file.GetAttribute("Path"))), StringComparer.OrdinalIgnoreCase);
+        var expected = new HashSet<string>(generated.Select(item => item.Source), StringComparer.OrdinalIgnoreCase);
+        if (declared.Count != 0) expected.Add(Path.Combine(Path.GetFullPath(candidateRoot), "outputs.xml"));
+        if (!declared.SetEquals(expected))
+            throw new InvalidDataException("Native candidate File entries do not match its generated outputs.");
+        foreach (var path in declared)
+            if (!File.Exists(path))
+                throw new InvalidDataException("Missing Native candidate output: " + path);
+
+        foreach (var (entry, source) in generated)
         {
-            var source = Confined(candidateRoot, entry.GetAttribute("Path"));
             if (!installed.TryGetValue(source, out var destination))
             {
                 var relative = Relative(candidateRoot, source);
@@ -296,13 +310,6 @@ internal sealed class NativePublicationStore
             }
             entry.SetAttribute("Path", destination);
         }
-
-        var declared = new HashSet<string>(candidate.SelectNodes("/NativeOutputs/File")!.Cast<XmlElement>()
-            .Select(file => Confined(candidateRoot, file.GetAttribute("Path"))), StringComparer.OrdinalIgnoreCase);
-        var expected = new HashSet<string>(installed.Keys, StringComparer.OrdinalIgnoreCase);
-        if (declared.Count != 0) expected.Add(Path.Combine(Path.GetFullPath(candidateRoot), "outputs.xml"));
-        if (!declared.SetEquals(expected))
-            throw new InvalidDataException("Native candidate File entries do not match its generated outputs.");
 
         if (root.SelectSingleNode("Reuse") is not null)
             RestorePages(root, previous ?? throw new InvalidDataException("No previous Native publication."), dependencies);
@@ -338,8 +345,9 @@ internal sealed class NativePublicationStore
         var payload = output.OuterXml;
         var pendingPath = Path.Combine(Confined(StagingRoot, stagingDirectory), "publication.pending");
         WriteNew(pendingPath, Utf8.GetBytes(payload + Marker + HashBytes(Utf8.GetBytes(payload)) + " -->\n"));
-        var prepared = new NativePublication(recordPath, output, pendingPath);
-        if (!ValidateDependencies(prepared)) throw new InvalidDataException("Native publication dependencies changed during preparation.");
+        var prepared = ReadInventory(recordPath, output, pendingPath, ContentRoot);
+        if (prepared is null || !ValidateDependencies(prepared))
+            throw new InvalidDataException("Native publication dependencies changed during preparation.");
         checkpoint?.Invoke("before-commit");
         return prepared;
     }
@@ -428,76 +436,102 @@ internal sealed class NativePublicationStore
         var root = document.DocumentElement;
         if (root?.Name != "NativeOutputs" || root.NamespaceURI.Length != 0 || root.GetAttribute("SchemaVersion") != "2" ||
             root.GetAttribute("InputSignature").Length != 64 || !root.GetAttribute("InputSignature").All(Uri.IsHexDigit)) return null;
-        var publication = new NativePublication(path, document, null);
         try
         {
             var contentRoot = allowRelocated && IsAbsolute(root.GetAttribute("IntermediateDirectory"))
                 ? new NativePublicationStore(root.GetAttribute("IntermediateDirectory")).ContentRoot
                 : ContentRoot;
-            return ValidateDependencies(publication, checkFiles: false, contentRoot) ? publication : null;
+            return ReadInventory(path, document, null, contentRoot);
         }
         catch (ArgumentException) { return null; }
         catch (InvalidDataException) { return null; }
     }
 
-    private bool ValidateDependencies(NativePublication publication, bool checkFiles = true, string? contentRoot = null)
+    // Clean needs the validated inventory even when a previous pass already retired
+    // some of its files. A build must additionally verify the bytes before reuse.
+    private static NativePublication? ReadInventory(string recordPath, XmlDocument document, string? pendingPath, string contentRoot)
     {
-        contentRoot ??= ContentRoot;
-        var root = publication.Document.DocumentElement!;
+        var root = document.DocumentElement!;
         if (!IsAbsolute(root.GetAttribute("IntermediateDirectory")) || !IsAbsolute(root.GetAttribute("ProjectDirectory")) ||
-            string.IsNullOrWhiteSpace(root.GetAttribute("ProjectName")) || string.IsNullOrWhiteSpace(root.GetAttribute("AssemblyName"))) return false;
+            string.IsNullOrWhiteSpace(root.GetAttribute("ProjectName")) || string.IsNullOrWhiteSpace(root.GetAttribute("AssemblyName"))) return null;
         foreach (var entry in root.ChildNodes.OfType<XmlElement>())
         {
-            if (entry.NamespaceURI.Length != 0 || entry.Name is not ("Page" or "Source" or "File" or "Warning")) return false;
+            if (entry.NamespaceURI.Length != 0 || entry.Name is not ("Page" or "Source" or "File" or "Warning")) return null;
             if (entry.Name == "Warning" && (string.IsNullOrWhiteSpace(entry.GetAttribute("Code")) ||
                 !int.TryParse(entry.GetAttribute("Line"), NumberStyles.None, CultureInfo.InvariantCulture, out _) ||
                 !int.TryParse(entry.GetAttribute("Column"), NumberStyles.None, CultureInfo.InvariantCulture, out _) ||
-                entry.ChildNodes.OfType<XmlElement>().Any())) return false;
+                entry.ChildNodes.OfType<XmlElement>().Any())) return null;
         }
-        var files = root.SelectNodes("File")!.Cast<XmlElement>().ToArray();
+        var files = root.SelectNodes("File")!;
+        var dependencies = new List<NativeDependency>(files.Count);
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in files)
+        foreach (XmlElement file in files)
         {
             var path = Confined(contentRoot, file.GetAttribute("Path"));
-            if (!paths.Add(path)) return false;
+            if (!paths.Add(path)) return null;
             if (!long.TryParse(file.GetAttribute("Length"), NumberStyles.None, CultureInfo.InvariantCulture, out var length) || length < 0 ||
                 !long.TryParse(file.GetAttribute("UtcTicks"), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) || ticks > DateTime.MaxValue.Ticks ||
-                file.GetAttribute("SHA256").Length != 64 || !file.GetAttribute("SHA256").All(Uri.IsHexDigit)) return false;
-            if (!checkFiles) continue;
-            try
-            {
-                CheckPrivateReparsePoints(path);
-                using var stream = File.OpenRead(path);
-                using var hash = SHA256.Create();
-                var digest = BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", string.Empty);
-                if (file.GetAttribute("Length") != stream.Length.ToString(CultureInfo.InvariantCulture) ||
-                    file.GetAttribute("UtcTicks") != File.GetLastWriteTimeUtc(path).Ticks.ToString(CultureInfo.InvariantCulture) ||
-                    file.GetAttribute("SHA256") != digest) return false;
-            }
-            catch (FileNotFoundException) { return false; }
-            catch (DirectoryNotFoundException) { return false; }
+                file.GetAttribute("SHA256").Length != 64 || !file.GetAttribute("SHA256").All(Uri.IsHexDigit)) return null;
+            dependencies.Add(new NativeDependency(path, length, ticks, file.GetAttribute("SHA256")));
         }
-        var context = Confined(contentRoot, publication.ContextPath);
-        var inputs = Confined(contentRoot, publication.InputsPath);
+        var context = Confined(contentRoot, root.GetAttribute("ContextSourcePath"));
+        var inputs = Confined(contentRoot, root.GetAttribute("ContextManifestPath"));
         if (!paths.Contains(context) || !paths.Contains(inputs) ||
             !string.Equals(Path.GetDirectoryName(context), Path.GetDirectoryName(inputs), StringComparison.OrdinalIgnoreCase) ||
-            Path.GetFileName(context) != NativePublicationStore.SourceFileName || Path.GetFileName(inputs) != NativePublicationStore.ManifestFileName) return false;
+            Path.GetFileName(context) != NativePublicationStore.SourceFileName || Path.GetFileName(inputs) != NativePublicationStore.ManifestFileName) return null;
         var references = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { context, inputs };
         foreach (XmlElement entry in root.SelectNodes("Page | Source")!)
-            if (!references.Add(Confined(contentRoot, entry.GetAttribute("Path")))) return false;
-        if (!references.SetEquals(paths)) return false;
-        if (!checkFiles) return true;
+            if (!references.Add(Confined(contentRoot, entry.GetAttribute("Path")))) return null;
+        if (!references.SetEquals(paths)) return null;
+        return new NativePublication(recordPath, document, pendingPath, dependencies);
+    }
+
+    private bool ValidateDependencies(NativePublication publication)
+    {
+        var root = publication.Document.DocumentElement!;
+        var inputs = Path.GetFullPath(publication.InputsPath);
+        var context = Path.GetFullPath(publication.ContextPath);
         try
         {
-            var inputsDocument = LoadXmlText(File.ReadAllText(inputs, Utf8));
-            var input = inputsDocument.DocumentElement;
+            XmlDocument? inputsDocument = null;
+            bool ValidateFile(NativeDependency file)
+            {
+                CheckPrivateReparsePoints(file.Path);
+                if (string.Equals(file.Path, inputs, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Reject a damaged or oversized manifest before allocating its buffer.
+                    if (file.Length > int.MaxValue || new FileInfo(file.Path).Length != file.Length) return false;
+                    // Parse exactly the bytes that matched the published hash.
+                    var bytes = File.ReadAllBytes(file.Path);
+                    if (file.Length != bytes.Length || file.Digest != HashBytes(bytes) ||
+                        file.UtcTicks != File.GetLastWriteTimeUtc(file.Path).Ticks) return false;
+                    using var reader = new StreamReader(new MemoryStream(bytes, writable: false), Utf8);
+                    // ReadInventory ensures exactly one dependency has the manifest path.
+                    inputsDocument = LoadXmlText(reader.ReadToEnd());
+                    return true;
+                }
+                using var stream = File.OpenRead(file.Path);
+                if (stream.Length != file.Length) return false;
+                var digest = NativeFileBatch.Hash(stream);
+#if NET8_0_OR_GREATER
+                var ticks = File.GetLastWriteTimeUtc(stream.SafeFileHandle).Ticks;
+#else
+                var ticks = File.GetLastWriteTimeUtc(file.Path).Ticks;
+#endif
+                if (file.UtcTicks != ticks || file.Digest != digest) return false;
+                return !string.Equals(file.Path, context, StringComparison.OrdinalIgnoreCase) ||
+                    digest == HashBytes(Utf8.GetBytes(SourceContent));
+            }
+
+            if (!NativeFileBatch.Read(publication.Dependencies, ValidateFile).All(valid => valid)) return false;
+            var input = inputsDocument?.DocumentElement;
             if (input?.Name != "NativeCompilation" || input.NamespaceURI.Length != 0 ||
                 input.GetAttribute("PublicationSchemaVersion") != "2" || !SamePath(input.GetAttribute("ContextSourcePath"), context)) return false;
             foreach (var attribute in new[] { "ProjectDirectory", "IntermediateDirectory" })
                 if (!SamePath(input.GetAttribute(attribute), root.GetAttribute(attribute))) return false;
             foreach (var attribute in new[] { "ProjectName", "AssemblyName" })
                 if (input.GetAttribute(attribute) != root.GetAttribute(attribute)) return false;
-            return HashFile(context) == HashBytes(Utf8.GetBytes(SourceContent));
+            return true;
         }
         catch (XmlException) { return false; }
         catch (FileNotFoundException) { return false; }
@@ -651,13 +685,64 @@ internal sealed class NativeBuildLeaseContentionException : IOException
         : base(NativePublicationStore.BuildLeaseContentionMessage + " " + intermediate, error) { }
 }
 
+// The compiler, build task, migration tool and recovery harness share this file.
+// Bound concurrent disk access per project and preserve the first failure in input order.
+internal static class NativeFileBatch
+{
+    internal static IEnumerable<TResult> Read<T, TResult>(IReadOnlyList<T> items, Func<T, TResult> read)
+    {
+        if (items.Count < 128 || Environment.ProcessorCount < 2)
+        {
+            foreach (var item in items) yield return read(item);
+            yield break;
+        }
+
+        var results = new (TResult Value, ExceptionDispatchInfo? Error)[items.Count];
+        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, Environment.ProcessorCount) };
+        Parallel.For(0, items.Count, options, (index, loop) =>
+        {
+            try { results[index].Value = read(items[index]); }
+            catch (Exception error)
+            {
+                results[index].Error = ExceptionDispatchInfo.Capture(error);
+                loop.Break();
+            }
+        });
+        foreach (var result in results)
+        {
+            result.Error?.Throw();
+            yield return result.Value;
+        }
+    }
+
+    internal static string Hash(Stream stream)
+    {
+#if NET8_0_OR_GREATER
+        return Convert.ToHexString(SHA256.HashData(stream));
+#else
+        using var hash = SHA256.Create();
+        return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", string.Empty);
+#endif
+    }
+}
+
+internal readonly struct NativeDependency(string path, long length, long utcTicks, string digest)
+{
+    internal string Path { get; } = path;
+    internal long Length { get; } = length;
+    internal long UtcTicks { get; } = utcTicks;
+    internal string Digest { get; } = digest;
+}
+
 internal sealed class NativePublication
 {
-    internal NativePublication(string recordPath, XmlDocument document, string? pendingPath)
+    internal NativePublication(string recordPath, XmlDocument document, string? pendingPath,
+        IReadOnlyList<NativeDependency> dependencies)
     {
         RecordPath = recordPath;
         Document = document;
         PendingPath = pendingPath;
+        Dependencies = dependencies;
     }
 
     internal string RecordPath { get; }
@@ -666,6 +751,6 @@ internal sealed class NativePublication
     internal string InputSignature => Document.DocumentElement!.GetAttribute("InputSignature");
     internal string ContextPath => Document.DocumentElement!.GetAttribute("ContextSourcePath");
     internal string InputsPath => Document.DocumentElement!.GetAttribute("ContextManifestPath");
-    internal IEnumerable<string> Files => Document.SelectNodes("/NativeOutputs/File")!.Cast<XmlElement>()
-        .Select(file => file.GetAttribute("Path")).Append(RecordPath);
+    internal IReadOnlyList<NativeDependency> Dependencies { get; }
+    internal IEnumerable<string> Files => Dependencies.Select(file => file.Path).Append(RecordPath);
 }

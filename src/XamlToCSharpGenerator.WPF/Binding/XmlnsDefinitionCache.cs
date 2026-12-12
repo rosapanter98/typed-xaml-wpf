@@ -102,10 +102,8 @@ internal static class XmlnsDefinitionCache
 
     internal static bool IsXmlnsDefinitionAttribute(AttributeData attribute)
     {
-        return string.Equals(
-            attribute.AttributeClass?.ToDisplayString(),
-            WpfXmlnsDefinitionAttributeMetadataName,
-            StringComparison.Ordinal);
+        return attribute.AttributeClass is { Name: "XmlnsDefinitionAttribute" } type &&
+            string.Equals(type.ToDisplayString(), WpfXmlnsDefinitionAttributeMetadataName, StringComparison.Ordinal);
     }
 
     internal static IEnumerable<IAssemblySymbol> EnumerateAssemblies(Compilation compilation)

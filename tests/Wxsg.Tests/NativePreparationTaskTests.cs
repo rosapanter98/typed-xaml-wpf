@@ -15,6 +15,7 @@ public sealed class NativePreparationTaskTests
 
     [Theory]
     [InlineData("omit")]
+    [InlineData("missing")]
     [InlineData("timeout")]
     public async Task FailedPreparationPreservesBothPreparedPagesUntilACompleteRetry(string workerFault)
     {
@@ -31,21 +32,8 @@ public sealed class NativePreparationTaskTests
             var second = Path.Combine(root, "Return colors.xaml");
             File.WriteAllText(first, Dictionary("Loan", "Gold"));
             File.WriteAllText(second, Dictionary("Return", "Coral"));
-            var worker = CreateCandidateWorker(root);
-            var taskAssembly = Path.Combine(AppContext.BaseDirectory, "XamlToCSharpGenerator.Build.Tasks.dll");
-            var project = Path.Combine(root, "Prepare.proj");
-            new XElement("Project",
-                new XElement("UsingTask", new XAttribute("TaskName", "WxsgPrepareNativeXaml"), new XAttribute("AssemblyFile", taskAssembly)),
-                new XElement("ItemGroup", Selected(first, "Themes/Loan.xaml"), Selected(second, "Themes/Return.xaml")),
-                new XElement("Target", new XAttribute("Name", "Prepare"),
-                    new XElement("WxsgPrepareNativeXaml", new XAttribute("Pages", "@(SelectedPage)"),
-                        new XAttribute("CompilerAssembly", worker), new XAttribute("ProjectDirectory", root),
-                        new XAttribute("IntermediateDirectory", intermediate), new XAttribute("AssemblyName", "Prepare"),
-                        new XAttribute("ProjectName", "Prepare"), new XAttribute("TimeoutSeconds", WorkerTimeoutSeconds),
-                        new XElement("Output", new XAttribute("TaskParameter", "PreparationSkipped"), new XAttribute("PropertyName", "Reused")),
-                        new XElement("Output", new XAttribute("TaskParameter", "PreparedPages"), new XAttribute("ItemName", "Prepared"))),
-                    new XElement("Message", new XAttribute("Importance", "high"),
-                        new XAttribute("Text", "Reused=$(Reused), originals=[@(Prepared->'%(WxsgOriginalPath)')]")))).Save(project);
+            var project = WriteProject(root, intermediate,
+                Selected(first, "Themes/Loan.xaml"), Selected(second, "Themes/Return.xaml"));
 
             var baseline = await BuildTaskTestHost.Run(project, "Prepare");
             Assert.True(baseline.ExitCode == 0, baseline.Text);
@@ -67,6 +55,11 @@ public sealed class NativePreparationTaskTests
                 // The worker publishes this receipt after writing both private outputs.
                 var discarded = ReadPages(Path.Combine(root, "completed candidate.xml"));
                 Assert.All(discarded, path => Assert.False(File.Exists(path)));
+            }
+            else if (workerFault == "missing")
+            {
+                Assert.Contains("error TX0306:", failed.Text, StringComparison.Ordinal);
+                Assert.Contains(Path.GetFileName(second), failed.Text, StringComparison.Ordinal);
             }
             else
                 Assert.Contains("error TX0306: Native output omitted a selected Page.", failed.Text, StringComparison.Ordinal);
@@ -96,6 +89,77 @@ public sealed class NativePreparationTaskTests
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task LargePublicationDetectsSameSizeSameTimeEditsAndRepairsCorruptOutput()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml batch ");
+        try
+        {
+            var root = directory.FullName;
+            var intermediate = Path.Combine(root, "obj");
+            var records = Path.Combine(intermediate, "wxsg", "native");
+            var paths = Enumerable.Range(1, 160).Select(i => Path.Combine(root, $"Theme{i:D3}.xaml")).ToArray();
+            foreach (var path in paths) File.WriteAllText(path, Dictionary("Accent", "Gold"));
+            var project = WriteProject(root, intermediate, paths.Select(path => Selected(path, Path.GetFileName(path))).ToArray());
+
+            var first = await Prepare(reused: false);
+            Assert.Equal(first, await Prepare(reused: true));
+
+            ReplaceWithoutTouchingTime(paths[^1], "Blue");
+            var edited = await Prepare(reused: false);
+            Assert.Equal(first[0], edited[0]);
+            Assert.Equal(Dictionary("Accent", "Blue"), File.ReadAllText(edited[^1]));
+
+            ReplaceWithoutTouchingTime(edited[^1], "Pink");
+            var repaired = await Prepare(reused: false);
+            Assert.Equal(Dictionary("Accent", "Blue"), File.ReadAllText(repaired[^1]));
+            Assert.Equal(repaired, await Prepare(reused: true));
+
+            async Task<string[]> Prepare(bool reused)
+            {
+                var build = await BuildTaskTestHost.Run(project, "Prepare");
+                Assert.True(build.ExitCode == 0, build.Text);
+                Assert.Contains($"Reused={reused}, originals=[{string.Join(";", paths)}]", build.Text, StringComparison.OrdinalIgnoreCase);
+                var record = Directory.GetFiles(records, "publication_*.xml").Order(StringComparer.Ordinal).Last();
+                return XDocument.Load(record).Root!.Elements("Page").Select(e => (string)e.Attribute("Path")!).ToArray();
+            }
+
+            static void ReplaceWithoutTouchingTime(string path, string color)
+            {
+                var time = File.GetLastWriteTimeUtc(path);
+                var length = new FileInfo(path).Length;
+                File.WriteAllText(path, Dictionary("Accent", color));
+                File.SetLastWriteTimeUtc(path, time);
+                Assert.Equal(length, new FileInfo(path).Length);
+                Assert.Equal(time, File.GetLastWriteTimeUtc(path));
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static string WriteProject(string root, string intermediate, params XElement[] pages)
+    {
+        var worker = CreateCandidateWorker(root);
+        var taskAssembly = Path.Combine(AppContext.BaseDirectory, "XamlToCSharpGenerator.Build.Tasks.dll");
+        var project = Path.Combine(root, "Prepare.proj");
+        new XElement("Project",
+            new XElement("UsingTask", new XAttribute("TaskName", "WxsgPrepareNativeXaml"), new XAttribute("AssemblyFile", taskAssembly)),
+            new XElement("ItemGroup", pages),
+            new XElement("Target", new XAttribute("Name", "Prepare"),
+                new XElement("WxsgPrepareNativeXaml", new XAttribute("Pages", "@(SelectedPage)"),
+                    new XAttribute("CompilerAssembly", worker), new XAttribute("ProjectDirectory", root),
+                    new XAttribute("IntermediateDirectory", intermediate), new XAttribute("AssemblyName", "Prepare"),
+                    new XAttribute("ProjectName", "Prepare"), new XAttribute("TimeoutSeconds", WorkerTimeoutSeconds),
+                    new XElement("Output", new XAttribute("TaskParameter", "PreparationSkipped"), new XAttribute("PropertyName", "Reused")),
+                    new XElement("Output", new XAttribute("TaskParameter", "PreparedPages"), new XAttribute("ItemName", "Prepared"))),
+                new XElement("Message", new XAttribute("Importance", "high"),
+                    new XAttribute("Text", "Reused=$(Reused), originals=[@(Prepared->'%(WxsgOriginalPath)')]")))).Save(project);
+        return project;
     }
 
     private static XElement Selected(string path, string targetPath) =>
@@ -137,7 +201,7 @@ public sealed class NativePreparationTaskTests
             var faultPath = Path.Combine(project, "candidate fault");
             var fault = File.Exists(faultPath) ? File.ReadAllText(faultPath) : "";
             var originals = request.Element("Pages")!.Elements("Item").ToArray();
-            if (originals.Length != 2) return 5;
+            if (originals.Length < 2) return 5;
             var candidate = args[2];
             Directory.CreateDirectory(candidate);
             var result = new XElement("NativeOutputs");
@@ -145,7 +209,9 @@ public sealed class NativePreparationTaskTests
             {
                 var input = (string)original.Attribute("Path")!;
                 var path = Path.Combine(candidate, Path.GetFileName(input));
-                File.Copy(input, path);
+                // Declare both outputs, but leave the second file missing. The first
+                // page must stay in staging even though its new contents are valid.
+                if (fault != "missing" || original != originals[1]) File.Copy(input, path);
                 result.Add(new XElement("Page", new XAttribute("Path", path), new XAttribute("OriginalPath", input),
                     original.Attribute("TargetPath")!, original.Attribute("PhysicalTargetPath")!,
                     original.Attribute("SourceItemGroup")!, original.Attribute("NamespaceOnly")!));

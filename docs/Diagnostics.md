@@ -309,7 +309,7 @@ intermediate outputs before building again.
 ### TX0317
 
 The project explicitly selects the deprecated SourceGen backend. C# WPF projects
-can switch to Native. Projects that need SourceGen can continue using 0.6.x.
+can switch to Native. Projects that need SourceGen can continue using 0.7.x.
 [Migration steps and compatibility](SourceGen.md#migrating-from-sourcegen-in-06)
 
 ## Runtime binding traces

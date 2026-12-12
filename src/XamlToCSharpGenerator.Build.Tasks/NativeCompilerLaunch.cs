@@ -17,28 +17,35 @@ namespace XamlToCSharpGenerator.Build.Tasks;
 /// <summary>Resolves one child host and compiler payload for cache identity and process launch.</summary>
 internal sealed class NativeCompilerLaunch
 {
-    private NativeCompilerLaunch(string executable, string compilerAssembly, bool usedReadyToRun)
+    private string? identity;
+
+    private NativeCompilerLaunch(string executable, string compilerAssembly, bool usedReadyToRun, bool deferIdentity)
     {
         Executable = executable;
         CompilerAssembly = compilerAssembly;
         UsedReadyToRun = usedReadyToRun;
-        Identity = "native-compiler-launch-v1\n" + executable + "\n" + (executable == "dotnet" ? "unresolved" : FileStamp(executable)) + "\n" +
-            compilerAssembly + "\n" + FileHash(compilerAssembly);
+        // Preparation captures its input snapshot at resolution time. The mapper also reports
+        // the selected payload when no event needs a mapping identity or compiler run.
+        if (!deferIdentity) identity = ComputeIdentity();
     }
 
     internal string Executable { get; }
     internal string CompilerAssembly { get; }
     internal bool UsedReadyToRun { get; }
-    internal string Identity { get; }
+    internal string Identity => identity ??= ComputeIdentity();
+
+    private string ComputeIdentity() =>
+        "native-compiler-launch-v1\n" + Executable + "\n" + (Executable == "dotnet" ? "unresolved" : FileStamp(Executable)) +
+        "\n" + CompilerAssembly + "\n" + FileHash(CompilerAssembly);
 
     internal static NativeCompilerLaunch Resolve(string compilerAssembly, string readyToRunCompilerAssembly,
-        string dotNetHostPath, string readyToRun) =>
+        string dotNetHostPath, string readyToRun, bool deferIdentity = false) =>
         Resolve(compilerAssembly, readyToRunCompilerAssembly, dotNetHostPath, readyToRun,
             Environment.GetEnvironmentVariable("DOTNET_HOST_PATH"),
-            Environment.OSVersion.Platform == PlatformID.Win32NT);
+            Environment.OSVersion.Platform == PlatformID.Win32NT, deferIdentity);
 
     internal static NativeCompilerLaunch Resolve(string compilerAssembly, string readyToRunCompilerAssembly,
-        string dotNetHostPath, string readyToRun, string? sdkDotNetHostPath, bool isWindows)
+        string dotNetHostPath, string readyToRun, string? sdkDotNetHostPath, bool isWindows, bool deferIdentity = false)
     {
         var enabled = true;
         if (!string.IsNullOrWhiteSpace(readyToRun) && !bool.TryParse(readyToRun, out enabled))
@@ -60,7 +67,7 @@ internal sealed class NativeCompilerLaunch
         var native = string.IsNullOrEmpty(readyToRunCompilerAssembly) ? "" : Path.GetFullPath(readyToRunCompilerAssembly);
         var useReadyToRun = enabled && isWindows && executable != "dotnet" &&
             File.Exists(portable) && File.Exists(native) && IsWindowsX64Host(executable);
-        return new NativeCompilerLaunch(executable, useReadyToRun ? native : portable, useReadyToRun);
+        return new NativeCompilerLaunch(executable, useReadyToRun ? native : portable, useReadyToRun, deferIdentity);
     }
 
     internal int RunPreparation(string workingDirectory, int timeoutSeconds, Action throwIfCancelled,

@@ -51,7 +51,7 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
             var launch = NativeCompilerLaunch.Resolve(
                 CompilerAssembly.Length == 0 ? "" : FullPath(CompilerAssembly),
                 ReadyToRunCompilerAssembly.Length == 0 ? "" : FullPath(ReadyToRunCompilerAssembly),
-                DotNetHostPath, ReadyToRun);
+                DotNetHostPath, ReadyToRun, deferIdentity: true);
             UsedReadyToRun = launch.UsedReadyToRun;
             ResolvedCompilerAssembly = launch.CompilerAssembly;
             ResolvedDotNetHost = launch.Executable;
@@ -71,6 +71,16 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
                     plans.Add(file.Path, pristine);
             }
 
+            // A stale or malformed marker must still be restored or diagnosed, even with
+            // mapping disabled. With no candidate or restoration there is nothing to install.
+            if (candidates.Count == 0 && plans.Count == 0)
+            {
+                ThrowIfCancelled();
+                MappingSkipped = true;
+                Log.LogMessage(MessageImportance.Low, "WXSG native C# line maps restored 0 generated files.");
+                return true;
+            }
+
             store = new NativePublicationStore(IntermediateDirectory);
             var publication = candidates.Count != 0 ? store.ReadCurrent() : null;
             var generatedNames = new HashSet<string>(candidates.Select(candidate => Path.GetFileName(candidate.File.Path)),
@@ -80,21 +90,10 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
                 .Select(page => GeneratedFileName(page.GetAttribute("PreparedPath"))), StringComparer.OrdinalIgnoreCase);
             var canMap = eligibleNames.Count != 0;
             var toolPath = launch.CompilerAssembly;
-            var context = HashText("native-csharp-lines-v1\n" + LangVersion + "\n" + DefineConstants + "\n"
+            var context = canMap ? HashText("native-csharp-lines-v1\n" + LangVersion + "\n" + DefineConstants + "\n"
                 + GetType().Assembly.ManifestModule.ModuleVersionId + "\n"
-                + launch.Identity + "\n" + pages.OuterXml);
-            var request = new XmlDocument { XmlResolver = null };
-            var root = request.CreateElement("NativeCSharpLines");
-            request.AppendChild(root);
-            root.SetAttribute("Version", "1");
-            root.SetAttribute("IntermediateDirectory", IntermediateDirectory);
-            root.SetAttribute("ProjectDirectory", ProjectDirectory);
-            root.SetAttribute("LangVersion", LangVersion);
-            root.SetAttribute("DefineConstants", DefineConstants);
-            root.SetAttribute("Context", context);
-            root.AppendChild(request.ImportNode(pages.DocumentElement!, true));
-            var sources = request.CreateElement("Sources");
-            root.AppendChild(sources);
+                + launch.Identity + "\n" + pages.OuterXml) : string.Empty;
+            XmlElement? sources = null;
             var pending = new Dictionary<string, SourceFile>(StringComparer.OrdinalIgnoreCase);
             foreach (var (file, pristine, priorIdentity) in candidates)
             {
@@ -105,7 +104,8 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
                 }
                 var identity = NativeCSharpLineEdits.ComputeIdentity(context, pristine);
                 if (priorIdentity == identity) continue;
-                var source = request.CreateElement("Source");
+                sources ??= CreateRequestSources(pages, context);
+                var source = sources.OwnerDocument!.CreateElement("Source");
                 source.SetAttribute("Path", file.Path);
                 source.SetAttribute("SHA256", file.SHA256);
                 source.SetAttribute("Identity", identity);
@@ -114,7 +114,7 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
                 pending.Add(file.Path, file);
             }
             var mappingFailed = false;
-            if (pending.Count != 0)
+            if (sources is not null)
             {
                 try
                 {
@@ -124,7 +124,7 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
                     var output = Path.Combine(staging, "csharp-lines.outputs.xml");
                     store.CheckPrivatePath(input);
                     store.CheckPrivatePath(output);
-                    request.Save(input);
+                    sources.OwnerDocument!.Save(input);
                     RunHelper(launch, input, output);
                     ReadMappings(input, output, context, pending, plans);
                 }
@@ -175,7 +175,7 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
                 : MappingSkipped
                     ? "WXSG native C# line maps are unchanged; reused {0} generated files (no helper)."
                     : "WXSG native C# line maps updated {0} generated files.",
-                MappingSkipped && !mappingFailed ? files.Length : plans.Count);
+                canMap && MappingSkipped && !mappingFailed ? files.Length : plans.Count);
             return true;
         }
         catch (OperationCanceledException)
@@ -205,6 +205,23 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
                 { Log.LogMessage(MessageImportance.Low, "Native C# mapping staging cleanup: {0}", error.Message); }
             }
         }
+    }
+
+    private XmlElement CreateRequestSources(XmlDocument pages, string context)
+    {
+        var request = new XmlDocument { XmlResolver = null };
+        var root = request.CreateElement("NativeCSharpLines");
+        request.AppendChild(root);
+        root.SetAttribute("Version", "1");
+        root.SetAttribute("IntermediateDirectory", IntermediateDirectory);
+        root.SetAttribute("ProjectDirectory", ProjectDirectory);
+        root.SetAttribute("LangVersion", LangVersion);
+        root.SetAttribute("DefineConstants", DefineConstants);
+        root.SetAttribute("Context", context);
+        root.AppendChild(request.ImportNode(pages.DocumentElement!, true));
+        var sources = request.CreateElement("Sources");
+        root.AppendChild(sources);
+        return sources;
     }
 
     private static bool HasHookupShape(string text) =>

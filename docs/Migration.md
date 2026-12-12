@@ -54,7 +54,7 @@ the tool can convert in place.
 ## Preview XAML references before renaming a ViewModel property
 
 Run the preview in the Native project that declares the property while the old
-name still builds. Use matching 0.6.0 versions of the package and CLI to
+name still builds. Use matching 0.7.0 versions of the package and CLI to
 find both direct properties and references in nested paths and expressions.
 
 ~~~powershell
@@ -93,8 +93,8 @@ runtime lookups can still use a resource listed here.
 
 ## Install the CLI and Visual Studio extension
 
-Install the CLI for TypedXaml.Wpf 0.6.0 from NuGet.org with
-`dotnet tool install --global TypedXaml.Wpf.Tool --version 0.6.0`.
+Install the CLI for TypedXaml.Wpf 0.7.0 from NuGet.org with
+`dotnet tool install --global TypedXaml.Wpf.Tool --version 0.7.0`.
 
 For Visual Studio 17.8 or later, download and open
 `TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
@@ -241,7 +241,7 @@ and preserve the binding mode.
 
 ### Navigate between XAML and C#
 
-With the 0.6.0 VSIX, open Quick Actions (`Ctrl+.`) on a property to navigate
+With the 0.7.0 VSIX, open Quick Actions (`Ctrl+.`) on a property to navigate
 between XAML and C#.
 
 - In `{tx:Bind Owner.Name}` or `{= Owner.Name + ' ready'}`, choose **Go to

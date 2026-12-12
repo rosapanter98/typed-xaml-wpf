@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0]
+
+- Native builds check large sets of files and parse XAML pages concurrently.
+  The compiler still reports diagnostics in project order.
+- Unchanged builds do less work to verify generated files and map WPF event
+  handlers back to XAML. Edits that preserve a file's size and timestamp
+  still invalidate stale output.
+
 ## [0.6.0]
 
 - Editing a Native WPF view can reuse the prepared XAML and generated C# for
@@ -352,6 +360,7 @@
 - First preview of `TypedXaml.Wpf` with Native compiled bindings, inline C#
   expressions, visibility helpers, and the SourceGen backend.
 
+[0.7.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.7.0
 [0.6.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.6.0
 [0.5.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.5.0
 [0.3.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.3.0

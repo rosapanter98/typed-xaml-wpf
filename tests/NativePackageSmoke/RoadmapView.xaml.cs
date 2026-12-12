@@ -109,6 +109,7 @@ internal static partial class Program
         RunDeclarativeTriggers(view);
         RunTypedStateMatches(view);
         RunTypedShortcuts(view);
+        RunTypedCommandSources(view);
         RunTypedFocus(view);
         RunGuardedEventCalls(view);
 

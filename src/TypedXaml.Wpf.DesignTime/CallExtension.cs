@@ -1,11 +1,14 @@
 using System;
 using System.Reflection;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Markup;
 
 namespace TypedXaml.Wpf.DesignTime;
 
-/// <summary>Designer schema for a typed WPF event or keyboard shortcut.</summary>
+/// <summary>Designer schema for a typed WPF event or command.</summary>
 [MarkupExtensionReturnType(typeof(object))]
 public sealed class CallExtension : MarkupExtension
 {
@@ -23,15 +26,18 @@ public sealed class CallExtension : MarkupExtension
     /// <summary>Gets or sets the optional Boolean guard.</summary>
     public string? When { get; set; }
 
-    /// <summary>Supplies an inert event delegate or keyboard command in a XAML preview.</summary>
+    /// <summary>Supplies an inert event delegate or command in a XAML preview.</summary>
     public override object? ProvideValue(IServiceProvider serviceProvider)
     {
         if (serviceProvider?.GetService(typeof(IProvideValueTarget)) is not IProvideValueTarget target)
             return null;
 
         if (ReferenceEquals(target.TargetProperty, InputBinding.CommandProperty) ||
-            target.TargetProperty is PropertyInfo { Name: nameof(InputBinding.Command), DeclaringType: var owner } &&
-            owner == typeof(InputBinding))
+            ReferenceEquals(target.TargetProperty, ButtonBase.CommandProperty) ||
+            ReferenceEquals(target.TargetProperty, MenuItem.CommandProperty) ||
+            ReferenceEquals(target.TargetProperty, Hyperlink.CommandProperty) ||
+            target.TargetProperty is PropertyInfo { Name: nameof(ICommandSource.Command), DeclaringType: var owner } &&
+            (owner == typeof(InputBinding) || owner == typeof(ButtonBase) || owner == typeof(MenuItem) || owner == typeof(Hyperlink)))
             return InactiveCommand.Instance;
 
         if (target.TargetProperty is not EventInfo { EventHandlerType: { } handlerType } ||

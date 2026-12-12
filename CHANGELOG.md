@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.9.0]
+
+- Native WPF buttons, menu items, hyperlinks and mouse gestures can use
+  [`Command="{tx:Call SaveAsync(), When='CanSave'}"`](docs/SimpleXaml.md#call-a-view-model-method-from-a-command).
+  The compiler checks the method and guard. WPF uses `CanExecute` to disable
+  each command while it runs. Buttons in typed item templates use the current row.
+
+- In a flat list's inline item template, [`Parent.Return(Item)`](docs/SimpleXaml.md#call-the-parent-view-model-from-an-item-template)
+  passes the current row to a method on the list's view model. A `When`
+  guard can observe properties on both models.
+
 ## [0.8.0]
 
 - **Breaking change for Visual Basic.** Use TypedXaml.Wpf 0.7.0 for VB
@@ -377,6 +388,7 @@
 - First preview of `TypedXaml.Wpf` with Native compiled bindings, inline C#
   expressions, visibility helpers, and the SourceGen backend.
 
+[0.9.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.9.0
 [0.8.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.8.0
 [0.7.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.7.0
 [0.6.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.6.0

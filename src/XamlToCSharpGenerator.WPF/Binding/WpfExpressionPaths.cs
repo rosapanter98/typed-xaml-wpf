@@ -12,6 +12,9 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 /// <summary>Compile-time resolved observation paths. Evaluation retains the original C# tree.</summary>
 internal static class WpfExpressionPaths
 {
+    internal const string SelfSource = "RelativeSource = global::System.Windows.Data.RelativeSource.Self";
+    internal const string ItemsOwnerSource = "RelativeSource = new global::System.Windows.Data.RelativeSource(" +
+        "global::System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(global::System.Windows.Controls.ItemsControl), 1)";
     internal const string TemplateParentSource = "RelativeSource = global::System.Windows.Data.RelativeSource.TemplatedParent";
 
     internal sealed record ObservedPath(string Root, List<IPropertySymbol> Properties);
@@ -66,7 +69,7 @@ internal static class WpfExpressionPaths
 
     public static bool TryCollect(ExpressionSyntax expression, SemanticModel model,
         Func<MemberAccessExpressionSyntax, SemanticModel, bool> isLocalizedFormat,
-        out List<ObservedPath> paths, out string? error, IReadOnlyDictionary<string, string>? elementNames = null)
+        out List<ObservedPath> paths, out string? error, IReadOnlyCollection<string>? extraRoots = null)
     {
         // Relative member bindings inside ?. cannot be passed as standalone
         // helper arguments. Keep this uncommon form explicit until it has its
@@ -195,7 +198,7 @@ internal static class WpfExpressionPaths
             root = prefix?.Root ?? string.Empty;
             if (node is ParenthesizedExpressionSyntax parentheses) return TryPath(parentheses.Expression, prefix, out path, out root);
             if (node is IdentifierNameSyntax identifier &&
-                (identifier.Identifier.ValueText == "__context" || elementNames?.ContainsKey(identifier.Identifier.ValueText) == true))
+                (identifier.Identifier.ValueText == "__context" || extraRoots?.Contains(identifier.Identifier.ValueText) == true))
             { root = identifier.Identifier.ValueText; return true; }
             if (node is ConditionalAccessExpressionSyntax conditional)
                 return TryPath(conditional.Expression, prefix, out var receiver, out var receiverRoot) &&
@@ -276,11 +279,15 @@ internal static class WpfExpressionPaths
     }
 
     public static string EmitBinding(ObservedPath observed, string? elementName, WpfAuthoredLocation location,
-        BindingContext context, bool templateParent = false) =>
-        EmitBinding(observed.Properties.Select(property => EmitProperty(property, location, context)), elementName, templateParent);
+        BindingContext context, bool templateParent = false, string? dataContextSource = null) =>
+        EmitBinding(observed.Properties.Select(property => EmitProperty(property, location, context)), elementName, templateParent, dataContextSource);
+
+    internal static string EmitDataContextBinding(string source) =>
+        EmitBinding(Array.Empty<string>(), null, templateParent: false, source);
 
     public static string? EmitCollectionCountBinding(ObservedPath observed, ITypeSymbol rootType,
-        string? elementName, WpfAuthoredLocation location, BindingContext context, bool templateParent = false)
+        string? elementName, WpfAuthoredLocation location, BindingContext context, bool templateParent = false,
+        string? dataContextSource = null)
     {
         var path = observed.Properties;
         var count = path[path.Count - 1];
@@ -300,7 +307,7 @@ internal static class WpfExpressionPaths
             PropertyDescriptorEmitter.EmitAccessor(signal, "long", "nameof(" + signal + ".Version)", "__source => __source.Version",
                 shared: context.SharedDescriptors)
         });
-        return EmitBinding(parameters, elementName, templateParent);
+        return EmitBinding(parameters, elementName, templateParent, dataContextSource);
 
         bool IsCollection(INamedTypeSymbol candidate) =>
             candidate.SpecialType == SpecialType.System_Collections_IEnumerable ||
@@ -324,11 +331,13 @@ internal static class WpfExpressionPaths
             location: location, changeEvent: changeEvent, shared: context.SharedDescriptors);
     }
 
-    private static string EmitBinding(IEnumerable<string> parameters, string? elementName, bool templateParent)
+    private static string EmitBinding(IEnumerable<string> parameters, string? elementName, bool templateParent, string? dataContextSource)
     {
+        if (dataContextSource is not null)
+            parameters = new[] { "global::System.Windows.FrameworkElement.DataContextProperty" }.Concat(parameters);
         var descriptors = parameters.ToArray();
         var format = string.Join(".", descriptors.Select((_, index) => "(" + index + ")"));
-        var source = templateParent ? TemplateParentSource + ", " :
+        var source = dataContextSource is not null ? dataContextSource + ", " : templateParent ? TemplateParentSource + ", " :
             elementName is not null ? "ElementName = " + CodeGenUtilities.EscapeStringLiteral(elementName) + ", " : "";
         return "new global::System.Windows.Data.Binding { " + source +
             "Path = new global::System.Windows.PropertyPath(" +

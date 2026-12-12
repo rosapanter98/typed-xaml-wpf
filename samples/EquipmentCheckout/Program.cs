@@ -175,6 +175,9 @@ internal static class Program
                     CheckoutTreeSmoke.Run();
                     CheckoutDesignerProbe.VerifyRuntime();
                     CheckoutCommandSmoke.Run();
+#if CHECKOUT_VERIFY_BUTTON_CALL
+                    CheckoutButtonCallSmoke.Run();
+#endif
                     CheckoutCollectionViewSmoke.Run();
                     CheckoutAllocationSmoke.Run();
                     CheckoutDistanceSmoke.Run();

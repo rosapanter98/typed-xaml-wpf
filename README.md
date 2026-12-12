@@ -36,6 +36,8 @@ dotnet run
 | An editable field with a formatting and parsing converter | [`{tx:Bind FormatKm(DistanceMeters), BindBack=ParseKm, Mode=TwoWay}`](docs/SimpleXaml.md#write-an-edited-value-back-through-a-method). |
 | A converter or a calculated view-model property for a display label | `{tx:Expression Code="ItemCount > 0"}` checks the expression at build time. |
 | An event handler that forwards to the view model | [`{tx:Call SearchAsync()}`](docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) checks the method and its arguments. |
+| A command property for a single button | [`Command="{tx:Call SaveAsync(), When='CanSave'}"`](docs/SimpleXaml.md#call-a-view-model-method-from-a-command) disables the button while saving. |
+| An ancestor binding and a command parameter on a row button | [`Command="{tx:Call Parent.Return(Item)}"`](docs/SimpleXaml.md#call-the-parent-view-model-from-an-item-template) passes the row to the parent view model. |
 | Standard XAML namespace headers on each view | Selected pages can omit the standard headers. Assembly mappings can share app namespaces too. |
 | Untyped bindings in templates, styles, and grid columns | Use `tx:Scope.DataType` for a scope and `tx:Grid.RowType` for DataGrid columns. |
 | Repeated child margins in a stack panel | Set `tx:StackPanel.Spacing="8"` on the panel. |
@@ -57,7 +59,7 @@ for tested SDKs, IDE coverage, and SourceGen details.
 ```powershell
 dotnet new wpf -n CheckoutDemo
 Set-Location CheckoutDemo
-dotnet add package TypedXaml.Wpf --version 0.8.0
+dotnet add package TypedXaml.Wpf --version 0.9.0
 dotnet add package CommunityToolkit.Mvvm --version 8.4.2
 ```
 
@@ -140,7 +142,7 @@ XAML schema understands and labels the shortcuts Native accepts at build time.
 ## Optional migration and editor tools
 
 Install the matching migration CLI with
-`dotnet tool install --global TypedXaml.Wpf.Tool --version 0.8.0`.
+`dotnet tool install --global TypedXaml.Wpf.Tool --version 0.9.0`.
 Before renaming a view model property, preview its uses in [direct bindings,
 nested paths, and expressions](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property).
 

@@ -832,7 +832,8 @@ public sealed class WpfNativeBindingCompiler
         ResourcePlacement resourcePlacement = ResourcePlacement.None, string? parentBindingCollection = null,
         BindingCollectionScope? bindingCollectionScope = null, INamedTypeSymbol? itemTemplateSource = null,
         INamedTypeSymbol? gridViewRowType = null, bool deferredCallScope = false,
-        INamedTypeSymbol? templateParentType = null, bool directInputBinding = false)
+        INamedTypeSymbol? templateParentType = null, bool directInputBinding = false,
+        WpfNativeCommandCalls.ItemScope? itemScope = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (WpfNativeOwningViewBindings.IsObject(node))
@@ -853,7 +854,7 @@ public sealed class WpfNativeBindingCompiler
         }
         if (node.XmlTypeName == "Call" && WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace))
         {
-            inherited.Diagnostics.Add(new DiagnosticInfo(WpfNativeEventCalls.DiagnosticId, "Use tx:Call directly on an event or KeyBinding Command attribute.",
+            inherited.Diagnostics.Add(new DiagnosticInfo(WpfNativeEventCalls.DiagnosticId, "Use tx:Call directly on a WPF event or Command attribute.",
                 inherited.Document.FilePath, node.Line, node.Column, IsError: true));
             return;
         }
@@ -922,6 +923,12 @@ public sealed class WpfNativeBindingCompiler
         var inTemplate = scope.Type is not null &&
             WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkTemplate", context.Compilation, out var templateType) &&
             templateType is not null && TypeMemberFinder.IsSameOrDerivedFrom(scope.Type, templateType);
+        if (itemScope is not null && !itemScope.Contains(node, scope.Type, context, inherited, inTemplate))
+            itemScope = null;
+        // A nested list still reads its ItemsSource from this row. Its children belong to a new scope.
+        var nestedList = itemScope is not null && scope.Type is not null &&
+            WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "ItemsControl", context.Compilation, out var listType) &&
+            listType is not null && TypeMemberFinder.IsSameOrDerivedFrom(scope.Type, listType);
         var activeTemplateParent = templateParentType is not null && !inTemplate &&
             node is { Condition: null, FactoryMethod: null } && node.ConstructorArguments.IsDefaultOrEmpty &&
             WpfNativeTemplateBindings.IsVisualElement(scope.Type, context) ? templateParentType : null;
@@ -1012,10 +1019,12 @@ public sealed class WpfNativeBindingCompiler
                 try
                 {
                     var receiver = WpfSemanticBinder.ResolveMemberReceiverType(node, scope.Type, context);
-                    if (WpfNativeShortcutCalls.TryBind(node, receiver, assignment, context,
-                            !namespaceOnly && !deferredCalls && directInputBinding, out var shortcut))
+                    // Commands are bindings. Unlike event handlers, each template instance gets its own target.
+                    if (WpfNativeCommandCalls.TryBind(node, receiver, assignment, context,
+                            !namespaceOnly && context.CompiledBindingsAllowed && resourcePlacement == ResourcePlacement.None,
+                            directInputBinding, itemScope?.Parent, out var command))
                     {
-                        if (shortcut is not null) bindings.Add(shortcut);
+                        if (command is not null) bindings.Add(command);
                         continue;
                     }
                     if (eventCalls.TryBind(node, receiver, assignment, context,
@@ -1079,7 +1088,9 @@ public sealed class WpfNativeBindingCompiler
                 itemsSourceCapture is not null && ReferenceEquals(assignment, itemsSourceCapture.Assignment)
                     ? itemsSourceCapture.Record : commandBindings?.For(assignment);
             var evaluated = BindAttribute(node, scope.Type, assignment, valueContext, bindings, namespaceOnly,
-                setterScope, nativeMarkup, triggerScope, typedResource, captureValueType, gridViewColumnRowType);
+                setterScope, nativeMarkup, triggerScope, typedResource, captureValueType, gridViewColumnRowType,
+                nestedList && WpfNativeMarkupRewriter.IsCanonicalProperty(assignment.PropertyName, assignment.XmlNamespace,
+                    node.XmlNamespace, scope.Type, context, "System.Windows.Controls", "ItemsControl", "ItemsSource"));
             attributesEvaluated &= evaluated;
             var location = (assignment.Line, assignment.Column);
             if (evaluated)
@@ -1131,7 +1142,7 @@ public sealed class WpfNativeBindingCompiler
             resourcePlacement: childResourcePlacement, parentBindingCollection: bindingCollectionOwner,
             bindingCollectionScope: bindingCollectionOwner is not null ? bindingCollectionScope : null,
             gridViewRowType: directGridViewChildRow,
-            deferredCallScope: deferredCalls, templateParentType: visualBodyParent);
+            deferredCallScope: deferredCalls, templateParentType: visualBodyParent, itemScope: nestedList ? null : itemScope);
         foreach (var property in node.PropertyElements)
         {
             nativeMarkup.RewritePropertyElement(property, node.XmlNamespace, context.WithXmlNamespaces(property.XmlNamespaces));
@@ -1172,8 +1183,16 @@ public sealed class WpfNativeBindingCompiler
                 WpfNativeGridViewRowType.IsInlineView(property, node, scope.Type, valueContext) ? itemsSourceType
                 : gridViewRowType is not null && WpfNativeGridViewRowType.IsColumnsProperty(property, node, scope.Type, valueContext)
                     ? gridViewRowType : null;
-            var directItemTemplateSource = itemsSourceType is not null &&
-                WpfNativeItemsSourceType.IsInlineItemTemplate(property, node, scope.Type, valueContext, nativeMarkup.TypedResources)
+            var inlineItemTemplate = property.PropertyName.EndsWith("ItemTemplate", StringComparison.Ordinal) &&
+                WpfNativeItemsSourceType.IsInlineItemTemplate(property, node, scope.Type, valueContext, nativeMarkup.TypedResources);
+            var commandScope = nestedList || isElementResources || isTemplateResources ? null : itemScope;
+            if (inlineItemTemplate)
+                commandScope = scope.Type is not null &&
+                    !WpfNativeItemsSourceType.HasHierarchicalContainers(scope.Type, context) &&
+                    WpfNativeTemplateSourceType.IsDirectStockTemplateValue(property, valueContext)
+                    ? new WpfNativeCommandCalls.ItemScope(property.ObjectValues[0],
+                        context.DataType is { IsReferenceType: true } parent ? parent : null) : null;
+            var directItemTemplateSource = inlineItemTemplate && itemsSourceType is not null
                 ? itemsSourceType
                 : WpfDataGridRowType.InferInlineRowDetailsTemplate(property, node, scope.Type, valueContext, effectiveRowType) ??
                     WpfDataGridRowType.InferInlineCellTemplate(property, node, scope.Type, valueContext, columnRowType) ??
@@ -1228,7 +1247,7 @@ public sealed class WpfNativeBindingCompiler
                 WpfNativeTemplateBindings.IsContentProperty(node, scope.Type, property, valueContext)
                 ? activeTemplateParent : null;
             var inputBindings = !namespaceOnly && !deferredCalls &&
-                WpfNativeShortcutCalls.IsCollection(node, scope.Type, property, context.WithXmlNamespaces(property.XmlNamespaces));
+                WpfNativeCommandCalls.IsCollection(node, scope.Type, property, context.WithXmlNamespaces(property.XmlNamespaces));
             if (inputBindings)
                 valueContext = valueContext.WithDataType(context.DataType, context.MissingTypeReason);
             foreach (var value in property.ObjectValues) Visit(value, valueContext, bindings, nativeMarkup, nativeValues,
@@ -1237,7 +1256,7 @@ public sealed class WpfNativeBindingCompiler
                 directColumnHint, directTriggerScope, valueResourcePlacement,
                 isBindingCollection ? bindingCollectionOwner : null, collectionScope, directItemTemplateSource, directGridViewRowType,
                 deferredCallScope: deferredCalls || isElementResources || isTemplateResources || directSetterScope is not null,
-                templateParentType: propertyTemplateParent, directInputBinding: inputBindings);
+                templateParentType: propertyTemplateParent, directInputBinding: inputBindings, itemScope: commandScope);
         }
     }
 
@@ -1366,12 +1385,13 @@ public sealed class WpfNativeBindingCompiler
         XamlPropertyAssignment assignment, BindingContext context,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, bool namespaceOnly, WpfNativeStyleScope? setterScope,
         WpfNativeMarkupRewriter nativeMarkup, TriggerBindingScope? triggerScope, bool typedResource,
-        Action<WpfCompiledBinding.BoundValueType>? captureValueType, INamedTypeSymbol? gridViewColumnRowType)
+        Action<WpfCompiledBinding.BoundValueType>? captureValueType, INamedTypeSymbol? gridViewColumnRowType,
+        bool nestedItemsSource)
     {
         try
         {
             BindAttributeCore(node, objectType, assignment, context, bindings, namespaceOnly, setterScope, nativeMarkup,
-                triggerScope, typedResource, captureValueType, gridViewColumnRowType);
+                triggerScope, typedResource, captureValueType, gridViewColumnRowType, nestedItemsSource);
             return true;
         }
         catch (WpfPendingBindingValidationException pending) when (
@@ -1386,7 +1406,8 @@ public sealed class WpfNativeBindingCompiler
         XamlPropertyAssignment assignment, BindingContext context,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, bool namespaceOnly, WpfNativeStyleScope? setterScope,
         WpfNativeMarkupRewriter nativeMarkup, TriggerBindingScope? triggerScope, bool typedResource,
-        Action<WpfCompiledBinding.BoundValueType>? captureValueType, INamedTypeSymbol? gridViewColumnRowType)
+        Action<WpfCompiledBinding.BoundValueType>? captureValueType, INamedTypeSymbol? gridViewColumnRowType,
+        bool nestedItemsSource)
     {
         if (assignment.Condition is not null)
         {
@@ -1547,7 +1568,8 @@ public sealed class WpfNativeBindingCompiler
         if (!WpfSemanticBinder.TryBindExpressionAssignment(assignment, propertyName, propertyType!, owner!,
                 bindingTargetType, isResourceRead ? context.WithCompiledBindings() : context, bindings, attached,
                 expressionTargetType, targetPayload, effectivePropertyType, allowNativeWrites: !isResourceRead,
-                registeredStyleTargetType: registeredStyleTargetType, captureValueType: captureValueType))
+                registeredStyleTargetType: registeredStyleTargetType, captureValueType: captureValueType,
+                nestedItemsSource: nestedItemsSource))
         {
             if (hasMarker)
                 WpfCompiledBinding.Report(context, assignment.Line, assignment.Column,

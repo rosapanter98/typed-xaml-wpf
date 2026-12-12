@@ -64,10 +64,11 @@ internal static class WpfCompiledBinding
 
     public static bool TryBind(XamlPropertyAssignment assignment, INamedTypeSymbol targetOwner, string targetProperty,
         bool attached, INamedTypeSymbol? targetObjectType, BindingContext context, out string expression,
-        out string bindingKind, bool allowTwoWay = false, Action<BoundValueType>? captureValueType = null)
+        out string bindingKind, bool allowTwoWay = false, Action<BoundValueType>? captureValueType = null,
+        bool nestedItemsSource = false)
         => TryBindCore(assignment, targetOwner, targetProperty, attached, targetObjectType, context,
             requiresDependencyPropertyTarget: true, allowTwoWay, out expression, out _, out bindingKind,
-            captureValueType: captureValueType);
+            captureValueType: captureValueType, nestedItemsSource: nestedItemsSource);
 
     internal static void BindOwningView(MarkupExtensionInfo markup, XamlPropertyAssignment assignment,
         INamedTypeSymbol targetOwner, string targetProperty, bool attached, INamedTypeSymbol targetObjectType,
@@ -215,14 +216,14 @@ internal static class WpfCompiledBinding
         bool attached, INamedTypeSymbol? targetObjectType, BindingContext context, bool requiresDependencyPropertyTarget,
         bool allowTwoWay, out string expression, out string sortPath, out string bindingKind,
         ColumnUse columnUse = ColumnUse.None, Action<BoundValueType>? captureValueType = null,
-        bool allowDeferredPathCorrection = false, ITypeSymbol? deferredLiteralTarget = null)
+        bool allowDeferredPathCorrection = false, ITypeSymbol? deferredLiteralTarget = null, bool nestedItemsSource = false)
     {
         if (Parser.TryParseMarkupExtension(assignment.Value.Trim(), out var markup) &&
             IsMarker(markup, context))
             return BindCore(markup, assignment, targetOwner, targetProperty, attached, targetObjectType, context,
                 requiresDependencyPropertyTarget, allowTwoWay, out expression, out sortPath, out bindingKind,
                 columnUse, captureValueType: captureValueType, allowDeferredPathCorrection: allowDeferredPathCorrection,
-                deferredLiteralTarget: deferredLiteralTarget);
+                deferredLiteralTarget: deferredLiteralTarget, nestedItemsSource: nestedItemsSource);
         expression = string.Empty;
         sortPath = string.Empty;
         bindingKind = BindingKind;
@@ -235,7 +236,8 @@ internal static class WpfCompiledBinding
         ColumnUse columnUse = ColumnUse.None, ImmutableArray<XamlPropertyAssignment> objectAttributes = default,
         Action<BoundValueType>? captureValueType = null, bool allowDeferredPathCorrection = false,
         ITypeSymbol? deferredLiteralTarget = null, bool defaultChildWritesSource = false,
-        WpfNativeOwningViewBindings.Source? owningViewSource = null, INamedTypeSymbol? templateParentType = null)
+        WpfNativeOwningViewBindings.Source? owningViewSource = null, INamedTypeSymbol? templateParentType = null,
+        bool nestedItemsSource = false)
     {
         var objectForm = !objectAttributes.IsDefault;
         sortPath = string.Empty;
@@ -612,16 +614,25 @@ internal static class WpfCompiledBinding
             options.Add(WpfVisibilityBinding.ConverterInitializer);
             stockOptions = null;
         }
+        // Like row commands, a nested collection must follow the actual DataContext instance.
+        // Implicit WPF sources can retain an equal-by-key row and show its previous children.
+        var followRow = nestedItemsSource && !explicitSource && !requiresWriter && mode is ("Default" or "OneWay");
+        if (followRow)
+        {
+            options.Add(WpfExpressionPaths.SelfSource);
+            stockOptions?.Add("RelativeSource={RelativeSource Self}");
+        }
         if (stockOptions is not null &&
             (nativeSourcePath || (mode != "Default" || emitsWriter) && steps.All(HasStockPropertyIdentity)))
         {
             context.NativeStockBindings![(assignment.Line, assignment.Column)] =
-                "{Binding Path=" + sortPath + ", Mode=" + mode +
+                "{Binding Path=" + (followRow ? "DataContext." : "") + sortPath + ", Mode=" + mode +
                 (stockOptions.Count > 0 ? ", " + string.Join(", ", stockOptions) : "") + "}";
         }
 
         var pathParts = new List<string>();
         var pathParameters = new List<string>();
+        if (followRow) AddPathParameter("global::System.Windows.FrameworkElement.DataContextProperty");
         for (var index = 0; index < steps.Count; index++)
         {
             var step = steps[index];

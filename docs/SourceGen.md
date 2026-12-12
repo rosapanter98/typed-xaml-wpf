@@ -3,13 +3,13 @@
 Native is the default for C# WPF. It lets WPF compile and load the views.
 The older SourceGen backend generates `InitializeComponent()` and the C#
 object graph. It has been deprecated since 0.6.0 and reports
-[TX0317](Diagnostics.md#tx0317). It remains available for C# in 0.8.0.
+[TX0317](Diagnostics.md#tx0317). It remains available for C# in 0.9.0.
 
 <a name="migrating-from-sourcegen-in-06"></a>
 
 ## Switch a C# project to Native
 
-With version 0.8.0 of the [CLI](Migration.md#check-sourcegen-dependencies-before-switching-to-native),
+With version 0.9.0 of the [CLI](Migration.md#check-sourcegen-dependencies-before-switching-to-native),
 review an existing project or solution before editing it. You can run the check
 while the project still references 0.7.0.
 

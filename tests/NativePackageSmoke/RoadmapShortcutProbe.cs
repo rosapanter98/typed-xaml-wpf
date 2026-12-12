@@ -11,6 +11,184 @@ namespace Wxsg.NativePackageSmoke;
 
 internal static partial class Program
 {
+    private static void RunTypedCommandSources(RoadmapView view)
+    {
+        var model = new RoadmapShortcutModel();
+        view.CommandScope.DataContext = model;
+        Pump();
+
+        var mouse = (MouseBinding)view.CommandScope.InputBindings[0];
+        ICommandSource[] sources = [view.RecordMenuItem, view.RecordLink, mouse];
+        Require(mouse.MouseAction == MouseAction.LeftDoubleClick &&
+                !view.RecordMenuItem.IsEnabled && !view.RecordLink.IsEnabled &&
+                sources.All(source => source.Command?.CanExecute(null) == false),
+            "WPF must keep the mouse gesture and disable each guarded command.");
+
+        model.CanSave = true;
+        Pump();
+        Require(view.RecordMenuItem.IsEnabled && view.RecordLink.IsEnabled,
+            "MenuItem and Hyperlink must observe changes to the command guard.");
+        foreach (var source in sources)
+        {
+            model.Name = source.GetType().Name;
+            Require(source.Command.CanExecute(null), $"{model.Name} must enable its command.");
+            source.Command.Execute(null);
+            Require(model.LastRecorded == model.Name, $"{model.Name} must read its argument at execution.");
+        }
+
+        var lastRecorded = model.LastRecorded;
+        var retained = view.RecordLink.Command;
+        view.RecordLink.Command = model.RecordCommand;
+        model.Name = "retired";
+        retained.Execute(null);
+        Require(!retained.CanExecute(null) && model.LastRecorded == lastRecorded &&
+                view.RecordMenuItem.Command.CanExecute(null),
+            "Replacing a Hyperlink command must retire only its old command.");
+
+        var row = new RoadmapShortcutModel { Name = "first", CanSave = true };
+        var peer = new RoadmapShortcutModel { Name = "peer", CanSave = true };
+        var host = view.CommandRow;
+        var template = host.ContentTemplate;
+        var button = Realize(host, row);
+        var other = Realize(new ContentPresenter { ContentTemplate = template }, peer);
+        button.Command.Execute(null);
+        Require(row.SaveStarts == 1 && row.LastSaved == "first" && peer.SaveStarts == 0 &&
+                !button.IsEnabled && other.IsEnabled && other.Command.CanExecute(null) &&
+                !ReferenceEquals(button.Command, other.Command),
+            "Only the invoking template button must be busy.");
+        row.FinishSave();
+        Pump();
+        Require(button.IsEnabled, "Completing a save must enable the template button again.");
+
+        // A virtualizing panel can disconnect a row before reusing its visual.
+        var retired = button.Command;
+        button.DataContext = BindingOperations.DisconnectedSource;
+        Pump();
+        retired.Execute(null);
+        Require(!retired.CanExecute(null) && row.SaveStarts == 1,
+            "A disconnected template button must not invoke the previous row.");
+        button.ClearValue(FrameworkElement.DataContextProperty);
+        Pump();
+
+        var next = new RoadmapShortcutModel { Name = "next" };
+        Require(ReferenceEquals(button, Realize(host, next)) && !button.IsEnabled && other.IsEnabled,
+            "Reusing a button must adopt the new row's guard without affecting the peer.");
+        next.CanSave = true;
+        Pump();
+        Require(button.IsEnabled, "The reused button must observe its new row.");
+        button.Command.Execute(null);
+        Require(next.SaveStarts == 1 && next.LastSaved == "next" && row.SaveStarts == 1 && peer.SaveStarts == 0,
+            "The reused button must execute only on the current row.");
+        next.FinishSave();
+        Pump();
+        RunParentCommands(view.CommandRows);
+
+        Button Realize(ContentPresenter presenter, RoadmapShortcutModel item)
+        {
+            presenter.Content = item;
+            presenter.Measure(new Size(200, 100));
+            presenter.ApplyTemplate();
+            Pump();
+            return (Button)template.FindName("SaveRow", presenter);
+        }
+
+        static void Require(bool condition, string message)
+        {
+            if (!condition) throw new InvalidOperationException(message);
+        }
+    }
+
+    private static void RunParentCommands(ItemsControl host)
+    {
+        var parent = new RoadmapShortcutModel { Rows = [new() { IsReady = true }, new KeyedRow(2)] };
+        host.DataContext = parent;
+        Pump();
+        host.Measure(new Size(300, 200));
+        host.Arrange(new Rect(host.DesiredSize));
+        Pump();
+
+        var first = ButtonAt(0);
+        var second = ButtonAt(1);
+        first.Command.Execute(null);
+        Require(!first.IsEnabled && !second.IsEnabled && parent.SavedRows.Count == 0,
+            "The parent guard must block saves even for a ready row.");
+        parent.CanSave = true;
+        Pump();
+        Require(first.IsEnabled && !second.IsEnabled, "Only the ready row must enable its save button.");
+        parent.Rows[1].IsReady = true;
+        Pump();
+        Require(second.IsEnabled, "A row change must update its own command.");
+
+        first.Command.Execute(null);
+        first.Command.Execute(null);
+        Require(parent.SavedRows.SequenceEqual([parent.Rows[0]]) && !first.IsEnabled && second.IsEnabled,
+            "The first button must pass its own row once and leave the second button available.");
+
+        var replacement = new RoadmapShortcutModel { Rows = parent.Rows };
+        host.DataContext = replacement;
+        Pump();
+        Require(ReferenceEquals(first, ButtonAt(0)) && ReferenceEquals(second, ButtonAt(1)) && !second.IsEnabled,
+            "Changing only the parent must update the guard on existing row buttons.");
+        replacement.CanSave = true;
+        Pump();
+        Require(!first.IsEnabled && second.IsEnabled, "A parent change must keep the first button busy.");
+        second.Command.Execute(null);
+        Require(replacement.SavedRows.SequenceEqual([parent.Rows[1]]) && parent.SavedRows.Count == 1,
+            "The second button must pass its row to the replacement parent.");
+        parent.FinishSave();
+        Pump();
+        Require(first.IsEnabled && !second.IsEnabled, "Completing the old save must release only its button.");
+        replacement.FinishSave();
+        Pump();
+        Require(second.IsEnabled, "Completing the new save must release the second button.");
+
+        // An entity refreshed from the database may be equal by key but have new state.
+        var previous = replacement.Rows[1];
+        var refreshed = new KeyedRow(2);
+        replacement.Rows[1] = refreshed;
+        Pump();
+        Require(ReferenceEquals(second, ButtonAt(1)) && ReferenceEquals(second.DataContext, refreshed) && !second.IsEnabled,
+            "A reused button must observe the guard of an equal-by-key replacement row.");
+        refreshed.IsReady = true;
+        Pump();
+        Require(second.IsEnabled, "Changes to the refreshed row must enable the button.");
+        second.Command.Execute(null);
+        Require(replacement.SavedRows.Count == 2 && ReferenceEquals(replacement.SavedRows[1], refreshed),
+            "Execution must pass the replacement instance, even when it compares equal to the old one.");
+        replacement.FinishSave();
+        Pump();
+
+        host.Measure(new Size(300, 200));
+        host.Arrange(new Rect(host.DesiredSize));
+        Pump();
+        var outer = (ContentPresenter)host.ItemContainerGenerator.ContainerFromIndex(1);
+        var details = (ItemsControl)host.ItemTemplate.FindName("Details", outer);
+        var inner = (ContentPresenter)details.ItemContainerGenerator.ContainerFromIndex(0);
+        var pick = (Button)details.ItemTemplate.FindName("PickDetail", inner);
+        pick.Command.Execute(null);
+        Require(ReferenceEquals(refreshed.Picked, refreshed.Details[0]) && previous.Picked is null,
+            "A nested list must pass the refreshed child to its immediate parent.");
+
+        var retained = second.Command;
+        host.ItemsSource = null;
+        Pump();
+        retained.Execute(null);
+        Require(!retained.CanExecute(null) && replacement.SavedRows.Count == 2 && parent.SavedRows.Count == 1 &&
+                PresentationSource.FromVisual(host) is null && !host.IsKeyboardFocusWithin,
+            "A removed row must not call either parent through a retained command.");
+
+        Button ButtonAt(int index)
+        {
+            var presenter = (ContentPresenter)host.ItemContainerGenerator.ContainerFromIndex(index);
+            return (Button)host.ItemTemplate.FindName("SaveItem", presenter);
+        }
+
+        static void Require(bool condition, string message)
+        {
+            if (!condition) throw new InvalidOperationException(message);
+        }
+    }
+
     private static void RunTypedShortcuts(RoadmapView view)
     {
         var typedModel = new RoadmapShortcutModel();
@@ -174,6 +352,8 @@ public sealed class RoadmapShortcutModel : INotifyPropertyChanged
     }
 
     public string Name { get; set; } = "";
+    public System.Collections.ObjectModel.ObservableCollection<RoadmapShortcutSelection> Rows { get; init; } = [];
+    internal List<RoadmapShortcutSelection> SavedRows { get; } = [];
     public RoadmapShortcutSelection Selection
     {
         get => selection;
@@ -208,6 +388,13 @@ public sealed class RoadmapShortcutModel : INotifyPropertyChanged
     {
         SaveStarts++;
         LastSaved = name;
+        pendingSave = new TaskCompletionSource();
+        return pendingSave.Task;
+    }
+
+    public Task SaveAsync(RoadmapShortcutSelection row)
+    {
+        SavedRows.Add(row);
         pendingSave = new TaskCompletionSource();
         return pendingSave.Task;
     }
@@ -255,9 +442,23 @@ public sealed class RoadmapShortcutModel : INotifyPropertyChanged
     }
 }
 
-public sealed class RoadmapShortcutSelection : INotifyPropertyChanged
+internal sealed class KeyedRow(int key) : RoadmapShortcutSelection
+{
+    private int Key { get; } = key;
+    public override bool Equals(object? obj) => obj is KeyedRow other && Key == other.Key;
+    public override int GetHashCode() => Key;
+}
+
+public sealed class RoadmapDetail { }
+
+public class RoadmapShortcutSelection : INotifyPropertyChanged
 {
     private bool isReady;
+
+    // A public setter must not change how Default-mode ItemsSource follows the parent row.
+    public RoadmapDetail[] Details { get; set; } = [new()];
+    public RoadmapDetail? Picked { get; private set; }
+    public void Pick(RoadmapDetail detail) => Picked = detail;
 
     public bool IsReady
     {

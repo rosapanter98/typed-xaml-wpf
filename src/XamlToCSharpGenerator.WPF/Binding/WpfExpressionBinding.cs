@@ -31,22 +31,30 @@ internal static class WpfExpressionBinding
         TryBind(assignment, context.Compilation.GetSpecialType(SpecialType.System_Boolean), context.WithoutElementNames(),
             out expression, declarativeTriggerCode: code);
 
-    internal static bool TryBindShortcutGuard(XamlPropertyAssignment assignment, BindingContext context,
-        string code, out IReadOnlyList<string> observers)
+    internal sealed class CommandGuard(INamedTypeSymbol? parent, string? dataContextSource)
     {
-        IReadOnlyList<string>? captured = null;
+        internal INamedTypeSymbol? Parent { get; } = parent;
+        internal string? DataContextSource { get; } = dataContextSource;
+        internal IReadOnlyList<string>? Observers { get; set; }
+    }
+
+    internal static bool TryBindCommandGuard(XamlPropertyAssignment assignment, BindingContext context,
+        string code, INamedTypeSymbol? parent, string? dataContextSource, out IReadOnlyList<string> observers)
+    {
+        var guard = new CommandGuard(parent, dataContextSource);
         TryBind(assignment, context.Compilation.GetSpecialType(SpecialType.System_Boolean), context.WithoutElementNames(),
-            out _, declarativeTriggerCode: code, captureObservers: bindings => captured = bindings);
-        observers = captured ?? Array.Empty<string>();
-        return captured is not null;
+            out _, declarativeTriggerCode: code, commandGuard: guard);
+        observers = guard.Observers ?? Array.Empty<string>();
+        return guard.Observers is not null;
     }
 
     public static bool TryBind(XamlPropertyAssignment assignment, ITypeSymbol targetType, BindingContext context, out string expression,
         INamedTypeSymbol? targetOwner = null, string? targetProperty = null, ITypeSymbol? provenTargetType = null,
         Action<WpfCompiledBinding.BoundValueType>? captureBoxedResult = null, bool eventGuard = false,
         INamedTypeSymbol? templateParentType = null, string? declarativeTriggerCode = null,
-        Action<IReadOnlyList<string>>? captureObservers = null)
+        CommandGuard? commandGuard = null)
     {
+        var commandParent = commandGuard?.Parent;
         expression = string.Empty;
         var templateParent = templateParentType is not null;
         var declarativeTrigger = declarativeTriggerCode is not null;
@@ -163,7 +171,7 @@ internal static class WpfExpressionBinding
         }
         var rewriter = new PropertyRewriter(context.DataType, targetType, context,
             elementType is null ? null : new ElementInput(options!.ElementName!, elementType, "__element"),
-            explicitExpression && context.NativeElementNamesAllowed);
+            explicitExpression && context.NativeElementNamesAllowed, parentCall: commandParent is not null);
         // Track authored identifiers only for editor/rename queries. Rewriting qualifies model
         // properties and can replace other names (enum constants, element inputs) entirely.
         var recordProperty = context.NativePathQuery?.RecordExpressionProperty;
@@ -216,6 +224,7 @@ internal static class WpfExpressionBinding
         // Ask Roslyn to validate operators and operand types before emitting a binding.
         var modelName = context.DataType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var validationParameters = "object[] __values, " + modelName + " __context" +
+            (commandParent is null ? "" : ", " + commandParent.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + " __parent") +
             string.Concat(rewriter.Elements.Select(element =>
                 ", " + element.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + " " + element.Variable));
         var validation = WpfBindingValidationContext.GetSnapshot(context, "__WXSG_ValidateExpression",
@@ -347,10 +356,10 @@ internal static class WpfExpressionBinding
             return true;
         }
 
-        var elementNames = rewriter.Elements.Count == 0 ? null :
-            rewriter.Elements.ToDictionary(element => element.Variable, element => element.Name, StringComparer.Ordinal);
+        var extraRoots = commandParent is not null ? new[] { "__parent" } :
+            rewriter.Elements.Count == 0 ? null : rewriter.Elements.Select(element => element.Variable).ToArray();
         if (!WpfExpressionPaths.TryCollect(resultSyntax, semanticModel, rewriter.IsLocalizedFormat,
-                out var observedPaths, out var pathError, elementNames))
+                out var observedPaths, out var pathError, extraRoots))
         {
             Report(context, assignment, pathError!);
             expression = "new global::System.Windows.Data.Binding()";
@@ -408,14 +417,17 @@ internal static class WpfExpressionBinding
         foreach (var path in observedPaths)
         {
             var element = rewriter.Elements.FirstOrDefault(candidate => candidate.Variable == path.Root);
-            observerBindings.Add(WpfExpressionPaths.EmitBinding(path, element?.Name, authored, context, templateParent));
-            if (WpfExpressionPaths.EmitCollectionCountBinding(path, element?.Type ?? context.DataType,
-                    element?.Name, authored, context, templateParent) is { } collectionBinding)
+            var owner = path.Root == "__parent";
+            var source = owner ? WpfExpressionPaths.ItemsOwnerSource : commandGuard?.DataContextSource;
+            observerBindings.Add(WpfExpressionPaths.EmitBinding(path, element?.Name, authored, context, templateParent, source));
+            var rootType = owner ? commandParent! : element?.Type ?? context.DataType;
+            if (WpfExpressionPaths.EmitCollectionCountBinding(path, rootType,
+                    element?.Name, authored, context, templateParent, source) is { } collectionBinding)
                 observerBindings.Add(collectionBinding);
         }
-        if (captureObservers is not null)
+        if (commandGuard is not null)
         {
-            captureObservers(observerBindings);
+            commandGuard.Observers = observerBindings;
             return true;
         }
         var observers = string.Join(", ", observerBindings);
@@ -676,10 +688,10 @@ internal static class WpfExpressionBinding
     }
 
     internal static ExpressionSyntax? RewriteCallExpression(ExpressionSyntax expression, BindingContext context,
-        bool eventOperands, out string? error)
+        bool eventOperands, out string? error, bool parentCall = false)
     {
         var rewriter = new PropertyRewriter(context.DataType!, context.Compilation.GetSpecialType(SpecialType.System_Object),
-            context, explicitElement: null, allowDirectElements: false, eventOperands);
+            context, explicitElement: null, allowDirectElements: false, eventOperands, parentCall);
         var rewritten = (ExpressionSyntax)rewriter.Visit(expression)!;
         error = rewriter.Error;
         return error is null ? rewritten : null;
@@ -696,12 +708,13 @@ internal static class WpfExpressionBinding
         private readonly ElementInput? explicitElement;
         private readonly bool allowDirectElements;
         private readonly bool eventOperands;
+        private readonly bool parentCall;
         private List<ElementInput>? elements;
         private HashSet<string>? knownValueProviders;
         private Dictionary<string, IFieldSymbol>? enumConstants;
         private Dictionary<string, IPropertySymbol>? localizedFormats;
         public PropertyRewriter(INamedTypeSymbol dataType, ITypeSymbol targetType, BindingContext context,
-            ElementInput? explicitElement, bool allowDirectElements, bool eventOperands = false)
+            ElementInput? explicitElement, bool allowDirectElements, bool eventOperands = false, bool parentCall = false)
         {
             this.dataType = dataType;
             this.targetType = targetType;
@@ -710,6 +723,7 @@ internal static class WpfExpressionBinding
             this.explicitElement = explicitElement;
             this.allowDirectElements = allowDirectElements;
             this.eventOperands = eventOperands;
+            this.parentCall = parentCall;
         }
         public bool HasModelProperty { get; private set; }
         public bool UsesExplicitElement { get; private set; }
@@ -928,6 +942,7 @@ internal static class WpfExpressionBinding
             };
             return root is not null && (explicitElement is not null && root == "Element" ||
                 eventOperands && root is ("sender" or "args") ||
+                parentCall && root is ("Parent" or "Item") ||
                 TypeMemberFinder.EnumerateInstanceMemberLookupTypes(dataType)
                     .Any(type => !type.GetMembers(root).IsDefaultOrEmpty));
         }
@@ -1000,6 +1015,8 @@ internal static class WpfExpressionBinding
             if (node.Parent is MemberAccessExpressionSyntax member && member.Name == node ||
                 node.Parent is MemberBindingExpressionSyntax) return node;
             var name = node.Identifier.ValueText;
+            if (parentCall && name is ("Parent" or "Item"))
+                return SyntaxFactory.IdentifierName(name == "Parent" ? "__parent" : "__context").WithTriviaFrom(node);
             if (eventOperands && name is ("sender" or "args"))
                 return SyntaxFactory.IdentifierName("__" + name).WithTriviaFrom(node);
             if (explicitElement is not null && name == "Element")

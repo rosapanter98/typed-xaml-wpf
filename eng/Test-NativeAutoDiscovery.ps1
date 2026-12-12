@@ -179,6 +179,7 @@ public sealed class Model : INotifyPropertyChanged
     public bool Ready => Name.Length != 0;
     public int PreviewCallCount { get; private set; }
     public void PreviewCall(Button sender, RoutedEventArgs args) => PreviewCallCount++;
+    public void PreviewSave() => PreviewCallCount++;
 
 #if TYPED_XAML_ENABLED
     public string TypedName => Name;
@@ -350,6 +351,7 @@ internal static class Program
                          Text="{tx:Expression Code='Name.Length is > 0 ? &quot;Ready&quot; : &quot;Enter a name&quot;'}" />
               <Button Name="CallPreview" Click="{tx:Call PreviewCall(sender, args), When='!Ready'}" />
               <TextBox KeyDown="{tx:Call PreviewKeyDown(sender, args)}" />
+              <Button Name="CommandPreview" Command="{tx:Call PreviewSave()}" />
             </StackPanel>
             """;
         var panel = (StackPanel)System.Windows.Markup.XamlReader.Parse(xaml);
@@ -377,6 +379,12 @@ internal static class Program
         callPreview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, callPreview));
         if (model.PreviewCallCount != 0 || !callPreview.IsEnabled)
             throw new InvalidOperationException("Event preview must neither call the model nor apply the guard.");
+        var commandPreview = (Button)panel.FindName("CommandPreview");
+        if (commandPreview.Command is not { } command || command.CanExecute(null) || commandPreview.IsEnabled)
+            throw new InvalidOperationException("Command preview must provide an inactive WPF command.");
+        command.Execute(null);
+        if (model.PreviewCallCount != 0)
+            throw new InvalidOperationException("Command preview invoked the model.");
         if (BindingOperations.IsDataBound((TextBlock)panel.Children[0], TextBlock.TextProperty) ||
             ((TextBlock)panel.Children[0]).Text != "")
             throw new InvalidOperationException("A preview opt-in must remain inert in the stock, non-Designer reader.");

@@ -20,15 +20,39 @@ public sealed class NativeShortcutCallTests
 
         public sealed class ShortcutModel : INotifyPropertyChanged
         {
+            public ShortcutRow[] Rows => new ShortcutRow[0];
             public bool CanSave => true;
             public string Name => "Checkout";
             public int Count => 1;
             public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
 
             public void Save(string name) { }
+            public void SaveAll() { }
+            public void Return(ShortcutRow row) { }
+            public Task ReturnAsync(ShortcutRow row) => Task.CompletedTask;
             public Task SaveAsync(string name) => Task.CompletedTask;
             public ValueTask SaveLater(string name) => default;
             public int ReadCount() => Count;
+        }
+
+        public sealed class ShortcutRow : INotifyPropertyChanged
+        {
+            public string Code => "A";
+            public bool CanReturn => true;
+            public ShortcutRow[] Children => new ShortcutRow[0];
+            public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+            public void RemoveChild(ShortcutRow child) { }
+            public void Remove() { }
+        }
+
+        public sealed class CommandEventSource : System.Windows.FrameworkElement
+        {
+            public event System.Windows.RoutedEventHandler Command { add { } remove { } }
+        }
+
+        public sealed class ShadowButton : System.Windows.Controls.Button
+        {
+            public new object Command { get; set; } = null!;
         }
         """;
 
@@ -116,9 +140,167 @@ public sealed class NativeShortcutCallTests
     }
 
     [Theory]
+    [InlineData("Button")]
+    [InlineData("ToggleButton")]
+    [InlineData("MenuItem")]
+    [InlineData("Hyperlink")]
+    public void Command_guard_leaves_the_authored_IsEnabled_rule_in_place(string control)
+    {
+        var fixture = Prepare($$"""
+            <{{control}} IsEnabled="False" Command="{wx:Call SaveLater(Name), When='CanSave'}" />
+            """);
+        fixture.AssertSuccess(1);
+        var target = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + control));
+        Assert.Equal("False", (string?)target.Attribute("IsEnabled"));
+        Assert.DoesNotContain("wx:Call", (string)target.Attribute("Command")!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Uses_the_inferred_item_type_for_a_command_in_a_template()
+    {
+        NativeFixture WithCall(string method) => Prepare($$"""
+            <ItemsControl ItemsSource="{wx:Bind Rows}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Button Command="{wx:Call {{method}}()}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """);
+
+        WithCall("Remove").AssertSuccess(2);
+        AssertCommandFailure(WithCall("SaveAll"));
+    }
+
+    [Theory]
+    [InlineData("Parent.Return(Item)")]
+    [InlineData("Parent.ReturnAsync(Item), When='Parent.CanSave &amp;&amp; Item.CanReturn'")]
+    [InlineData("Parent.SaveLater(Item.Code), When='Parent.Name.Length > 0'")]
+    [InlineData("Parent.SaveAll(), When='Item.CanReturn'")]
+    public void Checks_parent_method_and_item_arguments_in_an_inferred_template(string call)
+    {
+        Prepare(InItemTemplate($$"""<Button Command="{wx:Call {{call}}}" />""")).AssertSuccess(2);
+    }
+
+    [Fact]
+    public void Uses_an_explicit_template_type_without_an_inferred_collection()
+    {
+        Prepare("""
+            <ListBox>
+              <ListBox.ItemTemplate>
+                <DataTemplate wx:Scope.DataType="local:ShortcutRow">
+                  <StackPanel>
+                    <Button Command="{wx:Call Parent.Return(Item)}" />
+                    <Button Command="{wx:Call Remove()}" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            """).AssertSuccess(2);
+    }
+
+    [Theory]
+    [InlineData("Parent.Remove()")]
+    [InlineData("Parent.Return(Item.Code)")]
+    [InlineData("Parent.Save(Item.Name)")]
+    [InlineData("Parent.Return(Item), When='Parent.CanReturn'")]
+    [InlineData("Parent.Return(Item), When='Item.CanSave'")]
+    [InlineData("Parent.Return(Item), When='Parent.Count'")]
+    [InlineData("Parent.ReadCount()")]
+    public void Reports_parent_and_row_type_errors_at_the_command(string call)
+    {
+        AssertCommandFailure(Prepare(InItemTemplate($$"""<Button Command="{wx:Call {{call}}}" />""")));
+    }
+
+    [Fact]
+    public void Resolves_nested_parent_calls_on_the_immediate_owner()
+    {
+        string Nested(string call) => InItemTemplate($$"""
+            <ItemsControl ItemsSource="{wx:Bind Children}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate><Button Command="{wx:Call {{call}}}" /></DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """);
+        Prepare(Nested("Parent.RemoveChild(Item)")).AssertSuccess(3);
+        AssertCommandFailure(Prepare(Nested("Parent.Return(Item)")));
+    }
+
+    [Fact]
+    public void Parent_calls_require_a_proven_owner_and_an_unchanged_row_scope()
+    {
+        const string button = """<Button Command="{wx:Call Parent.SaveAll()}" />""";
+        AssertCommandFailure(Prepare(button));
+        AssertCommandFailure(Prepare(InItemTemplate($$"""
+            <StackPanel wx:Scope.DataType="local:ShortcutRow" DataContext="{Binding}">
+              {{button}}
+            </StackPanel>
+            """)));
+        AssertCommandFailure(Prepare(InItemTemplate($"""
+            <ContentControl>
+              <ContentControl.ContentTemplate>
+                <DataTemplate wx:Scope.DataType="local:ShortcutRow">{button}</DataTemplate>
+              </ContentControl.ContentTemplate>
+            </ContentControl>
+            """)));
+    }
+
+    [Theory]
+    [InlineData("TreeView")]
+    [InlineData("Menu")]
+    public void Rejects_ambiguous_parents_with_item_containers_that_are_also_items_controls(string control)
+    {
+        AssertCommandFailure(Prepare($$"""
+            <{{control}} ItemsSource="{wx:Bind Rows}">
+              <{{control}}.ItemTemplate>
+                <DataTemplate wx:Scope.DataType="local:ShortcutRow">
+                  <Button Command="{wx:Call Parent.Return(Item)}" />
+                </DataTemplate>
+              </{{control}}.ItemTemplate>
+            </{{control}}>
+            """));
+    }
+
+    private static string InItemTemplate(string body) => $$"""
+        <ItemsControl ItemsSource="{wx:Bind Rows}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>{{body}}</DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        """;
+
+    [Fact]
+    public void A_custom_event_named_Command_still_uses_an_event_handler()
+    {
+        var fixture = Prepare("""<local:CommandEventSource Command="{wx:Call SaveAll()}" />""");
+        Assert.True(fixture.Result.Success, string.Join(Environment.NewLine, fixture.Result.Diagnostics));
+        var handler = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml).Descendants().Attributes("Command"));
+        Assert.Matches(@"^[A-Za-z_][A-Za-z0-9_]*$", handler.Value);
+        NativeFixture.AssertCompiles(fixture.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource)));
+    }
+
+    [Fact]
+    public void Keeps_the_WPF_mouse_gesture()
+    {
+        var fixture = Prepare(InInputBindings("""
+            <MouseBinding MouseAction="LeftDoubleClick" Command="{wx:Call Save(Name)}" />
+            """));
+        fixture.AssertSuccess(1);
+        var mouse = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "MouseBinding"));
+        Assert.Equal("LeftDoubleClick", (string?)mouse.Attribute("MouseAction"));
+    }
+
+    [Theory]
+    [InlineData("""<Button Command="{wx:Call Save(Count)}" />""")]
+    [InlineData("""<Button Command="{wx:Call Save(sender)}" />""")]
+    [InlineData("""<MenuItem Command="{wx:Call Save(Name), When='Count'}" />""")]
+    [InlineData("""<Button Command="{wx:Call Save(Name)}" CommandParameter="other" />""")]
+    [InlineData("""<MenuItem Command="{wx:Call Save(Name)}"><MenuItem.CommandTarget><Button /></MenuItem.CommandTarget></MenuItem>""")]
+    [InlineData("""<local:ShadowButton Command="{wx:Call Save(Name)}" />""")]
+    [InlineData("""<TextBox Command="{wx:Call Save(Name)}" />""")]
     [InlineData("""
         <UserControl.InputBindings>
-          <MouseBinding MouseAction="LeftClick" Command="{wx:Call Save(Name)}" />
+          <MouseBinding MouseAction="LeftClick" Command="{wx:Call Save(Name)}" CommandTarget="{x:Null}" />
         </UserControl.InputBindings>
         """)]
     [InlineData("""
@@ -137,7 +319,7 @@ public sealed class NativeShortcutCallTests
           </DataTemplate>
         </UserControl.Resources>
         """)]
-    public void Rejects_non_keyboard_or_non_eager_placement(string markup)
+    public void Rejects_invalid_commands_conflicting_options_and_unsupported_placements(string markup)
     {
         AssertCommandFailure(Prepare(markup));
     }

@@ -35,7 +35,7 @@ internal sealed class WpfNativeEventCalls
         if (!IsCall(assignment.Value, context))
         {
             if (!ContainsCall(assignment.Value, context)) return false;
-            Report(context, assignment, "Use tx:Call directly on an event or KeyBinding Command attribute.");
+            Report(context, assignment, "Use tx:Call directly on a WPF event or Command attribute.");
             return true;
         }
 
@@ -76,7 +76,8 @@ internal sealed class WpfNativeEventCalls
         var argsType = TypeName(invoke.Parameters[1].Type);
         var modelName = TypeName(model);
         var parameters = modelName + " __context, " + receiverName + " __sender, " + argsType + " __args";
-        if (!TryValidateInvocation(assignment, context, source, parameters, eventOperands: true, out var rewritten, out var awaits))
+        if (!TryValidateInvocation(assignment, context, ParseInvocation(context, source), parameters,
+                eventOperands: true, out var rewritten, out var awaits))
             return true;
 
         string? guardExpression = null;
@@ -117,13 +118,17 @@ internal sealed class WpfNativeEventCalls
         return true;
     }
 
+    internal static InvocationExpressionSyntax? ParseInvocation(BindingContext context, string source) =>
+        SyntaxFactory.ParseExpression(source, options: context.Compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions)
+            as InvocationExpressionSyntax;
+
     internal static bool TryValidateInvocation(XamlPropertyAssignment assignment, BindingContext context,
-        string source, string parameters, bool eventOperands, out string rewritten, out bool awaits)
+        InvocationExpressionSyntax? call, string parameters, bool eventOperands, out string rewritten, out bool awaits,
+        bool parentCall = false)
     {
         rewritten = string.Empty;
         awaits = false;
-        var parseOptions = context.Compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
-        if (SyntaxFactory.ParseExpression(source, options: parseOptions) is not InvocationExpressionSyntax
+        if (call is not InvocationExpressionSyntax
             { Expression: IdentifierNameSyntax method, ContainsDiagnostics: false } invocation ||
             invocation.ArgumentList.Arguments.Any(argument => argument.RefKindKeyword.RawKind != 0))
         {
@@ -134,7 +139,7 @@ internal sealed class WpfNativeEventCalls
         var expressions = ImmutableArray.CreateBuilder<ArgumentSyntax>();
         foreach (var argument in invocation.ArgumentList.Arguments)
         {
-            var expression = WpfExpressionBinding.RewriteCallExpression(argument.Expression, context, eventOperands, out var argumentError);
+            var expression = WpfExpressionBinding.RewriteCallExpression(argument.Expression, context, eventOperands, out var argumentError, parentCall);
             if (expression is null)
             {
                 Report(context, assignment, argumentError!);
@@ -143,8 +148,8 @@ internal sealed class WpfNativeEventCalls
             expressions.Add(argument.WithExpression(expression));
         }
 
-        rewritten = "__context." + method.Identifier.Text + "(" + string.Join(", ", expressions) + ")";
-        var validationName = eventOperands ? "__WXSG_ValidateEventCall" : "__WXSG_ValidateShortcutCall";
+        rewritten = (parentCall ? "__parent." : "__context.") + method.Identifier.Text + "(" + string.Join(", ", expressions) + ")";
+        var validationName = eventOperands ? "__WXSG_ValidateEventCall" : "__WXSG_ValidateCommandCall";
         var validation = WpfBindingValidationContext.GetSnapshot(context, validationName, parameters, rewritten, returnType: "void");
         var body = validation.Tree.GetRoot().DescendantNodes().OfType<ArrowExpressionClauseSyntax>().Single().Expression;
         if (FirstError(validation) is { } invocationError)
@@ -162,7 +167,7 @@ internal sealed class WpfNativeEventCalls
     }
 
     internal static bool TryValidateGuard(XamlPropertyAssignment assignment, BindingContext context,
-        string guard, string modelName, out string? guardExpression)
+        string guard, string modelName, out string? guardExpression, string? parentName = null)
     {
         guardExpression = null;
         var parseOptions = context.Compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
@@ -173,7 +178,7 @@ internal sealed class WpfNativeEventCalls
             return false;
         }
         var rewrittenCondition = WpfExpressionBinding.RewriteCallExpression(condition, context,
-            eventOperands: false, out var conditionError);
+            eventOperands: false, out var conditionError, parentCall: parentName is not null);
         if (rewrittenCondition is null)
         {
             Report(context, assignment, conditionError!);
@@ -181,7 +186,8 @@ internal sealed class WpfNativeEventCalls
         }
         guardExpression = rewrittenCondition.ToString();
         var proof = WpfBindingValidationContext.GetSnapshot(context, "__WXSG_ValidateCallGuard",
-            modelName + " __context", guardExpression, returnType: "bool");
+            modelName + " __context" + (parentName is null ? "" : ", " + parentName + " __parent"),
+            guardExpression, returnType: "bool");
         var body = proof.Tree.GetRoot().DescendantNodes().OfType<ArrowExpressionClauseSyntax>().Single().Expression;
         if (FirstError(proof) is { } guardError)
         {

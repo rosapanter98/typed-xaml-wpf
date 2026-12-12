@@ -120,8 +120,15 @@ internal static class WpfNativeItemsSourceType
 
         // Stock tree and menu containers reuse hierarchical templates for descendants. Their
         // styles can also replace Header independently of the parent collection's item type.
-        return !(IsControl("TreeView") || IsControl("TreeViewItem") || IsControl("Menu") ||
-            IsControl("MenuItem") || IsControl("ContextMenu"));
+        return !HasHierarchicalContainers(ownerType, context);
+    }
+
+    // These containers are themselves ItemsControls. A nearest-ancestor command
+    // binding inside the template would see the container instead of the list.
+    internal static bool HasHierarchicalContainers(INamedTypeSymbol ownerType, BindingContext context)
+    {
+        return IsControl("TreeView") || IsControl("TreeViewItem") || IsControl("Menu") ||
+            IsControl("MenuItem") || IsControl("ContextMenu");
 
         bool IsControl(string name) =>
             WpfKnownTypeResolver.TryResolve("System.Windows.Controls", name, context.Compilation, out var type) &&

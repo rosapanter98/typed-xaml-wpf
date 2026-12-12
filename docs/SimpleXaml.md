@@ -936,6 +936,94 @@ dotnet run -p:CheckoutIncludeCall=true "-p:CheckoutPackageVersion=$version" -- -
 
 For a locally packed version, also pass `-p:CheckoutLocalFeed` with its feed folder.
 
+### Call a view-model method from a command
+
+A button can call a public method on the
+current view model without a separate command property. In a class-backed
+Native view, declare the model with `tx:Scope.DataType` as usual.
+
+~~~xml
+<Button Content="Save" Command="{tx:Call SaveAsync(), When='CanSave'}" />
+~~~
+
+The compiler checks the arguments and accepts methods returning `void`,
+`Task` or `ValueTask`. The optional Boolean `When` supplies `ICommand.CanExecute`.
+Raise `PropertyChanged` for guard inputs so WPF can update the control.
+WPF still honors an independent `IsEnabled` rule. The command reads arguments
+at execution and prevents a second invocation on that control until an async
+call finishes.
+
+Use the same form on controls inheriting `ButtonBase.Command`, on `MenuItem`
+and on `Hyperlink`. In an inline item template, Native can infer the source
+type from [the collection](#infer-a-row-type-from-itemssource).
+
+~~~xml
+<ItemsControl ItemsSource="{tx:Bind Lines}">
+    <ItemsControl.ItemTemplate>
+        <DataTemplate>
+            <Button Content="Remove" Command="{tx:Call Remove(), When='CanRemove'}" />
+        </DataTemplate>
+    </ItemsControl.ItemTemplate>
+</ItemsControl>
+~~~
+
+Here each line exposes `Remove()` and `CanRemove`. Each button has its own
+command. A recycled button uses its current line. For one busy state shared
+by several controls or shortcuts, bind them to the same view-model command
+with `Command="{tx:Bind SaveCommand}"`.
+
+Pass arguments in the call, as in `{tx:Call Open(SelectedOrder)}`. Omit
+`CommandParameter` and `CommandTarget`. Use an [event](#call-a-view-model-method-from-a-wpf-event)
+when you need `sender` or `args`.
+
+### Call the parent view model from an item template
+
+`Parent` is the view model on the list
+that owns the inline `ItemTemplate`. `Item` is the row that contains the button.
+For example, the checkout view model can expose `Return(CheckoutLoan loan)`
+while each loan holds its own `CanReturn` flag.
+
+~~~xml
+<ItemsControl ItemsSource="{tx:Bind Loans}">
+    <ItemsControl.ItemTemplate>
+        <DataTemplate>
+            <Button Content="Return"
+                    Command="{tx:Call Parent.Return(Item), When='Parent.CanEdit &amp;&amp; Item.CanReturn'}" />
+        </DataTemplate>
+    </ItemsControl.ItemTemplate>
+</ItemsControl>
+~~~
+
+<details>
+<summary>Equivalent stock WPF button with a command on the parent</summary>
+
+~~~xml
+<Button Content="Return"
+        Command="{Binding DataContext.ReturnCommand, RelativeSource={RelativeSource AncestorType={x:Type ItemsControl}}}"
+        CommandParameter="{Binding}" />
+~~~
+
+The parent supplies `ReturnCommand` and refreshes its `CanExecute` state
+when the parent or a loan changes.
+[Compare both implementations in EquipmentCheckout](../samples/EquipmentCheckout/Verification/CheckoutButtonCallSmoke.cs).
+
+</details>
+
+- Declare the parent type with `tx:Scope.DataType` on the view or list.
+  Native infers the row from a supported `ItemsSource`. You can also set
+  `tx:Scope.DataType` on the `DataTemplate`.
+- Pass a row property with `Parent.Open(Item.Id)`. The compiler checks the
+  method, arguments and optional Boolean guard. Changes to notifying
+  properties on either model refresh the button.
+- `Parent` and `Item` have these meanings only inside a parent command.
+  `{tx:Call Remove()}` still calls the row's method. Nested lists use the
+  inner list's view model. An async call keeps just its button busy.
+- Use a direct inline `DataTemplate` on a flat list such as `ItemsControl`,
+  `ListBox` or `ListView`, and keep the row's data context on the button.
+  For shared resource templates, trees, menus or an unrelated data context,
+  use an explicit WPF binding. An unsupported parent call reports
+  [TX0233](Diagnostics.md#tx0233).
+
 ### Call a view-model method from a keyboard shortcut
 
 In a class-backed Native view, declare a stock `KeyBinding` in the
@@ -954,6 +1042,16 @@ disables its shortcut until the call finishes. WPF still owns gesture
 matching and input routing. Use the view-model arguments in the call;
 the shortcut has no event `sender` or `args`, `CommandParameter`, or
 `CommandTarget`.
+
+A stock `MouseBinding` in the same collection
+also accepts a typed command. Put the input binding directly on its owner
+outside templates and resources.
+
+~~~xml
+<Border.InputBindings>
+    <MouseBinding MouseAction="LeftDoubleClick" Command="{tx:Call Open(SelectedOrder)}" />
+</Border.InputBindings>
+~~~
 
 ### Focus a control when editing starts
 

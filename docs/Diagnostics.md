@@ -225,10 +225,15 @@ referenced through `x:Static` on a type in the current project.
 
 ### TX0233
 
-A `tx:Call` binding could not be compiled. Check the event or shortcut,
+A `tx:Call` binding could not be compiled. Check the event or command,
 the declared source type, and the method and argument types in the diagnostic.
 A `When` guard requires a Boolean expression. It supplies `IsEnabled` on an
-event binding and `CanExecute` on a keyboard shortcut.
+event binding and `CanExecute` on a command. For a `tx:Call` command, pass
+arguments inside the call and remove `CommandParameter` and `CommandTarget`.
+For `Parent.Return(Item)`, check the list's data type and the item type
+inside its inline `DataTemplate`. Keep the original row as the button's data
+context. [Parent commands](SimpleXaml.md#call-the-parent-view-model-from-an-item-template) ·
+[Typed commands](SimpleXaml.md#call-a-view-model-method-from-a-command) ·
 [Typed event calls](SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) ·
 [Typed keyboard shortcuts](SimpleXaml.md#call-a-view-model-method-from-a-keyboard-shortcut)
 
@@ -309,7 +314,7 @@ intermediate outputs before building again.
 ### TX0317
 
 The C# project explicitly selects the deprecated SourceGen backend. Use
-`dotnet typed-xaml analyze MyApp.csproj --sourcegen` with CLI 0.8.0 to
+`dotnet typed-xaml analyze MyApp.csproj --sourcegen` with CLI 0.9.0 to
 [check for SourceGen dependencies](SourceGen.md#switch-a-c-project-to-native).
 C# projects can continue using SourceGen while migrating.
 

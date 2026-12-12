@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- An explicit -p:WxsgReleaseVersion still works for older sample scripts. -->
-    <WxsgReleaseVersion>0.8.0</WxsgReleaseVersion>
+    <WxsgReleaseVersion>0.9.0</WxsgReleaseVersion>
     <CheckoutPackageVersion Condition="'$(CheckoutPackageVersion)' == ''">$(WxsgReleaseVersion)</CheckoutPackageVersion>
     <CheckoutUsesPublishedSettings Condition="'$(CheckoutPackageVersion)' == '0.1.0'">true</CheckoutUsesPublishedSettings>
     <CheckoutIncludeVerification Condition="'$(CheckoutIncludeVerification)' == ''">false</CheckoutIncludeVerification>
@@ -15,6 +15,10 @@
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
     <RunAnalyzersDuringLiveAnalysis>true</RunAnalyzersDuringLiveAnalysis>
     <RestoreAdditionalProjectSources Condition="'$(CheckoutLocalFeed)' != ''">$(RestoreAdditionalProjectSources);$(CheckoutLocalFeed)</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutIncludeVerification)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '0.9.0'))">
+    <CheckoutVerifyButtonCall>true</CheckoutVerifyButtonCall>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_BUTTON_CALL</DefineConstants>
   </PropertyGroup>
   <!-- The shared sample still runs with the published 0.1.0 package. -->
   <PropertyGroup Condition="'$(CheckoutUsesPublishedSettings)' == 'true'">
@@ -41,6 +45,10 @@
     <Page Update="Views\CompiledEditor.xaml" WpfXsgCompile="true" />
     <Compile Include="Verification\AppSmoke.cs;Verification\BusyWriteSmoke.cs;Verification\HeadlessWindow.cs"
              Condition="'$(CheckoutIncludeVerification)' == 'true'" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyButtonCall)' != 'true'">
+    <Page Remove="Verification\StockButtonCallProbe.xaml;Verification\CompiledButtonCallProbe.xaml" />
+    <Compile Remove="Verification\CheckoutButtonCallSmoke.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutIncludeCall)' != 'true'">
     <Page Remove="Views\CheckoutLookup.xaml" />

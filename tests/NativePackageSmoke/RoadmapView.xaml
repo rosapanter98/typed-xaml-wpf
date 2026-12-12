@@ -69,6 +69,38 @@
         <KeyBinding Key="F7" Command="{Binding RecordCommand}" />
       </Border.InputBindings>
     </Border>
+    <StackPanel x:Name="CommandScope" tx:Scope.DataType="local:RoadmapShortcutModel">
+      <StackPanel.InputBindings>
+        <MouseBinding MouseAction="LeftDoubleClick" Command="{tx:Call Record(Name), When='CanSave'}" />
+      </StackPanel.InputBindings>
+      <MenuItem x:Name="RecordMenuItem" Command="{tx:Call Record(Name), When='CanSave'}" />
+      <TextBlock>
+        <Hyperlink x:Name="RecordLink" Command="{tx:Call Record(Name), When='CanSave'}">Record</Hyperlink>
+      </TextBlock>
+    </StackPanel>
+    <ContentPresenter x:Name="CommandRow">
+      <ContentPresenter.ContentTemplate>
+        <DataTemplate DataType="{x:Type local:RoadmapShortcutModel}">
+          <Button x:Name="SaveRow" Command="{tx:Call SaveAsync(Name), When='CanSave'}" />
+        </DataTemplate>
+      </ContentPresenter.ContentTemplate>
+    </ContentPresenter>
+    <ItemsControl x:Name="CommandRows" tx:Scope.DataType="local:RoadmapShortcutModel" ItemsSource="{tx:Bind Rows}">
+      <ItemsControl.ItemTemplate>
+        <DataTemplate>
+          <StackPanel>
+            <Button x:Name="SaveItem" Command="{tx:Call Parent.SaveAsync(Item), When='Parent.CanSave &amp;&amp; Item.IsReady'}" />
+            <ItemsControl x:Name="Details" ItemsSource="{tx:Bind Details, Mode=Default}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Button x:Name="PickDetail" Command="{tx:Call Parent.Pick(Item), When='Parent.IsReady'}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
     <StackPanel x:Name="FocusSection" tx:Scope.DataType="local:RoadmapFocusModel">
       <TextBox x:Name="StockFocusEditor" Tag="{Binding IsEditing}" />
       <TextBox x:Name="TypedFocusEditor" Focusable="True" tx:Focus.When="{tx:Bind IsEditing}" />

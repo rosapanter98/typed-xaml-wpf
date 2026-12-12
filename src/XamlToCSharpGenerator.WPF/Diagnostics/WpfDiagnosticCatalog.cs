@@ -142,7 +142,7 @@ public static class WpfDiagnosticCatalog
             Create("TX0230", "Unrecognized WPF selector item path", DiagnosticSeverity.Warning),
             Create("TX0231", "Resource key appears in merged WPF dictionaries", DiagnosticSeverity.Warning),
             Create("TX0232", "Duplicate WPF resource key"),
-            Create("TX0233", "Invalid typed WPF event call")
+            Create("TX0233", "Invalid typed WPF event or command call")
         };
         return descriptors.ToImmutableDictionary(descriptor => descriptor.Id, StringComparer.Ordinal);
     }

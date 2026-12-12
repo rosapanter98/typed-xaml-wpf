@@ -875,12 +875,13 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         ITypeSymbol? effectivePropertyType = null,
         bool allowNativeWrites = false,
         ITypeSymbol? registeredStyleTargetType = null,
-        Action<WpfCompiledBinding.BoundValueType>? captureValueType = null)
+        Action<WpfCompiledBinding.BoundValueType>? captureValueType = null, bool nestedItemsSource = false)
     {
         var bindingOwner = resolvedTargetPayload?.PropertyOwnerTypeName is { } boundOwner
             ? context.Compilation.GetTypeByMetadataName(boundOwner.Replace("global::", string.Empty)) ?? propertyOwner : propertyOwner;
         var compiled = WpfCompiledBinding.TryBind(assignment, bindingOwner, propertyName, attached, targetObjectType,
-            context, out var binding, out var bindingKind, allowTwoWay: allowNativeWrites, captureValueType: captureValueType);
+            context, out var binding, out var bindingKind, allowTwoWay: allowNativeWrites, captureValueType: captureValueType,
+            nestedItemsSource: nestedItemsSource);
         if (!compiled && !WpfExpressionBinding.TryBind(assignment, expressionTargetType ?? effectivePropertyType ?? propertyType,
                 context, out binding, bindingOwner, propertyName, registeredStyleTargetType ?? effectivePropertyType,
                 captureBoxedResult: propertyName == "CommandParameter" ? captureValueType : null)) return false;

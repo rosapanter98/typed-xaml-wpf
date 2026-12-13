@@ -11,7 +11,7 @@ The app opens the Typed XAML editor by default. Use `--stock` to open the stock 
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
-The sample uses [TypedXaml.Wpf 1.0.0](https://www.nuget.org/packages/TypedXaml.Wpf/1.0.0)
+The sample uses [TypedXaml.Wpf 1.1.0](https://www.nuget.org/packages/TypedXaml.Wpf/1.1.0)
 from NuGet. The stock editor builds with ordinary WPF. When testing 0.9.0,
 the project selects the [compatibility view](Compatibility/CompiledEditor.xaml).
 
@@ -60,7 +60,7 @@ Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The reposi
 
 ~~~powershell
 git submodule update --init
-$version = '1.0.0-local'
+$version = '1.1.0-local'
 $feed = Join-Path (Get-Location).Path 'artifacts/local-packages'
 dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o $feed -p:Version=$version -p:PackageVersion=$version
 $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'
@@ -71,7 +71,7 @@ dotnet build --no-restore -p:CheckoutPackageVersion=$version -p:CheckoutIncludeV
 dotnet run --no-build -- --verify-grid
 ~~~
 
-With a local build that supports implicit properties, add
+With either the published 1.1 package or a local build, add
 `-p:TypedXamlImplicitProperties=true` to the build command. Then run
 `dotnet run --no-build -- --verify-workflow <folder>` to compare the
 [prefix-free editor](Verification/ImplicitPropertiesProbe.xaml) and the
@@ -132,7 +132,7 @@ the same command. This also works after ejecting the app to stock WPF. The
 full `--verify` run additionally checks how the Typed XAML compiler builds
 its bindings.
 
-With 1.0.0, the full run also checks the
+With 1.1.0, the full run also checks the
 [comparison view](Verification/CompiledValidationProbe.xaml) against both
 editors. It exercises formatted text, conditional styling, inherited read-only
 text fields and four selected DataGrid columns. Typing `oops` leaves the last valid quantity on the model. The

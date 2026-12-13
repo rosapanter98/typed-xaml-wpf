@@ -72,4 +72,5 @@ rows can follow as real examples justify them.
   experimental and off by default.
 
 [Release procedure](NativeDevelopment.md#release-a-version) ·
-[1.0 verification run](https://github.com/rosapanter98/typed-xaml-wpf/actions/runs/49111556913)
+[1.1 release](https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.1.0) ·
+[1.1 verification run](https://github.com/rosapanter98/typed-xaml-wpf/actions/runs/49136080698)

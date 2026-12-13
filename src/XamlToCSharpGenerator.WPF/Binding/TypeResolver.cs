@@ -457,7 +457,7 @@ internal static class TypeResolver
             return context.Compilation.GetSpecialType(SpecialType.System_String);
         }
 
-        var metadataName = runtimeType.FullName?.Replace('+', '.');
+        var metadataName = runtimeType.FullName?.Replace('+', '.') ?? string.Empty;
         if (string.IsNullOrWhiteSpace(metadataName))
         {
             return null;

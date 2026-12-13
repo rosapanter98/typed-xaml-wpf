@@ -8,7 +8,6 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
-using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -19,10 +18,7 @@ using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Diagnostics;
-using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
-using XamlToCSharpGenerator.Generator.WPF;
 using XamlToCSharpGenerator.WPF.Native;
 using Xunit;
 
@@ -82,16 +78,14 @@ public sealed class ReactiveExpressionRuntimeDiagnosticsTests
         }
         """;
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Nullable_value_expression_uses_the_Wpf_target_null_replacement(bool native)
+    [Fact]
+    public void Nullable_value_expression_uses_the_Wpf_target_null_replacement()
     {
         var fixture = NativeTestSchema.Prepare("""
             <Border x:Name="RuntimeProbe" IsEnabled="{wx:Expression IsReady, TargetNullValue=False, FallbackValue=True}" />
             """, dataType: "local:RuntimeModel", extraSource: Models);
         var parseOptions = (CSharpParseOptions)fixture.Compilation.SyntaxTrees.First().Options;
-        var generated = Generate(fixture, fixture.Input, parseOptions, native);
+        var generated = Generate(fixture, fixture.Input, parseOptions);
 
         using var image = new MemoryStream();
         var emitted = fixture.Compilation.AddSyntaxTrees(generated).Emit(image, cancellationToken: TestContext.Current.CancellationToken);
@@ -100,7 +94,7 @@ public sealed class ReactiveExpressionRuntimeDiagnosticsTests
 
         InSta(() =>
         {
-            var target = CreateTarget(assembly, native, UIElement.IsEnabledProperty);
+            var target = CreateTarget(assembly, UIElement.IsEnabledProperty);
             var model = Activator.CreateInstance(assembly.GetType(ModelName, throwOnError: true)!)!;
             var isReady = model.GetType().GetProperty("IsReady")!;
             target.DataContext = model;
@@ -129,17 +123,15 @@ public sealed class ReactiveExpressionRuntimeDiagnosticsTests
         Assert.Contains(message, diagnostic.Message, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Authored_runtime_diagnostics_preserve_fallback_recovery_and_unexpected_failures(bool native)
+    [Fact]
+    public void Authored_runtime_diagnostics_preserve_fallback_recovery_and_unexpected_failures()
     {
-        var path = native ? @"Views\NativeRuntimeDiagnostics.xaml" : @"Views\SourceGenRuntimeDiagnostics.xaml";
+        const string path = @"Views\NativeRuntimeDiagnostics.xaml";
         var fixture = NativeTestSchema.Prepare(Markup, dataType: "local:RuntimeModel", extraSource: Models);
         var input = fixture.Input with { FilePath = path };
         var source = fixture.Compilation;
         var parseOptions = ((CSharpParseOptions)source.SyntaxTrees.First().Options).WithPreprocessorSymbols("TRACE");
-        var generated = Generate(fixture, input, parseOptions, native);
+        var generated = Generate(fixture, input, parseOptions);
         var authoredAttribute = (IXmlLineInfo)XDocument.Parse(input.Text, System.Xml.Linq.LoadOptions.SetLineInfo)
             .Descendants().Single(element => element.Name.LocalName == "Border").Attribute("Tag")!;
         var evaluator = Assert.Single(generated.SelectMany(tree => tree.GetRoot().DescendantNodes()
@@ -169,7 +161,7 @@ public sealed class ReactiveExpressionRuntimeDiagnosticsTests
         InSta(() =>
         {
             // WPF can recreate its trace source when the binding engine initializes.
-            var target = CreateTarget(assembly, native);
+            var target = CreateTarget(assembly);
             var traceSource = PresentationTraceSources.DataBindingSource;
             var previousLevel = traceSource.Switch.Level;
             using var listener = new ExpressionListener(path);
@@ -264,15 +256,13 @@ public sealed class ReactiveExpressionRuntimeDiagnosticsTests
     }
 
     [Theory]
-    [InlineData(true, "Divisor switch { 1 => 7 }", false, 7, "unavailable")]
-    [InlineData(false, "Divisor switch { 1 => 7 }", false, 7, "unavailable")]
-    [InlineData(true, "Divisor switch { 1 => 7, var _ when Divisor is > 2 => 8 }", false, 7, "unavailable")]
-    [InlineData(true, "Choice switch { SwitchChoice.Zero => 7, SwitchChoice.One => 7 }", false, 7, "unavailable")]
-    [InlineData(true, "(Divisor switch { 1 => 7 }) + 3", true, 10d, 1d)]
-    [InlineData(true, "Divisor switch { 1 => (string)null }", false, "matched", "unavailable")]
-    [InlineData(true, "Divisor switch { 1 => 7, var _ => 9 }", false, 7, 9)]
-    [InlineData(false, "Divisor switch { 1 => 7, var _ => 9 }", false, 7, 9)]
-    public void Switch_fallback_handles_only_unmatched_values(bool native, string expression, bool numericTarget,
+    [InlineData("Divisor switch { 1 => 7 }", false, 7, "unavailable")]
+    [InlineData("Divisor switch { 1 => 7, var _ when Divisor is > 2 => 8 }", false, 7, "unavailable")]
+    [InlineData("Choice switch { SwitchChoice.Zero => 7, SwitchChoice.One => 7 }", false, 7, "unavailable")]
+    [InlineData("(Divisor switch { 1 => 7 }) + 3", true, 10d, 1d)]
+    [InlineData("Divisor switch { 1 => (string)null }", false, "matched", "unavailable")]
+    [InlineData("Divisor switch { 1 => 7, var _ => 9 }", false, 7, 9)]
+    public void Switch_fallback_handles_only_unmatched_values(string expression, bool numericTarget,
         object matched, object unmatched)
     {
         const string path = @"Views\SwitchFallback.xaml";
@@ -282,7 +272,7 @@ public sealed class ReactiveExpressionRuntimeDiagnosticsTests
         var fixture = NativeTestSchema.Prepare(markup, dataType: "local:RuntimeModel", extraSource: Models);
         var input = fixture.Input with { FilePath = path };
         var parseOptions = ((CSharpParseOptions)fixture.Compilation.SyntaxTrees.First().Options).WithPreprocessorSymbols("TRACE");
-        var generated = Generate(fixture, input, parseOptions, native);
+        var generated = Generate(fixture, input, parseOptions);
         using var image = new MemoryStream();
         var emitted = fixture.Compilation.AddSyntaxTrees(generated).Emit(image, cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
@@ -293,7 +283,7 @@ public sealed class ReactiveExpressionRuntimeDiagnosticsTests
 
         InSta(() =>
         {
-            var target = CreateTarget(assembly, native, property);
+            var target = CreateTarget(assembly, property);
             var trace = PresentationTraceSources.DataBindingSource;
             var previousLevel = trace.Switch.Level;
             using var listener = new ExpressionListener(path);
@@ -328,17 +318,15 @@ public sealed class ReactiveExpressionRuntimeDiagnosticsTests
         });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Switch_without_fallback_keeps_the_authored_CSharp_warning(bool native)
+    [Fact]
+    public void Switch_without_fallback_keeps_the_authored_CSharp_warning()
     {
         const string path = @"Views\UnprotectedSwitch.xaml";
         const string markup = """<Border x:Name="RuntimeProbe" Tag="{wx:Expression 'Divisor switch { 1 => 7 }'}" />""";
         var fixture = NativeTestSchema.Prepare(markup, dataType: "local:RuntimeModel", extraSource: Models);
         var input = fixture.Input with { FilePath = path };
         var parseOptions = (CSharpParseOptions)fixture.Compilation.SyntaxTrees.First().Options;
-        var output = fixture.Compilation.AddSyntaxTrees(Generate(fixture, input, parseOptions, native));
+        var output = fixture.Compilation.AddSyntaxTrees(Generate(fixture, input, parseOptions));
         var diagnostic = Assert.Single(output.GetDiagnostics(TestContext.Current.CancellationToken)
             .Where(diagnostic => diagnostic.Id == "CS8509"));
         Assert.Equal(path, diagnostic.Location.GetMappedLineSpan().Path);
@@ -355,7 +343,7 @@ public sealed class ReactiveExpressionRuntimeDiagnosticsTests
         var compilation = fixture.Compilation.WithOptions(options.WithSpecificDiagnosticOptions(
             options.SpecificDiagnosticOptions.SetItem("CS8509", warningPolicy)));
         var parseOptions = (CSharpParseOptions)compilation.SyntaxTrees.First().Options;
-        var generated = Generate(fixture with { Compilation = compilation }, fixture.Input, parseOptions, native: true);
+        var generated = Generate(fixture with { Compilation = compilation }, fixture.Input, parseOptions);
         var expression = Assert.Single(generated.SelectMany(tree => tree.GetRoot().DescendantNodes()
             .OfType<SwitchExpressionSyntax>()));
         Assert.IsType<ThrowExpressionSyntax>(expression.Arms[^1].Expression);
@@ -364,40 +352,22 @@ public sealed class ReactiveExpressionRuntimeDiagnosticsTests
     }
 
     private static ImmutableArray<SyntaxTree> Generate(NativeFixture fixture, XamlFileInput input,
-        CSharpParseOptions parseOptions, bool native)
+        CSharpParseOptions parseOptions)
     {
-        if (native)
-        {
-            var result = new WpfNativeBindingCompiler().Prepare(input, fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken);
-            Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
-            Assert.Equal(1, result.BindingCount);
-            return [CSharpSyntaxTree.ParseText(result.GeneratedSource, parseOptions, "NativeRuntimeDiagnostics.g.cs")];
-        }
-
-        var driver = CSharpGeneratorDriver.Create([new WpfXamlSourceGenerator().AsSourceGenerator()],
-            [new XamlText(input.FilePath, input.Text)], parseOptions, new SourceGenOptions())
-            .RunGenerators(fixture.Compilation, TestContext.Current.CancellationToken);
-        var resultSource = driver.GetRunResult();
-        Assert.All(resultSource.Results, generator => Assert.Null(generator.Exception));
-        Assert.DoesNotContain(resultSource.Diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-        return resultSource.GeneratedTrees;
+        var result = new WpfNativeBindingCompiler().Prepare(input, fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Equal(1, result.BindingCount);
+        return [CSharpSyntaxTree.ParseText(result.GeneratedSource, parseOptions, "NativeRuntimeDiagnostics.g.cs")];
     }
 
-    private static Border CreateTarget(Assembly assembly, bool native, DependencyProperty? property = null)
+    private static Border CreateTarget(Assembly assembly, DependencyProperty? property = null)
     {
         var viewType = assembly.GetType("NativePrepareFixture.View", throwOnError: true)!;
-        if (native)
-        {
-            var factory = Assert.Single(viewType.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
-                .Where(method => method.Name.StartsWith("__WXSG_CreateNativeBinding_", StringComparison.Ordinal)));
-            var target = new Border();
-            BindingOperations.SetBinding(target, property ?? FrameworkElement.TagProperty, Assert.IsType<MultiBinding>(factory.Invoke(null, [0])));
-            return target;
-        }
-
-        var view = Assert.IsAssignableFrom<UserControl>(Activator.CreateInstance(viewType));
-        viewType.GetMethod("InitializeComponent")!.Invoke(view, null);
-        return Assert.IsType<Border>(view.FindName("RuntimeProbe"));
+        var factory = Assert.Single(viewType.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
+            .Where(method => method.Name.StartsWith("__WXSG_CreateNativeBinding_", StringComparison.Ordinal)));
+        var target = new Border();
+        BindingOperations.SetBinding(target, property ?? FrameworkElement.TagProperty, Assert.IsType<MultiBinding>(factory.Invoke(null, [0])));
+        return target;
     }
 
     private static void Set(object target, string property, object value) =>
@@ -433,33 +403,5 @@ public sealed class ReactiveExpressionRuntimeDiagnosticsTests
 
         public override void Write(string? message) { }
         public override void WriteLine(string? message) { }
-    }
-
-    private sealed class XamlText(string path, string text) : AdditionalText
-    {
-        public override string Path => path;
-        public override SourceText GetText(CancellationToken cancellationToken = default) => SourceText.From(text, Encoding.UTF8);
-    }
-
-    private sealed class SourceGenOptions : AnalyzerConfigOptionsProvider
-    {
-        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(new Dictionary<string, string>
-        {
-            ["build_property.TypedXamlEnabled"] = "true",
-            ["build_property.TypedXamlBackend"] = "SourceGen"
-        });
-
-        private AnalyzerConfigOptions FileOptions { get; } = new Options(new Dictionary<string, string>
-        {
-            ["build_metadata.AdditionalFiles.SourceItemGroup"] = "Page"
-        });
-
-        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
-        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => FileOptions;
-    }
-
-    private sealed class Options(IReadOnlyDictionary<string, string> values) : AnalyzerConfigOptions
-    {
-        public override bool TryGetValue(string key, out string value) => values.TryGetValue(key, out value!);
     }
 }

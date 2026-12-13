@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -75,11 +76,13 @@ internal static partial class Program
         var faultedTask = replacement.TakeTask();
         var fault = new InvalidOperationException("Guarded event task fault.");
         var synchronousFault = new InvalidOperationException("Guarded event failed before returning a task.");
+        var guardFault = new ApplicationException("Unexpected guard failure.");
         Task? expectedCancellation = null;
         var observed = new List<Exception>();
         DispatcherUnhandledExceptionEventHandler handleError = (_, args) =>
         {
             if (ReferenceEquals(args.Exception, fault) || ReferenceEquals(args.Exception, synchronousFault) ||
+                ReferenceEquals(args.Exception, guardFault) ||
                 args.Exception is TaskCanceledException cancellation &&
                 ReferenceEquals(cancellation.Task, expectedCancellation))
             {
@@ -117,6 +120,13 @@ internal static partial class Program
             replacement.TakeTask().SetResult();
             Pump();
 
+            replacement.GuardFault = guardFault;
+            Raise(guarded);
+            Pump();
+            Require(observed.Count == 4 && ReferenceEquals(observed[3], guardFault) && replacement.TaskStarts == 4,
+                "Unexpected async guard failures must reach the dispatcher without starting the method.");
+            replacement.GuardFault = null;
+
             Raise(view.UnguardedEventTask, 2);
             Require(replacement.TaskStarts == 6,
                 "An async handler without When must keep admitting separate routed clicks.");
@@ -128,6 +138,28 @@ internal static partial class Program
         {
             dispatcher.UnhandledException -= handleError;
         }
+
+        var pendingModel = new RoadmapEventCallModel();
+        var retired = StartPendingEventCalls(pendingModel);
+        for (var attempt = 0; attempt < 5 && retired.IsAlive; attempt++)
+        {
+            Pump();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+        Require(!retired.IsAlive, "A pending event method retained its detached view.");
+        pendingModel.TakeTask().SetResult();
+        pendingModel.TakeValueTask().SetResult();
+        Pump();
+
+        Require(view.GuardedSelection.IsEnabled, "The initial selection must allow the click.");
+        replacement.Selection = null; // Raise the event before IsEnabled receives an update.
+        Raise(view.GuardedSelection);
+        Require(replacement.Records == 0, "A missing guard operand must prevent the click.");
+        replacement.Selection = "Ready";
+        Raise(view.GuardedSelection);
+        Require(replacement.Records == 1, "A valid selection must restore the click.");
 
         Require(PresentationSource.FromVisual(view) is null && ReferenceEquals(originalFocus, Keyboard.FocusedElement),
             "The WPF event verification must stay detached and preserve keyboard focus.");
@@ -144,6 +176,19 @@ internal static partial class Program
             if (!condition) throw new InvalidOperationException(message);
         }
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference StartPendingEventCalls(RoadmapEventCallModel model)
+    {
+        var view = new RoadmapView();
+        view.EventCallScope.DataContext = model;
+        Pump();
+        view.GuardedEventTask.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        view.GuardedEventValueTask.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (model.TaskStarts != 1 || model.ValueTaskStarts != 1)
+            throw new InvalidOperationException("Both guarded event methods must still be pending.");
+        return new WeakReference(view);
+    }
 }
 
 public sealed class RoadmapEventCallModel : INotifyPropertyChanged
@@ -151,7 +196,11 @@ public sealed class RoadmapEventCallModel : INotifyPropertyChanged
     private readonly Queue<TaskCompletionSource> tasks = new();
     private readonly Queue<TaskCompletionSource> valueTasks = new();
 
-    public bool CanSend => true;
+    internal Exception? GuardFault { get; set; }
+    public bool CanSend => GuardFault is null ? true : throw GuardFault;
+    public string? Selection { get; set; } = "Ready";
+    public int Records { get; private set; }
+    public void Record() => Records++;
     public int TaskStarts { get; private set; }
     public int ValueTaskStarts { get; private set; }
     internal Exception? ThrowOnStart { get; set; }

@@ -15,7 +15,7 @@ using Microsoft.Win32.SafeHandles;
 namespace XamlToCSharpGenerator.Build.Tasks;
 
 /// <summary>Resolves one child host and compiler payload for cache identity and process launch.</summary>
-internal sealed class NativeCompilerLaunch
+internal sealed partial class NativeCompilerLaunch
 {
     private string? identity;
 
@@ -49,7 +49,7 @@ internal sealed class NativeCompilerLaunch
     {
         var enabled = true;
         if (!string.IsNullOrWhiteSpace(readyToRun) && !bool.TryParse(readyToRun, out enabled))
-            throw new ArgumentException("TypedXamlNativeReadyToRun must be true, false, or empty.", nameof(readyToRun));
+            throw new ArgumentException("TypedXamlReadyToRun must be true, false, or empty.", nameof(readyToRun));
 
         string executable;
         if (!string.IsNullOrWhiteSpace(dotNetHostPath))
@@ -140,9 +140,9 @@ internal sealed class NativeCompilerLaunch
         var eventName = cooperativeCancellation ? @"Local\TypedXaml.NativeCancel." + Guid.NewGuid().ToString("N") : null;
         using var cancellationSignal = eventName is null ? null : new EventWaitHandle(false, EventResetMode.ManualReset, eventName);
         var outputEncoding = Console.OutputEncoding;
-        using var stdout = WindowsProcess.OpenOutput(out var childStdout);
+        using var stdout = WindowsProcess.OpenPipe(out var childStdout);
         using var stdoutHandle = childStdout;
-        using var stderr = WindowsProcess.OpenOutput(out var childStderr);
+        using var stderr = WindowsProcess.OpenPipe(out var childStderr);
         using var stderrHandle = childStderr;
         using var stdinHandle = WindowsProcess.OpenInput();
         // The job outlives the direct child. Closing it terminates only this
@@ -186,7 +186,7 @@ internal sealed class NativeCompilerLaunch
         var exited = false;
         // Keep the same deadline after the direct child has exited. Inherited
         // pipe handles can otherwise block detection of the end of a stream.
-        while (!exited || !output.Complete || !output.Lines.IsEmpty)
+        while (!exited || !output.Complete)
         {
             throwIfCancelled();
             output.ThrowIfReadFailed();
@@ -194,7 +194,7 @@ internal sealed class NativeCompilerLaunch
             if (remaining <= TimeSpan.Zero)
                 throw new TimeoutException("The Native compiler did not finish within " +
                     timeoutSeconds.ToString(CultureInfo.InvariantCulture) + " seconds.");
-            if (output.Lines.TryDequeue(out var line))
+            if (output.Lines.TryTake(out var line))
             {
                 onLine(line.Text, line.IsError);
                 continue;
@@ -213,13 +213,16 @@ internal sealed class NativeCompilerLaunch
         private int streamsPending = 2;
         private Exception? error;
 
-        internal ConcurrentQueue<(string Text, bool IsError)> Lines { get; } = new();
-        internal bool Complete => Volatile.Read(ref streamsPending) == 0;
+        internal BlockingCollection<(string Text, bool IsError)> Lines { get; } = new();
+        internal bool Complete => Lines.IsCompleted;
 
         internal void AddLine(string? line, bool isError)
         {
-            if (line is null) Interlocked.Decrement(ref streamsPending);
-            else Lines.Enqueue((line, isError));
+            if (line is null)
+            {
+                if (Interlocked.Decrement(ref streamsPending) == 0) Lines.CompleteAdding();
+            }
+            else Lines.Add((line, isError));
         }
 
         internal void Read(SafeFileHandle pipe, Encoding encoding, bool isError)
@@ -307,11 +310,11 @@ internal sealed class NativeCompilerLaunch
             throw error;
         }
 
-        internal static SafeFileHandle OpenOutput(out SafeFileHandle childWriter)
+        internal static SafeFileHandle OpenPipe(out SafeFileHandle writer)
         {
-            if (!CreatePipe(out var parentReader, out childWriter, IntPtr.Zero, 0))
-                throw Failure("Could not open the Native compiler output pipe.");
-            return parentReader;
+            if (!CreatePipe(out var reader, out writer, IntPtr.Zero, 0))
+                throw Failure("Could not open the Native compiler pipe.");
+            return reader;
         }
 
         internal static SafeFileHandle OpenInput()
@@ -424,6 +427,9 @@ internal sealed class NativeCompilerLaunch
             if (status == WaitTimeout) return false;
             throw Failure("Could not wait for the Native compiler.");
         }
+
+        [DllImport("kernel32.dll")]
+        internal static extern uint GetProcessId(SafeFileHandle process);
 
         internal static int GetExitCode(SafeFileHandle process)
         {

@@ -1,0 +1,132 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel.Composition;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Xml;
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
+using Microsoft.VisualStudio.Language.Intellisense;
+using Microsoft.VisualStudio.LanguageServices;
+using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Shell.Interop;
+using Microsoft.VisualStudio.Text;
+using Microsoft.VisualStudio.Utilities;
+
+namespace TypedXaml.Wpf.VisualStudio;
+
+[Export(typeof(IAsyncQuickInfoSourceProvider))]
+[Name("Typed XAML property Quick Info")]
+[ContentType("XAML")]
+internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvider
+{
+    [Import] internal ITextDocumentFactoryService Documents = null!;
+    [Import] internal VisualStudioWorkspace Workspace = null!;
+    [Import(typeof(SVsServiceProvider))] internal IServiceProvider Services = null!;
+
+    public IAsyncQuickInfoSource TryCreateQuickInfoSource(ITextBuffer textBuffer) => new Source(this, textBuffer);
+
+    private static readonly SymbolDisplayFormat Signature = new(
+        typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypes,
+        genericsOptions: SymbolDisplayGenericsOptions.IncludeTypeParameters,
+        memberOptions: SymbolDisplayMemberOptions.IncludeContainingType | SymbolDisplayMemberOptions.IncludeType,
+        miscellaneousOptions: SymbolDisplayMiscellaneousOptions.UseSpecialTypes |
+            SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    internal static async Task<(TextSpan Span, string Content)?> FindAsync(Project[] contexts,
+        IReadOnlyCollection<string> owners, string path, string text, int position, CancellationToken token)
+    {
+        var projects = contexts.Where(p => p.Language == LanguageNames.CSharp).ToArray();
+        if (!XamlBindingQuickFixProvider.HasCompleteFrameworkCoverage(projects, owners)) return null;
+        (TextSpan Span, string Content)? common = null;
+        foreach (var project in projects)
+        {
+            token.ThrowIfCancellationRequested();
+            var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
+            if (scope is not { } page) return null;
+            var hits = XamlBindingNavigation.PropertyReferences(page.Input, page.Compilation, page.Options, token)
+                .Where(hit => hit.Span.Contains(position)).Take(2).ToArray();
+            if (hits.Length != 1) return null;
+            var property = hits[0].Property;
+            var content = property.ToDisplayString(Signature);
+            var summary = Summary(property.GetDocumentationCommentXml(cancellationToken: token));
+            if (summary.Length > 0) content += Environment.NewLine + summary;
+            if (common is { } previous && (previous.Span != hits[0].Span || previous.Content != content)) return null;
+            common = (hits[0].Span, content);
+        }
+        return common;
+    }
+
+    internal static string Summary(string? xml)
+    {
+        if (string.IsNullOrWhiteSpace(xml)) return "";
+        try
+        {
+            using var input = new StringReader(xml);
+            using var reader = XmlReader.Create(input,
+                new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+            if (XElement.Load(reader).Element("summary") is not { } summary) return "";
+            foreach (var tag in summary.Descendants().Where(e => e.Name.LocalName is "see" or "paramref" or "typeparamref").ToArray())
+            {
+                var reference = tag.Attribute("cref")?.Value;
+                if (reference?.Length > 2 && reference[1] == ':') reference = reference.Substring(2);
+                tag.ReplaceWith(tag.Value.Length > 0 ? tag.Value :
+                    tag.Attribute("langword")?.Value ?? tag.Attribute("name")?.Value ?? reference ?? "");
+            }
+            return string.Join(" ", summary.Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        }
+        catch (XmlException) { return ""; }
+    }
+
+    private sealed class Source(XamlPropertyQuickInfoProvider provider, ITextBuffer buffer) : IAsyncQuickInfoSource
+    {
+        public void Dispose() { }
+
+        public async Task<QuickInfoItem?> GetQuickInfoItemAsync(IAsyncQuickInfoSession session, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+                var snapshot = buffer.CurrentSnapshot;
+                if (session.GetTriggerPoint(snapshot) is not { } point || point.Position >= snapshot.Length ||
+                    !provider.Documents.TryGetTextDocument(buffer, out var document) ||
+                    !string.Equals(Path.GetExtension(document.FilePath), ".xaml", StringComparison.OrdinalIgnoreCase))
+                    return null;
+
+                // Avoid starting semantic analysis when hovering ordinary WPF elements or text.
+                var start = point.Position;
+                while (start > 0 && point.Position - start < 4096 && snapshot[start - 1] != '<') start--;
+                if (!XamlBindingMemberCompletionProvider.InTypedAttribute(
+                        snapshot.GetText(start, point.Position - start), typedCharacter: false)) return null;
+
+                var path = Path.GetFullPath(document.FilePath);
+                if (provider.Services.GetService(typeof(SVsSolution)) is not IVsSolution vs ||
+                    XamlProjectOwnership.FindOwners(vs, path) is not { Count: > 0 } owners) return null;
+                var solution = provider.Workspace.CurrentSolution;
+                var result = await Task.Run(() => FindAsync(
+                    XamlProjectOwnership.Contexts(solution, owners, cancellationToken), owners, path,
+                    snapshot.GetText(), point.Position, cancellationToken), cancellationToken).ConfigureAwait(false);
+                if (result is not { } info) return null;
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+                if (buffer.CurrentSnapshot != snapshot || !ReferenceEquals(solution, provider.Workspace.CurrentSolution) ||
+                    XamlProjectOwnership.FindOwners(vs, path) is not { } now ||
+                    !new HashSet<string>(owners, StringComparer.OrdinalIgnoreCase).SetEquals(now)) return null;
+
+                return new QuickInfoItem(snapshot.CreateTrackingSpan(info.Span.Start, info.Span.Length,
+                    SpanTrackingMode.EdgeExclusive), info.Content);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return null; }
+            catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or
+                ArgumentException or InvalidOperationException)
+            {
+                Trace.TraceWarning("Typed XAML Quick Info could not analyze the active view: {0}", error.Message);
+                return null;
+            }
+        }
+    }
+}

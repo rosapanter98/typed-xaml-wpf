@@ -4,6 +4,8 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using CommunityToolkit.Mvvm.Input;
@@ -11,6 +13,13 @@ using EquipmentCheckout.Data;
 using EquipmentCheckout.Views;
 
 namespace EquipmentCheckout.Verification;
+
+#if CHECKOUT_VERIFY_VALIDATION
+public partial class CompiledValidationProbe : UserControl
+{
+    public CompiledValidationProbe() => InitializeComponent();
+}
+#endif
 
 internal static class AppSmoke
 {
@@ -30,6 +39,18 @@ internal static class AppSmoke
         int differentPixels = CountDifferentPixels(stock, compiled);
         Console.WriteLine($"Valid checkout screen: {differentPixels:N0} differing pixels out of {Width * Height:N0}.");
         Require(differentPixels == 0, "Both dashboards render the same seeded checkout.");
+#if CHECKOUT_VERIFY_VALIDATION
+        var model = new CheckoutViewModel(repository) { Selection = baseline[0] };
+        var probe = new CompiledValidationProbe { DataContext = model };
+        using var host = new HeadlessWindow(probe, Width, Height);
+        CheckLookup(probe, model, output);
+        CheckSummary(probe, model);
+        CheckEditorLayout(probe);
+        CheckQuantityValidation(probe, model, "HasError(EditorGrid)");
+        CheckEditorTriggers(probe, model);
+        Console.WriteLine("PASS  Grid spacing matches stock WPF and live editing respects local trigger overrides.");
+        Console.WriteLine("PASS  The field controls its hint and HasError(EditorGrid) respects SaveCommand.CanExecute.");
+#endif
         Console.WriteLine($"Checkout workflow: {checks} assertions passed.");
     }
 
@@ -43,7 +64,6 @@ internal static class AppSmoke
         using var host = new HeadlessWindow(dashboard, Width, Height);
         var form = dashboard.Editor;
         var equipment = Named<TextBox>(form, "EquipmentField");
-        var borrower = Named<TextBox>(form, "BorrowerField");
         var quantity = Named<TextBox>(form, "QuantityField");
         var returned = Named<CheckBox>(form, "ReturnedField");
         var save = Named<Button>(form, "SaveButton");
@@ -58,7 +78,12 @@ internal static class AppSmoke
         SetText(equipment, "Unaccepted change");
         Require(retiredDraft.Equipment == "Unaccepted change", $"{variant}: typing updates the draft immediately");
         Require((await repository.ListAsync()).SequenceEqual(baseline), $"{variant}: typing creates no database write");
-        model.CancelCommand.Execute(null);
+#if CHECKOUT_VERIFY_VALIDATION
+        if (!useStock)
+            CheckEditorCommands(form, model);
+        else
+#endif
+            model.CancelCommand.Execute(null);
         HeadlessWindow.Pump();
         Require(equipment.Text == baseline[0].Equipment && !ReferenceEquals(retiredDraft, model.Draft),
             $"{variant}: Cancel restores the saved values");
@@ -70,29 +95,9 @@ internal static class AppSmoke
         model.CancelCommand.Execute(null);
         HeadlessWindow.Pump();
 
-        SetText(quantity, "oops");
-        Require(Validation.GetHasError(quantity), $"{variant}: Cancel starts from an invalid target value");
-        model.CancelCommand.Execute(null);
-        HeadlessWindow.Pump();
-        Require(quantity.Text == baseline[1].Quantity.ToString() && !Validation.GetHasError(quantity),
-            $"{variant}: Cancel clears the invalid target value even when the valid source value is unchanged");
-
         int count = baseline.Count;
-        model.NewCheckoutCommand.Execute(null);
-        HeadlessWindow.Pump();
-        Require(equipment.Text.Length == 0 && quantity.Text == "1" && !save.IsEnabled && remove.Visibility == Visibility.Collapsed,
-            $"{variant}: blank drafts cannot be saved or removed");
-        SetText(equipment, "Smoke test torque wrench");
-        SetText(borrower, "Smoke test borrower");
-        SetText(quantity, "oops");
-        Require(model.Draft.Quantity == 1 && Validation.GetHasError(quantity) && !save.IsEnabled,
-            $"{variant}: bad numeric text cannot save the previous valid value");
-        SetText(quantity, "150");
-        Require(model.Draft.Quantity == 1 && Validation.GetHasError(quantity) && !save.IsEnabled,
-            $"{variant}: out-of-range setter exception prevents save");
-        SetText(quantity, "5");
-        Require(model.Draft.Quantity == 5 && !Validation.GetHasError(quantity) && save.IsEnabled,
-            $"{variant}: valid correction clears the error");
+        CheckQuantityValidation(form, model, variant);
+        Require(remove.Visibility == Visibility.Collapsed, $"{variant}: new drafts cannot be removed");
 
         int? insertedId = null;
         try
@@ -126,6 +131,191 @@ internal static class AppSmoke
         return bitmap;
     }
 
+#if CHECKOUT_VERIFY_VALIDATION
+    private static void CheckSummary(CompiledValidationProbe form, CheckoutViewModel model)
+    {
+        var container = Named<StackPanel>(form, "Summary");
+        var title = Named<TextBlock>(form, "DraftSummary");
+        var copy = Named<TextBox>(form, "CopyName");
+        var note = Named<TextBox>(form, "LocalNote");
+        var grid = Named<DataGrid>(form, "Loans");
+        var selected = model.Selection!;
+        Require(copy.IsReadOnly && copy.IsEnabled && !note.IsReadOnly && copy.Text == selected.Equipment,
+            "Read-only text remains enabled and respects a field override");
+        var extra = new TextBox();
+        container.Children.Add(extra);
+        HeadlessWindow.Pump();
+        Require(extra.IsReadOnly && title.FontWeight == FontWeights.Bold &&
+                title.Text == $"{selected.Equipment} (quantity {selected.Quantity:D2})",
+            "A newly added field inherits the form setting and the current selection is emphasized");
+        model.Draft.Quantity = 7;
+        HeadlessWindow.Pump();
+        Require(title.Text == $"{selected.Equipment} (quantity 07)", "Formatted labels should react to a nested edit");
+        model.Selection = null;
+        HeadlessWindow.Pump();
+        Require(!copy.IsReadOnly && !extra.IsReadOnly && title.FontWeight == FontWeights.Normal &&
+                title.Text == " (quantity 01)", "Clearing selection restores editing, style and formatted draft values");
+        model.Selection = selected;
+        model.Checkouts.Add(selected);
+        HeadlessWindow.Pump();
+        grid.UpdateLayout();
+        Require(!grid.AutoGenerateColumns && grid.Columns.Count == 4 &&
+                grid.Columns.Select(c => c.SortMemberPath).SequenceEqual(new[] { "Equipment", "Borrower", "Quantity", "Returned" }) &&
+                grid.Columns.All(c => c.IsReadOnly), "Only the requested properties appear, in order, with sorting");
+        Require(grid.Columns[0].GetCellContent(selected) is TextBlock name && name.Text == selected.Equipment &&
+                grid.Columns[1].GetCellContent(selected) is TextBlock borrower && borrower.Text == selected.Borrower &&
+                grid.Columns[2].GetCellContent(selected) is TextBlock count && count.Text == selected.Quantity.ToString() &&
+                grid.Columns[3].GetCellContent(selected) is CheckBox status && status.IsChecked == selected.Returned,
+            "Generated text and checkbox cells show the actual SQLite record");
+        model.Checkouts.Clear();
+        container.Children.Remove(extra);
+        Console.WriteLine("PASS  Form editing, interpolation, typed styling and selected DataGrid columns.");
+    }
+
+    private static void CheckEditorCommands(UserControl form, CheckoutViewModel model)
+    {
+        var fields = Named<StackPanel>(form, "EditorForm").Children.OfType<Label>().ToArray();
+        var names = new[] { "EquipmentField", "BorrowerField", "QuantityField" };
+        Require(fields.Length == names.Length && fields.Select(l => l.Target).SequenceEqual(names.Select(form.FindName)),
+            "Every label should resolve the correct following text field");
+        var cancel = form.InputBindings.OfType<System.Windows.Input.KeyBinding>().Single(k => k.Key == System.Windows.Input.Key.Escape);
+        Require(ReferenceEquals(cancel.Command, model.CancelCommand) && cancel.Command.CanExecute(null),
+            "The editor's Escape key should use the same available command as Cancel");
+        cancel.Command.Execute(null);
+        Console.WriteLine("PASS  Labels target the right fields and Escape uses the actual Cancel command.");
+    }
+
+    private static void CheckLookup(CompiledValidationProbe view, CheckoutViewModel model, string output)
+    {
+        var preview = Named<AdornerDecorator>(view, "LookupPreview");
+        var panel = Named<Border>(view, "LookupPanel");
+        var query = Named<TextBox>(view, "Query");
+        var list = Named<ListBox>(view, "Matches");
+        var layer = preview.AdornerLayer;
+        var hint = layer.GetAdorners(query)?.Single() ?? throw new InvalidOperationException("Missing search hint");
+        var empty = layer.GetAdorners(list)?.Single() ?? throw new InvalidOperationException("Missing empty view");
+        HeadlessWindow.Pump();
+        preview.UpdateLayout();
+        Require(!hint.IsHitTestVisible && hint.IsVisible && query.Text == "" &&
+                !empty.IsHitTestVisible && empty.IsVisible && !list.HasItems,
+            "The hint and empty template should be visible without changing the underlying controls");
+        Require(VisualTreeHelper.GetChild(empty, 0) is ContentPresenter presenter && presenter.Content == model,
+            "The empty template should receive the list's data context");
+        // Capture the same control tree without and with its separate adorner layer.
+        var before = Capture(panel, Path.Combine(output, "lookup-before.png"), 448, 212);
+        var after = Capture(preview, Path.Combine(output, "lookup-after.png"), 448, 212);
+        Require(CountDifferentPixels(before, after) > 0, "The overlays should paint actual content");
+
+        panel.Visibility = Visibility.Hidden;
+        HeadlessWindow.Pump();
+        Require(!hint.IsVisible && !empty.IsVisible, "Hidden ancestors should also hide both overlays");
+        panel.Visibility = Visibility.Visible;
+        SetText(query, "tripod");
+        Require(!hint.IsVisible && empty.IsVisible, "Typing should hide only the placeholder");
+        // Exercise the WPF event without moving keyboard focus away from the user.
+        query.RaiseEvent(new System.Windows.Input.KeyboardFocusChangedEventArgs(
+            System.Windows.Input.Keyboard.PrimaryDevice, Environment.TickCount, null, query)
+            { RoutedEvent = System.Windows.Input.Keyboard.GotKeyboardFocusEvent });
+        HeadlessWindow.Pump();
+        Require(query.SelectedText == "tripod", "Keyboard focus should select the existing query");
+        model.Checkouts.Add(model.Selection!);
+        HeadlessWindow.Pump();
+        Require(list.HasItems && !empty.IsVisible, "The first item should replace the empty template");
+        model.Checkouts.Clear();
+        SetText(query, "");
+        Require(hint.IsVisible && empty.IsVisible, "Clearing the query and items should restore both overlays");
+        Console.WriteLine("PASS  Placeholder, keyboard selection and empty collection template.");
+    }
+
+    private static void CheckEditorLayout(CompiledValidationProbe form)
+    {
+        var editor = Named<Grid>(form, "EditorGrid");
+        var reference = Named<Grid>(form, "ReferenceGrid");
+
+        Rect Bounds(Grid grid, string name)
+        {
+            var field = Named<TextBox>(form, name);
+            return new Rect(field.TranslatePoint(new Point(), grid), field.RenderSize);
+        }
+
+        Require(Bounds(editor, "EquipmentField") == Bounds(reference, "DeferredEquipment"),
+            "Grid spacing should leave the outer edges unchanged");
+        Require(Bounds(editor, "BorrowerField") == Bounds(reference, "StockBorrower"),
+            "Column spacing should preserve the field's own margins");
+        Require(Bounds(editor, "QuantityField") == Bounds(reference, "StockQuantity"),
+            "The second row should span both columns and their gap below the row spacer");
+    }
+
+    private static void CheckEditorTriggers(CompiledValidationProbe form, CheckoutViewModel model)
+    {
+        var live = Named<TextBox>(form, "EquipmentField");
+        var deferred = Named<TextBox>(form, "DeferredEquipment");
+        var stock = Named<TextBox>(form, "StockBorrower");
+        static UpdateSourceTrigger? Trigger(TextBox field) =>
+            field.GetBindingExpression(TextBox.TextProperty)?.ParentBinding.UpdateSourceTrigger;
+
+        Require(Trigger(live) == UpdateSourceTrigger.PropertyChanged && Trigger(deferred) == UpdateSourceTrigger.LostFocus &&
+                Trigger(stock) == UpdateSourceTrigger.Default,
+            "The view's live-editing default should apply only to typed bindings with an omitted trigger");
+        SetText(live, "Tripod");
+        Require(model.Draft.Equipment == "Tripod" && deferred.Text == "Tripod" && stock.Text == model.Draft.Borrower,
+            "A live edit should reach the draft and refresh the other editor immediately");
+        string borrower = model.Draft.Borrower;
+        SetText(deferred, "Pending tripod");
+        SetText(stock, "Pending borrower");
+        Require(model.Draft.Equipment == "Tripod" && model.Draft.Borrower == borrower,
+            "The LostFocus override and stock TextBox should both keep edits pending");
+    }
+#endif
+
+    private static void CheckQuantityValidation(UserControl form, CheckoutViewModel model, string variant)
+    {
+        var equipment = Named<TextBox>(form, "EquipmentField");
+        var borrower = Named<TextBox>(form, "BorrowerField");
+        var quantity = Named<TextBox>(form, "QuantityField");
+        var hint = Named<TextBlock>(form, "QuantityHint");
+        var save = Named<Button>(form, "SaveButton");
+
+        void CheckState(string step, int expectedQuantity, bool hasError, bool canSave)
+        {
+            Require(model.Draft.Quantity == expectedQuantity && Validation.GetHasError(quantity) == hasError,
+                $"{variant}: {step} should leave quantity {expectedQuantity}, HasError={hasError}");
+            Require(hint.Visibility == (hasError ? Visibility.Visible : Visibility.Collapsed),
+                $"{variant}: {step} should show the hint only for invalid input");
+            Require(save.Command?.CanExecute(null) == canSave && save.IsEnabled == (canSave && !hasError),
+                $"{variant}: {step} should respect both command CanExecute and field validity");
+        }
+
+        int original = model.Draft.Quantity;
+        SetText(quantity, "oops");
+        CheckState("before Cancel", original, hasError: true, canSave: true);
+        model.CancelCommand.Execute(null);
+        HeadlessWindow.Pump();
+        Require(quantity.Text == original.ToString(), $"{variant}: Cancel restores the original quantity text");
+        CheckState("after Cancel", original, hasError: false, canSave: true);
+
+        model.NewCheckoutCommand.Execute(null);
+        HeadlessWindow.Pump();
+        Require(equipment.Text.Length == 0 && borrower.Text.Length == 0 && quantity.Text == "1",
+            $"{variant}: new draft fields reset");
+        CheckState("blank draft", 1, hasError: false, canSave: false);
+        SetText(equipment, "Smoke test torque wrench");
+        CheckState("missing borrower", 1, hasError: false, canSave: false);
+        SetText(borrower, "Smoke test borrower");
+        SetText(quantity, "oops");
+        CheckState("conversion failure", 1, hasError: true, canSave: true);
+        SetText(quantity, "2");
+        CheckState("conversion corrected", 2, hasError: false, canSave: true);
+        SetText(quantity, "150");
+        CheckState("out-of-range quantity", 2, hasError: true, canSave: true);
+        SetText(quantity, "5");
+        CheckState("valid correction", 5, hasError: false, canSave: true);
+        SetText(borrower, "");
+        CheckState("borrower cleared after correction", 5, hasError: false, canSave: false);
+        SetText(borrower, "Smoke test borrower");
+        CheckState("borrower restored", 5, hasError: false, canSave: true);
+    }
+
     internal static Task InvokeAsync(Button button)
     {
         var command = (IAsyncRelayCommand)button.Command;
@@ -147,16 +337,16 @@ internal static class AppSmoke
         }
     }
 
-    internal static byte[] Capture(FrameworkElement root, string path)
+    internal static byte[] Capture(FrameworkElement root, string path, int width = Width, int height = Height)
     {
-        var image = new RenderTargetBitmap(Width, Height, 96, 96, PixelFormats.Pbgra32);
+        var image = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
         image.Render(root);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(image));
         using var stream = File.Create(path);
         encoder.Save(stream);
-        var pixels = new byte[Width * Height * 4];
-        image.CopyPixels(pixels, Width * 4, 0);
+        var pixels = new byte[width * height * 4];
+        image.CopyPixels(pixels, width * 4, 0);
         return pixels;
     }
 

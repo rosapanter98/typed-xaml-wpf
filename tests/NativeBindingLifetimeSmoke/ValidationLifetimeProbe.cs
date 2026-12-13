@@ -17,6 +17,12 @@ internal static class ValidationLifetimeProbe
         var view = new TypedValidationLifetimeView { DataContext = source };
         var caption = (TextBlock)view.FindName("Caption");
         Expect(caption, "Initial email error", Visibility.Visible);
+        var save = (Button)view.FindName("Save");
+        var field = (TextBox)view.FindName("Email");
+        var fieldError = (TextBlock)view.FindName("FieldError");
+        var apply = (Button)view.FindName("Apply");
+        Require(!save.IsEnabled && apply.IsEnabled && fieldError.Visibility == Visibility.Hidden,
+            "The model error must not be confused with the control of the same name.");
         Require(source.Subscribers > 0 &&
                 BindingOperations.GetMultiBindingExpression(caption, TextBlock.TextProperty) is not null &&
                 BindingOperations.GetMultiBindingExpression(caption, UIElement.VisibilityProperty) is not null,
@@ -35,6 +41,17 @@ internal static class ValidationLifetimeProbe
         RaiseInBackground(source, "");
         Expect(caption, "", Visibility.Collapsed);
 
+        Require(save.IsEnabled, "Clearing the model error must re-enable Save.");
+        var binding = field.GetBindingExpression(TextBox.TextProperty)!;
+        Validation.MarkInvalid(binding, new ValidationError(new ExceptionValidationRule(), binding));
+        Pump();
+        Require(save.IsEnabled && !apply.IsEnabled && fieldError.Visibility == Visibility.Visible,
+            "MarkInvalid must only change the explicit element bindings.");
+        Validation.ClearInvalid(binding);
+        Pump();
+        Require(apply.IsEnabled && fieldError.Visibility == Visibility.Hidden,
+            "ClearInvalid must restore the element bindings without a model notification.");
+
         source.Store("Obsolete queued error");
         RaiseInBackground(source, nameof(ValidationLifetimeModel.Email));
         Require(caption.Text == "" && caption.Visibility == Visibility.Collapsed,
@@ -43,6 +60,7 @@ internal static class ValidationLifetimeProbe
         current.Store("Replacement error");
         view.DataContext = current;
         Expect(caption, "Replacement error", Visibility.Visible);
+        Require(!save.IsEnabled, "The negated validation binding must follow the replacement model.");
         Require(source.Subscribers == 0 && current.Subscribers > 0,
             "The validation subscription must move to the replacement context.");
 
@@ -55,6 +73,11 @@ internal static class ValidationLifetimeProbe
         RaiseInBackground(current, nameof(ValidationLifetimeModel.Email));
         Expect(caption, "", Visibility.Collapsed);
 
+        view.DataContext = null;
+        Pump();
+        Require(!save.IsEnabled, "An unavailable model must not enable Save.");
+
+        VerifyFormValidation();
         VerifyTargetIsolation();
         VerifyReentrantBroadcasts();
         VerifySharedBindingDispatcherShutdown();
@@ -73,6 +96,60 @@ internal static class ValidationLifetimeProbe
         Require(source.OffDispatcherReads == 0 && current.OffDispatcherReads == 0 && longLived.OffDispatcherReads == 0,
             "All validation reads must run on the view's dispatcher.");
         GC.KeepAlive(longLived);
+    }
+
+    private static void VerifyFormValidation()
+    {
+        var view = new TypedFormValidationView();
+        var form = (StackPanel)view.FindName("EditorForm");
+        var nested = (Border)view.FindName("NestedForm");
+        var first = (TextBox)form.Children[0];
+        var second = (TextBox)nested.Child;
+        var save = (Button)view.FindName("FormSave");
+        var nestedSave = (Button)view.FindName("NestedSave");
+        var summary = (TextBlock)view.FindName("Summary");
+        var firstBinding = first.GetBindingExpression(TextBox.TextProperty)!;
+        var secondBinding = second.GetBindingExpression(TextBox.TextProperty)!;
+
+        ExpectForm(false, false, "initially valid");
+        MarkInvalid(firstBinding);
+        ExpectForm(true, false, "direct child invalid");
+        MarkInvalid(secondBinding);
+        ExpectForm(true, true, "both anonymous fields invalid");
+        Validation.ClearInvalid(firstBinding);
+        ExpectForm(true, true, "only nested field still invalid");
+
+        form.Children.Remove(nested);
+        ExpectForm(false, true, "invalid subtree removed");
+        Require(Validation.GetHasError(second), "The detached field must retain its original error.");
+        form.Children.Add(nested);
+        ExpectForm(true, true, "already invalid subtree reattached");
+        Validation.ClearInvalid(secondBinding);
+        ExpectForm(false, false, "last error corrected");
+
+        var extra = new TextBox();
+        var extraBinding = extra.SetBinding(TextBox.TextProperty,
+            new Binding(nameof(ValidationLifetimeModel.Email)) { Source = new ValidationLifetimeModel(), Mode = BindingMode.OneWay });
+        MarkInvalid(extraBinding);
+        ExpectForm(false, false, "unrelated invalid field");
+        form.Children.Add(extra);
+        ExpectForm(true, false, "already invalid field inserted");
+        MarkInvalid(firstBinding);
+        form.Children.Remove(extra);
+        ExpectForm(true, false, "another invalid field remains");
+        Validation.ClearInvalid(firstBinding);
+        ExpectForm(false, false, "removed field no longer contributes");
+
+        static void MarkInvalid(BindingExpressionBase binding) =>
+            Validation.MarkInvalid(binding, new ValidationError(new ExceptionValidationRule(), binding));
+
+        void ExpectForm(bool hasError, bool nestedHasError, string step)
+        {
+            Pump();
+            Require(save.IsEnabled == !hasError && nestedSave.IsEnabled == !nestedHasError &&
+                    summary.Visibility == (hasError ? Visibility.Visible : Visibility.Collapsed),
+                $"Form validation failed ({step}). Save={save.IsEnabled}, nested={nestedSave.IsEnabled}, summary={summary.Visibility}.");
+        }
     }
 
     private static void VerifyTargetIsolation()
@@ -298,8 +375,9 @@ internal static class ValidationLifetimeProbe
                 source.Store("Lead initial error");
                 var view = new TypedValidationLifetimeView();
                 var caption = (TextBlock)view.FindName("Caption");
+                // Only the shared text binding should subscribe to the lead source.
                 BindingOperations.ClearBinding(caption, UIElement.VisibilityProperty);
-                view.DataContext = source;
+                caption.DataContext = source;
                 Pump();
                 var binding = BindingOperations.GetMultiBindingExpression(caption, TextBlock.TextProperty)
                     ?? throw new InvalidOperationException("The lead target has no packaged validation binding.");
@@ -407,6 +485,11 @@ internal static class ValidationLifetimeProbe
     {
         if (!condition) throw new InvalidOperationException(message);
     }
+}
+
+public partial class TypedFormValidationView : UserControl
+{
+    public TypedFormValidationView() => InitializeComponent();
 }
 
 public partial class TypedValidationLifetimeView : UserControl

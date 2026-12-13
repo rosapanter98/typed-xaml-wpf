@@ -1,24 +1,18 @@
 using System;
-using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.Loader;
-using System.Text;
-using System.Threading;
 using System.Windows;
 using System.Windows.Data;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
-using XamlToCSharpGenerator.Generator.WPF;
 using XamlToCSharpGenerator.WPF.Native;
 using Xunit;
 
@@ -301,30 +295,6 @@ public sealed class NativeEnumExpressionTests
     public void Explicit_enum_only_constants_still_require_a_model_dependency()
         => AssertFailure(Prepare("<Border Tag=\"{wx:Expression 'PanelMode.Focus == PanelMode.Focus'}\" />"));
 
-    [Theory]
-    [InlineData("PanelMode.Focus")]
-    [InlineData("Focus")]
-    public void Sourcegen_uses_the_shared_lexical_enum_binding_and_emits_a_compilable_view(string constant)
-    {
-        var result = Generate(Prepare("<Border Tag=\"{Mode == " + constant + "}\" />"));
-        var errors = result.Diagnostics.Concat(result.Output.GetDiagnostics(TestContext.Current.CancellationToken)).Where(item => item.Severity == DiagnosticSeverity.Error).ToArray();
-        Assert.True(errors.Length == 0, string.Join(Environment.NewLine, errors.Select(error => error.ToString())));
-        Assert.NotEmpty(result.Run.GeneratedTrees);
-        using var image = new MemoryStream(); var emitted = result.Output.Emit(image, cancellationToken: TestContext.Current.CancellationToken);
-        Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
-    }
-
-    [Fact]
-    public void Sourcegen_does_not_steal_a_model_field_name_for_an_enum_constant()
-    {
-        var fixture = Prepare("<Border Tag=\"{Mode == PanelMode.Focus}\" />", "ShadowModel", extra: ShadowClass("public readonly ModeHolder PanelMode = new ModeHolder();"));
-        var result = Generate(fixture);
-        var errors = result.Diagnostics.Where(error => error.Severity == DiagnosticSeverity.Error).ToArray();
-        Assert.NotEmpty(errors);
-        var owner = (IXmlLineInfo)Assert.Single(XDocument.Parse(fixture.Input.Text, LoadOptions.SetLineInfo).Descendants().Attributes("Tag"));
-        Assert.All(errors, error => { Assert.Equal("TX0201", error.Id); var span = error.Location.GetLineSpan(); Assert.Equal(fixture.Input.FilePath, span.Path); Assert.Equal(owner.LineNumber - 1, span.StartLinePosition.Line); Assert.Equal(owner.LinePosition - 1, span.StartLinePosition.Character); });
-    }
-
     private static string ShadowClass(string member) => "namespace NativePrepareFixture { public class ShadowModel : System.ComponentModel.INotifyPropertyChanged { public global::NativePrepareFixture.PanelMode Mode => global::NativePrepareFixture.PanelMode.Focus; "
         + member + " public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged {add{} remove{}} } }";
     private static NativeFixture Prepare(string body, string model = "EnumSourceModel", MetadataReference? reference = null, string extra = "")
@@ -354,19 +324,4 @@ public sealed class NativeEnumExpressionTests
         var emitted = compilation.Emit(image, cancellationToken: TestContext.Current.CancellationToken); Assert.True(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
         var bytes = image.ToArray(); return (MetadataReference.CreateFromImage(bytes), bytes);
     }
-    private static (Compilation Output, ImmutableArray<Diagnostic> Diagnostics, GeneratorDriverRunResult Run) Generate(NativeFixture fixture)
-    {
-        GeneratorDriver driver = CSharpGeneratorDriver.Create(generators: [new WpfXamlSourceGenerator().AsSourceGenerator()], additionalTexts: [new XamlText(fixture.Input.FilePath, fixture.Input.Text)],
-            parseOptions: (CSharpParseOptions)fixture.Compilation.SyntaxTrees.First().Options, optionsProvider: new OptionsProvider());
-        driver = driver.RunGeneratorsAndUpdateCompilation(fixture.Compilation, out var output, out var diagnostics, TestContext.Current.CancellationToken); var run = driver.GetRunResult();
-        Assert.All(run.Results, result => Assert.Null(result.Exception)); return (output, diagnostics, run);
-    }
-    private sealed class XamlText(string path, string text) : AdditionalText { public override string Path => path; public override SourceText GetText(CancellationToken token = default) => SourceText.From(text, Encoding.UTF8); }
-    private sealed class OptionsProvider : AnalyzerConfigOptionsProvider
-    {
-        private static readonly AnalyzerConfigOptions Global = new Options(new Dictionary<string, string> { ["build_property.TypedXamlEnabled"] = "true", ["build_property.TypedXamlBackend"] = "SourceGen" });
-        private static readonly AnalyzerConfigOptions File = new Options(new Dictionary<string, string> { ["build_metadata.AdditionalFiles.SourceItemGroup"] = "Page", ["build_metadata.AdditionalFiles.TargetPath"] = NativeTestSchema.FilePath });
-        public override AnalyzerConfigOptions GlobalOptions => Global; public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => Global; public override AnalyzerConfigOptions GetOptions(AdditionalText text) => File;
-    }
-    private sealed class Options(IReadOnlyDictionary<string, string> values) : AnalyzerConfigOptions { public override bool TryGetValue(string key, out string value) => values.TryGetValue(key, out value!); }
 }

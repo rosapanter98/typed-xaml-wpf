@@ -98,7 +98,6 @@ public static class WpfDiagnosticCatalog
         var propertyStart = marker + propertyMarker.Length;
         var typedProperty = issue.Message.Substring(propertyStart) switch
         {
-            "AvaloniaSourceGenInferClassFromPath'." => "TypedXamlInferClassFromPath'.",
             "XamlSourceGenEnabled'." => "TypedXamlEnabled'.",
             _ => null
         };

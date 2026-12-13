@@ -18,6 +18,9 @@ on:
       require-visual-studio-floor:
         type: boolean
         default: false
+      verify-release-actions:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,7 +29,7 @@ jobs:
   live-editor:
     name: Live Visual Studio ${{ inputs.visual-studio }} XAML editor and Designer
     runs-on: ${{ inputs.visual-studio == '2022' && 'windows-2022' || 'windows-2025' }}
-    timeout-minutes: ${{ inputs.require-visual-studio-floor && 180 || 30 }}
+    timeout-minutes: ${{ inputs.require-visual-studio-floor && 180 || (inputs.verify-release-actions && 45 || 30) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,6 +60,7 @@ jobs:
         env:
           VISUAL_STUDIO: ${{ inputs.visual-studio }}
           REQUIRE_VISUAL_STUDIO_FLOOR: ${{ inputs.require-visual-studio-floor }}
+          VERIFY_RELEASE_ACTIONS: ${{ inputs.verify-release-actions }}
           FIXTURE_SDK_VERSION: ${{ steps.fixture-sdk.outputs.dotnet-version }}
           PACKAGE_HASH: ${{ inputs.package-sha256 }}
           VSIX_HASH: ${{ inputs.vsix-sha256 }}
@@ -93,6 +97,8 @@ jobs:
               OutputRoot = $output
               IncludeCompletion = $true
               IncludeMemberCompletion = $true
+              IncludeNavigation = $env:VERIFY_RELEASE_ACTIONS -eq 'true'
+              IncludeOrdinaryBindingQuickAction = $env:VERIFY_RELEASE_ACTIONS -eq 'true'
               IncludeDesigner = $true
               RequireVisualStudioFloor = $requireFloor
               FixtureSdkVersion = $env:FIXTURE_SDK_VERSION
@@ -106,6 +112,8 @@ jobs:
               $result.FixtureDesktopSdk -cne $env:FIXTURE_SDK_VERSION -or
               $result.FixtureSdk -cne $env:FIXTURE_SDK_VERSION -or
               $result.CompletionPassed -ne $true -or $result.MemberCompletionPassed -ne $true -or
+              ($parameters.IncludeNavigation -and $result.NavigationPassed -ne $true) -or
+              ($parameters.IncludeOrdinaryBindingQuickAction -and $result.OrdinaryBindingQuickActionPassed -ne $true) -or
               !(Test-Path -LiteralPath $result.CompletionReport -PathType Leaf) -or
               $designer.Passed -ne $true -or $designer.VisualStudio -cne $env:VISUAL_STUDIO -or
               $designer.InstanceVersion -cne $result.InstanceVersion -or $designer.PackageSHA256 -cne $env:PACKAGE_HASH) {

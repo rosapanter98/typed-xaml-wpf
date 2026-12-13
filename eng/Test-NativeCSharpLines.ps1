@@ -136,14 +136,14 @@ function Capture-Generated([string]$Name) {
         CommentStamps=$commentStamps.Count;AuthoredChecksumPragmas=$authoredChecksums.Count
         PhysicalLines=[IO.File]::ReadAllLines($current).Length;Code=@(CSharp-Code $current)}
 }
-function Build-Route([string]$Name,[bool]$Map,[bool]$Rebuild=$false,[bool]$SkipAuthoredChecksum=$false,[string]$TimeoutCompiler) {
+function Build-Route([string]$Name,[bool]$Map,[bool]$Rebuild=$false,[bool]$SkipAuthoredChecksum=$false,[string]$TimeoutCompiler,[switch]$MultipleViews) {
     $eventsPath=Join-Path $OutputRoot ($Name+'.events.json');$statusPath=Join-Path $OutputRoot ($Name+'.status.txt')
     $target=if($Rebuild){'-t:Rebuild'}else{'-t:Build'}
     $args=@('build',$project,$target,'-c','Release','-f','net10.0-windows','--artifacts-path',$artifacts,'--no-restore','--disable-build-servers','-m:1','-nr:false','-p:UseSharedCompilation=false',
         "-p:WxsgPackageVersion=$version","-p:WxsgPackageId=$packageId","-p:TypedXamlMapDiagnostics=$($Map.ToString().ToLowerInvariant())",'-p:ErrorEndLocation=true',"-p:RestorePackagesPath=$packages","-p:RestoreConfigFile=$config","-p:RestoreSources=$feed",'-p:RestoreFallbackFolders=','-p:RestoreAdditionalProjectFallbackFolders=','-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false',
         "-p:CustomAfterMicrosoftCommonTargets=$statusShim","-p:NativeLineMapStatusPath=$statusPath","-logger:Wxsg.NativeDiagnosticLogger.DiagnosticLogger,$loggerDll;$eventsPath",'--verbosity','diagnostic')
     if($TimeoutCompiler){
-        $args+=@("-p:NativeLineMapTimeoutCompiler=$TimeoutCompiler","-p:TypedXamlNativeMappingTimeoutSeconds=$mappingTimeoutSeconds")
+        $args+=@("-p:NativeLineMapTimeoutCompiler=$TimeoutCompiler","-p:TypedXamlMappingTimeoutSeconds=$mappingTimeoutSeconds")
     }
     $build=Invoke-DotNet $Name $args
     $row=[pscustomobject]@{Name=$Name;MapEnabled=$Map;Rebuild=$Rebuild;SkipAuthoredChecksum=$SkipAuthoredChecksum;Build=$build;EventsPath=$eventsPath;StatusPath=$statusPath;Events=$null;Properties=$null;TaskMessages=@()
@@ -159,7 +159,23 @@ function Build-Route([string]$Name,[bool]$Map,[bool]$Rebuild=$false,[bool]$SkipA
     }
     if($build.ExitCode -eq 0 -and -not $properties){throw "Successful build did not write mapping status at $statusPath. See $($build.Log)."}
     $messages=@([regex]::Matches($log,'(?m)^\s*WXSG native C# line maps (?:are unchanged; reused \d+ generated files \(no helper\)|updated \d+ generated files|restored \d+ generated files)\.(?: \(TaskId:\d+\))?\s*$')|ForEach-Object{$_.Value.Trim()})
-    $row.Properties=$properties;$row.TaskMessages=$messages;$row.Generated=Capture-Generated $Name;$row.Pages=@(Current-Pages)
+    $row.Properties=$properties;$row.TaskMessages=$messages
+    if ($MultipleViews) {
+        if ($build.ExitCode -ne 0) { throw "Multi-view build failed. See $($build.Log)." }
+        $files = @(Get-ChildItem -LiteralPath (Join-Path $artifacts 'obj/NativeDiagnosticSmoke') -Filter 'view_*.g.cs' -Recurse -File)
+        if ($files.Count -ne 2) { throw 'Expected two classed views.' }
+        $row.Generated = @{}
+        foreach ($file in $files) {
+            $text = [IO.File]::ReadAllText($file.FullName)
+            if ($text -notmatch '// WXSG-CSHARP-LINE:1:' -or $text -notmatch 'partial class (View|Sibling)\b') {
+                throw 'Both views must retain their authored event mappings.'
+            }
+            $row.Generated[$Matches[1]] = Snapshot-Files @($file.FullName)
+        }
+        if ($row.Generated.Count -ne 2) { throw 'Expected distinct event mappings.' }
+        return $row
+    }
+    $row.Generated=Capture-Generated $Name;$row.Pages=@(Current-Pages)
     Save-Receipt
     if($build.ExitCode -eq 0){$row.Baml=@(Baml-Entries);if($Map -and -not $SkipAuthoredChecksum){$row.Checksum=Read-AuthoredChecksum}}
     return $row
@@ -379,7 +395,28 @@ try{
     Check-ErrorPair '17-unnamed-button-missing-handler' 'CS1061' 'MissingButtonHandler' $false 2
     [IO.File]::WriteAllText($view,$multiXaml,[Text.UTF8Encoding]::new($true));[IO.File]::WriteAllText($codebehind,$multiCode.Replace('private void OnMenu(object sender, RoutedEventArgs args)','private void OnMenu(object sender)'),[Text.UTF8Encoding]::new($false))
     Check-ErrorPair '18-unnamed-menu-wrong-signature' 'CS0123' 'OnMenu' $true 2
-    if($result.Phases.Count -ne 20){throw 'Expected exactly twenty lifecycle/timeout/error/cache-only/unnamed phases.'}
+    # Change the authored checksum without changing the prepared markup.
+    [IO.File]::WriteAllText($view, $validXaml, [Text.UTF8Encoding]::new($true))
+    [IO.File]::WriteAllText($codebehind, $validCode)
+    [IO.File]::WriteAllText((Join-Path $source 'Sibling.xaml'), $validXaml.Replace('NativeDiagnosticSmoke.View','NativeDiagnosticSmoke.Sibling'))
+    [IO.File]::WriteAllText((Join-Path $source 'Sibling.xaml.cs'), $validCode.Replace('View','Sibling'))
+    $projectXml = [xml][IO.File]::ReadAllText($project)
+    $page = $projectXml.CreateElement('Page')
+    $page.SetAttribute('Include','Sibling.xaml')
+    $page.SetAttribute('TypedXamlCompile','true')
+    [void]$projectXml.SelectSingleNode('/Project/ItemGroup[Page]').AppendChild($page)
+    $projectXml.Save($project)
+    $pair = Build-Route '19-pair' $true -MultipleViews
+    [IO.File]::WriteAllText($view, $validXaml.Replace('design anchor','new design anchor'), [Text.UTF8Encoding]::new($true))
+    $edited = Build-Route '19-one-edit' $true -MultipleViews
+    $phase = Add-Phase '19-independent-mappings' @($pair,$edited)
+    Assert-Same $pair.Generated.Sibling $edited.Generated.Sibling 'Editing one view rewrote its unchanged sibling.'
+    if ($pair.Generated.View.SHA256 -ceq $edited.Generated.View.SHA256 -or
+        $edited.TaskMessages.Count -ne 1 -or $edited.TaskMessages[0] -notmatch 'updated 1 generated files') {
+        throw 'Expected only the edited view to receive a new event mapping.'
+    }
+    $phase.Passed=$true
+    if($result.Phases.Count -ne 21){throw 'Expected twenty-one line mapping phases.'}
     $result.Passed=@($result.Phases|Where-Object{-not $_.Passed}).Count -eq 0
 }catch{$result.Failure=$_.Exception.Message;throw}
 finally{
@@ -387,4 +424,4 @@ finally{
     finally{try{Save-Receipt}finally{Pop-Location;foreach($name in $environmentNames){[Environment]::SetEnvironmentVariable($name,$previous[$name],'Process')}}}
 }
 if(-not $result.Passed){throw 'Native C# line-map gate failed; inspect result.json and per-build events.'}
-Write-Host 'Native C# lines: 20 phases passed; BAML/Csc/PDB only, no runtime/presentation.'
+Write-Host "All $($result.Phases.Count) Native C# mapping phases passed for BAML, compiler diagnostics and PDBs."

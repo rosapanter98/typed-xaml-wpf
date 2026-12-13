@@ -11,7 +11,10 @@
     <PackageId>TypedXaml.Wpf.Tool</PackageId>
     <Version Condition="'$(Version)' == ''">$(WxsgReleaseVersion)</Version>
     <Authors>rosapanter98</Authors>
-    <Description>Analyze existing WPF bindings with Typed XAML.</Description>
+    <Description>Check WPF bindings, preview conversions to Typed XAML, and migrate SDK-style C# WPF projects.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>package-icon.png</PackageIcon>
+    <PackageTags>wpf;xaml;mvvm;typed-bindings;migration;dotnet-tool</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/rosapanter98/typed-xaml-wpf</PackageProjectUrl>
     <RepositoryUrl>https://github.com/rosapanter98/typed-xaml-wpf</RepositoryUrl>
@@ -26,6 +29,8 @@
                       ExcludeAssets="all" GeneratePathProperty="true" />
     <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="8.0.0" PrivateAssets="all"
                       ExcludeAssets="all" GeneratePathProperty="true" />
+    <None Include="..\..\docs\nuget\Tool.md" Pack="true" PackagePath="README.md" />
+    <None Include="..\XamlToCSharpGenerator.Generator.WPF\package-icon.png" Pack="true" PackagePath="package-icon.png" />
     <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
     <None Include="..\..\external\XamlToCSharpGenerator\LICENSE" Pack="true" PackagePath="notices/XamlToCSharpGenerator/" />
     <None Include="..\..\notices\dotnet-wpf-LICENSE.txt" Pack="true" PackagePath="notices/dotnet-wpf-LICENSE.txt" />
@@ -36,7 +41,6 @@
     <None Include="$(PkgMicrosoft_Bcl_AsyncInterfaces)/LICENSE.TXT;$(PkgMicrosoft_Bcl_AsyncInterfaces)/THIRD-PARTY-NOTICES.TXT"
           Pack="true" PackagePath="notices/Microsoft.Bcl.AsyncInterfaces/" />
     <None Update="Analyze.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Compile Include="..\XamlToCSharpGenerator.WPF\Framework\WpfGlobalXmlnsPrefixes.cs" Link="WpfGlobalXmlnsPrefixes.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativePublicationStore.cs" Link="NativePublicationStore.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativeXamlSourceMap.cs" Link="NativeXamlSourceMap.cs" />
     <None Update="Eject.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

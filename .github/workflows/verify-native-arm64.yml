@@ -25,9 +25,10 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        id: fixture-sdk
         with:
           architecture: arm64
-          dotnet-version: '8.0.100'
+          dotnet-version: '10.0.4xx'
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -37,6 +38,7 @@ jobs:
       - name: Run the verified package on ARM64
         shell: pwsh
         env:
+          FIXTURE_SDK: ${{ steps.fixture-sdk.outputs.dotnet-version }}
           PACKAGE_FILE: ${{ inputs.archive }}
           PACKAGE_HASH: ${{ inputs.sha256 }}
         run: |
@@ -46,13 +48,13 @@ jobs:
           }
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-arm64-$env:GITHUB_RUN_ATTEMPT"
           & ./eng/Test-NativeAutoDiscovery.ps1 -PackageArchive (Join-Path package $env:PACKAGE_FILE) `
-              -ExpectedPackageSHA256 $env:PACKAGE_HASH -OutputRoot $output -SdkVersion 8.0.100 -ExpectedHostArchitecture Arm64 -IncludeSingleFile
+              -ExpectedPackageSHA256 $env:PACKAGE_HASH -OutputRoot $output -SdkVersion $env:FIXTURE_SDK -ExpectedHostArchitecture Arm64 -IncludeSingleFile
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           if ($result.Passed -ne $true -or $result.VerifiedHostArchitecture -cne 'Arm64' -or
-              $result.SdkVersion -cne '8.0.100' -or $result.PackageSHA256 -cne $env:PACKAGE_HASH -or
+              $result.SdkVersion -cne $env:FIXTURE_SDK -or $result.PackageSHA256 -cne $env:PACKAGE_HASH -or
               $result.AddedRuntimeDlls -ne 0 -or $result.SingleFileSmoke -ne $true -or
               $result.SingleFileRuntimeIdentifier -cne 'win-arm64') {
-              throw 'The exact package failed the .NET 8 ARM64 WPF checks.'
+              throw 'The exact package failed the .NET 10 ARM64 WPF checks.'
           }
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Native WPF and single-file publish passed on ARM64 with SDK $($result.SdkVersion) using $($result.PackageId) $($result.PackageVersion)."
 

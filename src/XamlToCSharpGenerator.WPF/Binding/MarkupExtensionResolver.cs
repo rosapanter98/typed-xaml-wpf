@@ -190,7 +190,7 @@ internal static class MarkupExtensionResolver
             rawTypeToken = markupInfo.PositionalArguments[0];
         }
 
-        if (string.IsNullOrWhiteSpace(rawTypeToken))
+        if (rawTypeToken is null)
         {
             return false;
         }
@@ -265,7 +265,7 @@ internal static class MarkupExtensionResolver
             return false;
         }
 
-        string? rawMarkupExpression = null;
+        var rawMarkupExpression = string.Empty;
         if (markupExtension.NamedArguments.TryGetValue("Code", out var namedCode) ||
             markupExtension.NamedArguments.TryGetValue("Expression", out namedCode))
         {
@@ -862,7 +862,7 @@ internal static class MarkupExtensionResolver
             rawTypeToken ??= markupInfo.PositionalArguments[0];
         }
 
-        if (string.IsNullOrWhiteSpace(rawTypeToken))
+        if (rawTypeToken is null)
         {
             return false;
         }

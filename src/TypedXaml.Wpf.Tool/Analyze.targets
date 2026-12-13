@@ -16,7 +16,7 @@
     <PropertyGroup>
       <_TypedXamlMigrationBackend>Stock</_TypedXamlMigrationBackend>
     </PropertyGroup>
-    <PropertyGroup Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(_TypedXamlPackagedWpf)' == 'true'">
+    <PropertyGroup Condition="'$(TypedXamlEnabled)' == 'true' and ('$(TypedXamlBackend)' == '' or '$(TypedXamlBackend)' == 'Native') and '$(_TypedXamlPackagedWpf)' == 'true'">
       <_TypedXamlInstalledNative>true</_TypedXamlInstalledNative>
       <_TypedXamlMigrationBackend>Native</_TypedXamlMigrationBackend>
       <_TypedXamlMigrationNativeAnalyzer>$([MSBuild]::NormalizePath('$(_WxsgPackagedTaskAssembly)', '..\..\..\..\tools\netstandard2.0\XamlToCSharpGenerator.Generator.WPF.dll'))</_TypedXamlMigrationNativeAnalyzer>

@@ -177,8 +177,13 @@ try {
     $selected = Join-Path $source 'SelectedView.xaml'; $original = [IO.File]::ReadAllText($selected)
     if ([regex]::Matches($original,[regex]::Escape('Count > 0')).Count -ne 1) { throw 'Expected one expression to edit.' }
     [IO.File]::WriteAllText($selected,$original.Replace('Count > 0','Count >=1'),[Text.UTF8Encoding]::new($false))
-    [IO.File]::WriteAllText((Join-Path $source 'Extra.xaml'),'<ResourceDictionary><SolidColorBrush x:Key="PublicationAccent" Color="#FF8844CC" /></ResourceDictionary>',[Text.UTF8Encoding]::new($false))
-    $xml = Read-Xml $project; $page = $xml.CreateElement('Page'); $page.SetAttribute('Include','Extra.xaml'); $page.SetAttribute('TypedXamlCompile','true')
+    # Cross the file batch threshold with identical content in distinct logical pages.
+    $extraPages = @(1..128 | ForEach-Object { 'Extra{0:D3}.xaml' -f $_ })
+    $expectedPages = @('SelectedView.xaml','Resources.xaml') + $extraPages
+    foreach ($extra in $extraPages) {
+        [IO.File]::WriteAllText((Join-Path $source $extra),'<ResourceDictionary><SolidColorBrush x:Key="PublicationAccent" Color="#FF8844CC" /></ResourceDictionary>',[Text.UTF8Encoding]::new($false))
+    }
+    $xml = Read-Xml $project; $page = $xml.CreateElement('Page'); $page.SetAttribute('Include','Extra*.xaml'); $page.SetAttribute('TypedXamlCompile','true')
     [void]$xml.SelectSingleNode('/Project/ItemGroup[Page]').AppendChild($page); $xml.Save($project)
 
     $ordinal = 0UL
@@ -229,7 +234,22 @@ try {
         if ($phase) { $phase.BlockerRemoved = $true }
     }
 
-    $retry = Build-Success '03-retry' @('SelectedView.xaml','Resources.xaml','Extra.xaml')
+    # A retry must also tolerate an I/O failure in the middle of the object batch.
+    $objects = @($unreferenced | Where-Object { $_.Path -like '*.xaml' })
+    if ($objects.Count -lt $extraPages.Count) { throw 'The failed commit did not stage the full page batch.' }
+    $locked = Join-Path $baseline.Publication.StorageRoot $objects[64].Path
+    $handle = [IO.File]::Open($locked, 'Open', 'Read', 'None')
+    try {
+        $batch = Invoke-Build '02b-locked-object'
+        if ($batch.ExitCode -eq 0 -or !(Select-String -LiteralPath $batch.Log -Pattern ('error TX0306:.*' + [regex]::Escape([IO.Path]::GetFileName($locked))) -Quiet)) {
+            throw 'Expected the locked object to cause a Native publication failure.'
+        }
+    } finally { $handle.Dispose() }
+    $retained = Read-WxsgPublication $baseline.Publication.StorageRoot
+    if ($retained.ManifestPath -cne $baseline.Publication.ManifestPath) { throw 'A failed batch replaced the previous publication.' }
+    Assert-Same $baseline.Publication.Owned @(Snapshot-Files $retained.OwnedFiles $retained.StorageRoot) 'A failed batch modified the previous publication.'
+
+    $retry = Build-Success '03-retry' $expectedPages
     $changedFactories = @($retry.Publication.Dependencies | Where-Object {
         $candidate = $_; $logical = [IO.Path]::GetFileName($candidate.Path)
         $before = @($baseline.Publication.Dependencies | Where-Object { [IO.Path]::GetFileName($_.Path) -ceq $logical })
@@ -240,18 +260,18 @@ try {
         $changedFactories.Count -ne 1 -or [IO.Path]::GetFileName($changedFactories[0].Path) -cne $viewFactory) {
         throw 'Retry must publish at the previously blocked path with the edited view factory.'
     }
-    $reuse = Build-Success '04-reuse' @('SelectedView.xaml','Resources.xaml','Extra.xaml') -Reuse $true
+    $reuse = Build-Success '04-reuse' $expectedPages -Reuse $true
     Assert-Same $retry.Publication $reuse.Publication 'Unchanged retry publication was not reusable.'
 
     $model = Join-Path $source 'SmokeModel.cs'; $beforeModel = @(Snapshot-Files @($model) $source)[0]
     (Get-Item -LiteralPath $model).LastWriteTimeUtc = (Get-Item -LiteralPath $model).LastWriteTimeUtc.AddSeconds(2)
     $afterModel = @(Snapshot-Files @($model) $source)[0]
     if ($beforeModel.SHA256 -cne $afterModel.SHA256 -or $beforeModel.Length -ne $afterModel.Length -or $afterModel.UtcTicks -ne $beforeModel.UtcTicks + 20000000L) { throw 'Metadata probe must change only the source timestamp by two seconds.' }
-    $touch = Build-Success '05-source-metadata-touch' @('SelectedView.xaml','Resources.xaml','Extra.xaml')
+    $touch = Build-Success '05-source-metadata-touch' $expectedPages
     if ($touch.Publication.ManifestPath -ceq $retry.Publication.ManifestPath -or $touch.Publication.InputSignature -ceq $retry.Publication.InputSignature) { throw 'Source metadata change did not create a new current record and input signature.' }
     Assert-Same $retry.Publication.Dependencies $touch.Publication.Dependencies 'Metadata-only input change rewrote immutable dependency paths, bytes or timestamps.'
     $touch | Add-Member NoteProperty MetadataOnlyTouch ([pscustomobject]@{ Before = $beforeModel; After = $afterModel })
-    $touchReuse = Build-Success '06-metadata-reuse' @('SelectedView.xaml','Resources.xaml','Extra.xaml') -Reuse $true
+    $touchReuse = Build-Success '06-metadata-reuse' $expectedPages -Reuse $true
     Assert-Same $touch.Publication $touchReuse.Publication 'Metadata-only publication was not reusable.'
     $result.Passed = $true
 } catch { $result.Failure = $_.Exception.Message; throw }

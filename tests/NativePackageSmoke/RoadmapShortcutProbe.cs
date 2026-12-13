@@ -169,11 +169,48 @@ internal static partial class Program
         Require(ReferenceEquals(refreshed.Picked, refreshed.Details[0]) && previous.Picked is null,
             "A nested list must pass the refreshed child to its immediate parent.");
 
+        // A late fault belongs to the old request. The button now belongs to another row.
+        second.Command.Execute(null);
+        var latest = new KeyedRow(2);
+        replacement.Rows[1] = latest;
+        Pump();
+        Require(ReferenceEquals(second, ButtonAt(1)) && ReferenceEquals(second.DataContext, latest),
+            "The failed-save scenario must reuse the same button for a new row.");
+        var failure = new InvalidOperationException("The previous save failed.");
+        var failures = 0;
+        void OnFailure(object sender, DispatcherUnhandledExceptionEventArgs args)
+        {
+            if (!ReferenceEquals(args.Exception, failure)) return;
+            failures++;
+            args.Handled = true;
+        }
+
+        host.Dispatcher.UnhandledException += OnFailure;
+        try
+        {
+            replacement.FailSave(failure);
+            Pump();
+            Require(failures == 1 && first.IsEnabled && !second.IsEnabled,
+                "WPF must receive the failure once and keep the replacement row's guard.");
+            latest.IsReady = true;
+            Pump();
+            Require(second.IsEnabled, "A failed save must release the button for its current row.");
+            second.Command.Execute(null);
+            Require(replacement.SavedRows.Count == 4 && ReferenceEquals(replacement.SavedRows[^1], latest),
+                "Retrying a failed save must pass the current item.");
+        }
+        finally
+        {
+            host.Dispatcher.UnhandledException -= OnFailure;
+        }
+
         var retained = second.Command;
         host.ItemsSource = null;
         Pump();
+        replacement.FinishSave();
+        Pump();
         retained.Execute(null);
-        Require(!retained.CanExecute(null) && replacement.SavedRows.Count == 2 && parent.SavedRows.Count == 1 &&
+        Require(!retained.CanExecute(null) && replacement.SavedRows.Count == 4 && parent.SavedRows.Count == 1 &&
                 PresentationSource.FromVisual(host) is null && !host.IsKeyboardFocusWithin,
             "A removed row must not call either parent through a retained command.");
 
@@ -408,6 +445,7 @@ public sealed class RoadmapShortcutModel : INotifyPropertyChanged
     }
 
     internal void FinishSave() => pendingSave!.SetResult();
+    internal void FailSave(Exception failure) => pendingSave!.SetException(failure);
 
     private sealed class StockRecordCommand(RoadmapShortcutModel model) : ICommand
     {

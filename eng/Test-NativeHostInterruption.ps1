@@ -268,7 +268,7 @@ function Interrupt-Build([string]$Name,[bool]$WholeTree,$Previous,$PreviousSourc
     $arguments = @(Build-Arguments)
     $timeoutInputs = $null
     if ($TimeoutSeconds) {
-        $arguments += "-p:TypedXamlNativeTimeoutSeconds=$TimeoutSeconds"
+        $arguments += "-p:TypedXamlCompilerTimeoutSeconds=$TimeoutSeconds"
         $timeoutInputs = @(Snapshot-Files (@($names | ForEach-Object { Join-Path $source $_ }) + @($gate)) $OutputRoot)
     }
     $build = Start-Owned $Name $arguments; $observed = $null

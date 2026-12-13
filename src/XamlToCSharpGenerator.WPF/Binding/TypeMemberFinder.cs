@@ -161,7 +161,7 @@ internal static class TypeMemberFinder
         return false;
     }
 
-    internal static bool IsDictionaryLikeType(ITypeSymbol type)
+    internal static bool IsDictionaryLikeType(ITypeSymbol? type)
     {
         if (type is not INamedTypeSymbol namedType)
         {
@@ -205,12 +205,12 @@ internal static class TypeMemberFinder
 
             if (IsCollectionLikeType(contentPropertyType))
             {
-                if (contentPropertyName.Equals("Children", StringComparison.Ordinal))
+                if (contentPropertyName == "Children")
                 {
                     return ResolvedChildAttachmentMode.ChildrenCollection;
                 }
 
-                if (contentPropertyName.Equals("Items", StringComparison.Ordinal))
+                if (contentPropertyName == "Items")
                 {
                     return ResolvedChildAttachmentMode.ItemsCollection;
                 }

@@ -1,5 +1,71 @@
 # Changelog
 
+## [1.0.0]
+
+Typed XAML 1.0 supports C# WPF projects using the Native compiler. The
+[1.x compatibility contract](docs/WpfCompatibility.md#what-stays-compatible-in-1x)
+covers both the Visual Studio syntax and the shorthand. See the
+[upgrade guide](docs/Migration.md#upgrading-project-settings) for earlier versions.
+
+- Prefer `tx:DataGrid.RowType` for DataGrid columns. Existing
+  `tx:Grid.RowType`, `tx:RowType` and all other shorthand still compile.
+- [Compiler settings](docs/Migration.md#upgrading-project-settings) have
+  shorter names. Existing names keep their values. Conflicting settings
+  report TX0302. C# projects can remove `TypedXamlBackend=Native`.
+- [Compiler reuse](docs/NativeDevelopment.md#optional-compiler-process-reuse)
+  is available as an experimental opt-in on Windows.
+- The Visual Studio 2026 extension shows property types and XML
+  summaries. List Members supports expressions, `tx:Format`, `tx:Call`
+  methods and arguments, `tx:Label.For` targets and `tx:DataGrid.Columns`.
+  Accepting a completion can add a missing `xmlns:tx`. Typed XAML colors
+  are configurable in Fonts and Colors.
+- Incremental builds restore reused pages in order and validate the input
+  manifest without building a second XML tree.
+- Native builds skip event mapping work on views without possible event
+  hookups and reuse parsed views for optional ordinary binding validation.
+- Connect a label to a named input with `tx:Label.For` and combine checked
+  paths in a display string with `tx:Format`.
+- Set `tx:Form.IsTextReadOnly` on a container for inherited text editing rules.
+  Individual text boxes can opt back into editing. This replaces the
+  development-only `tx:Form.IsReadOnly` spelling.
+- Select ordered read-only columns with `tx:DataGrid.Columns`. The compiler
+  checks row properties and generates checkbox columns for Boolean values.
+- Set `tx:Grid.RowSpacing` and `tx:Grid.ColumnSpacing` for fixed gaps. The
+  compiled WPF grid includes spacer tracks, so code sees physical indices.
+- Choose `tx:Scope.DefaultUpdateSourceTrigger` once on the view. Per-field
+  overrides still work and stock WPF bindings keep their existing timing.
+- Use `tx:TextBox.Placeholder`, `tx:TextBox.SelectAllOnFocus` and
+  `tx:Items.EmptyTemplate` for search and empty results.
+- `HasError(EditorForm)` includes descendant errors for a named panel,
+  border or group box, including fields added at runtime.
+- [Watch a named field](docs/SimpleXaml.md#show-a-typed-validation-error) with
+  `tx:Visible HasError(QuantityField)` and `tx:Not HasError(QuantityField)`.
+  This covers invalid edits that never reach the model. Find References and
+  Rename also recognize model properties in `tx:Error` and `HasError`.
+- The native compiler reuses the prepared view's class name during event
+  checks, saving a second XML parse.
+- Compact grids now have [editor-friendly attached properties](docs/SimpleXaml.md#shorten-grid-layout).
+  Use `tx:Grid.Rows`, `tx:Grid.Columns` and `tx:Grid.Cell`. The concise build aliases still work.
+- Grid layout expansion now preserves authored debug locations for prefixed
+  WPF elements when their positions can be kept.
+- Pending async `tx:Call` event handlers release the view while they await
+  the model. A missing guard operand now prevents an event call.
+- Large builds write independent compiler outputs concurrently. Editing an
+  event mapping leaves unrelated generated files unchanged.
+- **Breaking change** — C# WPF now uses the Native compiler exclusively.
+  Selecting `TypedXamlBackend=SourceGen` or enabling
+  `TypedXamlAutoMergeClasslessResources`, `TypedXamlAppendPoweredBy` or
+  `TypedXamlInferClassFromPath` reports [TX0317](docs/Diagnostics.md#tx0317).
+  The CLI no longer accepts `--sourcegen`. Projects that require the old
+  backend can stay on 0.9.0.
+- With `TypedXamlValidateBindings` enabled, Native checks ordinary binding
+  paths even when Roslyn build analyzers are disabled.
+- The Visual Studio 2026 tests now cover unsaved parent command typos
+  in item templates, including the Error List and editor underline.
+- Primary WPF targets are .NET 10 and .NET 11. SDK-style .NET Framework
+  4.8.1 apps can use asynchronous `tx:Call` methods returning `Task`
+  without adding a dependency on `ValueTask`.
+
 ## [0.9.0]
 
 - Native WPF buttons, menu items, hyperlinks and mouse gestures can use

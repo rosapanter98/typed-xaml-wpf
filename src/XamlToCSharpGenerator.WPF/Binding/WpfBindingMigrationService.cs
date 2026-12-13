@@ -25,6 +25,14 @@ public static class WpfBindingMigrationService
             settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
     }
 
+    /// <summary>Adds the canonical tx namespace for an unbound typed attribute at the caret.</summary>
+    public static WpfBindingMigrationQuickFix? FindNamespaceImport(XamlFileInput input, Compilation compilation,
+        TextSpan selection, GeneratorOptions options) =>
+        CanFindFix(input, compilation, selection) && input.Text.IndexOf("tx:", StringComparison.Ordinal) >= 0
+            ? WpfBindingMigrationEdits.TypedImport(input.Text, selection,
+                WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes)
+            : null;
+
     /// <summary>Finds one eligible binding whose authored attribute contains the caret or selection.</summary>
     /// <remarks>Pass the current editor text and the compilation that owns this XAML file.</remarks>
     public static WpfBindingMigrationQuickFix? FindQuickFix(XamlFileInput input, Compilation compilation, TextSpan selection,
@@ -168,6 +176,9 @@ public sealed class WpfBindingMigrationQuickFix
 
     /// <summary>The proposed member token, or null for a binding conversion.</summary>
     public string? SuggestedMember { get; }
+
+    /// <summary>Whether applying this action includes a declaration of the Typed XAML namespace.</summary>
+    public bool ImportsTypedNamespace { get; internal init; }
 
     /// <summary>Whether the suggested member completes a unique property prefix.</summary>
     public bool IsPrefixCompletion { get; }

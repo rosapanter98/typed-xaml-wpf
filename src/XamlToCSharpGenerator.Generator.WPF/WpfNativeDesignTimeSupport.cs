@@ -34,10 +34,26 @@ internal static class WpfNativeDesignTimeSupport
     private static void Generate(SourceProductionContext production, Compilation compilation,
         AnalyzerConfigOptionsProvider provider, ImmutableArray<AdditionalText> files)
     {
-        if (!IsEnabled(provider.GlobalOptions) || compilation.Language != LanguageNames.CSharp) return;
+        if (compilation.Language != LanguageNames.CSharp || !WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlEnabled")) return;
+        var designTime = WpfNativeDesignTimeOptions.IsEnabled(provider.GlobalOptions);
         var options = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, provider, files,
             WpfFrameworkProfile.Instance, out var issues, production.CancellationToken);
-        // The shared host reports configuration issues even when graph generation is disabled.
+        foreach (var issue in issues)
+        {
+            var severity = issue.Severity switch
+            {
+                XamlSourceGenConfigurationIssueSeverity.Error => DiagnosticSeverity.Error,
+                XamlSourceGenConfigurationIssueSeverity.Warning => DiagnosticSeverity.Warning,
+                _ => DiagnosticSeverity.Info
+            };
+            var descriptor = new DiagnosticDescriptor(issue.Code, "Typed XAML configuration", "{0}",
+                "TypedXaml.Configuration", severity, isEnabledByDefault: true);
+            var source = string.IsNullOrWhiteSpace(issue.SourceName) ? "Configuration" : issue.SourceName;
+            var message = $"[{source}] {WpfDiagnosticCatalog.MapConfigurationMessage(issue)}";
+            production.ReportDiagnostic(Diagnostic.Create(WpfDiagnosticCatalog.MapDiagnosticDescriptor(descriptor),
+                Location.None, message));
+        }
+        if (!designTime) return;
         if (issues.Any(issue => issue.Severity == XamlSourceGenConfigurationIssueSeverity.Error)) return;
         var compiler = new WpfNativeDesignTimeCompiler();
         // The companion analyzer reports unreadable inputs once, alongside its XAML diagnostics.
@@ -83,15 +99,6 @@ internal static class WpfNativeDesignTimeSupport
                 }, input.Input.FilePath);
         }
     }
-
-    internal static bool IsEnabled(AnalyzerConfigOptions options) =>
-        IsTrue(options, "TypedXamlEnabled") && IsTrue(options, "DesignTimeBuild") &&
-        IsTrue(options, "SkipCompilerExecution") &&
-        options.TryGetValue("build_property.TypedXamlBackend", out var backend) &&
-        string.Equals(backend, "Native", StringComparison.OrdinalIgnoreCase);
-
-    internal static bool IsTrue(AnalyzerConfigOptions options, string name) =>
-        options.TryGetValue("build_property." + name, out var value) && bool.TryParse(value, out var enabled) && enabled;
 
     internal readonly struct DesignTimeInput(AdditionalText file, SourceText text,
         XamlFileInput input, bool namespaceOnly, bool contextOnly)

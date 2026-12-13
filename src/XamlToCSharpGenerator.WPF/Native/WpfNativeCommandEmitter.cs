@@ -9,19 +9,19 @@ internal static class WpfNativeCommandEmitter
     internal static void EmitHelpers(StringBuilder builder, string indent)
     {
         builder.AppendLine(indent + "private sealed class " + ConverterName + "<TModel, TParent> : global::System.Windows.Data.IMultiValueConverter");
-        foreach (var line in """
+        foreach (var line in $$"""
             where TModel : class
             where TParent : class
             {
                 private readonly global::System.Action<TModel, TParent> invoke;
-                private readonly global::System.Func<TModel, TParent, global::System.Threading.Tasks.ValueTask> invokeAsync;
+                private readonly global::System.Func<TModel, TParent, global::System.Threading.Tasks.Task> invokeAsync;
                 private readonly global::System.Func<TModel, TParent, bool> guard;
                 private readonly bool usesParent;
                 private readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.DependencyObject, MethodCommand>
                     commands = new global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.DependencyObject, MethodCommand>();
 
                 internal __WXSG_MethodCommandConverter(global::System.Action<TModel, TParent> invoke,
-                    global::System.Func<TModel, TParent, global::System.Threading.Tasks.ValueTask> invokeAsync,
+                    global::System.Func<TModel, TParent, global::System.Threading.Tasks.Task> invokeAsync,
                     global::System.Func<TModel, TParent, bool> guard, bool usesParent)
                 {
                     this.invoke = invoke;
@@ -117,11 +117,7 @@ internal static class WpfNativeCommandEmitter
                         {
                             return converter.guard == null || converter.guard(model, parent);
                         }
-                        catch (global::System.Exception error) when (error is global::System.NullReferenceException or
-                            global::System.IndexOutOfRangeException or global::System.ArgumentOutOfRangeException or
-                            global::System.Collections.Generic.KeyNotFoundException or global::System.InvalidCastException or
-                            global::System.DivideByZeroException or global::System.OverflowException or global::System.FormatException or
-                            global::System.InvalidOperationException)
+                        {{WpfNativeEventCalls.GuardExceptionFilter}}
                         {
                             // Match reactive binding fallback for an unavailable guard. Method faults are outside this check.
                             return false;

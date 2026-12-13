@@ -30,8 +30,8 @@ const guides = [
     description: 'Look up a Typed XAML build diagnostic and see how to correct it in WPF.' },
   { source: 'docs/Migration.md', file: 'migration.html', label: 'Migration',
     description: 'Audit WPF bindings, introduce Typed XAML one page at a time, or remove the package and keep your views.' },
-  { source: 'docs/SourceGen.md', file: 'sourcegen.html', label: 'SourceGen',
-    description: 'Understand the SourceGen backend, its compatibility, and when to choose it.' },
+  { source: 'docs/SourceGen.md', file: 'sourcegen.html', label: 'Retired backends',
+    description: 'Find the last versions that supported SourceGen and Visual Basic.' },
   { source: 'docs/BindingComparison.md', file: 'comparison.html', label: 'Binding library comparison',
     description: 'Compare Typed XAML for WPF, CompiledBindings, and QuickConverter.' },
 ]

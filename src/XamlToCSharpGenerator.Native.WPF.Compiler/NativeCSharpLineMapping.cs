@@ -20,7 +20,7 @@ internal static class NativeCSharpLineMapping
         { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 64L * 1024 * 1024 }))
             request = XDocument.Load(reader);
         var root = request.Root;
-        if (root?.Name != "NativeCSharpLines" || (string?)root.Attribute("Version") != "1")
+        if (root?.Name != "NativeCSharpLines" || (string?)root.Attribute("Version") != "2")
             throw new InvalidDataException("Unknown Native C# line-map request.");
         var intermediate = (string?)root.Attribute("IntermediateDirectory") ?? "";
         if (!Path.IsPathFullyQualified(intermediate))
@@ -49,19 +49,22 @@ internal static class NativeCSharpLineMapping
             Decode(Required(page, "PreparedText")), Required(page, "SourceMap"),
             (string?)page.Attribute("CSharpEventProof") ?? "")).ToArray()
             ?? Array.Empty<NativeCSharpMappingPage>();
-        var context = Required(root, "Context");
-        var response = new XElement("NativeCSharpLines", new XAttribute("Version", "1"),
+        var byName = pages.GroupBy(page => Path.GetFileNameWithoutExtension(page.PreparedPath) + ".g.cs", StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+        var response = new XElement("NativeCSharpLines", new XAttribute("Version", "2"),
             new XAttribute("RequestSHA256", Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(requestPath)))));
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var source in root.Element("Sources")?.Elements("Source") ?? Enumerable.Empty<XElement>())
         {
             var path = Required(source, "Path");
             var text = Decode(Required(source, "Text"));
+            var context = Required(source, "Context");
             var identity = Required(source, "Identity");
             if (!Path.IsPathFullyQualified(path) || !path.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)
-                || !seen.Add(path) || NativeCSharpLineEdits.ComputeIdentity(context, text) != identity)
+                || !seen.Add(path) || !byName.TryGetValue(Path.GetFileName(path), out var matchingPages)
+                || NativeCSharpLineEdits.ComputeIdentity(context, text) != identity)
                 throw new InvalidDataException("Invalid Native generated C# snapshot.");
-            var mapped = NativeCSharpLineMapper.Map(path, text, pages, identity, options);
+            var mapped = NativeCSharpLineMapper.Map(path, text, matchingPages, identity, options);
             response.Add(new XElement("Source", new XAttribute("Path", path),
                 new XAttribute("SHA256", Required(source, "SHA256")), new XAttribute("Identity", identity),
                 new XAttribute("MappedHookups", mapped.MappedHookups),

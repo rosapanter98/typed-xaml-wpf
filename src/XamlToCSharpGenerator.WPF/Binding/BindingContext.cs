@@ -41,9 +41,9 @@ internal sealed class BindingContext
         MissingBindingMemberReporter? recordMissingBindingMember = null,
         PropertyDescriptorEmitter.SharedScope? sharedDescriptors = null,
         Action<DiagnosticInfo, XamlPropertyAssignment, TextSpan>? recordAttributeValueSpan = null,
-        string? nativeDefaultBindMode = null)
+        (string? Mode, string? UpdateSourceTrigger) nativeBindingDefaults = default)
     {
-        NativeDefaultBindMode = nativeDefaultBindMode;
+        NativeBindingDefaults = nativeBindingDefaults;
         NativeElementNames = nativeElementNames;
         NativeBindingArguments = nativeBindingArguments;
         NativeStockBindings = nativeStockBindings;
@@ -73,7 +73,7 @@ internal sealed class BindingContext
 
     public bool CompiledBindingsAllowed { get; }
 
-    public string? NativeDefaultBindMode { get; }
+    public (string? Mode, string? UpdateSourceTrigger) NativeBindingDefaults { get; }
 
     public bool NativeElementNamesAllowed => NativeElementNames is not null;
     public WpfElementSource.PageScope? NativeElementNames { get; }
@@ -95,22 +95,22 @@ internal sealed class BindingContext
         ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces,
         CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, new WpfElementSource.PageScope(this),
         NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors,
-        RecordAttributeValueSpan, NativeDefaultBindMode);
+        RecordAttributeValueSpan, NativeBindingDefaults);
 
     public BindingContext WithoutElementNames() => !NativeElementNamesAllowed ? this : new(
         Document, Compilation, XmlnsMap, Diagnostics, StrictMode, CSharpExpressionsEnabled,
         ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces,
-        CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, null, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan, NativeDefaultBindMode);
+        CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, null, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan, NativeBindingDefaults);
 
     public BindingContext WithoutCompiledBindings() => new(
         Document, Compilation, XmlnsMap, Diagnostics, StrictMode, CSharpExpressionsEnabled,
-        ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces, false, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan, NativeDefaultBindMode);
+        ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces, false, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan, NativeBindingDefaults);
 
     // Reopen only a scope with an explicit context contract: a typed template
     // body or one proven direct Native Style setter value.
     public BindingContext WithCompiledBindings() => CompiledBindingsAllowed ? this : new(
         Document, Compilation, XmlnsMap, Diagnostics, StrictMode, CSharpExpressionsEnabled,
-        ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces, true, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan, NativeDefaultBindMode);
+        ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces, true, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan, NativeBindingDefaults);
 
     public INamedTypeSymbol? DataType { get; }
 
@@ -118,12 +118,12 @@ internal sealed class BindingContext
 
     public BindingContext WithDataType(INamedTypeSymbol? dataType, MissingDataTypeReason missingTypeReason = MissingDataTypeReason.None) => new(
         Document, Compilation, XmlnsMap, Diagnostics, StrictMode,
-        CSharpExpressionsEnabled, ImplicitCSharpExpressionsEnabled, dataType, missingTypeReason, XmlNamespaces, CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan, NativeDefaultBindMode);
+        CSharpExpressionsEnabled, ImplicitCSharpExpressionsEnabled, dataType, missingTypeReason, XmlNamespaces, CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan, NativeBindingDefaults);
 
     public BindingContext WithXmlNamespaces(ImmutableDictionary<string, string>? xmlNamespaces) =>
         xmlNamespaces is null || ReferenceEquals(xmlNamespaces, XmlNamespaces) ? this : new(
             Document, Compilation, XmlnsMap, Diagnostics, StrictMode,
-            CSharpExpressionsEnabled, ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, xmlNamespaces, CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan, NativeDefaultBindMode);
+            CSharpExpressionsEnabled, ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, xmlNamespaces, CompiledBindingsAllowed, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan, NativeBindingDefaults);
 
     public ImmutableDictionary<string, string> XmlNamespaces { get; }
 

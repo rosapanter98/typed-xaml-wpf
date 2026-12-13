@@ -147,7 +147,7 @@ function Build-Phase([string]$Name,[ValidateSet('Auto','ForcedIL','BarePath')][s
         '-p:RestoreAdditionalProjectSources=','-p:NuGetAudit=false','-p:UseSharedCompilation=false','-nr:false','-m:1',
         "-p:CustomAfterMicrosoftCommonTargets=$captureTargets","-p:WxsgR2RCapturePath=$capture")
     if ($captureStock) { $buildProperties += "-p:WxsgR2RStockCaptureRoot=$stockRoot" }
-    if ($Mode -eq 'ForcedIL') { $buildProperties += '-p:TypedXamlNativeReadyToRun=false' }
+    if ($Mode -eq 'ForcedIL') { $buildProperties += '-p:TypedXamlReadyToRun=false' }
     if ($Mode -eq 'BarePath') {
         # Bypass the SDK CLI forwarder which supplies DOTNET_HOST_PATH; retain the same SDK and artifacts.
         $arguments = @($msbuild,$project,'-t:Build',"-p:ArtifactsPath=$artifacts",'-p:UseArtifactsOutput=true',

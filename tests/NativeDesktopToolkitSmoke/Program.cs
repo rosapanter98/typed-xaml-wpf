@@ -53,7 +53,7 @@ internal static class Program
             Pump();
             if (model.Name != "" || editor.Text != "" || label.Text != "Enter a name")
                 throw new InvalidOperationException("Executing the generated command did not refresh the view.");
-            Console.WriteLine("SDK 8 desktop Toolkit view passed typed property writeback, expression, and command.");
+            Console.WriteLine("Desktop Toolkit view passed typed property writeback, expression, and command.");
         }
         finally
         {

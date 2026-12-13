@@ -36,6 +36,36 @@ internal static class Program
         </UserControl>
         """;
 
+    // Opt-in timings separate symbol resolution from VS scheduling and tooltip display.
+    private static async Task MeasureLookupsAsync(Project project, string owner, string path, string view, CancellationToken token)
+    {
+        const string binding = "<TextBlock Text=\"{tx:Bind Owner.Name}\" />";
+        var markup = view.Replace(binding, "<StackPanel>" + string.Concat(Enumerable.Repeat(binding, 100)) + "</StackPanel>");
+        var first = markup.IndexOf("Owner.Name", StringComparison.Ordinal);
+        var last = markup.LastIndexOf("Owner.Name", StringComparison.Ordinal) + "Owner.".Length;
+        Require(first >= 0 && last - first > 1000, "The editor benchmark needs a populated page.");
+        var contexts = new[] { project };
+        var owners = new[] { owner };
+        var clock = new System.Diagnostics.Stopwatch();
+        for (var index = 0; index < 24; index++)
+        {
+            var position = index % 2 == 0 ? first : last;
+            var name = index % 2 == 0 ? "Owner" : "Name";
+            clock.Restart();
+            var hover = await XamlPropertyQuickInfoProvider.FindAsync(contexts, owners, path, markup, position, token)
+                .ConfigureAwait(false);
+            var hoverTicks = clock.ElapsedTicks;
+            Require(hover?.Span == new TextSpan(position, name.Length), "Unexpected hover range.");
+            clock.Restart();
+            var definition = await XamlBindingNavigation.FindDefinitionAsync(contexts, owners, path, markup,
+                new TextSpan(position, 0), token).ConfigureAwait(false);
+            var definitionTicks = clock.ElapsedTicks;
+            Require(definition?.Text.ToString(definition.Span) == name, "Unexpected definition.");
+            if (index >= 4)
+                Console.WriteLine($"Lookup {index} {hoverTicks} {definitionTicks} {System.Diagnostics.Stopwatch.Frequency}");
+        }
+    }
+
     private const string ModelSource = """
         using System.ComponentModel;
         using System.Windows.Controls;
@@ -50,6 +80,7 @@ internal static class Program
 
             public sealed class CheckoutRow : INotifyPropertyChanged
             {
+                public bool CanReturn => true;
                 public string LabelCode { get; set; }
                 public string LabelText { get; set; }
                 public event PropertyChangedEventHandler PropertyChanged;
@@ -60,9 +91,16 @@ internal static class Program
         #if ALTERNATE_FRAMEWORK
                 public int Name { get; set; } = 3;
         #else
+                /// <summary>Equipment display name.</summary>
                 public string Name { get; set; } = "Quick fix";
         #endif
                 public CheckoutRow[] Rows { get; } = new CheckoutRow[0];
+                public bool CanEdit => true;
+                public System.Threading.Tasks.Task SaveAsync() => System.Threading.Tasks.Task.CompletedTask;
+                public void Return(CheckoutRow row) { }
+                public void Edit(string title) { }
+                public int InvalidResult() => 5;
+                public void Track(Button sender, System.Windows.RoutedEventArgs args) { }
                 public string LabelParent { get; set; }
                 public string ChoiceA { get; set; }
                 public string ChoiceB { get; set; }
@@ -150,8 +188,15 @@ internal static class Program
         await RequireUnavailable(solution, Path.Combine(root, "Unknown.xaml"), "unknown XAML file").ConfigureAwait(false);
         await RequireUnavailable(solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path, enabled: false))),
             path, "project opt-out").ConfigureAwait(false);
-        await RequireUnavailable(solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path, backend: "SourceGen"))),
-            path, "unqualified backend").ConfigureAwait(false);
+        foreach (var valid in new[] { "", "Native", "native" })
+        {
+            var legacy = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path, backend: valid)));
+            Require(XamlBindingQuickFixProvider.IsNativeProject(legacy.GetProject(projectId)!),
+                "Expected editor support for the legacy backend value '" + valid + "'.");
+        }
+        foreach (var invalid in new[] { "SourceGen", "Unknown" })
+            await RequireUnavailable(solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path, backend: invalid))),
+                path, "unqualified backend " + invalid).ConfigureAwait(false);
         await RequireUnavailable(solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path, itemGroup: "Resource"))),
             path, "unqualified XAML item").ConfigureAwait(false);
         await RequireUnavailable(solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(CreateConfig(path, designTime: false))),
@@ -248,6 +293,56 @@ internal static class Program
                 "List Members did not honor the terminal receiver, editable target and authored replacement span: " + memberPath);
         }
 
+
+        var example = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", """
+            <TextBlock Text="{tx:Format 'Ready {{Count}} {Owner.DisplayText}'}" />
+            <TextBlock Text="{tx:Expression 'CanEdit ? &quot;Yes&quot; : &quot;No&quot;'}" />
+            <TextBlock Text="{Binding Name}" />
+            <TextBlock xmlns:tx="urn:foreign" Text="{tx:Bind Skipped}" />
+            <!-- <TextBlock Text="{tx:Bind Comment}" /> -->
+            """);
+        var colored = await XamlExpressionColors.FindAsync(new[] { typedContext }, new[] { projectPath },
+            path, SourceText.From(example), token).ConfigureAwait(false);
+        Require(colored.All(t => t.Kind.StartsWith("TypedXaml.", StringComparison.Ordinal)) &&
+            colored.Any(t => t.Kind == XamlExpressionFormats.Identifier) &&
+            colored.Any(t => t.Kind == XamlExpressionFormats.String) &&
+            typeof(XamlExpressionFormats).GetNestedTypes(BindingFlags.NonPublic)
+                .Count(t => t.BaseType?.Name == "ClassificationFormatDefinition") == 7,
+            "Typed expression tokens should use their own customizable XAML classifications.");
+        var pieces = colored.Select(c => example.Substring(c.Span.Start, c.Span.Length)).ToArray();
+        Require(pieces.SequenceEqual(new[] { "{", "tx:Format", "{", "Owner", "DisplayText", "}", "}",
+                "{", "tx:Expression", "CanEdit", "&quot;Yes&quot;", "&quot;No&quot;", "}" }),
+            "Colors should cover only typed expression tokens, preserving entities and escaped braces: " + string.Join(", ", pieces));
+        Require(colored[0].Kind == colored[6].Kind && colored[2].Kind == colored[5].Kind &&
+            colored[0].Kind != colored[2].Kind, "Nested typed braces should use the matching editor pair levels.");
+
+        foreach (var (attribute, expectedMembers) in new[]
+        {
+            ("""Text="{tx:Format 'For {Name}, {Owner.Dis|:D2}'}" """, new[] { "DisplayText", "DisplayTitle" }),
+            ("""Text="{tx:Format Pattern='Value {Dis|}'}" """, new[] { "DisplayText", "DisplayTitle" }),
+            ("""Text="{tx:Expression 'CanEdit ? Owner.Dis| : Name'}" """, new[] { "DisplayText", "DisplayTitle" }),
+            ("""Visibility="{tx:Visible Owner.Can|}" """, new[] { "CanEdit" }),
+            ("""IsEnabled="{tx:Not Can|}" """, new[] { "CanEdit" }),
+            ("""Text="{tx:Format 'Dis| {Name}'}" """, Array.Empty<string>()),
+            ("""Text="{tx:Format '{{Dis|}} {Name}'}" """, Array.Empty<string>()),
+            ("""Text="{tx:Format '{Name:Dis|}'}" """, Array.Empty<string>()),
+            ("""Text="{tx:Format '{Unknown.Dis|}'}" """, Array.Empty<string>()),
+            ("""Text="{tx:Expression 'Name + &quot;Dis|&quot;'}" """, Array.Empty<string>()),
+            ("""Text="{Binding Owner.Dis|}" """, Array.Empty<string>()),
+            ("""Text="{tx:Bind Name, FallbackValue=Dis|}" """, Array.Empty<string>()),
+            ("""Text="{other:Format '{Dis|}'}" xmlns:other="urn:other" """, Array.Empty<string>())
+        })
+        {
+            var marked = typedXaml.Replace("""Text="{tx:Bind Path=Naem, Mode=OneWay}" """, attribute);
+            var caret = marked.IndexOf('|');
+            Require(caret > 0, "Test must contain the caret.");
+            var markup = marked.Remove(caret, 1);
+            var list = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { typedContext },
+                new[] { projectPath }, path, markup, caret, token).ConfigureAwait(false);
+            Require(expectedMembers.Length == 0 ? list is null :
+                list is not null && list.Members.SequenceEqual(expectedMembers) &&
+                list.Span.End == caret && list.Span.Length == 3, "Unexpected expression completion in " + attribute);
+        }
         foreach (var itemsBinding in new[] { "{Binding Rows}", "{tx:Bind Rows}" })
         {
             foreach (var (body, rowBinding) in new[]
@@ -270,10 +365,121 @@ internal static class Program
             }
         }
 
+        var tooltipText = typedXaml.Replace("Path=Naem, Mode=OneWay", "Owner.Name");
+        var hovered = tooltipText.IndexOf("Owner.Name", StringComparison.Ordinal) + "Owner.".Length;
+        var info = await XamlPropertyQuickInfoProvider.FindAsync(new[] { typedContext }, new[] { projectPath },
+            path, tooltipText, hovered, token).ConfigureAwait(false);
+        Require(info is { } tip && tip.Span == new TextSpan(hovered, 4) &&
+            tip.Content == "string ViewModel.Name" + Environment.NewLine + "Equipment display name.",
+            "Expected a typed property signature and documentation, got " + info?.Content);
+        if (Environment.GetEnvironmentVariable("TYPED_XAML_MEASURE_LOOKUPS") == "1")
+            await MeasureLookupsAsync(typedContext, projectPath, path, tooltipText, token).ConfigureAwait(false);
+        var ownerInfo = await XamlPropertyQuickInfoProvider.FindAsync(new[] { typedContext }, new[] { projectPath },
+            path, tooltipText, hovered - "Owner.".Length, token).ConfigureAwait(false);
+        Require(ownerInfo?.Content == "ViewModel ViewModel.Owner", "Hover must follow the caret within the same binding.");
+        var nameDefinition = await XamlBindingNavigation.FindDefinitionAsync(new[] { typedContext }, new[] { projectPath },
+            path, tooltipText, new TextSpan(hovered, 0), token).ConfigureAwait(false);
+        Require(nameDefinition is not null && nameDefinition.Text.ToString(nameDefinition.Span) == "Name" &&
+            nameDefinition.Matches(ModelSource), "Go to Definition must resolve the current symbol after hover.");
+        var revisedDocs = typedContext.Solution.WithDocumentText(sourceId,
+            SourceText.From(ModelSource.Replace("Equipment display name.", "Updated equipment summary."))).GetProject(projectId)!;
+        var revisedInfo = await XamlPropertyQuickInfoProvider.FindAsync(new[] { revisedDocs }, new[] { projectPath },
+            path, tooltipText, hovered, token).ConfigureAwait(false);
+        Require(revisedInfo?.Content == "string ViewModel.Name" + Environment.NewLine + "Updated equipment summary.",
+            "Editing model documentation must refresh hover even when the XAML is unchanged.");
+        var shiftedHover = await XamlPropertyQuickInfoProvider.FindAsync(new[] { typedContext }, new[] { projectPath },
+            path, "   " + tooltipText, hovered + 3, token).ConfigureAwait(false);
+        Require(shiftedHover?.Span == new TextSpan(hovered + 3, 4), "Hover must use the latest unsaved XAML offsets.");
+        Require(await XamlPropertyQuickInfoProvider.FindAsync(new[] { typedContext }, new[] { projectPath },
+            path, tooltipText.Replace("tx:Bind", "Binding"), hovered, token).ConfigureAwait(false) is null &&
+            XamlPropertyQuickInfoProvider.Summary("<member><summary>Can <see langword='null'/> be used?</summary></member>") == "Can null be used?" &&
+            XamlPropertyQuickInfoProvider.Summary("<member><summary>") == "",
+            "Quick Info must ignore stock WPF and handle malformed or inline XML documentation.");
+
+        var missingImport = tooltipText.Replace("xmlns:tx=\"urn:typed-xaml\" ", "").Replace("Owner.Name", "Owner.Na");
+        var caretForImport = missingImport.IndexOf("Owner.Na", StringComparison.Ordinal) + "Owner.Na".Length;
+        // Visual Studio adds the schema reference to the design-time compilation.
+        // Its suggested tx prefix does not exist in a normal command-line build.
+        var schema = CSharpCompilation.Create("TypedXaml.Wpf.DesignTime",
+            new[] { CSharpSyntaxTree.ParseText("""[assembly: System.Windows.Markup.XmlnsPrefix("urn:typed-xaml", "tx")]""") },
+            typedContext.MetadataReferences, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var image = new MemoryStream();
+        var emitted = schema.Emit(image, cancellationToken: token);
+        Require(emitted.Success, string.Join(Environment.NewLine, emitted.Diagnostics));
+        var withSchema = typedContext.AddMetadataReference(MetadataReference.CreateFromImage(image.ToArray()));
+        var importMembers = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { withSchema },
+            new[] { projectPath }, path, missingImport, caretForImport, token).ConfigureAwait(false);
+        var withPrefix = missingImport.Replace("<UserControl ", "<UserControl xmlns:tx=\"urn:typed-xaml\" ");
+        Require(importMembers?.WithImport("Name") is { } combined && combined.Edits.Length == 2 &&
+            combined.TryApply(missingImport, out var imported) && imported == withPrefix.Replace("Owner.Na", "Owner.Name") &&
+            !combined.TryApply(missingImport + " ", out _), "Completion must add the missing prefix and member together.");
+        var action = await XamlBindingQuickFixProvider.FindProjectFixAsync(withSchema, path,
+            missingImport, new TextSpan(caretForImport, 0), token).ConfigureAwait(false);
+        Require(action is { ImportsTypedNamespace: true } && action.TryApply(missingImport, out var declared) &&
+            declared == withPrefix, "Import Quick Action must change only the root declaration.");
+        var usingGlobal = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", projectAliases: "tx=urn:typed-xaml"))).GetProject(projectId)!;
+        Require(await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { usingGlobal }, new[] { projectPath },
+            path, missingImport, caretForImport, token).ConfigureAwait(false) is { Import: null } configured &&
+            configured.Members.Contains("Name"), "A configured prefix should never produce a redundant local import.");
+
+        var attached = missingImport.Replace("""<TextBlock Text="{tx:Bind Owner.Na}" />""",
+            """<StackPanel><Label tx:Label.For="Ed"/><TextBox x:Name="Editor"/></StackPanel>""");
+        var attachedMembers = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { typedContext },
+            new[] { projectPath }, path, attached, attached.IndexOf("Ed\"", StringComparison.Ordinal) + 2, token).ConfigureAwait(false);
+        Require(attachedMembers?.WithImport("Editor") is { } labelFix &&
+            labelFix.TryApply(attached, out var labeled) && labeled.Contains("tx:Label.For=\"Editor\"") &&
+            labeled.Contains("xmlns:tx=\"urn:typed-xaml\""), "An unbound attached property should support a combined import.");
+
+        var foreign = missingImport.Replace("<TextBlock ", "<TextBlock xmlns:tx=\"urn:another\" ");
+        Require(await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { typedContext }, new[] { projectPath },
+            path, foreign, foreign.IndexOf("Owner.Na", StringComparison.Ordinal) + 8, token).ConfigureAwait(false) is null,
+            "Never repurpose a locally bound prefix.");
+
+        async Task CheckMembers(string body, string[] expected, params string[] excluded)
+        {
+            var markup = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", body);
+            var at = markup.IndexOf('|');
+            var list = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { typedContext },
+                new[] { projectPath }, path, markup.Remove(at, 1), at, token).ConfigureAwait(false);
+            var members = list?.Members.ToArray() ?? Array.Empty<string>();
+            Require(expected.All(members.Contains) && !excluded.Any(members.Contains) &&
+                (list is null || list.Span.Contains(new TextSpan(at, 0))),
+                "Unexpected members for " + body + " [" + string.Join(", ", members) + "]");
+        }
+        await CheckMembers("""<Button Click="{tx:Call Sa|}" />""", new[] { "SaveAsync" }, "CanEdit", "Return");
+        await CheckMembers("""<Button Command="{tx:Call |()}" />""", new[] { "Return", "SaveAsync" }, "GetType", "Name", "InvalidResult");
+        await CheckMembers("""<Button Click="{tx:Call Sa|" />""", new[] { "SaveAsync" }, "CanEdit");
+        await CheckMembers("""<Button Click="{tx:Call Track(sender, |" />""", new[] { "args" }, "Name");
+        await CheckMembers("""<Button Click="{tx:Call Edit(|}" />""", new[] { "Name" }, "Rows");
+        await CheckMembers("""<Button Click="{tx:Call Edit(|)}" />""", new[] { "Name", "LabelParent" }, "Rows", "CanEdit", "sender");
+        await CheckMembers("""<Button Click="{tx:Call Edit(Owner.Na|)}" />""", new[] { "Name" }, "CanEdit");
+        await CheckMembers("""<Button Click="{tx:Call Track(sender, |)}" />""", new[] { "args" }, "sender", "Name");
+        await CheckMembers("""<ItemsControl ItemsSource="{tx:Bind Rows}"><ItemsControl.ItemTemplate><DataTemplate><Button Command="{tx:Call Parent.Re|()}" /></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>""", new[] { "Return" }, "CanReturn");
+        await CheckMembers("""<ItemsControl ItemsSource="{tx:Bind Rows}"><ItemsControl.ItemTemplate><DataTemplate><Button Command="{tx:Call Parent.Return(|)}" /></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>""", new[] { "Item" }, "LabelCode", "Parent");
+        await CheckMembers("""<StackPanel><Label tx:Label.For="Ed|"/><TextBox x:Name="Editor"/><ItemsControl><ItemsControl.ItemTemplate><DataTemplate><TextBox x:Name="EditorInTemplate"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl></StackPanel>""", new[] { "Editor" }, "EditorInTemplate");
+        await CheckMembers("""<DataGrid ItemsSource="{tx:Bind Rows}" tx:DataGrid.Columns="LabelText, |" />""", new[] { "LabelCode", "CanReturn" }, "LabelText", "LabelParent");
+        await CheckMembers("""<DataGrid ItemsSource="{tx:Bind Rows}" tx:DataGrid.Columns="LabelText, La|" />""", new[] { "LabelCode" }, "LabelText", "LabelParent");
+        await CheckMembers("""<DataGrid tx:DataGrid.RowType="local:CheckoutRow" tx:DataGrid.Columns="|, CanReturn" />""", new[] { "LabelText", "LabelCode" }, "CanReturn", "Name");
+        await CheckMembers("""<DataGrid tx:Grid.RowType="local:CheckoutRow" tx:DataGrid.Columns="|, CanReturn" />""", new[] { "LabelText", "LabelCode" }, "CanReturn", "Name");
+        await CheckMembers("""<DataGrid tx:RowType="local:CheckoutRow" tx:DataGrid.Columns="|, CanReturn" />""", new[] { "LabelText", "LabelCode" }, "CanReturn", "Name");
+        await CheckMembers("""<Button xmlns:tx="urn:another" Click="{tx:Call Sa|}" />""", Array.Empty<string>(), "SaveAsync");
+        Require(XamlBindingMemberCompletionProvider.InTypedAttribute("Button Click=\"{tx:Call Edit(", true) &&
+            XamlBindingMemberCompletionProvider.InTypedAttribute("Label tx:Label.For=\"", true) &&
+            XamlBindingMemberCompletionProvider.InTypedAttribute("DataGrid a:DataGrid.Columns=\"Name,", true) &&
+            !XamlBindingMemberCompletionProvider.InTypedAttribute("Button Command=\"{Binding Edit(", true),
+            "Only typed calls and attached properties should add completion triggers.");
+
         Require(XamlBindingMemberCompletionProvider.CanTrigger("tx:Bind Path='Owner.", typedCharacter: true) &&
+            XamlBindingMemberCompletionProvider.CanTrigger("tx:Format 'By {Owner.", typedCharacter: true) &&
+            XamlBindingMemberCompletionProvider.CanTrigger("ui:Expression Owner.", typedCharacter: true) &&
             !XamlBindingMemberCompletionProvider.CanTrigger("tx:Bind Owner.D", typedCharacter: true) &&
             !XamlBindingMemberCompletionProvider.CanTrigger("Binding Owner.", typedCharacter: true),
             "Typing a dot should trigger member lookup only in a typed path.");
+        Require(XamlBindingMemberCompletionProvider.InTypedAttribute("TextBlock Text=\"{tx:Format 'For {Name}, {Owner.", true) &&
+            XamlBindingMemberCompletionProvider.InTypedAttribute("TextBlock Text='{ui:Expression Count > 0 ? Owner.", true) &&
+            !XamlBindingMemberCompletionProvider.InTypedAttribute("TextBlock Tag=\"{tx:Bind Name}\" Text=\"{Binding Owner.", true),
+            "A previous typed attribute must not trigger a lookup inside a stock binding.");
         var afterDot = typedXaml.Replace("Path=Naem", "Path='Owner.'");
         var dotCaret = afterDot.IndexOf("Owner.", StringComparison.Ordinal) + "Owner.".Length;
         var afterDotList = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { typedContext },
@@ -344,6 +550,41 @@ internal static class Program
         var repaired = SourceText.From(brokenText.ToString().Replace("Path=Naem", "Path=Name"));
         Require((await AnalyzeAsync(opened, repaired).ConfigureAwait(false)).IsEmpty,
             "An unsaved repair should clear the new diagnostic.");
+
+        const string saveCall = "{tx:Call SaveAsync(), When='CanEdit'}";
+        const string parentCall = "{tx:Call Parent.Return(Item), When='Parent.CanEdit &amp;&amp; Item.CanReturn'}";
+        const string commands = $$"""
+            <StackPanel>
+                <Button Content="Save" Command="{{saveCall}}" />
+                <ItemsControl ItemsSource="{tx:Bind Rows}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Button Content="Return"
+                                    Command="{{parentCall}}" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+            """;
+        var commandView = brokenText.ToString().Replace(
+            """<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", commands);
+        foreach (var (call, member, typo) in new[]
+        {
+            (saveCall, "SaveAsync", "SvaeAsync"),
+            (parentCall, "Parent.Return", "Parent.Retun"),
+            (parentCall, "CanReturn", "CanRetun")
+        })
+        {
+            var invalidCall = call.Replace(member, typo);
+            var invalid = SourceText.From(commandView.Replace(call, invalidCall));
+            var errors = await AnalyzeAsync(opened, invalid).ConfigureAwait(false);
+            Require(errors.Length == 1 && errors[0].Diagnostic.Id == "TX0233" &&
+                invalid.ToString(errors[0].Diagnostic.Location.SourceSpan) == invalidCall,
+                "TX0233 must underline the complete unsaved call. Observed: " +
+                string.Join("; ", errors.Select(error => error.Message)));
+            Require((await AnalyzeAsync(opened, SourceText.From(commandView)).ConfigureAwait(false)).IsEmpty,
+                "An unsaved command repair should clear TX0233.");
+        }
 
         foreach (var option in new[] { "FallbackValue", "TargetNullValue" })
         {
@@ -490,6 +731,12 @@ internal static class Program
         var withProjection = singleTarget.AddProject(ProjectInfo.Create(projectionId, VersionStamp.Create(),
             "QuickFixFixture", "QuickFixFixture", "Xaml", filePath: projectPath))
             .AddDocument(DocumentId.CreateNewId(projectionId), "Editor.xaml", SourceText.From(storedXaml), filePath: path);
+        var projected = withProjection.WithAnalyzerConfigDocumentText(firstConfigId,
+            SourceText.From(CreateConfig(path, itemGroup: "WxsgNativePage", targetFramework: "net48", targetFrameworks: "net48")));
+        var colors = await XamlExpressionColors.FindAsync(projected.Projects.ToArray(), new[] { projectPath },
+            path, SourceText.From(typedXaml), CancellationToken.None).ConfigureAwait(false);
+        Require(colors.Any(color => color.Kind == XamlExpressionFormats.Identifier),
+            "The editor's XAML projection should not suppress classifications from the owning C# project.");
         var withProjectionFix = await FindAgreedAsync(withProjection).ConfigureAwait(false);
         Require(withProjectionFix is not null && withProjectionFix.TryApply(EditorXaml, out var projectedEdit) &&
             projectedEdit == expected, "A same-path XAML editor project suppressed the owning C# project's fix.");
@@ -595,6 +842,13 @@ internal static class Program
         Require(await Definition(differentDeclaration, pathName).ConfigureAwait(false) is null &&
             await Definition(targets.RemoveProject(secondProjectId), pathName).ConfigureAwait(false) is null,
             "Go to Definition must wait for a common declaration in all owning frameworks.");
+
+        Require(await XamlPropertyQuickInfoProvider.FindAsync(targets.Projects.ToArray(), new[] { projectPath },
+                path, markup, expressionName.Start, token).ConfigureAwait(false) is { } expressionInfo &&
+            expressionInfo.Span == expressionName &&
+            await XamlPropertyQuickInfoProvider.FindAsync(differentDeclaration.Projects.ToArray(), new[] { projectPath },
+                path, markup, pathName.Start, token).ConfigureAwait(false) is null,
+            "Expression hover must agree on the property type across frameworks.");
 
         var searches = await XamlBindingNavigation.FindPropertiesAsync(targets, viewModelPath, () => SourceText.From(source),
             new TextSpan(property.Start + 1, 0), token).ConfigureAwait(false);
@@ -730,7 +984,7 @@ internal static class Program
         return (solution, projectId, sourceId, configId);
     }
 
-    private static string CreateConfig(string path, bool enabled = true, string backend = "Native",
+    private static string CreateConfig(string path, bool enabled = true, string? backend = null,
         string itemGroup = "TypedXamlMigrationPage", bool designTime = true, string targetFramework = "net48",
         string targetFrameworks = "", bool automaticSelection = false, bool validateBindings = false, string projectAliases = "",
         string migrationSidecar = "") =>
@@ -741,7 +995,7 @@ internal static class Program
         build_property.TypedXamlValidateBindings = {validateBindings}
         build_property._TypedXamlCompilerXmlnsPrefixes = {projectAliases}
         build_property.SkipCompilerExecution = true
-        build_property.TypedXamlBackend = {backend}
+        {(backend is null ? "" : "build_property.TypedXamlBackend = " + backend)}
         build_property.TypedXamlDesignTimeTargetFramework = {targetFramework}
         build_property.TypedXamlDesignTimeTargetFrameworks = {targetFrameworks}
 

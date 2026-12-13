@@ -1,0 +1,146 @@
+using System;
+using System.IO;
+using System.Threading.Tasks;
+using System.Xml.Linq;
+
+namespace Wxsg.Tests;
+
+public sealed class NativeImportTests
+{
+    [Theory]
+    [InlineData("SourceGen", "CSharp", "TX0317")]
+    [InlineData("Unknown", "CSharp", "TX0304")]
+    [InlineData("Native", "VB", "TX0318")]
+    [InlineData("SourceGen", "VisualBasic", "TX0318")]
+    public async Task RejectsUnsupportedSettingsBeforeCompilation(string backend, string language, string diagnostic)
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml settings ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, backend, language);
+            var result = await BuildTaskTestHost.Run(project, "PrepareForBuild");
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("error " + diagnostic, result.Text, StringComparison.Ordinal);
+
+            // Editor queries can request the selection target without running PrepareForBuild.
+            WriteProject(project, backend, language,
+                new XElement("DesignTimeBuild", true), new XElement("SkipCompilerExecution", true));
+            var design = await BuildTaskTestHost.Run(project, "_WxsgSelectNativeDesignTimeXaml");
+            Assert.NotEqual(0, design.ExitCode);
+            Assert.Contains("error " + diagnostic, design.Text, StringComparison.Ordinal);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompilerSettingsApplyWithOrWithoutLegacyNames(bool legacy)
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml names ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, legacy ? "Native" : null, "CSharp",
+                new XElement(legacy ? "TypedXamlNativeTimeoutSeconds" : "TypedXamlCompilerTimeoutSeconds", 41),
+                new XElement(legacy ? "TypedXamlNativeMappingTimeoutSeconds" : "TypedXamlMappingTimeoutSeconds", 7),
+                new XElement(legacy ? "TypedXamlNativeReuseCompilerProcess" : "TypedXamlReuseCompilerProcess", true),
+                new XElement(legacy ? "TypedXamlNativeReadyToRun" : "TypedXamlReadyToRun", false),
+                new XElement(legacy ? "TypedXamlNativeSkipPeerAssemblies" : "TypedXamlSkipGenerators", "A.dll,B.dll"));
+            var result = await BuildTaskTestHost.Run(project, "InspectSettings");
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("Options: 41|7|true|false|A.dll,B.dll", result.Text, StringComparison.Ordinal);
+            Assert.Equal(legacy, result.Text.Contains("Replace TypedXamlNativeTimeoutSeconds with TypedXamlCompilerTimeoutSeconds.", StringComparison.Ordinal));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("TypedXamlNativeTimeoutSeconds", "TypedXamlCompilerTimeoutSeconds", "11", "12")]
+    [InlineData("TypedXamlNativeMappingTimeoutSeconds", "TypedXamlMappingTimeoutSeconds", "5", "10")]
+    [InlineData("TypedXamlNativeReuseCompilerProcess", "TypedXamlReuseCompilerProcess", "false", "true")]
+    [InlineData("TypedXamlNativeReadyToRun", "TypedXamlReadyToRun", "true", "false")]
+    [InlineData("TypedXamlNativeSkipPeerAssemblies", "TypedXamlSkipGenerators", "*", "A.dll")]
+    public async Task ConflictingCompilerSettingsNameBothProperties(string previous, string current, string first, string second)
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml conflicting settings ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, null, "CSharp", new XElement(previous, first), new XElement(current, second));
+            var result = await BuildTaskTestHost.Run(project, "PrepareForBuild");
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains($"error TX0302: Conflicting settings: {previous} and {current}.", result.Text, StringComparison.Ordinal);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task LateLegacySettingsCanAgreeWithCurrentSettings()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml late settings ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, null, "CSharp", new XElement("TypedXamlCompilerTimeoutSeconds", 41));
+            File.WriteAllText(Path.Combine(directory.FullName, "Directory.Build.targets"), """
+                <Project>
+                  <PropertyGroup>
+                    <TypedXamlNativeTimeoutSeconds>41</TypedXamlNativeTimeoutSeconds>
+                    <TypedXamlNativeSkipPeerAssemblies>*</TypedXamlNativeSkipPeerAssemblies>
+                  </PropertyGroup>
+                </Project>
+                """);
+            var result = await BuildTaskTestHost.Run(project, "InspectSettings");
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains("Options: 41|30|false|true|*", result.Text, StringComparison.Ordinal);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task EarlyTargetsImportExcludesStaleGeneratedCodeOnlyAfterUpgrade()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml upgrade ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Early.csproj");
+            WriteProject(project, "Native", "CSharp");
+            var generated = directory.CreateSubdirectory("generated");
+            File.WriteAllText(Path.Combine(generated.FullName, "Example.cs"), "");
+            var fresh = await BuildTaskTestHost.Run(project, "ListSources");
+            Assert.Equal(0, fresh.ExitCode);
+            Assert.Contains("Example.cs", fresh.Text, StringComparison.Ordinal);
+
+            var previous = generated.CreateSubdirectory(Path.Combine("XamlToCSharpGenerator.Generator.WPF",
+                "XamlToCSharpGenerator.Generator.WPF.WpfXamlSourceGenerator"));
+            File.WriteAllText(Path.Combine(previous.FullName, "Window.wpf.g.cs"), "");
+            File.WriteAllText(Path.Combine(directory.FullName, "Window.cs"), "");
+            var upgraded = await BuildTaskTestHost.Run(project, "ListSources");
+            Assert.Equal(0, upgraded.ExitCode);
+            Assert.Contains("Window.cs", upgraded.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("Window.wpf.g.cs", upgraded.Text, StringComparison.Ordinal);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    private static void WriteProject(string project, string backend, string language, params XElement[] settings)
+    {
+        var targets = Path.Combine(AppContext.BaseDirectory, "targets", "XamlToCSharpGenerator.Build.WPF.targets");
+        new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
+            new XElement("PropertyGroup",
+                new XElement("TargetFramework", "net10.0-windows"),
+                new XElement("TypedXamlEnabled", true),
+                backend is null ? null : new XElement("TypedXamlBackend", backend),
+                new XElement("TypedXamlTargetLanguage", language),
+                new XElement("TypedXamlEmitGeneratedFiles", true), settings),
+            new XElement("Import", new XAttribute("Project", targets)),
+            new XElement("Target", new XAttribute("Name", "InspectSettings"), new XAttribute("DependsOnTargets", "PrepareForBuild"),
+                new XElement("Message", new XAttribute("Importance", "high"), new XAttribute("Text",
+                    "Options: $(TypedXamlCompilerTimeoutSeconds)|$(TypedXamlMappingTimeoutSeconds)|$(TypedXamlReuseCompilerProcess)|$(TypedXamlReadyToRun)|$(TypedXamlSkipGenerators)"))),
+            new XElement("Target", new XAttribute("Name", "ListSources"),
+                new XElement("Message", new XAttribute("Importance", "high"), new XAttribute("Text", "Sources: @(Compile)"))))
+            .Save(project);
+    }
+}

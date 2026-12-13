@@ -10,7 +10,6 @@
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <TypedXamlEnabled>true</TypedXamlEnabled>
-    <TypedXamlBackend>Native</TypedXamlBackend>
     <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
     <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
     <RunAnalyzers>true</RunAnalyzers>

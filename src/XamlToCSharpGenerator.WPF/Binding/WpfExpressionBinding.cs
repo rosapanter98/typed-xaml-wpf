@@ -110,7 +110,8 @@ internal static class WpfExpressionBinding
 
         var syntax = SyntaxFactory.ParseExpression(code, options: parseOptions);
         if (options is not null && (options.ReadsValidationError ||
-            options.VisibilityWhenFalse is not null && syntax is InvocationExpressionSyntax { Expression: IdentifierNameSyntax name } &&
+            (options.VisibilityWhenFalse is not null || options.NegatesBoolean) &&
+            syntax is InvocationExpressionSyntax { Expression: IdentifierNameSyntax name } &&
             name.Identifier.ValueText == "HasError"))
         {
             var failure = BindValidationError(options, targetType, context, assignment, syntax, out expression);
@@ -151,6 +152,15 @@ internal static class WpfExpressionBinding
         {
             if (!explicitExpression && !CSharpExpressionTextSemantics.ContainsImplicitExpressionOperator(code)) return false;
             Report(context, assignment, syntax.GetDiagnostics().First().GetMessage());
+            expression = "new global::System.Windows.Data.Binding()";
+            return true;
+        }
+
+        if (context.NativePathQuery?.ProbeMember is { } probe &&
+            options is { ElementName: null } && !templateParent && !guard &&
+            code.IndexOf(probe, StringComparison.Ordinal) >= 0)
+        {
+            WpfCompiledBinding.CollectExpressionMembers(syntax, context);
             expression = "new global::System.Windows.Data.Binding()";
             return true;
         }
@@ -476,17 +486,18 @@ internal static class WpfExpressionBinding
         BindingContext context, XamlPropertyAssignment assignment, ExpressionSyntax syntax, out string expression)
     {
         expression = "new global::System.Windows.Data.Binding()";
-        var visibility = !options.ReadsValidationError;
-        if (options.ElementName is not null || options.AncestorType is not null || options.AncestorDataType is not null ||
-            options.StringFormatExpression is not null)
-            return "Validation expressions use the current DataContext and cannot use ElementName, ancestor options or StringFormat.";
-        if (visibility && !SymbolEqualityComparer.Default.Equals(targetType, WpfVisibilityBinding.ResolveType(context.Compilation)))
+        if (options.AncestorType is not null || options.AncestorDataType is not null || options.StringFormatExpression is not null)
+            return "Validation expressions cannot use ancestor options or StringFormat.";
+        if (options.VisibilityWhenFalse is not null &&
+            !SymbolEqualityComparer.Default.Equals(targetType, WpfVisibilityBinding.ResolveType(context.Compilation)))
             return "Visible requires a canonical WPF Visibility target.";
-        if (!visibility && targetType.SpecialType is not (SpecialType.System_String or SpecialType.System_Object))
+        if (options.NegatesBoolean && targetType.SpecialType != SpecialType.System_Boolean)
+            return "Not HasError requires a Boolean target.";
+        if (options.ReadsValidationError && targetType.SpecialType is not (SpecialType.System_String or SpecialType.System_Object))
             return "Error requires a text or object target.";
 
         IdentifierNameSyntax? propertyName;
-        if (!visibility)
+        if (options.ReadsValidationError)
             propertyName = syntax as IdentifierNameSyntax;
         else if (syntax is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 1 } invocation &&
                  invocation.ArgumentList.Arguments[0] is { NameColon: null } argument &&
@@ -495,8 +506,44 @@ internal static class WpfExpressionBinding
         else
             propertyName = null;
         if (syntax.ContainsDiagnostics || propertyName is null)
-            return visibility ? "HasError requires one property name on the current DataContext." :
-                "Error requires one property name on the current DataContext.";
+            return options.ReadsValidationError ? "Error requires one property name on the current DataContext." :
+                "HasError requires one property name or named WPF element.";
+
+        var name = propertyName.Identifier.ValueText;
+        var authored = new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column);
+        if (!options.ReadsValidationError)
+        {
+            // Match ordinary expressions: model members win over implicit element names.
+            if (options.ElementName is not null && name != "Element")
+                return "Use HasError(Element) with ElementName to select a named WPF element.";
+            var modelMember = context.DataType is { } dataType &&
+                TypeMemberFinder.EnumerateInstanceMemberLookupTypes(dataType).Any(type => !type.GetMembers(name).IsEmpty);
+            if (options.ElementName is not null || !modelMember)
+            {
+                var field = options.ElementName ?? name;
+                var element = WpfElementSource.Resolve(field, context, out var error);
+                if (element is null)
+                    return options.ElementName is null ? "HasError could not resolve '" + name +
+                        "' as a model property or named WPF element. " + error : error;
+                if (!WpfKnownTypeResolver.TryResolve("System.Windows", "DependencyObject", context.Compilation, out var dependencyObject) ||
+                    dependencyObject is null || !TypeMemberFinder.IsSameOrDerivedFrom(element, dependencyObject))
+                    return "HasError requires a WPF DependencyObject.";
+                if (IsFormContainer(element, context.Compilation))
+                {
+                    var missing = options.NegatesBoolean ? "false" : "global::System.Windows.DependencyProperty.UnsetValue";
+                    expression = FormValidationBindingEmitter.HelperName + ".Create(" + CodeGenUtilities.EscapeStringLiteral(field) +
+                        ", " + (options.NegatesBoolean ? "true" : "false") + ", " + (options.VisibilityWhenFalse == "Hidden" ? "true" : "false") +
+                        ", " + (options.Fallback?.Expression ?? missing) + ")";
+                    return null;
+                }
+                // WPF owns conversion and validation errors, including failed edits which never reached the model.
+                var binding = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode.OneWay, " +
+                    "ElementName = " + CodeGenUtilities.EscapeStringLiteral(field) + ", " +
+                    "Path = new global::System.Windows.PropertyPath(global::System.Windows.Controls.Validation.HasErrorProperty)";
+                expression = ProjectBoolean(binding, options, context, authored);
+                return null;
+            }
+        }
 
         if (context.DataType is not { } model)
             return context.MissingTypeReason == MissingDataTypeReason.InvalidDeclaration
@@ -506,17 +553,31 @@ internal static class WpfExpressionBinding
         if (!model.IsReferenceType || (!SymbolEqualityComparer.Default.Equals(model, contract) &&
             !model.AllInterfaces.Any(candidate => SymbolEqualityComparer.Default.Equals(candidate, contract))))
             return "The DataContext type '" + model.ToDisplayString() + "' must implement INotifyDataErrorInfo.";
-        var name = propertyName.Identifier.ValueText;
         if (TypeMemberFinder.FindProperty(model, name) is not
-            { IsStatic: false, IsIndexer: false, GetMethod.DeclaredAccessibility: Accessibility.Public })
+            { IsStatic: false, IsIndexer: false, GetMethod.DeclaredAccessibility: Accessibility.Public } property)
             return "'" + name + "' is not a public readable instance property on '" + model.ToDisplayString() + "'.";
 
-        var authored = new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column);
+        if (assignment.Condition is null && context.NativePathQuery?.RecordExpressionProperty is { } recordProperty &&
+            SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, context.Compilation.Assembly) &&
+            FindMemberInMarkup(assignment.Value, syntax.ToFullString(), propertyName.Identifier, context,
+                templateParent: false, declarativeTrigger: false, searchLaterOccurrences: true) is { } span)
+            recordProperty(assignment, span, property);
+
+        var resultType = options.ReadsValidationError ? "string" : options.NegatesBoolean ? "bool" : "global::System.Windows.Visibility";
         var fallback = options.Fallback?.Expression ?? "global::System.Windows.DependencyProperty.UnsetValue";
         expression = "__WXSG_ValidationBinding.Create<" + model.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) +
-            ">(" + CodeGenUtilities.EscapeStringLiteral(name) + ", " + (visibility ? "true" : "false") + ", " +
+            ">(" + CodeGenUtilities.EscapeStringLiteral(name) + ", typeof(" + resultType + "), " +
             (options.VisibilityWhenFalse == "Hidden" ? "true" : "false") + ", " + fallback + ", " + authored.TraceLiteral + ")";
         return null;
+    }
+
+    internal static bool IsFormContainer(INamedTypeSymbol element, Compilation compilation)
+    {
+        return Is("Panel") || Is("Border") || Is("GroupBox");
+
+        bool Is(string typeName) =>
+            WpfKnownTypeResolver.TryResolve("System.Windows.Controls", typeName, compilation, out var container) &&
+            container is not null && TypeMemberFinder.IsSameOrDerivedFrom(element, container);
     }
 
     private static ITypeSymbol? ResolveValidationContract(Compilation compilation)
@@ -572,20 +633,24 @@ internal static class WpfExpressionBinding
         var binding = "new global::System.Windows.Data.Binding(" + path + ") { Mode = global::System.Windows.Data.BindingMode.OneWay, " +
             "RelativeSource = new global::System.Windows.Data.RelativeSource(global::System.Windows.Data.RelativeSourceMode.FindAncestor, typeof(" +
             ancestorName + "), 1)";
-        if (options.VisibilityWhenFalse == "Collapsed" && WpfVisibilityBinding.HasConverter(context.Compilation))
-        {
-            expression = binding + ", " + WpfVisibilityBinding.ConverterInitializer +
-                VisibilityFallback(options) + " }";
-            return null;
-        }
-
-        var authored = new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column);
-        expression = "new global::System.Windows.Data.MultiBinding { Mode = global::System.Windows.Data.BindingMode.OneWay" +
-            VisibilityFallback(options) + ", Converter = new __WXSG_ExpressionConverter(__values => __values[0] is bool __flag ? " +
-            "(object)(__flag ? global::System.Windows.Visibility.Visible : global::System.Windows.Visibility." +
-            options.VisibilityWhenFalse + ") : global::System.Windows.DependencyProperty.UnsetValue, " + authored.TraceLiteral +
-            ", 1), Bindings = { " + binding + " } } }";
+        expression = ProjectBoolean(binding, options, context,
+            new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column));
         return null;
+    }
+
+    private static string ProjectBoolean(string binding, WpfExpressionOptions options,
+        BindingContext context, WpfAuthoredLocation authored)
+    {
+        if (options.VisibilityWhenFalse == "Collapsed" && WpfVisibilityBinding.HasConverter(context.Compilation))
+            return binding + ", " + WpfVisibilityBinding.ConverterInitializer + VisibilityFallback(options) + " }";
+
+        var result = options.NegatesBoolean ? "!__flag" :
+            "__flag ? global::System.Windows.Visibility.Visible : global::System.Windows.Visibility." + options.VisibilityWhenFalse;
+        var fallback = options.NegatesBoolean && options.Fallback is null ? ", FallbackValue = false" : VisibilityFallback(options);
+        return "new global::System.Windows.Data.MultiBinding { Mode = global::System.Windows.Data.BindingMode.OneWay" +
+            fallback + ", Converter = new __WXSG_ExpressionConverter(__values => __values[0] is bool __flag ? " +
+            "(object)(" + result + ") : global::System.Windows.DependencyProperty.UnsetValue, " + authored.TraceLiteral +
+            ", 1), Bindings = { " + binding + " } } }";
     }
 
     private static string VisibilityFallback(WpfExpressionOptions options) =>

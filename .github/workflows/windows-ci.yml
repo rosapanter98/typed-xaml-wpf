@@ -7,14 +7,11 @@ on:
       - main
   workflow_dispatch:
     inputs:
-      qualify-visual-studio-2022:
-        description: Run the live XAML editor and Designer smoke in Visual Studio 2022
-        type: boolean
-        default: false
-      qualify-visual-studio-2022-floor:
-        description: Install Visual Studio 2022 17.8 and verify the minimum IDE with SDK 8.0.100
-        type: boolean
-        default: false
+      live-editor:
+        description: Optionally run the live XAML editor and Designer smoke
+        type: choice
+        default: skip
+        options: [skip, '2026', '2022', '2022-17.8']
 
 concurrency:
   group: windows-ci-${{ github.ref }}
@@ -27,8 +24,8 @@ env:
   DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: 'false'
 
 jobs:
-  sourcegen-samples:
-    name: SourceGen sample regressions
+  native-msbuild-tasks:
+    name: Native MSBuild task regressions
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,7 +37,7 @@ jobs:
         with:
           dotnet-version: '10.0.4xx'
 
-      - name: Test SourceGen samples
+      - name: Test Native MSBuild tasks
         run: dotnet run --project tests/Wxsg.Tests/Wxsg.Tests.csproj
 
   native-package:
@@ -207,12 +204,13 @@ jobs:
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           if ($result.Passed -ne $true) { throw "Equipment Checkout published package smoke failed. See $output." }
 
-      - name: Test the documented one-view quickstart
+      - name: Test the NuGet quickstart and the .NET 11 MVVM Toolkit README example
         shell: pwsh
         run: |
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-quickstart-$env:GITHUB_RUN_ATTEMPT"
           & ./eng/Test-NativeQuickstart.ps1 -VerificationRoot $verified -OutputRoot $output
+          & ./eng/Test-NativeQuickstart.ps1 -VerificationRoot $verified -OutputRoot "$output-toolkit" -SdkVersion 11.0.100 -Toolkit
 
       - name: Build the examples gallery with the verified package
         shell: pwsh
@@ -251,7 +249,6 @@ jobs:
         with:
           dotnet-version: |
             8.0.100
-            8.0.404
             10.0.4xx
             11.0.100
 
@@ -316,23 +313,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: '.NET 8'
-            sdk: '8.0.100'
-            setup-sdks: '8.0.100'
-            single-file: true
-            package-isolation: false
-          - label: '.NET 9'
-            sdk: '9.0.100'
-            # SDK 9.0.100 uses the .NET 8.0.11 reference packs bundled with SDK 8.0.404.
-            setup-sdks: |
-              8.0.404
-              9.0.100
-            single-file: false
-            package-isolation: false
           - label: '.NET 10'
             sdk: 'from-sdk-log'
             setup-sdks: '10.0.4xx'
-            single-file: false
+            single-file: true
             package-isolation: true
           - label: '.NET 11'
             sdk: '11.0.100'
@@ -435,7 +419,7 @@ jobs:
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-migration-$env:GITHUB_RUN_ATTEMPT"
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
           $result = Get-Content -LiteralPath (Join-Path $verified "result.json") -Raw | ConvertFrom-Json
-          & ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $output -ConsumerSdk 8.0.100 -LibraryPackage $result.PackagePath
+          & ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $output -ConsumerSdk (Get-Content -LiteralPath (Join-Path $verified 'sdk.log') -Raw).Trim() -LibraryPackage $result.PackagePath
 
       - name: Test the Visual Studio XAML Quick Action
         id: quick-action
@@ -447,8 +431,8 @@ jobs:
           if ($result.Passed -ne $true) { throw 'The Visual Studio Quick Actions archive was not verified.' }
           "vsix-sha256=$($result.VsixSHA256)" >> $env:GITHUB_OUTPUT
 
-      - name: Stage the exact artifacts for Visual Studio 2022
-        if: github.event_name == 'workflow_dispatch' && (inputs.qualify-visual-studio-2022 || inputs.qualify-visual-studio-2022-floor)
+      - name: Stage the verified package and VSIX for the selected editor
+        if: github.event_name == 'workflow_dispatch' && inputs.live-editor != 'skip'
         shell: pwsh
         run: |
           $bundle = Join-Path $env:RUNNER_TEMP 'typed-xaml-live-inputs'
@@ -458,15 +442,15 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: live-editor-artifact
-        if: github.event_name == 'workflow_dispatch' && (inputs.qualify-visual-studio-2022 || inputs.qualify-visual-studio-2022-floor)
+        if: github.event_name == 'workflow_dispatch' && inputs.live-editor != 'skip'
         with:
           name: typed-xaml-live-inputs-${{ github.run_attempt }}
           path: ${{ runner.temp }}/typed-xaml-live-inputs
           if-no-files-found: error
 
-  visual-studio-2022-editor:
-    name: Live Visual Studio 2022 XAML editor and Designer
-    if: github.event_name == 'workflow_dispatch' && inputs.qualify-visual-studio-2022
+  live-editor:
+    name: Live Visual Studio ${{ inputs.live-editor }} XAML editor and Designer
+    if: github.event_name == 'workflow_dispatch' && inputs.live-editor != 'skip'
     needs:
       - native-package
       - native-migration-and-vsix
@@ -475,21 +459,8 @@ jobs:
       artifact-id: ${{ needs.native-migration-and-vsix.outputs.live-editor-artifact-id }}
       package-sha256: ${{ needs.native-package.outputs.sha256 }}
       vsix-sha256: ${{ needs.native-migration-and-vsix.outputs.vsix-sha256 }}
-      visual-studio: '2022'
-
-  visual-studio-2022-floor:
-    name: Live Visual Studio 2022 17.8 XAML editor and Designer
-    if: github.event_name == 'workflow_dispatch' && inputs.qualify-visual-studio-2022-floor
-    needs:
-      - native-package
-      - native-migration-and-vsix
-    uses: ./.github/workflows/verify-live-visual-studio.yml
-    with:
-      artifact-id: ${{ needs.native-migration-and-vsix.outputs.live-editor-artifact-id }}
-      package-sha256: ${{ needs.native-package.outputs.sha256 }}
-      vsix-sha256: ${{ needs.native-migration-and-vsix.outputs.vsix-sha256 }}
-      visual-studio: '2022'
-      require-visual-studio-floor: true
+      visual-studio: ${{ inputs.live-editor == '2026' && '2026' || '2022' }}
+      require-visual-studio-floor: ${{ inputs.live-editor == '2022-17.8' }}
 
   native-package-arm64:
     needs: native-package

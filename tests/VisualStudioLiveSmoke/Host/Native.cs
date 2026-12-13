@@ -24,6 +24,15 @@ internal static class Native
         return process;
     }
 
+    // The process image is available on the owned handle before MainModule has been initialized.
+    internal static string ProcessImagePath(IntPtr process)
+    {
+        var path = new StringBuilder(32768);
+        var size = path.Capacity;
+        Require(QueryFullProcessImageName(process, 0, path, ref size));
+        return path.ToString();
+    }
+
     internal static IReadOnlyList<string> WindowTitlesOnCurrentDesktop(uint processId)
     {
         var titles = new List<string>();
@@ -123,6 +132,8 @@ internal static class Native
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder information, int length, out int needed);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder path, ref int size);
     [DllImport("kernel32.dll")] internal static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll", SetLastError = true)] internal static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll", SetLastError = true)] internal static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);

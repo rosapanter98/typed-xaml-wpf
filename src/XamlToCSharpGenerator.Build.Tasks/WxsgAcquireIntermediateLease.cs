@@ -29,8 +29,7 @@ public sealed class WxsgAcquireIntermediateLease : Microsoft.Build.Utilities.Tas
             var intermediate = Path.GetFullPath(Path.IsPathRooted(IntermediateDirectory)
                 ? IntermediateDirectory
                 : Path.Combine(Path.GetDirectoryName(project)!, IntermediateDirectory));
-            var lockPath = NativePublicationStore.BuildLeasePath(intermediate);
-            var key = (typeof(WxsgAcquireIntermediateLease), lockPath.ToUpperInvariant());
+            var key = LeaseKey(intermediate);
             var properties = engine.GetGlobalProperties();
             if (engine.GetRegisteredTaskObject(key, Lifetime) is Lease current)
             {
@@ -43,11 +42,11 @@ public sealed class WxsgAcquireIntermediateLease : Microsoft.Build.Utilities.Tas
 
             // Check the last publication before the selector or SDK Clean can touch the directory.
             var store = new NativePublicationStore(intermediate);
-            store.FindOwnerRecord(Path.GetDirectoryName(project)!, Path.GetFileNameWithoutExtension(project));
+            var owner = store.ReadOwner(Path.GetDirectoryName(project)!, Path.GetFileNameWithoutExtension(project));
 
             // Keep the handle through failed builds, WPF temporary compilation, Csc,
             // and SDK cleanup. MSBuild disposes it when the build ends.
-            engine.RegisterTaskObject(key, new Lease(handle, project, properties), Lifetime, allowEarlyCollection: false);
+            engine.RegisterTaskObject(key, new Lease(handle, project, properties, owner), Lifetime, allowEarlyCollection: false);
             handle = null;
             return true;
         }
@@ -72,8 +71,21 @@ public sealed class WxsgAcquireIntermediateLease : Microsoft.Build.Utilities.Tas
         return false;
     }
 
-    private sealed class Lease(FileStream handle, string project, IReadOnlyDictionary<string, string> properties) : IDisposable
+    private static (Type, string) LeaseKey(string intermediate) =>
+        (typeof(WxsgAcquireIntermediateLease), NativePublicationStore.BuildLeasePath(intermediate).ToUpperInvariant());
+
+    // Transfer the parsed inventory once. Its on-disk digest and dependencies are checked again in Prepare.
+    internal static NativePublication? TakeOwner(IBuildEngine engine, string intermediate) =>
+        engine is IBuildEngine6 host && host.GetRegisteredTaskObject(LeaseKey(intermediate), Lifetime) is Lease lease
+            ? lease.TakeOwner() : null;
+
+    private sealed class Lease(FileStream handle, string project, IReadOnlyDictionary<string, string> properties,
+        NativePublication? owner) : IDisposable
     {
+        private NativePublication? snapshot = owner;
+
+        internal NativePublication? TakeOwner() => System.Threading.Interlocked.Exchange(ref snapshot, null);
+
         internal bool Owns(string candidate, IReadOnlyDictionary<string, string> candidateProperties) =>
             string.Equals(project, candidate, StringComparison.OrdinalIgnoreCase) &&
             properties.Count == candidateProperties.Count &&

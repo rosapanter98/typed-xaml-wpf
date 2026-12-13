@@ -192,7 +192,7 @@ internal sealed class WpfNativeMatch
             element.Elements().Any(child => child != collection && child.Name.NamespaceName != WpfXmlNamespaces.BlendDesign &&
                 (IsOwnedProperty(child.Name) || !child.Name.LocalName.Contains("."))) ||
             !host.ChildObjects.IsDefaultOrEmpty || HasText(element))
-            return Fail(collection, "tx:Match owns the host's Style, Template, and Content settings. Remove authored content or tx:Load on the same host.");
+            return Fail(collection, "tx:Match owns the host's Style, Template, and Content settings. Remove authored content or tx:ContentControl.Load on the same host.");
 
         var branches = ImmutableArray.CreateBuilder<Branch>();
         var triggers = ImmutableArray.CreateBuilder<XamlObjectNode>();

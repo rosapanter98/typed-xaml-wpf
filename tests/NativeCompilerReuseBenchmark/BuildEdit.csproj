@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <TargetFramework>net$(NETCoreSdkVersion.Split('.')[0]).0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="BuildEdit.cs" />
+    <Reference Include="$(MSBuildBinPath)/Microsoft.Build.dll" Private="false" />
+    <Reference Include="$(MSBuildBinPath)/Microsoft.Build.Framework.dll" Private="false" />
+    <Reference Include="$(MSBuildBinPath)/Microsoft.Build.Utilities.Core.dll" Private="false" />
+  </ItemGroup>
+  <UsingTask TaskName="BuildEdit" AssemblyFile="$(ArtifactsPath)/bin/BuildEdit/release/BuildEdit.dll" />
+  <Target Name="Measure" DependsOnTargets="Build">
+    <BuildEdit View="$(BenchView)" Pairs="$(BenchPairs)" />
+  </Target>
+</Project>

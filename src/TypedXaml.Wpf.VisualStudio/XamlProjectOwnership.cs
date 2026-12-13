@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.CodeAnalysis;
 using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
@@ -10,6 +12,25 @@ namespace TypedXaml.Wpf.VisualStudio;
 
 internal static class XamlProjectOwnership
 {
+    // Only the VS project-system query requires the UI thread. Walk the immutable
+    // Roslyn solution on the worker that will analyze the selected projects.
+    internal static Project[] Contexts(Solution solution, IReadOnlyCollection<string> owners, CancellationToken token)
+    {
+        var contexts = new List<Project>();
+        foreach (var project in solution.Projects)
+        {
+            token.ThrowIfCancellationRequested();
+            if (project.Language != LanguageNames.CSharp) continue;
+            foreach (var owner in owners)
+            {
+                if (!XamlEditorDiagnostics.PathsEqual(project.FilePath, owner)) continue;
+                contexts.Add(project);
+                break;
+            }
+        }
+        return contexts.ToArray();
+    }
+
     // A linked XAML buffer is shared by its loaded owners. Ask the project systems
     // for membership so linked Page items are not inferred from directory layout.
     internal static IReadOnlyCollection<string>? FindOwners(IVsSolution solution, string filePath)

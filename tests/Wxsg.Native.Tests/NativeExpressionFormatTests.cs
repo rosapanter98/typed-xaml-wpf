@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Data;
 using Microsoft.CodeAnalysis.CSharp;
 using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Native;
 using Xunit;
 
@@ -94,6 +95,44 @@ public sealed class NativeExpressionFormatTests
         Assert.All(bindings, binding => Assert.Equal(12, Assert.IsType<int>(Evaluate(binding, model))));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Format_interpolates_properties_and_preserves_literal_text(bool classless)
+    {
+        var fixture = Prepare(classless, """
+            <StackPanel>
+              <TextBlock Text="{e:Format ' {{Count}} = {Count:D3}, ready = {Flag} '}" />
+              <TextBlock Text="{wx:Format Pattern='&quot;{Count}&quot; items', FallbackValue=Unavailable}" />
+            </StackPanel>
+            """);
+        var (assembly, bindings) = Factories(fixture, 2);
+        var model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.FormatModel", true)!)!;
+        Assert.Equal(" {Count} = 012, ready = True ", Evaluate(bindings[0], model));
+        Assert.Equal("\"12\" items", Evaluate(bindings[1], model));
+        Assert.Equal("Unavailable", bindings[1].FallbackValue);
+        model.GetType().GetProperty("Count")!.SetValue(model, 5);
+        Assert.Equal(" {Count} = 005, ready = True ", Evaluate(bindings[0], model));
+        Assert.Equal("\"5\" items", Evaluate(bindings[1], model));
+    }
+
+    [Fact]
+    public void Format_references_distinguish_property_paths_from_same_named_literal_text()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <TextBlock Text="{wx:Format 'Name: {Name} / {Child.Name} (Count: {Count:D2})'}" />
+            """);
+        fixture.AssertSuccess(1);
+        var references = WpfBindingReferenceService.FindPropertyReferences(fixture.Input, fixture.Compilation,
+            fixture.Options, TestContext.Current.CancellationToken);
+        Assert.Equal(["Model.Name", "Model.Child", "ChildModel.Name", "Model.Count"],
+            references.Select(r => r.Property.ContainingType.Name + "." + r.Property.Name));
+        var text = fixture.Input.Text;
+        foreach (var reference in references.Reverse())
+            text = text.Remove(reference.Span.Start, reference.Span.Length).Insert(reference.Span.Start, "X");
+        Assert.Contains("'Name: {X} / {X.X} (Count: {X:D2})'", text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Visible_accepts_the_same_literal_option_without_changing_the_enum_result()
     {
@@ -109,6 +148,12 @@ public sealed class NativeExpressionFormatTests
     }
 
     [Theory]
+    [InlineData(false, "{wx:Format '{Missing}'}")]
+    [InlineData(true, "{wx:Format 'Items: {Count'}")]
+    [InlineData(false, "{wx:Format '{Count}', Pattern='{Flag}'}")]
+    [InlineData(false, "{wx:Format '{Count}', StringFormat='{}{0}'}")]
+    [InlineData(false, "{wx:Format {Binding Count}}")]
+    [InlineData(false, "{wx:Format 'No placeholders'}")]
     [InlineData(false, "{wx:Expression Count, StringFormat='N0', StringFormat='N1'}")]
     [InlineData(true, "{wx:Expression Count, stringFormat='N0'}")]
     [InlineData(false, "{wx:Expression Count, StringFormat={Binding Name}}")]

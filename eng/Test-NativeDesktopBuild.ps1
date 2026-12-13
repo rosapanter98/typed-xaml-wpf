@@ -28,6 +28,8 @@ $StrongNameTool = (Get-Item -LiteralPath $StrongNameTool).FullName
 if (!(Test-Path -LiteralPath $MSBuildPath -PathType Leaf) -or !(Test-Path -LiteralPath $StrongNameTool -PathType Leaf)) {
     throw 'MSBuildPath and StrongNameTool must point to the desktop MSBuild and strong-name executables.'
 }
+$framework = "net$(([version]$SdkVersion).Major).0"
+$targetFramework = "$framework-windows"
 $compiler = $null
 if ($RoslynToolPath) {
     $RoslynToolPath = (Resolve-Path -LiteralPath $RoslynToolPath).ProviderPath
@@ -60,8 +62,10 @@ $cliHome = Join-Path $run 'cli'
 $keyFile = Join-Path $temp 'NameDemo.snk'
 New-Item -ItemType Directory -Path $feed, $packages, $probe, $temp, $cliHome | Out-Null
 Copy-Item -LiteralPath $archive -Destination $feed
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../tests/NativeQuickstartSmoke/NativeQuickstartSmoke.csproj'),
-    (Join-Path $PSScriptRoot '../tests/NativeQuickstartSmoke/Program.cs') -Destination $probe
+$quickstart = Join-Path $PSScriptRoot '../tests/NativeQuickstartSmoke'
+$probeProject = Join-Path $probe 'NativeQuickstartSmoke.csproj'
+Copy-WpfFixtureProject (Join-Path $quickstart 'NativeQuickstartSmoke.csproj') $probeProject $targetFramework
+Copy-Item -LiteralPath (Join-Path $quickstart 'Program.cs') -Destination $probe
 @{ sdk = @{ version = $SdkVersion; rollForward = 'disable' } } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'global.json')
 $config = Join-Path $run 'NuGet.Config'
@@ -108,7 +112,7 @@ function Assert-EmbeddedBaml([string]$Assembly) {
 }
 
 function Assert-DesktopBaml([string]$Application, [string[]]$ExpectedDlls, [string]$SignatureStep) {
-    $publication = Read-WxsgPublication (Join-Path $Application 'obj/Release/net8.0-windows/wxsg')
+    $publication = Read-WxsgPublication (Join-Path $Application "obj/Release/$targetFramework/wxsg")
     $view = Join-Path $Application 'MainWindow.xaml'
     $prepared = @($publication.Document.SelectNodes('/NativeOutputs/Page') | Where-Object {
         $_.GetAttribute('OriginalPath') -ieq $view -and
@@ -123,7 +127,7 @@ function Assert-DesktopBaml([string]$Application, [string[]]$ExpectedDlls, [stri
         throw 'The desktop build did not publish the prepared MainWindow and its generated binding source.'
     }
 
-    $bin = Join-Path $Application 'bin/Release/net8.0-windows'
+    $bin = Join-Path $Application "bin/Release/$targetFramework"
     $assembly = Join-Path $bin 'NameDemo.dll'
     $dlls = @(Get-ChildItem -LiteralPath $bin -Recurse -File -Filter '*.dll')
     $deps = Get-Content -LiteralPath (Join-Path $bin 'NameDemo.deps.json') -Raw | ConvertFrom-Json -AsHashtable
@@ -159,11 +163,12 @@ function Test-DesktopToolkitPeer([string[]]$BuildOptions, [string]$CompilerVersi
     $application = Join-Path $run 'toolkit'
     New-Item -ItemType Directory -Path $application | Out-Null
     $source = Join-Path $PSScriptRoot '../tests/NativeDesktopToolkitSmoke'
-    foreach ($file in 'NameDemo.csproj','MainWindow.xaml','Program.cs') {
+    foreach ($file in 'MainWindow.xaml','Program.cs') {
         Copy-Item -LiteralPath (Join-Path $source $file) -Destination $application
     }
 
     $project = Join-Path $application 'NameDemo.csproj'
+    Copy-WpfFixtureProject (Join-Path $source 'NameDemo.csproj') $project $targetFramework
     $toolkitVersion = '8.4.2'
     $toolkitConfig = Join-Path $application 'NuGet.Config'
     $escapedFeed = [Security.SecurityElement]::Escape($feed)
@@ -210,8 +215,13 @@ function Test-DesktopToolkitPeer([string[]]$BuildOptions, [string]$CompilerVersi
         if ($compiler -and $invocation.Line.IndexOf($compiler, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
             throw 'A Toolkit Csc invocation did not use the requested desktop compiler.'
         }
-        $analyzers = @([regex]::Matches($invocation.Line, '/analyzer:(?:"(?<path>[^"]+)"|(?<path>[^\s"]+))') |
-            ForEach-Object { $_.Groups['path'].Value } | Where-Object { [IO.Path]::GetFileName($_) -ceq $generator })
+        $allAnalyzers = @([regex]::Matches($invocation.Line, '/analyzer:(?:"(?<path>[^"]+)"|(?<path>[^\s"]+))') |
+            ForEach-Object { $_.Groups['path'].Value })
+        $packageAnalyzer = @($allAnalyzers | Where-Object { [IO.Path]::GetFileName($_) -eq 'XamlToCSharpGenerator.Generator.WPF.dll' })
+        if ($packageAnalyzer.Count -ne [int]($invocation.LineNumber -gt $temporaryEnd[0].LineNumber)) {
+            throw 'Only the final Csc invocation should receive the Typed XAML analyzer, exactly once.'
+        }
+        $analyzers = @($allAnalyzers | Where-Object { [IO.Path]::GetFileName($_) -ceq $generator })
         if ($analyzers.Count -ne 1) { throw 'Each Csc invocation must receive the Toolkit generator exactly once.' }
         $asset = [IO.Path]::GetFullPath($analyzers[0])
         $relative = [IO.Path]::GetRelativePath($toolkitRoot,$asset).Replace('\','/')
@@ -237,7 +247,7 @@ function Test-DesktopToolkitPeer([string[]]$BuildOptions, [string]$CompilerVersi
 
     Invoke-Checked 'toolkit-runtime' dotnet @($output.Assembly)
     $runtime = (Get-Content -LiteralPath (Join-Path $run 'toolkit-runtime.log') -Raw).Trim()
-    if ($runtime -cne 'SDK 8 desktop Toolkit view passed typed property writeback, expression, and command.' -or
+    if ($runtime -cne 'Desktop Toolkit view passed typed property writeback, expression, and command.' -or
         (Get-FileHash -LiteralPath $toolkitArchive).Hash -cne $toolkitHash) {
         throw 'The signed Toolkit BAML app failed its runtime check or the restored Toolkit archive changed.'
     }
@@ -283,7 +293,7 @@ try {
     Invoke-Checked 'sdk' dotnet @('--version')
     $sdk = (Get-Content -LiteralPath (Join-Path $run 'sdk.log') -Raw).Trim()
     if ($sdk -cne $SdkVersion) { throw "dotnet selected SDK $sdk, expected $SdkVersion." }
-    Invoke-Checked 'new' dotnet @('new','wpf','-n','NameDemo','--framework','net8.0','--no-restore')
+    Invoke-Checked 'new' dotnet @('new','wpf','-n','NameDemo','--framework',$framework,'--no-restore')
 
     $application = Join-Path $run 'NameDemo'
     $project = Join-Path $application 'NameDemo.csproj'
@@ -298,12 +308,12 @@ try {
     if ((Get-FileHash -LiteralPath $cached).Hash -cne $hash) { throw 'The project restored different package bytes.' }
 
     Invoke-Checked 'desktop' $MSBuildPath @($project,'-nologo',
-        '-getProperty:MSBuildRuntimeType,MSBuildVersion,NETCoreSdkVersion,TargetFramework,TypedXamlBackend,TypedXamlEnabled')
+        '-getProperty:MSBuildRuntimeType,MSBuildVersion,NETCoreSdkVersion,TargetFramework,TypedXamlEnabled')
     $hostInfo = (Get-Content -LiteralPath (Join-Path $run 'desktop.log') -Raw | ConvertFrom-Json).Properties
     if ($hostInfo.MSBuildRuntimeType -cne 'Full' -or $hostInfo.NETCoreSdkVersion -cne $SdkVersion -or
-        $hostInfo.TargetFramework -cne 'net8.0-windows' -or $hostInfo.TypedXamlBackend -cne 'Native' -or
+        $hostInfo.TargetFramework -cne $targetFramework -or
         $hostInfo.TypedXamlEnabled -cne 'true') {
-        throw "Expected Full desktop MSBuild, SDK $SdkVersion and the Native net8.0-windows project. See desktop.log."
+        throw "Expected Full desktop MSBuild, SDK $SdkVersion and the Native $targetFramework project. See desktop.log."
     }
 
     $csp = [Security.Cryptography.CspParameters]::new()
@@ -329,9 +339,9 @@ try {
 
     $output = Assert-DesktopBaml $application @('NameDemo.dll') 'signature'
 
-    Invoke-Checked 'build-probe' dotnet @('build',(Join-Path $probe 'NativeQuickstartSmoke.csproj'),'-c','Release',
+    Invoke-Checked 'build-probe' dotnet @('build',$probeProject,'-c','Release',
         '--disable-build-servers','-p:UseSharedCompilation=false')
-    Invoke-Checked 'runtime' dotnet @((Join-Path $probe 'bin/Release/net8.0-windows/NativeQuickstartSmoke.dll'),$output.Assembly)
+    Invoke-Checked 'runtime' dotnet @((Join-Path $probe "bin/Release/$targetFramework/NativeQuickstartSmoke.dll"),$output.Assembly)
     $runtime = (Get-Content -LiteralPath (Join-Path $run 'runtime.log') -Raw).Trim()
     $toolkitPeer = if ($IncludeToolkitPeer) { Test-DesktopToolkitPeer $build $compilerVersion }
     if ($runtime -cne 'Detached typed edit, writeback, and conditional label passed.' -or
@@ -343,7 +353,7 @@ try {
         Passed = $true; PackageId = $packageId; PackageVersion = $version; PackageSHA256 = $hash
         MSBuildPath = $MSBuildPath; MSBuildRuntimeType = $hostInfo.MSBuildRuntimeType; MSBuildVersion = $hostInfo.MSBuildVersion
         SdkVersion = $sdk; CompilerVersion = $compilerVersion; TargetFramework = $hostInfo.TargetFramework
-        Backend = $hostInfo.TypedXamlBackend; BamlResource = $output.BamlResource; StrongNameVerified = $true
+        BamlResource = $output.BamlResource; StrongNameVerified = $true
         PublicKeyToken = $output.PublicKeyToken
         AddedRuntimeDlls = 0; ToolingRuntimeAssets = 0; Runtime = $runtime
     }

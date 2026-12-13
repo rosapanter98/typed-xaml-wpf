@@ -12,6 +12,7 @@ public static class Scope
 {
     private static readonly AttachableMemberIdentifier DataTypeMember = new(typeof(Scope), "DataType");
     private static readonly AttachableMemberIdentifier DefaultBindModeMember = new(typeof(Scope), "DefaultBindMode");
+    private static readonly AttachableMemberIdentifier DefaultUpdateSourceTriggerMember = new(typeof(Scope), "DefaultUpdateSourceTrigger");
     private static readonly AttachableMemberIdentifier PreviewBindingsMember = new(typeof(Scope), "PreviewBindings");
 
     /// <summary>Gets the authored source type token for the current scope.</summary>
@@ -34,6 +35,15 @@ public static class Scope
     /// <summary>Stores the compiler default without changing preview bindings.</summary>
     public static void SetDefaultBindMode(object target, BindingMode value)
         => AttachablePropertyServices.SetProperty(target, DefaultBindModeMember, value);
+
+    /// <summary>Gets the default source update trigger declared on a Native view root.</summary>
+    public static UpdateSourceTrigger GetDefaultUpdateSourceTrigger(object target)
+        => AttachablePropertyServices.TryGetProperty<UpdateSourceTrigger>(target, DefaultUpdateSourceTriggerMember, out var value)
+            ? value : UpdateSourceTrigger.Default;
+
+    /// <summary>Stores the compiler default without enabling writes in Designer previews.</summary>
+    public static void SetDefaultUpdateSourceTrigger(object target, UpdateSourceTrigger value)
+        => AttachablePropertyServices.SetProperty(target, DefaultUpdateSourceTriggerMember, value);
 
     /// <summary>Gets whether a Designer view opts into read-only preview bindings.</summary>
     public static bool GetPreviewBindings(object target)

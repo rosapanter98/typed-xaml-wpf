@@ -12,7 +12,6 @@
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <TypedXamlEnabled>true</TypedXamlEnabled>
-    <TypedXamlBackend>Native</TypedXamlBackend>
     <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
     <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
     <!-- This repository disables analyzers by default; the package consumer needs them. -->

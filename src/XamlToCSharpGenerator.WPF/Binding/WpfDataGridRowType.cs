@@ -17,7 +17,7 @@ internal static class WpfDataGridRowType
 
     internal static bool IsDeclaration(string xmlNamespace, string propertyName) =>
         propertyName == "RowType" && WpfXmlNamespaces.IsTypedXaml(xmlNamespace) ||
-        propertyName == "Grid.RowType" && xmlNamespace == WpfXmlNamespaces.TypedXaml;
+        propertyName is "DataGrid.RowType" or "Grid.RowType" && xmlNamespace == WpfXmlNamespaces.TypedXaml;
 
     internal static INamedTypeSymbol? ResolveDeclaredType(XamlObjectNode node, INamedTypeSymbol? nodeType,
         BindingContext context, bool reportDiagnostics)
@@ -27,18 +27,18 @@ internal static class WpfDataGridRowType
         context = context.WithXmlNamespaces(node.XmlNamespaces);
         if (!context.Document.IsClassBacked || !IsSameOrDerived(nodeType, FrameworkType("DataGrid", context)))
         {
-            Report("TX0218", "tx:Grid.RowType is supported only on DataGrid objects in class-backed native views.");
+            Report("TX0218", "tx:DataGrid.RowType is supported only on DataGrid objects in class-backed native views.");
             return null;
         }
         if (declaration.Condition is not null)
         {
-            Report("TX0218", "Conditional tx:Grid.RowType declarations are not supported.");
+            Report("TX0218", "Conditional tx:DataGrid.RowType declarations are not supported.");
             return null;
         }
         var rowType = TypeResolver.ResolveTypeToken(declaration.Value, context) as INamedTypeSymbol;
         if (rowType is null || rowType.TypeKind == TypeKind.Error)
         {
-            Report("TX0200", "Cannot resolve tx:Grid.RowType '" + declaration.Value + "'.");
+            Report("TX0200", "Cannot resolve tx:DataGrid.RowType '" + declaration.Value + "'.");
             return null;
         }
         return rowType;
@@ -64,11 +64,18 @@ internal static class WpfDataGridRowType
         return hasSupportedOwner ? inferredType : null;
     }
 
+    internal static bool IsStockGrid(INamedTypeSymbol? type, BindingContext context) =>
+        type is not null && SymbolEqualityComparer.Default.Equals(type, FrameworkType("DataGrid", context));
+
+    internal static bool IsGridMember(string name, string propertyXmlNamespace, string objectXmlNamespace,
+        INamedTypeSymbol? gridType, string member, BindingContext context) =>
+        IsCanonicalProperty(ResolveProperty(name, propertyXmlNamespace, objectXmlNamespace, gridType, context),
+            "DataGrid", member, context);
+
     internal static bool IsColumnsProperty(XamlPropertyElement property, string objectXmlNamespace,
         INamedTypeSymbol? gridType, BindingContext context) =>
         IsSameOrDerived(gridType, FrameworkType("DataGrid", context)) &&
-        IsCanonicalProperty(ResolveProperty(property.PropertyName, property.XmlNamespace,
-            objectXmlNamespace, gridType, context), "DataGrid", "Columns", context);
+        IsGridMember(property.PropertyName, property.XmlNamespace, objectXmlNamespace, gridType, "Columns", context);
 
     internal static INamedTypeSymbol? InferInlineRowDetailsTemplate(XamlPropertyElement property, XamlObjectNode grid,
         INamedTypeSymbol? gridType, BindingContext context, INamedTypeSymbol? rowType)

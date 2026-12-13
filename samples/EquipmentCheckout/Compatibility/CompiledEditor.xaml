@@ -1,0 +1,45 @@
+<UserControl x:Class="EquipmentCheckout.Views.CompiledEditor"
+             xmlns:vm="clr-namespace:EquipmentCheckout"
+             x:DataType="vm:CheckoutViewModel">
+  <StackPanel>
+    <TextBlock Text="{tx:Bind EditorTitle}" Style="{StaticResource SectionTitle}" />
+    <TextBlock Text="{tx:Bind EditorHint}" Foreground="{StaticResource MutedText}" Margin="0,5,0,19" />
+
+    <Label Content="_Equipment" Target="{Binding ElementName=EquipmentField}" />
+    <TextBox x:Name="EquipmentField" MaxLength="100"
+             Text="{tx:Bind Draft.Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+
+    <Label Content="_Borrower" Target="{Binding ElementName=BorrowerField}" />
+    <TextBox x:Name="BorrowerField" MaxLength="100"
+             Text="{tx:Bind Draft.Borrower, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+
+    <Label Content="_Quantity" Target="{Binding ElementName=QuantityField}" />
+    <TextBox x:Name="QuantityField" MaxLength="5" Width="110" HorizontalAlignment="Left"
+             Text="{tx:Bind Draft.Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
+    <TextBlock x:Name="QuantityHint" Text="Enter a quantity from 1 to 99." Foreground="{StaticResource ErrorText}" Margin="0,5,0,0"
+               Visibility="{Binding (Validation.HasError), ElementName=QuantityField, Converter={StaticResource BoolToVisibility}}" />
+
+    <CheckBox x:Name="ReturnedField" Content="_Returned to inventory" Margin="0,20,0,20"
+              IsChecked="{tx:Bind Draft.Returned, Mode=TwoWay}" />
+
+    <Separator Margin="0,0,0,18" />
+    <DockPanel LastChildFill="False">
+      <Button x:Name="RemoveButton" DockPanel.Dock="Left" Content="Remove" Command="{tx:Bind RemoveCommand}"
+              Visibility="{tx:Visible HasSelection}" />
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <Button Content="Cancel" Command="{tx:Bind CancelCommand}" />
+        <Button x:Name="SaveButton" Margin="8,0,0,0" Content="Save checkout" Command="{tx:Bind SaveCommand}">
+          <Button.Style>
+            <Style TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding (Validation.HasError), ElementName=QuantityField}" Value="True">
+                  <Setter Property="IsEnabled" Value="False" />
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </Button.Style>
+        </Button>
+      </StackPanel>
+    </DockPanel>
+  </StackPanel>
+</UserControl>

@@ -14,6 +14,7 @@ using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Adornments;
+using Microsoft.VisualStudio.Text.Classification;
 using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Text.Tagging;
 using Microsoft.VisualStudio.Utilities;
@@ -23,6 +24,7 @@ namespace TypedXaml.Wpf.VisualStudio;
 [Export(typeof(IViewTaggerProvider))]
 [ContentType("XAML")]
 [TagType(typeof(IErrorTag))]
+[TagType(typeof(IClassificationTag))]
 [TextViewRole(PredefinedTextViewRoles.Document)]
 internal sealed class XamlDiagnosticTaggerProvider : IViewTaggerProvider
 {
@@ -31,21 +33,24 @@ internal sealed class XamlDiagnosticTaggerProvider : IViewTaggerProvider
     private readonly VisualStudioWorkspace workspace;
     private readonly IServiceProvider services;
     private readonly XamlDiagnosticTable table;
+    private readonly IClassificationTypeRegistryService classifications;
 
     [ImportingConstructor]
     public XamlDiagnosticTaggerProvider(ITextDocumentFactoryService documents, VisualStudioWorkspace workspace,
-        [Import(typeof(SVsServiceProvider))] IServiceProvider services, XamlDiagnosticTable table)
+        [Import(typeof(SVsServiceProvider))] IServiceProvider services, XamlDiagnosticTable table,
+        IClassificationTypeRegistryService classifications)
     {
         this.documents = documents;
         this.workspace = workspace;
         this.services = services;
         this.table = table;
+        this.classifications = classifications;
     }
 
     public ITagger<T>? CreateTagger<T>(ITextView textView, ITextBuffer buffer) where T : ITag
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        if (typeof(T) != typeof(IErrorTag) || textView.IsClosed ||
+        if ((typeof(T) != typeof(IErrorTag) && typeof(T) != typeof(IClassificationTag)) || textView.IsClosed ||
             !documents.TryGetTextDocument(buffer, out var document) ||
             !IsXamlPath(document.FilePath))
             return null;
@@ -59,7 +64,7 @@ internal sealed class XamlDiagnosticTaggerProvider : IViewTaggerProvider
     private static bool IsXamlPath(string path)
         => string.Equals(Path.GetExtension(path), ".xaml", StringComparison.OrdinalIgnoreCase);
 
-    private sealed class DocumentTagger : ITagger<IErrorTag>
+    private sealed class DocumentTagger : ITagger<IErrorTag>, ITagger<IClassificationTag>
     {
         private static readonly TimeSpan EditDelay = TimeSpan.FromMilliseconds(250);
         private readonly XamlDiagnosticTaggerProvider provider;
@@ -83,19 +88,49 @@ internal sealed class XamlDiagnosticTaggerProvider : IViewTaggerProvider
 
         public event EventHandler<SnapshotSpanEventArgs>? TagsChanged;
 
-        public IEnumerable<ITagSpan<IErrorTag>> GetTags(NormalizedSnapshotSpanCollection spans)
+        private PublishedTags? CurrentTags(NormalizedSnapshotSpanCollection spans)
         {
             var current = Volatile.Read(ref published);
             if (current is null || current.Generation != Interlocked.Read(ref generation) || spans.Count == 0 ||
                 !ReferenceEquals(spans[0].Snapshot, current.Snapshot) ||
                 !ReferenceEquals(current.Snapshot, buffer.CurrentSnapshot) ||
                 !ReferenceEquals(current.Solution, provider.workspace.CurrentSolution))
-                yield break;
+                return null;
+            return current;
+        }
+
+        public IEnumerable<ITagSpan<IErrorTag>> GetTags(NormalizedSnapshotSpanCollection spans)
+        {
+            var current = CurrentTags(spans);
+            if (current is null) yield break;
 
             foreach (var tag in current.Tags)
             {
                 if (spans.Any(span => span.IntersectsWith(tag.Span)))
                     yield return tag;
+            }
+        }
+
+        IEnumerable<ITagSpan<IClassificationTag>> ITagger<IClassificationTag>.GetTags(NormalizedSnapshotSpanCollection spans)
+        {
+            var current = CurrentTags(spans);
+            if (current is null) yield break;
+
+            // The editor asks for small visible regions on every scroll. Seek
+            // straight to the first possibly overlapping token in this snapshot.
+            var tokens = current.Colors;
+            var low = 0;
+            var high = tokens.Length;
+            while (low < high)
+            {
+                var mid = low + (high - low) / 2;
+                if (tokens[mid].Span.End < spans[0].Start) low = mid + 1;
+                else high = mid;
+            }
+            for (var i = low; i < tokens.Length && tokens[i].Span.Start <= spans[spans.Count - 1].End; i++)
+            {
+                var tag = tokens[i];
+                if (spans.Any(span => span.IntersectsWith(tag.Span))) yield return tag;
             }
         }
 
@@ -169,22 +204,58 @@ internal sealed class XamlDiagnosticTaggerProvider : IViewTaggerProvider
                 if (owners is null || owners.Count == 0)
                     return;
 
-                var diagnostics = await Task.Run(async () =>
+                var (contexts, text, colors) = await Task.Run(async () =>
                 {
-                    var contexts = solution.Projects.Where(project =>
-                        owners.Any(owner => XamlEditorDiagnostics.PathsEqual(project.FilePath, owner))).ToArray();
+                    var contexts = XamlProjectOwnership.Contexts(solution, owners, token);
                     var text = SourceText.From(snapshot.GetText());
+                    var colors = ImmutableArray<(TextSpan Span, string Kind)>.Empty;
+                    try
+                    {
+                        colors = await XamlExpressionColors.FindAsync(contexts, owners, path, text, token).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (XamlEditorDiagnostics.IsRecoverable(error))
+                    {
+                        Trace.TraceWarning("Typed XAML coloring unavailable: {0}", error.Message);
+                    }
+                    return (contexts, text, colors);
+                }, token).ConfigureAwait(false);
+
+                bool StillCurrent() => IsCurrentRequest(requested) && ReferenceEquals(snapshot, buffer.CurrentSnapshot) &&
+                    ReferenceEquals(solution, provider.workspace.CurrentSolution) &&
+                    XamlEditorDiagnostics.PathsEqual(document.FilePath, path);
+
+                // Don't block highlighting on the project-wide analyzer. Both publications
+                // belong to this snapshot and must pass the same freshness checks.
+                var classifications = ImmutableArray<TagSpan<IClassificationTag>>.Empty;
+                async Task PublishColorsAsync()
+                {
+                    if (colors.IsEmpty) return;
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                    if (!StillCurrent()) return;
+                    classifications = CreateClassifications(snapshot, colors);
+                    if (!classifications.IsEmpty)
+                    {
+                        Volatile.Write(ref published, new PublishedTags(requested, snapshot, solution,
+                            ImmutableArray<TagSpan<IErrorTag>>.Empty, classifications));
+                        NotifyTagsChanged(snapshot);
+                    }
+                }
+
+                var analysis = Task.Run(async () =>
+                {
                     var results = await XamlEditorDiagnostics.AnalyzeAsync(contexts, owners, path, text, token)
                         .ConfigureAwait(false);
                     return results.Where(result => IsEditorDiagnostic(result.Diagnostic, path, text.Length))
                         .ToImmutableArray();
-                }, token).ConfigureAwait(false);
+                }, token);
+                // A busy UI thread must not delay the start of diagnostics.
+                await Task.WhenAll(analysis, PublishColorsAsync()).ConfigureAwait(false);
+                var diagnostics = await analysis.ConfigureAwait(false);
+                if (diagnostics.IsEmpty) return;
 
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
-                if (IsCurrentRequest(requested) && ReferenceEquals(snapshot, buffer.CurrentSnapshot) &&
-                    ReferenceEquals(solution, provider.workspace.CurrentSolution) &&
-                    XamlEditorDiagnostics.PathsEqual(document.FilePath, path))
-                    PublishResults(requested, snapshot, solution, path, diagnostics);
+                if (StillCurrent())
+                    PublishResults(requested, snapshot, solution, path, diagnostics, classifications);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -211,11 +282,9 @@ internal sealed class XamlDiagnosticTaggerProvider : IViewTaggerProvider
         }
 
         private void PublishResults(long requested, ITextSnapshot snapshot, Solution solution, string path,
-            ImmutableArray<XamlEditorDiagnostic> diagnostics)
+            ImmutableArray<XamlEditorDiagnostic> diagnostics, ImmutableArray<TagSpan<IClassificationTag>> classifications)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            if (diagnostics.IsEmpty)
-                return;
 
             var tags = diagnostics.GroupBy(result => result.Diagnostic.Location.SourceSpan).Select(group =>
             {
@@ -228,9 +297,26 @@ internal sealed class XamlDiagnosticTaggerProvider : IViewTaggerProvider
                     new ErrorTag(kind, string.Join(Environment.NewLine, messages)));
             }).ToImmutableArray();
 
-            Volatile.Write(ref published, new PublishedTags(requested, snapshot, solution, tags));
+            Volatile.Write(ref published, new PublishedTags(requested, snapshot, solution, tags, classifications));
             provider.table.Publish(buffer, path, diagnostics);
             NotifyTagsChanged(snapshot);
+        }
+
+        private ImmutableArray<TagSpan<IClassificationTag>> CreateClassifications(ITextSnapshot snapshot,
+            ImmutableArray<(TextSpan Span, string Kind)> colors)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var classifications = ImmutableArray.CreateBuilder<TagSpan<IClassificationTag>>();
+            var palette = new Dictionary<string, ClassificationTag?>();
+            foreach (var (span, kind) in colors)
+            {
+                if (!palette.TryGetValue(kind, out var tag))
+                    palette[kind] = tag = provider.classifications.GetClassificationType(kind) is { } type
+                        ? new ClassificationTag(type) : null;
+                if (tag is not null)
+                    classifications.Add(new TagSpan<IClassificationTag>(new SnapshotSpan(snapshot, span.Start, span.Length), tag));
+            }
+            return classifications.ToImmutable();
         }
 
         private void ClearResults()
@@ -249,18 +335,20 @@ internal sealed class XamlDiagnosticTaggerProvider : IViewTaggerProvider
         private sealed class PublishedTags
         {
             public PublishedTags(long generation, ITextSnapshot snapshot, Solution solution,
-                ImmutableArray<TagSpan<IErrorTag>> tags)
+                ImmutableArray<TagSpan<IErrorTag>> tags, ImmutableArray<TagSpan<IClassificationTag>> colors)
             {
                 Generation = generation;
                 Snapshot = snapshot;
                 Solution = solution;
                 Tags = tags;
+                Colors = colors;
             }
 
             public long Generation { get; }
             public ITextSnapshot Snapshot { get; }
             public Solution Solution { get; }
             public ImmutableArray<TagSpan<IErrorTag>> Tags { get; }
+            public ImmutableArray<TagSpan<IClassificationTag>> Colors { get; }
         }
     }
 }

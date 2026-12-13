@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
@@ -17,6 +18,8 @@ public static class Program
     {
         switch (args.Length, args.Length == 0 ? null : args[0])
         {
+            case (1, "--worker"):
+                return Worker();
             case (4, "--verify"):
                 Verify(args[1], args[2], args[3]);
                 return 0;
@@ -109,7 +112,105 @@ public static class Program
             Require(sibling.GetAwaiter().GetResult() == 0, "The independently launched sibling did not complete.");
         }
 
+        VerifyWorker(host, worker, root);
         Console.WriteLine("Native process probe passed: arguments and streams, exited-parent timeout, cancellation, and bidirectional handle isolation.");
+    }
+
+    // Exercise the actual job, pipes and cancellation handles with a tiny compiler double.
+    private static int Worker()
+    {
+        Console.OutputEncoding = new UTF8Encoding(false);
+        while (Console.ReadLine() is { } request)
+        {
+            var fields = request.Split(' ');
+            Require(fields.Length == 4 && Guid.TryParseExact(fields[0], "N", out _), "Invalid worker request.");
+            string Decode(int index) => Encoding.UTF8.GetString(Convert.FromBase64String(fields[index]));
+            var candidate = Decode(2);
+            var name = Path.GetFileName(candidate);
+            Require(Decode(1) == Path.Combine(Environment.CurrentDirectory, "cømpile request.xml"),
+                "Incorrect compiler working directory or manifest path.");
+            using var signal = EventWaitHandle.OpenExisting(Decode(3));
+            WriteIdentity(candidate + ".pid");
+            if (name == "timeout") Thread.Sleep(25_000);
+            if (name == "cancel")
+            {
+                Require(signal.WaitOne(10_000), "Missing cancellation signal.");
+                File.WriteAllText(candidate + ".cancelled", "");
+            }
+
+            var code = name == "cancel" ? 1 : name.StartsWith("failure", StringComparison.Ordinal) ? 17 : 0;
+            Console.WriteLine("TXEND 00000000000000000000000000000000 42");
+            Console.Write("out " + name);
+            Console.Error.Write("err " + name);
+            var marker = Environment.NewLine + "TXEND " + fields[0] + " " + code;
+            Console.WriteLine(marker);
+            Console.Error.WriteLine(marker);
+            Console.Out.Flush();
+            Console.Error.Flush();
+            if (code != 0) return code;
+        }
+        return 0;
+    }
+
+    private static void VerifyWorker(string host, string worker, string root)
+    {
+        var project = Directory.CreateDirectory(Path.Combine(root, "first project")).FullName;
+        string Request(string name, int expected = 0, int seconds = 10)
+        {
+            var candidate = Path.Combine(project, name);
+            var lines = new List<(string Text, bool Error)>();
+            using var cancel = new CancellationTokenSource();
+            var code = Resolve(host, worker).RunReusablePreparation(project, seconds, () =>
+            {
+                if (name == "cancel" && File.Exists(candidate + ".pid")) cancel.Cancel();
+                cancel.Token.ThrowIfCancellationRequested();
+            }, (line, error) =>
+            {
+                if (line.Length != 0) lines.Add((line, error));
+            }, Path.Combine(project, "cømpile request.xml"), candidate, _ => { });
+            Require(code == expected && lines.Count == 3 &&
+                    lines.Contains(("TXEND 00000000000000000000000000000000 42", false)) &&
+                    lines.Contains(("out " + name, false)) && lines.Contains(("err " + name, true)),
+                "Wrong worker exit code or output crossed a request boundary for " + name);
+            return candidate + ".pid";
+        }
+
+        static void Retired(string identity) =>
+            Require(SpinWait.SpinUntil(() => !IsAlive(identity), 3_000), "Worker survived retirement: " + identity);
+
+        var first = Request("first request");
+        var second = Request("second request");
+        Require(File.ReadAllText(first) == File.ReadAllText(second) && IsAlive(second),
+            "Consecutive Native preparation requests did not share a worker.");
+
+        project = Directory.CreateDirectory(Path.Combine(root, "second project")).FullName;
+        var next = Request("different project");
+        Retired(first);
+        var failure = Request("failure", 17);
+        Require(File.ReadAllText(next) == File.ReadAllText(failure), "Failure was not reported by the warm worker.");
+        Retired(failure);
+
+        var recovered = Request("recovered");
+        try
+        {
+            Request("timeout", seconds: 2);
+            throw new InvalidOperationException("A stalled worker returned without timing out.");
+        }
+        catch (TimeoutException) { }
+        Retired(recovered);
+        Retired(Path.Combine(project, "timeout.pid"));
+
+        try
+        {
+            Request("cancel");
+            throw new InvalidOperationException("The worker did not cancel.");
+        }
+        catch (OperationCanceledException) { }
+        Retired(Path.Combine(project, "cancel.pid"));
+        Require(File.Exists(Path.Combine(project, "cancel.cancelled")), "Cancellation did not signal the worker.");
+        var restarted = Request("after cancellation");
+        Retired(Request("failure after cancellation", 17));
+        Retired(restarted);
     }
 
     private static void VerifyNoReverseInheritance(string host, string worker, string root)
@@ -118,9 +219,9 @@ public static class Program
         // Check the actual pipe allocation boundary, then start a deliberately broad
         // .NET Process.Start while the launcher still owns both local endpoints.
         var windows = typeof(NativeCompilerLaunch).GetNestedType("WindowsProcess", BindingFlags.NonPublic)!;
-        var openOutput = windows.GetMethod("OpenOutput", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var openPipe = windows.GetMethod("OpenPipe", BindingFlags.Static | BindingFlags.NonPublic)!;
         var arguments = new object?[] { null };
-        using var reader = (SafeFileHandle)openOutput.Invoke(null, arguments)!;
+        using var reader = (SafeFileHandle)openPipe.Invoke(null, arguments)!;
         using var writer = (SafeFileHandle)arguments[0]!;
         var info = new ProcessStartInfo(host, NativeCompilerLaunch.QuoteWindowsArgument(worker) +
             " --sibling " + NativeCompilerLaunch.QuoteWindowsArgument(root))

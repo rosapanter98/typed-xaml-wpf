@@ -4,9 +4,6 @@ internal static class ExpressionBindingEmitter
 {
     internal const string UnmatchedSwitchExceptionName = "__WXSG_UnmatchedSwitchException";
 
-    public static void EmitHelpers(GraphEmitter emitter)
-        => EmitHelpers(emitter.Builder, emitter.MemberIndent);
-
     public static void EmitHelpers(System.Text.StringBuilder builder, string indent)
     {
         foreach (var line in new[]

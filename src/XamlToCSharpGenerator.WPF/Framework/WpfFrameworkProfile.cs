@@ -9,18 +9,13 @@ using XamlToCSharpGenerator.Core.Configuration;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Framework.Abstractions;
 using XamlToCSharpGenerator.WPF.Binding;
-using XamlToCSharpGenerator.WPF.Emission;
 using XamlToCSharpGenerator.WPF.Diagnostics;
 using XamlToCSharpGenerator.WPF.Parsing;
 
 namespace XamlToCSharpGenerator.WPF.Framework;
 
 /// <summary>
-/// XSG framework profile for WPF.
-///
-/// Follows the same pattern as <c>AvaloniaFrameworkProfile</c> in the XSG engine —
-/// a singleton that wires together the WPF-specific semantic binder, code emitter,
-/// build contract, and transform provider.
+/// Native WPF parser, diagnostics and configuration for the shared XAML compiler.
 ///
 /// WPF namespace conventions:
 ///   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"   (default)
@@ -50,12 +45,6 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
 
     private static readonly IXamlFrameworkTransformProvider TransformProviderInstance =
         WpfFrameworkTransformProvider.Instance;
-
-    private static readonly IXamlFrameworkSemanticBinder SemanticBinderInstance =
-        new WpfFrameworkSemanticBinder(new WpfSemanticBinder());
-
-    private static readonly IXamlFrameworkEmitter EmitterInstance =
-        new WpfFrameworkEmitter(new WpfCodeEmitter());
 
     public static WpfFrameworkProfile Instance { get; } = new();
 
@@ -102,9 +91,12 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
         System.Threading.CancellationToken cancellationToken) =>
         WpfXamlCompilationAugmenter.Prepare(compilation, documents, cancellationToken);
 
-    public IXamlFrameworkSemanticBinder CreateSemanticBinder() => SemanticBinderInstance;
+    // Native leaves the object graph to WPF's markup compiler.
+    IXamlFrameworkSemanticBinder IXamlFrameworkProfile.CreateSemanticBinder() =>
+        throw new NotSupportedException("WPF handles object graph binding.");
 
-    public IXamlFrameworkEmitter CreateEmitter() => EmitterInstance;
+    IXamlFrameworkEmitter IXamlFrameworkProfile.CreateEmitter() =>
+        throw new NotSupportedException("WPF handles object graph generation.");
 
     /// <summary>
     /// WPF document enrichers extract features like x:Code blocks.
@@ -176,6 +168,11 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
 
         foreach (var assembly in EnumerateAssemblies(compilation))
         {
+            // The XAML editor's schema suggests a prefix but does not supply it to the app build.
+            if (assembly.Name == "TypedXaml.Wpf.DesignTime" &&
+                !SymbolEqualityComparer.Default.Equals(assembly, compilation.Assembly))
+                continue;
+
             foreach (var attribute in assembly.GetAttributes())
             {
                 if (!IsXmlnsPrefixAttribute(attribute))
@@ -231,31 +228,5 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
         {
             yield return compilation.Assembly;
         }
-    }
-
-    // -------------------------------------------------------------------------
-    // Private adapter classes — mirrors AvaloniaFrameworkProfile's nested classes
-    // -------------------------------------------------------------------------
-
-    private sealed class WpfFrameworkSemanticBinder : IXamlFrameworkSemanticBinder
-    {
-        private readonly IXamlSemanticBinder _inner;
-        public WpfFrameworkSemanticBinder(IXamlSemanticBinder inner) => _inner = inner;
-
-        public (ResolvedViewModel? ViewModel, ImmutableArray<DiagnosticInfo> Diagnostics) Bind(
-            XamlDocumentModel document,
-            Compilation compilation,
-            GeneratorOptions options,
-            XamlTransformConfiguration transformConfiguration)
-            => _inner.Bind(document, compilation, options, transformConfiguration);
-    }
-
-    private sealed class WpfFrameworkEmitter : IXamlFrameworkEmitter
-    {
-        private readonly IXamlCodeEmitter _inner;
-        public WpfFrameworkEmitter(IXamlCodeEmitter inner) => _inner = inner;
-
-        public (string HintName, string Source) Emit(ResolvedViewModel viewModel)
-            => _inner.Emit(viewModel);
     }
 }

@@ -36,6 +36,8 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
 
     private static void RegisterXamlAnalysis(CompilationStartAnalysisContext context)
     {
+        if (!WpfNativeDesignTimeOptions.IsEnabled(context.Options.AnalyzerConfigOptionsProvider.GlobalOptions)) return;
+
         var snapshotGate = new object();
         var initialized = false;
         AnalysisSnapshot? snapshot = null;
@@ -86,12 +88,11 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         CancellationToken cancellationToken)
     {
         var provider = analyzerOptions.AnalyzerConfigOptionsProvider;
-        if (!WpfNativeDesignTimeSupport.IsEnabled(provider.GlobalOptions)) return null;
         var options = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, provider,
             analyzerOptions.AdditionalFiles, WpfFrameworkProfile.Instance, out var issues, cancellationToken);
         if (issues.Any(issue => issue.Severity == XamlSourceGenConfigurationIssueSeverity.Error)) return null;
 
-        var validatePaths = WpfNativeDesignTimeSupport.IsTrue(provider.GlobalOptions, "TypedXamlValidateBindings");
+        var validatePaths = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlValidateBindings");
         var profile = WpfFrameworkProfile.Instance;
         var settings = profile.BuildParserSettings(compilation, options);
         var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,

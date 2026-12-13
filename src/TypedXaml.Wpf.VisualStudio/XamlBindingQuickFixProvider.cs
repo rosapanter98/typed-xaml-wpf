@@ -9,7 +9,6 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 using Microsoft.VisualStudio.Editor;
 using Microsoft.VisualStudio.Imaging.Interop;
@@ -131,26 +130,22 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var selected = await GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
         if (selected is not { } scope) return null;
         var (input, compilation, generatorOptions, dictionary) = scope;
+        if (WpfBindingMigrationService.FindNamespaceImport(input, compilation, selection, generatorOptions) is { } import)
+            return import;
         var conversion = dictionary ? null :
             WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, token);
         var fix = conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
             namespaceOnly: dictionary, token);
         if (fix is not null || dictionary ||
-            !IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, "TypedXamlValidateBindings"))
+            !WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, "TypedXamlValidateBindings"))
             return fix;
 
         return WpfBindingMigrationService.FindOrdinaryTypoFix(input, compilation, selection, generatorOptions, token);
     }
 
     internal static bool IsNativeProject(Project project)
-    {
-        if (project.Language != LanguageNames.CSharp) return false;
-        var global = project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions;
-        return IsTrue(global, "TypedXamlEnabled") && IsTrue(global, "DesignTimeBuild") &&
-            IsTrue(global, "SkipCompilerExecution") &&
-            global.TryGetValue("build_property.TypedXamlBackend", out var backend) &&
-            string.Equals(backend, "Native", StringComparison.OrdinalIgnoreCase);
-    }
+        => project.Language == LanguageNames.CSharp &&
+           WpfNativeDesignTimeOptions.IsEnabled(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions);
 
     internal static GeneratorOptions? GetOptions(Project project, Compilation compilation, CancellationToken token)
     {
@@ -181,22 +176,20 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         return (input, compilation, generatorOptions, page.Dictionary);
     }
 
-    private static bool IsTrue(AnalyzerConfigOptions options, string property)
-        => options.TryGetValue("build_property." + property, out var value) &&
-           bool.TryParse(value, out var enabled) && enabled;
-
     private static bool PathsEqual(string? first, string second)
         => !string.IsNullOrEmpty(first) && Path.IsPathRooted(first) &&
            string.Equals(Path.GetFullPath(first), second, StringComparison.OrdinalIgnoreCase);
 
     private static bool SameFix(WpfBindingMigrationQuickFix first, WpfBindingMigrationQuickFix second)
         => first.AttributeSpan.Equals(second.AttributeSpan) && first.Edits.SequenceEqual(second.Edits) &&
+           first.ImportsTypedNamespace == second.ImportsTypedNamespace &&
            first.IsPrefixCompletion == second.IsPrefixCompletion &&
            string.Equals(first.SuggestedMember, second.SuggestedMember, StringComparison.Ordinal) &&
            string.Equals(first.SourceSnapshot, second.SourceSnapshot, StringComparison.Ordinal);
 
     private static string GetActionLabel(WpfBindingMigrationQuickFix fix)
     {
+        if (fix.ImportsTypedNamespace) return "Import xmlns:tx for Typed XAML";
         if (fix.SuggestedMember is { } suggested)
             return fix.IsPrefixCompletion ? "Complete binding property with '" + suggested + "'" :
                 "Replace binding property with '" + suggested + "'";
@@ -380,9 +373,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
 
                 var (path, owners) = ownership;
                 var solution = provider.workspace.CurrentSolution;
-                var contexts = solution.Projects.Where(project => project.FilePath is { } filePath &&
-                    owners.Any(owner => PathsEqual(filePath, owner))).ToArray();
-                var fix = await Task.Run(() => FindAgreedProjectFixAsync(contexts, owners, path,
+                var fix = await Task.Run(() => FindAgreedProjectFixAsync(
+                    XamlProjectOwnership.Contexts(solution, owners, token), owners, path,
                     selected.Snapshot.GetText(), new TextSpan(selected.Start.Position, selected.Length), token), token)
                     .ConfigureAwait(false);
 

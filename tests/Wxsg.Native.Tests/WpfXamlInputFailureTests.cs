@@ -11,9 +11,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Compiler;
-using XamlToCSharpGenerator.Core.Abstractions;
 using XamlToCSharpGenerator.Core.Models;
-using XamlToCSharpGenerator.Framework.Abstractions;
 using XamlToCSharpGenerator.Generator.WPF;
 using XamlToCSharpGenerator.WPF.Framework;
 using Xunit;
@@ -71,32 +69,12 @@ public sealed class WpfXamlInputFailureTests
         var root = json.RootElement;
         Assert.False(root.GetProperty("HasUnresolvedReferences").GetBoolean());
         Assert.Equal(["Accent", "Unused"], root.GetProperty("Declarations").EnumerateArray()
-            .Select(d => d.GetProperty("Key").GetString()).ToArray());
+            .Select(d => d.GetProperty("Key").GetString()));
         Assert.Equal(["A,B", "A=B", "Accent", "A{B", "Inline", "ObjectKey", "Short", "ShortDynamic", "TypedKey"],
-            root.GetProperty("References").EnumerateArray().Select(key => key.GetString()).ToArray());
+            root.GetProperty("References").EnumerateArray().Select(key => key.GetString()));
     }
 
     private const string UnreadablePath = "Views/AUnreadable.xaml";
-
-    [Fact]
-    public void SourceGen_resolves_a_prefix_from_the_typed_xaml_project_setting()
-    {
-        var fixture = NativeTestSchema.Prepare("""<mapped:MappedPanel x:Name="NamedPanel" />""", dataType: null,
-            extraSource: "namespace NativePrepareFixture { public sealed class MappedPanel : System.Windows.Controls.StackPanel { } }");
-        var input = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
-        var options = new OptionsProvider(native: false, globalOverrides: new Dictionary<string, string>
-        {
-            ["build_property.TypedXamlGlobalXmlnsPrefixes"] = "mapped=clr-namespace:NativePrepareFixture",
-            ["build_property.AvaloniaSourceGenGlobalXmlnsPrefixes"] = "mapped=clr-namespace:WrongNamespace"
-        });
-        var result = CreateDriver(fixture.Compilation, [input], options)
-            .RunGenerators(fixture.Compilation, TestContext.Current.CancellationToken).GetRunResult();
-
-        Assert.All(result.Results, generator => Assert.Null(generator.Exception));
-        Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-        Assert.Contains(result.GeneratedTrees, tree => tree.GetText().ToString().Contains(
-            "NativePrepareFixture.MappedPanel NamedPanel", StringComparison.Ordinal));
-    }
 
     [Fact]
     public void Native_host_resolves_typed_xaml_options_without_enabling_sourcegen()
@@ -108,7 +86,7 @@ public sealed class WpfXamlInputFailureTests
             ["build_property.TypedXamlInferClassFromPath"] = "true",
             ["build_property.RootNamespace"] = "NativePrepareFixture",
             ["build_property.AvaloniaSourceGenGlobalXmlnsPrefixes"] = "mapped=clr-namespace:WrongNamespace",
-            ["build_property.AvaloniaSourceGenInferClassFromPath"] = "false",
+            ["build_property.AvaloniaSourceGenInferClassFromPath"] = "true",
             ["build_property.AvaloniaSourceGenImplicitProjectNamespacesEnabled"] = "true",
             ["build_property.XamlSourceGenEnabled"] = "true",
             ["build_property.XamlSourceGenBackend"] = "SourceGen"
@@ -119,7 +97,7 @@ public sealed class WpfXamlInputFailureTests
 
         Assert.Empty(issues);
         Assert.False(effective.IsEnabled);
-        Assert.True(effective.InferClassFromPath);
+        Assert.False(effective.InferClassFromPath);
         Assert.False(effective.ImplicitProjectNamespacesEnabled);
         Assert.Equal("NativePrepareFixture", effective.RootNamespace);
         var parser = WpfFrameworkProfile.Instance.BuildParserSettings(fixture.Compilation, effective);
@@ -155,7 +133,7 @@ public sealed class WpfXamlInputFailureTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Obsolete_configuration_flags_do_not_activate_sourcegen(bool disabledByBuild)
+    public void Obsolete_configuration_flags_do_not_activate_sourcegen(bool forceLegacyFlag)
     {
         var fixture = NativeTestSchema.Prepare("<TextBlock x:Name=\"HealthyLabel\" />");
         var input = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
@@ -166,9 +144,9 @@ public sealed class WpfXamlInputFailureTests
             ["build_property.AvaloniaSourceGenCompilerEnabled"] = "true",
             ["build_property.AvaloniaXamlCompilerBackend"] = "SourceGen"
         };
-        if (disabledByBuild)
-            obsoleteOptions["build_property._TypedXamlSourceGenEnabled"] = "false";
-        var options = new OptionsProvider(native: false, graphEnabled: disabledByBuild, globalOverrides: obsoleteOptions);
+        if (forceLegacyFlag)
+            obsoleteOptions["build_property._TypedXamlSourceGenEnabled"] = "true";
+        var options = new OptionsProvider(native: false, graphEnabled: forceLegacyFlag, globalOverrides: obsoleteOptions);
         var result = CreateDriver(fixture.Compilation, [input], options)
             .RunGenerators(fixture.Compilation, TestContext.Current.CancellationToken).GetRunResult();
 
@@ -225,17 +203,15 @@ public sealed class WpfXamlInputFailureTests
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    public async Task Analyzers_report_an_unreadable_file_and_continue_with_later_files(bool native, bool throws)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Native_analyzer_reports_an_unreadable_file_and_continues_with_later_files(bool throws)
     {
         var fixture = NativeTestSchema.Prepare("<TextBlock Text=\"{Binding MissingProperty}\" />");
-        DiagnosticAnalyzer analyzer = native ? new WpfNativeDesignTimeAnalyzer() : new WpfBindingPathAnalyzer();
+        DiagnosticAnalyzer analyzer = new WpfNativeDesignTimeAnalyzer();
         var input = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
         var options = new AnalyzerOptions([throws ? UnreadableFile() : new XamlText(UnreadablePath, _ => null), input],
-            new OptionsProvider(native));
+            new OptionsProvider(native: true));
         var diagnostics = await fixture.Compilation.WithAnalyzers([analyzer], options)
             .GetAnalyzerDiagnosticsAsync(TestContext.Current.CancellationToken);
 
@@ -250,10 +226,7 @@ public sealed class WpfXamlInputFailureTests
         var authored = warning.Location.GetLineSpan();
         Assert.Equal(fixture.Input.FilePath, authored.Path);
         var source = SourceText.From(fixture.Input.Text);
-        var attributeStart = fixture.Input.Text.IndexOf("Text=\"{Binding MissingProperty}\"", StringComparison.Ordinal);
-        var expectedSpan = native
-            ? new TextSpan(fixture.Input.Text.IndexOf("MissingProperty", StringComparison.Ordinal), "MissingProperty".Length)
-            : new TextSpan(attributeStart, 1);
+        var expectedSpan = new TextSpan(fixture.Input.Text.IndexOf("MissingProperty", StringComparison.Ordinal), "MissingProperty".Length);
         Assert.Equal(source.Lines.GetLinePositionSpan(expectedSpan), authored.Span);
     }
 
@@ -552,137 +525,6 @@ public sealed class WpfXamlInputFailureTests
         }
     }
 
-    [Theory]
-    [InlineData("<x:Code><![CDATA[int Fault() => MissingSymbol;]]></x:Code>")]
-    [InlineData("<x:Code><![CDATA[\n\nint Fault() => MissingSymbol;\n]]></x:Code>")]
-    [InlineData("<x:Code\n>\n  <![CDATA[\nint Fault() => MissingSymbol;]]></x:Code>")]
-    [InlineData("<x:Code>\r\nint Fault() =&gt; MissingSymbol;</x:Code>")]
-    [InlineData("<x:Code><![CDATA[int First() => 1;\n]]><!-- skipped\nxml lines --><![CDATA[\nint Fault() => MissingSymbol;]]></x:Code>")]
-    public void SourceGen_maps_inline_code_and_named_fields_to_their_authored_Xaml_lines(string code)
-    {
-        var fixture = NativeTestSchema.Prepare("<Border x:Name=\"LocationProbe\" />\n" + code, dataType: null);
-        var text = SourceText.From(fixture.Input.Text, Encoding.UTF8);
-        var input = new XamlText(fixture.Input.FilePath, _ => text);
-        CreateDriver(fixture.Compilation, [input], new OptionsProvider(native: false))
-            .RunGeneratorsAndUpdateCompilation(fixture.Compilation, out var output, out _, TestContext.Current.CancellationToken);
-
-        var diagnostic = Assert.Single(output.GetDiagnostics(TestContext.Current.CancellationToken),
-            value => value.Id == "CS0103" && value.GetMessage().Contains("MissingSymbol", StringComparison.Ordinal));
-        AssertAuthoredLine(diagnostic.Location, "MissingSymbol");
-
-        var field = Assert.Single(output.GetTypeByMetadataName("NativePrepareFixture.View")!.GetMembers("LocationProbe"));
-        AssertAuthoredLine(Assert.Single(field.Locations), "LocationProbe");
-
-        void AssertAuthoredLine(Location location, string token)
-        {
-            var mapped = location.GetMappedLineSpan();
-            Assert.Equal(input.Path, mapped.Path);
-            Assert.Equal(text.Lines.GetLinePosition(fixture.Input.Text.IndexOf(token, StringComparison.Ordinal)).Line,
-                mapped.StartLinePosition.Line);
-        }
-    }
-
-    [Fact]
-    public void Xml_fragment_boundaries_do_not_insert_CSharp_directives_inside_literals_or_identifiers()
-    {
-        const string body = """
-            <x:Code><![CDATA[public const string Split]]><!-- split
-            identifier --><![CDATA[Value = @"one]]><!-- split
-            string --><![CDATA[
-            two";
-            private string Interpolated() => $@"total {1 +
-            ]]><!-- split expression
-            across XML --><![CDATA[  2} today";
-            private int Fault() => MissingSymbol;]]></x:Code>
-            """;
-        var fixture = NativeTestSchema.Prepare(body, dataType: null);
-        var text = SourceText.From(fixture.Input.Text, Encoding.UTF8);
-        var input = new XamlText(fixture.Input.FilePath, _ => text);
-        CreateDriver(fixture.Compilation, [input], new OptionsProvider(native: false))
-            .RunGeneratorsAndUpdateCompilation(fixture.Compilation, out var output, out _, TestContext.Current.CancellationToken);
-
-        var constant = Assert.IsAssignableFrom<IFieldSymbol>(
-            Assert.Single(output.GetTypeByMetadataName("NativePrepareFixture.View")!.GetMembers("SplitValue")));
-        Assert.Equal("one\ntwo", constant.ConstantValue);
-        var issue = Assert.Single(output.GetDiagnostics(TestContext.Current.CancellationToken),
-            diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-        Assert.Equal("CS0103", issue.Id);
-        var mapped = issue.Location.GetMappedLineSpan();
-        Assert.Equal(input.Path, mapped.Path);
-        Assert.Equal(text.Lines.GetLinePosition(fixture.Input.Text.IndexOf("MissingSymbol", StringComparison.Ordinal)).Line,
-            mapped.StartLinePosition.Line);
-    }
-
-    [Fact]
-    public void Xml_fragments_preserve_conditional_CSharp_lexing_with_the_consumers_defined_symbols()
-    {
-        const string body = """
-            <x:Code><![CDATA[
-            #if XAML_FEATURE
-            public const string FeatureValue = @"start
-            #else
-            first fake
-            ]]><!-- skipped
-            XML line --><![CDATA[second fake
-            #endif
-            ";
-            #endif
-            ]]></x:Code>
-            """;
-        var fixture = NativeTestSchema.Prepare(body, dataType: null);
-        var compilation = fixture.Compilation.RemoveAllSyntaxTrees().AddSyntaxTrees(
-            fixture.Compilation.SyntaxTrees.Select(tree => CSharpSyntaxTree.ParseText(tree.GetText(),
-                ((CSharpParseOptions)tree.Options).WithPreprocessorSymbols("XAML_FEATURE"), tree.FilePath)));
-        var input = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
-        CreateDriver(compilation, [input], new OptionsProvider(native: false))
-            .RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics,
-                TestContext.Current.CancellationToken);
-
-        Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-        using var image = new MemoryStream();
-        var result = output.Emit(image, cancellationToken: TestContext.Current.CancellationToken);
-        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
-        var constant = Assert.IsAssignableFrom<IFieldSymbol>(
-            Assert.Single(output.GetTypeByMetadataName("NativePrepareFixture.View")!.GetMembers("FeatureValue")));
-        Assert.Equal("start\n#else\nfirst fake\nsecond fake\n#endif\n", constant.ConstantValue);
-    }
-
-    [Fact]
-    public void A_class_backed_SourceGen_view_can_call_an_inline_member_and_keep_its_real_content()
-    {
-        var fixture = NativeTestSchema.Prepare("""
-            <x:Code><![CDATA[public string ReadLabel() => Label.Text;]]></x:Code>
-            <TextBlock x:Name="Label" Text="Ready" />
-            """, dataType: null);
-        var input = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
-        CreateDriver(fixture.Compilation, [input], new OptionsProvider(native: false))
-            .RunGeneratorsAndUpdateCompilation(fixture.Compilation, out var output, out var diagnostics,
-                TestContext.Current.CancellationToken);
-
-        Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Id == "TX0101" ||
-            diagnostic.Severity == DiagnosticSeverity.Error);
-        using var image = new MemoryStream();
-        Assert.True(output.Emit(image, cancellationToken: TestContext.Current.CancellationToken).Success);
-        Assert.Single(output.GetTypeByMetadataName("NativePrepareFixture.View")!.GetMembers("ReadLabel"));
-    }
-
-    [Fact]
-    public void SourceGen_reports_the_retired_namespace_at_the_authored_declaration()
-    {
-        const string markup = """<TextBlock xmlns:legacy="urn:wxsg" Text="{legacy:Bind Name}" />""";
-        var fixture = NativeTestSchema.Prepare(markup);
-        var input = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
-        var result = CreateDriver(fixture.Compilation, [input], new OptionsProvider(native: false))
-            .RunGenerators(fixture.Compilation, TestContext.Current.CancellationToken).GetRunResult();
-
-        var error = Assert.Single(result.Diagnostics, diagnostic => diagnostic.Id == "TX0229");
-        Assert.Equal(DiagnosticSeverity.Error, error.Severity);
-        Assert.Equal(input.Path, error.Location.GetLineSpan().Path);
-        Assert.Equal(new LinePosition(1, markup.IndexOf("xmlns:legacy", StringComparison.Ordinal)),
-            error.Location.GetLineSpan().StartLinePosition);
-        Assert.Contains("urn:typed-xaml", error.GetMessage(), StringComparison.Ordinal);
-    }
-
     [Fact]
     public void Cancellation_during_a_read_cancels_the_design_time_generation()
     {
@@ -726,22 +568,20 @@ public sealed class WpfXamlInputFailureTests
         Assert.Contains(declarations, source => source.SourceText.ToString().Contains("class OtherView", StringComparison.Ordinal));
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Analysis_reports_an_unexpected_callback_failure_and_preserves_other_diagnostics(bool native)
+    [Fact]
+    public async Task Analysis_reports_an_unexpected_callback_failure_and_preserves_other_diagnostics()
     {
         var fixture = NativeTestSchema.Prepare("<TextBlock Text=\"{Binding MissingProperty}\" />");
         var invalid = new XamlText(UnreadablePath, _ => new InvalidLineMapText(fixture.Input.Text));
         var valid = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
-        var options = new AnalyzerOptions([invalid, valid], new OptionsProvider(native));
-        DiagnosticAnalyzer analyzer = native ? new WpfNativeDesignTimeAnalyzer() : new WpfBindingPathAnalyzer();
+        var options = new AnalyzerOptions([invalid, valid], new OptionsProvider(native: true));
+        DiagnosticAnalyzer analyzer = new WpfNativeDesignTimeAnalyzer();
         var diagnostics = await fixture.Compilation.WithAnalyzers([analyzer], options)
             .GetAnalyzerDiagnosticsAsync(TestContext.Current.CancellationToken);
 
         var error = Assert.Single(diagnostics, diagnostic => diagnostic.Id == "TX0314");
         Assert.Equal(UnreadablePath, error.Location.GetLineSpan().Path);
-        Assert.Contains(native ? "analyzing Native design-time XAML" : "analyzing SourceGen binding paths",
+        Assert.Contains("analyzing Native design-time XAML",
             error.GetMessage(), StringComparison.Ordinal);
         Assert.Contains("Fixture line map failed.", error.GetMessage(), StringComparison.Ordinal);
         Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Id == "AD0001");
@@ -749,10 +589,8 @@ public sealed class WpfXamlInputFailureTests
             diagnostic.Id == "TX0210" && diagnostic.Location.GetLineSpan().Path == fixture.Input.FilePath);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Cancellation_during_a_read_cancels_analysis(bool native)
+    [Fact]
+    public async Task Cancellation_during_a_read_cancels_analysis()
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var fixture = NativeTestSchema.Prepare("<TextBlock />");
@@ -763,8 +601,8 @@ public sealed class WpfXamlInputFailureTests
             return null;
         });
 
-        var options = new AnalyzerOptions([input], new OptionsProvider(native));
-        DiagnosticAnalyzer analyzer = native ? new WpfNativeDesignTimeAnalyzer() : new WpfBindingPathAnalyzer();
+        var options = new AnalyzerOptions([input], new OptionsProvider(native: true));
+        DiagnosticAnalyzer analyzer = new WpfNativeDesignTimeAnalyzer();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             await fixture.Compilation.WithAnalyzers([analyzer], options)
                 .GetAnalyzerDiagnosticsAsync(cancellation.Token));
@@ -773,102 +611,28 @@ public sealed class WpfXamlInputFailureTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Theme_input_failure_is_reported_only_when_opted_in_and_preserves_other_callbacks(bool enabled)
-    {
-        var fixture = NativeTestSchema.Prepare("<TextBlock />");
-        const string appPath = "App.xaml";
-        const string themePath = "Themes/Generic.xaml";
-        var brokenApp = new XamlText(appPath, _ => throw new InvalidOperationException("Fixture application read failed."));
-        var theme = new XamlText(themePath, _ => throw new InvalidOperationException("Classless input uses metadata only."));
-        var options = new OptionsProvider(native: false, graphEnabled: false, enableThemes: enabled, attribution: true,
-            groups: new Dictionary<string, string> { [appPath] = "ApplicationDefinition", [themePath] = "ClasslessPage" });
-        var driver = CreateDriver(fixture.Compilation, [brokenApp, theme], options)
-            .RunGenerators(fixture.Compilation, TestContext.Current.CancellationToken);
-        var result = driver.GetRunResult();
-
-        Assert.All(result.Results, generator => Assert.Null(generator.Exception));
-        var sources = result.Results.SelectMany(generator => generator.GeneratedSources).ToArray();
-        Assert.Contains(sources, source => source.HintName == "__WxsgPoweredBy.wpf.g.cs");
-        if (enabled)
-        {
-            var error = Assert.Single(result.Diagnostics, diagnostic => diagnostic.Id == "TX0314");
-            Assert.Equal(appPath, error.Location.GetLineSpan().Path);
-            Assert.Contains("Fixture application read failed.", error.GetMessage(), StringComparison.Ordinal);
-            var loader = Assert.Single(sources, source => source.HintName == "__WxsgThemeLoader.wpf.g.cs");
-            Assert.Contains("Generic.xaml", loader.SourceText.ToString(), StringComparison.Ordinal);
-        }
-        else
-        {
-            Assert.DoesNotContain(result.Diagnostics, diagnostic => diagnostic.Id == "TX0314");
-            Assert.DoesNotContain(sources, source => source.HintName == "__WxsgThemeLoader.wpf.g.cs");
-        }
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Shared_SourceGen_reports_unreadable_XAML_and_configuration_and_keeps_a_healthy_page(bool throws)
+    public void Native_generator_reports_unreadable_configuration(bool throws)
     {
         const string configurationPath = "Configuration/xaml-sourcegen.config.json";
         var fixture = NativeTestSchema.Prepare("<TextBlock x:Name=\"HealthyLabel\" />");
         var config = new XamlText(configurationPath, ReadBrokenFile);
-        var xaml = new XamlText(UnreadablePath, ReadBrokenFile);
-        var healthy = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
         var options = new OptionsProvider(native: false);
-        var driver = CreateDriver(fixture.Compilation, [config, xaml, healthy], options)
+        var driver = CreateDriver(fixture.Compilation, [config], options)
             .RunGenerators(fixture.Compilation, TestContext.Current.CancellationToken);
         var result = driver.GetRunResult();
 
         Assert.All(result.Results, generator => Assert.Null(generator.Exception));
-        var configError = Assert.Single(result.Diagnostics, item => item.Location.GetLineSpan().Path == configurationPath);
-        AssertReadFailure(configError, configurationPath, "configuration", throws);
-        var xamlError = Assert.Single(result.Diagnostics, item => item.Location.GetLineSpan().Path == UnreadablePath);
-        AssertReadFailure(xamlError, UnreadablePath, "XAML", throws);
-        Assert.Contains(result.GeneratedTrees, tree => tree.GetText().ToString().Contains("HealthyLabel", StringComparison.Ordinal));
-
         var effective = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(fixture.Compilation, options, [config],
             WpfFrameworkProfile.Instance, out var issues, TestContext.Current.CancellationToken);
-        Assert.True(effective.IsEnabled);
+        var error = Assert.Single(result.Diagnostics, diagnostic => diagnostic.Id == "TX0841");
+        Assert.Contains(configurationPath, error.GetMessage(), StringComparison.Ordinal);
+        Assert.Contains(throws ? "Shared input fixture failed." : "supplied no text", error.GetMessage(), StringComparison.Ordinal);
+        Assert.False(effective.IsEnabled);
         var issue = Assert.Single(issues, item => item.Code == "AXSG0201");
         Assert.Equal(configurationPath, issue.SourceName);
 
         SourceText? ReadBrokenFile(CancellationToken _) =>
             throws ? throw new IOException("Shared input fixture failed.") : null;
-    }
-
-    [Fact]
-    public void Shared_SourceGen_reports_an_unreadable_transform_rule_and_keeps_a_healthy_page()
-    {
-        const string rulePath = "Transforms/Unreadable.rules";
-        var fixture = NativeTestSchema.Prepare("<TextBlock x:Name=\"HealthyLabel\" />");
-        var rule = new XamlText(rulePath, _ => throw new IOException("Shared input fixture failed."));
-        var healthy = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
-        var options = new OptionsProvider(native: false, groups: new Dictionary<string, string> { [rulePath] = "TransformRule" });
-        var driver = CreateDriver(fixture.Compilation, [rule, healthy], options, new TransformInputGenerator())
-            .RunGenerators(fixture.Compilation, TestContext.Current.CancellationToken);
-        var result = driver.GetRunResult();
-
-        Assert.All(result.Results, generator => Assert.Null(generator.Exception));
-        AssertReadFailure(Assert.Single(result.Diagnostics, item => item.Id == "AXSG0201"), rulePath, "transform rule", throws: true, expectedId: "AXSG0201");
-        Assert.Contains(result.GeneratedTrees, tree => tree.GetText().ToString().Contains("HealthyLabel", StringComparison.Ordinal));
-    }
-
-    [Theory]
-    [InlineData(UnreadablePath)]
-    [InlineData("Configuration/xaml-sourcegen.config.json")]
-    public void Cancellation_during_a_shared_SourceGen_read_cancels_generation(string path)
-    {
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        var fixture = NativeTestSchema.Prepare("<TextBlock />");
-        var input = new XamlText(path, token =>
-        {
-            cancellation.Cancel();
-            token.ThrowIfCancellationRequested();
-            return null;
-        });
-
-        var driver = CreateDriver(fixture.Compilation, [input], new OptionsProvider(native: false));
-        Assert.ThrowsAny<OperationCanceledException>(() => driver.RunGenerators(fixture.Compilation, cancellation.Token));
     }
 
     [Fact]
@@ -886,48 +650,6 @@ public sealed class WpfXamlInputFailureTests
             XamlSourceGeneratorCompilerHost.GetGeneratorOptions(fixture.Compilation, new OptionsProvider(native: false),
                 [configuration], WpfFrameworkProfile.Instance, out _, cancellation.Token));
         Assert.Equal(cancellation.Token, error.CancellationToken);
-    }
-
-    private static void AssertReadFailure(Diagnostic error, string path, string kind, bool throws, string expectedId = "TX0841")
-    {
-        Assert.Equal(expectedId, error.Id);
-        Assert.Equal(DiagnosticSeverity.Error, error.Severity);
-        Assert.Equal(path, error.Location.GetLineSpan().Path);
-        Assert.Equal(new LinePosition(0, 0), error.Location.GetLineSpan().StartLinePosition);
-        Assert.Contains("Could not read " + kind + " input.", error.GetMessage(), StringComparison.Ordinal);
-        Assert.Contains(throws ? "Shared input fixture failed." : "supplied no text", error.GetMessage(), StringComparison.Ordinal);
-    }
-
-    // WPF does not import legacy transform-rule files. Enable that input group for the shared host regression.
-    private sealed class TransformInputGenerator : IIncrementalGenerator, IXamlFrameworkProfile, IXamlFrameworkBuildContract,
-        IXamlFrameworkConfigurationOptionsProvider
-    {
-        private static WpfFrameworkProfile Wpf => WpfFrameworkProfile.Instance;
-        private static IXamlFrameworkBuildContract WpfContract => Wpf.BuildContract;
-
-        public string Id => Wpf.Id;
-        public IXamlFrameworkBuildContract BuildContract => this;
-        public AnalyzerConfigOptions MapGlobalOptions(AnalyzerConfigOptions options) =>
-            ((IXamlFrameworkConfigurationOptionsProvider)Wpf).MapGlobalOptions(options);
-        public IXamlFrameworkTransformProvider TransformProvider => Wpf.TransformProvider;
-        public ImmutableArray<string> Tier1SeedClrNamespaces => Wpf.Tier1SeedClrNamespaces;
-        public IXamlFrameworkSemanticBinder CreateSemanticBinder() => Wpf.CreateSemanticBinder();
-        public IXamlFrameworkEmitter CreateEmitter() => Wpf.CreateEmitter();
-        public ImmutableArray<IXamlDocumentEnricher> CreateDocumentEnrichers() => Wpf.CreateDocumentEnrichers();
-        public XamlFrameworkParserSettings BuildParserSettings(Compilation compilation, GeneratorOptions options) =>
-            Wpf.BuildParserSettings(compilation, options);
-
-        public string SourceItemGroupMetadataName => WpfContract.SourceItemGroupMetadataName;
-        public string TargetPathMetadataName => WpfContract.TargetPathMetadataName;
-        public string XamlSourceItemGroup => WpfContract.XamlSourceItemGroup;
-        public string TransformRuleSourceItemGroup => "TransformRule";
-        public bool IsXamlPath(string path) => WpfContract.IsXamlPath(path);
-        public bool IsXamlSourceItemGroup(string? sourceItemGroup) => WpfContract.IsXamlSourceItemGroup(sourceItemGroup);
-        public bool IsTransformRuleSourceItemGroup(string? sourceItemGroup) => sourceItemGroup == TransformRuleSourceItemGroup;
-        public string NormalizeSourceItemGroup(string? sourceItemGroup) => WpfContract.NormalizeSourceItemGroup(sourceItemGroup);
-
-        public void Initialize(IncrementalGeneratorInitializationContext context) =>
-            XamlSourceGeneratorCompilerHost.Initialize(context, this);
     }
 
     private sealed class InvalidLineMapText(string content) : SourceText
@@ -955,7 +677,6 @@ public sealed class WpfXamlInputFailureTests
             [new WpfXamlSourceGenerator().AsSourceGenerator(), new PeerDiagnosticGenerator()],
             [file], (CSharpParseOptions)fixture.Compilation.SyntaxTrees.First().Options, new OptionsProvider(native: false));
         var generated = driver.RunGenerators(fixture.Compilation, cancellation).GetRunResult().Diagnostics;
-        AssertTypedParseFailure(generated);
         var peer = Assert.Single(generated, item => item.Id == "AXSG0001");
         Assert.Equal("Peer diagnostic", peer.GetMessage());
         Assert.Equal(DiagnosticSeverity.Warning, peer.Severity);
@@ -978,22 +699,55 @@ public sealed class WpfXamlInputFailureTests
         }
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Project_settings_distinguish_optional_WPF_warnings_from_typed_binding_errors(
+        bool enabled, bool validateBindings)
+    {
+        var fixture = NativeTestSchema.Prepare("""<TextBlock Text="{Binding Child.Nmae}" />""", dataType: null,
+            declarations: """xmlns:tx="urn:typed-xaml" tx:Scope.DataType="local:Model" """);
+        var settings = new OptionsProvider(native: true, globalOverrides: new Dictionary<string, string>
+        {
+            ["build_property.TypedXamlEnabled"] = enabled.ToString(),
+            ["build_property.TypedXamlValidateBindings"] = validateBindings.ToString()
+        });
+
+        await Check(fixture.Input.Text, enabled && validateBindings ? "TX0210" : null, DiagnosticSeverity.Warning);
+        await Check(fixture.Input.Text.Replace("{Binding ", "{tx:Bind ", StringComparison.Ordinal),
+            enabled ? "TX0215" : null, DiagnosticSeverity.Error);
+
+        async Task Check(string markup, string? expectedId, DiagnosticSeverity severity)
+        {
+            var file = new XamlText(fixture.Input.FilePath, _ => SourceText.From(markup, Encoding.UTF8));
+            var analysis = fixture.Compilation.WithAnalyzers([new WpfNativeDesignTimeAnalyzer()],
+                new AnalyzerOptions([file], settings));
+            var diagnostics = await analysis.GetAnalyzerDiagnosticsAsync(TestContext.Current.CancellationToken);
+            if (expectedId is null)
+            {
+                Assert.Empty(diagnostics);
+                return;
+            }
+
+            var diagnostic = Assert.Single(diagnostics);
+            Assert.Equal(expectedId, diagnostic.Id);
+            Assert.Equal(severity, diagnostic.Severity);
+            Assert.EndsWith("#" + expectedId.ToLowerInvariant(), diagnostic.Descriptor.HelpLinkUri, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
-    public void Invalid_parser_setting_mentions_the_WPF_project_property()
+    public void Disabled_projects_do_not_read_configuration()
     {
         var fixture = NativeTestSchema.Prepare("<TextBlock />");
-        var file = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text, Encoding.UTF8));
-        var options = new OptionsProvider(native: false, globalOverrides: new Dictionary<string, string>
-        {
-            ["build_property.TypedXamlInferClassFromPath"] = "AvaloniaSourceGenInferClassFromPath"
-        });
+        var file = new XamlText("xaml-sourcegen.config.json", _ => throw new IOException("Unexpected configuration read"));
+        var options = new OptionsProvider(native: false, graphEnabled: false);
         var result = CreateDriver(fixture.Compilation, [file], options)
             .RunGenerators(fixture.Compilation, TestContext.Current.CancellationToken).GetRunResult();
 
-        var warning = Assert.Single(result.Diagnostics, diagnostic => diagnostic.Id == "TX0911");
-        Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
-        Assert.Equal("[MsBuild] Invalid boolean value 'AvaloniaSourceGenInferClassFromPath' for MSBuild property 'TypedXamlInferClassFromPath'.",
-            warning.GetMessage());
+        Assert.Empty(result.Diagnostics);
+        Assert.Empty(result.GeneratedTrees);
     }
 
     private sealed class PeerDiagnosticGenerator : ISourceGenerator
@@ -1009,8 +763,8 @@ public sealed class WpfXamlInputFailureTests
     }
 
     private static GeneratorDriver CreateDriver(Compilation compilation, ImmutableArray<AdditionalText> files,
-        AnalyzerConfigOptionsProvider options, IIncrementalGenerator? generator = null) =>
-        CSharpGeneratorDriver.Create([(generator ?? new WpfXamlSourceGenerator()).AsSourceGenerator()], files,
+        AnalyzerConfigOptionsProvider options) =>
+        CSharpGeneratorDriver.Create([new WpfXamlSourceGenerator().AsSourceGenerator()], files,
             (CSharpParseOptions)compilation.SyntaxTrees.First().Options, options);
 
     private static AdditionalText UnreadableFile() =>
@@ -1022,8 +776,8 @@ public sealed class WpfXamlInputFailureTests
         public override SourceText? GetText(CancellationToken cancellationToken = default) => read(cancellationToken);
     }
 
-    private sealed class OptionsProvider(bool native, bool graphEnabled = true, bool enableThemes = false,
-        bool attribution = false, IReadOnlyDictionary<string, string>? groups = null,
+    private sealed class OptionsProvider(bool native, bool graphEnabled = true,
+        IReadOnlyDictionary<string, string>? groups = null,
         IReadOnlyDictionary<string, string>? globalOverrides = null,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? itemMetadata = null) : AnalyzerConfigOptionsProvider
     {
@@ -1034,8 +788,6 @@ public sealed class WpfXamlInputFailureTests
             ["build_property.TypedXamlValidateBindings"] = "true",
             ["build_property.DesignTimeBuild"] = native ? "true" : "false",
             ["build_property.SkipCompilerExecution"] = native ? "true" : "false",
-            ["build_property.TypedXamlAutoMergeClasslessResources"] = enableThemes ? "true" : "false",
-            ["build_property.TypedXamlAppendPoweredBy"] = attribution ? "true" : "false"
         }, globalOverrides);
 
         private AnalyzerConfigOptions FileOptions { get; } = new Options(new Dictionary<string, string>

@@ -178,7 +178,7 @@ try {
     $generatedCommand = 'Command="{tx:Bind RemoveCommand}"'
     $commandLocation = @(Select-String -LiteralPath $view -SimpleMatch $generatedCommand)
     if ($commandLocation.Count -ne 1) { throw 'Expected one typed generated command binding.' }
-    $skipArgs = @($buildArgs + @('--no-restore', '--verbosity', 'quiet', '-p:TypedXamlNativeSkipPeerAssemblies=*'))
+    $skipArgs = @($buildArgs + @('--no-restore', '--verbosity', 'quiet', '-p:TypedXamlSkipGenerators=*'))
     $expected = 'CommandView\.xaml\(' + $commandLocation[0].LineNumber + ',\d+\): error TX0215:.*\bRemoveCommand\b'
     try {
         $missingPeerLog = Join-Path $OutputRoot 'wildcard-missing-peer.log'

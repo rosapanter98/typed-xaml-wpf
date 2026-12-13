@@ -179,6 +179,8 @@ public sealed class WpfBindingMigrationTests
     [InlineData("{Binding Name, UpdateSourceTrigger=LostFocus}", "{wx:Bind Name, UpdateSourceTrigger=LostFocus}")]
     [InlineData("{Binding Name, Mode=TwoWay, UpdateSourceTrigger=Explicit}", "{wx:Bind Name, Mode=TwoWay, UpdateSourceTrigger=Explicit}")]
     [InlineData("{Binding Name}", "{wx:Bind Name, Mode=Default}", "wx:Scope.DefaultBindMode='OneTime'")]
+    [InlineData("{Binding Name}", "{wx:Bind Name, UpdateSourceTrigger=Default}", "wx:Scope.DefaultUpdateSourceTrigger='PropertyChanged'")]
+    [InlineData("{Binding Name, UpdateSourceTrigger=LostFocus}", "{wx:Bind Name, UpdateSourceTrigger=LostFocus}", "wx:Scope.DefaultUpdateSourceTrigger='Explicit'")]
     public void Editable_stock_text_binding_preserves_mode_and_trigger_in_batch_and_quick_actions(
         string before, string after, string pageMode = "")
     {
@@ -491,6 +493,20 @@ public sealed class WpfBindingMigrationTests
         Assert.Contains("case 0: return", ejected.GeneratedSource, StringComparison.Ordinal);
         Assert.Contains("case 1: return", ejected.GeneratedSource, StringComparison.Ordinal);
         Assert.DoesNotContain("case 2:", ejected.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Stock_ejection_preserves_the_effective_view_update_trigger()
+    {
+        var fixture = NativeTestSchema.Prepare("""<TextBox Text="{wx:Bind Name}" />""",
+            dataType: "local:SealedEjectionModel", extraSource: SealedEjectionModelSource,
+            declarations: """wx:Scope.DefaultUpdateSourceTrigger="PropertyChanged" """);
+        var ejected = PrepareStock(fixture);
+        Assert.True(ejected.Success, string.Join(Environment.NewLine, ejected.Diagnostics));
+        var textBox = Assert.Single(XDocument.Parse(ejected.PreparedXaml)
+            .Descendants(XName.Get("TextBox", NativeTestSchema.Presentation)));
+        Assert.Equal("{Binding Path=Name, Mode=Default, UpdateSourceTrigger=PropertyChanged}",
+            (string?)textBox.Attribute("Text"));
     }
 
     [Fact]

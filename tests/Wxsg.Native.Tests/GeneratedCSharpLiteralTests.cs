@@ -1,11 +1,7 @@
 using System;
-using System.Collections.Generic;
-using System.Collections.Immutable;
-using System.Linq;
 using System.Reflection;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using XamlToCSharpGenerator.Generator.WPF;
 using XamlToCSharpGenerator.WPF.Native;
 using Xunit;
 
@@ -43,21 +39,5 @@ public sealed class GeneratedCSharpLiteralTests
         var arguments = new object?[] { literal, null };
         Assert.Equal(true, decode.Invoke(null, arguments));
         Assert.Equal(original, arguments[1]);
-    }
-
-    [Fact]
-    public void Classless_resource_pack_URI_is_emitted_as_one_literal()
-    {
-        const string assembly = "Fixture\"Assembly";
-        const string path = "Themes/Accent\"\\\u2028.xaml";
-        var emitter = typeof(WpfXamlSourceGenerator).GetMethod("BuildThemeLoaderSource", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var source = (string)emitter.Invoke(null, new object[] {
-            assembly, ImmutableArray.Create(path), new HashSet<string>(StringComparer.OrdinalIgnoreCase) })!;
-        var tree = CSharpSyntaxTree.ParseText(source, cancellationToken: TestContext.Current.CancellationToken);
-        Assert.Empty(tree.GetDiagnostics(TestContext.Current.CancellationToken));
-        var merge = Assert.Single(tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>()
-            .Where(call => call.Expression is IdentifierNameSyntax name && name.Identifier.ValueText == "MergeDict"));
-        var argument = Assert.IsType<LiteralExpressionSyntax>(merge.ArgumentList.Arguments[1].Expression);
-        Assert.Equal("pack://application:,,,/" + assembly + ";component/" + path, argument.Token.ValueText);
     }
 }

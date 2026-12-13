@@ -1,14 +1,10 @@
 # Native publication protocol
 
-The local92 Native MSBuild path publishes immutable generated files and one
-checksummed ownership/reuse record. It replaces the separate mutable outputs.xml
-and preparation.state.xml commit used through91. SourceGen emission is unchanged.
-
-Local93 routes the one-argument compiler CLI through this same publisher. Its
-invocation stays manifest [--timings], but the export contract is now v2 records,
-not a fixed outputs.xml projection. Default publication requires explicit ProjectName
-before any writes; AssemblyName is not used to guess project ownership. The task's
---candidate mode and permissive design-time manifest reader remain unchanged.
+Native MSBuild publishes immutable generated files with a single checksummed
+record of ownership and reusable outputs. The compiler CLI uses the same
+publisher. Its `manifest [--timings]` invocation exports v2 records.
+Provide an explicit `ProjectName` for publication. The compiler checks
+project ownership before writing files.
 
 ## Storage and authority
 
@@ -127,13 +123,12 @@ and generates its usual component initialization and event hookups. The temporar
 compilation uses the `native.context.g.cs` path to locate the adjacent
 `native.inputs.xml`. The carrier itself contains an auto-generated comment.
 
-SourceGen supplies its generated C# to Roslyn. Set `EmitCompilerGeneratedFiles`
-to `true` to write that output to disk. For an enabled Typed XAML project,
-`TypedXamlEmitGeneratedFiles=true` enables the same Roslyn setting and defaults
-`CompilerGeneratedFilesOutputPath` to `$(IntermediateOutputPath)generated`
-when no path is configured. A normal Native build writes its prepared XAML
-and binding C# through publication regardless of that setting. Native design-time declarations support IntelliSense
-and are outside the normal publication.
+Set `TypedXamlEmitGeneratedFiles=true` to list the prepared XAML and generated
+C# paths during the build. This also enables Roslyn's `EmitCompilerGeneratedFiles`
+and defaults `CompilerGeneratedFilesOutputPath` to
+`$(IntermediateOutputPath)generated` when no path is configured. Native
+writes its prepared XAML and binding C# regardless of that setting.
+Design-time declarations support IntelliSense outside the normal publication.
 
 ### Read a generated binding
 
@@ -380,13 +375,28 @@ Local94 adds an optional SourceMap attribute to each Page in the existing v2 rec
 It is Base64 UTF8 XML with a version, original path, full original/prepared text
 hashes and exact UTF16 lexical spans. Original positions come from surviving XML
 objects, including explicit provenance when a known attribute is replaced.
-Generated nodes have no guessed origin. The record checksum covers the map; no
-mutable sidecar or extra dependency changes the publication/cleanup protocol.
+Generated nodes have no guessed origin. The record checksum covers the map.
+There is no mutable sidecar or extra dependency.
+
+For compact Grid definitions, the compiler can insert the generated property
+elements inline. It keeps this layout only when the result parses to the same
+XML tree and every surviving authored element retains its line and column.
+Generated definitions reuse the Grid's namespace prefix. If a rewrite moves
+an authored element, for example a child on the same line as the Grid start
+tag, WPF debug locations can refer to the prepared layout.
+Compiler diagnostics still use the verified source map.
 
 The markup adapter derives the private store from the reported prepared-file role,
 selects only a complete record and exact Page, then validates both current texts
 before mapping. Missing, stale or unproven coordinates preserve the original event.
 The actual stock task and all non-location event data remain in use.
+
+For generated C# event handlers, Native groups pages by the generated
+filename WPF uses. Each mapping depends on the original generated C#,
+the compiler and settings, and every matching page in that group. Editing
+one view can then leave unrelated views' line directives and timestamps
+intact. The helper receives only groups that need mapping. The build task
+still verifies all captured inputs before applying the edits.
 
 ## Verification and limits
 
@@ -461,8 +471,8 @@ The packaged multitarget gate overlaps .NET 8 and .NET 10 WPF inner builds with
 separate SDK intermediate directories. It checks exact BAML membership at runtime,
 unchanged publication reuse, and sibling output integrity when a target is
 cleaned and rebuilt. With a Native Build paused after preparation, the gate
-checks rejection of same-directory Build, Clean, Rebuild, disable, and direct
-SourceGen editor-config calls. With Clean paused after obtaining its lease, it
+checks rejection of competing Build, Clean, Rebuild and disable operations
+in the same directory. With Clean paused after obtaining its lease, it
 checks that competing builds preserve the selection manifests, WPF cache, and
 publication until Clean resumes, including rejection of a standalone CLI that
 targets the same directory. The installed CLI concurrency gate also pauses two

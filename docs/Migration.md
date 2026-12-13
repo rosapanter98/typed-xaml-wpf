@@ -12,70 +12,46 @@ Run from the target repository so the build uses its `global.json`. Pass
 `--scratch` with an existing absolute directory to choose where the tool writes
 its temporary build and report files.
 
-## Check SourceGen dependencies before switching to Native
+<a id="check-sourcegen-dependencies-before-switching-to-native"></a>
+<a id="switch-one-project-to-native"></a>
 
-CLI 0.8 adds a review for C# WPF projects and solutions. You can keep the
-0.7 library installed while you check the project.
+The 1.0 CLI works with stock WPF bindings and Native projects. For commands
+specific to the retired SourceGen backend, see the
+[0.9.0 CLI reference](https://github.com/rosapanter98/typed-xaml-wpf/blob/v0.9.0/docs/Migration.md).
 
-~~~powershell
-dotnet typed-xaml analyze .\Orders.sln --sourcegen
-~~~
+## Upgrading project settings
 
-If you [build the tool from source](#try-the-development-tool-from-source),
-run `dotnet "$tool/TypedXaml.Wpf.Tool.dll" analyze .\Orders.sln --sourcegen`.
+For 1.0, remove `TypedXamlBackend` and
+`TypedXamlTargetLanguage` from C# projects. An existing
+`TypedXamlBackend=Native` still works. Selecting SourceGen reports
+[TX0317](Diagnostics.md#tx0317). Projects still using it can stay on 0.9.0.
 
-The report lists projects and target frameworks that select SourceGen. For
-each one, check the settings and XAML locations it identifies.
+| Previous setting | Preferred setting |
+| --- | --- |
+| `TypedXamlNativeTimeoutSeconds` | `TypedXamlCompilerTimeoutSeconds` |
+| `TypedXamlNativeMappingTimeoutSeconds` | `TypedXamlMappingTimeoutSeconds` |
+| `TypedXamlNativeReuseCompilerProcess` | `TypedXamlReuseCompilerProcess` |
+| `TypedXamlNativeSkipPeerAssemblies` | `TypedXamlSkipGenerators` |
+| `TypedXamlNativeReadyToRun` | `TypedXamlReadyToRun` |
 
-- Give views with code-behind an explicit `x:Class` before removing
-  `TypedXamlInferClassFromPath`.
-- Review classless dictionaries when `TypedXamlAutoMergeClasslessResources`
-  is enabled. Add the merges the application needs in `MergedDictionaries`.
-  A listed dictionary may already be loaded by the application.
-- For a child control using `x:TypeArguments`, declare a
-  [concrete C# subclass](WpfCompatibility.md#generic-controls). WPF accepts
-  type arguments on a generic root with `x:Class`.
+The previous spellings still work. Replace the name in the project or shared
+props file and keep its value. If both names supply different values, the
+build reports [TX0302](Diagnostics.md#tx0302). Remove the old setting.
+[Process reuse](NativeDevelopment.md#optional-compiler-process-reuse) remains experimental.
 
-The command reads evaluated project references, `Page` and
-`ApplicationDefinition` items in the default configuration. It skips build
-and restore, so restore first if you rely on package imports. Targets that
-change page membership during the build and resources loaded by code require
-manual review. After [switching to Native](SourceGen.md), rebuild and check
-the affected views and resources in the running app.
+For DataGrid rows, prefer `tx:DataGrid.RowType`. Existing `tx:Grid.RowType`
+and shorthand `tx:RowType` still compile. Specify the type only once, or
+[let the compiler infer it](SimpleXaml.md#infer-a-row-type-from-itemssource).
+If you tried the development-only `tx:Form.IsReadOnly`, rename it to
+`tx:Form.IsTextReadOnly`. This setting controls text editing and leaves
+checkboxes, DataGrid editing and commands alone.
 
-This is a read-only review. Exit code `0` means the scan finished, including
-when it found items to review. The CLI returns `1` for a failed scan, `2` for
-invalid arguments and `130` for cancellation. Use `--sourcegen` separately from
-`--resources` and `--rename-preview`.
+## CLI exit codes
 
-### Switch one project to Native
-
-For a straightforward C# project, preview the edit first. Run the second
-command only when you are ready to change the project.
-
-~~~powershell
-dotnet typed-xaml migrate .\Orders.csproj --sourcegen
-dotnet typed-xaml migrate .\Orders.csproj --sourcegen --apply
-~~~
-
-The preview evaluates both backends for the default, Debug and Release
-configurations without building. The project must use the SDK, target one framework, reference
-`TypedXaml.Wpf` directly and declare one unconditional
-`<TypedXamlBackend>SourceGen</TypedXamlBackend>`. Each configuration must
-select the same nonempty set of class-backed XAML files. Projects with
-custom configurations, conditional backend settings, opted-out pages,
-classless dictionaries or dependencies flagged above need manual review.
-
-`--apply` replaces the literal `SourceGen` with `Native` in the project file.
-It preserves the surrounding text and encoding. The tool checks the edited project in all
-three configurations, then builds Native in the default configuration and
-verifies the target framework and authored XAML file list. Restore and project build tasks can run. A failed
-check rolls back the project edit. The command leaves XAML, code-behind and
-package versions alone.
-
-After a successful switch, build any other configurations you use and test
-the affected views, events and resources in the running app. Use
-`analyze --sourcegen` for solution-wide review.
+`analyze` produces a report. `migrate` and `eject` preview their changes
+until you pass `--apply`. A successful command returns 0, including a report
+with findings. Operational failures return 1, invalid arguments return 2,
+and cancellation returns 130.
 
 ## Migration diagnostics
 
@@ -118,7 +94,7 @@ the tool can convert in place.
 ## Preview XAML references before renaming a ViewModel property
 
 Run the preview in the Native project that declares the property while the old
-name still builds. Use matching 0.9.0 versions of the package and CLI to
+name still builds. Use matching 1.0.0 versions of the package and CLI to
 find both direct properties and references in nested paths and expressions.
 
 ~~~powershell
@@ -157,10 +133,10 @@ runtime lookups can still use a resource listed here.
 
 ## Install the CLI and Visual Studio extension
 
-Install the CLI for TypedXaml.Wpf 0.9.0 from NuGet.org with
-`dotnet tool install --global TypedXaml.Wpf.Tool --version 0.9.0`.
+Install the CLI for TypedXaml.Wpf 1.0.0 from NuGet.org with
+`dotnet tool install --global TypedXaml.Wpf.Tool --version 1.0.0`.
 
-For Visual Studio 17.8 or later, download and open
+For Visual Studio 2026, download and open
 `TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
 
 ### Install the tool from a workflow build
@@ -204,7 +180,7 @@ pwsh ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $run
 
 Pass `-LibraryPackage $archive` to build and run the migrated app and repeat
 the check after ejection. When the consumer SDK lives in a separate .NET
-installation, pass `-ConsumerSdk 8.0.100 -ConsumerDotNetRoot $dotnet8`. The
+installation, pass `-ConsumerSdk 10.0.405 -ConsumerDotNetRoot $dotnet10`. The
 script builds the tool with the repository SDK and uses the selected SDK for
 the consumer checks. To also verify that the tool leaves unproven edits from
 an older Native analyzer unchanged, pass its archive as well.
@@ -305,7 +281,7 @@ and preserve the binding mode.
 
 ### Navigate between XAML and C#
 
-With the 0.9.0 VSIX, open Quick Actions (`Ctrl+.`) on a property to navigate
+With the 1.0.0 VSIX, open Quick Actions (`Ctrl+.`) on a property to navigate
 between XAML and C#.
 
 - In `{tx:Bind Owner.Name}` or `{= Owner.Name + ' ready'}`, choose **Go to
@@ -337,6 +313,45 @@ It supports simple property paths on the ambient model. Visual Studio's XAML
 completion supplies markup extension names and options such as `Debounce`.
 Use `Ctrl+.` for a diagnostic repair.
 
+### Typed XAML editor tools
+
+The 1.0.0 VSIX also offers property names inside `tx:Expression`,
+`tx:Format`, `tx:Visible` and `tx:Not`. In this example, put the caret after
+`Owner.` and press `Ctrl+Space` to see the owner's properties.
+
+~~~xml
+<TextBlock Text="{tx:Format 'Checked out to {Owner.Name}'}" />
+~~~
+
+In these examples, press `Ctrl+Space` where `¦` marks the caret.
+
+| While editing | Suggestions |
+| --- | --- |
+| `Click="{tx:Call Sa¦}"` | Callable methods such as `SaveAsync` on the current view model. |
+| `Click="{tx:Call SearchOnEnterAsync(sender, ¦)}"` | Compatible arguments, including `args` when the event type matches. |
+| `Command="{tx:Call Parent.Re¦()}"` | Parent methods in a supported inline item template. |
+| `tx:Label.For="Ed¦"` | Named UI elements in the same page scope, including a later `Editor`. |
+| `tx:DataGrid.Columns="LabelText, La¦"` | Readable properties such as `LabelCode` on the inferred or declared row type. A column already listed is omitted. |
+
+Hover a bound source property in a path, expression or column list for its
+C# type, declaring type and XML `<summary>` when available. Quick Info waits
+for the owning projects and frameworks to agree. The build still checks
+the complete invocation, including overload selection.
+
+Accepting a suggestion replaces the current token. If the view uses the
+canonical `tx:` prefix without declaring it, the completion can add
+`xmlns:tx="urn:typed-xaml"` on the root in the same undo step. To add just
+the declaration, use `Ctrl+.` on the typed attribute. A project-wide prefix
+or an existing local mapping takes precedence. Other CLR namespaces still
+need an explicit mapping.
+
+Under **Tools → Options → Environment → Fonts and Colors**, select **Text
+Editor** and look for **Typed XAML**. Customize keywords, identifiers,
+strings, numbers and three levels of paired braces independently. They
+inherit the editor theme until you override them. Coloring follows the
+namespace, including aliases. Ordinary WPF bindings, C# files and Viasfora
+settings are unchanged. Other extensions can affect the displayed result.
+
 For open XAML files, the VSIX shows diagnostics from loaded C# targets that
 own the file and have the current editor text. Matching findings share one
 Error List entry. When a finding applies to a subset of targets or some
@@ -360,8 +375,9 @@ directory.
 pwsh ./eng/Test-VisualStudioQuickFix.ps1 -OutputRoot $run
 ~~~
 
-The verification checks the VSIX manifest, the migration through a headless
-Roslyn workspace, and the metadata emitted by the Native design-time target.
+The verification checks the VSIX manifest, the editor queries and edits in a
+headless Roslyn workspace, and the Native design-time metadata. Check popup
+rendering, undo behavior for completion imports and color overrides in the IDE.
 
 ## Eject a Native project
 

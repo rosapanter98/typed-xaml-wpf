@@ -60,6 +60,54 @@ public sealed class NativeDefaultBindModeTests
             diagnostic.Message.Contains("public, non-init setter", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(" PropertyChanged ", "", UpdateSourceTrigger.PropertyChanged)]
+    [InlineData("LostFocus", ", Mode=TwoWay", UpdateSourceTrigger.LostFocus)]
+    [InlineData("Explicit", "", UpdateSourceTrigger.Explicit)]
+    [InlineData("Default", "", UpdateSourceTrigger.Default)]
+    [InlineData("PropertyChanged", ", UpdateSourceTrigger=Default", UpdateSourceTrigger.Default)]
+    [InlineData("PropertyChanged", ", UpdateSourceTrigger=LostFocus", UpdateSourceTrigger.LostFocus)]
+    [InlineData("Explicit", ", Debounce=150", UpdateSourceTrigger.PropertyChanged)]
+    [InlineData("Explicit", ", Mode=OneWay", UpdateSourceTrigger.Default)]
+    [InlineData("Explicit", ", Mode=OneTime", UpdateSourceTrigger.Default)]
+    public void Resolves_the_view_trigger_on_the_generated_WPF_binding(
+        string trigger, string options, UpdateSourceTrigger expected)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""<TextBox Text="{wx:Bind Editable{{options}}}" />""",
+            dataType: "local:EditableModel", extraSource: Model,
+            declarations: $$"""xmlns:tx="urn:typed-xaml" tx:Scope.DefaultUpdateSourceTrigger="{{trigger}}" """);
+
+        var binding = ReadBinding(fixture);
+        Assert.Equal(expected, binding.UpdateSourceTrigger);
+        Assert.Null(XDocument.Parse(fixture.Result.PreparedXaml).Root!
+            .Attribute(XName.Get("Scope.DefaultUpdateSourceTrigger", "urn:typed-xaml")));
+    }
+
+    [Fact]
+    public void View_defaults_work_together_without_changing_stock_WPF()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBox Text="{wx:Bind Editable}" />
+              <TextBox Text="{Binding Editable}" />
+            </StackPanel>
+            """, dataType: "local:EditableModel", extraSource: Model,
+            declarations: """wx:Scope.DefaultBindMode="TwoWay" wx:Scope.DefaultUpdateSourceTrigger="PropertyChanged" """);
+
+        var binding = ReadBinding(fixture);
+        Assert.Equal(BindingMode.TwoWay, binding.Mode);
+        Assert.Equal(UpdateSourceTrigger.PropertyChanged, binding.UpdateSourceTrigger);
+        Assert.Contains("{Binding Editable}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("wx:Scope.DefaultUpdateSourceTrigger='propertychanged'", "<TextBox />")]
+    [InlineData("", "<TextBox wx:Scope.DefaultUpdateSourceTrigger='PropertyChanged' />")]
+    public void Rejects_invalid_or_nested_update_defaults(string declarations, string body)
+    {
+        NativeTestSchema.Prepare(body, declarations: declarations).AssertFailure("TX0218");
+    }
+
     [Fact]
     public void Leaves_stock_WPF_bindings_unchanged()
     {

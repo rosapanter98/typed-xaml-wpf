@@ -87,84 +87,6 @@ function Assert-Findings([string]$Report, [int]$Projects) {
     }
 }
 
-function Test-SourceGenSwitch([string]$LibraryVersion) {
-    $folder = New-Item -ItemType Directory -Path (Join-Path $workspace 'Switch')
-    $project = Join-Path $folder.FullName 'Switch.csproj'
-    $page = Join-Path $folder.FullName 'Editor.xaml'
-    $original = @'
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net8.0-windows</TargetFramework>
-    <UseWPF>true</UseWPF>
-    <!-- Preserve this SourceGen project comment -->
-    <TypedXamlBackend>SourceGen</TypedXamlBackend>
-  </PropertyGroup>
-  <ItemGroup>
-    <PackageReference Include="TypedXaml.Wpf" Version="LIBRARY_VERSION" PrivateAssets="all" />
-  </ItemGroup>
-</Project>
-'@
-    $original = $original.Replace('LIBRARY_VERSION', $LibraryVersion).Replace("`r`n", "`n").Replace("`n", "`r`n")
-    $view = @'
-<UserControl x:Class="Example.Editor"
-             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <TextBlock Text="Ready" />
-</UserControl>
-'@
-    $encoding = [Text.UTF8Encoding]::new($true)
-    [IO.File]::WriteAllText($project, $original, $encoding)
-    [IO.File]::WriteAllText($page, $view)
-    $arguments = @('typed-xaml','migrate',$project,'--sourcegen','--scratch',$scratch)
-    $before = Read-SourceSnapshot
-    $preview = Run-DotNet 'preview-sourcegen-switch' $arguments
-    if ($preview -notmatch 'TypedXamlBackend.*SourceGen.*Native' -or (Read-SourceSnapshot) -cne $before) {
-        throw "SourceGen preview was inaccurate or changed the project. $preview"
-    }
-
-    foreach ($case in @(
-        @{ Name = 'child'; Xaml = $view.Replace('<TextBlock ', '<TextBlock x:TypeArguments="Label" '); Reason = 'x:TypeArguments' }
-        @{ Name = 'classless'; Xaml = '<ResourceDictionary />'; Reason = 'class-backed' }
-        @{ Name = 'inference'; Setting = '<TypedXamlInferClassFromPath>true</TypedXamlInferClassFromPath>'; Reason = 'TypedXamlInferClassFromPath' }
-        @{ Name = 'merge'; Setting = '<TypedXamlAutoMergeClasslessResources>true</TypedXamlAutoMergeClasslessResources>'; Reason = 'TypedXamlAutoMergeClasslessResources' }
-        @{ Name = 'release'; Setting = '<TypedXamlAutoMergeClasslessResources Condition="''$(Configuration)'' == ''Release''">true</TypedXamlAutoMergeClasslessResources>'; Reason = 'TypedXamlAutoMergeClasslessResources' }
-        @{ Name = 'duplicate'; Setting = '<TypedXamlBackend>SourceGen</TypedXamlBackend>'; Reason = 'one unconditional' }
-        @{ Name = 'conditional'; Xml = $original.Replace('<PropertyGroup>', '<PropertyGroup Condition="true">'); Reason = 'one unconditional' }
-        @{ Name = 'native-release'; Xml = $original.Replace('</ItemGroup>', '<Page Remove="Editor.xaml" Condition="''$(Configuration)'' == ''Release'' and ''$(TypedXamlBackend)'' == ''Native''" /></ItemGroup>'); Reason = 'same XAML inputs' }
-        @{ Name = 'empty'; Xml = $original.Replace('</ItemGroup>', '<Page Remove="Editor.xaml" /></ItemGroup>'); Reason = 'Automatic switching' }
-        @{ Name = 'missing'; Xml = $original.Replace('</ItemGroup>', '<Page Include="Missing.xaml" /></ItemGroup>'); Reason = 'Missing.xaml' }
-    )) {
-        $content = $case.Xml ?? $original.Replace('</PropertyGroup>', [string]$case.Setting + '</PropertyGroup>')
-        [IO.File]::WriteAllText($project, $content, $encoding)
-        [IO.File]::WriteAllText($page, ($case.Xaml ?? $view))
-        $before = Read-SourceSnapshot
-        if ($case.Name -eq 'native-release') {
-            $null = Run-DotNet 'reject-native-release-preview' $arguments 1
-        }
-        $message = Run-DotNet "reject-sourcegen-$($case.Name)" ($arguments + '--apply') 1
-        if ($message -notmatch $case.Reason -or (Read-SourceSnapshot) -cne $before) {
-            throw "Unsafe switch for $($case.Name). $message"
-        }
-    }
-    [IO.File]::WriteAllText($project, $original, $encoding)
-    $broken = Join-Path $folder.FullName 'Broken.cs'
-    [IO.File]::WriteAllText($broken, '#error Native verification must fail')
-    $hash = (Get-FileHash -LiteralPath $project).Hash
-    $failure = Run-DotNet 'rollback-sourcegen-switch' ($arguments + '--apply') 1
-    if ($failure -notmatch 'Native verification must fail' -or (Get-FileHash -LiteralPath $project).Hash -cne $hash) {
-        throw "Failed Native build did not restore the original project. $failure"
-    }
-    Remove-Item -LiteralPath $broken
-    $result = Run-DotNet 'apply-sourcegen-switch' ($arguments + '--apply')
-    $expected = $original.Replace('>SourceGen<', '>Native<')
-    $bytes = [IO.File]::ReadAllBytes($project)
-    if ($result -notmatch 'Switched to Native' -or [IO.File]::ReadAllText($project) -cne $expected -or
-        ($bytes[0..2] -join ',') -cne '239,187,191' -or [IO.File]::ReadAllText($page) -cne $view -or
-        (Get-ChildItem -LiteralPath $folder.FullName -Force -Filter '.typed-xaml-*')) {
-        throw "Backend switch changed more than the literal SourceGen value. $result"
-    }
-}
-
 function Test-NativeMigrationOwners([string]$LibraryVersion) {
     $nativeOwner = Join-Path $workspace 'MigrationOwners/Native'
     $stockOwner = Join-Path $workspace 'MigrationOwners/Stock'
@@ -274,7 +196,7 @@ try {
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
     $toolPackage = [IO.Compression.ZipFile]::OpenRead($archive)
     try {
-        $required = @('TypedXaml.Wpf.Tool.nuspec', 'LICENSE', 'notices/XamlToCSharpGenerator/LICENSE',
+        $required = @('TypedXaml.Wpf.Tool.nuspec', 'README.md', 'package-icon.png', 'LICENSE', 'notices/XamlToCSharpGenerator/LICENSE',
             'notices/dotnet-wpf-LICENSE.txt')
         foreach ($dependency in @('System.Text.Json', 'System.Text.Encodings.Web', 'Microsoft.Bcl.AsyncInterfaces')) {
             $required += "notices/$dependency/LICENSE.TXT", "notices/$dependency/THIRD-PARTY-NOTICES.TXT"
@@ -286,8 +208,9 @@ try {
         try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
         $metadata = $manifest.package.metadata
         if ($metadata.id -cne 'TypedXaml.Wpf.Tool' -or $metadata.version -cne $PackageVersion -or
+            $metadata.readme -cne 'README.md' -or $metadata.icon -cne 'package-icon.png' -or
             $metadata.license.InnerText -cne 'MIT' -or $metadata.packageTypes.packageType.name -cne 'DotnetTool') {
-            throw 'The CLI archive did not have the expected ID, version, license, and tool package type.'
+            throw 'The CLI archive did not have the expected ID, version, readme, icon, license, and tool package type.'
         }
     } finally { $toolPackage.Dispose() }
     $escapedFeed = [Security.SecurityElement]::Escape($feed)
@@ -405,42 +328,6 @@ try {
     'namespace WpfMigrationSmoke; public static class InventoryKeys { public static string Runtime => "InventoryCandidate"; }' |
         Set-Content -LiteralPath (Join-Path $companion 'InventoryKeys.cs')
 
-    # Exercise the CLI before restore. Only one evaluated framework uses SourceGen.
-    $legacy = New-Item -ItemType Directory -Path (Join-Path $workspace 'SourceGen')
-    $sourceGenProject = Join-Path $legacy.FullName 'Legacy.csproj'
-    @'
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFrameworks>net8.0-windows;net8.0-windows8.0</TargetFrameworks>
-    <UseWPF>true</UseWPF>
-    <TypedXamlBackend>Native</TypedXamlBackend>
-    <TypedXamlBackend Condition="'$(TargetFramework)' == 'net8.0-windows'">SourceGen</TypedXamlBackend>
-    <TypedXamlInferClassFromPath>true</TypedXamlInferClassFromPath>
-    <TypedXamlAutoMergeClasslessResources>true</TypedXamlAutoMergeClasslessResources>
-    <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
-  </PropertyGroup>
-  <ItemGroup>
-    <PackageReference Include="TypedXaml.Wpf" Version="0.7.0" />
-    <ProjectReference Include="../Primary/WpfMigrationSmoke.csproj" />
-    <Page Update="Generic.xaml" TypedXamlCompile="true" />
-  </ItemGroup>
-  <Target Name="NoBuild" BeforeTargets="Build;Restore">
-    <Error Text="SourceGen inspection must only evaluate this project." />
-  </Target>
-</Project>
-'@ | Set-Content -LiteralPath $sourceGenProject
-    @'
-<Window x:Class="Legacy.Window" x:TypeArguments="TextBlock" xmlns:g="http://schemas.microsoft.com/winfx/2006/xaml">
-  <StackPanel>
-    <local:Panel g:TypeArguments="Label" />
-    <local:Panel xmlns:g="urn:other" g:TypeArguments="Label" />
-  </StackPanel>
-</Window>
-'@ | Set-Content -LiteralPath (Join-Path $legacy.FullName 'Generic.xaml')
-    '<ResourceDictionary />' | Set-Content -LiteralPath (Join-Path $legacy.FullName 'Colors.xaml')
-    '<Window x:Class="Legacy.Stock"><local:Panel x:TypeArguments="Label" /></Window>' |
-        Set-Content -LiteralPath (Join-Path $legacy.FullName 'Stock.xaml')
-
     $primaryXaml = Join-Path $primary 'Editor.xaml'
     $companionXaml = Join-Path $companion 'Editor.xaml'
     # Exercise UTF-8 BOM preservation in addition to the original BOM-free fixture.
@@ -468,30 +355,13 @@ try {
         if ($ConsumerSdk -and $sdk -cne $ConsumerSdk) {
             throw "Expected consumer SDK $ConsumerSdk, found $sdk."
         }
-        $dependencies = Run-DotNet 'analyze-sourcegen' @('typed-xaml','analyze',$sourceGenProject,'--sourcegen')
-        if ($dependencies -notmatch 'Legacy\.csproj \[net8\.0-windows\].*TypedXamlBackend=SourceGen' -or
-            $dependencies -notmatch 'TypedXamlInferClassFromPath.*x:Class' -or
-            $dependencies -notmatch 'TypedXamlAutoMergeClasslessResources' -or
-            $dependencies -notmatch 'Colors\.xaml\(1,\d+\).*automatic merging' -or
-            $dependencies -notmatch 'Generic\.xaml\(3,\d+\).*x:TypeArguments.*subclass' -or
-            [regex]::Matches($dependencies,'x:TypeArguments').Count -ne 1 -or
-            $dependencies -match 'Stock\.xaml|WpfMigrationSmoke\.csproj|net8\.0-windows8\.0') {
-            throw "The SourceGen review missed a dependency or flagged stock markup. $dependencies"
+        # A retired switch must never fall through to ordinary binding conversion.
+        $usage = Run-DotNet 'reject-sourcegen-analysis' @('typed-xaml','analyze',$primaryProject,'--sourcegen') 2
+        $null = Run-DotNet 'reject-sourcegen-switch' @('typed-xaml','migrate',$primaryProject,'--sourcegen','--apply') 2
+        if ($usage -match '--sourcegen' -or (Read-SourceSnapshot) -cne $before) {
+            throw 'The tool still advertises the retired switch or modified the project after rejecting it.'
         }
-        $stockReport = Run-DotNet 'analyze-sourcegen-stock' @('typed-xaml','analyze',$solution,'--sourcegen')
-        if ($stockReport -notmatch 'No C# WPF projects selecting SourceGen') { throw $stockReport }
-        $null = Run-DotNet 'reject-apply-sourcegen' @('typed-xaml','analyze',$sourceGenProject,'--sourcegen','--apply') 2
-        $null = Run-DotNet 'reject-sourcegen-solution' @('typed-xaml','migrate',$solution,'--sourcegen','--apply') 2
-        $null = Run-DotNet 'reject-sourcegen-multitarget' @('typed-xaml','migrate',$sourceGenProject,'--sourcegen','--apply') 1
-        $null = Run-DotNet 'reject-mixed-sourcegen' @('typed-xaml','analyze',$sourceGenProject,'--resources','--sourcegen') 2
-        if ((Read-SourceSnapshot) -cne $before) { throw 'The SourceGen report changed the solution.' }
-        $invalidProject = Join-Path $legacy.FullName 'Invalid.csproj'
-        try {
-            (Get-Content -LiteralPath $sourceGenProject -Raw).Replace('<TypedXamlDefaultCompile>false', '<TypedXamlDefaultCompile>auto') |
-                Set-Content -LiteralPath $invalidProject
-            $errorText = Run-DotNet 'reject-sourcegen-auto' @('typed-xaml','analyze',$invalidProject,'--sourcegen') 1
-            if ($errorText -notmatch 'TypedXamlDefaultCompile') { throw "Expected a SourceGen selection error. $errorText" }
-        } finally { Remove-Item -LiteralPath $invalidProject -ErrorAction SilentlyContinue }
+
         $report = Run-DotNet 'analyze-project' @('typed-xaml','analyze',$primaryProject,'--scratch',$scratch)
         Assert-Findings $report 1
         $report = Run-DotNet 'analyze-solution' @('typed-xaml','analyze',$solution,'--scratch',$scratch)
@@ -975,7 +845,6 @@ internal static class Program
             if ($nativeRepeat -notmatch 'Converted 0 binding\(s\) in 0 XAML file\(s\)' -or (Read-SourceSnapshot) -cne $beforeEjection) {
                 throw "Repeating Native migration changed the source snapshot. $nativeRepeat"
             }
-            Test-SourceGenSwitch $libraryVersion
             Test-NativeMigrationOwners $libraryVersion
             $link = '<Page Include="../Primary/Editor.xaml" Link="Editor.xaml" />'
             $releaseLink = '<Page Include="../Primary/Editor.xaml" Link="Editor.xaml" Condition="''$(Configuration)'' == ''Release''" />'

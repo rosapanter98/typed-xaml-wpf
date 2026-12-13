@@ -16,6 +16,9 @@ internal enum WpfBindingOptionKind
 // One contract for semantic validation and both direct/template binding emission.
 internal static class WpfBindingOptions
 {
+    internal static bool IsUpdateSourceTrigger(string value) =>
+        value is "Default" or "PropertyChanged" or "LostFocus" or "Explicit";
+
     internal static WpfBindingOptionKind GetKind(string name) => name switch
     {
         "Path" => WpfBindingOptionKind.Path,

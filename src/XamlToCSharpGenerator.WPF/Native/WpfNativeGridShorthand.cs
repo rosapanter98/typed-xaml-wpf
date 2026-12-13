@@ -21,6 +21,8 @@ internal sealed class WpfNativeGridShorthand
     private static readonly string[] PlacementProperties = ["Row", "Column", "RowSpan", "ColumnSpan"];
     private readonly List<(XAttribute Attribute, XElement Property)> definitions = new();
     private readonly List<(XAttribute Attribute, int[] Indices)> placements = new();
+    private readonly List<(XAttribute Attribute, bool Rows, double Gap)> spacing = new();
+    private readonly ImmutableHashSet<string> ignoredNamespaces;
     private readonly BindingContext context;
     private readonly INamedTypeSymbol? gridType;
 
@@ -28,16 +30,42 @@ internal sealed class WpfNativeGridShorthand
         CancellationToken cancellationToken)
     {
         this.context = context;
+        this.ignoredNamespaces = ignoredNamespaces;
         WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "Grid", context.Compilation, out gridType);
-        foreach (var attribute in root.DescendantsAndSelf().Attributes())
+        foreach (var element in root.DescendantsAndSelf())
         {
-            if (!IsPlacement(attribute) && (attribute.Parent!.Name.LocalName != "Grid" ||
-                attribute.Name.Namespace != XNamespace.None ||
-                attribute.Name.LocalName is not ("RowDefinitions" or "ColumnDefinitions"))) continue;
-            cancellationToken.ThrowIfCancellationRequested();
-            if (WpfNativeTypeScopeEnricher.IsInIgnoredElement(attribute, ignoredNamespaces)) continue;
-            if (IsPlacement(attribute)) QueuePlacement(attribute);
-            else if (IsGrid(attribute.Parent)) QueueDefinitions(attribute);
+            if (IsDeclaration(element.Name.NamespaceName, element.Name.LocalName) &&
+                !element.AncestorsAndSelf().Any(node => ignoredNamespaces.Contains(node.Name.NamespaceName)))
+                Report(element, "Use tx:" + element.Name.LocalName + " as a Grid layout attribute.");
+
+            foreach (var attribute in element.Attributes())
+            {
+                var property = GetProperty(attribute.Name.NamespaceName, attribute.Name.LocalName);
+                if (property is null || WpfNativeTypeScopeEnricher.IsInIgnoredElement(attribute, ignoredNamespaces)) continue;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (property != "Cell" && !IsGrid(element))
+                {
+                    if (attribute.Name.Namespace != XNamespace.None)
+                        Report(attribute, "tx:" + attribute.Name.LocalName + " requires a WPF Grid.");
+                    continue;
+                }
+                if (element.Attributes().TakeWhile(other => other != attribute)
+                    .Any(other => GetProperty(other.Name.NamespaceName, other.Name.LocalName) == property))
+                {
+                    Report(attribute, "Specify Grid." + property + " only once.");
+                    continue;
+                }
+
+                if (property == "Cell") QueuePlacement(attribute);
+                else if (property is "RowSpacing" or "ColumnSpacing")
+                {
+                    if (WpfLayoutLength.TryParse(attribute.Value, out var gap) && gap >= 0)
+                        spacing.Add((attribute, property == "RowSpacing", gap));
+                    else
+                        Report(attribute, "tx:Grid." + property + " requires a finite nonnegative length.");
+                }
+                else QueueDefinitions(attribute, property);
+            }
         }
     }
 
@@ -60,12 +88,89 @@ internal sealed class WpfNativeGridShorthand
                     indices[index].ToString(CultureInfo.InvariantCulture)));
             attribute.Remove();
         }
+
+        foreach (var (attribute, rows, gap) in spacing)
+        {
+            if (gap > 0) ApplySpacing(attribute, rows, gap);
+            attribute.Remove();
+        }
     }
 
-    private void QueueDefinitions(XAttribute attribute)
+    // Use fixed tracks so WPF still measures Auto, star, spanning children and
+    // arbitrary margins itself. At this point compact and stock syntax agree.
+    private void ApplySpacing(XAttribute directive, bool rows, double gap)
+    {
+        var grid = directive.Parent!;
+        var axis = rows ? "Row" : "Column";
+        var definitionsElement = grid.Elements().FirstOrDefault(child => IsGridProperty(child.Name, axis + "Definitions"));
+        if (definitionsElement is null) return;
+
+        var tracks = definitionsElement.Elements().Where(child => !Ignored(child)).ToArray();
+        if (tracks.Length < 2) return;
+        var length = gap.ToString("R", CultureInfo.InvariantCulture);
+        foreach (var track in tracks.Skip(1))
+            track.AddBeforeSelf(new XElement(Wpf + (axis + "Definition"), new XAttribute(rows ? "Height" : "Width", length)));
+
+        foreach (var child in grid.Elements())
+        {
+            if (Ignored(child)) continue;
+            if (IsGridProperty(child.Name, "Children"))
+            {
+                foreach (var item in child.Elements().Where(item => !Ignored(item)))
+                    Remap(item);
+            }
+            else if (!child.Name.LocalName.Contains(".")) Remap(child);
+        }
+
+        bool Ignored(XElement element) => ignoredNamespaces.Contains(element.Name.NamespaceName) ||
+            element.Name.NamespaceName is WpfXmlNamespaces.BlendDesign or WpfXmlNamespaces.Xaml;
+
+        void Remap(XElement item)
+        {
+            // GridSplitter chooses adjacent *physical* definitions at runtime.
+            // With Auto the direction can depend on the actual arranged size.
+            if (item.Name.LocalName == "GridSplitter" && IsGridNamespace(item.Name.Namespace) &&
+                (string?)item.Attribute("ResizeDirection") != (rows ? "Columns" : "Rows"))
+            {
+                Report(directive, "A GridSplitter could resize the generated " + axis +
+                    " gap. Use explicit spacer definitions or set ResizeDirection to the unspaced axis.");
+                return;
+            }
+            foreach (var attribute in item.Attributes())
+            {
+                if (TryMap(attribute, attribute.Name, attribute.Value, out var mapped))
+                    attribute.Value = mapped;
+            }
+            foreach (var property in item.Elements())
+            {
+                if (property.Name.LocalName.StartsWith("Grid.", StringComparison.Ordinal) &&
+                    TryMap(property, property.Name, property.HasElements ? "" : property.Value, out var mapped))
+                    property.Value = mapped;
+            }
+        }
+
+        bool TryMap(XObject source, XName name, string value, out string mapped)
+        {
+            mapped = "";
+            var span = IsGridProperty(name, axis + "Span");
+            if (!span && !IsGridProperty(name, axis)) return false;
+            if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var index) ||
+                index < (span ? 1 : 0))
+            {
+                Report(source, "tx:Grid." + axis + "Spacing requires literal " + name.LocalName +
+                    " values. Use explicit spacer definitions for dynamic placement.");
+                return false;
+            }
+            // WPF clamps oversized positions and spans to the available tracks.
+            mapped = (2 * Math.Min(index, span ? tracks.Length : tracks.Length - 1) - (span ? 1 : 0))
+                .ToString(CultureInfo.InvariantCulture);
+            return true;
+        }
+    }
+
+    private void QueueDefinitions(XAttribute attribute, string property)
     {
         var element = attribute.Parent!;
-        var property = attribute.Name.LocalName;
         if (element.Elements().Any(child => IsGridProperty(child.Name, property)) ||
             element.Attributes().Any(other => IsGridProperty(other.Name, property)))
         {
@@ -109,18 +214,19 @@ internal sealed class WpfNativeGridShorthand
     {
         var element = attribute.Parent!;
         var parent = element.Parent;
+        var name = "tx:" + attribute.Name.LocalName;
         if (element.Name.LocalName.Contains(".") || element.Name.NamespaceName is WpfXmlNamespaces.Xaml or
             "http://schemas.microsoft.com/winfx/2009/xaml" ||
             !(IsGrid(parent) || parent is not null && IsGridProperty(parent.Name, "Children") && IsGrid(parent.Parent)))
         {
-            Report(attribute, "tx:Grid placement is supported on object children of a WPF Grid.");
+            Report(attribute, name + " placement is supported on object children of a WPF Grid.");
             return;
         }
 
         var tokens = attribute.Value.Split(',');
         if (tokens.Length is not (2 or 4))
         {
-            Report(attribute, "tx:Grid requires row,column or row,column,rowSpan,columnSpan.");
+            Report(attribute, name + " requires row,column or row,column,rowSpan,columnSpan.");
             return;
         }
 
@@ -130,7 +236,7 @@ internal sealed class WpfNativeGridShorthand
             if (!int.TryParse(tokens[index].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out values[index]) ||
                 index >= 2 && values[index] < 1)
             {
-                Report(attribute, "tx:Grid requires nonnegative row and column indices and positive spans.");
+                Report(attribute, name + " requires nonnegative row and column indices and positive spans.");
                 return;
             }
 
@@ -138,7 +244,7 @@ internal sealed class WpfNativeGridShorthand
             if (element.Attributes().Any(other => IsGridProperty(other.Name, property)) ||
                 element.Elements().Any(child => IsGridProperty(child.Name, property)))
             {
-                Report(attribute, "tx:Grid and Grid." + property + " assign the same property. Specify it only once.");
+                Report(attribute, name + " and Grid." + property + " assign the same property. Specify it only once.");
                 return;
             }
         }
@@ -155,12 +261,22 @@ internal sealed class WpfNativeGridShorthand
         xmlNamespace == Wpf || gridType is not null && SymbolEqualityComparer.Default.Equals(gridType,
             TypeResolver.ResolveTypeSymbol(xmlNamespace.NamespaceName, "Grid", ImmutableArray<string>.Empty, context));
 
-    private static bool IsPlacement(XAttribute attribute) =>
-        attribute.Name.LocalName == "Grid" && WpfXmlNamespaces.IsTypedXaml(attribute.Name.NamespaceName);
+    internal static bool IsDeclaration(string xmlNamespace, string name) =>
+        WpfXmlNamespaces.IsTypedXaml(xmlNamespace) && GetProperty(xmlNamespace, name) is not null;
 
-    private void Report(XAttribute attribute, string message)
+    private static string? GetProperty(string xmlNamespace, string name) => (xmlNamespace, name) switch
     {
-        var line = (IXmlLineInfo)attribute;
+        ("", "RowDefinitions") or (WpfXmlNamespaces.TypedXaml, "Grid.Rows") => "RowDefinitions",
+        ("", "ColumnDefinitions") or (WpfXmlNamespaces.TypedXaml, "Grid.Columns") => "ColumnDefinitions",
+        (WpfXmlNamespaces.TypedXaml, "Grid" or "Grid.Cell") => "Cell",
+        (WpfXmlNamespaces.TypedXaml, "Grid.RowSpacing") => "RowSpacing",
+        (WpfXmlNamespaces.TypedXaml, "Grid.ColumnSpacing") => "ColumnSpacing",
+        _ => null
+    };
+
+    private void Report(XObject declaration, string message)
+    {
+        var line = (IXmlLineInfo)declaration;
         context.Diagnostics.Add(new DiagnosticInfo("TX0218", message, context.Document.FilePath,
             line.HasLineInfo() ? line.LineNumber : 1, line.HasLineInfo() ? line.LinePosition : 1, true));
     }

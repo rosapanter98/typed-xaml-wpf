@@ -27,12 +27,11 @@ internal static class CodeGenUtilities
 
     internal static string QualifyType(string? typeName)
     {
-        if (string.IsNullOrWhiteSpace(typeName))
+        var trimmed = typeName?.Trim();
+        if (trimmed is null or "")
         {
             return "object";
         }
-
-        var trimmed = typeName.Trim();
 
         // Handle nullable type suffix (e.g. "string?", "object?", "System.Uri?").
         // Must be done before the switch so that "string?" is not treated as an unknown
@@ -123,7 +122,7 @@ internal static class CodeGenUtilities
             return false;
         }
 
-        string? memberToken = null;
+        var memberToken = string.Empty;
         if (markupInfo.NamedArguments.TryGetValue("Member", out var namedMember) ||
             markupInfo.NamedArguments.TryGetValue("MemberName", out namedMember))
         {
@@ -393,7 +392,7 @@ internal static class CodeGenUtilities
 
     internal static string ConvertLiteralExpression(string valueExpression, string? clrPropertyTypeName, string? scopeExpression = null, string? ambientResourceScopeExpression = null, bool interpretMarkup = true)
     {
-        if (string.IsNullOrWhiteSpace(clrPropertyTypeName))
+        if (clrPropertyTypeName is null)
         {
             return valueExpression;
         }
@@ -418,7 +417,7 @@ internal static class CodeGenUtilities
         if (interpretMarkup && MarkupParser.TryParseMarkupExtension(literalValue, out var typeMarkupInfo) &&
             XamlMarkupExtensionNameSemantics.Classify(typeMarkupInfo.Name) == XamlMarkupExtensionKind.Type)
         {
-            string? typeToken = null;
+            var typeToken = string.Empty;
             if (typeMarkupInfo.NamedArguments.TryGetValue("Type", out var namedTypeToken) ||
                 typeMarkupInfo.NamedArguments.TryGetValue("TypeName", out namedTypeToken))
             {
@@ -486,9 +485,10 @@ internal static class CodeGenUtilities
         if (interpretMarkup && literalValue.StartsWith("{StaticResource ", StringComparison.Ordinal) &&
             literalValue.EndsWith("}", StringComparison.Ordinal))
         {
-            var resourceScopeExpression = ambientResourceScopeExpression ?? (string.IsNullOrWhiteSpace(scopeExpression)
-                ? "global::System.Windows.Application.Current"
-                : scopeExpression);
+            var resourceScopeExpression = ambientResourceScopeExpression ??
+                (scopeExpression is { } scope && !string.IsNullOrWhiteSpace(scope)
+                    ? scope
+                    : "global::System.Windows.Application.Current");
             var callExpr = BuildStaticResourceExpression(literalValue, resourceScopeExpression, valueExpression);
             return normalizedType == "object" || normalizedType == "System.Object"
                 ? callExpr
@@ -850,7 +850,7 @@ internal static class CodeGenUtilities
 
     internal static string? ResolveRuntimePropertyTypeName(string? ownerTypeName, string propertyName)
     {
-        if (string.IsNullOrWhiteSpace(ownerTypeName) || string.IsNullOrWhiteSpace(propertyName))
+        if (ownerTypeName is null || string.IsNullOrWhiteSpace(propertyName))
         {
             return null;
         }
@@ -898,7 +898,7 @@ internal static class CodeGenUtilities
 
     internal static bool IsBindingBaseTypeName(string? typeName)
     {
-        if (string.IsNullOrWhiteSpace(typeName))
+        if (typeName is null)
         {
             return false;
         }
@@ -912,7 +912,7 @@ internal static class CodeGenUtilities
 
     internal static string? GetCollectionElementTypeName(string? collectionTypeName)
     {
-        if (string.IsNullOrWhiteSpace(collectionTypeName))
+        if (collectionTypeName is null)
         {
             return null;
         }

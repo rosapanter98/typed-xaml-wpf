@@ -48,7 +48,7 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
     private static void Analyze(CompilationAnalysisContext context)
     {
         var provider = context.Options.AnalyzerConfigOptionsProvider;
-        if (!WpfNativeDesignTimeSupport.IsTrue(provider.GlobalOptions, "TypedXamlAnalyzeMigration")) return;
+        if (!WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlAnalyzeMigration")) return;
         var path = "";
         try
         {
@@ -74,7 +74,7 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
             var parser = WpfBindingMigrationService.CreateParser(context.Compilation, options);
             var scanned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var counts = new Dictionary<WpfBindingMigrationKind, int>();
-            var resources = WpfNativeDesignTimeSupport.IsTrue(provider.GlobalOptions, "TypedXamlAnalyzeResources")
+            var resources = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlAnalyzeResources")
                 ? new WpfNativeResourceLookup.ResourceInventory() : null;
 
             provider.GlobalOptions.TryGetValue("build_property.TypedXamlRenamePreviewProperty", out var propertyName);

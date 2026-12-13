@@ -7,7 +7,6 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Security;
-using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -17,9 +16,6 @@ using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.Diagnostics;
-using Microsoft.CodeAnalysis.Text;
-using XamlToCSharpGenerator.Generator.WPF;
 using Xunit;
 
 namespace Wxsg.Native.Tests;
@@ -118,22 +114,20 @@ public sealed class WpfLocalizedExpressionTests
         """;
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    public void Localized_format_observes_culture_and_values_and_rereads_the_resource(bool native, bool compact)
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Localized_format_observes_culture_and_values_and_rereads_the_resource(bool compact)
     {
         var markup = compact ? "{= " + ResourceFormat + "}"
             : "{wx:Expression '" + ResourceFormat + "', FallbackValue=Unavailable}";
         var fixture = Prepare(markup);
         var authored = AttributeLocation(fixture);
         var warningLocation = $"TX0401 Reactive expression at {fixture.Input.FilePath}({authored.LineNumber},{authored.LinePosition}):";
-        var assembly = Build(fixture, native);
+        var assembly = Build(fixture);
         var summary = assembly.GetType("NativePrepareFixture.Resources.Strings", throwOnError: true)!
             .GetProperty("Summary", BindingFlags.Static | BindingFlags.NonPublic)!;
 
-        WithTarget(assembly, native, (target, model) =>
+        WithTarget(assembly, (target, model) =>
         {
             Assert.Equal("2 widgets at 10.25", target.Text);
 
@@ -188,16 +182,14 @@ public sealed class WpfLocalizedExpressionTests
         });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Text_conversion_uses_wpf_fallback_and_recovers(bool native)
+    [Fact]
+    public void Text_conversion_uses_wpf_fallback_and_recovers()
     {
         var fixture = Prepare("{wx:Expression Display, FallbackValue=Unavailable}");
         var authored = AttributeLocation(fixture);
         var warningLocation = $"TX0401 Reactive expression at {fixture.Input.FilePath}({authored.LineNumber},{authored.LinePosition}):";
-        var assembly = Build(fixture, native);
-        WithTarget(assembly, native, (target, model) =>
+        var assembly = Build(fixture);
+        WithTarget(assembly, (target, model) =>
         {
             Assert.Equal("Initial", target.Text);
             var source = PresentationTraceSources.DataBindingSource;
@@ -237,11 +229,9 @@ public sealed class WpfLocalizedExpressionTests
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    public void A_null_format_argument_array_uses_wpf_fallback_and_recovers(bool native, bool withProvider)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_null_format_argument_array_uses_wpf_fallback_and_recovers(bool withProvider)
     {
         var code = withProvider
             ? """string.Format(args: FormatArguments, provider: Culture, format: "Items: {0}/{1:F2}")"""
@@ -249,7 +239,7 @@ public sealed class WpfLocalizedExpressionTests
         var fixture = Prepare("{wx:Expression '" + code + "', FallbackValue=Unavailable}");
         var authored = AttributeLocation(fixture);
         var location = $"TX0401 Reactive expression at {fixture.Input.FilePath}({authored.LineNumber},{authored.LinePosition}):";
-        WithTarget(Build(fixture, native), native, (target, model) =>
+        WithTarget(Build(fixture), (target, model) =>
         {
             Assert.Equal(withProvider ? "Items: 4/5.25" : "Items: 4", target.Text);
             Set(model, "Culture", CultureInfo.GetCultureInfo("de-DE"));
@@ -288,15 +278,13 @@ public sealed class WpfLocalizedExpressionTests
     }
 
     [Theory]
-    [InlineData(true, "FormatArguments")]
-    [InlineData(true, "FormatTemplate")]
-    [InlineData(false, "FormatArguments")]
-    [InlineData(false, "FormatTemplate")]
-    public void A_later_named_format_provider_is_evaluated_before_array_overload_guards(bool native, string nullProperty)
+    [InlineData("FormatArguments")]
+    [InlineData("FormatTemplate")]
+    public void A_later_named_format_provider_is_evaluated_before_array_overload_guards(string nullProperty)
     {
         const string code = "string.Format(args: FormatArguments, format: FormatTemplate, provider: FormatProvider)";
         var fixture = Prepare("{wx:Expression '" + code + "', FallbackValue=Unavailable}");
-        WithTarget(Build(fixture, native), native, (target, model) =>
+        WithTarget(Build(fixture), (target, model) =>
         {
             Assert.Equal("Items: 4", target.Text);
             Set(model, nullProperty, null);
@@ -312,14 +300,12 @@ public sealed class WpfLocalizedExpressionTests
         });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Expanded_format_arguments_accept_null_elements(bool native)
+    [Fact]
+    public void Expanded_format_arguments_accept_null_elements()
     {
         const string code = """string.Format("{0}|{1}|{2}|{3}", null, Count, null, Count)""";
         var fixture = Prepare("{wx:Expression '" + code + "', FallbackValue=Unavailable}");
-        WithTarget(Build(fixture, native), native, (target, model) =>
+        WithTarget(Build(fixture), (target, model) =>
         {
             Assert.Equal("|2||2", target.Text);
             Set(model, "Count", 3);
@@ -328,17 +314,15 @@ public sealed class WpfLocalizedExpressionTests
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
-    public void Ordinary_composite_format_accepts_literals_and_observable_format_properties(bool native, bool literal)
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Ordinary_composite_format_accepts_literals_and_observable_format_properties(bool literal)
     {
         var code = literal
             ? "string.Format(Culture, \"Item {0}/{1:F2}\", Count, Total)"
             : "string.Format(FormatTemplate, Count)";
-        var assembly = Build(Prepare("{wx:Expression '" + code + "'}"), native);
-        WithTarget(assembly, native, (target, model) =>
+        var assembly = Build(Prepare("{wx:Expression '" + code + "'}"));
+        WithTarget(assembly, (target, model) =>
         {
             Assert.Equal(literal ? "Item 2/10.25" : "Items: 2", target.Text);
             Set(model, "FormatTemplate", "[{0}] items");
@@ -348,14 +332,12 @@ public sealed class WpfLocalizedExpressionTests
         });
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Named_format_arguments_keep_the_model_path_when_their_names_are_xaml_prefixes(bool native)
+    [Fact]
+    public void Named_format_arguments_keep_the_model_path_when_their_names_are_xaml_prefixes()
     {
         const string code = "string.Format(provider: Culture, format: Settings.Pattern, arg0: Count, arg1: Total)";
-        var assembly = Build(Prepare("{= " + code + "}", Resources + " " + NamedArgumentAliases), native);
-        WithTarget(assembly, native, (target, model) =>
+        var assembly = Build(Prepare("{= " + code + "}", Resources + " " + NamedArgumentAliases));
+        WithTarget(assembly, (target, model) =>
         {
             Assert.Equal("Named 2/10.25", target.Text);
 
@@ -381,12 +363,6 @@ public sealed class WpfLocalizedExpressionTests
         Assert.Equal(fixture.Input.FilePath, nativeError.FilePath);
         Assert.Equal(authored.LineNumber, nativeError.Line);
         Assert.Equal(authored.LinePosition, nativeError.Column);
-
-        var sourceGenError = Assert.Single(GenerateSourceGen(fixture).Diagnostics, diagnostic =>
-            diagnostic.Id == "TX0201" && diagnostic.Severity == DiagnosticSeverity.Error);
-        var span = sourceGenError.Location.GetLineSpan();
-        Assert.Equal(fixture.Input.FilePath, span.Path);
-        Assert.Equal(new LinePosition(authored.LineNumber - 1, authored.LinePosition - 1), span.StartLinePosition);
     }
 
     private static NativeFixture Prepare(string markup, string declarations = Resources) =>
@@ -401,38 +377,19 @@ public sealed class WpfLocalizedExpressionTests
     private static CSharpParseOptions TraceOptions(NativeFixture fixture) =>
         ((CSharpParseOptions)fixture.Compilation.SyntaxTrees.First().Options).WithPreprocessorSymbols("TRACE");
 
-    private static GeneratorDriverRunResult GenerateSourceGen(NativeFixture fixture)
+    private static Assembly Build(NativeFixture fixture)
     {
-        var run = CSharpGeneratorDriver.Create([new WpfXamlSourceGenerator().AsSourceGenerator()],
-            [new XamlText(fixture.Input.FilePath, fixture.Input.Text)], TraceOptions(fixture), new SourceGenOptions())
-            .RunGenerators(fixture.Compilation, TestContext.Current.CancellationToken).GetRunResult();
-        Assert.All(run.Results, generator => Assert.Null(generator.Exception));
-        return run;
-    }
-
-    private static Assembly Build(NativeFixture fixture, bool native)
-    {
-        CSharpCompilation output;
-        if (native)
-        {
-            Assert.True(fixture.Result.Success, string.Join(Environment.NewLine, fixture.Result.Diagnostics));
-            Assert.Equal(1, fixture.Result.BindingCount);
-            output = fixture.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(
-                fixture.Result.GeneratedSource, TraceOptions(fixture)));
-        }
-        else
-        {
-            var run = GenerateSourceGen(fixture);
-            Assert.DoesNotContain(run.Diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-            output = fixture.Compilation.AddSyntaxTrees(run.GeneratedTrees);
-        }
+        Assert.True(fixture.Result.Success, string.Join(Environment.NewLine, fixture.Result.Diagnostics));
+        Assert.Equal(1, fixture.Result.BindingCount);
+        var output = fixture.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(
+            fixture.Result.GeneratedSource, TraceOptions(fixture)));
         using var image = new MemoryStream();
         var result = output.Emit(image, cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
         return Assembly.Load(image.ToArray());
     }
 
-    private static void WithTarget(Assembly assembly, bool native, Action<TextBlock, object> exercise)
+    private static void WithTarget(Assembly assembly, Action<TextBlock, object> exercise)
     {
         ExceptionDispatchInfo? failure = null;
         var thread = new Thread(() =>
@@ -440,20 +397,10 @@ public sealed class WpfLocalizedExpressionTests
             try
             {
                 var view = assembly.GetType("NativePrepareFixture.View", throwOnError: true)!;
-                TextBlock target;
-                if (native)
-                {
-                    var factory = Assert.Single(view.GetMethods(BindingFlags.Static | BindingFlags.NonPublic), method =>
-                        method.Name.StartsWith("__WXSG_CreateNativeBinding_", StringComparison.Ordinal));
-                    target = new TextBlock();
-                    BindingOperations.SetBinding(target, TextBlock.TextProperty, Assert.IsType<MultiBinding>(factory.Invoke(null, [0])));
-                }
-                else
-                {
-                    var control = Assert.IsAssignableFrom<UserControl>(Activator.CreateInstance(view));
-                    view.GetMethod("InitializeComponent")!.Invoke(control, null);
-                    target = Assert.IsType<TextBlock>(control.FindName("LocalizedText"));
-                }
+                var factory = Assert.Single(view.GetMethods(BindingFlags.Static | BindingFlags.NonPublic), method =>
+                    method.Name.StartsWith("__WXSG_CreateNativeBinding_", StringComparison.Ordinal));
+                var target = new TextBlock();
+                BindingOperations.SetBinding(target, TextBlock.TextProperty, Assert.IsType<MultiBinding>(factory.Invoke(null, [0])));
 
                 var model = Activator.CreateInstance(assembly.GetType(ModelName, throwOnError: true)!)!;
                 try
@@ -506,33 +453,5 @@ public sealed class WpfLocalizedExpressionTests
 
         public override void Write(string? message) { }
         public override void WriteLine(string? message) { }
-    }
-
-    private sealed class XamlText(string path, string text) : AdditionalText
-    {
-        public override string Path => path;
-        public override SourceText GetText(CancellationToken cancellationToken = default) => SourceText.From(text, Encoding.UTF8);
-    }
-
-    private sealed class SourceGenOptions : AnalyzerConfigOptionsProvider
-    {
-        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(new Dictionary<string, string>
-        {
-            ["build_property.TypedXamlEnabled"] = "true",
-            ["build_property.TypedXamlBackend"] = "SourceGen"
-        });
-
-        private AnalyzerConfigOptions FileOptions { get; } = new Options(new Dictionary<string, string>
-        {
-            ["build_metadata.AdditionalFiles.SourceItemGroup"] = "Page"
-        });
-
-        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
-        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => FileOptions;
-    }
-
-    private sealed class Options(IReadOnlyDictionary<string, string> values) : AnalyzerConfigOptions
-    {
-        public override bool TryGetValue(string key, out string value) => values.TryGetValue(key, out value!);
     }
 }

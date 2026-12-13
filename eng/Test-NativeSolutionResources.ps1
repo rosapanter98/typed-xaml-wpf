@@ -81,7 +81,7 @@ function Build-Fixture([string]$Project, [string]$Artifacts, [string]$Step, [str
     $arguments = @('build', $Project, '-c', $Configuration, '--artifacts-path', $Artifacts,
         '--disable-build-servers', "-p:SolutionResourceProbe=$Probe", "-p:WxsgPackageId=$packageId",
         "-p:WxsgPackageVersion=$version", "-p:RestorePackagesPath=$packages", "-p:RestoreConfigFile=$config",
-        "-p:RestoreSources=$feed", '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=',
+        '-p:RestoreFallbackFolders=', '-p:RestoreAdditionalProjectFallbackFolders=',
         '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false', '-p:UseSharedCompilation=false', '--verbosity', 'quiet')
     $arguments += $AdditionalArguments
     & dotnet @arguments *> $log
@@ -289,13 +289,7 @@ try {
     }
     New-Item -ItemType Directory -Path $feed | Out-Null
     Copy-Item -LiteralPath $archive -Destination $feed
-    $escapedFeed = [Security.SecurityElement]::Escape($feed)
-    @"
-<configuration>
-  <packageSources><clear /><add key="candidate" value="$escapedFeed" /></packageSources>
-  <fallbackPackageFolders><clear /></fallbackPackageFolders>
-</configuration>
-"@ | Set-Content -LiteralPath $config
+    Write-WpfConsumerConfig $config $feed $packageId @('Microsoft.NETCore.App.Ref', 'Microsoft.WindowsDesktop.App.Ref', 'Microsoft.AspNetCore.App.Ref')
     $positive = Join-Path $OutputRoot 'positive'
     # A cold build reads the authored resource marker and the implicit project-root configuration.
     $authoredView = Join-Path $fixture 'App/AppView.xaml'

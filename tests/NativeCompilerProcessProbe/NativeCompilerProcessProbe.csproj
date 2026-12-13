@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\src\XamlToCSharpGenerator.Build.Tasks\NativeCompilerLaunch.cs" Link="NativeCompilerLaunch.cs" />
+    <Compile Include="..\..\src\XamlToCSharpGenerator.Build.Tasks\NativeCompilerLaunch.Worker.cs" Link="NativeCompilerLaunch.Worker.cs" />
   </ItemGroup>
 </Project>

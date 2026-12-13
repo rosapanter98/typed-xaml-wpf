@@ -21,6 +21,12 @@ namespace XamlToCSharpGenerator.WPF.Native;
 internal sealed class WpfNativeEventCalls
 {
     internal const string DiagnosticId = "TX0233";
+    internal const string GuardExceptionFilter =
+        "catch (global::System.Exception error) when (error is global::System.NullReferenceException or " +
+        "global::System.IndexOutOfRangeException or global::System.ArgumentOutOfRangeException or " +
+        "global::System.Collections.Generic.KeyNotFoundException or global::System.InvalidCastException or " +
+        "global::System.DivideByZeroException or global::System.OverflowException or global::System.FormatException or " +
+        "global::System.InvalidOperationException)";
     private static readonly MarkupExpressionParser Parser = new();
     private readonly Dictionary<(int Line, int Column), Call> calls = new();
     private readonly HashSet<XamlObjectNode> guardedReceivers = new();
@@ -118,9 +124,13 @@ internal sealed class WpfNativeEventCalls
         return true;
     }
 
-    internal static InvocationExpressionSyntax? ParseInvocation(BindingContext context, string source) =>
-        SyntaxFactory.ParseExpression(source, options: context.Compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions)
+    internal static InvocationExpressionSyntax? ParseInvocation(BindingContext context, string source)
+    {
+        if (context.NativePathQuery?.ProbeMember is { } probe && (source == probe || source == "Parent." + probe))
+            source += "()";
+        return SyntaxFactory.ParseExpression(source, options: context.Compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions)
             as InvocationExpressionSyntax;
+    }
 
     internal static bool TryValidateInvocation(XamlPropertyAssignment assignment, BindingContext context,
         InvocationExpressionSyntax? call, string parameters, bool eventOperands, out string rewritten, out bool awaits,
@@ -139,6 +149,12 @@ internal sealed class WpfNativeEventCalls
         var expressions = ImmutableArray.CreateBuilder<ArgumentSyntax>();
         foreach (var argument in invocation.ArgumentList.Arguments)
         {
+            if (context.NativePathQuery?.ProbeMember is { } marker &&
+                argument.Expression is IdentifierNameSyntax identifier && identifier.Identifier.ValueText == marker)
+            {
+                expressions.Add(argument.WithExpression(SyntaxFactory.ParseExpression("__context." + marker)));
+                continue;
+            }
             var expression = WpfExpressionBinding.RewriteCallExpression(argument.Expression, context, eventOperands, out var argumentError, parentCall);
             if (expression is null)
             {
@@ -152,6 +168,8 @@ internal sealed class WpfNativeEventCalls
         var validationName = eventOperands ? "__WXSG_ValidateEventCall" : "__WXSG_ValidateCommandCall";
         var validation = WpfBindingValidationContext.GetSnapshot(context, validationName, parameters, rewritten, returnType: "void");
         var body = validation.Tree.GetRoot().DescendantNodes().OfType<ArrowExpressionClauseSyntax>().Single().Expression;
+        if (context.NativePathQuery is { ProbeMember: not null } query && body is InvocationExpressionSyntax candidate)
+            CollectCallMembers(validation, candidate, query, eventOperands, parentCall);
         if (FirstError(validation) is { } invocationError)
         {
             Report(context, assignment, invocationError);
@@ -164,6 +182,72 @@ internal sealed class WpfNativeEventCalls
             return false;
         }
         return true;
+    }
+
+    // The editor probe is in the same generated invocation the compiler checks.
+    // Look up symbols in that compilation, including inherited members and the
+    // actual sender, event argument and parent template parameter types.
+    private static void CollectCallMembers(WpfBindingValidationContext.Snapshot proof,
+        InvocationExpressionSyntax call, WpfNativePathQuery query, bool eventOperands, bool parentCall)
+    {
+        var probe = call.DescendantNodes().OfType<IdentifierNameSyntax>()
+            .FirstOrDefault(name => name.Identifier.ValueText == query.ProbeMember);
+        if (probe?.Parent is not MemberAccessExpressionSyntax access || access.Name != probe ||
+            proof.Model.GetTypeInfo(access.Expression).Type is not INamedTypeSymbol receiver)
+            return;
+
+        bool IsCallable(IMethodSymbol method) =>
+            method is { IsStatic: false, MethodKind: MethodKind.Ordinary, CanBeReferencedByName: true } &&
+            method.ContainingType.SpecialType != SpecialType.System_Object &&
+            !method.Parameters.Any(p => p.RefKind is RefKind.Out or RefKind.Ref) &&
+            TryClassifyReturn(method, proof.Compilation, out _);
+
+        void Offer(string name)
+        {
+            if (name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
+                query.Members!.Add(SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name);
+        }
+
+        var symbols = proof.Model.LookupSymbols(probe.SpanStart, receiver);
+        if (access == call.Expression)
+        {
+            foreach (var method in symbols.OfType<IMethodSymbol>().Where(IsCallable))
+                Offer(method.Name);
+            return;
+        }
+
+        var argument = probe.Ancestors().OfType<ArgumentSyntax>().FirstOrDefault(a => a.Parent == call.ArgumentList);
+        if (argument is null) return;
+        var position = call.ArgumentList.Arguments.IndexOf(argument);
+        var parameters = proof.Model.GetMemberGroup(call.Expression).OfType<IMethodSymbol>()
+            .Where(IsCallable)
+            .Select(method => argument.NameColon is { } named
+                ? method.Parameters.FirstOrDefault(p => p.Name == named.Name.Identifier.ValueText)
+                : position < method.Parameters.Length ? method.Parameters[position]
+                : method.Parameters.LastOrDefault() is { IsParams: true } rest ? rest : null)
+            .OfType<IParameterSymbol>().ToArray();
+        if (parameters.Length == 0) return;
+
+        bool Accepts(ITypeSymbol type) => access != argument.Expression ||
+            parameters.Any(p => p.Type.TypeKind == TypeKind.TypeParameter ||
+                proof.Compilation.ClassifyCommonConversion(type, p.Type).IsImplicit ||
+                p is { IsParams: true, Type: IArrayTypeSymbol array } &&
+                    proof.Compilation.ClassifyCommonConversion(type, array.ElementType).IsImplicit);
+
+        foreach (var property in symbols.OfType<IPropertySymbol>())
+            if (property.CanBeReferencedByName && WpfCompiledBinding.IsSupportedPathProperty(property, false) &&
+                Accepts(property.Type))
+                Offer(property.Name);
+
+        if (access.Expression is not IdentifierNameSyntax { Identifier.ValueText: "__context" } ||
+            !eventOperands && !parentCall) return;
+        foreach (var parameter in proof.Model.LookupSymbols(probe.SpanStart).OfType<IParameterSymbol>())
+        {
+            if (!Accepts(parameter.Type)) continue;
+            if (eventOperands && parameter.Name is "__sender" or "__args") Offer(parameter.Name.Substring(2));
+            if (parentCall && parameter.Name == "__context") Offer("Item");
+            if (parentCall && parameter.Name == "__parent") Offer("Parent");
+        }
     }
 
     internal static bool TryValidateGuard(XamlPropertyAssignment assignment, BindingContext context,
@@ -221,39 +305,70 @@ internal sealed class WpfNativeEventCalls
             var pendingField = call.InFlightField;
             if (pendingField is not null)
             {
-                var tableType = "global::System.Runtime.CompilerServices.ConditionalWeakTable<" + call.ReceiverType + ", object>";
+                var tableType = "global::System.Runtime.CompilerServices.ConditionalWeakTable<" + call.ReceiverType +
+                    ", global::System.Runtime.CompilerServices.StrongBox<bool>>";
                 builder.Append("    private static readonly ").Append(tableType).Append(' ').Append(pendingField)
                     .Append(" = new ").Append(tableType).AppendLine("();");
             }
 
-            builder.Append("    private ").Append(call.Awaits ? "async " : "").Append("void ").Append(call.Handler)
+            builder.Append("    private void ").Append(call.Handler)
                 .Append('(').Append(call.SenderType).Append(" __origin, ").Append(call.ArgsType).AppendLine(" __args)");
             builder.AppendLine("    {");
             builder.Append("        if (!(__origin is ").Append(call.ReceiverType)
                 .Append(" __sender) || !(__sender.DataContext is ").Append(call.ModelType).AppendLine(" __context)) return;");
-            if (call.Guard is not null)
-                builder.Append("        if (!__sender.IsEnabled || !(").Append(call.Guard).AppendLine(")) return;");
-            if (pendingField is not null)
-            {
-                // A WPF event and its captured continuation use the receiver's Dispatcher.
-                builder.Append("        if (").Append(pendingField).AppendLine(".TryGetValue(__sender, out _)) return;");
-                builder.Append("        ").Append(pendingField).AppendLine(".Add(__sender, new object());");
-                builder.AppendLine("        try");
-                builder.AppendLine("        {");
-                builder.Append("            await ").Append(call.Invocation).AppendLine(";");
-                builder.AppendLine("        }");
-                builder.AppendLine("        finally");
-                builder.AppendLine("        {");
-                builder.Append("            ").Append(pendingField).AppendLine(".Remove(__sender);");
-                builder.AppendLine("        }");
-            }
+            if (call.Awaits)
+                EmitAsyncInvocation(builder, call);
             else
-                builder.Append("        ").Append(call.Awaits ? "await " : "").Append(call.Invocation).AppendLine(";");
+            {
+                EmitGuard(builder, call, "        ");
+                builder.Append("        ").Append(call.Invocation).AppendLine(";");
+            }
             builder.AppendLine("    }");
         }
         builder.AppendLine("}");
         if (namespaceName.Length != 0) builder.AppendLine("}");
         return builder.ToString();
+    }
+
+    private static void EmitGuard(StringBuilder builder, Call call, string indent)
+    {
+        if (call.Guard is null) return;
+        builder.Append(indent).AppendLine("if (!__sender.IsEnabled) return;");
+        builder.Append(indent).Append("try { if (!(").Append(call.Guard).AppendLine(")) return; }");
+        builder.Append(indent).Append(GuardExceptionFilter).AppendLine(" { return; }");
+    }
+
+    private static void EmitAsyncInvocation(StringBuilder builder, Call call)
+    {
+        // A static local keeps the view out of the state machine, including in Debug builds.
+        // Release the event operands after invoking the model, before suspending the handler.
+        builder.AppendLine("        __Run(__context, __sender, __args);");
+        builder.Append("        static async void __Run(").Append(call.ModelType).Append(" __context, ")
+            .Append(call.ReceiverType).Append(" __sender, ").Append(call.ArgsType).AppendLine(" __args)");
+        builder.AppendLine("        {");
+        var indent = "            ";
+        EmitGuard(builder, call, indent);
+        if (call.InFlightField is { } field)
+        {
+            // The dispatcher serializes entry and completion. Only this token needs to survive the await.
+            builder.Append("            var __busy = ").Append(field).AppendLine(".GetOrCreateValue(__sender);");
+            builder.AppendLine("            if (__busy.Value) return;");
+            builder.AppendLine("            __busy.Value = true;");
+            builder.AppendLine("            try");
+            builder.AppendLine("            {");
+            indent += "    ";
+        }
+        builder.Append(indent).Append("var __pending = ").Append(call.Invocation).AppendLine(";");
+        builder.Append(indent).AppendLine("__context = default;");
+        builder.Append(indent).AppendLine("__sender = default;");
+        builder.Append(indent).AppendLine("__args = default;");
+        builder.Append(indent).AppendLine("await __pending;");
+        if (call.InFlightField is not null)
+        {
+            builder.AppendLine("            }");
+            builder.AppendLine("            finally { __busy.Value = false; }");
+        }
+        builder.AppendLine("        }");
     }
 
     internal static void Report(BindingContext context, XamlPropertyAssignment assignment, string message)

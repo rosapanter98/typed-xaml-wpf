@@ -14,7 +14,6 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(TestNativePresenter)' == 'true'">
     <TypedXamlEnabled>true</TypedXamlEnabled>
-    <TypedXamlBackend>Native</TypedXamlBackend>
     <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
     <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
     <!-- Override the repository's development defaults for this package consumer. -->

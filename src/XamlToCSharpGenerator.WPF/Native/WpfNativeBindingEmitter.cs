@@ -98,6 +98,7 @@ internal static class WpfNativeBindingEmitter
         {
             (ValidationBindingEmitter.HelperName, GenericNameSyntax generic, 5)
                 when generic.TypeArgumentList.Arguments.Count == 1 => (WpfNativeBindingSupport.Validation, generic.TypeArgumentList.ToString()),
+            (FormValidationBindingEmitter.HelperName, IdentifierNameSyntax, 4) => (WpfNativeBindingSupport.FormValidation, string.Empty),
             (AsyncBindingEmitter.HelperName, IdentifierNameSyntax, 6) => (WpfNativeBindingSupport.Async, string.Empty),
             _ => (WpfNativeBindingSupport.None, null)
         };
@@ -221,6 +222,11 @@ internal static class WpfNativeBindingEmitter
         {
             builder.AppendLine();
             ValidationBindingEmitter.EmitHelpers(builder, memberIndent);
+        }
+        if (includeLocalSupport && (support & WpfNativeBindingSupport.FormValidation) != 0)
+        {
+            builder.AppendLine();
+            FormValidationBindingEmitter.EmitHelpers(builder, memberIndent);
         }
         if (includeLocalSupport && (support & WpfNativeBindingSupport.Async) != 0)
         {

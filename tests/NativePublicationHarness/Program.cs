@@ -120,6 +120,26 @@ internal static class Program
             if (current.InputSignature != InputSignature("new"))
                 throw new InvalidDataException("The owned read did not return the latest complete publication.");
 
+            if (!ReferenceEquals(store.ReadCurrentForOwner(request, current), current))
+                throw new InvalidDataException("The verified owner inventory was parsed again.");
+
+            var descriptor = File.ReadAllBytes(current.RecordPath);
+            var modified = File.GetLastWriteTimeUtc(current.RecordPath);
+            try
+            {
+                var corrupted = (byte[])descriptor.Clone();
+                corrupted[0] ^= 1;
+                File.WriteAllBytes(current.RecordPath, corrupted);
+                File.SetLastWriteTimeUtc(current.RecordPath, modified);
+                if (store.ReadCurrentForOwner(request, current)?.InputSignature != InputSignature("old"))
+                    throw new InvalidDataException("The cached inventory masked a corrupt publication descriptor.");
+            }
+            finally
+            {
+                File.WriteAllBytes(current.RecordPath, descriptor);
+                File.SetLastWriteTimeUtc(current.RecordPath, modified);
+            }
+
             var page = ((XmlElement)current.Document.SelectSingleNode("/NativeOutputs/Page")!).GetAttribute("Path");
             var bytes = File.ReadAllBytes(page);
             var timestamp = File.GetLastWriteTimeUtc(page);
@@ -128,13 +148,13 @@ internal static class Program
                 var text = Utf8.GetString(bytes).Replace("Text=\"new\"", "Text=\"bad\"", StringComparison.Ordinal);
                 File.WriteAllText(page, text, Utf8);
                 File.SetLastWriteTimeUtc(page, timestamp);
-                if (store.ReadCurrentForOwner(request)?.InputSignature != InputSignature("old"))
+                if (store.ReadCurrentForOwner(request, current)?.InputSignature != InputSignature("old"))
                     throw new InvalidDataException("The owned read did not fall back from the changed dependency.");
 
                 var unrelated = CreateRequest(original, store, "old");
                 unrelated.DocumentElement!.SetAttribute("ProjectName", "SecondProject");
                 var rejected = false;
-                try { store.ReadCurrentForOwner(unrelated); }
+                try { store.ReadCurrentForOwner(unrelated, current); }
                 catch (InvalidDataException) { rejected = true; }
                 if (!rejected) throw new InvalidDataException("Another project was allowed to read owned storage after a dependency changed.");
             }

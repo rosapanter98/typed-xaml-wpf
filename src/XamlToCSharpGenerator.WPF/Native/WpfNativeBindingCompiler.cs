@@ -100,6 +100,8 @@ public sealed class WpfNativeBindingCompiler
                 includeWritable: (support & WpfNativeBindingSupport.Writable) != 0, shared: true);
         if ((support & WpfNativeBindingSupport.Validation) != 0)
             ValidationBindingEmitter.EmitHelpers(builder, "    ", shared: true);
+        if ((support & WpfNativeBindingSupport.FormValidation) != 0)
+            FormValidationBindingEmitter.EmitHelpers(builder, "    ", shared: true);
         if ((support & WpfNativeBindingSupport.Async) != 0)
             AsyncBindingEmitter.EmitHelpers(builder, "    ", shared: true);
         builder.AppendLine("}");
@@ -256,7 +258,7 @@ public sealed class WpfNativeBindingCompiler
             if (HasErrors(diagnostics)) return Failure(diagnostics);
         }
 
-        var defaultBindMode = ReadDefaultBindMode(capture.Document.Root, capture.IgnoredNamespaces, input, diagnostics, namespaceOnly);
+        var bindingDefaults = ReadBindingDefaults(capture.Document.Root, capture.IgnoredNamespaces, input, diagnostics, namespaceOnly);
         if (HasErrors(diagnostics)) return Failure(diagnostics);
         var declarativeTriggers = new WpfNativeDeclarativeTriggers(capture.Document.Root, capture.IgnoredNamespaces, cancellationToken);
         document = declarativeTriggers.Normalize(document);
@@ -281,7 +283,7 @@ public sealed class WpfNativeBindingCompiler
             nativeTemplateFactoryOwner: factoryOwner, validationSession: validationSession, nativeBindingArguments: nativeBindingArguments,
             nativeStockBindings: nativeStockBindings, nativePathQuery: pathQuery,
             recordMissingBindingMember: includeDiagnosticSpans ? RecordMissingBindingMember : null, sharedDescriptors: sharedDescriptors,
-            recordAttributeValueSpan: RecordAttributeValueSpan, nativeDefaultBindMode: defaultBindMode);
+            recordAttributeValueSpan: RecordAttributeValueSpan, nativeBindingDefaults: bindingDefaults);
         stateMatches.ReportDeclarations(context);
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
         if (!namespaceOnly && document.IsClassBacked && WpfElementSource.IsUsed(document.RootObject, context))
@@ -424,7 +426,7 @@ public sealed class WpfNativeBindingCompiler
                     "Cannot lower the compiled binding to a native WPF binding object.");
                 continue;
             }
-            var target = matches[0];
+            var target = nativeMarkup.BindingTarget(binding, matches[0]);
             if (nativeStockBindings is not null && nativeStockBindings.TryGetValue((binding.Line, binding.Column), out var stockMarkup) &&
                 target.Name.Namespace == XNamespace.None && target.Parent is { } targetElement &&
                 !IsCompiledBindingObject(targetElement.Name) && targetElement.GetDefaultNamespace() == WpfXmlNamespaces.Presentation)
@@ -514,7 +516,9 @@ public sealed class WpfNativeBindingCompiler
         nativeMarkup.ApplyTargetTypeText();
         nativeMarkup.ApplyTypeTargetObjects();
         nativeMarkup.ApplyColumnSortPaths();
+        nativeMarkup.ApplyColumnLists();
         gridShorthand.Apply();
+        if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
         deferredLoad.Apply();
         focus.Apply();
         declarativeTriggers.Apply();
@@ -559,14 +563,18 @@ public sealed class WpfNativeBindingCompiler
         var generated = WpfNativeBindingEmitter.Emit(document, extensionName, factoryName, adapters,
             markupBindings.ToImmutable(), support, includeLocalSupport: sharedDescriptors is null,
             includeOwningViewSource: owningViewBindings.HasBindings) +
-            eventCalls.Emit(document) + focus.Emit() + resourceKeySource;
+            eventCalls.Emit(document) + focus.Emit() + nativeMarkup.EmitControlBehaviors(document.ClassNamespace) + resourceKeySource;
         var hint = document.ClassFullName!.Replace('.', '_').Replace('+', '_') + ".native-bindings.g.cs";
         var (preparedXaml, preparedSourceMap) = NativeXamlSourceMap.SerializeWithSourceMap(input.FilePath, input.Text, xml);
+        var survivingEvents = eventReceivers!.Surviving();
         return WithDiagnosticSpans(new WpfNativeBindingCompilation(true, preparedXaml,
             generated, hint, ordered.Length, diagnostics.ToImmutable())
         {
             SourceMap = preparedSourceMap,
-            EventReceivers = eventReceivers!.Surviving(),
+            PreparedClassName = (string?)xml.Root.Attribute(XamlNamespace + "Class") ?? string.Empty,
+            EventReceivers = survivingEvents,
+            RequiresEventProof = !survivingEvents.IsEmpty ||
+                eventReceivers.MayMapDirectHook(compilation.GetTypeByMetadataName(document.ClassFullName!)),
             BindingSupport = sharedSupport,
             BoundItemsSourceTypes = preparedItemTypes
         });
@@ -666,7 +674,7 @@ public sealed class WpfNativeBindingCompiler
             var location = Location(declaration);
             if (propertyLocations.Contains(ownerLocation))
             {
-                Report("tx:Grid.RowType is supported only on DataGrid objects, not property elements.");
+                Report("tx:DataGrid.RowType is supported only on DataGrid objects, not property elements.");
                 continue;
             }
             var owners = objects[ownerLocation].ToArray();
@@ -674,24 +682,24 @@ public sealed class WpfNativeBindingCompiler
             if (owners.Length == 0) continue;
             if (owners.Length != 1)
             {
-                Report("Cannot identify exactly one XAML object for tx:Grid.RowType.");
+                Report("Cannot identify exactly one XAML object for tx:DataGrid.RowType.");
                 continue;
             }
             if (namespaceOnly)
             {
-                Report("tx:Grid.RowType requires a class-backed native view.");
+                Report("tx:DataGrid.RowType requires a class-backed native view.");
                 continue;
             }
             var node = owners[0];
             if (node.PropertyAssignments.Count(WpfDataGridRowType.IsDeclaration) > 1)
             {
-                Report("Declare tx:Grid.RowType only once per DataGrid.");
+                Report("Declare tx:DataGrid.RowType only once per DataGrid.");
                 continue;
             }
             if (!node.PropertyAssignments.Any(assignment => WpfDataGridRowType.IsDeclaration(assignment) &&
                     assignment.Line == location.Line && assignment.Column == location.Column))
             {
-                Report("tx:Grid.RowType cannot be ignored on a modeled XAML object.");
+                Report("tx:DataGrid.RowType cannot be ignored on a modeled XAML object.");
                 continue;
             }
             var scoped = context.WithXmlNamespaces(node.XmlNamespaces);
@@ -717,35 +725,50 @@ public sealed class WpfNativeBindingCompiler
         }
     }
 
-    private static string? ReadDefaultBindMode(XElement root, ImmutableHashSet<string> ignoredNamespaces,
-        XamlFileInput input, ImmutableArray<DiagnosticInfo>.Builder diagnostics, bool namespaceOnly)
+    private static (string? Mode, string? UpdateSourceTrigger) ReadBindingDefaults(XElement root,
+        ImmutableHashSet<string> ignoredNamespaces, XamlFileInput input,
+        ImmutableArray<DiagnosticInfo>.Builder diagnostics, bool namespaceOnly)
     {
-        var name = WpfNativeTypeScopeEnricher.DefaultBindModeAttribute;
+        static bool IsDefault(XName name) => name == WpfNativeTypeScopeEnricher.DefaultBindModeAttribute ||
+            name == WpfNativeTypeScopeEnricher.DefaultUpdateSourceTriggerAttribute;
+
         string? mode = null;
-        foreach (var element in root.Descendants(name))
+        string? trigger = null;
+        foreach (var element in root.Descendants())
         {
+            if (!IsDefault(element.Name)) continue;
             var location = (IXmlLineInfo)element;
             Report(diagnostics, input, location.LineNumber, location.LinePosition,
-                "Use tx:Scope.DefaultBindMode as a root attribute on a class-backed Native view.");
+                $"Use tx:{element.Name.LocalName} as a root attribute on a class-backed Native view.");
         }
-        foreach (var attribute in root.DescendantsAndSelf().Attributes(name).ToArray())
+        foreach (var attribute in root.DescendantsAndSelf().Attributes().Where(a => IsDefault(a.Name)).ToArray())
         {
             if (WpfNativeTypeScopeEnricher.IsInIgnoredElement(attribute, ignoredNamespaces)) continue;
             var location = Location(attribute);
             if (namespaceOnly || attribute.Parent != root)
             {
                 Report(diagnostics, input, location.Line, location.Column,
-                    "Use tx:Scope.DefaultBindMode as a root attribute on a class-backed Native view.");
+                    $"Use tx:{attribute.Name.LocalName} as a root attribute on a class-backed Native view.");
                 continue;
             }
 
-            mode = attribute.Value.Trim();
-            if (mode is not ("OneTime" or "OneWay" or "TwoWay"))
-                Report(diagnostics, input, location.Line, location.Column,
-                    "tx:Scope.DefaultBindMode requires OneTime, OneWay, or TwoWay.");
+            if (attribute.Name == WpfNativeTypeScopeEnricher.DefaultBindModeAttribute)
+            {
+                mode = attribute.Value.Trim();
+                if (mode is not ("OneTime" or "OneWay" or "TwoWay"))
+                    Report(diagnostics, input, location.Line, location.Column,
+                        "tx:Scope.DefaultBindMode requires OneTime, OneWay, or TwoWay.");
+            }
+            else
+            {
+                trigger = attribute.Value.Trim();
+                if (!WpfBindingOptions.IsUpdateSourceTrigger(trigger))
+                    Report(diagnostics, input, location.Line, location.Column,
+                        "tx:Scope.DefaultUpdateSourceTrigger requires Default, PropertyChanged, LostFocus, or Explicit.");
+            }
             attribute.Remove();
         }
-        return mode;
+        return (mode, trigger);
     }
 
     private static XAttribute[] ValidateDictionaryTypeAnnotations(XamlDocumentModel document, XElement root,
@@ -980,13 +1003,19 @@ public sealed class WpfNativeBindingCompiler
             }
         }
         var commandBindings = WpfNativeCommandParameterValidation.TryCreateCapture(node, scope.Type, context);
+        XamlPropertyAssignment? selectedColumns = null;
         foreach (var assignment in node.PropertyAssignments)
         {
             if (isDeclarativeTrigger) continue;
+            if (WpfNativeMarkupRewriter.IsColumnList(assignment.XmlNamespace, assignment.PropertyName))
+            {
+                selectedColumns = assignment;
+                continue;
+            }
             if (WpfDataGridRowType.IsDeclaration(assignment))
             {
                 if (assignment.Condition is not null)
-                    context.Diagnostics.Add(new DiagnosticInfo("TX0218", "Conditional tx:Grid.RowType declarations are not supported.",
+                    context.Diagnostics.Add(new DiagnosticInfo("TX0218", "Conditional tx:DataGrid.RowType declarations are not supported.",
                         context.Document.FilePath, assignment.Line, assignment.Column, true));
                 continue;
             }
@@ -997,11 +1026,32 @@ public sealed class WpfNativeBindingCompiler
                         context.Document.FilePath, assignment.Line, assignment.Column, true));
                 continue;
             }
-            if (WpfNativeStackPanelSpacing.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
+            if (WpfNativeGridShorthand.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
+                WpfNativeStackPanelSpacing.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
                 WpfNativeDeferredLoad.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
                 WpfNativeFocus.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
-                assignment.PropertyName == WpfNativeTypeScopeEnricher.DefaultBindModeName &&
+                assignment.PropertyName is (WpfNativeTypeScopeEnricher.DefaultBindModeName or WpfNativeTypeScopeEnricher.DefaultUpdateSourceTriggerName) &&
                 WpfXmlNamespaces.IsTypedXaml(assignment.XmlNamespace)) continue;
+            if (WpfElementSource.IsLabelTarget(assignment.XmlNamespace, assignment.PropertyName))
+            {
+                var receiver = WpfSemanticBinder.ResolveMemberReceiverType(node, scope.Type, context);
+                if (nativeMarkup.RewriteLabelTarget(node, receiver, assignment, context, deferredCalls) is { } target)
+                    nativeValues.Add((assignment.Line, assignment.Column), target);
+                continue;
+            }
+            if (WpfNativeMarkupRewriter.IsControlBehavior(assignment.XmlNamespace, assignment.PropertyName))
+            {
+                try
+                {
+                    nativeMarkup.RewriteControlBehavior(assignment, scope.Type, context, bindings);
+                }
+                catch (WpfPendingBindingValidationException pending) when (
+                    ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
+                {
+                    attributesEvaluated = false;
+                }
+                continue;
+            }
             nativeMarkup.RewritePropertyAttribute(assignment, node.XmlNamespace, context);
             var valueContext = WpfSemanticBinder.ResolvePropertyValueContext(assignment.PropertyName, assignment.XmlNamespace,
                 node.XmlNamespace, scope.Type, context, scope.InheritedContext);
@@ -1110,6 +1160,8 @@ public sealed class WpfNativeBindingCompiler
             boundItemsSourceTypes[(node.Line, node.Column)] = boundItemType;
         }
         var effectiveRowType = WpfDataGridRowType.ResolveEffectiveType(node, scope.Type, context, itemsSourceType);
+        if (selectedColumns is not null)
+            nativeMarkup.QueueColumnList(node, scope.Type, selectedColumns, effectiveRowType, context, bindings);
         nativeMarkup.RewriteKey(node, context, nativeValues);
         foreach (var argument in node.ConstructorArguments) Visit(argument, context, bindings, nativeMarkup, nativeValues,
             cancellationToken, namespaceOnly, eventReceivers, eventCalls, deferredLoad, focus, owningViewBindings, declarativeTriggers, stateMatches, boundItemsSourceTypes, recordMarkupArgument,
@@ -1145,6 +1197,12 @@ public sealed class WpfNativeBindingCompiler
             deferredCallScope: deferredCalls, templateParentType: visualBodyParent, itemScope: nestedList ? null : itemScope);
         foreach (var property in node.PropertyElements)
         {
+            if (WpfNativeMarkupRewriter.IsColumnList(property.XmlNamespace, property.PropertyName))
+            {
+                context.Diagnostics.Add(new DiagnosticInfo("TX0218", "Use tx:DataGrid.Columns as an attribute.",
+                    context.Document.FilePath, property.Line, property.Column, true));
+                continue;
+            }
             nativeMarkup.RewritePropertyElement(property, node.XmlNamespace, context.WithXmlNamespaces(property.XmlNamespaces));
             if (property.Condition is not null)
                 context.Diagnostics.Add(new DiagnosticInfo("TX0218",
@@ -1729,7 +1787,8 @@ internal enum WpfNativeBindingSupport
     ReadOnly = 1,
     Writable = 2,
     Validation = 4,
-    Async = 8
+    Async = 8,
+    FormValidation = 16
 }
 
 /// <summary>The fail-closed output of native XAML binding preparation.</summary>
@@ -1744,6 +1803,9 @@ public sealed record WpfNativeBindingCompilation(bool Success, string PreparedXa
 {
     internal WpfNativeBindingSupport BindingSupport { get; init; }
 
+    // Event proofs need the final x:Class attribute, not an inferred model name.
+    internal string PreparedClassName { get; init; } = string.Empty;
+
     // Advisory validation consumes the row types proved by the compiled ItemsSource bindings.
     internal (ImmutableDictionary<(int Line, int Column), INamedTypeSymbol> Types, Compilation Compilation)? BoundItemsSourceTypes { get; init; }
 
@@ -1753,6 +1815,9 @@ public sealed record WpfNativeBindingCompilation(bool Success, string PreparedXa
 
     /// <summary>Versioned lexical provenance for surviving authored tokens; empty on failure or legacy construction.</summary>
     public string SourceMap { get; init; } = string.Empty;
+
+    /// <summary>False when the prepared page has no potential WPF event hook to map.</summary>
+    public bool RequiresEventProof { get; init; } = true;
 
     /// <summary>Resolved evidence for surviving ordinary event attributes; empty for classless, failed, or legacy outputs.</summary>
     public ImmutableArray<WpfNativeEventReceiver> EventReceivers { get; init; } = ImmutableArray<WpfNativeEventReceiver>.Empty;

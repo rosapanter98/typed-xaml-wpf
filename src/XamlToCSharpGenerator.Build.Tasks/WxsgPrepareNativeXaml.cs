@@ -32,6 +32,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     public string ReadyToRunCompilerAssembly { get; set; } = string.Empty;
     public string DotNetHostPath { get; set; } = string.Empty;
     public string ReadyToRun { get; set; } = string.Empty;
+    public bool ReuseCompilerProcess { get; set; }
     public int TimeoutSeconds { get; set; } = 300;
     [Required] public string ProjectDirectory { get; set; } = string.Empty;
     [Required] public string IntermediateDirectory { get; set; } = string.Empty;
@@ -80,7 +81,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         try
         {
             if (TimeoutSeconds <= 0)
-                throw new ArgumentOutOfRangeException(nameof(TimeoutSeconds), "TypedXamlNativeTimeoutSeconds must be a positive number of seconds.");
+                throw new ArgumentOutOfRangeException(nameof(TimeoutSeconds), "TypedXamlCompilerTimeoutSeconds must be a positive number of seconds.");
             ProjectDirectory = Path.GetFullPath(ProjectDirectory);
             IntermediateDirectory = FullPath(IntermediateDirectory);
             CompilerAssembly = FullPath(CompilerAssembly);
@@ -120,7 +121,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             NativePublication? publication;
             using (store.AcquireMutation(ThrowIfCancelled))
             {
-                publication = store.ReadCurrentForOwner(manifest);
+                publication = store.ReadCurrentForOwner(manifest,
+                    WxsgAcquireIntermediateLease.TakeOwner(BuildEngine, IntermediateDirectory));
                 PreparationSkipped = publication?.InputSignature == signature;
                 if (PreparationSkipped)
                 {
@@ -408,7 +410,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             return (path, metadata, NativeFileBatch.Hash(stream));
         }
 
-        foreach (var (path, metadata, digest) in NativeFileBatch.Read(paths.ToArray(), ReadSignature))
+        foreach (var (path, metadata, digest) in NativeFileBatch.Process(paths.ToArray(), ReadSignature))
         {
             var text = selected.Contains(path) ? pageInputs : commonInputs;
             text.Append('\n').Append(path).Append('|').Append(metadata);
@@ -473,7 +475,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         const int maxErrorDetailLength = 8192;
         var errorDetail = new StringBuilder();
         var detailTruncated = false;
-        var exitCode = launch.RunPreparation(ProjectDirectory, TimeoutSeconds, ThrowIfCancelled, (line, isError) =>
+        void OnLine(string line, bool isError)
         {
             if (TryLogDiagnostic(line, warnings) || string.IsNullOrWhiteSpace(line)) return;
             Log.LogMessage(MessageImportance.Normal, "{0}", line);
@@ -488,7 +490,14 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             var count = Math.Min(line.Length, maxErrorDetailLength - errorDetail.Length);
             errorDetail.Append(line, 0, count);
             detailTruncated = count < line.Length;
-        }, inputsPath, candidateDirectory);
+        }
+
+        // Process lifetime is independent of the publication cache. Only run when
+        // preparation already needs a new candidate, never for an unchanged build.
+        var exitCode = ReuseCompilerProcess
+            ? launch.RunReusablePreparation(ProjectDirectory, TimeoutSeconds, ThrowIfCancelled, OnLine,
+                inputsPath, candidateDirectory, message => Log.LogMessage(MessageImportance.Normal, "{0}", message))
+            : launch.RunPreparation(ProjectDirectory, TimeoutSeconds, ThrowIfCancelled, OnLine, inputsPath, candidateDirectory);
         if (exitCode == 0) return !Log.HasLoggedErrors;
         if (errorDetail.Length > 0)
             Log.LogWarning(null, "TX0306", null, null, 0, 0, 0, 0,

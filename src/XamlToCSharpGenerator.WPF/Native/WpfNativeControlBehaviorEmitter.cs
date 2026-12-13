@@ -1,0 +1,223 @@
+using XamlToCSharpGenerator.WPF.Emission;
+
+namespace XamlToCSharpGenerator.WPF.Native;
+
+[System.Flags]
+internal enum WpfControlBehavior { None = 0, Placeholder = 1, SelectAllOnFocus = 2, EmptyTemplate = 4, FormReadOnly = 8 }
+
+internal static class WpfNativeControlBehaviorEmitter
+{
+    internal static string Emit(string classNamespace, string attachedOwner, WpfControlBehavior features)
+    {
+        var placeholder = (features & WpfControlBehavior.Placeholder) != 0;
+        var selectAllOnFocus = (features & WpfControlBehavior.SelectAllOnFocus) != 0;
+        var emptyTemplate = (features & WpfControlBehavior.EmptyTemplate) != 0;
+
+        string Property(string name, string target, string type, string initial, string changed) => $$"""
+                public static readonly global::System.Windows.DependencyProperty {{name}}Property =
+                    global::System.Windows.DependencyProperty.RegisterAttached("{{name}}", typeof({{type}}), typeof({{attachedOwner}}),
+                        new global::System.Windows.PropertyMetadata({{initial}}, {{changed}}));
+
+                public static {{type}} Get{{name}}(global::System.Windows.Controls.{{target}} element) =>
+                    ({{type}})element.GetValue({{name}}Property);
+
+                public static void Set{{name}}(global::System.Windows.Controls.{{target}} element, {{type}} value) =>
+                    element.SetValue({{name}}Property, value);
+            """;
+
+        var source = $$"""
+            public static class {{attachedOwner}}
+            {
+            {{(placeholder ? Property("Placeholder", "TextBox", "string", "null", "OnOverlayChanged") : "")}}
+            {{(emptyTemplate ? Property("EmptyTemplate", "ItemsControl", "global::System.Windows.DataTemplate", "null", "OnOverlayChanged") : "")}}
+            {{(selectAllOnFocus ? Property("SelectAllOnFocus", "TextBox", "bool", "false", "OnSelectionChanged") : "")}}
+            {{((features & WpfControlBehavior.FormReadOnly) != 0 ? EmitReadOnly(attachedOwner) : "")}}
+            {{(selectAllOnFocus ? Selection : "")}}
+            {{(placeholder || emptyTemplate ? EmitOverlay(placeholder, emptyTemplate) : "")}}
+            }
+            """;
+
+        var escapedNamespace = string.Join(".", classNamespace.Split('.').Select(CodeGenUtilities.EscapeIdentifier));
+        return string.IsNullOrEmpty(classNamespace)
+            ? "#nullable disable\n" + source + "\n"
+            : "#nullable disable\nnamespace " + escapedNamespace + "\n{\n" + source + "\n}\n";
+    }
+
+    // Reuse the inheritable WPF dependency property. WPF owns local overrides,
+    // dynamic descendants and nested scopes without walking the visual tree.
+    private static string EmitReadOnly(string owner) => $$"""
+            public static readonly global::System.Windows.DependencyProperty IsReadOnlyProperty =
+                global::System.Windows.Controls.Primitives.TextBoxBase.IsReadOnlyProperty.AddOwner(typeof({{owner}}));
+
+            public static bool GetIsReadOnly(global::System.Windows.FrameworkElement element) =>
+                (bool)element.GetValue(IsReadOnlyProperty);
+
+            public static void SetIsReadOnly(global::System.Windows.FrameworkElement element, bool value) =>
+                element.SetValue(IsReadOnlyProperty, value);
+        """;
+
+    private const string Selection = """
+            private static void OnSelectionChanged(global::System.Windows.DependencyObject target,
+                global::System.Windows.DependencyPropertyChangedEventArgs args)
+            {
+                if (!(target is global::System.Windows.Controls.TextBox box)) return;
+                box.GotKeyboardFocus -= SelectText;
+                if ((bool)args.NewValue && !global::System.ComponentModel.DesignerProperties.GetIsInDesignMode(box))
+                    box.GotKeyboardFocus += SelectText;
+            }
+
+            private static void SelectText(object sender, global::System.Windows.Input.KeyboardFocusChangedEventArgs args)
+            {
+                var box = (global::System.Windows.Controls.TextBox)sender;
+                if (!global::System.Object.ReferenceEquals(args.NewFocus, box)) return;
+                if (box.IsMouseOver && global::System.Windows.Input.Mouse.LeftButton == global::System.Windows.Input.MouseButtonState.Pressed)
+                {
+                    // Wait for the first click to position the caret. Leave subsequent clicks and drags alone.
+                    box.Dispatcher.BeginInvoke(global::System.Windows.Threading.DispatcherPriority.Input, new global::System.Action(() =>
+                    {
+                        if (box.IsKeyboardFocused && GetSelectAllOnFocus(box) && box.SelectionLength == 0)
+                            box.SelectAll();
+                    }));
+                }
+                else box.SelectAll();
+            }
+        """;
+
+    private const string Placeholder = """
+                if (target is global::System.Windows.Controls.TextBox box)
+                {
+                    var padding = box.Padding;
+                    var border = box.BorderThickness;
+                    var hint = new global::System.Windows.Controls.TextBlock
+                    {
+                        Style = null, Text = GetPlaceholder(box), TextAlignment = box.TextAlignment,
+                        FontFamily = box.FontFamily, FontSize = box.FontSize, FontStyle = box.FontStyle, FontWeight = box.FontWeight,
+                        VerticalAlignment = box.VerticalContentAlignment,
+                        TextTrimming = global::System.Windows.TextTrimming.CharacterEllipsis,
+                        Margin = new global::System.Windows.Thickness(padding.Left + border.Left, padding.Top + border.Top,
+                            padding.Right + border.Right, padding.Bottom + border.Bottom)
+                    };
+                    hint.SetResourceReference(global::System.Windows.Controls.TextBlock.ForegroundProperty,
+                        global::System.Windows.SystemColors.GrayTextBrushKey);
+                    return new Overlay(box, hint, global::System.Windows.Controls.TextBox.TextProperty, string.Empty);
+                }
+        """;
+
+    private const string EmptyTemplate = """
+                if (target is global::System.Windows.Controls.ItemsControl items)
+                {
+                    var presenter = new global::System.Windows.Controls.ContentPresenter
+                    {
+                        ContentTemplate = GetEmptyTemplate(items),
+                        HorizontalAlignment = global::System.Windows.HorizontalAlignment.Center,
+                        VerticalAlignment = global::System.Windows.VerticalAlignment.Center
+                    };
+                    presenter.SetBinding(global::System.Windows.Controls.ContentPresenter.ContentProperty,
+                        Read(items, global::System.Windows.FrameworkElement.DataContextProperty));
+                    return new Overlay(items, presenter, global::System.Windows.Controls.ItemsControl.HasItemsProperty, false);
+                }
+        """;
+
+    private static string EmitOverlay(bool placeholder, bool emptyTemplate) => $$"""
+            private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<
+                global::System.Windows.FrameworkElement, Overlay> Overlays = new();
+
+            private static void OnOverlayChanged(global::System.Windows.DependencyObject owner,
+                global::System.Windows.DependencyPropertyChangedEventArgs args)
+            {
+                if (!(owner is global::System.Windows.FrameworkElement target)) return;
+                target.Loaded -= OnLoaded;
+                target.Unloaded -= OnUnloaded;
+                Detach(target);
+                if (args.NewValue == null || args.NewValue is string text && text.Length == 0 ||
+                    global::System.ComponentModel.DesignerProperties.GetIsInDesignMode(target)) return;
+                target.Loaded += OnLoaded;
+                target.Unloaded += OnUnloaded;
+                if (target.IsLoaded) Attach(target);
+            }
+
+            private static void OnLoaded(object sender, global::System.Windows.RoutedEventArgs args) =>
+                Attach((global::System.Windows.FrameworkElement)sender);
+
+            private static void OnUnloaded(object sender, global::System.Windows.RoutedEventArgs args) =>
+                Detach((global::System.Windows.FrameworkElement)sender);
+
+            private static void Attach(global::System.Windows.FrameworkElement target)
+            {
+                var layer = global::System.Windows.Documents.AdornerLayer.GetAdornerLayer(target);
+                if (layer == null || Overlays.TryGetValue(target, out _)) return;
+                var overlay = CreateOverlay(target);
+                if (overlay == null) return;
+                Overlays.Add(target, overlay);
+                layer.Add(overlay);
+            }
+
+            private static void Detach(global::System.Windows.FrameworkElement target)
+            {
+                if (!Overlays.TryGetValue(target, out var overlay)) return;
+                Overlays.Remove(target);
+                // The target may have left the old layer by the time Unloaded is raised.
+                if (global::System.Windows.Media.VisualTreeHelper.GetParent(overlay) is global::System.Windows.Documents.AdornerLayer layer)
+                    layer.Remove(overlay);
+            }
+
+            private static Overlay CreateOverlay(global::System.Windows.FrameworkElement target)
+            {
+        {{(placeholder ? Placeholder : "")}}
+        {{(emptyTemplate ? EmptyTemplate : "")}}
+                return null;
+            }
+
+            private static global::System.Windows.Data.Binding Read(global::System.Windows.FrameworkElement target,
+                global::System.Windows.DependencyProperty property) => new global::System.Windows.Data.Binding
+            {
+                Source = target, Path = new global::System.Windows.PropertyPath(property),
+                Mode = global::System.Windows.Data.BindingMode.OneWay, ValidatesOnNotifyDataErrors = false
+            };
+
+            private sealed class Overlay : global::System.Windows.Documents.Adorner
+            {
+                private readonly global::System.Windows.FrameworkElement content;
+
+                public Overlay(global::System.Windows.FrameworkElement target, global::System.Windows.FrameworkElement content,
+                    global::System.Windows.DependencyProperty property, object empty) : base(target)
+                {
+                    this.content = content;
+                    IsHitTestVisible = false;
+                    ClipToBounds = true;
+                    IsClipEnabled = true;
+                    global::System.Windows.Input.KeyboardNavigation.SetTabNavigation(this,
+                        global::System.Windows.Input.KeyboardNavigationMode.None);
+                    AddVisualChild(content);
+                    // An adorner lives outside the target's visual parent, which may itself be hidden.
+                    var show = new global::System.Windows.MultiDataTrigger();
+                    show.Conditions.Add(new global::System.Windows.Condition(Read(target, IsVisibleProperty), true));
+                    show.Conditions.Add(new global::System.Windows.Condition(Read(target, property), empty));
+                    show.Setters.Add(new global::System.Windows.Setter(VisibilityProperty, global::System.Windows.Visibility.Visible));
+                    Style = new global::System.Windows.Style(typeof(Overlay))
+                    {
+                        Setters = { new global::System.Windows.Setter(VisibilityProperty, global::System.Windows.Visibility.Collapsed) },
+                        Triggers = { show }
+                    };
+                }
+
+                protected override int VisualChildrenCount => 1;
+
+                protected override global::System.Windows.Media.Visual GetVisualChild(int index) =>
+                    index == 0 ? content : throw new global::System.ArgumentOutOfRangeException(nameof(index));
+
+                protected override global::System.Windows.Size MeasureOverride(global::System.Windows.Size constraint)
+                {
+                    var size = AdornedElement.RenderSize;
+                    content.Measure(size);
+                    return size;
+                }
+
+                protected override global::System.Windows.Size ArrangeOverride(global::System.Windows.Size size)
+                {
+                    content.Arrange(new global::System.Windows.Rect(size));
+                    return size;
+                }
+            }
+        """;
+}

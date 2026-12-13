@@ -23,7 +23,19 @@
         <TextBlock Text="{tx:Expression Code='Name.Length > 0 ? &quot;Ready&quot; : &quot;Empty&quot;'}" />
         <TextBox Text="{Binding EditableName}" />
         <TextBox Text="{Binding EditableName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-        <Border Background="{tx:Resource Key='SafeBrush'}" />
+        <Grid tx:Grid.Rows="Auto,*" tx:Grid.Columns="200,*">
+            <TextBlock tx:Grid.Cell="0,0" Text="Equipment" />
+            <Border tx:Grid.Cell="1,0,1,2" Background="{tx:Resource Key='SafeBrush'}" />
+        </Grid>
+        <Button Content="Save" Command="{tx:Call SaveAsync(), When='CanEdit'}" />
+        <ItemsControl ItemsSource="{tx:Bind Rows}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                    <Button Content="Return"
+                            Command="{tx:Call Parent.Return(Item), When='Parent.CanEdit &amp;&amp; Item.CanReturn'}" />
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
         <DataGrid ItemsSource="{tx:Bind Rows}" AutoGenerateColumns="False">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Equipment" Binding="{tx:Bind Equipment, Mode=OneWay}" />

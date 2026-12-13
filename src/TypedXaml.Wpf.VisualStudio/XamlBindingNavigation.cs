@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
@@ -49,6 +50,34 @@ internal static class XamlBindingNavigation
             location.SourceSpan, property.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat));
     }
 
+    // Hover and Go to Definition resolve all references in a page regardless of the caret.
+    // Keep only one page per live compilation. Read fresh options before each lookup since
+    // project default configuration can change independently of the Roslyn snapshot.
+    private sealed class Page(XamlFileInput input, GeneratorOptions options,
+        ImmutableArray<WpfBindingPropertyReference> references)
+    {
+        internal XamlFileInput Input { get; } = input;
+        internal GeneratorOptions Options { get; } = options;
+        internal ImmutableArray<WpfBindingPropertyReference> References { get; } = references;
+    }
+
+    private static readonly ConditionalWeakTable<Compilation, StrongBox<Page?>> PagesByCompilation = new();
+
+    internal static ImmutableArray<WpfBindingPropertyReference> PropertyReferences(XamlFileInput input,
+        Compilation compilation, GeneratorOptions options, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var slot = PagesByCompilation.GetOrCreateValue(compilation);
+        var page = Volatile.Read(ref slot.Value);
+        if (page is not null && page.Input == input && page.Options == options)
+            return page.References;
+
+        var references = WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, token);
+        token.ThrowIfCancellationRequested();
+        Interlocked.CompareExchange(ref slot.Value, new Page(input, options, references), page);
+        return references;
+    }
+
     internal static async Task<Target?> FindDefinitionAsync(IReadOnlyCollection<Project> contexts,
         IReadOnlyCollection<string> owners, string path, string text, TextSpan selection, CancellationToken token)
     {
@@ -61,7 +90,7 @@ internal static class XamlBindingNavigation
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token)
                 .ConfigureAwait(false);
             if (scope is not { } current) return null;
-            var hits = WpfBindingReferenceService.FindPropertyReferences(current.Input, current.Compilation,
+            var hits = PropertyReferences(current.Input, current.Compilation,
                 current.Options, token).Where(reference => reference.Span.Contains(selection)).Take(2).ToArray();
             if (hits.Length != 1 ||
                 await DeclarationAsync(project, hits[0].Property, token).ConfigureAwait(false) is not { } declaration ||

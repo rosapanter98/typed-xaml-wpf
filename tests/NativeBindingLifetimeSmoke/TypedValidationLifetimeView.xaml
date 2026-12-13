@@ -11,6 +11,10 @@
     </UserControl.Resources>
     <StackPanel>
         <TextBlock x:Name="Caption" Text="{tx:Error Email}" Visibility="{tx:Visible HasError(Email)}" />
+        <Button x:Name="Save" IsEnabled="{tx:Not HasError(Email)}" />
+        <TextBox x:Name="Email" Text="{Binding Email, Mode=OneWay, ValidatesOnNotifyDataErrors=False}" />
+        <TextBlock x:Name="FieldError" Visibility="{tx:Visible HasError(Element), ElementName=Email, Hidden=True}" />
+        <Button x:Name="Apply" IsEnabled="{tx:Not HasError(Element), ElementName=Email}" />
         <TextBlock x:Name="OtherCaption" Text="{tx:Error Other}" />
         <TextBlock x:Name="TriggerCaption" Text="{tx:Error Trigger}" />
     </StackPanel>

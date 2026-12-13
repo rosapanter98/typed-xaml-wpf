@@ -35,7 +35,7 @@ $packages = Join-Path $OutputRoot 'packages'
 $temp = Join-Path $OutputRoot 'tmp'
 foreach ($path in @($source, $packages, $temp)) { [void][IO.Directory]::CreateDirectory($path) }
 $fixture = Join-Path $PSScriptRoot '../tests/WpfBindingBenchmark'
-foreach ($file in @('WpfBindingBenchmark.csproj', 'Program.cs', 'StockGrid.xaml', 'TypedGrid.xaml')) {
+foreach ($file in @('Program.cs', 'StockGrid.xaml', 'TypedGrid.xaml')) {
     Copy-Item -LiteralPath (Join-Path $fixture $file) -Destination $source
 }
 $config = Join-Path $source 'NuGet.Config'
@@ -66,6 +66,8 @@ try {
     }
     $sdk = (& dotnet --version | Select-Object -Last 1)
     if ($LASTEXITCODE -ne 0) { throw 'Could not determine the benchmark SDK.' }
+    $targetFramework = "net$(([version]$sdk).Major).0-windows"
+    Copy-WpfFixtureProject (Join-Path $fixture 'WpfBindingBenchmark.csproj') (Join-Path $source 'WpfBindingBenchmark.csproj') $targetFramework
     $buildLog = Join-Path $OutputRoot 'build.log'
     $buildOptions = @('-c', 'Release', '--artifacts-path', $artifacts,
         '--disable-build-servers', '--nologo', '-v:quiet', "-p:BenchmarkPackageId=$packageId",
@@ -107,6 +109,7 @@ try {
     [ordered]@{
         Package = @{ Id = $packageId; Version = $version; SHA256 = $hash }
         DotNetSdk = $sdk
+        TargetFramework = $targetFramework
         Runtime = $run.Runtime
         Host = [Runtime.InteropServices.RuntimeInformation]::OSDescription
         Architecture = $run.Architecture

@@ -4,16 +4,21 @@ using System.Linq;
 using Microsoft.CodeAnalysis;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
+using XamlToCSharpGenerator.WPF.Framework;
 
 namespace XamlToCSharpGenerator.WPF.Binding;
 
 // Resolve names from the same lexical scope WPF uses for explicit source lookup.
 internal static class WpfElementSource
 {
+    internal static bool IsLabelTarget(string xmlNamespace, string name) =>
+        name == "Label.For" && WpfXmlNamespaces.IsTypedXaml(xmlNamespace);
+
     internal static bool IsUsed(XamlObjectNode node, BindingContext context)
     {
         context = context.WithXmlNamespaces(node.XmlNamespaces);
-        if (node.PropertyAssignments.Any(property => NeedsElementScope(property.Value, context))) return true;
+        if (node.PropertyAssignments.Any(property => IsLabelTarget(property.XmlNamespace, property.PropertyName) ||
+            NeedsElementScope(property.Value, context))) return true;
         return node.ChildObjects.Any(child => IsUsed(child, context)) ||
             node.PropertyElements.Any(p => p.ObjectValues.Any(child => IsUsed(child, context.WithXmlNamespaces(p.XmlNamespaces))));
     }
@@ -77,6 +82,8 @@ internal static class WpfElementSource
 
         internal PageScope(BindingContext context) =>
             names = new Lazy<Dictionary<string, (INamedTypeSymbol? Type, bool IsExactType)>>(() => BuildNameIndex(context));
+
+        internal IEnumerable<string> Names => names.Value.Keys;
 
         internal bool TryGetType(string name, out (INamedTypeSymbol? Type, bool IsExactType) type) =>
             names.Value.TryGetValue(name, out type);

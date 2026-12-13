@@ -66,9 +66,8 @@ internal sealed class XamlNavigationAction : ISuggestedAction
         if (!string.Equals(extension, ".xaml", StringComparison.OrdinalIgnoreCase) || !MayContainBinding(selection) ||
             services.GetService(typeof(SVsSolution)) is not IVsSolution vs ||
             XamlProjectOwnership.FindOwners(vs, path) is not { Count: > 0 } owners) return null;
-        var contexts = request.Solution.Projects.Where(p => p.FilePath is { } file &&
-            owners.Contains(file, StringComparer.OrdinalIgnoreCase)).ToArray();
-        var target = await Task.Run(() => XamlBindingNavigation.FindDefinitionAsync(contexts, owners, path,
+        var target = await Task.Run(() => XamlBindingNavigation.FindDefinitionAsync(
+            XamlProjectOwnership.Contexts(request.Solution, owners, token), owners, path,
             selection.Snapshot.GetText(), span, token), token).ConfigureAwait(false);
         return target is null || !request.IsCurrent ? null :
             new XamlNavigationAction(request, $"Go to Definition of '{target.Name}'", target);

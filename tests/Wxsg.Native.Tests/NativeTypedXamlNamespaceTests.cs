@@ -1,12 +1,45 @@
 using System;
 using System.Linq;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using XamlToCSharpGenerator.Generator.WPF;
 using Xunit;
 
 namespace Wxsg.Native.Tests;
 
 public sealed class NativeTypedXamlNamespaceTests
 {
+    [Fact]
+    public void Public_diagnostic_codes_remain_unique_and_keep_their_default_severity()
+    {
+        var descriptors = new WpfNativeDesignTimeAnalyzer().SupportedDiagnostics
+            .Concat(new WpfMigrationAnalyzer().SupportedDiagnostics)
+            .ToDictionary(rule => rule.Id, StringComparer.Ordinal);
+        Assert.All(descriptors.Keys, id => Assert.Matches("^TX[0-9]{4}$", id));
+
+        // Additional rules are fine. Existing IDs are used in project settings and build logs.
+        Check(DiagnosticSeverity.Error,
+            "TX0001 TX0101 TX0102 TX0103 TX0200 TX0201 TX0202 TX0204 TX0205 TX0212 TX0213 TX0214 " +
+            "TX0215 TX0216 TX0217 TX0218 TX0220 TX0221 TX0222 TX0223 TX0225 TX0226 TX0227 TX0229 " +
+            "TX0232 TX0233 TX0313 TX0314 TX0705");
+        Check(DiagnosticSeverity.Warning, "TX0210 TX0219 TX0224 TX0228 TX0230 TX0231");
+        Check(DiagnosticSeverity.Info, "TX0700 TX0701 TX0702 TX0703 TX0704");
+
+        void Check(DiagnosticSeverity severity, string ids)
+        {
+            foreach (var id in ids.Split(' '))
+            {
+                var rule = Assert.Contains(id, descriptors);
+                Assert.True(rule.IsEnabledByDefault, id);
+                Assert.Equal(severity, rule.DefaultSeverity);
+                var anchor = id.StartsWith("TX07", StringComparison.Ordinal)
+                    ? "Migration.md#migration-diagnostics"
+                    : "Diagnostics.md#" + id.ToLowerInvariant();
+                Assert.EndsWith(anchor, rule.HelpLinkUri, StringComparison.Ordinal);
+            }
+        }
+    }
+
     [Fact]
     public void Namespace_owns_binding_and_expression_markers()
     {
@@ -107,13 +140,15 @@ public sealed class NativeTypedXamlNamespaceTests
         Assert.Contains("Mode = global::System.Windows.Data.BindingMode.OneWay;", fixture.Result.GeneratedSource, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void The_editor_row_type_alias_is_parsed_used_for_columns_and_removed_from_prepared_xaml()
+    [Theory]
+    [InlineData("DataGrid.RowType")]
+    [InlineData("Grid.RowType")]
+    public void Editor_row_types_are_used_for_columns_and_removed_from_prepared_xaml(string name)
     {
         const string typedXaml = "urn:typed-xaml";
         var fixture = NativeTestSchema.Prepare(
-            """
-            <DataGrid tx:Grid.RowType="local:ChildModel" xmlns:tx="urn:typed-xaml">
+            $$"""
+            <DataGrid tx:{{name}}="local:ChildModel" xmlns:tx="urn:typed-xaml">
                 <DataGrid.Columns>
                     <DataGridTextColumn Binding="{tx:Bind Name}" />
                 </DataGrid.Columns>
@@ -121,12 +156,12 @@ public sealed class NativeTypedXamlNamespaceTests
             """, dataType: null);
 
         var declaration = Assert.Single(fixture.ParseOriginal().RootObject.ChildObjects.Single().PropertyAssignments);
-        Assert.Equal(("Grid.RowType", typedXaml, "local:ChildModel"),
+        Assert.Equal((name, typedXaml, "local:ChildModel"),
             (declaration.PropertyName, declaration.XmlNamespace, declaration.Value));
         Assert.True(declaration.IsAttached);
         fixture.AssertSuccess(1);
         Assert.Contains("global::NativePrepareFixture.ChildModel", fixture.Result.GeneratedSource, StringComparison.Ordinal);
-        Assert.Empty(XDocument.Parse(fixture.Result.PreparedXaml).Descendants().Attributes(XName.Get("Grid.RowType", typedXaml)));
+        Assert.Empty(XDocument.Parse(fixture.Result.PreparedXaml).Descendants().Attributes(XName.Get(name, typedXaml)));
     }
 
     [Theory]
@@ -134,7 +169,7 @@ public sealed class NativeTypedXamlNamespaceTests
     [InlineData("Border", "local:ChildModel", "TX0218")]
     public void The_editor_row_type_alias_keeps_type_and_scope_diagnostics(string element, string rowType, string id)
     {
-        var fixture = NativeTestSchema.Prepare($"<{element} wx:Grid.RowType=\"{rowType}\" />");
+        var fixture = NativeTestSchema.Prepare($"<{element} wx:DataGrid.RowType=\"{rowType}\" />");
         fixture.AssertFailure(id);
         var diagnostic = Assert.Single(fixture.Result.Diagnostics, item => item.Id == id);
         Assert.Equal(NativeTestSchema.FilePath, diagnostic.FilePath);
@@ -142,10 +177,13 @@ public sealed class NativeTypedXamlNamespaceTests
         Assert.Equal(element.Length + 3, diagnostic.Column);
     }
 
-    [Fact]
-    public void A_grid_cannot_declare_its_row_type_using_multiple_spellings()
+    [Theory]
+    [InlineData("RowType", "Grid.RowType")]
+    [InlineData("RowType", "DataGrid.RowType")]
+    [InlineData("Grid.RowType", "DataGrid.RowType")]
+    public void A_grid_cannot_declare_its_row_type_using_multiple_spellings(string first, string second)
     {
-        var fixture = NativeTestSchema.Prepare("""<DataGrid wx:RowType="local:Model" wx:Grid.RowType="local:Model" />""");
+        var fixture = NativeTestSchema.Prepare($"""<DataGrid wx:{first}="local:Model" wx:{second}="local:Model" />""");
         fixture.AssertFailure("TX0218");
         Assert.Contains(fixture.Result.Diagnostics,
             diagnostic => diagnostic.Message.Contains("only once per DataGrid", StringComparison.Ordinal));

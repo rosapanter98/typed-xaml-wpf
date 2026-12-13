@@ -21,6 +21,8 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
 
     internal const string DefaultBindModeName = "Scope.DefaultBindMode";
     internal static readonly XName DefaultBindModeAttribute = XName.Get(DefaultBindModeName, WpfXmlNamespaces.TypedXaml);
+    internal const string DefaultUpdateSourceTriggerName = "Scope.DefaultUpdateSourceTrigger";
+    internal static readonly XName DefaultUpdateSourceTriggerAttribute = XName.Get(DefaultUpdateSourceTriggerName, WpfXmlNamespaces.TypedXaml);
 
     internal static WpfNativeTypeScopeEnricher Instance { get; } = new();
 

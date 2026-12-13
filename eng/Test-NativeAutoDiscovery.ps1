@@ -76,11 +76,15 @@ if ($SdkVersion) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../global.json') -Destination $source
 }
 
+# Test the actual WPF target of each supported SDK, including the indirect consumer.
+$targetFramework = if (!$SdkVersion) { 'net10.0-windows' }
+    elseif ($SdkVersion -match '^(10|11)\.') { "net$($Matches[1]).0-windows" }
+    else { 'net8.0-windows' }
 $architectureCheck = ''
 if ($ExpectedHostArchitecture) {
     $architectureCheck = @'
   <Target Name="AssertPortableNativeCompiler" AfterTargets="_WxsgPrepareNativeXamlCSharp"
-          Condition="'$(TypedXamlEnabled)' == 'true' and '$(TypedXamlBackend)' == 'Native' and '$(MSBuildProjectName)' == 'NativeAutoDiscoverySmoke' and '$(_TargetAssemblyProjectName)' == ''">
+          Condition="'$(TypedXamlEnabled)' == 'true' and '$(MSBuildProjectName)' == 'NativeAutoDiscoverySmoke' and '$(_TargetAssemblyProjectName)' == ''">
     <PropertyGroup>
       <_ExpectNativeCompilerResolution>false</_ExpectNativeCompilerResolution>
       <_ExpectNativeCompilerResolution Condition="'@(_WxsgNativeOriginal)' != '' or ('$(TypedXamlValidateResourceKeys)' == 'true' and '@(_WxsgNativeCompilationContext)' != '')">true</_ExpectNativeCompilerResolution>
@@ -98,7 +102,7 @@ if ($ExpectedHostArchitecture) {
 @"
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>$targetFramework</TargetFramework>
     <OutputType>Exe</OutputType>
     <UseWPF>true</UseWPF>
     <UseAppHost>false</UseAppHost>
@@ -127,9 +131,13 @@ $typedContent = @'
 <StackPanel xmlns:local="clr-namespace:NativeAutoDiscoverySmoke" tx:Spacing="4">
     <TextBlock tx:Scope.DataType="local:Model" x:Name="Caption" Text="{tx:Bind TypedName, Mode=OneWay}" />
     <Button x:Name="AncestorFlag" Visibility="{tx:Visible Ready, AncestorType=UserControl, DataType=local:Model}" />
-    <DataGrid x:Name="Rows" tx:Grid.RowType="local:Model">
+    <DataGrid x:Name="Rows" tx:DataGrid.RowType="local:Model">
       <DataGrid.Columns><DataGridTextColumn Binding="{tx:Bind TypedName, Mode=OneWay}" /></DataGrid.Columns>
     </DataGrid>
+    <Grid x:Name="CompactGrid" tx:Grid.Rows="Auto,*" tx:Grid.Columns="100,2*"
+          tx:Grid.RowSpacing="8" tx:Grid.ColumnSpacing="12">
+      <Border x:Name="CompactChild" tx:Grid.Cell="1,0,1,2" />
+    </Grid>
   </StackPanel>
 '@
 $typedView = $markerView.Replace('<TextBlock x:Name="Caption" Text="{Binding Name}" />', $typedContent)
@@ -284,6 +292,12 @@ internal static class Program
             throw new InvalidOperationException("The editor-visible row type did not supply the compiled column source type.");
         if (typed && ((DataGrid)discovered.FindName("Rows")).Margin != new Thickness(0, 4, 0, 0))
             throw new InvalidOperationException("The package-only StackPanel did not receive its compiled gap.");
+        if (typed && (discovered.FindName("CompactGrid") is not Grid compact || compact.RowDefinitions.Count != 3 ||
+            !compact.RowDefinitions[0].Height.IsAuto || compact.ColumnDefinitions.Count != 3 ||
+            compact.RowDefinitions[1].Height != new GridLength(8) || compact.ColumnDefinitions[1].Width != new GridLength(12) ||
+            compact.ColumnDefinitions[2].Width != new GridLength(2, GridUnitType.Star) ||
+            discovered.FindName("CompactChild") is not Border child || Grid.GetRow(child) != 2 || Grid.GetColumnSpan(child) != 3))
+            throw new InvalidOperationException("The editor-visible Grid attributes did not produce the expected WPF layout.");
         if (typed && (discovered.FindName("AncestorFlag") is not Button flag ||
             BindingOperations.GetBinding(flag, UIElement.VisibilityProperty) is not Binding
                 { Path.Path: "DataContext.Ready", RelativeSource: { Mode: RelativeSourceMode.FindAncestor, AncestorType: var ancestor } } ||
@@ -334,7 +348,7 @@ internal static class Program
               <TextBlock Text="{tx:Expression 'Name.Length'}" />
               <Button Visibility="{tx:Visible Ready}" IsEnabled="{tx:Not Ready}" />
               <Border Background="{tx:Resource Accent}" />
-              <DataGrid tx:Grid.RowType="local:Order" AutoGenerateColumns="False">
+              <DataGrid tx:DataGrid.RowType="local:Order" AutoGenerateColumns="False">
                 <DataGrid.Columns><DataGridTextColumn Binding="{tx:Bind Name}" /></DataGrid.Columns>
               </DataGrid>
               <probe:EditorValueProbe Number="{tx:Resource Count}" />
@@ -352,6 +366,10 @@ internal static class Program
               <Button Name="CallPreview" Click="{tx:Call PreviewCall(sender, args), When='!Ready'}" />
               <TextBox KeyDown="{tx:Call PreviewKeyDown(sender, args)}" />
               <Button Name="CommandPreview" Command="{tx:Call PreviewSave()}" />
+              <Grid Name="LayoutPreview" tx:Grid.Rows="Auto,*" tx:Grid.Columns="100,2*"
+                    tx:Grid.RowSpacing="8" tx:Grid.ColumnSpacing="12">
+                <Border tx:Grid.Cell="1,0,1,2" />
+              </Grid>
             </StackPanel>
             """;
         var panel = (StackPanel)System.Windows.Markup.XamlReader.Parse(xaml);
@@ -366,6 +384,16 @@ internal static class Program
             .GetField("SpacingProperty")!.GetValue(null)!;
         if (!Equals(panel.GetValue(spacing), "8px") || ((TextBlock)panel.Children[1]).Margin != default)
             throw new InvalidOperationException("The stock WPF reader did not get the inert spacing property.");
+        var layout = (Grid)panel.FindName("LayoutPreview");
+        var gridSchema = schema.GetType("TypedXaml.Wpf.DesignTime.Grid", throwOnError: true)!;
+        DependencyProperty LayoutProperty(string name) => (DependencyProperty)gridSchema.GetField(name + "Property")!.GetValue(null)!;
+        if (!Equals(layout.GetValue(LayoutProperty("Rows")), "Auto,*") ||
+            !Equals(layout.GetValue(LayoutProperty("Columns")), "100,2*") ||
+            !Equals(layout.GetValue(LayoutProperty("RowSpacing")), "8") ||
+            !Equals(layout.GetValue(LayoutProperty("ColumnSpacing")), "12") ||
+            !Equals(layout.Children[0].GetValue(LayoutProperty("Cell")), "1,0,1,2") ||
+            layout.RowDefinitions.Count != 0 || layout.ColumnDefinitions.Count != 0 || Grid.GetRow(layout.Children[0]) != 0)
+            throw new InvalidOperationException("The stock WPF reader must store the Grid directives without applying layout.");
         var grid = (DataGrid)panel.Children[4];
         if (((TextBlock)panel.Children[0]).Text != "" || ((TextBlock)panel.Children[1]).Text != "" ||
             panel.Children[2] is not Button { Visibility: Visibility.Visible, IsEnabled: true } ||
@@ -420,6 +448,62 @@ internal static class Program
 
         CheckAsyncAndValidationInSchema();
         CheckBindingTargetsInSchema();
+        CheckEditingAndTemplatesInSchema();
+    }
+
+    private static void CheckEditingAndTemplatesInSchema()
+    {
+        const string xaml = """
+            <StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                        xmlns:tx="urn:typed-xaml" tx:Scope.DefaultBindMode="OneWay"
+                        tx:Scope.DefaultUpdateSourceTrigger="PropertyChanged" tx:Form.IsTextReadOnly="True">
+              <StackPanel.Resources>
+                <DataTemplate x:Key="Empty"><TextBlock Text="Nothing here" /></DataTemplate>
+              </StackPanel.Resources>
+              <ListBox Name="Results" tx:Items.EmptyTemplate="{StaticResource Empty}" />
+              <DataGrid Name="SelectedColumns" tx:DataGrid.Columns="Name,Count" />
+              <TextBlock Name="Formatted" Text="{tx:Format 'Items for {Name}: {Count:D2}'}" />
+              <Label Name="Caption" Content="_Edit" tx:Label.For="Edit" />
+              <TextBox Name="Edit" tx:Focus.When="{tx:Bind Ready}"
+                       tx:TextBox.Placeholder="Search" tx:TextBox.SelectAllOnFocus="True"
+                       Text="{tx:Bind Format(Name), BindBack=Parse, Mode=TwoWay, ValidatesOnExceptions=True}">
+                <TextBox.Style>
+                  <Style TargetType="TextBox">
+                    <Style.Triggers>
+                      <tx:Trigger When="Ready"><Setter Property="IsReadOnly" Value="True" /></tx:Trigger>
+                    </Style.Triggers>
+                  </Style>
+                </TextBox.Style>
+              </TextBox>
+              <ContentControl Name="Details" Content="actual" tx:ContentControl.Load="{tx:Bind Ready}">
+                <ContentControl.Template>
+                  <ControlTemplate TargetType="ContentControl">
+                    <TextBlock Name="Caption" Text="{tx:TemplateBind Content}" />
+                  </ControlTemplate>
+                </ContentControl.Template>
+              </ContentControl>
+              <ContentControl Name="State">
+                <tx:Match.Cases>
+                  <tx:Case When="Ready"><DataTemplate><TextBlock Text="Ready" /></DataTemplate></tx:Case>
+                  <tx:Default><DataTemplate><TextBlock Text="Waiting" /></DataTemplate></tx:Default>
+                </tx:Match.Cases>
+              </ContentControl>
+            </StackPanel>
+            """;
+        var panel = (StackPanel)System.Windows.Markup.XamlReader.Parse(xaml);
+        panel.DataContext = new Model();
+        var edit = (TextBox)panel.FindName("Edit");
+        var details = (ContentControl)panel.FindName("Details");
+        details.ApplyTemplate();
+        if (panel.FindName("SelectedColumns") is not DataGrid { Columns.Count: 0 } ||
+            panel.FindName("Formatted") is not TextBlock { Text: "" } ||
+            panel.FindName("Caption") is not Label { Target: null } ||
+            panel.FindName("Results") is not ListBox { HasItems: false, ItemTemplate: null } ||
+            edit.IsReadOnly || edit.Text != "" || BindingOperations.IsDataBound(edit, TextBox.TextProperty) ||
+            details.Template.FindName("Caption", details) is not TextBlock { Text: "" } ||
+            panel.FindName("State") is not ContentControl { Content: null, ContentTemplate: null })
+            throw new InvalidOperationException("Editor directives must leave editing and template selection to Native.");
     }
 
     private static void CheckAsyncAndValidationInSchema()
@@ -432,6 +516,8 @@ internal static class Program
               <TextBlock Name="ErrorPositional" Text="{tx:Error SearchQuery}"
                          Visibility="{tx:Visible HasError(SearchQuery), Hidden=True}" />
               <TextBlock Name="ErrorNamed" Text="{tx:Error Path=SearchQuery, FallbackValue=Unavailable}" />
+              <Button Name="Save" IsEnabled="{tx:Not HasError(Debounced)}"
+                      Visibility="{tx:Visible HasError(Element), ElementName=Debounced}" />
               <TextBlock Name="AsyncResult" Text="{tx:Async LookupTask, FallbackValue=Loading, TargetNullValue=Empty}" />
               <TextBlock Name="AsyncStatus" Text="{tx:Async Path=LookupTask, Status=True}" />
               <TextBox Name="Debounced" Text="{tx:Bind SearchQuery, Mode=TwoWay, Debounce=250}" />
@@ -452,6 +538,11 @@ internal static class Program
                 throw new InvalidOperationException("The editor preview did not preserve the property defaults for " + name + ".");
         }
 
+        var save = (Button)panel.FindName("Save");
+        if (!save.IsEnabled || save.Visibility != Visibility.Visible ||
+            BindingOperations.IsDataBound(save, UIElement.IsEnabledProperty) ||
+            BindingOperations.IsDataBound(save, UIElement.VisibilityProperty))
+            throw new InvalidOperationException("The editor must leave control validation to the Native compiler.");
         var editor = (TextBox)panel.FindName("Debounced");
         if (editor.Text != string.Empty || BindingOperations.IsDataBound(editor, TextBox.TextProperty))
             throw new InvalidOperationException("The editor preview installed a live debounce binding.");
@@ -650,7 +741,7 @@ function Test-SingleFile([string]$RuntimeIdentifier, [string]$Machine, [string]$
     $launchDirectory = Join-Path $OutputRoot 'single-file-launch'
     $publishArtifacts = Join-Path $OutputRoot 'single-file-artifacts'
     $publishConfig = Join-Path $OutputRoot 'SingleFile.NuGet.Config'
-    # The SDK restores its ILLink tasks for single-file analysis. Keep the
+    # The SDK restores ILLink and runtime packs for single-file analysis. Keep the
     # tested package mapped exclusively to the verified local feed.
     [xml]$publishSources = @'
 <configuration>
@@ -662,7 +753,12 @@ function Test-SingleFile([string]$RuntimeIdentifier, [string]$Machine, [string]$
   <fallbackPackageFolders><clear /></fallbackPackageFolders>
   <packageSourceMapping>
     <packageSource key="candidate"><package pattern="" /></packageSource>
-    <packageSource key="nuget.org"><package pattern="Microsoft.NET.ILLink.Tasks" /></packageSource>
+    <packageSource key="nuget.org">
+      <package pattern="Microsoft.NET.ILLink.Tasks" />
+      <package pattern="Microsoft.NETCore.App.Runtime.win-*" />
+      <package pattern="Microsoft.WindowsDesktop.App.Runtime.win-*" />
+      <package pattern="Microsoft.AspNetCore.App.Runtime.win-*" />
+    </packageSource>
   </packageSourceMapping>
 </configuration>
 '@
@@ -701,7 +797,7 @@ function Test-SingleFile([string]$RuntimeIdentifier, [string]$Machine, [string]$
         Get-Content -LiteralPath $log -Tail 35 | Write-Host
         throw "The single-file WPF application failed with exit code $exitCode. See $log."
     }
-    Write-Host 'Native single-file smoke: the .NET 8 WPF executable ran its typed binding and resource checks.'
+    Write-Host "Native single-file smoke: the $targetFramework WPF executable ran its typed binding and resource checks."
 }
 
 function Test-EditorSchema {
@@ -745,17 +841,17 @@ function Test-PackageIsolation {
     $dependent = Join-Path $OutputRoot 'dependent'
     New-Item -ItemType Directory -Path $dependent | Out-Null
     $dependentProject = Join-Path $dependent 'NativePackageDependent.csproj'
-    @'
+    @"
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>$targetFramework</TargetFramework>
     <UseWPF>true</UseWPF>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../source/NativeAutoDiscoverySmoke.csproj" />
   </ItemGroup>
 </Project>
-'@ | Set-Content -LiteralPath $dependentProject
+"@ | Set-Content -LiteralPath $dependentProject
 
     $artifactOptions = @("-p:ArtifactsPath=$artifacts", '-p:UseArtifactsOutput=true')
     Run-DotNet 'package-isolation-restore' (@('restore', $dependentProject) + $artifactOptions + $common)
@@ -825,6 +921,21 @@ try {
         $common += $hostOptions
     }
     $typed = Build-Phase '01-package-only' $true -Restore $true
+    # A project upgrading from the previous package may still use its old settings.
+    # Inspect their effective values after targets have run, including generator exclusions.
+    $settings = @{
+        TypedXamlCompilerTimeoutSeconds = '87'; TypedXamlMappingTimeoutSeconds = '12'
+        TypedXamlReadyToRun = 'false'; TypedXamlSkipGenerators = 'Example.dll'; TypedXamlReuseCompilerProcess = 'true'
+    }
+    Run-DotNet '01-upgrade-settings' (@('msbuild', $project, '-nologo', '-nr:false', '-t:PrepareForBuild',
+        "-p:ArtifactsPath=$artifacts", '-p:UseArtifactsOutput=true', '-p:Configuration=Release',
+        '-p:TypedXamlBackend=Native', '-p:TypedXamlNativeTimeoutSeconds=87', '-p:TypedXamlNativeMappingTimeoutSeconds=12',
+        '-p:TypedXamlNativeReadyToRun=false', '-p:TypedXamlNativeSkipPeerAssemblies=Example.dll',
+        '-p:TypedXamlNativeReuseCompilerProcess=true', ('-getProperty:' + ($settings.Keys -join ','))) + $common)
+    $effective = (Get-Content (Join-Path $OutputRoot '01-upgrade-settings.log') -Raw | ConvertFrom-Json).Properties
+    foreach ($key in $settings.Keys) {
+        if ($effective.$key -ne $settings[$key]) { throw "Expected $key=$($settings[$key]) after upgrading settings." }
+    }
     $assets = Get-Content -LiteralPath (Join-Path $artifacts 'obj/NativeAutoDiscoverySmoke/project.assets.json') -Raw | ConvertFrom-Json
     $packageFolders = @($assets.packageFolders.PSObject.Properties.Name)
     if ($assets.libraries.PSObject.Properties.Name -notcontains "$packageId/$version" -or
@@ -975,6 +1086,17 @@ try {
         [IO.File]::SetLastWriteTimeUtc($view, $stockViewTime)
     }
 
+    # The Native compiler owns ordinary Binding validation, including builds without Roslyn analyzers.
+    $misspelled = $typedView.Replace('{tx:Bind TypedName, Mode=OneWay}', '{Binding TypedNmae}')
+    [IO.File]::WriteAllText($view, $misspelled)
+    Run-DotNet '03-validate-without-analyzers' (@('build', $project, '-c', 'Release', '--disable-build-servers',
+        '--artifacts-path', $artifacts, '--no-restore', '-p:TypedXamlValidateBindings=true',
+        '-p:RunAnalyzers=false', '-p:RunAnalyzersDuringBuild=false') + $common)
+    if (!(Select-String -LiteralPath (Join-Path $OutputRoot '03-validate-without-analyzers.log') `
+        -Pattern 'DiscoveredView\.xaml\(.+warning TX0210:.*TypedNmae' -Quiet)) {
+        throw 'Native did not report the misspelled Binding path with Roslyn analyzers disabled.'
+    }
+
     # Keep a real namespace signal while leaving the view valid for stock WPF.
     $markerView | Set-Content -LiteralPath $view
     $override = @'
@@ -989,6 +1111,26 @@ try {
 
     $legacyFixtures = @(
         @{
+            Name = '03-retired-sourcegen'
+            Project = $projectXml.Replace('</PropertyGroup>', '<TypedXamlBackend>SourceGen</TypedXamlBackend></PropertyGroup>')
+            Diagnostic = 'error TX0317: TypedXaml.Wpf removed the SourceGen backend'
+        },
+        @{
+            Name = '03-retired-resource-merging'
+            Project = $projectXml.Replace('</PropertyGroup>', '<TypedXamlAutoMergeClasslessResources>true</TypedXamlAutoMergeClasslessResources></PropertyGroup>')
+            Diagnostic = 'error TX0317: Remove SourceGen-only options'
+        },
+        @{
+            Name = '03-conflicting-compiler-settings'
+            Project = $projectXml.Replace('</PropertyGroup>', '<TypedXamlNativeTimeoutSeconds>30</TypedXamlNativeTimeoutSeconds><TypedXamlCompilerTimeoutSeconds>90</TypedXamlCompilerTimeoutSeconds></PropertyGroup>')
+            Diagnostic = 'error TX0302: Conflicting settings: TypedXamlNativeTimeoutSeconds and TypedXamlCompilerTimeoutSeconds'
+        },
+        @{
+            Name = '03-unknown-backend'
+            Project = $projectXml.Replace('</PropertyGroup>', '<TypedXamlBackend>Typo</TypedXamlBackend></PropertyGroup>')
+            Diagnostic = 'error TX0304: TypedXamlBackend only accepts Native'
+        },
+        @{
             Name = '03-legacy-project-setting'
             Project = $projectXml.Replace('</PropertyGroup>', '    <WpfXsgEnabled>false</WpfXsgEnabled>' + [Environment]::NewLine + '  </PropertyGroup>')
             Diagnostic = 'error TX0302: Replace WpfXsg* project settings'
@@ -996,16 +1138,21 @@ try {
         @{
             Name = '03-legacy-peer-generator-setting'
             Project = $projectXml.Replace('</PropertyGroup>', '<WpfXsgNativeSkipPeerAssemblies>One.dll;Two.dll</WpfXsgNativeSkipPeerAssemblies></PropertyGroup>')
-            Diagnostic = 'error TX0302: Replace WpfXsgNativeSkipPeerAssemblies with TypedXamlNativeSkipPeerAssemblies and separate assembly filenames with commas.'
+            Diagnostic = 'error TX0302: Replace WpfXsgNativeSkipPeerAssemblies with TypedXamlSkipGenerators and separate assembly filenames with commas.'
         },
         @{
             Name = '03-legacy-compiler-switch'
             Project = $projectXml.Replace('</PropertyGroup>', '<XamlSourceGenEnabled>true</XamlSourceGenEnabled></PropertyGroup>')
-            Diagnostic = 'error TX0302: Replace XamlSourceGenEnabled and XamlSourceGenBackend'
+            Diagnostic = 'error TX0302: Replace XamlSourceGenEnabled with TypedXamlEnabled and remove XamlSourceGenBackend.'
         },
         @{
             Name = '03-legacy-parser-setting'
             Project = $projectXml.Replace('</PropertyGroup>', '<AvaloniaSourceGenInferClassFromPath>true</AvaloniaSourceGenInferClassFromPath></PropertyGroup>')
+            Diagnostic = 'error TX0302: Remove AvaloniaSourceGenInferClassFromPath and declare x:Class'
+        },
+        @{
+            Name = '03-legacy-prefixes'
+            Project = $projectXml.Replace('</PropertyGroup>', '<AvaloniaSourceGenGlobalXmlnsPrefixes>old=clr-namespace:Old</AvaloniaSourceGenGlobalXmlnsPrefixes></PropertyGroup>')
             Diagnostic = 'error TX0302: Use TypedXamlGlobalXmlnsPrefixes'
         },
         @{
@@ -1156,6 +1303,7 @@ try {
     $receipt = [ordered]@{
         Passed = $true; PackageId = $packageId; PackageVersion = $version; PackageSHA256 = $packageHash
         SdkVersion = (Get-Content -LiteralPath (Join-Path $OutputRoot 'sdk.log') -Raw).Trim()
+        TargetFramework = $targetFramework
         VerifiedHostArchitecture = $ExpectedHostArchitecture
         AddedRuntimeDlls = 0
         WpfXamlSourceInfo = $true

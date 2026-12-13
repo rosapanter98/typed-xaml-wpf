@@ -53,6 +53,19 @@ internal static class NativeInputFile
     internal static byte[] ReadAllBytes(string path)
     {
         using var stream = OpenRead(path);
+#if NET8_0_OR_GREATER
+        // Each snapshotted source is short-lived. Read it into the final array
+        // without a second buffer. A concurrent resize still goes through the
+        // caller's full-content hash check, including any extra bytes.
+        var length = stream.Length;
+        if (length is > 0 and <= int.MaxValue)
+        {
+            var buffer = new byte[(int)length];
+            var read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+            if (read == buffer.Length && stream.ReadByte() == -1) return buffer;
+            stream.Position = 0;
+        }
+#endif
         using var bytes = new MemoryStream();
         stream.CopyTo(bytes);
         return bytes.ToArray();

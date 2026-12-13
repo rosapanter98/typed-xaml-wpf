@@ -66,8 +66,9 @@
         <TextBlock x:Name="StyledReplacement" Style="{StaticResource StrongStatusText}" />
         <TextBlock x:Name="SnapshotQuery" Text="{Binding Leaf.Query, Mode=OneTime, FallbackValue=unavailable}" />
         <TextBlock x:Name="LiveQuery" Text="{Binding Leaf.Query, FallbackValue=unavailable}" />
-        <TextBlock x:Name="OptionalDay" Text="{Binding DueDate.Day, FallbackValue=0}" />
-        <TextBlock x:Name="GuardedDay" Text="{Binding DueDate.Day, FallbackValue=0}" />
+        <!-- Format the date directly. A DueDate.Day path can lose its boxed intermediate during GC. -->
+        <TextBlock x:Name="OptionalDay" Text="{Binding DueDate, StringFormat=%d, TargetNullValue=0}" />
+        <TextBlock x:Name="GuardedDay" Text="{Binding DueDate, StringFormat=%d, TargetNullValue=0}" />
         <TextBlock x:Name="OptionalLength" Text="{Binding Leaf.Query.Length, FallbackValue=0}" />
         <TextBox x:Name="MarkerFallback" Text="{Binding Leaf.Number, FallbackValue=\{tx:Bind Display text\}}" />
       </StackPanel>

@@ -6,7 +6,7 @@ namespace TypedXaml.Wpf.Tool;
 
 internal static partial class Program
 {
-    private sealed class ProjectHookChecks(string entryPoint, SourceGenReport? sourceGen = null)
+    private sealed class ProjectHookChecks(string entryPoint)
     {
         private readonly Dictionary<string, HashSet<string>> checkedFrameworks = new(StringComparer.OrdinalIgnoreCase);
 
@@ -170,24 +170,21 @@ internal static partial class Program
                 var options = new List<string>
                 {
                     "msbuild", evaluation.Project, "-nologo", "-nr:false",
-                    "-getProperty:TargetFramework,TargetFrameworks,UseWPF,IsCrossTargetingBuild," +
-                        (sourceGen is null ? "CustomAfterMicrosoftCommonTargets,MSBuildExtensionsPath,MSBuildToolsVersion" : SourceGenReport.Properties),
-                    "-getItem:ProjectReference,Page,ApplicationDefinition" + (sourceGen is null ? "" : ",PackageReference")
+                    "-getProperty:CustomAfterMicrosoftCommonTargets,MSBuildExtensionsPath,MSBuildToolsVersion,TargetFramework,TargetFrameworks,UseWPF,IsCrossTargetingBuild",
+                    "-getItem:ProjectReference,Page,ApplicationDefinition"
                 };
                 AddFrameworkOption(options, evaluation);
 
-                var output = await QuerySdkAsync($"Could not evaluate {evaluation}.", options, token);
+                var output = await QuerySdkAsync($"Could not preflight the MSBuild hooks for {evaluation}.", options, token);
                 try
                 {
                     using var result = JsonDocument.Parse(output);
                     var properties = result.RootElement.GetProperty("Properties");
-                    // SourceGen inspection only reads evaluated items. It installs no build hooks.
-                    if (sourceGen is null) CheckHook(properties, evaluation);
-                    var outerBuild = ReadProperty(properties, "IsCrossTargetingBuild").Equals("true", StringComparison.OrdinalIgnoreCase);
-                    if (outerBuild)
+                    CheckHook(properties, evaluation);
+                    if (ReadProperty(properties, "IsCrossTargetingBuild").Equals("true", StringComparison.OrdinalIgnoreCase))
                         crossTargetingProjects.Add(evaluation.Project);
                     var framework = ReadProperty(properties, "TargetFramework");
-                    if (sourceGen is null && evaluation.Framework.Length == 0 && framework.Length != 0)
+                    if (evaluation.Framework.Length == 0 && framework.Length != 0)
                         pending.Enqueue(new Evaluation(evaluation.Project, framework));
                     foreach (var target in ReadFrameworks(properties))
                         pending.Enqueue(new Evaluation(evaluation.Project, target));
@@ -195,20 +192,15 @@ internal static partial class Program
                     var items = result.RootElement.GetProperty("Items");
                     if (ReadProperty(properties, "UseWPF").Equals("true", StringComparison.OrdinalIgnoreCase))
                     {
-                        if (sourceGen is null)
-                        {
-                            foreach (var file in ReadPagePaths(items))
-                                knownSources.Add(new ProjectFile(evaluation.Project, framework, file));
-                        }
-                        else if (!outerBuild)
-                            sourceGen.Inspect(new Evaluation(evaluation.Project, framework), properties, items, token);
+                        foreach (var file in ReadPagePaths(items))
+                            knownSources.Add(new ProjectFile(evaluation.Project, framework, file));
                     }
 
                     var references = items.GetProperty("ProjectReference");
                     foreach (var reference in references.EnumerateArray())
                     {
                         var file = ReadFullPath(reference);
-                        if (sourceGen is null && UsesReferenceHookOverride(reference))
+                        if (UsesReferenceHookOverride(reference))
                             throw new InvalidOperationException($"The project reference to {file} changes CustomAfterMicrosoftCommonTargets. " +
                                 "Typed XAML migration analysis cannot preserve that project-reference hook.");
                         pending.Enqueue(new Evaluation(file, ""));
@@ -216,7 +208,7 @@ internal static partial class Program
                 }
                 catch (Exception error) when (error is JsonException or KeyNotFoundException)
                 {
-                    throw new InvalidDataException($"Could not read the evaluated properties and items for {evaluation}.", error);
+                    throw new InvalidDataException($"Could not read the evaluated project references and hook for {evaluation}.", error);
                 }
             }
         }
@@ -263,7 +255,7 @@ internal static partial class Program
                     "Typed XAML migration analysis requires that hook and cannot replace the project's setting.");
         }
 
-        internal static string ReadFullPath(JsonElement item)
+        private static string ReadFullPath(JsonElement item)
         {
             var file = item.GetProperty("FullPath").GetString();
             if (string.IsNullOrEmpty(file) || !Path.IsPathFullyQualified(file))
@@ -274,7 +266,7 @@ internal static partial class Program
         private static string ReadProperty(JsonElement properties, string name) =>
             properties.GetProperty(name).GetString() ?? "";
 
-        internal async Task<string> QuerySdkAsync(string failure, IEnumerable<string> arguments, CancellationToken token)
+        private async Task<string> QuerySdkAsync(string failure, IEnumerable<string> arguments, CancellationToken token)
         {
             var start = CreateSdkStart(entryPoint);
             start.RedirectStandardOutput = true;

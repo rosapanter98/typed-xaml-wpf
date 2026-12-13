@@ -6,8 +6,9 @@ using Microsoft.CodeAnalysis.Diagnostics;
 namespace XamlToCSharpGenerator.Native.WPF.Compiler;
 
 // This executable is compiler tooling. Analyzer loading is never emitted into a consumer.
-internal sealed class PeerAnalyzerAssemblyLoader : IAnalyzerAssemblyLoader
+internal sealed class PeerAnalyzerAssemblyLoader(bool collectible) : IAnalyzerAssemblyLoader, IDisposable
 {
+    private readonly List<AnalyzerContext>? contexts = collectible ? [] : null;
     private readonly List<string> directories = [];
     private readonly Dictionary<string, Assembly> loaded = new(StringComparer.OrdinalIgnoreCase);
 
@@ -22,13 +23,20 @@ internal sealed class PeerAnalyzerAssemblyLoader : IAnalyzerAssemblyLoader
         fullPath = Path.GetFullPath(fullPath);
         AddDependencyLocation(fullPath);
         if (loaded.TryGetValue(fullPath, out var assembly)) return assembly;
-        var context = new AnalyzerContext(Path.GetDirectoryName(fullPath)!, directories);
+        var context = new AnalyzerContext(Path.GetDirectoryName(fullPath)!, directories, contexts is not null);
+        contexts?.Add(context);
         using var stream = File.OpenRead(fullPath);
         return loaded[fullPath] = context.LoadFromStream(stream);
     }
 
-    private sealed class AnalyzerContext(string primaryDirectory, IReadOnlyList<string> directories)
-        : AssemblyLoadContext(isCollectible: false)
+    public void Dispose()
+    {
+        if (contexts is null) return;
+        foreach (var context in contexts) context.Unload();
+    }
+
+    private sealed class AnalyzerContext(string primaryDirectory, IReadOnlyList<string> directories, bool collectible)
+        : AssemblyLoadContext(isCollectible: collectible)
     {
         protected override Assembly? Load(AssemblyName name)
         {

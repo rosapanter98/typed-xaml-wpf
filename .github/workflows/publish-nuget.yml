@@ -12,7 +12,7 @@ on:
         type: string
         default: ''
       qualify-visual-studio:
-        description: Verify the package and VSIX in Visual Studio 2022 and 2026 (required automatically for stable v1 releases)
+        description: Verify the package and VSIX in Visual Studio 2026 (required automatically for stable v1 releases)
         type: boolean
         default: false
 
@@ -57,15 +57,12 @@ jobs:
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          # SDK 9.0.100 uses the .NET 8.0.11 reference packs bundled with SDK 8.0.404.
           dotnet-version: |
             8.0.100
-            8.0.404
-            9.0.100
             10.0.4xx
             11.0.100
 
-      - name: Test SourceGen samples
+      - name: Test Native MSBuild tasks
         run: dotnet run --project tests/Wxsg.Tests/Wxsg.Tests.csproj
 
       - name: Build and verify the package
@@ -155,6 +152,13 @@ jobs:
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-vb-$env:GITHUB_RUN_ATTEMPT"
           & ./eng/Test-VisualBasicRetirement.ps1 -VerificationRoot $verified -OutputRoot $output
 
+      - name: Upgrade a WPF app from NuGet 0.9.0 without a clean build
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-upgrade-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -OutputRoot $output
+
       - name: Test Equipment Checkout with the verified package
         shell: pwsh
         run: |
@@ -164,12 +168,13 @@ jobs:
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           if ($result.Passed -ne $true) { throw "Equipment Checkout package smoke failed. See $output." }
 
-      - name: Test the documented one-view quickstart
+      - name: Test the NuGet quickstart and the .NET 11 MVVM Toolkit README example
         shell: pwsh
         run: |
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-quickstart-$env:GITHUB_RUN_ATTEMPT"
           & ./eng/Test-NativeQuickstart.ps1 -VerificationRoot $verified -OutputRoot $output
+          & ./eng/Test-NativeQuickstart.ps1 -VerificationRoot $verified -OutputRoot "$output-toolkit" -SdkVersion 11.0.100 -Toolkit
 
       - name: Test stock and typed gallery examples
         shell: pwsh
@@ -281,7 +286,7 @@ jobs:
           }
           exit 0
 
-      - name: Test the verified Native package on SDKs 8 through 11
+      - name: Test the verified package on .NET 10 and 11
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -289,19 +294,20 @@ jobs:
           $buildSdk = (Get-Content -LiteralPath (Join-Path $verified 'sdk.log') -Raw).Trim()
           if ($buildSdk -notmatch '^\d+\.\d+\.\d+$') { throw 'Could not determine the SDK that built the package.' }
           $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
-          foreach ($sdk in @('8.0.100', '9.0.100', $buildSdk, '11.0.100')) {
+          foreach ($sdk in @($buildSdk, '11.0.100')) {
               $output = Join-Path $env:RUNNER_TEMP "typed-xaml-sdk-$env:GITHUB_RUN_ATTEMPT-$sdk"
-              $singleFile = $sdk -eq '8.0.100'
+              $singleFile = $sdk -eq $buildSdk
               & ./eng/Test-NativeAutoDiscovery.ps1 -VerificationRoot $verified -OutputRoot $output -SdkVersion $sdk -IncludePackageIsolation:($sdk -eq $buildSdk) -IncludeSingleFile:$singleFile
               $consumer = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
               if ($consumer.Passed -ne $true -or $consumer.SdkVersion -cne $sdk -or
+                  $consumer.TargetFramework -cne "net$(([version]$sdk).Major).0-windows" -or
                   $consumer.PackageSHA256 -cne $candidate.PackageSHA256 -or
                   $consumer.AddedRuntimeDlls -ne 0 -or ($singleFile -and $consumer.SingleFileSmoke -ne $true)) {
                   throw "The SDK $sdk did not verify the release archive and required smoke checks."
               }
           }
 
-      - name: Test packaged Native and SourceGen signing on desktop MSBuild
+      - name: Test Native desktop signing and .NET Framework 4.8.1
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -321,44 +327,20 @@ jobs:
               Select-Object -First 1
           if (-not $sn) { throw 'Could not locate sn.exe in the .NET Framework SDK.' }
 
-          $current = Join-Path $env:RUNNER_TEMP "typed-xaml-sign-current-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-SourceGenDesktopSigning.ps1 -VerificationRoot $verified -OutputRoot $current -MSBuildPath $msbuild -StrongNameTool $sn -SdkVersion $buildSdk
-
-          # Use the desktop Roslyn 4.8 compiler independently of the runner's Visual Studio version.
-          $roslynRoot = Join-Path $env:RUNNER_TEMP "typed-xaml-roslyn48-$env:GITHUB_RUN_ATTEMPT"
-          $roslynArchive = "$roslynRoot.nupkg"
-          Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.net.compilers.toolset/4.8.0/microsoft.net.compilers.toolset.4.8.0.nupkg' -OutFile $roslynArchive
-          [IO.Compression.ZipFile]::ExtractToDirectory($roslynArchive, $roslynRoot)
-          $roslyn = Join-Path $roslynRoot 'tasks/net472'
-          $floor = Join-Path $env:RUNNER_TEMP "typed-xaml-sign-floor-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-SourceGenDesktopSigning.ps1 -VerificationRoot $verified -OutputRoot $floor -MSBuildPath $msbuild -StrongNameTool $sn -SdkVersion 8.0.100 -RoslynToolPath $roslyn
-          $floorResult = Get-Content -LiteralPath (Join-Path $floor 'result.json') -Raw | ConvertFrom-Json
-          if ($floorResult.CompilerVersion -notmatch '^4\.8\.0\b') { throw 'The desktop signing gate did not run Roslyn 4.8.0.' }
-
           $native = Join-Path $env:RUNNER_TEMP "typed-xaml-native-desktop-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeDesktopBuild.ps1 -VerificationRoot $verified -OutputRoot $native -MSBuildPath $msbuild -StrongNameTool $sn -SdkVersion 8.0.100 -RoslynToolPath $roslyn -IncludeToolkitPeer
+          & ./eng/Test-NativeDesktopBuild.ps1 -VerificationRoot $verified -OutputRoot $native -MSBuildPath $msbuild -StrongNameTool $sn -SdkVersion $buildSdk -IncludeToolkitPeer
           $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
           $nativeResult = Get-Content -LiteralPath (Join-Path $native 'result.json') -Raw | ConvertFrom-Json
           if ($nativeResult.Passed -ne $true -or $nativeResult.MSBuildRuntimeType -cne 'Full' -or
-              $nativeResult.SdkVersion -cne '8.0.100' -or $nativeResult.CompilerVersion -notmatch '^4\.8\.0\b' -or
+              $nativeResult.SdkVersion -cne $buildSdk -or $nativeResult.TargetFramework -cne 'net10.0-windows' -or
               $nativeResult.StrongNameVerified -ne $true -or $nativeResult.AddedRuntimeDlls -ne 0 -or
               $nativeResult.ToolingRuntimeAssets -ne 0 -or $nativeResult.ToolkitPeer.Passed -ne $true -or
               $nativeResult.PackageVersion -cne $candidate.PackageVersion -or $nativeResult.PackageSHA256 -cne $candidate.PackageSHA256) {
-              throw 'The Native desktop build did not verify the candidate package on the SDK and compiler floor.'
+              throw 'The Native desktop build did not verify the candidate package on .NET 10.'
           }
 
-          $framework = Join-Path $env:RUNNER_TEMP "typed-xaml-sign-net48-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-SourceGenDesktopSigning.ps1 -VerificationRoot $verified -OutputRoot $framework -MSBuildPath $msbuild -StrongNameTool $sn -SdkVersion 8.0.100 -RoslynToolPath $roslyn -TargetFramework net48
-          $frameworkResult = Get-Content -LiteralPath (Join-Path $framework 'result.json') -Raw | ConvertFrom-Json
-          $fullSigning = @($frameworkResult.Modes | Where-Object Mode -ceq 'Full')
-          if ($frameworkResult.Passed -ne $true -or $frameworkResult.MSBuildRuntimeType -cne 'Full' -or
-              $frameworkResult.TargetFramework -cne 'net48' -or $frameworkResult.SdkVersion -cne '8.0.100' -or
-              $frameworkResult.CompilerVersion -notmatch '^4\.8\.0\b' -or $frameworkResult.AddedRuntimeDlls -ne 0 -or
-              $frameworkResult.PackageVersion -cne $candidate.PackageVersion -or $frameworkResult.PackageSHA256 -cne $candidate.PackageSHA256 -or
-              $fullSigning.Count -ne 1 -or $fullSigning[0].RuntimeVerified -ne $true -or
-              $frameworkResult.InterruptedPublicationRecovery -ne $true) {
-              throw 'The signed .NET Framework SourceGen build did not verify the candidate archive.'
-          }
+          $framework = Join-Path $env:RUNNER_TEMP "typed-xaml-net481-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeFramework.ps1 -VerificationRoot $verified -OutputRoot $framework -SdkVersion $buildSdk -MSBuildPath $msbuild
 
       - name: Test migration and package-free ejection with the release archive
         id: migration
@@ -371,10 +353,11 @@ jobs:
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
           $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-migration-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $output -ConsumerSdk 8.0.100 -LibraryPackage $env:VERIFIED_ARCHIVE -PackageVersion $candidate.PackageVersion
+          $buildSdk = (Get-Content -LiteralPath (Join-Path $verified 'sdk.log') -Raw).Trim()
+          & ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $output -ConsumerSdk $buildSdk -LibraryPackage $env:VERIFIED_ARCHIVE -PackageVersion $candidate.PackageVersion
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           if ($result.Passed -ne $true -or $result.MigratedAppRan -ne $true -or $result.EjectedAppRan -ne $true -or
-              $result.ConsumerSdk -cne '8.0.100' -or $result.PackageVersion -cne $candidate.PackageVersion -or
+              $result.ConsumerSdk -cne $buildSdk -or $result.PackageVersion -cne $candidate.PackageVersion -or
               $result.LibraryPackageSHA256 -cne $env:VERIFIED_SHA256 -or
               [IO.Path]::GetFileName($result.ToolPackage) -cne "TypedXaml.Wpf.Tool.$($candidate.PackageVersion).nupkg" -or
               (Get-FileHash -LiteralPath $result.ToolPackage).Hash -cne $result.PackageSHA256) {
@@ -554,16 +537,13 @@ jobs:
   live-editor:
     if: needs.verify.outputs.qualify-visual-studio == 'true'
     needs: verify
-    strategy:
-      fail-fast: false
-      matrix:
-        visual-studio: ['2022', '2026']
     uses: ./.github/workflows/verify-live-visual-studio.yml
     with:
       artifact-id: ${{ needs.verify.outputs.live-editor-artifact-id }}
       package-sha256: ${{ needs.verify.outputs.sha256 }}
       vsix-sha256: ${{ needs.verify.outputs.vsix-sha256 }}
-      visual-studio: ${{ matrix.visual-studio }}
+      visual-studio: '2026'
+      verify-release-actions: true
 
 
   publish:

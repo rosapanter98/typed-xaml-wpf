@@ -24,7 +24,8 @@ internal static partial class Program
     private const uint CleanupExit = 125;
     private const int DefaultSolutionStartupSeconds = 85;
     private const int HostedVisualStudio2022StartupSeconds = 180;
-    private const int WorkerSecondsAfterStartup = 180;
+    private static int ObserverSeconds =>
+        Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_MEMBER_COMPLETION") == "1" ? 420 : 150;
     private static readonly JsonSerializerOptions JsonSettings = new() { WriteIndented = true };
 
     [STAThread]
@@ -102,7 +103,7 @@ internal static partial class Program
 
     private static int Launch(Inputs inputs)
     {
-        var workerSeconds = SolutionStartupSeconds(inputs) + WorkerSecondsAfterStartup;
+        var workerSeconds = SolutionStartupSeconds(inputs) + ObserverSeconds + 30;
         var run = Directory.CreateDirectory(inputs.Run);
         if (run.Attributes.HasFlag(FileAttributes.ReparsePoint) || run.EnumerateFileSystemInfos().Any())
             throw new InvalidOperationException("Use a new or empty run directory that is not a reparse point.");
@@ -296,7 +297,7 @@ internal static partial class Program
             Console.WriteLine($"Private VS PID={started.ProcessId}, executable={inputs.Devenv}, solution={inputs.Solution}");
 
             using var ide = Process.GetProcessById((int)started.ProcessId);
-            ideExecutable = ide.MainModule?.FileName;
+            ideExecutable = Native.ProcessImagePath(started.Process);
             if (!string.Equals(ideExecutable, inputs.Devenv, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("The owned IDE process did not load the selected Visual Studio executable.");
             var connected = WaitForSolution(ide, inputs, startupSeconds);
@@ -364,13 +365,23 @@ internal static partial class Program
     {
         var timer = Stopwatch.StartNew();
         var pid = "PID=" + ide.Id.ToString(CultureInfo.InvariantCulture);
-        while (timer.Elapsed < TimeSpan.FromSeconds(150))
+        // The expanded editor suite can outlive the original aggregate budget even
+        // when each scenario passes on time. Bound both inactivity and total runtime.
+        var limit = TimeSpan.FromSeconds(ObserverSeconds);
+        var lastProgress = TimeSpan.Zero;
+        long previousLength = 0;
+        while (timer.Elapsed < limit)
         {
             try
             {
                 if (File.Exists(trace))
                 {
                     using var input = new StreamReader(new FileStream(trace, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+                    if (input.BaseStream.Length > previousLength)
+                    {
+                        previousLength = input.BaseStream.Length;
+                        lastProgress = timer.Elapsed;
+                    }
                     while (input.ReadLine() is { } line)
                     {
                         var markerAt = line.IndexOf(TerminalMarker, StringComparison.Ordinal);
@@ -385,6 +396,8 @@ internal static partial class Program
             }
             catch (IOException) { /* The observer can be appending diagnostics. */ }
             if (ide.HasExited) break;
+            if (timer.Elapsed > TimeSpan.FromSeconds(150) && timer.Elapsed - lastProgress > TimeSpan.FromSeconds(45))
+                throw new TimeoutException("The extended editor checks stopped reporting progress for 45 seconds.");
             Thread.Sleep(160);
         }
         throw new TimeoutException($"The private editor did not reach {TerminalMarker}; Visual Studio exited={ide.HasExited}.");

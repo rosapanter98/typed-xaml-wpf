@@ -9,6 +9,7 @@
     <WxsgReleaseVersion>0.9.0</WxsgReleaseVersion>
     <CheckoutPackageVersion Condition="'$(CheckoutPackageVersion)' == ''">$(WxsgReleaseVersion)</CheckoutPackageVersion>
     <CheckoutUsesPublishedSettings Condition="'$(CheckoutPackageVersion)' == '0.1.0'">true</CheckoutUsesPublishedSettings>
+    <CheckoutUsesDevelopmentEditor Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '0.10.0'))">true</CheckoutUsesDevelopmentEditor>
     <CheckoutIncludeVerification Condition="'$(CheckoutIncludeVerification)' == ''">false</CheckoutIncludeVerification>
     <DefineConstants Condition="'$(CheckoutIncludeVerification)' == 'true'">$(DefineConstants);CHECKOUT_INCLUDE_VERIFICATION</DefineConstants>
     <DefineConstants Condition="'$(CheckoutIncludeCall)' == 'true'">$(DefineConstants);CHECKOUT_INCLUDE_CALL</DefineConstants>
@@ -20,6 +21,17 @@
     <CheckoutVerifyButtonCall>true</CheckoutVerifyButtonCall>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_BUTTON_CALL</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutIncludeVerification)' == 'true' and '$(CheckoutUsesDevelopmentEditor)' == 'true'">
+    <CheckoutVerifyValidation>true</CheckoutVerifyValidation>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_VALIDATION</DefineConstants>
+  </PropertyGroup>
+  <!-- Select the compatible editor when testing older packages. -->
+  <ItemGroup Condition="'$(CheckoutUsesDevelopmentEditor)' == 'true'">
+    <Page Remove="Compatibility\CompiledEditor.xaml" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutUsesDevelopmentEditor)' != 'true'">
+    <Page Remove="Views\CompiledEditor.xaml" />
+  </ItemGroup>
   <!-- The shared sample still runs with the published 0.1.0 package. -->
   <PropertyGroup Condition="'$(CheckoutUsesPublishedSettings)' == 'true'">
     <DefineConstants>$(DefineConstants);CHECKOUT_TYPED_XAML_0_1</DefineConstants>
@@ -30,6 +42,7 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(CheckoutUsesPublishedSettings)' != 'true'">
     <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
+    <TypedXamlGlobalXmlnsPrefixes Condition="'$(CheckoutUsesDevelopmentEditor)' == 'true'">tx=urn:typed-xaml;local=clr-namespace:$(RootNamespace)</TypedXamlGlobalXmlnsPrefixes>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
@@ -42,13 +55,16 @@
     <Compile Remove="Verification\**\*.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutUsesPublishedSettings)' == 'true'">
-    <Page Update="Views\CompiledEditor.xaml" WpfXsgCompile="true" />
+    <Page Update="Compatibility\CompiledEditor.xaml" WpfXsgCompile="true" />
     <Compile Include="Verification\AppSmoke.cs;Verification\BusyWriteSmoke.cs;Verification\HeadlessWindow.cs"
              Condition="'$(CheckoutIncludeVerification)' == 'true'" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifyButtonCall)' != 'true'">
     <Page Remove="Verification\StockButtonCallProbe.xaml;Verification\CompiledButtonCallProbe.xaml" />
     <Compile Remove="Verification\CheckoutButtonCallSmoke.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyValidation)' != 'true'">
+    <Page Remove="Verification\CompiledValidationProbe.xaml" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutIncludeCall)' != 'true'">
     <Page Remove="Views\CheckoutLookup.xaml" />

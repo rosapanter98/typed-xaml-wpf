@@ -7,7 +7,6 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TypedXamlEnabled>true</TypedXamlEnabled>
-    <TypedXamlBackend>Native</TypedXamlBackend>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="$(WxsgPackageId)" Version="[$(WxsgPackageVersion)]" PrivateAssets="all" />

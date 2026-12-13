@@ -121,14 +121,16 @@ internal sealed class NativeXamlSourceMap
             lines ??= new LineIndex(originalText);
             original ??= LexicalDocument.Read(originalText, lines);
             var elements = root.DescendantsAndSelf().ToArray();
-            if (elements.Length != original.Elements.Count)
-                return null;
-
+            if (elements.Length < original.Elements.Count) return null;
+            var hasInsertions = elements.Length > original.Elements.Count;
+            int sourceIndex = 0;
             var edits = new List<(int Start, int Length, string Text)>();
             for (int index = 0; index < elements.Length; index++)
             {
                 var element = elements[index];
-                var source = original.Elements[index];
+                if (hasInsertions && OriginOf(element) is null) continue;
+                if (sourceIndex >= original.Elements.Count) return null;
+                var source = original.Elements[sourceIndex++];
                 if (!TryOffset(element, lines, out var start) || start != source.Name.Start)
                     return null;
 
@@ -157,7 +159,10 @@ internal sealed class NativeXamlSourceMap
                 {
                     if (!TryOffset(attribute, lines, out var startOfAttribute))
                     {
-                        if (!attribute.IsNamespaceDeclaration && attribute.Name.Namespace != XNamespace.None)
+                        // XAttribute.ToString uses the parent scope for qualified names.
+                        // Don't emit a qualified attribute without an in-scope prefix.
+                        if (!attribute.IsNamespaceDeclaration && attribute.Name.Namespace != XNamespace.None &&
+                            string.IsNullOrEmpty(element.GetPrefixOfNamespace(attribute.Name.Namespace)))
                             return null;
                         addedAttributes.Add(attribute);
                         continue;
@@ -186,15 +191,27 @@ internal sealed class NativeXamlSourceMap
                     edits.Add((token.Name.Start, length, new string(blank)));
                 }
 
+                var last = source.Attributes.LastOrDefault();
+                var insertion = last is null
+                    ? source.Name.Start + source.Name.Length
+                    : last.Value.Start + last.Value.Length + 1;
                 if (addedAttributes.Count != 0)
-                {
-                    var last = source.Attributes.LastOrDefault();
-                    var insertion = last is null
-                        ? source.Name.Start + source.Name.Length
-                        : last.Value.Start + last.Value.Length + 1;
                     edits.Add((insertion, 0, " " + string.Join(" ", addedAttributes.Select(attribute => attribute.ToString()))));
+
+                // A compact Grid prepends generated definition elements. Keep those
+                // inline, leaving the original header, indentation and children in place.
+                if (hasInsertions && element.FirstNode is XElement first && OriginOf(first) is null)
+                {
+                    var end = originalText.IndexOf('>', insertion);
+                    if (end < 0 || renamed) return null;
+                    var content = SerializeGeneratedPrefix(element);
+                    if (source.ClosingName is null)
+                        edits.Add((end - 1, 2, ">" + content + "</" + authoredName + ">"));
+                    else
+                        edits.Add((end + 1, 0, content));
                 }
             }
+            if (sourceIndex != original.Elements.Count) return null;
 
             var result = new StringBuilder(originalText.Length);
             var consumed = 0;
@@ -217,6 +234,7 @@ internal sealed class NativeXamlSourceMap
             {
                 var location = (IXmlLineInfo)projected[index];
                 var authored = OriginOf(elements[index]);
+                if (hasInsertions && authored is null) continue;
                 if (authored is null || location.LineNumber != authored.Line || location.LinePosition != authored.Column)
                     return null;
             }
@@ -228,6 +246,20 @@ internal sealed class NativeXamlSourceMap
         {
             return null;
         }
+    }
+
+    private static string SerializeGeneratedPrefix(XElement parent)
+    {
+        // Reuse the Grid's namespace in the wrapper so the serializer does not
+        // redeclare it on each definition when WPF has an explicit prefix.
+        var definitions = parent.Nodes().TakeWhile(node => node is XElement child && OriginOf(child) is null);
+        var wrapper = new XElement(parent.GetDefaultNamespace() + "scope", definitions);
+        if (parent.Name.Namespace != parent.GetDefaultNamespace() &&
+            parent.GetPrefixOfNamespace(parent.Name.Namespace) is { Length: > 0 } prefix)
+            wrapper.Add(new XAttribute(XNamespace.Xmlns + prefix, parent.Name.NamespaceName));
+        var xml = wrapper.ToString(SaveOptions.DisableFormatting);
+        var start = xml.IndexOf('>') + 1;
+        return xml.Substring(start, xml.LastIndexOf('<') - start);
     }
 
     /// <summary>Retains proven origin when a rewrite replaces an existing attribute object.</summary>

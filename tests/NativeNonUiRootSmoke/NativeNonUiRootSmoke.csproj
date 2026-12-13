@@ -12,7 +12,6 @@
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <TestNativeRoot Condition="'$(TestNativeRoot)' == ''">false</TestNativeRoot>
     <TypedXamlEnabled>$(TestNativeRoot)</TypedXamlEnabled>
-    <TypedXamlBackend>Native</TypedXamlBackend>
     <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
     <RunAnalyzers>true</RunAnalyzers>
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>

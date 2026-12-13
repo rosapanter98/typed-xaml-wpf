@@ -536,6 +536,26 @@ try {
         $requestPath = Join-Path $publishCheck 'inputs.xml'
         [IO.File]::WriteAllText($requestPath, $request.OuterXml, [Text.UTF8Encoding]::new($false))
         $candidate = Join-Path $publishCheck 'wxsg/native-staging/one/candidate'
+        & {
+            $PSNativeCommandUseErrorActionPreference = $false
+            # Introduce stale snapshots cumulatively. The same manifest must always report
+            # configuration before additional files, and both before speculative C# reads.
+            $stale = $request.CloneNode($true)
+            foreach ($group in 'Sources', 'AdditionalFiles', 'AnalyzerConfigs') {
+                $item = $stale.SelectSingleNode("/NativeCompilation/$group/Item")
+                $null = $item.SetAttribute('NativeInputSHA256', $snapshotNamespace, ('0' * 64))
+                $badRequest = Join-Path $publishCheck "stale-$group.xml"
+                [IO.File]::WriteAllText($badRequest, $stale.OuterXml, [Text.UTF8Encoding]::new($false))
+                $badCandidate = Join-Path $publishCheck "wxsg/native-staging/stale-$group/candidate"
+                $log = Join-Path $publishCheck "stale-$group.log"
+                & $dotnetHost (Join-Path $compilerPublish "$compilerName.dll") $badRequest --candidate $badCandidate *> $log
+                $diagnostic = $item.GetAttribute('Path') + '(1,1): error TX0306:'
+                if ($LASTEXITCODE -ne 1 -or !([string](Get-Content -LiteralPath $log -Raw)).StartsWith($diagnostic, [StringComparison]::Ordinal) -or
+                    (Test-Path -LiteralPath (Join-Path $badCandidate 'outputs.xml'))) {
+                    throw "Unexpected compiler startup failure for $group. See $log"
+                }
+            }
+        }
         Run-DotNet 'published-compiler-smoke' @((Join-Path $compilerPublish "$compilerName.dll"), $requestPath, '--candidate', $candidate)
         $output = Read-WxsgPublicationXml ([IO.File]::ReadAllBytes((Join-Path $candidate 'outputs.xml')))
         $expected = @($roadmapPublication.Document.SelectNodes('/NativeOutputs/Page | /NativeOutputs/Source'))

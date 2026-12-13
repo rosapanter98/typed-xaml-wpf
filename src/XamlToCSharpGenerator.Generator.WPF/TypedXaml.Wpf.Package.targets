@@ -4,6 +4,16 @@
     <Analyzer Include="$(MSBuildThisFileDirectory)..\tools\netstandard2.0\*.dll" />
   </ItemGroup>
 
+  <!-- WPF copies the parent's Analyzer items into the temporary assembly project.
+       The final compilation owns package diagnostics. Keep all peer generators. -->
+  <Target Name="_TypedXamlSkipTemporaryAnalyzers" BeforeTargets="CoreCompile"
+          Condition="'$(_TargetAssemblyProjectName)' != '' and '$(UseWPF)' == 'true' and
+            '$(MSBuildProjectExtension)' == '.csproj' and '$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <Analyzer Remove="$(MSBuildThisFileDirectory)..\tools\netstandard2.0\*.dll" />
+    </ItemGroup>
+  </Target>
+
   <!-- Resolve the schema through RAR, without contributing a normal compiler or runtime reference. -->
   <Target Name="_TypedXamlAddDesignTimeSchemaReference" BeforeTargets="ResolveAssemblyReferences"
           Condition="'$(TypedXamlEnabled)' == 'true' and '$(UseWPF)' == 'true' and

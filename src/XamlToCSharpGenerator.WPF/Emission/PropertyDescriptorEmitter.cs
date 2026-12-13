@@ -40,9 +40,6 @@ internal static class PropertyDescriptorEmitter
             : lambda;
     }
 
-    public static void EmitHelpers(GraphEmitter emitter)
-        => EmitHelpers(emitter.Builder, emitter.MemberIndent);
-
     public static void EmitHelpers(System.Text.StringBuilder builder, string indent, bool includeWritable = false,
         bool shared = false)
     {

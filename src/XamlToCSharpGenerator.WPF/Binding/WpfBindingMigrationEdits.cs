@@ -84,6 +84,41 @@ internal sealed class WpfBindingMigrationEdits
         }
     }
 
+    internal static WpfBindingMigrationQuickFix? TypedImport(string source, TextSpan selection,
+        IReadOnlyDictionary<string, string> prefixes)
+    {
+        if (prefixes.ContainsKey("tx") || source.IndexOf("tx:", StringComparison.Ordinal) < 0)
+            return null;
+
+        // Supply tx only to the speculative parser. A declaration on the selected
+        // element or any ancestor always wins, including a foreign namespace.
+        var trial = prefixes.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        trial.Add("tx", TypedXaml.NamespaceName);
+        if (TryRead(source, trial) is not { } xml) return null;
+        foreach (var entry in xml.attributes)
+        {
+            var (line, column) = entry.Key;
+            var start = xml.lineStarts[line - 1] + column - 1;
+            var attribute = entry.Value;
+            if (start > selection.Start || !xml.TryGetValueSpan(attribute, out _, out var end) ||
+                selection.End > end || attribute.Parent?.GetNamespaceOfPrefix("tx") is not null)
+                continue;
+            var value = attribute.Value.TrimStart();
+            var typedName = attribute.Name.Namespace == TypedXaml &&
+                string.CompareOrdinal(source, start, "tx:", 0, 3) == 0;
+            if (!typedName && !(value.StartsWith("{tx:", StringComparison.Ordinal) &&
+                value.Substring(4).Split(' ', '\t', '\r', '\n', '}')[0] is
+                    "Bind" or "Expression" or "Format" or "Not" or "Visible" or "Call" or "Resource"))
+                return null;
+            var insertion = xml.NameEnd(xml.Root);
+            if (insertion < 0) return null;
+            return new WpfBindingMigrationQuickFix(TextSpan.FromBounds(start, end + 1),
+                ImmutableArray.Create(new WpfBindingMigrationEdit(insertion, "", DeclareNamespace("tx", TypedXaml))), source)
+                { ImportsTypedNamespace = true };
+        }
+        return null;
+    }
+
     internal EditPlan? Plan(int line, int column, string originalValue, string path, string? mode,
         string? updateSourceTrigger, XAttribute? designDataContext, string? designTypeToken)
     {
@@ -126,6 +161,9 @@ internal sealed class WpfBindingMigrationEdits
 
         if (mode is null && Root.Attribute(WpfNativeTypeScopeEnricher.DefaultBindModeAttribute) is not null)
             mode = "Default";
+        if (mode != "OneWay" && updateSourceTrigger is null &&
+            Root.Attribute(WpfNativeTypeScopeEnricher.DefaultUpdateSourceTriggerAttribute) is not null)
+            updateSourceTrigger = "Default";
         var modeOption = mode is null ? "" : ", Mode=" + mode;
         var triggerOption = updateSourceTrigger is null ? "" : ", UpdateSourceTrigger=" + updateSourceTrigger;
         edits.Add(new WpfBindingMigrationEdit(valueStart, source.Substring(valueStart, valueEnd - valueStart),

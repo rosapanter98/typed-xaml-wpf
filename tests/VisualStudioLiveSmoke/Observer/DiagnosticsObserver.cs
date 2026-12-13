@@ -21,6 +21,7 @@ using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Shell.TableManager;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Adornments;
+using Microsoft.VisualStudio.Text.Classification;
 using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Text.Operations;
 using Microsoft.VisualStudio.Text.Tagging;
@@ -38,6 +39,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
     private const string DiagnosticCode = "TX0215";
     private const string OrdinaryDiagnosticCode = "TX0210";
     private const string CommandParameterCode = "TX0225";
+    private const string CommandCallCode = "TX0233";
     private const string ResourceTypeDiagnosticCode = "TX0227";
     private const string ResourceTypeMessage = "which cannot be assigned";
     private const string DiagnosticHelp = "https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Diagnostics.md#";
@@ -47,15 +49,19 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
     private readonly ITableManager errors;
     private readonly ILightBulbBroker broker;
     private readonly ICompletionBroker? completionBroker;
+    private readonly IAsyncQuickInfoBroker? quickInfoBroker;
     private readonly IVsEditorAdaptersFactoryService? editorAdapters;
     private readonly ISuggestedActionCategorySet codeFixCategory;
     private readonly ITextBufferUndoManagerProvider undoManagers;
+    [ImportMany]
+    internal Lazy<IAsyncQuickInfoSourceProvider, System.Collections.Generic.IDictionary<string, object>>[] QuickInfoSources = null!;
     private bool started;
 
     [ImportingConstructor]
     public DiagnosticsObserver(ITextDocumentFactoryService documents, IViewTagAggregatorFactoryService tagFactory,
         ITableManagerProvider tables, ILightBulbBroker broker, ISuggestedActionCategoryRegistryService categories,
         ITextBufferUndoManagerProvider undoManagers, [Import(AllowDefault = true)] ICompletionBroker? completionBroker,
+        [Import(AllowDefault = true)] IAsyncQuickInfoBroker? quickInfoBroker,
         [Import(AllowDefault = true)] IVsEditorAdaptersFactoryService? editorAdapters)
     {
         this.documents = documents;
@@ -63,6 +69,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         errors = tables.GetTableManager(StandardTables.ErrorsTable);
         this.broker = broker;
         this.completionBroker = completionBroker;
+        this.quickInfoBroker = quickInfoBroker;
         this.editorAdapters = editorAdapters;
         codeFixCategory = categories.CreateSuggestedActionCategorySet(new[] { PredefinedSuggestedActionCategoryNames.CodeFix });
         this.undoManagers = undoManagers;
@@ -105,6 +112,24 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         });
     }
 
+    // The VS broker can cancel a tooltip when the private desktop has no foreground
+    // window. Supply a fixed trigger to the installed provider as a separate check.
+    private sealed class HoverRequest(ITextView view, SnapshotPoint point) : IAsyncQuickInfoSession
+    {
+        public ITextView TextView => view;
+        public PropertyCollection Properties { get; } = new();
+        public QuickInfoSessionOptions Options => QuickInfoSessionOptions.None;
+        public QuickInfoSessionState State => QuickInfoSessionState.Calculating;
+        public bool HasInteractiveContent => false;
+        public System.Collections.Generic.IEnumerable<object> Content => Array.Empty<object>();
+        public ITrackingSpan ApplicableToSpan => point.Snapshot.CreateTrackingSpan(point.Position, 0, SpanTrackingMode.EdgeExclusive);
+        public event EventHandler<QuickInfoSessionStateChangedEventArgs> StateChanged { add { } remove { } }
+        public ITrackingPoint? GetTriggerPoint(ITextBuffer target) => target == point.Snapshot.TextBuffer
+            ? point.Snapshot.CreateTrackingPoint(point.Position, PointTrackingMode.Positive) : null;
+        public SnapshotPoint? GetTriggerPoint(ITextSnapshot target) => GetTriggerPoint(target.TextBuffer)?.GetPoint(target);
+        public Task DismissAsync() => Task.CompletedTask;
+    }
+
     private ITextDocument? FindDocument(IWpfTextView view)
     {
         if (documents.TryGetTextDocument(view.TextDataModel.DocumentBuffer, out var document))
@@ -131,16 +156,70 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         Write(run, "Baseline.NoDiagnosticRow=True; NoErrorTag=True");
         Capture(run, "before-valid", view);
 
+        const string stockMember = "StockName";
+        const string stockTypo = "StcokName";
+        const string stock = "Text=\"{Binding " + stockMember + "}\"";
+        var stockOffset = AttributeStart(stock);
+        var stockMemberOffset = stockOffset + stock.IndexOf(stockMember, StringComparison.Ordinal);
+
+        if (Environment.GetEnvironmentVariable("TYPED_XAML_MEASURE_EDITOR") == "1")
+        {
+            await MeasureEditorAsync();
+            return;
+        }
         await ObserveModelRenameAsync();
+        var checkMembers = Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_MEMBER_COMPLETION") == "1";
+        var propertiesPassed = true;
+        if (checkMembers)
+        {
+            propertiesPassed = await CheckFeatureAsync("Colors", ObserveColorsAsync);
+            propertiesPassed &= await CheckFeatureAsync("QuickInfo", ObserveQuickInfoAsync);
+        }
         await ObserveTypoAsync("Root", "Text=\"{tx:Bind Name}\"", "Name", "Nmae");
         await ObserveTypoAsync("DataGridColumn", "Binding=\"{tx:Bind Equipment, Mode=OneWay}\"", "Equipment", "Equipemnt");
         await ObserveTypoAsync("GridViewColumn", "DisplayMemberBinding=\"{tx:Bind Equipment}\"", "Equipment", "Equipemnt");
         await ObserveTypoAsync("GridViewCellTemplate", "Text=\"{tx:Bind Location}\"", "Location", "Locaiton");
         if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_ORDINARY_QUICK_ACTION") == "1")
             await ObserveOrdinaryQuickActionAsync();
-        const string stockMember = "StockName";
-        const string stockTypo = "StcokName";
-        const string stock = "Text=\"{Binding " + stockMember + "}\"";
+        // A clean buffer alone cannot prove the built-in XAML schema provider is active.
+        // Deliberately misspell an attached member, then require all three declarations to clear.
+        const string gridCell = "tx:Grid.Cell";
+        const string gridTypo = "tx:Grid.Clel";
+        var gridOffset = AttributeStart("tx:Grid.Rows=\"Auto,*\" tx:Grid.Columns=\"200,*\"");
+        var gridCellOffset = AttributeStart(gridCell + "=\"0,0\"");
+        var gridEnd = AttributeStart("</Grid>");
+        try
+        {
+            Replace(buffer, gridCellOffset, gridCell, gridTypo);
+            await WaitUntilAsync(view, "XAML schema error on " + gridTypo, () =>
+                tags.GetTags(new SnapshotSpan(buffer.CurrentSnapshot, gridCellOffset, gridTypo.Length)).Any());
+            AssertBuffer(initial.Remove(gridCellOffset, gridCell.Length).Insert(gridCellOffset, gridTypo), "Grid schema typo");
+        }
+        finally
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            RestoreTypo(gridCellOffset, gridTypo, gridCell);
+        }
+        await WaitUntilAsync(view, "Grid attached members after repair", () =>
+            !tags.GetTags(new SnapshotSpan(buffer.CurrentSnapshot, gridOffset, gridEnd - gridOffset)).Any());
+        AssertBuffer(initial, "Grid schema repair");
+
+        const string parentCall = "{tx:Call Parent.Return(Item), When='Parent.CanEdit &amp;&amp; Item.CanReturn'}";
+        var brokenCall = parentCall.Replace("Parent.Return", "Parent.Retun");
+        var callOffset = AttributeStart(parentCall);
+        try
+        {
+            Replace(buffer, callOffset, parentCall, brokenCall);
+            await WaitForDiagnosticAsync("ParentCommand", CommandCallCode, "EC_ERROR", PredefinedErrorTypeNames.OtherError,
+                callOffset, brokenCall, "Retun", requireValueInMessage: false);
+            AssertBuffer(initial.Replace(parentCall, brokenCall), "Parent command typo");
+        }
+        finally
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            RestoreTypo(callOffset, brokenCall, parentCall);
+        }
+
         const string quotedExpression = "Text=\"{tx:Expression Code='Name.Length > 0 ? &quot;Ready&quot; : &quot;Empty&quot;'}\"";
         const string originalCondition = "Name.Length > 0";
         const string invalidCondition = "Nmae != null";
@@ -157,8 +236,6 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             RestoreTypo(expressionOffset, invalidCondition, originalCondition);
         }
-        var stockOffset = AttributeStart(stock);
-        var stockMemberOffset = stockOffset + stock.IndexOf(stockMember, StringComparison.Ordinal);
         const string barrier = "Tag=\"{Binding " + stockMember + "}\"";
         const string barrierTypo = "StockNmae";
         var barrierOffset = AttributeStart(barrier) + barrier.IndexOf(stockMember, StringComparison.Ordinal);
@@ -206,6 +283,16 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 throw new InvalidOperationException("Quoted expression has editor diagnostics: " +
                     string.Join(" | ", expressionRows.Select(row => row.Message).Concat(expressionTags)));
             Write(run, $"QuotedExpression.Line={expressionLine.LineNumber + 1}; ReactiveErrorListRows=0; EditorErrorTags=0; ReanalysisVerified=True");
+
+            // The stock warning above proves the repaired buffer was analyzed again.
+            if (tags.GetTags(new SnapshotSpan(snapshot, gridOffset, gridEnd - gridOffset)).Any())
+                throw new InvalidOperationException("The repaired Grid attached members retained editor diagnostics.");
+            Write(run, "GridSchema.Rows=True; Columns=True; Cell=True; TypoDetected=True; Repair=True; DiskIntact=True");
+
+            var callLine = snapshot.GetLineFromPosition(callOffset);
+            if (table.Find(fixture, CommandCallCode).Any() || tags.GetTags(callLine.Extent).Any())
+                throw new InvalidOperationException("The repaired parent command retained editor diagnostics.");
+            Write(run, "ParentCommand.Repair.RowCleared=True; TagCleared=True; DiskIntact=True; ReanalysisVerified=True");
         }
         finally
         {
@@ -253,14 +340,170 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             Write(run, $"Completion.Passed={passed}");
         }
 
-        if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_MEMBER_COMPLETION") == "1")
+        if (checkMembers)
         {
             var passed = await CheckCompletionAsync("TypedMembers", "{tx:Bind Path='Sto', Mode=OneWay}", "StockName", commitPrefix: "Sto");
+            passed &= await CheckCompletionAsync("Method", "", "SaveAsync", commitPrefix: "Sa",
+                element: "<Button Command=\"{tx:Call Sa()}\" />");
+            passed &= await CheckCompletionAsync("Argument", "", "StockName", commitPrefix: "Sto",
+                element: "<Button Click=\"{tx:Call Rename(Sto)}\" />");
+            passed &= await CheckCompletionAsync("Label", "", "EquipmentField", commitPrefix: "Equ",
+                element: "<StackPanel><Label tx:Label.For=\"Equ\"/><TextBox x:Name=\"EquipmentField\"/></StackPanel>");
+            passed &= await CheckCompletionAsync("Columns", "", "Location", commitPrefix: "Lo",
+                element: "<DataGrid ItemsSource=\"{tx:Bind Rows}\" tx:DataGrid.Columns=\"Equipment, Lo\"/>");
+            passed &= await CheckFeatureAsync("Import", () => CheckCompletionAsync("Import", "{tx:Bind Sto}", "StockName", commitPrefix: "Sto", import: true));
+            passed &= propertiesPassed;
             Write(run, $"MemberCompletion.Passed={passed}");
         }
 
         if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_NAVIGATION") == "1")
             await ObserveNavigationAsync();
+
+        async Task<bool> CheckFeatureAsync(string name, Func<Task<bool>> check)
+        {
+            try { return await check(); }
+            catch (Exception failure)
+            {
+                Write(run, $"{name}.Passed=False; {failure}");
+                AssertBuffer(initial, name);
+                return false;
+            }
+        }
+
+        async Task<bool> ObserveColorsAsync()
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var start = AttributeStart("Text=\"{tx:Bind Name}\"") + "Text=\"{tx:Bind ".Length;
+            using var colors = tagFactory.CreateTagAggregator<IClassificationTag>(view);
+            var property = new SnapshotSpan(buffer.CurrentSnapshot, start, 4);
+            try
+            {
+                await WaitUntilAsync(view, "the Typed XAML identifier classification", () =>
+                    colors.GetTags(property).Any(tag => tag.Tag.ClassificationType.IsOfType("TypedXaml.Identifier") &&
+                        tag.Span.GetSpans(property.Snapshot).Any(span => span == property)));
+            }
+            catch (TimeoutException)
+            {
+                Write(run, "Colors.Observed=" + string.Join(", ", colors.GetTags(property)
+                    .Select(t => t.Tag.ClassificationType.Classification + " " + t.Span.GetSpans(property.Snapshot))));
+                throw;
+            }
+            if (colors.GetTags(new SnapshotSpan(buffer.CurrentSnapshot, stockMemberOffset, stockMember.Length))
+                .Any(tag => tag.Tag.ClassificationType.Classification.StartsWith("TypedXaml.", StringComparison.Ordinal)))
+                throw new InvalidOperationException("Typed colors were applied to an ordinary WPF binding.");
+            Write(run, "Colors.TypedIdentifier=True; StockUntouched=True");
+
+            Capture(run, "typed-colors", view);
+            return true;
+        }
+
+        async Task MeasureEditorAsync()
+        {
+            // Start with a classified, project-backed snapshot. Measure the actual MEF
+            // provider without popup positioning or mouse dwell time.
+            await ObserveColorsAsync();
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var start = AttributeStart("Text=\"{tx:Bind Name}\"") + "Text=\"{tx:Bind ".Length;
+            var expression = AttributeStart("Name.Length");
+            var provider = QuickInfoSources.Single(s => s.Metadata.TryGetValue("Name", out var name) &&
+                Equals(name, "Typed XAML property Quick Info")).Value;
+            using var source = provider.TryCreateQuickInfoSource(buffer);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var watch = new Stopwatch();
+            void Record(string operation, int index) =>
+                Write(run, $"EditorTiming.{operation}[{index}]={watch.ElapsedTicks * 1000000L / Stopwatch.Frequency}");
+
+            for (var i = 0; i <= 10; i++)
+            {
+                var offset = i % 2 == 0 ? start : expression;
+                var request = new HoverRequest(view, new SnapshotPoint(buffer.CurrentSnapshot, offset + 1));
+                watch.Restart();
+                var item = await Task.Run(() => source.GetQuickInfoItemAsync(request, timeout.Token));
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                watch.Stop();
+                if (item?.Item as string != "string EditorModel.Name" + Environment.NewLine + "Name of the selected equipment." ||
+                    item.ApplicableToSpan.GetSpan(buffer.CurrentSnapshot) != new SnapshotSpan(buffer.CurrentSnapshot, offset, 4))
+                    throw new InvalidOperationException($"Hover {i} did not resolve the selected property.");
+                Record("Hover", i);
+            }
+
+            var current = "Name";
+            try
+            {
+                // Alternate equal-length errors so neither a stale tag nor an eager clear counts.
+                for (var i = 0; i <= 6; i++)
+                {
+                    var typo = i % 2 == 0 ? "Nmae" : "Namx";
+                    watch.Restart();
+                    Replace(buffer, start, current, typo);
+                    current = typo;
+                    await WaitForDiagnosticAsync("Timing", DiagnosticCode, "EC_ERROR", PredefinedErrorTypeNames.OtherError,
+                        start, typo, string.Empty, pollMilliseconds: 20);
+                    watch.Stop();
+                    Record("Diagnostic", i);
+                }
+            }
+            finally
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                if (current != "Name") Replace(buffer, start, current, "Name");
+                AssertBuffer(initial, "Editor timings");
+            }
+        }
+
+        async Task<bool> ObserveQuickInfoAsync()
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            var quickInfo = quickInfoBroker ?? throw new InvalidOperationException("The XAML view did not supply Quick Info.");
+            var start = AttributeStart("Text=\"{tx:Bind Name}\"") + "Text=\"{tx:Bind ".Length;
+            var marker = new SnapshotPoint(buffer.CurrentSnapshot, start + 1);
+            var at = marker.Snapshot == view.TextSnapshot ? marker :
+                view.BufferGraph.MapUpToSnapshot(marker, PointTrackingMode.Positive, PositionAffinity.Successor, view.TextSnapshot)
+                ?? throw new InvalidOperationException("The bound property is missing from the editor view.");
+            var originalCaret = view.Caret.Position.VirtualBufferPosition;
+            IAsyncQuickInfoSession? session = null;
+            try
+            {
+                view.Caret.MoveTo(at);
+                view.Caret.EnsureVisible();
+                var point = view.TextSnapshot.CreateTrackingPoint(at.Position, PointTrackingMode.Positive);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var expected = "string EditorModel.Name" + Environment.NewLine + "Name of the selected equipment.";
+                var provider = QuickInfoSources.Single(source => source.Metadata.TryGetValue("Name", out var name) &&
+                    Equals(name, "Typed XAML property Quick Info")).Value;
+                using var source = provider.TryCreateQuickInfoSource(buffer);
+                var request = new HoverRequest(view, marker);
+                var item = await Task.Run(() => source.GetQuickInfoItemAsync(request, timeout.Token));
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                if (item?.Item as string != expected ||
+                    item.ApplicableToSpan.GetSpan(buffer.CurrentSnapshot) != new SnapshotSpan(buffer.CurrentSnapshot, start, 4))
+                    throw new InvalidOperationException("Expected the property type and summary on the exact Name span. " + item?.Item);
+                Write(run, "QuickInfo.Provider=True; Type=True; Summary=True; Applicable=True");
+
+                session = await quickInfo.TriggerQuickInfoAsync(view, point, QuickInfoSessionOptions.None, timeout.Token);
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                var visible = session?.State == QuickInfoSessionState.Visible;
+                if (visible && !session!.Content.OfType<string>().Contains(expected))
+                    throw new InvalidOperationException("The visible session lost the bound property details.");
+                var fromBroker = visible;
+                if (!visible)
+                {
+                    var result = await quickInfo.GetQuickInfoItemsAsync(view, point, timeout.Token);
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                    fromBroker = result?.Items?.OfType<string>().Contains(expected) == true &&
+                        result.ApplicableToSpan?.GetSpan(view.TextSnapshot).Contains(at) == true;
+                }
+                Write(run, $"QuickInfo.Broker={fromBroker}; Visible={visible}");
+            }
+            finally
+            {
+                if (session is not null) await session.DismissAsync();
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                view.Caret.MoveTo(originalCaret);
+            }
+            AssertBuffer(initial, "Property tools");
+            return true;
+        }
 
         async Task ObserveNavigationAsync()
         {
@@ -452,23 +695,34 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         }
 
         async Task<bool> CheckCompletionAsync(string scenario, string expression, string expectedItem,
-            string property = "Text", string? commitPrefix = null)
+            string property = "Text", string? commitPrefix = null, string? element = null, bool import = false)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             var completion = completionBroker ?? throw new InvalidOperationException("The editor did not supply ICompletionBroker.");
             var commandTarget = editorAdapters?.GetViewAdapter(view) as IOleCommandTarget ??
                 throw new InvalidOperationException("The private XAML view did not supply IOleCommandTarget.");
             var originalCaret = view.Caret.Position.VirtualBufferPosition;
-            var replacement = $"{property}=\"{expression}\"";
+            var original = element is null ? stock : "<TextBlock " + stock + " />";
+            var offset = AttributeStart(original);
+            var replacement = element ?? $"{property}=\"{expression}\"";
             var triggerOffset = commitPrefix is null ? replacement.Length - 2 :
                 replacement.IndexOf(commitPrefix, StringComparison.Ordinal) + commitPrefix.Length;
-            Replace(buffer, stockOffset, stock, replacement);
+            var pending = initial.Remove(offset, original.Length).Insert(offset, replacement);
+            if (import)
+            {
+                const string declaration = "xmlns:tx=\"urn:typed-xaml\" ";
+                var declarationStart = AttributeStart(declaration);
+                pending = pending.Remove(declarationStart, declaration.Length);
+                offset -= declaration.Length;
+                Replace(buffer, 0, initial, pending);
+            }
+            else Replace(buffer, offset, original, replacement);
             var commandResult = VSConstants.E_FAIL;
             try
             {
                 await Task.Delay(400);
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-                var trigger = new SnapshotPoint(buffer.CurrentSnapshot, stockOffset + triggerOffset);
+                var trigger = new SnapshotPoint(buffer.CurrentSnapshot, offset + triggerOffset);
                 var viewPoint = trigger.Snapshot == view.TextSnapshot ? trigger :
                     view.BufferGraph.MapUpToSnapshot(trigger, PointTrackingMode.Positive, PositionAffinity.Successor, view.TextSnapshot) ??
                     throw new InvalidOperationException("Unable to map the authored completion position to the private editor view.");
@@ -492,7 +746,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     var set = memberSession!.SelectedCompletionSet;
                     var span = set.ApplicableTo.GetSpan(buffer.CurrentSnapshot);
                     var segment = triggerOffset - commitPrefix.Length;
-                    if (span.Start.Position != stockOffset + segment || span.GetText() != commitPrefix)
+                    if (span.Start.Position != offset + segment || span.GetText() != commitPrefix)
                         throw new InvalidOperationException("Typed member completion selected an unexpected path segment.");
                     var member = set.Completions.Single(item => item.InsertionText == expectedItem);
                     set.SelectionStatus = new CompletionSelectionStatus(member, true, true);
@@ -500,8 +754,12 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                         (uint)OLECMDEXECOPT.OLECMDEXECOPT_DODEFAULT, IntPtr.Zero, IntPtr.Zero);
                     if (tabResult != VSConstants.S_OK) return false;
                     var completedBinding = replacement.Remove(segment, span.Length).Insert(segment, expectedItem);
-                    AssertBuffer(initial.Remove(stockOffset, stock.Length).Insert(stockOffset, completedBinding), scenario);
-                    Write(run, $"Completion.{scenario}=True; TabCommitted={expectedItem}; PathSegmentOnly=True; DiskIntact=True");
+                    var expected = pending.Remove(offset, replacement.Length).Insert(offset, completedBinding);
+                    if (import)
+                        expected = expected.Insert("<UserControl".Length, " xmlns:tx=\"urn:typed-xaml\"");
+                    AssertBuffer(expected, scenario);
+                    if (import) UndoTo(pending, scenario);
+                    Write(run, $"Completion.{scenario}=True; TabCommitted={expectedItem}; ImportUndo={import}; DiskIntact=True");
                     return true;
                 }
 
@@ -550,7 +808,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 foreach (var session in completion.GetSessions(view).Where(session => !session.IsDismissed).ToArray())
                     session.Dismiss();
                 if (commitPrefix is null)
-                    Replace(buffer, stockOffset, replacement, stock);
+                    Replace(buffer, offset, replacement, original);
                 else
                     Replace(buffer, 0, buffer.CurrentSnapshot.GetText(), initial);
                 AssertBuffer(initial, $"Completion.{scenario}");
@@ -628,7 +886,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         }
 
         async Task WaitForDiagnosticAsync(string scenario, string code, string severity, string tagType,
-            int offset, string typo, string messagePart, bool requireValueInMessage = true)
+            int offset, string typo, string messagePart, bool requireValueInMessage = true, int pollMilliseconds = 250)
         {
             var expectedHelpLink = DiagnosticHelp + code.ToLowerInvariant();
             await WaitUntilAsync(view, $"{scenario}: {code} row and exact {typo} underline", () =>
@@ -651,7 +909,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
 
                 Write(run, $"{scenario}.Typo.Code={code}; Line={line.LineNumber + 1}; Column={column + 1}; Span=[{offset}..{offset + typo.Length}); Text={typo}; Severity={severity}; Tag={tagType}; HelpLink={row.HelpLink}; Message={row.Message}");
                 return true;
-            });
+            }, pollMilliseconds);
         }
 
         async Task ObserveModelRenameAsync()
@@ -964,7 +1222,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         public void Complete() { }
     }
 
-    private static async Task WaitUntilAsync(IWpfTextView view, string phase, Func<bool> predicate)
+    private static async Task WaitUntilAsync(IWpfTextView view, string phase, Func<bool> predicate, int pollMilliseconds = 250)
     {
         var time = Stopwatch.StartNew();
         do
@@ -972,7 +1230,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             if (view.IsClosed) throw new InvalidOperationException("The disposable fixture editor closed.");
             if (predicate()) return;
-            await Task.Delay(250);
+            await Task.Delay(pollMilliseconds);
         } while (time.Elapsed < TimeSpan.FromSeconds(18));
 
         throw new TimeoutException($"Timed out waiting for {phase}.");
@@ -982,6 +1240,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         ITextSnapshot snapshot) =>
         !table.Find(fixture, DiagnosticCode).Any() && !table.Find(fixture, OrdinaryDiagnosticCode).Any() &&
         !table.Find(fixture, ResourceTypeDiagnosticCode).Any() && !table.Find(fixture, CommandParameterCode).Any() &&
+        !table.Find(fixture, CommandCallCode).Any() &&
         !GetDiagnosticTags(tags, snapshot).Any(tag =>
             IsResourceTypeTag(tag.Tooltip) || IsCommandParameterTag(tag.Tooltip) ||
             tag.Tooltip.IndexOf(DiagnosticCode, StringComparison.Ordinal) >= 0 ||

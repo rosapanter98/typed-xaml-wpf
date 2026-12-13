@@ -43,7 +43,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
         var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
         foreach (var declaration in NativeRowTypeDeclarations(document.RootObject))
             diagnostics.Add(new DiagnosticInfo("TX0218",
-                "tx:Grid.RowType is supported only by class-backed Native WPF preparation.",
+                "tx:DataGrid.RowType is supported only by class-backed Native WPF preparation.",
                 document.FilePath, declaration.Line, declaration.Column, true));
         if (diagnostics.Count != 0 || document.ClassFullName is null)
             return (null, diagnostics.ToImmutable());
@@ -74,7 +74,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
                     if (member is IMethodSymbol method && method.IsOverride && method.Parameters.Length == 1)
                     {
                         var paramType = method.Parameters[0].Type?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                        if (!string.IsNullOrEmpty(paramType) && paramType.EndsWith("System.Windows.StartupEventArgs", StringComparison.Ordinal))
+                        if (paramType?.EndsWith("System.Windows.StartupEventArgs", StringComparison.Ordinal) == true)
                         {
                             hasUserOnStartupOverride = true;
                             break;
@@ -222,7 +222,7 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
             !string.IsNullOrWhiteSpace(node.TextContent))
         {
             var inlineTextContent = (node.RawTextContent ?? node.TextContent)?.Trim();
-            if (!string.IsNullOrWhiteSpace(inlineTextContent))
+            if (inlineTextContent is { Length: > 0 })
             {
                 var literalExpression = CodeGenUtilities.EscapeStringLiteral(inlineTextContent);
                 var handledAsContentProperty = false;
@@ -1275,9 +1275,9 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
 
         void Traverse(ResolvedObjectNode node)
         {
-            if (!string.IsNullOrWhiteSpace(node.Name) && seen.Add(node.Name) &&
-                (classSymbol is null || classSymbol.GetMembers(node.Name).Length == 0))
-                builder.Add(new ResolvedNamedElement(node.Name, node.TypeName,
+            if (node.Name is { } name && !string.IsNullOrWhiteSpace(name) && seen.Add(name) &&
+                (classSymbol is null || classSymbol.GetMembers(name).Length == 0))
+                builder.Add(new ResolvedNamedElement(name, node.TypeName,
                     node.FieldModifier ?? "internal", node.Line, node.Column));
 
             // Template names are retained on nodes for local factories, not
@@ -1332,12 +1332,12 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
 
     internal static string? BuildObjectNodeKeyExpression(string? key, BindingContext context, int line, int column)
     {
-        if (string.IsNullOrWhiteSpace(key))
+        var value = key?.Trim();
+        if (value is null or "")
         {
             return null;
         }
 
-        var value = key.Trim();
         if (WpfResourceKeySemantics.TryBindKnownKey(value, context, line, column, out var keyExpression))
             return keyExpression;
         if (CodeGenUtilities.MarkupParser.TryParseMarkupExtension(value, out var markup))

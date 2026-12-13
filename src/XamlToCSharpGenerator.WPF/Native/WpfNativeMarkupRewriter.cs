@@ -15,7 +15,7 @@ namespace XamlToCSharpGenerator.WPF.Native;
 
 // Materialize only namespace information unavailable to stock markup pass1.
 // WPF still creates ordinary objects/extensions and supplies ProvideValue services.
-internal sealed class WpfNativeMarkupRewriter
+internal sealed partial class WpfNativeMarkupRewriter
 {
     private readonly XElement root;
     private readonly WpfNativeStaticOwnerRewriter staticOwners;
@@ -158,6 +158,11 @@ internal sealed class WpfNativeMarkupRewriter
         if (assignment.Condition is not null) return;
         if (!TryQualifyPropertyOwner(assignment.PropertyName, assignment.XmlNamespace, objectXmlNamespace,
                 context, assignment.Line, assignment.Column, out var name)) return;
+        QueuePropertyAttribute(assignment, context, name);
+    }
+
+    private void QueuePropertyAttribute(XamlPropertyAssignment assignment, BindingContext context, XName name)
+    {
         if (!attributes.TryGetValue((assignment.Line, assignment.Column), out var matches) || matches.Length != 1 ||
             matches[0].Name != XName.Get(assignment.PropertyName, assignment.XmlNamespace))
         {
@@ -169,6 +174,13 @@ internal sealed class WpfNativeMarkupRewriter
 
     internal void RewritePropertyElement(XamlPropertyElement property, string objectXmlNamespace, BindingContext context)
     {
+        if (IsControlBehavior(property.XmlNamespace, property.PropertyName) ||
+            WpfElementSource.IsLabelTarget(property.XmlNamespace, property.PropertyName))
+        {
+            var attributeName = property.PropertyName == FormerFormReadOnly ? FormTextReadOnly : property.PropertyName;
+            Report(context, property.Line, property.Column, "Use tx:" + attributeName + " as an attribute.");
+            return;
+        }
         if (property.Condition is not null) return;
         var original = elements.TryGetValue((property.Line, property.Column), out var matches) && matches.Length == 1 &&
             matches[0].Name == XName.Get(property.PropertyName, property.XmlNamespace) ? matches[0] : null;

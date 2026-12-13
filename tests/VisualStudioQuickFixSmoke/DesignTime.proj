@@ -4,7 +4,6 @@
     <UseWPF>true</UseWPF>
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <TypedXamlEnabled>true</TypedXamlEnabled>
-    <TypedXamlBackend>Native</TypedXamlBackend>
     <TypedXamlDefaultCompile>auto</TypedXamlDefaultCompile>
     <WpfXsgCSharpMode>true</WpfXsgCSharpMode>
     <_WxsgSourceTaskAssembly>$(SelectionTaskPath)</_WxsgSourceTaskAssembly>

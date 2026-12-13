@@ -18,10 +18,7 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
     public string DefaultCompile { get; set; } = "true";
     public string GlobalXmlnsPrefixes { get; set; } = string.Empty;
     [Required] public string ProjectDirectory { get; set; } = string.Empty;
-    [Required] public string IntermediateDirectory { get; set; } = string.Empty;
     public string ManifestFile { get; set; } = string.Empty;
-    public string AssemblyName { get; set; } = string.Empty;
-    public bool NativeConstruction { get; set; }
     public bool WriteManifest { get; set; } = true;
     public bool CollectDesignTimeInputs { get; set; }
     public ITaskItem[] ExistingDesignTimeAdditionalFiles { get; set; } = Array.Empty<ITaskItem>();
@@ -34,101 +31,78 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
     [Output] public ITaskItem[] ClasslessPages { get; set; } = Array.Empty<ITaskItem>();
     [Output] public ITaskItem[] SelectedApplications { get; set; } = Array.Empty<ITaskItem>();
     [Output] public ITaskItem[] NativeApplications { get; set; } = Array.Empty<ITaskItem>();
-    [Output] public ITaskItem[] SelectedGeneratedCode { get; set; } = Array.Empty<ITaskItem>();
-    [Output] public bool HasGenerated { get; set; }
     [Output] public bool SelectionChanged { get; set; }
 
     public override bool Execute()
     {
         var defaultValue = DefaultCompile.Trim();
-        var automatic = NativeConstruction && defaultValue.Equals("auto", StringComparison.OrdinalIgnoreCase);
+        var automatic = defaultValue.Equals("auto", StringComparison.OrdinalIgnoreCase);
         if (!bool.TryParse(defaultValue, out var defaultCompile) && !automatic)
         {
-            Error("TX0300", null, NativeConstruction
-                ? "TypedXamlDefaultCompile requires true, false, or auto."
-                : "TypedXamlDefaultCompile requires true or false.");
+            Error("TX0300", null, "TypedXamlDefaultCompile requires true, false, or auto.");
             return false;
         }
         var discovery = new WpfNativeXamlDiscovery(automatic ? GlobalXmlnsPrefixes : null);
         var selected = new List<ITaskItem>(); var native = new List<ITaskItem>(); var classless = new List<ITaskItem>();
         var dictionaries = new List<ITaskItem>();
         var selectedApps = new List<ITaskItem>(); var nativeApps = new List<ITaskItem>();
-        var code = new List<ITaskItem>(); var manifest = new List<string>();
+        var manifest = new List<string>();
         var migrationCandidates = CollectDesignTimeInputs && automatic ? new List<ITaskItem>() : null;
         var classedResourceDictionaries = CollectDesignTimeInputs ? new List<ITaskItem>() : null;
         var project = Path.GetFullPath(ProjectDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        var intermediate = Path.GetFullPath(Path.IsPathRooted(IntermediateDirectory) ? IntermediateDirectory : Path.Combine(project, IntermediateDirectory))
-            .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        foreach (var input in Pages.Concat(Applications))
+        // Snapshot MSBuild metadata on the task thread. Only independent file reads and
+        // XML parsing run in parallel, and results and diagnostics keep project order.
+        var inputs = Pages.Concat(Applications).Select(input =>
+            new Selection(input, Applications.Contains(input), project, defaultCompile)).ToArray();
+        var inspectDictionaries = automatic || CollectDesignTimeInputs;
+        foreach (var selectionResult in NativeFileBatch.Process(inputs,
+            input => input.Classify(discovery, automatic, inspectDictionaries)))
         {
-            var isApp = Applications.Contains(input);
+            var input = selectionResult.Item;
+            var fullPath = selectionResult.FullPath;
+            var isApp = selectionResult.IsApplication;
+            var explicitSelection = selectionResult.Explicit;
+            var hasClass = selectionResult.HasClass;
+            var isResourceDictionary = selectionResult.IsDictionary;
+            var automaticSelection = selectionResult.Automatic;
+            var requested = selectionResult.Requested || automaticSelection;
+            if (selectionResult.Failure is { } failure)
+            {
+                Error("TX0300", selectionResult.InvalidMetadata ? fullPath : input.ItemSpec, failure);
+                continue;
+            }
             try
             {
-                var fullPath = input.GetMetadata("FullPath");
-                if (string.IsNullOrEmpty(fullPath)) fullPath = Path.GetFullPath(Path.Combine(project, input.ItemSpec));
-                var metadata = input.GetMetadata("TypedXamlCompile").Trim();
-
-                var requested = defaultCompile;
-                var explicitSelection = metadata.Length != 0;
-                if (explicitSelection && !bool.TryParse(metadata, out requested))
-                {
-                    Error("TX0300", fullPath, "TypedXamlCompile requires true or false.");
-                    continue;
-                }
-
-                // Simpler XAML permits an implicit WPF root namespace and omitted prefix
-                // declarations. Resolve the local declarations we need during classification.
-                using var inputStream = NativeInputFile.OpenRead(fullPath);
-                using var reader = new XmlTextReader(fullPath, inputStream)
-                    { Namespaces = false, DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
-                reader.MoveToContent();
-                var root = WpfNativeXamlDiscovery.ReadAttributes(reader);
-                var rootName = reader.Name;
-                var hasClass = root.Keys.Any(name => discovery.IsClassAttribute(name, root));
-                var isResourceDictionary = !isApp && (automatic || CollectDesignTimeInputs) &&
-                    discovery.IsPresentationResourceDictionary(rootName, root);
-                var automaticSelection = automatic && !explicitSelection &&
-                    (hasClass || isResourceDictionary) &&
-                    discovery.HasTypedXamlSignal(reader);
-                requested |= automaticSelection;
 
                 // The native compiler still verifies the resolved ResourceDictionary type.
-                var namespaceOnly = NativeConstruction && !isApp && !hasClass && requested &&
+                var namespaceOnly = !isApp && !hasClass && requested &&
                     (explicitSelection || automaticSelection);
                 if (!hasClass && explicitSelection && requested && !namespaceOnly)
                 {
-                    Error("TX0301", fullPath, NativeConstruction && isApp
-                        ? "TypedXamlCompile=true requires classed ApplicationDefinition XAML (x:Class)."
-                        : "TypedXamlCompile=true requires classed XAML (x:Class). Classless dictionaries remain native.");
+                    Error("TX0301", fullPath, "TypedXamlCompile=true requires classed ApplicationDefinition XAML (x:Class).");
                     continue;
                 }
                 var item = new TaskItem(input);
-                if (NativeConstruction) item.SetMetadata("WxsgNamespaceOnly", namespaceOnly ? "true" : "false");
+                item.SetMetadata("WxsgNamespaceOnly", namespaceOnly ? "true" : "false");
                 if (CollectDesignTimeInputs && automaticSelection) item.SetMetadata("TypedXamlAutomaticSelection", "true");
                 var relative = fullPath.StartsWith(project, StringComparison.OrdinalIgnoreCase) ? fullPath.Substring(project.Length) : Path.GetFileName(fullPath);
                 var link = input.GetMetadata("Link");
-                var target = input.GetMetadata("TargetPath");
                 // Native WPF resolves Page identity from LogicalName/Link/source, not TargetPath.
-                var physicalTarget = !string.IsNullOrEmpty(link) ? link : !NativeConstruction && !string.IsNullOrEmpty(target) ? target : relative;
+                var physicalTarget = !string.IsNullOrEmpty(link) ? link : relative;
                 var logical = input.GetMetadata("LogicalName");
-                target = string.IsNullOrEmpty(logical) ? physicalTarget : logical;
+                var target = string.IsNullOrEmpty(logical) ? physicalTarget : logical;
                 if (Path.IsPathRooted(physicalTarget) || physicalTarget.Replace('\\', '/').Split('/').Any(part => part == ".."))
                 { Error("TX0300", fullPath, "The XAML Link/TargetPath must stay inside the project's resource paths."); continue; }
-                if (NativeConstruction) item.SetMetadata("WxsgOriginalTargetPath", input.GetMetadata("TargetPath"));
+                item.SetMetadata("WxsgOriginalTargetPath", input.GetMetadata("TargetPath"));
                 item.SetMetadata("WxsgPhysicalTargetPath", physicalTarget.Replace('\\', '/'));
                 item.SetMetadata("TargetPath", target.Replace('\\', '/'));
-                item.SetMetadata("WxsgBamlFile", Path.Combine(intermediate, Path.ChangeExtension(relative, ".baml")));
-                code.Add(new TaskItem(Path.Combine(intermediate, Path.ChangeExtension(relative, ".g.cs"))));
-                code.Add(new TaskItem(Path.Combine(intermediate, Path.ChangeExtension(relative, ".g.i.cs"))));
-                if (root.TryGetValue("StartupUri", out var startup)) item.SetMetadata("WxsgStartupUri", startup);
                 var selection = (isApp ? "App" : "Page") + "|" + fullPath + "|" +
                     (namespaceOnly ? "PreparedDictionary" : hasClass && requested ? "Generated" : "Native") + "|" + target;
-                if (NativeConstruction)
-                    selection += "|" + string.Join("|", new[] { physicalTarget, link, input.GetMetadata("TargetPath"), logical }
-                        .Select(value => value.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + value));
+                selection += "|" + string.Join("|", new[] { physicalTarget, link, input.GetMetadata("TargetPath"), logical }
+                    .Select(value => value.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + value));
                 manifest.Add(selection);
-                if (namespaceOnly) { dictionaries.Add(item); code.RemoveRange(code.Count - 2, 2); }
-                else if (!hasClass) { if (isApp) nativeApps.Add(item); else classless.Add(item); code.RemoveRange(code.Count - 2, 2); }
+                if (namespaceOnly) dictionaries.Add(item);
+                else if (!hasClass) { if (isApp) nativeApps.Add(item); else classless.Add(item); }
                 else if (requested) { if (isApp) selectedApps.Add(item); else selected.Add(item); }
                 else
                 {
@@ -139,7 +113,6 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
                         if (classedResourceDictionaries is not null && isResourceDictionary)
                             classedResourceDictionaries.Add(item);
                     }
-                    code.RemoveRange(code.Count - 2, 2);
                 }
                 if (!requested && !explicitSelection && migrationCandidates is not null && (hasClass || isResourceDictionary))
                 {
@@ -152,16 +125,10 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
             { Error("TX0300", input.ItemSpec, "Cannot classify XAML: " + error.Message); }
         }
-        foreach (var app in NativeConstruction ? Array.Empty<ITaskItem>() : nativeApps.ToArray())
-        {
-            var startup = NormalizeStartupUri(app.GetMetadata("WxsgStartupUri"), app.GetMetadata("TargetPath"));
-            if (selected.Any(page => string.Equals(page.GetMetadata("TargetPath"), startup, StringComparison.OrdinalIgnoreCase)))
-                Error("TX0303", app.ItemSpec, "A native Application StartupUri cannot load a generated view. Select the Application too, or construct the view by type.");
-        }
         if (Log.HasLoggedErrors) return false;
         SelectedPages = selected.ToArray(); SelectedResourceDictionaries = dictionaries.ToArray();
         NativePages = native.ToArray(); ClasslessPages = classless.ToArray();
-        SelectedApplications = selectedApps.ToArray(); NativeApplications = nativeApps.ToArray(); SelectedGeneratedCode = code.ToArray();
+        SelectedApplications = selectedApps.ToArray(); NativeApplications = nativeApps.ToArray();
         if (CollectDesignTimeInputs)
         {
             var hasSelectedInput = selected.Count + selectedApps.Count + dictionaries.Count != 0;
@@ -170,7 +137,6 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
                 : Array.Empty<ITaskItem>();
             CollectEditorFiles(migrationCandidates, resourceContext);
         }
-        HasGenerated = selected.Count + selectedApps.Count != 0;
         if (WriteManifest && !string.IsNullOrEmpty(ManifestFile))
         {
             var contents = string.Join("\n", manifest.OrderBy(line => line, StringComparer.OrdinalIgnoreCase)) + "\n";
@@ -229,25 +195,54 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
         DesignTimeMigrationContext = migrationSidecars.ToArray();
     }
 
-    private string? NormalizeStartupUri(string value, string appTarget)
+    private sealed class Selection
     {
-        if (string.IsNullOrWhiteSpace(value) || value.TrimStart().StartsWith("{", StringComparison.Ordinal)) return null;
-        var path = value.Trim().Replace('\\', '/');
-        const string pack = "pack://application:,,,/";
-        var rooted = path.StartsWith(pack, StringComparison.OrdinalIgnoreCase) || path.StartsWith("/", StringComparison.Ordinal);
-        if (path.StartsWith(pack, StringComparison.OrdinalIgnoreCase)) path = path.Substring(pack.Length);
-        else if (path.IndexOf("://", StringComparison.Ordinal) >= 0) return null;
-        path = path.TrimStart('/');
-        var component = path.IndexOf(";component/", StringComparison.OrdinalIgnoreCase);
-        if (component >= 0)
+        internal readonly ITaskItem Item;
+        internal readonly bool IsApplication, Explicit, Requested, InvalidMetadata;
+        internal readonly string FullPath = string.Empty;
+        internal bool HasClass, IsDictionary, Automatic;
+        internal string? Failure;
+
+        internal Selection(ITaskItem input, bool isApplication, string project, bool defaultCompile)
         {
-            var assembly = path.Substring(0, component).Split(';')[0];
-            if (!string.Equals(assembly, AssemblyName, StringComparison.OrdinalIgnoreCase)) return null;
-            path = path.Substring(component + ";component/".Length);
-            rooted = true;
+            Item = input;
+            IsApplication = isApplication;
+            try
+            {
+                FullPath = input.GetMetadata("FullPath");
+                if (FullPath.Length == 0) FullPath = Path.GetFullPath(Path.Combine(project, input.ItemSpec));
+                var metadata = input.GetMetadata("TypedXamlCompile").Trim();
+                Explicit = metadata.Length != 0;
+                Requested = defaultCompile;
+                if (Explicit && !bool.TryParse(metadata, out Requested))
+                {
+                    InvalidMetadata = true;
+                    Failure = "TypedXamlCompile requires true or false.";
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            { Failure = "Cannot classify XAML: " + error.Message; }
         }
-        if (!Uri.TryCreate(new Uri("http://wxsg.invalid/" + (rooted ? "" : appTarget.Replace('\\', '/'))), path, out var uri)) return null;
-        return Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/'));
+
+        internal Selection Classify(WpfNativeXamlDiscovery discovery, bool automatic, bool inspectDictionaries)
+        {
+            if (Failure is not null) return this;
+            try
+            {
+                // Implicit namespaces and omitted prefix declarations are valid in Simpler XAML.
+                using var stream = NativeInputFile.OpenRead(FullPath);
+                using var reader = new XmlTextReader(FullPath, stream)
+                    { Namespaces = false, DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
+                reader.MoveToContent();
+                var root = WpfNativeXamlDiscovery.ReadAttributes(reader);
+                HasClass = root.Keys.Any(name => discovery.IsClassAttribute(name, root));
+                IsDictionary = !IsApplication && inspectDictionaries && discovery.IsPresentationResourceDictionary(reader.Name, root);
+                Automatic = automatic && !Explicit && (HasClass || IsDictionary) && discovery.HasTypedXamlSignal(reader);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
+            { Failure = "Cannot classify XAML: " + error.Message; }
+            return this;
+        }
     }
 
     private void Error(string code, string? file, string message)

@@ -12,6 +12,19 @@ namespace Wxsg.Native.Tests;
 
 public class NativeEventReceiverTests
 {
+    [Theory]
+    [InlineData("Tag='baseline'", "<TextBlock Text='{wx:Bind Name}' />", false)]
+    [InlineData("", "<TextBlock x:Name='Field' Text='{Binding Name}' />", false)]
+    [InlineData("Loaded='MissingHandler'", "<TextBlock />", true)]
+    [InlineData("", "<Button x:Name='Save' Click='MissingHandler' />", true)]
+    [InlineData("", "<Button Click='MissingHandler' />", true)]
+    public void Only_pages_with_potential_hooks_need_event_mapping(string declarations, string body, bool expected)
+    {
+        var page = NativeTestSchema.Prepare(body, declarations: declarations);
+        Assert.True(page.Result.Success, string.Join(", ", page.Result.Diagnostics));
+        Assert.Equal(expected, page.Result.RequiresEventProof);
+    }
+
     [Fact]
     public void FrameworkEvents_RecordInheritedReceiverAndOriginalAttributeWithoutResolvingTheHandler()
     {
@@ -68,8 +81,9 @@ public class NativeEventReceiverTests
         Assert.Equal("Raised", mapped.EventName);
         Assert.Equal("MissingSource", mapped.Handler);
         foreach (var receiver in fixture.Result.EventReceivers) AssertLocation(fixture.Input.Text, receiver, parseXml: false);
-        var sourceControl = XDocument.Parse(fixture.Result.PreparedXaml).Descendants()
-            .Single(element => element.Name.LocalName == "SourceControl");
+        var prepared = XDocument.Parse(fixture.Result.PreparedXaml);
+        Assert.Equal((string?)prepared.Root!.Attribute(XName.Get("Class", NativeTestSchema.Xaml)), fixture.Result.PreparedClassName);
+        var sourceControl = prepared.Descendants().Single(element => element.Name.LocalName == "SourceControl");
         Assert.Equal("clr-namespace:NativePrepareFixture.Mapped", sourceControl.Name.NamespaceName);
         Assert.Equal(mapped.Handler, (string?)sourceControl.Attribute(mapped.EventName));
     }
@@ -186,6 +200,7 @@ public class NativeEventReceiverTests
     {
         var fixture = NativeTestSchema.Prepare("<Button Click=\"Missing\" IsEnabled=\"{wx:Bind MissingProperty}\" />");
         fixture.AssertFailure("TX0215");
+        Assert.Empty(fixture.Result.PreparedClassName);
         Assert.Empty(fixture.Result.EventReceivers);
         Assert.False(fixture.Result.EventReceivers.IsDefault);
     }
@@ -194,15 +209,18 @@ public class NativeEventReceiverTests
     public void ClasslessAndLegacyResults_HaveAnInitializedEmptyReceiverArray()
     {
         var fixture = NativeTestSchema.Prepare("<Button />");
+        Assert.Equal("NativePrepareFixture.View", fixture.Result.PreparedClassName);
         var text = "<ResourceDictionary xmlns=\"" + NativeTestSchema.Presentation + "\" xmlns:x=\"" + NativeTestSchema.Xaml
             + "\"><Button x:Key=\"Probe\" Click=\"Missing\" /></ResourceDictionary>";
         var input = new XamlFileInput("Views/Events.xaml", "Views/Events.xaml", "Page", text);
         var dictionary = new WpfNativeBindingCompiler().PrepareResourceDictionary(input, fixture.Compilation,
             fixture.Options, TestContext.Current.CancellationToken);
         Assert.True(dictionary.Success, string.Join(Environment.NewLine, dictionary.Diagnostics));
+        Assert.Empty(dictionary.PreparedClassName);
         Assert.Empty(dictionary.EventReceivers);
         Assert.False(dictionary.EventReceivers.IsDefault);
         var legacy = new WpfNativeBindingCompilation(true, "", "", "", 0, ImmutableArray<DiagnosticInfo>.Empty);
+        Assert.Empty(legacy.PreparedClassName);
         Assert.Empty(legacy.EventReceivers);
         Assert.False(legacy.EventReceivers.IsDefault);
     }

@@ -5,9 +5,11 @@ param(
     [Parameter(Mandatory)][string]$OutputRoot,
     [ValidateRange(1, 2147483647)][int[]]$ViewCounts = @(10, 100, 500),
     [ValidateRange(1, 2147483647)][int]$Repetitions = 3,
+    [switch]$CompilerReuse,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion
 )
 $ErrorActionPreference = 'Stop'
+if ($CompilerReuse -and $Repetitions -gt 31) { throw 'Use at most 31 warm pairs per compiler process.' }
 if (-not $IsWindows) { throw 'WPF builds require Windows.' }
 . (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
 . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
@@ -52,7 +54,8 @@ if ($SdkVersion) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../global.json') -Destination $source
 }
 
-$targetFramework = 'net8.0-windows'
+$frameworkSdk = if ($SdkVersion) { $SdkVersion } else { (Get-Content -LiteralPath (Join-Path $source 'global.json') -Raw | ConvertFrom-Json).sdk.version }
+$targetFramework = "net$(([version]$frameworkSdk).Major).0-windows"
 $legacyPackage = $receipt.ProjectSettingsContract -cne 'TypedXaml' -and
     [version]($packageVersion.Split('-')[0]) -lt [version]'0.2.0'
 $fixtures = @(
@@ -195,6 +198,48 @@ function Measure-Build($Fixture, [int]$Count, [int]$Iteration, [string]$State) {
         @('build', $Fixture.Project, '-c', 'Release', '--no-restore', '--disable-build-servers', '--nologo', '-v:quiet') + $common
     ) @{ Views = $Count; Iteration = $Iteration; Mode = $Fixture.Mode; State = $State }
 }
+function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
+    $page = 'View{0:D4}.xaml' -f $ChangedView
+    foreach ($tag in 'left', 'right') {
+        Write-View $Fixture $ChangedView $tag
+        Copy-Item -LiteralPath (Join-Path $Fixture.Directory $page) -Destination (Join-Path $source "$tag.txt") -Force
+    }
+    # Compare incremental assemblies only. WPF's initial build starts without
+    # generated files and can order compiler inputs differently.
+    Write-View $Fixture $ChangedView 'initial'
+    Invoke-DotNet "$Count-initial" (@('build', $Fixture.Project, '-c', 'Release', '--no-restore',
+        '--disable-build-servers', '-v:quiet') + $common) $null
+    $name = "$Count-reuse"
+    Invoke-DotNet $name (@('msbuild', 'BuildEdit.csproj', '-restore', '-t:Measure', '-m:1', '-nr:false',
+        '-v:minimal', '-p:Configuration=Release', '-p:UseSharedCompilation=false',
+        "-p:BenchView=$page", "-p:BenchPairs=$Repetitions") + $common) $null
+    $log = Join-Path $logs "$name.log"
+    $hashes = @{}
+    $workerId = $null
+    foreach ($line in Get-Content -LiteralPath $log) {
+        if ($line -notmatch 'Sample (\d+) (left|right) (true|false) (\d+) (\d+) (\d+|-) ([A-F0-9]{64})') { continue }
+        $pair = [int]$Matches[1]
+        $tag = $Matches[2]
+        $hash = $Matches[7]
+        if ($hashes.ContainsKey($tag) -and $hashes[$tag] -ne $hash) { throw "Assembly mismatch for $tag." }
+        $hashes[$tag] = $hash
+        $mode = if ($Matches[3] -eq 'true') { 'Reused' } else { 'Fresh' }
+        if ($mode -eq 'Reused') {
+            if ($workerId -and $workerId -ne $Matches[6]) { throw "Worker changed during measurement." }
+            $workerId = $Matches[6]
+        }
+        if ($pair -gt 0) {
+            $measurements.Add([pscustomobject]@{
+                Views = $Count; Iteration = $pair; Mode = $mode; State = 'EditOneXaml'
+                PrepareMilliseconds = [long]$Matches[4] / 10000.0
+                ElapsedMilliseconds = [long]$Matches[5] / 10000.0
+                WorkerPid = $Matches[6]; Log = $log
+            })
+        }
+    }
+    if ($hashes.Count -ne 2 -or $hashes.left -eq $hashes.right) { throw "Incomplete or stale build results in $log." }
+}
+
 function Get-NativePublicationStamp([string]$Directory) {
     $record = Get-ChildItem -LiteralPath $Directory -Filter 'publication_*.xml' -File |
         Where-Object Name -CMatch '^publication_[0-9A-F]{16}\.xml$' |
@@ -239,6 +284,11 @@ try {
         throw 'The restored build benchmark package differs from the verified archive.'
     }
 
+    if ($CompilerReuse) {
+        foreach ($file in 'BuildEdit.csproj','BuildEdit.cs') {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../tests/NativeCompilerReuseBenchmark/$file") -Destination $source
+        }
+    }
     $generated = 0
     $native = $fixtures[1]
     $intermediate = Join-Path $artifacts "obj/$($native.Name)/release/wxsg"
@@ -260,6 +310,10 @@ public partial class $name : System.Windows.Controls.UserControl
         }
         $generated = $count
         $changedView = [int][Math]::Ceiling($count / 2.0)
+        if ($CompilerReuse) {
+            Measure-CompilerReuse $native $count $changedView
+            continue
+        }
         for ($iteration = 1; $iteration -le $Repetitions; $iteration++) {
             # Alternate first build to distribute warm OS cache and machine drift.
             $orderedFixtures = if ($iteration % 2 -eq 1) { $fixtures } else { @($fixtures[1], $fixtures[0]) }
@@ -321,6 +375,23 @@ public partial class $name : System.Windows.Controls.UserControl
     if ((Get-FileHash -LiteralPath $localArchive -Algorithm SHA256).Hash -cne $packageHash) {
         throw 'The benchmark feed archive changed.'
     }
+    if ($CompilerReuse) {
+        $result.TimerScope = 'Alternating same-node MSBuild builds. First pair excluded. Shared C# compilation disabled.'
+        $result.Summary = @(foreach ($count in $viewCounts) {
+            foreach ($mode in 'Fresh','Reused') {
+                $rows = @($measurements | Where-Object { $_.Views -eq $count -and $_.Mode -eq $mode })
+                if ($rows.Count -ne $Repetitions) { throw "Incomplete $mode timings for $count views." }
+                [pscustomobject]@{
+                    Views = $count; Mode = $mode
+                    PrepareMedianMs = [Math]::Round((Get-WpfBenchmarkMedian $rows.PrepareMilliseconds), 2)
+                    BuildMedianMs = [Math]::Round((Get-WpfBenchmarkMedian $rows.ElapsedMilliseconds), 2)
+                }
+            }
+        })
+        $result.Passed = $true
+        $result.Summary | Format-Table
+        return
+    }
     $result.Summary = @(foreach ($count in $viewCounts) {
         foreach ($fixture in $fixtures) {
             $row = [ordered]@{ Views = $count; Mode = $fixture.Mode }
@@ -344,7 +415,7 @@ public partial class $name : System.Windows.Controls.UserControl
 } finally {
     $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
     if ($measurements.Count -ne 0) {
-        $measurements | Export-Csv -LiteralPath (Join-Path $OutputRoot 'measurements.csv') -NoTypeInformation
+        $measurements | Export-Csv -LiteralPath (Join-Path $OutputRoot 'measurements.csv')
     }
     Pop-Location
     foreach ($name in $environmentNames) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }

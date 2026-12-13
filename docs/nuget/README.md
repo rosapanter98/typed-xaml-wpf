@@ -6,7 +6,7 @@ no app runtime DLLs.
 
 ## Start with one typed view
 
-On Windows with .NET SDK 8 or later, create a C# WPF project.
+Create a C# WPF project on Windows using .NET SDK 10 or 11.
 
 ~~~powershell
 dotnet new wpf -n NameDemo
@@ -17,7 +17,7 @@ Run the .NET CLI install command shown on this NuGet package page. Keep the
 exact version shown there. On SDK 8 or 9, use
 `dotnet add package TypedXaml.Wpf --version <version>` with that same version.
 
-Native is enabled by default. Replace `MainWindow.xaml` with:
+Native is enabled by default. Replace `MainWindow.xaml` with the following.
 
 ~~~xml
 <Window x:Class="NameDemo.MainWindow"
@@ -76,13 +76,10 @@ Run `dotnet run`. Typing updates the view model and the label. Misspelling
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
 
-## Upgrading from SourceGen
+## Compatibility
 
-C# projects can keep using the deprecated SourceGen backend during migration.
-The optional [CLI](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md#check-sourcegen-dependencies-before-switching-to-native)
-can identify settings and controls to review before switching to Native.
-For eligible projects, `dotnet typed-xaml migrate Orders.csproj --sourcegen`
-previews the change. Add `--apply` to switch and verify the Native build.
+This package uses the Native compiler exclusively. If your project requires
+SourceGen, stay on [0.9.0](https://www.nuget.org/packages/TypedXaml.Wpf/0.9.0).
 Visual Basic projects that need Typed XAML should stay on
 [0.7.0](https://www.nuget.org/packages/TypedXaml.Wpf/0.7.0).
 

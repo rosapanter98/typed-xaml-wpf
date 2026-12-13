@@ -45,8 +45,7 @@ $keys = 'nativeview.baml,resources.baml,selectedview.baml'
 New-Item -ItemType Directory -Path $source, $feed, $packages | Out-Null
 Get-ChildItem -LiteralPath $fixture -File | Copy-Item -Destination $source
 Copy-Item -LiteralPath $archive -Destination $feed
-'<configuration><packageSources><clear /></packageSources><fallbackPackageFolders><clear /></fallbackPackageFolders></configuration>' |
-    Set-Content -LiteralPath $config -Encoding utf8
+Write-WpfConsumerConfig $config $feed $packageId @('Microsoft.NETCore.App.Ref', 'Microsoft.WindowsDesktop.App.Ref', 'Microsoft.AspNetCore.App.Ref')
 if ($SdkVersion) {
     @{ sdk = @{ version = $SdkVersion; rollForward = 'disable' } } |
         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $source 'global.json') -Encoding utf8
@@ -63,9 +62,6 @@ $projectText.Replace($singleTarget, "<TargetFrameworks>$($frameworks -join ';')<
 # A bounded wait in each real inner build proves they reached Native preparation together.
 @'
 <Project>
-  <ItemGroup Condition="'$(NativeMultiTargetDirectSourceGen)' == 'true'">
-    <Page Update="Resources.xaml" TypedXamlCompile="false" />
-  </ItemGroup>
   <UsingTask TaskName="NativeMultiTargetRendezvous" TaskFactory="RoslynCodeTaskFactory"
              AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>
@@ -120,7 +116,7 @@ $projectText.Replace($singleTarget, "<TargetFrameworks>$($frameworks -join ';')<
 '@ | Set-Content -LiteralPath (Join-Path $source 'MultiTargetProbe.targets') -Encoding utf8
 
 $packageArguments = @("-p:WxsgPackageId=$packageId", "-p:WxsgPackageVersion=$version", "-p:RestorePackagesPath=$packages",
-    "-p:RestoreSources=$feed", "-p:RestoreConfigFile=$config", '-p:RestoreFallbackFolders=',
+    "-p:RestoreConfigFile=$config", '-p:RestoreFallbackFolders=',
     '-p:RestoreAdditionalProjectSources=', '-p:RestoreAdditionalProjectFallbackFolders=', '-p:NuGetAudit=false')
 $common = @('-c', 'Release', '-m:2', '-nr:false', '-p:UseSharedCompilation=false', '--verbosity', 'normal') + $packageArguments
 $result = [ordered]@{ Passed = $false; PackageVersion = $version; PackageSHA256 = $hash
@@ -209,11 +205,7 @@ function Read-WpfControlState([string]$Intermediate) {
     if (-not (Test-Path -LiteralPath $selection -PathType Leaf) -or $wpfFiles.Count -eq 0) {
         throw 'Expected the existing Native selection and WPF markup build cache.'
     }
-    $sourceGenSelection = Join-Path $Intermediate 'wxsg/selection.inputs'
     $selectionFiles = @($selection)
-    if (Test-Path -LiteralPath $sourceGenSelection -PathType Leaf) {
-        $selectionFiles += $sourceGenSelection
-    }
     @(($selectionFiles + $wpfFiles) | Sort-Object | ForEach-Object {
         $file = Get-Item -LiteralPath $_
         [pscustomobject]@{ Path = $file.FullName; SHA256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash
@@ -322,14 +314,12 @@ try {
         Assert-IntermediateRejected '03-reject-same-framework-build' $competing
         Assert-IntermediateRejected '03-reject-same-framework-rebuild' ($competing + '-t:Rebuild')
         Assert-IntermediateRejected '03-reject-same-framework-disable' ($competing + '-p:TypedXamlEnabled=false')
-        Assert-IntermediateRejected '03-reject-same-framework-sourcegen' ($competing + '-p:TypedXamlBackend=SourceGen')
         Assert-IntermediateRejected '03-reject-same-directory-other-framework' ($build + @('--no-restore', '-f', $cleaned,
             "-p:IntermediateOutputPath=$($result.IntermediatePaths[$sibling])/"))
-        $directSourceGen = @('msbuild', $project, '-t:GenerateMSBuildEditorConfigFileShouldRun',
-            '-p:Configuration=Release', "-p:TargetFramework=$sibling", '-p:TypedXamlBackend=SourceGen',
-            '-p:NativeMultiTargetDirectSourceGen=true', '-p:UseSharedCompilation=false', '-nr:false',
-            '-verbosity:normal') + $packageArguments
-        Assert-IntermediateRejected '03-reject-direct-sourcegen-editor-config' $directSourceGen
+        Assert-IntermediateRejected '03-reject-direct-editor-config' (@('msbuild', $project,
+            '-t:GenerateMSBuildEditorConfigFileShouldRun', '-p:Configuration=Release',
+            "-p:TargetFramework=$sibling", '-p:UseSharedCompilation=false', '-nr:false',
+            '-verbosity:normal') + $packageArguments)
         Assert-SameSnapshot $protectedControlState (Read-WpfControlState $result.IntermediatePaths[$sibling]) 'A rejected operation changed the live selection or WPF cache.'
         Assert-SameSnapshot $snapshots[$sibling] (Read-FrameworkSnapshot $sibling) 'A rejected operation changed the active WPF publication.'
         $result.SameIntermediateStateIntact = $true

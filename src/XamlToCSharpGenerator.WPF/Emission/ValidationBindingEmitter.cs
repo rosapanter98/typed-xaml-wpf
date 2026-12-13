@@ -16,15 +16,15 @@ internal static class ValidationBindingEmitter
                         typeof(__WXSG_ValidationBinding), new global::System.Windows.PropertyMetadata(null));
 
                 internal static global::System.Windows.Data.MultiBinding Create<TModel>(
-                    string propertyName, bool visibility, bool hidden, object fallback, string location)
+                    string propertyName, global::System.Type resultType, bool hidden, object fallback, string location)
                     where TModel : class, global::System.ComponentModel.INotifyDataErrorInfo =>
-                    Initialize<TModel>(new global::System.Windows.Data.MultiBinding(), propertyName, visibility, hidden, fallback, location);
+                    Initialize<TModel>(new global::System.Windows.Data.MultiBinding(), propertyName, resultType, hidden, fallback, location);
 
                 internal static global::System.Windows.Data.MultiBinding Initialize<TModel>(
-                    global::System.Windows.Data.MultiBinding binding, string propertyName, bool visibility, bool hidden, object fallback, string location)
+                    global::System.Windows.Data.MultiBinding binding, string propertyName, global::System.Type resultType, bool hidden, object fallback, string location)
                     where TModel : class, global::System.ComponentModel.INotifyDataErrorInfo
                 {
-                    var observer = new Observer<TModel>(propertyName, visibility, hidden, fallback, location);
+                    var observer = new Observer<TModel>(propertyName, resultType, hidden, fallback, location);
                     binding.Mode = global::System.Windows.Data.BindingMode.OneWay;
                     binding.ValidatesOnNotifyDataErrors = false;
                     binding.Converter = observer;
@@ -113,7 +113,7 @@ internal static class ValidationBindingEmitter
                     where TModel : class, global::System.ComponentModel.INotifyDataErrorInfo
                 {
                     private readonly string propertyName;
-                    private readonly bool visibility;
+                    private readonly global::System.Type resultType;
                     private readonly global::System.Windows.Visibility hidden;
                     private readonly object fallback;
                     private readonly string location;
@@ -124,10 +124,10 @@ internal static class ValidationBindingEmitter
                             global::System.Windows.DependencyObject, Observation>();
                     internal readonly object Address = new object();
 
-                    public Observer(string propertyName, bool visibility, bool hidden, object fallback, string location)
+                    public Observer(string propertyName, global::System.Type resultType, bool hidden, object fallback, string location)
                     {
                         this.propertyName = propertyName;
-                        this.visibility = visibility;
+                        this.resultType = resultType;
                         this.hidden = hidden ? global::System.Windows.Visibility.Hidden : global::System.Windows.Visibility.Collapsed;
                         this.fallback = fallback;
                         this.location = location;
@@ -165,7 +165,8 @@ internal static class ValidationBindingEmitter
                                 foreach (var error in errors)
                                 {
                                     if (error is null) continue;
-                                    return visibility ? (object)global::System.Windows.Visibility.Visible :
+                                    if (resultType == typeof(bool)) return false;
+                                    return resultType == typeof(global::System.Windows.Visibility) ? (object)global::System.Windows.Visibility.Visible :
                                         global::System.Convert.ToString(error, culture) ?? string.Empty;
                                 }
                             }
@@ -190,11 +191,13 @@ internal static class ValidationBindingEmitter
                         }
                     }
 
-                    private object Empty() => visibility ? (object)hidden : string.Empty;
+                    private object Empty() => resultType == typeof(bool) ? (object)true :
+                        resultType == typeof(global::System.Windows.Visibility) ? (object)hidden : string.Empty;
 
                     private object Unavailable() =>
                         global::System.Object.ReferenceEquals(fallback, global::System.Windows.DependencyProperty.UnsetValue)
-                            ? Empty() : global::System.Windows.DependencyProperty.UnsetValue;
+                            ? (resultType == typeof(bool) ? (object)false : Empty())
+                            : global::System.Windows.DependencyProperty.UnsetValue;
 
                     public object[] ConvertBack(object value, global::System.Type[] targetTypes, object parameter,
                         global::System.Globalization.CultureInfo culture) => throw new global::System.NotSupportedException();

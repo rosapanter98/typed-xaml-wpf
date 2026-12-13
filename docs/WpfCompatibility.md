@@ -1,16 +1,69 @@
 # Typed XAML and standard WPF
 
-The Native backend prepares selected XAML before the standard WPF markup build.
-For existing projects that use the deprecated SourceGen backend, see the
-[SourceGen migration guide](SourceGen.md).
+Native prepares selected XAML before the standard WPF markup build.
+Typed XAML 1.0 uses Native exclusively.
+
+## What stays compatible in 1.x
+
+Projects using the supported C# WPF build hosts can rely on the following
+across patch and minor releases. A breaking change to this contract requires
+a new major version and migration notes.
+
+| Surface | Commitment |
+| --- | --- |
+| Package and XAML | `TypedXaml.Wpf`, the `urn:typed-xaml` namespace, and the documented [syntax and binding defaults](SimpleXaml.md). Your XML prefix is your choice. |
+| Shorthand | Both columns in the [syntax table](SimpleXaml.md#wpf-before-and-after) compile. Prefer the attached properties and named extensions for Visual Studio. Stock WPF editor support varies by spelling. |
+| C# | The class requested by [`tx:ResourceKeys.Class`](SimpleXaml.md#use-resource-keys-from-c) and the public string constants for the same dictionary keys. |
+| Diagnostics | The meaning of existing [TX diagnostic IDs](Diagnostics.md). Wording, fixes and source spans can improve. |
+| CLI | The documented [commands and options](Migration.md), exit codes and preview-before-apply behavior. Human-readable reports can change. |
+
+### Project settings
+
+Install the package directly in each C# WPF project that uses it. Native is
+the only compiler. No backend or language setting is needed.
+
+| Supported MSBuild input | Purpose |
+| --- | --- |
+| `TypedXamlEnabled` | Set to `false` to opt out of Typed XAML. |
+| `TypedXamlDefaultCompile` | Choose `auto` (default), `true` or `false` for page selection. |
+| `TypedXamlCompile` | Override selection on a `Page` or `ApplicationDefinition` item. |
+| `TypedXamlGlobalXmlnsPrefixes` | Supply shared XAML prefixes. |
+| `TypedXamlValidateBindings`, `TypedXamlValidateResourceKeys` | Enable extra checks for ordinary bindings or resource keys. |
+| `TypedXamlEmitGeneratedFiles`, `TypedXamlMapDiagnostics` | Inspect generated output or control source mapping. |
+| `TypedXamlCompilerTimeoutSeconds`, `TypedXamlMappingTimeoutSeconds` | Set positive timeouts for preparation and generated C# mapping. |
+| `TypedXamlSkipGenerators` | Skip selected peer generators during XAML preparation. The regular C# build still runs them. |
+| `TypedXamlReadyToRun` | Allow the precompiled tool where available. Set to `false` to use the portable compiler. |
+
+See [upgrading project settings](Migration.md#upgrading-project-settings) for
+older names. [Compiler process reuse](NativeDevelopment.md#optional-compiler-process-reuse)
+is experimental and off by default. Its switch, lifetime and caching strategy
+may change within 1.x.
+
+### Implementation details
+
+Avoid referencing generated helper types, even when WPF needs them to be
+public for BAML. The editor schema, analyzer and task assemblies, internal
+targets, intermediate files and cache formats can change. Applications need
+no Typed XAML runtime DLL. The optional VSIX can evolve independently of
+the XAML compiler, including completion ordering, colors and preview behavior.
+
+### Build hosts
+
+The [compatibility matrix](NativeDevelopment.md#tested-compatibility) records
+tested SDKs, target frameworks and IDE versions. It distinguishes build
+support from editor coverage. The 1.x compatibility promise covers the
+documented minimum build requirements. Specific IDE builds listed as test
+results can change.
+
+## WPF feature coverage
 
 | WPF feature | How Typed XAML uses it |
 | --- | --- |
 | `d:DataContext` and `Binding` | Keep `d:DataContext` for designer data. Add `tx:Scope.DataType` or `x:DataType` to declare the type for `tx:Bind`. Set the runtime `DataContext` as usual. A bad typed binding reports [TX0215](Diagnostics.md#tx0215). Optional `TypedXamlValidateBindings` checks ordinary `Binding` paths in supported C# scopes and reports warning [TX0210](Diagnostics.md#tx0210). Opt in with `tx:Scope.PreviewBindings="True"` to preview an existing design model through simple one-way bindings. [Designer setup](NativeDevelopment.md#editor-and-hot-reload-coverage) |
-| `DataTemplate.DataType` | WPF still uses the type to select a template. Native can also use a supported literal `DataType` as the binding scope. It can infer inline template and DataGrid row types from supported `ItemsSource` paths. Use `tx:Scope.DataType` or `tx:Grid.RowType` to declare a scope explicitly. |
+| `DataTemplate.DataType` | WPF still uses the type to select a template. Native can also use a supported literal `DataType` as the binding scope. It can infer inline template and DataGrid row types from supported `ItemsSource` paths. Use `tx:Scope.DataType` or `tx:DataGrid.RowType` to declare a scope explicitly. |
 | `Style.TargetType` and `Setter.Property` | A supported typed expression in a direct setter is checked against the property on the declared target type. WPF still applies styles, triggers, and templates. |
-| `StaticResource`, `DynamicResource`, `ComponentResourceKey`, and `x:Static` | Keep WPF's key forms where you need them. Native `tx:Resource` checks a literal string key and value type when the dictionary can be inspected. SourceGen validates supported `ComponentResourceKey` and `x:Static` forms. A Native dictionary with `tx:ResourceKeys.Class` generates C# constants for its direct string keys. Use them from C# or ordinary WPF `x:Static`. [Resource key examples](SimpleXaml.md#use-resource-keys-from-c) |
-| `{x:Type}` | It continues to produce a CLR `Type`. Native can report WPF markup errors. SourceGen reports an invalid inline type reference as [TX0204](Diagnostics.md#tx0204). |
+| `StaticResource`, `DynamicResource`, `ComponentResourceKey`, and `x:Static` | Keep WPF's key forms where you need them. Native `tx:Resource` checks a literal string key and value type when the dictionary can be inspected. A Native dictionary with `tx:ResourceKeys.Class` generates C# constants for its direct string keys. Use them from C# or ordinary WPF `x:Static`. [Resource key examples](SimpleXaml.md#use-resource-keys-from-c) |
+| `{x:Type}` | It continues to produce a CLR `Type`. Native can report WPF markup errors. |
 | StackPanel child margins | Native StackPanel spacing expands to ordinary local WPF margins. See the [spacing rules](SimpleXaml.md#add-spacing-between-stackpanel-children) for styles and runtime changes. |
 
 ## WPF views and resources
@@ -91,16 +144,5 @@ public sealed class PayloadPanel : GenericPanel<Payload> { }
 
 [WPF generics rules](https://learn.microsoft.com/en-us/dotnet/desktop/xaml-services/generics)
 
-SourceGen also accepts direct type arguments on a child. In a class-backed
-view, the following element generates a `GenericPanel<Payload, Label>` field.
-`FindName("Probe")` returns the same control. Declare each prefix on the
-element or an ancestor. An unresolved argument produces `TX0101` at the
-element in the XAML file and names the argument to correct.
-
-```xml
-<local:GenericPanel x:Name="Probe" x:TypeArguments="local:Payload, Label" />
-```
-
 [Typed binding and resource examples](SimpleXaml.md) ·
-[SDK and toolset checks](NativeDevelopment.md) ·
-[SourceGen setup](SourceGen.md)
+[SDK and toolset checks](NativeDevelopment.md)

@@ -1,46 +1,37 @@
 <UserControl x:Class="EquipmentCheckout.Views.CompiledEditor"
-             xmlns:vm="clr-namespace:EquipmentCheckout"
-             xmlns:layout="clr-namespace:EquipmentCheckout.Views"
-             x:DataType="vm:CheckoutViewModel">
-  <StackPanel>
+             tx:Scope.DataType="local:CheckoutViewModel"
+             tx:Scope.DefaultUpdateSourceTrigger="PropertyChanged">
+  <UserControl.InputBindings>
+    <KeyBinding Key="Escape" Command="{tx:Bind CancelCommand}" />
+  </UserControl.InputBindings>
+  <StackPanel x:Name="EditorForm">
     <TextBlock Text="{tx:Bind EditorTitle}" Style="{StaticResource SectionTitle}" />
     <TextBlock Text="{tx:Bind EditorHint}" Foreground="{StaticResource MutedText}" Margin="0,5,0,19" />
 
-    <Label Content="_Equipment" Target="{Binding ElementName=EquipmentField}" />
-    <TextBox x:Name="EquipmentField" MaxLength="100"
-             Text="{tx:Bind Draft.Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+    <Label Content="_Equipment" tx:Label.For="EquipmentField" />
+    <TextBox x:Name="EquipmentField" MaxLength="100" Text="{tx:Bind Draft.Equipment}" />
 
-    <Label Content="_Borrower" Target="{Binding ElementName=BorrowerField}" />
-    <TextBox x:Name="BorrowerField" MaxLength="100"
-             Text="{tx:Bind Draft.Borrower, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+    <Label Content="_Borrower" tx:Label.For="BorrowerField" />
+    <TextBox x:Name="BorrowerField" MaxLength="100" Text="{tx:Bind Draft.Borrower}" />
 
-    <Label Content="_Quantity" Target="{Binding ElementName=QuantityField}" />
+    <Label Content="_Quantity" tx:Label.For="QuantityField" />
     <TextBox x:Name="QuantityField" MaxLength="5" Width="110" HorizontalAlignment="Left"
-             Text="{tx:Bind Draft.Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
-    <TextBlock Text="Enter a quantity from 1 to 99." Foreground="{StaticResource ErrorText}" Margin="0,5,0,0"
-               Visibility="{Binding (Validation.HasError), ElementName=QuantityField, Converter={StaticResource BoolToVisibility}}" />
+             Text="{tx:Bind Draft.Quantity, ValidatesOnExceptions=True}" />
+    <TextBlock x:Name="QuantityHint" Text="Enter a quantity from 1 to 99." Foreground="{StaticResource ErrorText}"
+               Margin="0,5,0,0" Visibility="{tx:Visible HasError(QuantityField)}" />
 
     <CheckBox x:Name="ReturnedField" Content="_Returned to inventory" Margin="0,20,0,20"
-              IsChecked="{tx:Bind Draft.Returned, Mode=TwoWay}" />
+              IsChecked="{tx:Bind Draft.Returned}" />
 
     <Separator Margin="0,0,0,18" />
     <DockPanel LastChildFill="False">
       <Button x:Name="RemoveButton" DockPanel.Dock="Left" Content="Remove" Command="{tx:Bind RemoveCommand}"
               Visibility="{tx:Visible HasSelection}" />
-      <layout:SpacedStackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" tx:StackPanel.Spacing="8">
         <Button Content="Cancel" Command="{tx:Bind CancelCommand}" />
-        <Button x:Name="SaveButton" Content="Save checkout" Command="{tx:Bind SaveCommand}">
-          <Button.Style>
-            <Style TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
-              <Style.Triggers>
-                <DataTrigger Binding="{Binding (Validation.HasError), ElementName=QuantityField}" Value="True">
-                  <Setter Property="IsEnabled" Value="False" />
-                </DataTrigger>
-              </Style.Triggers>
-            </Style>
-          </Button.Style>
-        </Button>
-      </layout:SpacedStackPanel>
+        <Button x:Name="SaveButton" Content="Save checkout" Style="{StaticResource PrimaryButton}"
+                Command="{tx:Bind SaveCommand}" IsEnabled="{tx:Not HasError(EditorForm)}" />
+      </StackPanel>
     </DockPanel>
   </StackPanel>
 </UserControl>

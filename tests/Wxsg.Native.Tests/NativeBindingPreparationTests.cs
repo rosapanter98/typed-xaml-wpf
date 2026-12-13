@@ -612,7 +612,7 @@ public class NativeBindingPreparationTests
         var fixture = NativeTestSchema.Prepare("<Border wx:RowType=\"local:RowModel\" />");
         fixture.AssertFailure("TX0218");
         var error = Assert.Single(fixture.Result.Diagnostics);
-        Assert.Contains("tx:Grid.RowType", error.Message, StringComparison.Ordinal);
+        Assert.Contains("tx:DataGrid.RowType", error.Message, StringComparison.Ordinal);
         var lines = fixture.Input.Text.Split('\n');
         var line = Array.FindIndex(lines, value => value.Contains("wx:RowType=", StringComparison.Ordinal));
         Assert.Equal(line + 1, error.Line);

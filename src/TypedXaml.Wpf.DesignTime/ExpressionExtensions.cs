@@ -35,6 +35,27 @@ public sealed class ExpressionExtension : MarkupExtension
     public override object? ProvideValue(IServiceProvider serviceProvider) => DesignPreview.GetDefault(serviceProvider);
 }
 
+/// <summary>Designer schema for a checked, interpolated label.</summary>
+[MarkupExtensionReturnType(typeof(object))]
+public sealed class FormatExtension : MarkupExtension
+{
+    /// <summary>Creates a descriptor with a named pattern.</summary>
+    public FormatExtension() { }
+
+    /// <summary>Creates a descriptor with a positional pattern.</summary>
+    public FormatExtension(string pattern) => Pattern = pattern;
+
+    /// <summary>Gets or sets the label text with property placeholders.</summary>
+    [ConstructorArgument("pattern")]
+    public string Pattern { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the fallback if evaluation fails.</summary>
+    public object? FallbackValue { get; set; }
+
+    /// <summary>Leaves the preview target at its default value.</summary>
+    public override object? ProvideValue(IServiceProvider serviceProvider) => DesignPreview.GetDefault(serviceProvider);
+}
+
 /// <summary>Designer schema for a Typed XAML task result or status binding.</summary>
 [MarkupExtensionReturnType(typeof(object))]
 public sealed class AsyncExtension : MarkupExtension

@@ -5,7 +5,6 @@
     <UseAppHost>false</UseAppHost>
     <StartupObject>Wxsg.SolutionResources.App.Program</StartupObject>
     <TypedXamlEnabled>true</TypedXamlEnabled>
-    <TypedXamlBackend>Native</TypedXamlBackend>
     <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
   </PropertyGroup>
   <ItemGroup>

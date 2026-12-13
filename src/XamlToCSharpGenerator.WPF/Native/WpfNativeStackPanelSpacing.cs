@@ -47,7 +47,7 @@ internal sealed class WpfNativeStackPanelSpacing
                      WpfXmlNamespaces.IsTypedXaml(element.Name.NamespaceName) && !IsIgnored(element)))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Report(property, "Use tx:Spacing as an attribute on a WPF StackPanel.");
+            Report(property, "Use tx:StackPanel.Spacing as an attribute on a WPF StackPanel.");
         }
         if (spacingAttributes.Length == 0) return;
 
@@ -86,12 +86,12 @@ internal sealed class WpfNativeStackPanelSpacing
         var panel = attribute.Parent!;
         if (stackPanel is null || !SymbolEqualityComparer.Default.Equals(ResolveObjectType(panel), stackPanel))
         {
-            Report(attribute, "tx:Spacing is supported on the stock WPF StackPanel.");
+            Report(attribute, "tx:StackPanel.Spacing is supported on the stock WPF StackPanel.");
             return;
         }
-        if (!TryLength(attribute.Value, out var spacing) || spacing < 0)
+        if (!WpfLayoutLength.TryParse(attribute.Value, out var spacing) || spacing < 0)
         {
-            Report(attribute, "tx:Spacing requires a finite nonnegative length.");
+            Report(attribute, "tx:StackPanel.Spacing requires a finite nonnegative length.");
             return;
         }
         annotations.Add(attribute);
@@ -103,7 +103,7 @@ internal sealed class WpfNativeStackPanelSpacing
         if (orientations.Length > 1 || !horizontal &&
             !string.Equals(orientationText, "Vertical", StringComparison.OrdinalIgnoreCase))
         {
-            Report(orientations[0], "tx:Spacing requires a literal Horizontal or Vertical StackPanel Orientation.");
+            Report(orientations[0], "tx:StackPanel.Spacing requires a literal Horizontal or Vertical StackPanel Orientation.");
             return;
         }
 
@@ -117,7 +117,7 @@ internal sealed class WpfNativeStackPanelSpacing
             var childType = ResolveObjectType(child);
             if (childType is null || uiElement is null || !TypeMemberFinder.IsSameOrDerivedFrom(childType, uiElement))
             {
-                Report(child, "tx:Spacing requires StackPanel children that resolve to WPF UIElement objects.");
+                Report(child, "tx:StackPanel.Spacing requires StackPanel children that resolve to WPF UIElement objects.");
                 continue;
             }
 
@@ -134,7 +134,7 @@ internal sealed class WpfNativeStackPanelSpacing
             var marginProperty = TypeMemberFinder.FindProperty(childType, Margin);
             if (margin is null || !SymbolEqualityComparer.Default.Equals(marginProperty, margin))
             {
-                Report(child, "tx:Spacing requires a child with the stock FrameworkElement.Margin property.");
+                Report(child, "tx:StackPanel.Spacing requires a child with the stock FrameworkElement.Margin property.");
                 continue;
             }
             var localMargins = FindAssignments(child, childType, margin, reportUnresolvedOwner: true).ToArray();
@@ -143,7 +143,7 @@ internal sealed class WpfNativeStackPanelSpacing
             if (localMargins.Length > 1 || authoredMargin is not null &&
                 (authoredMargin is not XAttribute literal || !TryThickness(literal.Value, lengths)))
             {
-                Report(authoredMargin!, "tx:Spacing requires a literal Margin attribute on each child receiving spacing.");
+                Report(authoredMargin!, "tx:StackPanel.Spacing requires a literal Margin attribute on each child receiving spacing.");
                 continue;
             }
 
@@ -151,7 +151,7 @@ internal sealed class WpfNativeStackPanelSpacing
             lengths[leadingEdge] += spacing;
             if (double.IsInfinity(lengths[leadingEdge]))
             {
-                Report(authoredMargin ?? attribute, "tx:Spacing and Margin together must produce a finite length.");
+                Report(authoredMargin ?? attribute, "tx:StackPanel.Spacing and Margin together must produce a finite length.");
                 continue;
             }
             adjustments.Add((child, (XAttribute?)authoredMargin,
@@ -189,7 +189,7 @@ internal sealed class WpfNativeStackPanelSpacing
         if (owner is null || !MatchesClrNamespace(owner, ownerNamespace, scope.Compilation))
         {
             if (reportUnresolvedOwner)
-                Report(candidate, "tx:Spacing could not resolve the owner of this Margin assignment.");
+                Report(candidate, "tx:StackPanel.Spacing could not resolve the owner of this Margin assignment.");
             return false;
         }
         return TypeMemberFinder.IsSameOrDerivedFrom(type, owner) &&
@@ -231,7 +231,7 @@ internal sealed class WpfNativeStackPanelSpacing
                 continue;
             }
             if (child.Name == Compatibility + "AlternateContent" || ProcessesIgnoredContent(child))
-                Report(child, "tx:Spacing requires direct authored children without markup compatibility content promotion.");
+                Report(child, "tx:StackPanel.Spacing requires direct authored children without markup compatibility content promotion.");
         }
     }
 
@@ -272,7 +272,7 @@ internal sealed class WpfNativeStackPanelSpacing
             if (tokens.Length == 0) return false;
             foreach (var token in tokens)
             {
-                if (count == lengths.Length || !TryLength(token, out lengths[count])) return false;
+                if (count == lengths.Length || !WpfLayoutLength.TryParse(token, out lengths[count])) return false;
                 count++;
             }
         }
@@ -283,28 +283,6 @@ internal sealed class WpfNativeStackPanelSpacing
             lengths[3] = lengths[1];
         }
         return count is 1 or 2 or 4;
-    }
-
-    private static bool TryLength(string text, out double length)
-    {
-        var token = text.Trim();
-        var multiplier = 1d;
-        var suffix = token.Length >= 2 ? token.Substring(token.Length - 2).ToLowerInvariant() : "";
-        if (suffix is "px" or "in" or "cm" or "pt")
-        {
-            multiplier = suffix switch
-            {
-                "in" => 96d,
-                "cm" => 96d / 2.54d,
-                "pt" => 96d / 72d,
-                _ => 1d
-            };
-            token = token.Substring(0, token.Length - 2);
-        }
-
-        if (!double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out length)) return false;
-        length *= multiplier;
-        return !double.IsNaN(length) && !double.IsInfinity(length);
     }
 
     private void Report(XObject source, string message)

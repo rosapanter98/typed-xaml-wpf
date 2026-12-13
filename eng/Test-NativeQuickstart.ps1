@@ -2,11 +2,14 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$VerificationRoot,
-    [Parameter(Mandatory)][string]$OutputRoot
+    [Parameter(Mandatory)][string]$OutputRoot,
+    [ValidatePattern('^1[01]\.0\.\d+$')][string]$SdkVersion,
+    [switch]$Toolkit
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
+. (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
 if (!$IsWindows) { throw 'The WPF quickstart verification requires Windows.' }
 if (![IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $OutputRoot)) {
     throw 'Use a fresh absolute OutputRoot.'
@@ -45,8 +48,8 @@ try {
 }
 
 function Read-QuickstartSnippet([string]$Markdown, [string]$Language, [string]$Source) {
-    $fence = [regex]::Escape($Language)
-    $block = [regex]::Match($Markdown, "(?ms)^~~~$fence\r?\n(?<code>.*?)^~~~[ \t]*\r?$")
+    $languagePattern = [regex]::Escape($Language)
+    $block = [regex]::Match($Markdown, "(?ms)^(?<fence>~~~|\x60{3})$languagePattern\r?\n(?<code>.*?)^\k<fence>[ \t]*\r?$")
     $code = $block.Groups['code'].Value
     if ([string]::IsNullOrWhiteSpace($code)) {
         throw "$Source must supply a nonempty $Language quickstart snippet."
@@ -68,7 +71,23 @@ if ($xaml.Replace($crlf, $lf) -cne $guideXaml.Replace($crlf, $lf) -or
     throw 'The packaged README quickstart snippets differ from the development guide.'
 }
 
-$sdkVersion = '8.0.100'
+if (!$SdkVersion) { $SdkVersion = (Get-Content -LiteralPath (Join-Path $verifiedRoot 'sdk.log') -Raw).Trim() }
+if ($SdkVersion -notmatch '^1[01]\.0\.\d+$') { throw 'The quickstart requires a .NET 10 or 11 SDK.' }
+$targetFramework = "net$(([version]$SdkVersion).Major).0-windows"
+$projectName = 'NameDemo'
+$member = 'Name'
+$typo = 'Naem'
+if ($Toolkit) {
+    $rootReadme = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../README.md') -Raw
+    $quickstart = [regex]::Match($rootReadme, '(?ms)^## Quickstart\r?\n.*?(?=^## |\z)').Value
+    $xaml = Read-QuickstartSnippet $quickstart 'xml' 'The repository README'
+    $code = Read-QuickstartSnippet $quickstart 'csharp' 'The repository README'
+    $toolkitVersion = [regex]::Match($quickstart, '(?m)^dotnet add package CommunityToolkit\.Mvvm --version ([\d.]+)\r?$').Groups[1].Value
+    if (!$toolkitVersion) { throw 'The repository quickstart must specify the MVVM Toolkit version.' }
+    $projectName = 'CheckoutDemo'
+    $member = 'EditorTitle'
+    $typo = 'EditorTtile'
+}
 $feed = Join-Path $run 'feed'
 $packages = Join-Path $run 'packages'
 $probe = Join-Path $run 'probe'
@@ -76,8 +95,10 @@ $temp = Join-Path $run 'tmp'
 $cliHome = Join-Path $run 'cli'
 New-Item -Path $feed, $packages, $probe, $temp, $cliHome -ItemType Directory | Out-Null
 Copy-Item -LiteralPath $archive -Destination $feed
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../tests/NativeQuickstartSmoke/NativeQuickstartSmoke.csproj'),
-    (Join-Path $PSScriptRoot '../tests/NativeQuickstartSmoke/Program.cs') -Destination $probe
+$quickstartProbe = Join-Path $PSScriptRoot '../tests/NativeQuickstartSmoke'
+$probeProject = Join-Path $probe 'NativeQuickstartSmoke.csproj'
+Copy-WpfFixtureProject (Join-Path $quickstartProbe 'NativeQuickstartSmoke.csproj') $probeProject $targetFramework
+Copy-Item -LiteralPath (Join-Path $quickstartProbe 'Program.cs') -Destination $probe
 @{ sdk = @{ version = $sdkVersion; rollForward = 'disable' } } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'global.json')
 '<configuration><packageSources><clear /></packageSources><fallbackPackageFolders><clear /></fallbackPackageFolders></configuration>' |
@@ -118,10 +139,10 @@ try {
     $actualSdk = (Get-Content -LiteralPath (Join-Path $run 'sdk.log') -Raw).Trim()
     if ($actualSdk -cne $sdkVersion) { throw "Expected SDK $sdkVersion, found $actualSdk." }
 
-    Invoke-QuickstartDotNet 'new' @('new', 'wpf', '-n', 'NameDemo')
-    Push-Location 'NameDemo'
+    Invoke-QuickstartDotNet 'new' @('new', 'wpf', '-n', $projectName)
+    Push-Location $projectName
     try {
-        $project = (Resolve-Path -LiteralPath 'NameDemo.csproj').ProviderPath
+        $project = (Resolve-Path -LiteralPath "$projectName.csproj").ProviderPath
         $template = Get-Content -LiteralPath $project -Raw
         Invoke-QuickstartDotNet 'add-package' @('add', 'package', $packageId, '--version', $version, '--no-restore')
         [xml]$withPackage = Get-Content -LiteralPath $project -Raw
@@ -137,7 +158,17 @@ try {
             throw 'The quickstart changed the stock WPF project outside the package reference.'
         }
 
-        Invoke-QuickstartDotNet 'restore' @('restore', '--source', $feed)
+        if ($withPackage.Project.PropertyGroup.TargetFramework -cne $targetFramework) {
+            throw "The stock WPF template did not target $targetFramework."
+        }
+        if ($Toolkit) {
+            Invoke-QuickstartDotNet 'add-toolkit' @('add', 'package', 'CommunityToolkit.Mvvm', '--version', $toolkitVersion, '--no-restore')
+            $toolkitConfig = Join-Path $run 'Toolkit.NuGet.Config'
+            Write-WpfConsumerConfig $toolkitConfig $feed $packageId @('CommunityToolkit.Mvvm')
+            Invoke-QuickstartDotNet 'restore-toolkit' @('restore', '--configfile', $toolkitConfig)
+        } else {
+            Invoke-QuickstartDotNet 'restore' @('restore', '--source', $feed)
+        }
         $package = $packageId.ToLowerInvariant()
         $cached = Join-Path $packages "$package/$version/$package.$version.nupkg"
         if ((Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $verified.PackageSHA256) {
@@ -148,12 +179,12 @@ try {
         [IO.File]::WriteAllText($view, $xaml)
         [IO.File]::WriteAllText((Join-Path (Get-Location).ProviderPath 'MainWindow.xaml.cs'), $code)
         Invoke-QuickstartDotNet 'build' @('build', '--no-restore', '--disable-build-servers', '-p:UseSharedCompilation=false')
-        $prefix = 'Typed XAML (net8.0-windows)'
+        $prefix = "Typed XAML ($targetFramework)"
         if (Select-String -LiteralPath (Join-Path $run 'build.log') -SimpleMatch "$prefix prepared", "$prefix generated C#" -Quiet) {
             throw 'The default quickstart build printed opt-in generated file paths.'
         }
         Invoke-QuickstartDotNet 'inspect' @('build', '--no-restore', '--disable-build-servers', '-p:UseSharedCompilation=false', '-p:TypedXamlEmitGeneratedFiles=true')
-        $publication = Read-WxsgPublication (Join-Path (Get-Location).ProviderPath 'obj/Debug/net8.0-windows/wxsg')
+        $publication = Read-WxsgPublication (Join-Path (Get-Location).ProviderPath "obj/Debug/$targetFramework/wxsg")
         $expectedPaths = @(
             foreach ($page in $publication.Document.SelectNodes('/NativeOutputs/Page')) {
                 "$prefix prepared $($page.GetAttribute('OriginalPath')) -> $($page.GetAttribute('Path'))"
@@ -168,28 +199,30 @@ try {
             (Compare-Object $expectedPaths $reportedPaths -CaseSensitive)) {
             throw 'Opt-in build output must identify every authored page, prepared XAML file and generated source in the active publication.'
         }
-        $bin = Join-Path (Get-Location).ProviderPath 'bin/Debug/net8.0-windows'
+        $bin = Join-Path (Get-Location).ProviderPath "bin/Debug/$targetFramework"
         $dlls = @(Get-ChildItem -LiteralPath $bin -Filter '*.dll' -Recurse -File)
-        $appAssembly = Join-Path $bin 'NameDemo.dll'
-        if ($dlls.Count -ne 1 -or $dlls[0].FullName -cne $appAssembly) {
-            throw 'The quickstart application must have no additional runtime DLLs.'
+        $appAssembly = Join-Path $bin "$projectName.dll"
+        $expectedDlls = @("$projectName.dll")
+        if ($Toolkit) { $expectedDlls += 'CommunityToolkit.Mvvm.dll' }
+        if (Compare-Object $expectedDlls $dlls.Name) {
+            throw "Unexpected runtime DLLs in $projectName. Found $($dlls.Name -join ', ')."
         }
 
-        $probeProject = Join-Path $probe 'NativeQuickstartSmoke.csproj'
         Invoke-QuickstartDotNet 'build-probe' @('build', $probeProject, '--disable-build-servers', '-p:UseSharedCompilation=false')
-        Invoke-QuickstartDotNet 'runtime' @((Join-Path $probe 'bin/Debug/net8.0-windows/NativeQuickstartSmoke.dll'), $appAssembly)
+        $probeDll = Join-Path $probe "bin/Debug/$targetFramework/NativeQuickstartSmoke.dll"
+        Invoke-QuickstartDotNet 'runtime' @($probeDll, $appAssembly)
         $runtime = (Get-Content -LiteralPath (Join-Path $run 'runtime.log') -Raw).Trim()
         if ($runtime -cne 'Detached typed edit, writeback, and conditional label passed.') {
             throw 'The detached quickstart runtime did not report a successful binding check.'
         }
 
-        $binding = 'tx:Bind Name'
+        $binding = "tx:Bind $member"
         $location = @(Select-String -LiteralPath $view -SimpleMatch $binding)
         if ($location.Count -ne 1 -or [regex]::Matches($xaml, [regex]::Escape($binding)).Count -ne 1) {
-            throw 'Expected one documented Name binding for the typo check.'
+            throw "Expected one documented $member binding for the typo check."
         }
         try {
-            [IO.File]::WriteAllText($view, $xaml.Replace($binding, 'tx:Bind Naem'))
+            [IO.File]::WriteAllText($view, $xaml.Replace($binding, "tx:Bind $typo"))
             Invoke-QuickstartDotNet 'typo' @('build', '--no-restore', '--disable-build-servers', '-p:UseSharedCompilation=false') -ExpectFailure
         } finally {
             [IO.File]::WriteAllText($view, $xaml)
@@ -197,11 +230,13 @@ try {
 
         $errors = @(Get-Content -LiteralPath (Join-Path $run 'typo.log') |
             Where-Object { $_ -match '\berror (?:[A-Z]+\d+:|:)' } | ForEach-Object Trim | Sort-Object -Unique)
-        $expected = [regex]::Escape($view) + "\($($location[0].LineNumber),[1-9]\d*\): error TX0215:.*\bNaem\b"
+        $expected = [regex]::Escape($view) + "\($($location[0].LineNumber),[1-9]\d*\): error TX0215:.*\b$typo\b"
         if ($errors.Count -ne 1 -or $errors[0] -notmatch $expected) {
             $errors | Write-Host
             throw 'The misspelled binding did not report TX0215 at the authored XAML line.'
         }
+        Invoke-QuickstartDotNet 'repair' @('build', '--no-restore', '--disable-build-servers', '-p:UseSharedCompilation=false')
+        Invoke-QuickstartDotNet 'runtime-repaired' @($probeDll, $appAssembly)
         if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $verified.PackageSHA256) {
             throw 'The verified package archive changed during the quickstart smoke.'
         }
@@ -218,6 +253,9 @@ try {
         PackageReadme = $readmePath
         DeveloperGuideSnippetsMatch = $true
         ProjectOnlyAddsPackageReference = $true
+        TargetFramework = $targetFramework
+        Project = $projectName
+        RepairWithoutClean = $true
         InspectedOutputPaths = $reportedPaths.Count
         AddedRuntimeDlls = 0
         Runtime = $runtime

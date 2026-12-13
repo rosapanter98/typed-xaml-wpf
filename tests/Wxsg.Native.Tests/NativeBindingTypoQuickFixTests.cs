@@ -93,6 +93,7 @@ public sealed class NativeBindingTypoQuickFixTests
 
     [Theory]
     [InlineData("ItemsSource=\"{Binding Rows}\"", "DataGridTextColumn", "Binding", "Equipmnt", "OneWay", "Equipment")]
+    [InlineData("wx:DataGrid.RowType=\"local:CheckoutRow\"", "DataGridTextColumn", "Binding", "AssetCdoe", "TwoWay", "AssetCode")]
     [InlineData("wx:Grid.RowType=\"local:CheckoutRow\"", "DataGridTextColumn", "Binding", "AssetCdoe", "TwoWay", "AssetCode")]
     [InlineData("ItemsSource=\"{Binding Rows}\"", "DataGridTextColumn", "ClipboardContentBinding", "AssetCdoe", "TwoWay", "AssetCode")]
     [InlineData("ItemsSource=\"{Binding Rows}\"", "DataGridHyperlinkColumn", "ContentBinding", "Equipmnt", "OneWay", "Equipment")]

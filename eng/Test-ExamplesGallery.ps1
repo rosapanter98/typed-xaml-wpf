@@ -188,7 +188,6 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../tests/ExamplesGallery/Galler
     <UseAppHost>false</UseAppHost>
     <UseWPF>true</UseWPF>
     <TypedXamlEnabled>true</TypedXamlEnabled>
-    <TypedXamlBackend>Native</TypedXamlBackend>
     <TypedXamlDefaultCompile>false</TypedXamlDefaultCompile>
   </PropertyGroup>
   <ItemGroup>

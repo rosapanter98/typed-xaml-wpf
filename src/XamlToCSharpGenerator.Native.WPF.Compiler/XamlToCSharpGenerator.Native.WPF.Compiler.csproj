@@ -4,8 +4,8 @@
     <OutputType>Exe</OutputType>
     <UseAppHost>false</UseAppHost>
     <RollForward>Major</RollForward>
-    <!-- Each preparation runs in its own process. Avoid collecting optimization
-         profiles that disappear when this short-lived compiler exits. -->
+    <!-- Fresh launches remain the default. Avoid collecting optimization profiles
+         that disappear when a short-lived compiler exits. -->
     <TieredPGO>false</TieredPGO>
     <IsPackable>false</IsPackable>
     <Nullable>enable</Nullable>

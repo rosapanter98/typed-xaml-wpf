@@ -84,6 +84,40 @@ internal static class WpfCompiledBinding
             requiresDependencyPropertyTarget: true, allowTwoWay: true, out expression, out _, out bindingKind,
             templateParentType: templateParentType);
 
+    internal static bool TryReadColumn(XamlPropertyAssignment list, string name, TextSpan span,
+        BindingContext context, out ITypeSymbol type, out string expression)
+    {
+        // A notifying row stays live. A plain row (for example an immutable record)
+        // is read again when WPF recycles the cell for a different data item.
+        var live = IsReadSource(context.DataType!, requiresNotifications: true, explicitSource: false);
+        var mode = live ? "OneWay" : "OneTime";
+        if (!TryResolvePath([name], null, context, live, false, false, mode, false,
+                out var steps, out _, out var error, out _, out _, out var compilation, context.NativePathQuery))
+        {
+            if (context.NativePathQuery is { ProbeMember: { } marker } query && name == marker)
+            {
+                query.Members!.ExceptWith(list.Value.Split(',').Select(part => part.Trim()));
+                query.Members.ExceptWith(query.Members.Where(member => member.StartsWith("@", StringComparison.Ordinal)).ToArray());
+            }
+            var diagnostic = Report(context, list.Line, list.Column, "Column '" + name + "': " + error);
+            context.RecordAttributeValueSpan?.Invoke(diagnostic, list, span);
+            type = null!;
+            expression = string.Empty;
+            return false;
+        }
+
+        var step = steps.Single();
+        var property = step.Property!;
+        if (SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, compilation.Assembly))
+            context.NativePathQuery?.RecordExpressionProperty?.Invoke(list, span, property);
+        var location = new WpfAuthoredLocation(context.Document.FilePath, list.Line, list.Column);
+        var accessor = EmitObservedProperty((INamedTypeSymbol)step.Receiver, property, false, location, context);
+        type = property.Type;
+        expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode." + mode +
+            ", Path = new global::System.Windows.PropertyPath(\"(0)\", " + accessor + ") }";
+        return true;
+    }
+
     internal static bool TryBindNativeColumn(XamlPropertyAssignment assignment, XamlObjectNode node,
         INamedTypeSymbol? columnType, BindingContext context, out string expression, out string sortPath, out string bindingKind)
     {
@@ -243,7 +277,7 @@ internal static class WpfCompiledBinding
         sortPath = string.Empty;
         bindingKind = BindingKind;
         expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode.OneWay }";
-        var defaultMode = context.NativeDefaultBindMode ?? (allowTwoWay ? "Default" : "OneWay");
+        var defaultMode = context.NativeBindingDefaults.Mode ?? (allowTwoWay ? "Default" : "OneWay");
         var mode = markup.NamedArguments.TryGetValue("Mode", out var modeText)
             ? XamlQuotedValueSemantics.TrimAndUnquote(modeText).Trim() : defaultMode;
         var requiresNotifications = mode is not ("OneTime" or "OneWayToSource");
@@ -377,6 +411,13 @@ internal static class WpfCompiledBinding
             else
                 stockOptions = null;
         }
+        // Aggregate children and column bindings inherit their editor's transfer policy.
+        // A local Debounce already implies PropertyChanged and overrides the view default.
+        if (requiresDependencyPropertyTarget && allowsSourceOptions &&
+            context.NativeBindingDefaults.UpdateSourceTrigger is { } defaultTrigger &&
+            !markup.NamedArguments.ContainsKey("UpdateSourceTrigger") && !markup.NamedArguments.ContainsKey("Debounce"))
+            AddUpdateSourceTrigger(defaultTrigger);
+
         List<(int Position, string Name, string Value)>? nativeArguments = null;
         var fallbackTarget = requiresDependencyPropertyTarget && targetOwner is not null &&
             (markup.NamedArguments.ContainsKey("FallbackValue") || markup.NamedArguments.ContainsKey("TargetNullValue"))
@@ -399,11 +440,8 @@ internal static class WpfCompiledBinding
             if (name is "Path" or "Mode" or "ElementName" or "RelativeSource" or "BindBack") continue;
             if (allowsSourceOptions && name == "UpdateSourceTrigger")
             {
-                if (value is "Default" or "PropertyChanged" or "LostFocus" or "Explicit")
-                {
-                    options.Add("UpdateSourceTrigger = global::System.Windows.Data.UpdateSourceTrigger." + value);
-                    stockOptions?.Add(name + "=" + value);
-                }
+                if (WpfBindingOptions.IsUpdateSourceTrigger(value))
+                    AddUpdateSourceTrigger(value);
                 else
                     failure ??= "UpdateSourceTrigger must be Default, PropertyChanged, LostFocus or Explicit.";
                 continue;
@@ -431,10 +469,7 @@ internal static class WpfCompiledBinding
                         }
                     }
                     else
-                    {
-                        options.Add("UpdateSourceTrigger = global::System.Windows.Data.UpdateSourceTrigger.PropertyChanged");
-                        stockOptions?.Add("UpdateSourceTrigger=PropertyChanged");
-                    }
+                        AddUpdateSourceTrigger("PropertyChanged");
                 }
                 var literalDelay = delay.ToString(CultureInfo.InvariantCulture);
                 options.Add("Delay = " + literalDelay);
@@ -665,6 +700,12 @@ internal static class WpfCompiledBinding
         var parameters = pathParameters.Count == 0 ? "(object[])null" : string.Join(", ", pathParameters);
         expression = EmitBinding(pathFormat, parameters);
         return true;
+
+        void AddUpdateSourceTrigger(string value)
+        {
+            options.Add("UpdateSourceTrigger = global::System.Windows.Data.UpdateSourceTrigger." + value);
+            stockOptions?.Add("UpdateSourceTrigger=" + value);
+        }
 
         string EmitBinding(string format, string propertyPathParameters) =>
             "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode." + mode + ", " +
@@ -945,6 +986,27 @@ internal static class WpfCompiledBinding
 
     internal static bool IsLiteralValueOption(string name) =>
         name is "FallbackValue" or "TargetNullValue" or "StringFormat" or "BindingGroupName" or "ConverterCulture";
+
+    // Only complete a simple model path in an expression. The syntax tree keeps
+    // literal text, escaped braces and interpolation formats out of member lookup.
+    internal static void CollectExpressionMembers(ExpressionSyntax syntax, BindingContext context)
+    {
+        var query = context.NativePathQuery!;
+        var identifier = syntax.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+            .FirstOrDefault(node => node.Identifier.ValueText == query.ProbeMember);
+        if (identifier is null || identifier.Parent is MemberBindingExpressionSyntax or NameColonSyntax ||
+            identifier.Parent is MemberAccessExpressionSyntax chain && chain.Expression == identifier)
+            return;
+        ExpressionSyntax path = identifier.Parent is MemberAccessExpressionSyntax access ? access : identifier;
+        if (path.Parent is InvocationExpressionSyntax or MemberAccessExpressionSyntax or ConditionalAccessExpressionSyntax ||
+            !TryParsePath(path.ToString(), out var names) || names[names.Length - 1] != query.ProbeMember)
+            return;
+        if (names.Length > 1 && !TryResolvePath(names.Take(names.Length - 1).ToArray(), null,
+            context, true, false, false, "OneWay", false, out _, out _, out _, out _, out _, out _))
+            return;
+        TryResolvePath(names, null, context, true, false, false, "OneWay", false,
+            out _, out _, out _, out _, out _, out _, query);
+    }
 
     internal static bool TryParsePath(string path, out string[] names)
     {

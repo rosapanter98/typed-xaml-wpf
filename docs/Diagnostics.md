@@ -38,8 +38,6 @@ Use x:Code only in a file with a class-backed root. Move code for classless mark
 ### TX0101
 
 Typed XAML could not resolve a XAML type. Check the element name, namespace mapping, and assembly reference.
-SourceGen names an unresolved `x:TypeArguments` argument at the element that uses it.
-For example, if `x:TypeArguments="vm:Order"` fails, check that `vm` maps to the namespace containing `Order` at that element.
 
 ### TX0102
 
@@ -75,17 +73,25 @@ A runtime name could not be used. Check the reported name, its syntax, and other
 
 Typed XAML could not compile a reactive expression. Check its syntax and the properties on the declared model. A misspelled model property such as `ItemCoutn` in `ItemCoutn > 0` is underlined when the compiler can locate it in the original XAML. The diagnostic suggests `ItemCount` if it is the only close match among readable properties. See [display expressions](SimpleXaml.md#put-small-display-expressions-in-xaml).
 
+For [validation expressions](SimpleXaml.md#show-a-typed-validation-error),
+use one readable property on a model implementing `INotifyDataErrorInfo`.
+In 1.0, `HasError` also accepts a control name in the same
+XAML namescope. Use `tx:Visible` for a visibility target and `tx:Not` for
+a Boolean target such as `IsEnabled`.
+
 ### TX0202
 
 A binding or related markup extension has invalid options or arguments. Check the argument names and values shown in the diagnostic.
 
 ### TX0210
 
+To fail a build on this warning, run `dotnet build -warnaserror:TX0210`.
+The Native build reports it through MSBuild, so the C# setting
+`TreatWarningsAsErrors` alone can leave it as a warning.
+
 An ordinary `Binding` path does not match its declared source type. TX0210 is a warning from the optional `TypedXamlValidateBindings` check. In Native builds and editor analysis, simple markup paths highlight the missing member when its location can be verified. This includes literal `Path` attributes on `Binding` elements and annotated ancestor paths such as `DataContext.Customer.Naem`. WPF still compiles the page and resolves the binding at runtime. Correct the property path or its declared source type. See [build-time binding checks](SimpleXaml.md#check-the-same-binding-at-build-time).
 
-### TX0211
-
-Typed binding-path validation requires a C# project with build analyzers enabled. Enable build analyzers or disable TypedXamlValidateBindings.
+The Native compiler performs this check even if Roslyn build analyzers are disabled.
 
 ### TX0215
 
@@ -117,6 +123,25 @@ The generated template cannot apply the specified property element. Check whethe
 ### TX0218
 
 Native preparation rejected the XAML construct or could not preserve its ownership. The diagnostic identifies the unsupported target, directive, or markup shape.
+
+For [compact Grid layout](SimpleXaml.md#shorten-grid-layout), specify each
+property once. For example, `tx:Grid.Cell="1,0"` already sets both
+`Grid.Row` and `Grid.Column`. Put it on a child of the grid. Use finite,
+nonnegative gaps and literal positions on the spaced axis. A GridSplitter
+on this axis needs explicit spacer definitions.
+
+Set [the update trigger](SimpleXaml.md#set-live-editing-once-per-view) on
+the root of a class-backed view. For [search and empty states](SimpleXaml.md#show-a-placeholder-and-an-empty-list)
+use a TextBox for the hint and selection options and an ItemsControl
+for the template. Supply a Boolean literal for select-all and a WPF
+resource reference for the empty template.
+
+Give [`tx:Label.For`](SimpleXaml.md#connect-a-label-to-its-input) one literal
+UI element name in the same namescope and omit `Label.Target`. Set
+[`tx:Form.IsTextReadOnly`](SimpleXaml.md#make-form-text-read-only) to a Boolean
+literal or a typed Boolean value. Use distinct, direct row properties for
+[`tx:DataGrid.Columns`](SimpleXaml.md#infer-a-row-type-from-itemssource).
+Remove explicit columns or keep the explicit markup and omit the shorthand.
 
 ### TX0219
 
@@ -172,9 +197,9 @@ the enum type and underlines an incompatible member reference in the editor.
 
 ### TX0226
 
-Native could not lower StackPanel spacing. Use one `tx:Spacing` or
-`tx:StackPanel.Spacing` attribute with a finite nonnegative length on a WPF
-StackPanel. For a positive gap, use a literal orientation and supported numeric
+Native could not lower StackPanel spacing. Set `tx:StackPanel.Spacing`
+once with a finite nonnegative length on a WPF StackPanel. The shorter
+`tx:Spacing` spelling remains available at build time. For a positive gap, use a literal orientation and supported numeric
 margins on children that receive the gap. Use stock WPF margins for dynamic
 values or layouts that depend on runtime state.
 
@@ -249,22 +274,25 @@ An explicit selection requires a supported class-backed XAML item. Set x:Class w
 
 ### TX0302
 
-The build found a retired project property or item setting. Use
-`TypedXamlEnabled` and `TypedXamlBackend` for backend configuration.
-Replace legacy parser properties with their `TypedXaml*` names. Use
-`TypedXamlCompile` on `Page` and `ApplicationDefinition` items.
+If two [names for a setting](Migration.md#upgrading-project-settings) have different values, keep the preferred name with the intended value and remove the old one.
+
+For retired project properties and item settings, use
+`TypedXamlEnabled` to control whether the package runs.
+Use `TypedXamlGlobalXmlnsPrefixes` for namespace aliases and declare
+`x:Class` explicitly. Set `TypedXamlCompile` on `Page` and
+`ApplicationDefinition` items to override automatic discovery.
 
 ### TX0303
 
-A stock WPF Application StartupUri points at a view selected for SourceGen. Select the Application as well or construct the view by type.
+This StartupUri check applied to the retired SourceGen backend through 0.9.0.
 
 ### TX0304
 
-The backend or build configuration cannot support the requested compilation. Verify the selected backend, project language, and the Native compiler installation if the message reports a missing host.
+Check that the project uses C# and WPF. Remove `TypedXamlBackend`. Existing `Native` values are accepted for compatibility. If the error reports a missing compiler host, check the package installation.
 
 ### TX0305
 
-SourceGen could not embed the expected compiled XAML (BAML). Check the preceding markup errors and the page's build action. If the diagnostic names a generated BAML file, check that the file exists and can be read, then rebuild. The task leaves the assembly and symbols intact when a resource cannot be read.
+This diagnostic concerned BAML embedding in SourceGen through 0.9.0.
 
 ### TX0306
 
@@ -284,7 +312,7 @@ Typed XAML could not update or restore C# diagnostic locations for generated WPF
 
 ### TX0312
 
-SourceGen could not preserve signing when it rewrote deferred WPF markup. For full signing, set `AssemblyOriginatorKeyFile` to the same RSA `.snk` private key used by the compiler. Delay-signed and public-signed projects can use a public key file. Use the Native backend for a key container, signing certificate, or enhanced strong name with a separate signature key.
+This signing diagnostic applied to SourceGen through 0.9.0. Native uses WPF's signing pipeline.
 
 ### TX0313
 
@@ -304,19 +332,15 @@ to clean its outputs or give this project a fresh intermediate directory.
 
 ### TX0316
 
-SourceGen found an unfinished BAML rewrite and could not verify or clear the
-intermediate outputs for this project. Check the reported path and close any
-build that holds it open. If the directory belongs to another project, select
-a separate `IntermediateOutputPath` for this project. If the directory
-belongs to this project and its recovery record is damaged, remove its
-intermediate outputs before building again.
+This recovery diagnostic applied to interrupted SourceGen BAML rewrites through 0.9.0.
 
 ### TX0317
 
-The C# project explicitly selects the deprecated SourceGen backend. Use
-`dotnet typed-xaml analyze MyApp.csproj --sourcegen` with CLI 0.9.0 to
-[check for SourceGen dependencies](SourceGen.md#switch-a-c-project-to-native).
-C# projects can continue using SourceGen while migrating.
+In 1.0, selecting SourceGen or enabling a SourceGen-only option
+is a build error. Omit `TypedXamlBackend` to use Native. Remove
+`TypedXamlAutoMergeClasslessResources`, `TypedXamlAppendPoweredBy` and
+`TypedXamlInferClassFromPath`. Native uses explicit resource dictionaries and
+`x:Class`. If you rely on SourceGen, [stay on 0.9.0](SourceGen.md).
 
 ### TX0318
 

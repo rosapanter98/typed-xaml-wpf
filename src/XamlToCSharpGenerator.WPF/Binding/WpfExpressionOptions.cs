@@ -66,7 +66,7 @@ internal sealed class WpfExpressionOptions
         return true;
     }
 
-    internal static bool IsExpressionName(string name) => name is "Expression" or "Visible" or "Not" or "Error" or "Async";
+    internal static bool IsExpressionName(string name) => name is "Expression" or "Visible" or "Not" or "Error" or "Async" or "Format";
 
     internal static bool ContainsMarker(string value, BindingContext context)
     {
@@ -106,29 +106,39 @@ internal sealed class WpfExpressionOptions
         var readsValidationError = marker == "Error";
         var observesTask = marker == "Async";
         var readsTaskStatus = false;
-        var expressionArgument = readsValidationError || observesTask ? "Path" : "Code";
+        var expressionArgument = marker switch
+        {
+            "Async" or "Error" => "Path",
+            "Format" => "Pattern",
+            _ => "Code"
+        };
         var duplicateExpressionMessage = marker switch
         {
             "Async" => "Specify one task property path, positionally or with Path.",
             "Error" => "Specify one property name, positionally or with Path.",
             "TemplateBind" => "Specify Code once and omit the binding path.",
+            "Format" => "Specify one quoted Format pattern, positionally or with Pattern.",
             _ => "Specify one expression, positionally or with Code, not both."
         };
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var argument in markup.Arguments)
         {
-            if (!argument.IsNamed)
+            if (argument.IsNamed && !names.Add(argument.Name!)) return Failure("Repeated option '" + argument.Name + "' is not supported.");
+            if (!argument.IsNamed || argument.Name == expressionArgument)
             {
-                if (templateParent || code is not null) return Failure(duplicateExpressionMessage);
-                code = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value).Trim();
-                continue;
+                if (code is not null || templateParent && !argument.IsNamed) return Failure(duplicateExpressionMessage);
+                if (marker == "Format")
+                {
+                    if (!XamlQuotedValueSemantics.IsWrapped(argument.RawValue ?? argument.Value))
+                        return Failure(duplicateExpressionMessage);
+                    // Escape XAML text once. Roslyn owns placeholders, doubled braces and format
+                    // specifiers, and the normal expression binder owns observation and rename.
+                    code = "$" + CodeGenUtilities.EscapeStringLiteral(WpfBindingLiteral.ReadMarkupText(argument));
+                }
+                else code = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value).Trim();
             }
-            if (!names.Add(argument.Name!)) return Failure("Repeated option '" + argument.Name + "' is not supported.");
-            if (argument.Name == expressionArgument)
-            {
-                if (code is not null) return Failure(duplicateExpressionMessage);
-                code = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value).Trim();
-            }
+            else if (marker == "Format" && argument.Name != "FallbackValue")
+                return Failure("Format supports Pattern and FallbackValue.");
             else if (argument.Name is "FallbackValue" or "TargetNullValue")
             {
                 if (argument.Name == "TargetNullValue" && marker is not ("Expression" or "Async" or "TemplateBind"))
@@ -214,7 +224,7 @@ internal sealed class WpfExpressionOptions
         return string.IsNullOrWhiteSpace(code) ? Failure(marker switch
         {
             "TemplateBind" => "Specify a nonempty Code expression.",
-            "Async" or "Error" => duplicateExpressionMessage,
+            "Async" or "Error" or "Format" => duplicateExpressionMessage,
             _ => "Specify one nonempty expression, positionally or with Code."
         }) :
             new WpfExpressionOptions(code!, fallback, targetNullValue, stringFormat, hasNonEmptyStringFormat,

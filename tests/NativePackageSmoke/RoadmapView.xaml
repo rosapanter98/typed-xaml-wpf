@@ -111,6 +111,7 @@
       <Button x:Name="GuardedEventTask" Click="{tx:Call SendAsync(), When='CanSend'}" />
       <Button x:Name="GuardedEventValueTask" Click="{tx:Call SendValueAsync(), When='CanSend'}" />
       <Button x:Name="UnguardedEventTask" Click="{tx:Call SendAsync()}" />
+      <Button x:Name="GuardedSelection" Click="{tx:Call Record(), When='Selection.Length > 0'}" />
     </StackPanel>
   </StackPanel>
 </UserControl>

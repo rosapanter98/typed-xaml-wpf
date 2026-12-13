@@ -18,6 +18,7 @@ using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Editor;
+using Microsoft.VisualStudio.Text.Operations;
 using Microsoft.VisualStudio.TextManager.Interop;
 using Microsoft.VisualStudio.Utilities;
 using XamlToCSharpGenerator.WPF.Binding;
@@ -34,6 +35,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
     [Import] internal IVsEditorAdaptersFactoryService Adapters = null!;
     [Import] internal ICompletionBroker Completion = null!;
     [Import] internal ITextDocumentFactoryService Documents = null!;
+    [Import] internal ITextBufferUndoManagerProvider UndoManagers = null!;
     [Import] internal VisualStudioWorkspace Workspace = null!;
     [Import(typeof(SVsServiceProvider))] internal System.IServiceProvider Services = null!;
 
@@ -57,7 +59,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             token.ThrowIfCancellationRequested();
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
             if (scope is not { } s || WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
-                    caret, token) is not { } current || common is not null && common.Span != current.Span)
+                    caret, token) is not { } current || common is not null &&
+                    (common.Span != current.Span || common.Import?.Edits[0] != current.Import?.Edits[0]))
                 return null;
             common = common is null ? current : common with
             {
@@ -70,14 +73,66 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
 
     internal static bool CanTrigger(string head, bool typedCharacter)
     {
-        if (typedCharacter && !head.EndsWith(".", StringComparison.Ordinal)) return false;
-        var extension = head.IndexOf(":Bind", StringComparison.Ordinal);
-        return extension > 0 && extension + 5 < head.Length && char.IsWhiteSpace(head[extension + 5]);
+        var colon = head.IndexOf(':');
+        if (colon <= 0) return false;
+        var end = colon + 1;
+        while (end < head.Length && !char.IsWhiteSpace(head[end])) end++;
+        if (end == head.Length) return false;
+        var kind = head.Substring(colon + 1, end - colon - 1);
+        if (kind == "Call")
+        {
+            var tail = head.TrimEnd();
+            return !typedCharacter || tail.Length == end || tail[tail.Length - 1] is '.' or '(' or ',';
+        }
+        return (!typedCharacter || head.EndsWith(".", StringComparison.Ordinal)) &&
+            kind is "Bind" or "Expression" or "Format" or "Visible" or "Not";
+    }
+
+    internal static bool InTypedAttribute(string tag, bool typedCharacter)
+    {
+        // XML entities cannot close the attribute. Ignore inner XAML quotes
+        // and completed attributes, even when they contain several format holes.
+        var start = -1;
+        for (var i = 0; i < tag.Length; i++)
+        {
+            if (start >= 0)
+            {
+                if (tag[i] == tag[start]) start = -1;
+            }
+            else if (tag[i] is '\'' or '"') start = i;
+            else if (tag[i] == '>') return false;
+        }
+        if (start < 0) return false;
+        var attribute = tag.Substring(0, start).TrimEnd();
+        if (attribute.EndsWith("=", StringComparison.Ordinal))
+        {
+            var name = attribute.Substring(0, attribute.Length - 1).TrimEnd();
+            if (name.EndsWith(":Label.For", StringComparison.Ordinal))
+                return !typedCharacter || start == tag.Length - 1;
+            if (name.EndsWith(":DataGrid.Columns", StringComparison.Ordinal))
+                return !typedCharacter || start == tag.Length - 1 || tag.TrimEnd().EndsWith(",", StringComparison.Ordinal);
+        }
+        do { start++; } while (start < tag.Length && char.IsWhiteSpace(tag[start]));
+        return start < tag.Length && tag[start] == '{' && CanTrigger(tag.Substring(start + 1), typedCharacter);
     }
 
     internal static bool OwnsCommit(uint command, CompletionSet? selectedSet, CompletionSet typedSet) =>
         ReferenceEquals(selectedSet, typedSet) &&
         command is (uint)VSConstants.VSStd2KCmdID.TAB or (uint)VSConstants.VSStd2KCmdID.RETURN;
+
+    private sealed class ImportCompletion : Completion, ICustomCommit
+    {
+        private readonly Action<string> commit;
+
+        internal ImportCompletion(string member, Action<string> commit) : base(member)
+        {
+            this.commit = commit;
+            InsertionText = member;
+            Description = "Also adds xmlns:tx to this view.";
+        }
+
+        public void Commit() => commit(InsertionText);
+    }
 
     private sealed class Source(ITextBuffer buffer) : ICompletionSource
     {
@@ -153,7 +208,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 var position = view.Caret.Position.BufferPosition;
                 if (position.Position == 0) return hr;
                 var character = position.Snapshot[position.Position - 1];
-                if (character != '.' && !(continuing && (char.IsLetterOrDigit(character) || character is '_' or '@')))
+                if (character is not ('.' or '(' or ',' or '"' or '\'' or ' ') &&
+                    !(continuing && (char.IsLetterOrDigit(character) || character is '_' or '@')))
                     return hr;
             }
             var point = view.Caret.Position.Point.GetPoint(b => b.ContentType.IsOfType("XAML") &&
@@ -161,11 +217,13 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             if (point is not { } caret || !provider.Documents.TryGetTextDocument(caret.Snapshot.TextBuffer, out var doc) ||
                 !string.Equals(Path.GetExtension(doc.FilePath), ".xaml", StringComparison.OrdinalIgnoreCase)) return hr;
             // Avoid querying the solution for regular element, attribute, or stock Binding completion.
+            // A Format pattern may have several {...} placeholders before the caret.
+            // Look back within this tag only. Native parsing verifies the exact operand.
             var start = caret.Position;
-            while (start > 0 && caret.Snapshot[start - 1] is not ('{' or '}' or '<' or '>')) start--;
-            if (start == 0 || caret.Snapshot[start - 1] != '{') return hr;
-            var head = caret.Snapshot.GetText(start, caret.Position - start);
-            if (!CanTrigger(head, typing && !continuing)) return hr;
+            var lowerBound = Math.Max(0, start - 4096);
+            while (start > lowerBound && caret.Snapshot[start - 1] != '<') start--;
+            var tag = caret.Snapshot.GetText(start, caret.Position - start);
+            if (!InTypedAttribute(tag, typing && !continuing)) return hr;
             var path = Path.GetFullPath(doc.FilePath);
             var request = new CancellationTokenSource();
             pending = request;
@@ -203,14 +261,17 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             var token = request.Token;
             try
             {
+                // Return TYPECHAR to the editor before asking the VS project system for
+                // owners. A newer keystroke can cancel this request without a COM scan.
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(alwaysYield: true, cancellationToken: token);
                 var snapshot = caret.Snapshot;
-                if (provider.Services.GetService(typeof(SVsSolution)) is not IVsSolution vs ||
+                if (view.IsClosed || snapshot.TextBuffer.CurrentSnapshot != snapshot ||
+                    provider.Services.GetService(typeof(SVsSolution)) is not IVsSolution vs ||
                     XamlProjectOwnership.FindOwners(vs, path) is not { Count: > 0 } owners) return;
                 var solution = provider.Workspace.CurrentSolution;
-                var contexts = solution.Projects.Where(p => p.FilePath is { } file &&
-                    owners.Contains(file, StringComparer.OrdinalIgnoreCase)).ToArray();
-                var result = await Task.Run(() => FindMembersAsync(contexts, owners, path, snapshot.GetText(),
-                    caret.Position, token), token).ConfigureAwait(false);
+                var result = await Task.Run(() => FindMembersAsync(
+                    XamlProjectOwnership.Contexts(solution, owners, token), owners, path,
+                    snapshot.GetText(), caret.Position, token), token).ConfigureAwait(false);
                 if (result is null) return;
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
                 if (view.IsClosed || snapshot.TextBuffer.CurrentSnapshot != snapshot ||
@@ -219,9 +280,23 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                     XamlProjectOwnership.FindOwners(vs, path) is not { } now ||
                     !new HashSet<string>(owners, StringComparer.OrdinalIgnoreCase).SetEquals(now)) return;
 
-                var set = new CompletionSet("TypedXamlMembers", "Binding properties",
+                void CommitImport(string member)
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+                    var buffer = snapshot.TextBuffer;
+                    if (view.IsClosed || buffer.CurrentSnapshot != snapshot || buffer.EditInProgress ||
+                        !ReferenceEquals(solution, provider.Workspace.CurrentSolution) ||
+                        XamlProjectOwnership.FindOwners(vs, path) is not { } current ||
+                        !new HashSet<string>(owners, StringComparer.OrdinalIgnoreCase).SetEquals(current) ||
+                        result.WithImport(member) is not { } fix) return;
+                    var history = provider.UndoManagers.GetTextBufferUndoManager(buffer).TextBufferUndoHistory;
+                    XamlBindingQuickFixProvider.ApplyEdits(buffer, snapshot, history, fix, CancellationToken.None);
+                }
+
+                var set = new CompletionSet("TypedXamlMembers", "Typed XAML",
                     snapshot.CreateTrackingSpan(result.Span.Start, result.Span.Length, SpanTrackingMode.EdgeInclusive),
-                    result.Members.Select(name => new Completion(name) { InsertionText = name }), null);
+                    result.Members.Select(name => result.Import is null
+                        ? new Completion(name) { InsertionText = name } : new ImportCompletion(name, CommitImport)), null);
                 var point = snapshot.CreateTrackingPoint(caret.Position, PointTrackingMode.Positive);
                 // Reuse an active editor session when it admits supplemental sources.
                 var session = provider.Completion.GetSessions(view).FirstOrDefault(s =>

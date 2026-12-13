@@ -9,6 +9,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.WPF.Binding;
+using XamlToCSharpGenerator.WPF.Framework;
 
 namespace XamlToCSharpGenerator.WPF.Native;
 
@@ -78,14 +79,37 @@ internal sealed class WpfNativeEventReceiverCollector
         .Select(candidate => candidate.Descriptor).OrderBy(descriptor => descriptor.OriginalLine)
         .ThenBy(descriptor => descriptor.OriginalColumn).ToImmutableArray();
 
-    internal static IEventSymbol? FindEvent(INamedTypeSymbol receiver, string name)
+    // The line mapper can only match a cast with receiver evidence, the root
+    // ("this"), or an x:Name field. Keep ambiguous attributes and missing
+    // handlers eligible for diagnostics even if no event symbol was proved.
+    internal bool MayMapDirectHook(INamedTypeSymbol? rootType)
+    {
+        var root = document.Root!;
+        foreach (var element in root.DescendantsAndSelf())
+        {
+            if (element != root && element.Attribute(XName.Get("Name", WpfXmlNamespaces.Xaml)) is null) continue;
+            foreach (var attribute in element.Attributes())
+            {
+                if (attribute.IsNamespaceDeclaration || attribute.Name.Namespace != XNamespace.None ||
+                    !SimpleIdentifier(attribute.Name.LocalName) || !SimpleIdentifier(attribute.Value)) continue;
+                if (element != root || rootType is null ||
+                    FindMember(rootType, attribute.Name.LocalName) is not IPropertySymbol) return true;
+            }
+        }
+        return false;
+    }
+
+    internal static IEventSymbol? FindEvent(INamedTypeSymbol receiver, string name) =>
+        FindMember(receiver, name) as IEventSymbol;
+
+    private static ISymbol? FindMember(INamedTypeSymbol receiver, string name)
     {
         for (var current = receiver; current is not null; current = current.BaseType)
         {
             var members = current.GetMembers(name);
             if (members.IsEmpty) continue;
             // A nearer non-event or ambiguous declaration hides any base event.
-            return members.Length == 1 ? members[0] as IEventSymbol : null;
+            return members.Length == 1 ? members[0] : null;
         }
         return null;
     }

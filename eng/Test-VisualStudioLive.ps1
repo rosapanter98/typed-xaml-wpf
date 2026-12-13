@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$VsixVerificationRoot,
     [Parameter(Mandatory)][ValidateSet('2022','2026')][string]$VisualStudio,
     [Parameter(Mandatory)][string]$OutputRoot,
+    [switch]$MeasureEditorOnly,
     [switch]$IncludeDesigner,
     [switch]$IncludeCompletion,
     [switch]$IncludeMemberCompletion,
@@ -16,6 +17,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'The live Visual Studio smoke requires Windows.' }
+if ($MeasureEditorOnly -and ($IncludeDesigner -or $IncludeCompletion -or $IncludeMemberCompletion -or
+    $IncludeNavigation -or $IncludeOrdinaryBindingQuickAction)) {
+    throw 'Run MeasureEditorOnly separately from the functional checks.'
+}
 if ($RequireVisualStudioFloor) {
     if ($VisualStudio -ne '2022') { throw 'RequireVisualStudioFloor selects Visual Studio 2022 17.8.' }
     if ($FixtureSdkVersion -and $FixtureSdkVersion -cne '8.0.100') {
@@ -255,12 +260,17 @@ Get-ChildItem -LiteralPath $sample -File | Copy-Item -Destination $fixture
 if ($IncludeDesigner) {
     Copy-Item -LiteralPath (Join-Path $sample 'Designer') -Recurse -Destination $fixture
 }
+# VS 2026 should exercise the current application framework. The VS 2022
+# compatibility job can use a newer SDK band while still targeting .NET 8.
+$useNet10 = $VisualStudio -eq '2026' -and (!$FixtureSdkVersion -or $FixtureSdkVersion -like '10.*')
+$fixtureTarget = if ($useNet10) { 'net10.0-windows' } else { 'net8.0-windows' }
 if ($FixtureSdkVersion) {
     @{ sdk = @{ version = $FixtureSdkVersion; rollForward = 'disable' } } | ConvertTo-Json |
         Set-Content -LiteralPath (Join-Path $fixture 'global.json')
 }
 else {
-    Copy-Item -LiteralPath (Join-Path $source 'global.json') -Destination $fixture
+    $sdkRoot = if ($useNet10) { Join-Path $PSScriptRoot '..' } else { $source }
+    Copy-Item -LiteralPath (Join-Path $sdkRoot 'global.json') -Destination $fixture
 }
 $toolSource = $source
 if ($RequireVisualStudioFloor) {
@@ -282,7 +292,9 @@ if ($RequireVisualStudioFloor) {
 }
 $fixtureProject = Join-Path $fixture 'DesignerProbe.csproj'
 $projectText = [IO.File]::ReadAllText($fixtureProject).Replace('__TYPED_XAML_PACKAGE_VERSION__',$package.PackageVersion)
-[IO.File]::WriteAllText($fixtureProject,$projectText)
+[xml]$project = $projectText
+$project.Project.PropertyGroup.TargetFramework = $fixtureTarget
+$project.Save($fixtureProject)
 $xaml = Join-Path $fixture 'Live.xaml'
 [IO.File]::WriteAllText($xaml,([IO.File]::ReadAllText($xaml) -replace '\r?\n',[Environment]::NewLine))
 $xamlHash = (Get-FileHash -LiteralPath $xaml).Hash
@@ -321,6 +333,7 @@ $environment = @{
     NUGET_HTTP_CACHE_PATH = (Join-Path $OutputRoot 'http-cache')
     NUGET_PLUGINS_CACHE_PATH = (Join-Path $OutputRoot 'plugin-cache')
     NUGET_SCRATCH = (Join-Path $OutputRoot 'nuget-scratch')
+    TYPED_XAML_MEASURE_EDITOR = $(if ($MeasureEditorOnly) { '1' } else { '0' })
     TYPED_XAML_LIVE_COMPLETION = $(if ($IncludeCompletion) { '1' } else { '0' })
     TYPED_XAML_LIVE_MEMBER_COMPLETION = $(if ($IncludeMemberCompletion) { '1' } else { '0' })
     TYPED_XAML_LIVE_NAVIGATION = $(if ($IncludeNavigation) { '1' } else { '0' })
@@ -367,13 +380,17 @@ try {
         if ($FixtureSdkVersion -and $sdkVersion -cne $FixtureSdkVersion) {
             throw "Expected SDK $FixtureSdkVersion for the live fixture, got $sdkVersion."
         }
-        if (!$FixtureSdkVersion -and $sdkVersion -notmatch '^8\.0\.\d+$') {
-            throw "Expected a .NET 8 SDK for the live fixture, got $sdkVersion."
+        $defaultSdkMajor = if ($useNet10) { 10 } else { 8 }
+        if (!$FixtureSdkVersion -and ([version]$sdkVersion).Major -ne $defaultSdkMajor) {
+            throw "Expected a matching SDK for $fixtureTarget, got $sdkVersion."
         }
 
         $desktopLog = Invoke-Logged $msbuild 'fixture-desktop-sdk' @($fixtureProject, '-nologo',
-            '-p:DesignTimeBuild=true', '-getProperty:NETCoreSdkVersion,MSBuildRuntimeType')
+            '-p:DesignTimeBuild=true', '-getProperty:NETCoreSdkVersion,MSBuildRuntimeType,TargetFramework')
         $desktop = (Get-Content -LiteralPath $desktopLog -Raw | ConvertFrom-Json).Properties
+        if ($desktop.TargetFramework -cne $fixtureTarget) {
+            throw "Visual Studio expected $fixtureTarget, got '$($desktop.TargetFramework)'. See $desktopLog."
+        }
         if ($desktop.MSBuildRuntimeType -cne 'Full' -or $desktop.NETCoreSdkVersion -cne $sdkVersion) {
             throw "The live fixture uses SDK $sdkVersion with dotnet, but Visual Studio MSBuild reported SDK '$($desktop.NETCoreSdkVersion)' and runtime '$($desktop.MSBuildRuntimeType)'. See $desktopLog."
         }
@@ -404,12 +421,23 @@ try {
         Passed = $true; VisualStudio = $VisualStudio; InstanceVersion = $instance.installationVersion
         IdeVersion = $live.IdeVersion; IdeFileVersion = $live.FileVersion; FixtureSdk = $sdkVersion
         FixtureDesktopSdk = $desktop.NETCoreSdkVersion; FixtureDesktopMSBuildRuntimeType = $desktop.MSBuildRuntimeType
+        FixtureTargetFramework = $desktop.TargetFramework
         PackageVersion = $package.PackageVersion; PackageSHA256 = $package.PackageSHA256
         VsixVersion = $vsix.VsixVersion; VsixSHA256 = $vsix.VsixSHA256; VsixAssemblySHA256 = $deployment.PayloadHash
         LiveReport = (Join-Path $ideOutput 'result.json')
     }
     if ($RequireVisualStudioFloor) {
         $result | Add-Member -NotePropertyName VisualStudioFloor -NotePropertyValue '17.8'
+    }
+    if ($MeasureEditorOnly) {
+        $samples = foreach ($line in Get-Content -LiteralPath (Join-Path $ideOutput 'diagnostics.log')) {
+            if ($line -match ' EditorTiming\.(\w+)\[(\d+)\]=(\d+)$') {
+                [pscustomobject]@{ Operation=$Matches[1]; Index=[int]$Matches[2]; Microseconds=[long]$Matches[3] }
+            }
+        }
+        if (@($samples | Where-Object Operation -eq 'Hover').Count -ne 11 -or
+            @($samples | Where-Object Operation -eq 'Diagnostic').Count -ne 7) { throw 'Editor timings incomplete.' }
+        $result | Add-Member -NotePropertyName EditorTimings -NotePropertyValue $samples
     }
     $qualificationFailures = [Collections.Generic.List[string]]::new()
     if ($IncludeCompletion) {

@@ -230,27 +230,25 @@ try {
         $expectExtendedProbes = $true
     }
 
-    if ($Published) {
-        $leanArtifacts = Join-Path $OutputRoot 'lean-artifacts'
-        $leanOptions = @('--artifacts-path', $leanArtifacts) + $common
-        Invoke-CheckoutStep 'lean-restore' (@('restore', $project, '--configfile', $config) + $leanOptions)
-        Invoke-CheckoutStep 'lean-items' @('msbuild', $project, "-p:ArtifactsPath=$leanArtifacts", '-p:Configuration=Release',
-            '-getProperty:CheckoutIncludeVerification', '-getItem:Compile,Page')
-        $leanInputs = Get-Content -LiteralPath (Join-Path $OutputRoot 'lean-items.log') -Raw | ConvertFrom-Json
-        $probeRoot = (Join-Path $sample 'Verification') + [IO.Path]::DirectorySeparatorChar
-        $probeItems = @((@($leanInputs.Items.Compile) + @($leanInputs.Items.Page)) |
-            Where-Object { ([string]$_.FullPath).StartsWith($probeRoot, [StringComparison]::OrdinalIgnoreCase) })
-        if ($leanInputs.Properties.CheckoutIncludeVerification -ieq 'true' -or $probeItems.Count) {
-            throw 'The default checkout project must exclude verification source and markup.'
-        }
-
-        Invoke-CheckoutStep 'lean-build' (@('build', $project, '-c', 'Release', '--no-restore') + $leanOptions)
-        $leanObjects = Join-Path $leanArtifacts 'obj/EquipmentCheckout'
-        $leanStock = Get-ChildItem -LiteralPath $leanObjects -Recurse -File -Filter 'StockEditor.baml' | Select-Object -First 1
-        $leanTyped = Get-ChildItem -LiteralPath $leanObjects -Recurse -File -Filter 'EquipmentCheckout_Views_CompiledEditor.native-bindings.g.cs' |
-            Select-Object -First 1
-        if (!$leanStock -or !$leanTyped) { throw 'The default checkout build must compile both editors.' }
+    $leanArtifacts = Join-Path $OutputRoot 'lean-artifacts'
+    $leanOptions = @('--artifacts-path', $leanArtifacts) + $common
+    Invoke-CheckoutStep 'lean-restore' (@('restore', $project, '--configfile', $config) + $leanOptions)
+    Invoke-CheckoutStep 'lean-items' @('msbuild', $project, "-p:ArtifactsPath=$leanArtifacts", '-p:Configuration=Release',
+        '-getProperty:CheckoutIncludeVerification', '-getItem:Compile,Page', "-p:CheckoutPackageVersion=$version")
+    $leanInputs = Get-Content -LiteralPath (Join-Path $OutputRoot 'lean-items.log') -Raw | ConvertFrom-Json
+    $probeRoot = (Join-Path $sample 'Verification') + [IO.Path]::DirectorySeparatorChar
+    $probeItems = @((@($leanInputs.Items.Compile) + @($leanInputs.Items.Page)) |
+        Where-Object { ([string]$_.FullPath).StartsWith($probeRoot, [StringComparison]::OrdinalIgnoreCase) })
+    if ($leanInputs.Properties.CheckoutIncludeVerification -ieq 'true' -or $probeItems.Count) {
+        throw 'The default checkout project must exclude verification source and markup.'
     }
+
+    Invoke-CheckoutStep 'lean-build' (@('build', $project, '-c', 'Release', '--no-restore') + $leanOptions)
+    $leanObjects = Join-Path $leanArtifacts 'obj/EquipmentCheckout'
+    $leanStock = Get-ChildItem -LiteralPath $leanObjects -Recurse -File -Filter 'StockEditor.baml' | Select-Object -First 1
+    $leanTyped = Get-ChildItem -LiteralPath $leanObjects -Recurse -File -Filter 'EquipmentCheckout_Views_CompiledEditor.native-bindings.g.cs' |
+        Select-Object -First 1
+    if (!$leanStock -or !$leanTyped) { throw 'The default checkout build must compile both editors.' }
 
     $common = @('--artifacts-path', $artifacts, '-p:CheckoutIncludeVerification=true') + $common
     Invoke-CheckoutStep 'restore' (@('restore', $project, '--configfile', $config) + $common)
@@ -336,7 +334,7 @@ try {
         AddedToolAssemblies = $toolAssemblies.Count
         ToolingRuntimeDependencies = $toolDependencies.Count
     }
-    if ($Published) { $result.LeanDefaultBuild = $true }
+    $result.LeanDefaultBuild = $true
     if ($MySqlHome) { $result.MySql = $mySql }
     $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
     Get-Content -LiteralPath (Join-Path $OutputRoot 'result.json')

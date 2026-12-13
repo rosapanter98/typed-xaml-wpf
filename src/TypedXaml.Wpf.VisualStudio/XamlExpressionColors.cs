@@ -1,0 +1,151 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Xml;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Text;
+using XamlToCSharpGenerator.WPF.Framework;
+using Colors = TypedXaml.Wpf.VisualStudio.XamlExpressionFormats;
+
+namespace TypedXaml.Wpf.VisualStudio;
+
+internal static class XamlExpressionColors
+{
+    // Resolve aliases from the current solution, including project-wide prefixes. A linked
+    // file must mean the same thing in each target before we decorate its text.
+    internal static async Task<ImmutableArray<(TextSpan Span, string Kind)>> FindAsync(
+        Project[] contexts, IReadOnlyCollection<string> owners, string path, SourceText text, CancellationToken token)
+    {
+        var projects = contexts.Where(p => p.Language == LanguageNames.CSharp).ToArray();
+        if (!XamlBindingQuickFixProvider.HasCompleteFrameworkCoverage(projects, owners)) return ImmutableArray<(TextSpan, string)>.Empty;
+        var source = text.ToString();
+        if (source.IndexOf('{') < 0) return ImmutableArray<(TextSpan, string)>.Empty;
+        ImmutableArray<(TextSpan, string)>? common = null;
+        foreach (var project in projects)
+        {
+            var input = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, source, token).ConfigureAwait(false);
+            if (input is not { } page) return ImmutableArray<(TextSpan, string)>.Empty;
+            var settings = WpfFrameworkProfile.Instance.BuildParserSettings(page.Compilation, page.Options);
+            var spans = Read(text, settings.GlobalXmlnsPrefixes, token);
+            if (spans.IsEmpty || common is { } prior && !prior.SequenceEqual(spans)) return ImmutableArray<(TextSpan, string)>.Empty;
+            common = spans;
+        }
+        return common ?? ImmutableArray<(TextSpan, string)>.Empty;
+    }
+
+    internal static ImmutableArray<(TextSpan Span, string Kind)> Read(SourceText text,
+        IReadOnlyDictionary<string, string> prefixes, CancellationToken token)
+    {
+        var colors = ImmutableArray.CreateBuilder<(TextSpan, string)>();
+        var table = new NameTable();
+        var namespaces = new XmlNamespaceManager(table);
+        foreach (var item in prefixes)
+            if (item.Key is not ("xml" or "xmlns")) namespaces.AddNamespace(item.Key, item.Value);
+        using var input = new StringReader(text.ToString());
+        using var reader = XmlReader.Create(input,
+            new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null },
+            new XmlParserContext(table, namespaces, null, XmlSpace.None));
+        try
+        {
+            while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                if (reader.NodeType != XmlNodeType.Element) continue;
+                while (reader.MoveToNextAttribute())
+                {
+                    var value = reader.Value;
+                    if (value.Length < 4 || value[0] != '{' || value[1] == '}' ||
+                        reader.NamespaceURI == "http://www.w3.org/2000/xmlns/") continue;
+                    var colon = value.IndexOf(':');
+                    if (colon < 2 || reader.LookupNamespace(value.Substring(1, colon - 1)) != WpfXmlNamespaces.TypedXaml)
+                        continue;
+                    var end = colon + 1;
+                    while (end < value.Length && char.IsLetter(value[end])) end++;
+                    var name = value.Substring(colon + 1, end - colon - 1);
+                    if (end == value.Length || !char.IsWhiteSpace(value[end]) ||
+                        name is not ("Format" or "Expression" or "Visible" or "Not" or "Bind" or "Call")) continue;
+
+                    var line = (IXmlLineInfo)reader;
+                    var raw = text.Lines[line.LineNumber - 1].Start + line.LinePosition - 1 + reader.Name.Length;
+                    while (raw < text.Length && text[raw] != reader.QuoteChar) raw++;
+                    if (raw >= text.Length) continue;
+                    // Translate XML entities and CRLFs back to the exact snapshot positions.
+                    var offsets = new int[value.Length + 1];
+                    offsets[0] = ++raw;
+                    var index = 0;
+                    while (index < value.Length && raw < text.Length && text[raw] != reader.QuoteChar)
+                    {
+                        var ch = text[raw++];
+                        if (ch == '&')
+                        {
+                            while (raw < text.Length && text[raw++] != ';') { }
+                            if (char.IsHighSurrogate(value[index])) offsets[++index] = raw;
+                        }
+                        else if (ch == '\r' && raw < text.Length && text[raw] == '\n') raw++;
+                        offsets[++index] = raw;
+                    }
+                    if (index != value.Length || raw >= text.Length || text[raw] != reader.QuoteChar) continue;
+                    void Add(int start, int stop, string kind)
+                    {
+                        if (start >= 0 && stop <= value.Length && stop > start && offsets[stop] > offsets[start])
+                            colors.Add((TextSpan.FromBounds(offsets[start], offsets[stop]), kind));
+                    }
+                    Add(0, 1, Colors.BracePairLevelOne);
+                    Add(1, end, Colors.Keyword);
+                    var last = value.Length;
+                    if (value[last - 1] == '}') Add(--last, value.Length, Colors.BracePairLevelOne);
+                    var code = value.Substring(end, last - end).TrimStart();
+                    var option = name switch { "Format" => "Pattern=", "Bind" => "Path=", _ => "Code=" };
+                    if (code.StartsWith(option, StringComparison.Ordinal)) code = code.Substring(option.Length).TrimStart();
+                    var start = last - code.Length;
+                    if (code.Length > 0 && code[0] is '\'' or '"')
+                    {
+                        var close = code.IndexOf(code[0], 1);
+                        if (close < 0) continue;
+                        code = code.Substring(1, close - 1);
+                        start++;
+                    }
+                    if (name == "Format")
+                    {
+                        code = "$\"" + code + "\"";
+                        start -= 2;
+                    }
+                    var depth = 1;
+                    foreach (var part in SyntaxFactory.ParseExpression(code, consumeFullText: false).DescendantTokens())
+                    {
+                        if (part.IsMissing) continue;
+                        var kind = part.Kind();
+                        string? color = kind switch
+                        {
+                            SyntaxKind.IdentifierToken => Colors.Identifier,
+                            SyntaxKind.StringLiteralToken or SyntaxKind.CharacterLiteralToken => Colors.String,
+                            SyntaxKind.NumericLiteralToken => Colors.Number,
+                            SyntaxKind.OpenParenToken or SyntaxKind.OpenBraceToken or SyntaxKind.OpenBracketToken => Pair(depth++),
+                            SyntaxKind.CloseParenToken or SyntaxKind.CloseBraceToken or SyntaxKind.CloseBracketToken => Pair(--depth),
+                            _ when SyntaxFacts.IsKeywordKind(kind) => Colors.Keyword,
+                            _ => null
+                        };
+                        if (color is not null) Add(start + part.SpanStart, start + part.Span.End, color);
+                    }
+                }
+                reader.MoveToElement();
+            }
+        }
+        catch (XmlException) { /* Keep completed attributes while the next tag is being edited. */ }
+        // Add emits the outer pair before the inner tokens. Publish in source order.
+        colors.Sort((left, right) => left.Item1.Start.CompareTo(right.Item1.Start));
+        return colors.ToImmutable();
+    }
+
+    private static string Pair(int depth) => (depth % 3) switch
+    {
+        1 => Colors.BracePairLevelTwo,
+        2 => Colors.BracePairLevelThree,
+        _ => Colors.BracePairLevelOne
+    };
+}

@@ -141,7 +141,7 @@ function Invoke-CheckoutRuntime([string]$Name, [string]$Directory, [string]$Prov
         }
     }
     if ($checkControls12) {
-        foreach ($proof in 'Prefix-free Bind, Visible and Call ', 'Enter submit and multi-selection ') {
+        foreach ($proof in 'Prefix-free Bind, Visible and Call ', 'Enter submit and multi-selection ', 'Loan actions clear text, ') {
             if (!($lines -clike "PASS  $proof*")) { throw "Missing Checkout verification for $proof See $log." }
         }
     }

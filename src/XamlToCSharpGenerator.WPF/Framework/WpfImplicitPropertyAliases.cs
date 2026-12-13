@@ -14,7 +14,12 @@ internal static class WpfImplicitPropertyAliases
         ["For"] = "Label.For",
         ["Placeholder"] = "TextBox.Placeholder",
         ["SelectAllOnFocus"] = "TextBox.SelectAllOnFocus",
-        ["Submit"] = "TextBox.Submit"
+        ["Submit"] = "TextBox.Submit",
+        ["ClearButton"] = "TextBox.ClearButton",
+        ["AutoToolTip"] = "TextBlock.AutoToolTip",
+        ["ScrollToSelection"] = "ListBox.ScrollToSelection",
+        ["DoubleClick"] = "ListBox.DoubleClick",
+        ["RowDoubleClick"] = "DataGrid.RowDoubleClick"
     };
 
     // Leave Style metadata and qualified attached properties to the WPF parser.

@@ -19,7 +19,9 @@ internal sealed partial class WpfNativeMarkupRewriter
     internal static bool IsControlBehavior(string xmlNamespace, string name) =>
         WpfXmlNamespaces.IsTypedXaml(xmlNamespace) &&
         name is "TextBox.Placeholder" or "TextBox.SelectAllOnFocus" or "Items.EmptyTemplate" or FormTextReadOnly or FormerFormReadOnly
-            or "TextBox.Submit" or "ListBox.SelectedItems" or "DataGrid.SelectedItems";
+            or "TextBox.Submit" or "ListBox.SelectedItems" or "DataGrid.SelectedItems"
+            or "TextBox.ClearButton" or "TextBlock.AutoToolTip" or "ListBox.ScrollToSelection"
+            or "ListBox.DoubleClick" or "DataGrid.RowDoubleClick";
 
     internal void RewriteControlBehavior(XamlObjectNode node, XamlPropertyAssignment assignment, INamedTypeSymbol? host,
         BindingContext context, ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, bool commandScope,
@@ -33,8 +35,9 @@ internal sealed partial class WpfNativeMarkupRewriter
         var control = name switch
         {
             "Items.EmptyTemplate" => "ItemsControl",
-            "ListBox.SelectedItems" => "ListBox",
-            "DataGrid.SelectedItems" => "DataGrid",
+            "ListBox.SelectedItems" or "ListBox.ScrollToSelection" or "ListBox.DoubleClick" => "ListBox",
+            "DataGrid.SelectedItems" or "DataGrid.RowDoubleClick" => "DataGrid",
+            "TextBlock.AutoToolTip" => "TextBlock",
             _ => "TextBox"
         };
         if (name == FormerFormReadOnly)
@@ -56,12 +59,20 @@ internal sealed partial class WpfNativeMarkupRewriter
         var value = assignment.Value.Trim();
         switch (name)
         {
+            case "ListBox.DoubleClick":
+            case "DataGrid.RowDoubleClick":
             case "TextBox.Submit":
             case "ListBox.SelectedItems":
             case "DataGrid.SelectedItems":
                 if (!BindControlInput(node, assignment, host, context, bindings, commandScope,
                         itemParent, itemsSourceType, behaviorOwner)) return;
-                behaviors |= name == "TextBox.Submit" ? WpfControlBehavior.Submit : WpfControlBehavior.SelectedItems;
+                behaviors |= name switch
+                {
+                    "TextBox.Submit" => WpfControlBehavior.Submit,
+                    "ListBox.DoubleClick" => WpfControlBehavior.DoubleClick,
+                    "DataGrid.RowDoubleClick" => WpfControlBehavior.RowDoubleClick,
+                    _ => WpfControlBehavior.SelectedItems
+                };
                 break;
             case "TextBox.Placeholder":
                 if (WpfMarkupExtensionSemantics.IsMarkupAttribute(value) && !Resource())
@@ -71,13 +82,22 @@ internal sealed partial class WpfNativeMarkupRewriter
                 }
                 behaviors |= WpfControlBehavior.Placeholder;
                 break;
+            case "TextBox.ClearButton":
+            case "TextBlock.AutoToolTip":
+            case "ListBox.ScrollToSelection":
             case "TextBox.SelectAllOnFocus":
                 if (!bool.TryParse(value, out _))
                 {
                     Fail("requires True or False.");
                     return;
                 }
-                behaviors |= WpfControlBehavior.SelectAllOnFocus;
+                behaviors |= name switch
+                {
+                    "TextBox.ClearButton" => WpfControlBehavior.ClearButton,
+                    "TextBlock.AutoToolTip" => WpfControlBehavior.AutoToolTip,
+                    "ListBox.ScrollToSelection" => WpfControlBehavior.ScrollToSelection,
+                    _ => WpfControlBehavior.SelectAllOnFocus
+                };
                 break;
             case "Items.EmptyTemplate":
                 if (!Resource())

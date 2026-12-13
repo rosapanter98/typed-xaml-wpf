@@ -1,0 +1,34 @@
+<UserControl x:Class="EquipmentCheckout.Verification.StockLoanActionsProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <StackPanel>
+    <AdornerDecorator x:Name="Preview" Height="166">
+      <Border Background="{StaticResource CanvasBrush}" Padding="10">
+        <Border Style="{StaticResource SurfacePanel}" Padding="18,12">
+          <StackPanel>
+            <TextBlock Style="{StaticResource SectionTitle}" Text="Find a checkout" />
+            <Label Content="_Equipment name" Target="{Binding ElementName=Query}" Margin="0,5,0,4" />
+            <DockPanel>
+              <Button x:Name="Clear" DockPanel.Dock="Right" Content="Clear" Margin="6,0,0,0"
+                      Focusable="False" Click="ClearSearch" />
+              <TextBox x:Name="Query" Text="{Binding Equipment, UpdateSourceTrigger=PropertyChanged}" />
+            </DockPanel>
+            <TextBlock x:Name="Description" TextTrimming="CharacterEllipsis"
+                       Margin="0,6,0,0" Foreground="{StaticResource MutedText}"
+                       Text="Camera 014 • Underwater inspection kit with LED lights, spare batteries and mounting bracket" />
+          </StackPanel>
+        </Border>
+      </Border>
+    </AdornerDecorator>
+    <ListBox x:Name="Loans" SelectionMode="Extended" Height="100" DisplayMemberPath="Equipment"
+             VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.CacheLength="0"
+             ItemsSource="{Binding Results}"
+             PreviewMouseDoubleClick="OpenLoan" SelectionChanged="RevealSelection" />
+    <DataGrid x:Name="Details" Height="130" AutoGenerateColumns="False" CanUserAddRows="False"
+              ItemsSource="{Binding Results}" PreviewMouseDoubleClick="OpenLoan">
+      <DataGrid.Columns>
+        <DataGridTextColumn Header="Equipment" Binding="{Binding Equipment}" />
+      </DataGrid.Columns>
+    </DataGrid>
+  </StackPanel>
+</UserControl>

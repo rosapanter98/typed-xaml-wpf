@@ -7,8 +7,10 @@ Version 1.1 adds [prefix-free control properties](NativeDevelopment.md#control-p
 and [compact styles and templates](SimpleXaml.md#write-a-compact-style-or-control-template).
 
 The 1.2 development build adds [shorter Bind, Call and Visible syntax](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible),
-[Enter to submit](SimpleXaml.md#submit-a-search-on-enter) and
-[shared ListBox and DataGrid selections](SimpleXaml.md#share-a-selection-between-a-list-and-a-grid).
+[Enter to submit](SimpleXaml.md#submit-a-search-on-enter),
+[shared ListBox and DataGrid selections](SimpleXaml.md#share-a-selection-between-a-list-and-a-grid),
+[clear buttons and automatic tooltips](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text),
+and [row actions and scrolling](SimpleXaml.md#reveal-and-open-rows).
 
 ## Start a view
 

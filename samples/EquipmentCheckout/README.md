@@ -60,7 +60,7 @@ Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The reposi
 
 ~~~powershell
 git submodule update --init
-$version = '1.1.0-local'
+$version = '1.2.0-local'
 $feed = Join-Path (Get-Location).Path 'artifacts/local-packages'
 dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o $feed -p:Version=$version -p:PackageVersion=$version
 $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'
@@ -106,6 +106,15 @@ one `ObservableCollection<LoanResult>` through sorting, scrolling and reloading.
 <DataGrid ItemsSource="{tx:Bind Results}" SelectionMode="Extended" SelectionUnit="FullRow"
           tx:DataGrid.SelectedItems="{tx:Bind SelectedLoans}" />
 ~~~
+
+Compare the [stock loan actions](Verification/StockLoanActionsProbe.xaml) with
+[the four control helpers](Verification/CompiledLoanActionsProbe.xaml). Clearing
+the field updates the search text. A trimmed description gets a tooltip,
+selection reveals a virtualized list item, and a double-click opens the loan
+under the pointer. The [checks](Verification/CheckoutLoanActionsSmoke.cs) also
+cover a recycled row, column headers and an active cell editor. They reopen
+both typed views three times and check that WPF can release them while the
+draft and its collections are still alive.
 
 To try the shorter syntax, add `-p:TypedXamlImplicitExtensions=true` to the verification
 build and run `--verify <folder>`. The [prefix-free view](Verification/ImplicitButtonCallProbe.xaml)

@@ -217,7 +217,10 @@ Typed XAML property.
 | WPF `Grid` | `RowSpacing`, `ColumnSpacing` |
 | Direct child of a WPF `Grid`, including inside `Grid.Children` | `Cell`, for example `Cell="1,0"` |
 | WPF `Label` | `For` names a control in the same view and namescope |
-| WPF `TextBox` | `Placeholder`, `SelectAllOnFocus`, [`Submit` in 1.2](SimpleXaml.md#submit-a-search-on-enter) |
+| WPF `TextBox` | `Placeholder`, `SelectAllOnFocus`, [`Submit` in 1.2](SimpleXaml.md#submit-a-search-on-enter), [`ClearButton` in 1.2](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text) |
+| WPF `TextBlock` | [`AutoToolTip` in 1.2](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text) |
+| WPF `ListBox` | [`ScrollToSelection` and `DoubleClick` in 1.2](SimpleXaml.md#reveal-and-open-rows) |
+| WPF `DataGrid` | [`RowDoubleClick` in 1.2](SimpleXaml.md#reveal-and-open-rows) |
 
 The same switch enables [compact styles and templates](SimpleXaml.md#write-a-compact-style-or-control-template)
 without a prefix on `Style`, `When`, `Template` and `Set`. A dictionary with just
@@ -230,7 +233,7 @@ still work. Use one spelling per property on an element.
 The property switch alone leaves `{tx:Bind Query}` unchanged. The 1.2 development
 build adds a [separate opt-in for `{Bind}`, `{Call}` and `{Visible}`](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible).
 
-With the 1.1 Visual Studio extension, invoke **List Members** after
+Use the matching Visual Studio extension and invoke **List Members** after
 typing part of a property name, or inside `For=""` for named controls.
 The stock XAML editor may flag bare names. Use the attached form such as
 `tx:StackPanel.Spacing` for designer compatibility.

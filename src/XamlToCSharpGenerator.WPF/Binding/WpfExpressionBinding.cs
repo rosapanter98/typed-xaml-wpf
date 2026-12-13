@@ -753,10 +753,10 @@ internal static class WpfExpressionBinding
     }
 
     internal static ExpressionSyntax? RewriteCallExpression(ExpressionSyntax expression, BindingContext context,
-        bool eventOperands, out string? error, bool parentCall = false)
+        bool eventOperands, out string? error, bool parentCall = false, bool rowCall = false)
     {
         var rewriter = new PropertyRewriter(context.DataType!, context.Compilation.GetSpecialType(SpecialType.System_Object),
-            context, explicitElement: null, allowDirectElements: false, eventOperands, parentCall);
+            context, explicitElement: null, allowDirectElements: false, eventOperands, parentCall, rowCall);
         var rewritten = (ExpressionSyntax)rewriter.Visit(expression)!;
         error = rewriter.Error;
         return error is null ? rewritten : null;
@@ -774,12 +774,13 @@ internal static class WpfExpressionBinding
         private readonly bool allowDirectElements;
         private readonly bool eventOperands;
         private readonly bool parentCall;
+        private readonly bool rowCall;
         private List<ElementInput>? elements;
         private HashSet<string>? knownValueProviders;
         private Dictionary<string, IFieldSymbol>? enumConstants;
         private Dictionary<string, IPropertySymbol>? localizedFormats;
         public PropertyRewriter(INamedTypeSymbol dataType, ITypeSymbol targetType, BindingContext context,
-            ElementInput? explicitElement, bool allowDirectElements, bool eventOperands = false, bool parentCall = false)
+            ElementInput? explicitElement, bool allowDirectElements, bool eventOperands = false, bool parentCall = false, bool rowCall = false)
         {
             this.dataType = dataType;
             this.targetType = targetType;
@@ -789,6 +790,7 @@ internal static class WpfExpressionBinding
             this.allowDirectElements = allowDirectElements;
             this.eventOperands = eventOperands;
             this.parentCall = parentCall;
+            this.rowCall = rowCall;
         }
         public bool HasModelProperty { get; private set; }
         public bool UsesExplicitElement { get; private set; }
@@ -1007,7 +1009,7 @@ internal static class WpfExpressionBinding
             };
             return root is not null && (explicitElement is not null && root == "Element" ||
                 eventOperands && root is ("sender" or "args") ||
-                parentCall && root is ("Parent" or "Item") ||
+                parentCall && root is ("Parent" or "Item") || rowCall && root == "Item" ||
                 TypeMemberFinder.EnumerateInstanceMemberLookupTypes(dataType)
                     .Any(type => !type.GetMembers(root).IsDefaultOrEmpty));
         }
@@ -1080,6 +1082,7 @@ internal static class WpfExpressionBinding
             if (node.Parent is MemberAccessExpressionSyntax member && member.Name == node ||
                 node.Parent is MemberBindingExpressionSyntax) return node;
             var name = node.Identifier.ValueText;
+            if (rowCall && name == "Item") return SyntaxFactory.IdentifierName("__item").WithTriviaFrom(node);
             if (parentCall && name is ("Parent" or "Item"))
                 return SyntaxFactory.IdentifierName(name == "Parent" ? "__parent" : "__context").WithTriviaFrom(node);
             if (eventOperands && name is ("sender" or "args"))

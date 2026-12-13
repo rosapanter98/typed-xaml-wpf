@@ -6,6 +6,17 @@ namespace TypedXaml.Wpf.DesignTime;
 /// <summary>Describes the row type and read-only column list to the XAML editor.</summary>
 public static class DataGrid
 {
+    /// <summary>Identifies the command receiving the double-clicked row.</summary>
+    public static readonly DependencyProperty RowDoubleClickProperty =
+        DependencyProperty.RegisterAttached("RowDoubleClick", typeof(System.Windows.Input.ICommand), typeof(DataGrid));
+
+    /// <summary>Gets the command receiving the double-clicked row.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfDataGrid))]
+    public static System.Windows.Input.ICommand? GetRowDoubleClick(WpfDataGrid target) => (System.Windows.Input.ICommand?)target.GetValue(RowDoubleClickProperty);
+
+    /// <summary>Stores the command receiving the double-clicked row for the editor.</summary>
+    public static void SetRowDoubleClick(WpfDataGrid target, System.Windows.Input.ICommand? value) => target.SetValue(RowDoubleClickProperty, value);
+
     /// <summary>Identifies the mutable collection of selected rows.</summary>
     public static readonly DependencyProperty SelectedItemsProperty =
         DependencyProperty.RegisterAttached("SelectedItems", typeof(System.Collections.IList), typeof(DataGrid));

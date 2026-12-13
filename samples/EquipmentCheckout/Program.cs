@@ -180,6 +180,7 @@ internal static class Program
 #endif
 #if CHECKOUT_VERIFY_LOAN_SEARCH
                     CheckoutLoanSearchSmoke.Run();
+                    await CheckoutLoanActionsSmoke.RunAsync(verificationOutput);
 #endif
                     CheckoutCollectionViewSmoke.Run();
                     CheckoutAllocationSmoke.Run();

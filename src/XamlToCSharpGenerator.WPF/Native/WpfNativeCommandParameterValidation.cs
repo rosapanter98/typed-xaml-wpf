@@ -166,7 +166,7 @@ internal static class WpfNativeCommandParameterValidation
 
         void ValidateNull()
         {
-            if (handling != ParameterHandling.NullAsDefault && expected.IsValueType && SymbolEqualityComparer.Default.Equals(UnwrapNullable(expected), expected))
+            if (RejectsNull(expected, handling))
                 Report("null");
         }
 
@@ -343,6 +343,36 @@ internal static class WpfNativeCommandParameterValidation
                  SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, framework)) &&
                 SymbolEqualityComparer.Default.Equals(property, target.FindImplementationForInterfaceMember(contract));
         }
+    }
+
+    private static bool RejectsNull(ITypeSymbol expected, ParameterHandling handling) =>
+        handling != ParameterHandling.NullAsDefault && expected.IsValueType &&
+        SymbolEqualityComparer.Default.Equals(UnwrapNullable(expected), expected);
+
+    internal static void ValidateSubmit(XamlPropertyAssignment action, WpfCompiledBinding.BoundValueType command,
+        BindingContext context)
+    {
+        if (command.Type is not INamedTypeSymbol commandType ||
+            GetParameterContract(commandType, out var handling) is not { } expected ||
+            !RejectsNull(expected, handling)) return;
+        context.Diagnostics.Add(new DiagnosticInfo("TX0225",
+            "TextBox.Submit passes null to a command expecting '" +
+            expected.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) +
+            "'. Use a parameterless command or a tx:Call with an explicit argument.",
+            context.Document.FilePath, action.Line, action.Column, true));
+    }
+
+    internal static void ValidateRow(XamlPropertyAssignment action, WpfCompiledBinding.BoundValueType command,
+        INamedTypeSymbol row, BindingContext context)
+    {
+        if (command.Type is not INamedTypeSymbol commandType ||
+            GetParameterContract(commandType, out var handling) is not { } expected ||
+            !WpfValidationTargetTypes.TryMap(row, context.Compilation, command.Compilation, out var actual) ||
+            CanPassBoxedValue(actual, expected, command.Compilation, handling)) return;
+        context.Diagnostics.Add(new DiagnosticInfo("TX0225",
+            "The clicked item of type '" + row.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) +
+            "' cannot be passed to a command expecting '" + expected.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) + "'.",
+            context.Document.FilePath, action.Line, action.Column, true));
     }
 
     private static ITypeSymbol? GetParameterContract(INamedTypeSymbol commandType, out ParameterHandling handling)

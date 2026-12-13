@@ -157,7 +157,8 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                     !owner.Ancestors().Any(node => node.Name.LocalName is "DataTemplate" or "ControlTemplate" or
                         "HierarchicalDataTemplate" or "ResourceDictionary" or "Style" || node.Name == tx + "Template" ||
                         node.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal)),
-                "Placeholder" or "SelectAllOnFocus" or "Submit" => context.Document.IsClassBacked,
+                "Placeholder" or "SelectAllOnFocus" or "Submit" or "ClearButton" or "AutoToolTip" or
+                    "ScrollToSelection" or "DoubleClick" or "RowDoubleClick" => context.Document.IsClassBacked,
                 _ => true
             };
             if (available) members.Add(name);

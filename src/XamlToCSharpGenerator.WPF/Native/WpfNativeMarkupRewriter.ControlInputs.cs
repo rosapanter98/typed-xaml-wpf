@@ -13,10 +13,10 @@ internal sealed partial class WpfNativeMarkupRewriter
         BindingContext context, ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, bool commandScope,
         INamedTypeSymbol? itemParent, INamedTypeSymbol? itemsSourceType, string owner)
     {
-        var submit = assignment.PropertyName == "TextBox.Submit";
-        var property = submit ? "Submit" : "SelectedItems";
+        var property = assignment.PropertyName.Substring(assignment.PropertyName.IndexOf('.') + 1);
+        var command = property != "SelectedItems";
         var value = assignment.Value.Trim();
-        if (!submit)
+        if (!command)
         {
             foreach (var option in node.PropertyAssignments)
             {
@@ -31,12 +31,20 @@ internal sealed partial class WpfNativeMarkupRewriter
                     return Fail("requires SelectionUnit=FullRow. Cell selections are separate.");
             }
         }
-        if (submit && WpfNativeEventCalls.IsCall(value, context))
+        if (command && WpfNativeEventCalls.IsCall(value, context))
         {
             if (!commandScope || node is not { Condition: null, FactoryMethod: null, Key: null } ||
                 !node.ConstructorArguments.IsDefaultOrEmpty)
-                return Fail("requires a typed TextBox in the view or an inline template.");
-            if (WpfNativeCommandCalls.BindCall(assignment, context, false, itemParent, owner) is not { } call)
+                return Fail("requires a typed control in the view or an inline template.");
+            var submit = property == "Submit";
+            string? rowName = null;
+            if (!submit)
+            {
+                if (itemsSourceType is null || itemsSourceType.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+                    return Fail("requires a typed ItemsSource for Item. Bind an ICommand for dynamic rows.");
+                rowName = itemsSourceType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            }
+            if (WpfNativeCommandCalls.BindCall(assignment, context, false, submit ? itemParent : null, owner, rowName) is not { } call)
                 return false;
             bindings.Add(call);
             return true;
@@ -60,10 +68,14 @@ internal sealed partial class WpfNativeMarkupRewriter
                     bool Implements(string name) => bound.Compilation.GetTypeByMetadataName(name) is { } contract &&
                         (SymbolEqualityComparer.Default.Equals(bound.Type, contract) ||
                             bound.Type.AllInterfaces.Contains(contract, SymbolEqualityComparer.Default));
-                    if (submit)
+                    if (command)
                     {
                         if (!Implements("System.Windows.Input.ICommand"))
                             return Fail("requires an ICommand property or a tx:Call.");
+                        if (property == "Submit")
+                            WpfNativeCommandParameterValidation.ValidateSubmit(assignment, bound, context);
+                        else if (itemsSourceType is not null)
+                            WpfNativeCommandParameterValidation.ValidateRow(assignment, bound, itemsSourceType, context);
                     }
                     else
                     {
@@ -92,7 +104,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 return true;
             }
         }
-        return Fail(submit ? "requires a tx:Call or a binding to an ICommand."
+        return Fail(command ? "requires a tx:Call or a binding to an ICommand."
             : "requires a binding to a mutable notifying list such as ObservableCollection<T>.");
 
         bool Fail(string message)

@@ -14,6 +14,7 @@ public sealed class NativeControlInputTests
         {
             public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
             public System.Collections.ObjectModel.ObservableCollection<Row> Rows { get; } = new();
+            public System.Collections.ObjectModel.ObservableCollection<Search> Groups { get; } = new();
             public System.Collections.ObjectModel.ObservableCollection<Row> Selection { get; } = new();
             public System.Collections.ObjectModel.ObservableCollection<string> Names { get; } = new();
             public System.Collections.ObjectModel.ReadOnlyObservableCollection<Row> Locked => new(Selection);
@@ -89,6 +90,20 @@ public sealed class NativeControlInputTests
         var fixture = Prepare(markup);
         fixture.AssertFailure("TX0218");
         Assert.Contains(fixture.Result.Diagnostics, d => d.FilePath == fixture.Input.FilePath && d.Line == 2);
+    }
+
+    [Theory]
+    [InlineData("ListBox", "SelectionMode='Multiple' ItemsSource='{wx:Bind Groups[0].Rows}'")]
+    [InlineData("DataGrid", "wx:DataGrid.RowType='local:Row'")]
+    public void Selection_checks_the_resolved_row_type(string owner, string source)
+    {
+        string Markup(string property) =>
+            $"<{owner} wx:{owner}.SelectedItems='{{wx:Bind {property}}}' {source} />";
+
+        var invalid = Prepare(Markup("Names"));
+        invalid.AssertFailure("TX0218");
+        Assert.Contains(invalid.Result.Diagnostics, d => d.Message.Contains("cannot add rows", StringComparison.Ordinal));
+        Assert.True(Prepare(Markup("Selection")).Result.Success);
     }
 
     [Fact]

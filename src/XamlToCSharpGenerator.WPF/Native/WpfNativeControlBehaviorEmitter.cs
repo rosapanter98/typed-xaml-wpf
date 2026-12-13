@@ -3,7 +3,12 @@ using XamlToCSharpGenerator.WPF.Emission;
 namespace XamlToCSharpGenerator.WPF.Native;
 
 [System.Flags]
-internal enum WpfControlBehavior { None = 0, Placeholder = 1, SelectAllOnFocus = 2, EmptyTemplate = 4, FormReadOnly = 8, Submit = 16, SelectedItems = 32 }
+internal enum WpfControlBehavior
+{
+    None = 0, Placeholder = 1, SelectAllOnFocus = 2, EmptyTemplate = 4, FormReadOnly = 8,
+    Submit = 16, SelectedItems = 32, ClearButton = 64, ScrollToSelection = 128, AutoToolTip = 256,
+    DoubleClick = 512, RowDoubleClick = 1024
+}
 
 internal static partial class WpfNativeControlBehaviorEmitter
 {
@@ -12,6 +17,10 @@ internal static partial class WpfNativeControlBehaviorEmitter
         var placeholder = (features & WpfControlBehavior.Placeholder) != 0;
         var selectAllOnFocus = (features & WpfControlBehavior.SelectAllOnFocus) != 0;
         var emptyTemplate = (features & WpfControlBehavior.EmptyTemplate) != 0;
+
+        var listAction = (features & WpfControlBehavior.DoubleClick) != 0;
+        var gridAction = (features & WpfControlBehavior.RowDoubleClick) != 0;
+        const string command = "global::System.Windows.Input.ICommand";
 
         string Property(string name, string target, string type, string initial, string changed) => $$"""
                 public static readonly global::System.Windows.DependencyProperty {{name}}Property =
@@ -25,6 +34,12 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     element.SetValue({{name}}Property, value);
             """;
 
+        var rowAction = !listAction && !gridAction ? "" :
+            "    private static " + command + " GetRowAction(global::System.Windows.Controls.ItemsControl control) =>\n" +
+            (listAction ? "        control is global::System.Windows.Controls.ListBox list ? GetDoubleClick(list) :\n" : "") +
+            (gridAction ? "        control is global::System.Windows.Controls.DataGrid grid ? GetRowDoubleClick(grid) :\n" : "") +
+            "        null;\n" + RowActions;
+
         var source = $$"""
             public static class {{attachedOwner}}
             {
@@ -34,6 +49,12 @@ internal static partial class WpfNativeControlBehaviorEmitter
             {{((features & WpfControlBehavior.FormReadOnly) != 0 ? EmitReadOnly(attachedOwner) : "")}}
             {{((features & WpfControlBehavior.Submit) != 0 ? EmitSubmit(attachedOwner) : "")}}
             {{((features & WpfControlBehavior.SelectedItems) != 0 ? EmitSelectedItems(attachedOwner) : "")}}
+            {{((features & WpfControlBehavior.ClearButton) != 0 ? EmitClearButton(attachedOwner) : "")}}
+            {{((features & WpfControlBehavior.ScrollToSelection) != 0 ? EmitScrollToSelection(attachedOwner) : "")}}
+            {{((features & WpfControlBehavior.AutoToolTip) != 0 ? EmitAutoToolTip(attachedOwner) : "")}}
+            {{(listAction ? Property("DoubleClick", "ListBox", command, "null", "OnRowActionChanged") : "")}}
+            {{(gridAction ? Property("RowDoubleClick", "DataGrid", command, "null", "OnRowActionChanged") : "")}}
+            {{rowAction}}
             {{(selectAllOnFocus ? Selection : "")}}
             {{(placeholder || emptyTemplate ? EmitOverlay(placeholder, emptyTemplate) : "")}}
             }

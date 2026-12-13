@@ -1028,7 +1028,23 @@ public sealed class WpfNativeBindingCompiler
             }
         }
         var commandBindings = WpfNativeCommandParameterValidation.TryCreateCapture(node, scope.Type, context);
+        void RewriteBehavior(XamlPropertyAssignment assignment, INamedTypeSymbol? rowType)
+        {
+            try
+            {
+                nativeMarkup.RewriteControlBehavior(node, assignment, scope.Type, context, bindings,
+                    !namespaceOnly && context.CompiledBindingsAllowed && resourcePlacement == ResourcePlacement.None,
+                    itemScope?.Parent, rowType);
+            }
+            catch (WpfPendingBindingValidationException pending) when (
+                ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
+            {
+                attributesEvaluated = false;
+            }
+        }
+
         XamlPropertyAssignment? selectedColumns = null;
+        List<XamlPropertyAssignment>? rowBehaviors = null;
         foreach (var authored in node.PropertyAssignments)
         {
             if (isDeclarativeTrigger) continue;
@@ -1067,17 +1083,12 @@ public sealed class WpfNativeBindingCompiler
             }
             if (WpfNativeMarkupRewriter.IsControlBehavior(assignment.XmlNamespace, assignment.PropertyName))
             {
-                try
-                {
-                    nativeMarkup.RewriteControlBehavior(node, assignment, scope.Type, context, bindings,
-                        !namespaceOnly && context.CompiledBindingsAllowed && resourcePlacement == ResourcePlacement.None,
-                        itemScope?.Parent, itemsSourceType);
-                }
-                catch (WpfPendingBindingValidationException pending) when (
-                    ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
-                {
-                    attributesEvaluated = false;
-                }
+                // Indexers and named sources can prove the row type only after ItemsSource has been bound.
+                if (assignment.PropertyName is "DataGrid.RowDoubleClick" or "ListBox.DoubleClick" or
+                    "DataGrid.SelectedItems" or "ListBox.SelectedItems")
+                    (rowBehaviors ??= new()).Add(assignment);
+                else
+                    RewriteBehavior(assignment, itemsSourceType);
                 continue;
             }
             nativeMarkup.RewritePropertyAttribute(assignment, node.XmlNamespace, context);
@@ -1188,6 +1199,9 @@ public sealed class WpfNativeBindingCompiler
             boundItemsSourceTypes[(node.Line, node.Column)] = boundItemType;
         }
         var effectiveRowType = WpfDataGridRowType.ResolveEffectiveType(node, scope.Type, context, itemsSourceType);
+        if (rowBehaviors is not null)
+            foreach (var behavior in rowBehaviors)
+                RewriteBehavior(behavior, effectiveRowType ?? itemsSourceType);
         if (selectedColumns is not null)
             nativeMarkup.QueueColumnList(node, scope.Type, selectedColumns, effectiveRowType, context, bindings);
         nativeMarkup.RewriteKey(node, context, nativeValues);

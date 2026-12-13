@@ -1,6 +1,6 @@
 # Typed XAML for WPF roadmap
 
-## 1.2 in development — shorter bindings, Enter and multi-selection
+## 1.2 in development — shorter bindings and control helpers
 
 The 1.2 development build adds an [opt-in for three markup extensions](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible).
 The published 1.1 package still needs the prefix.
@@ -14,13 +14,17 @@ The published 1.1 package still needs the prefix.
 | Checkout | Compare the [short form](../samples/EquipmentCheckout/Verification/ImplicitButtonCallProbe.xaml), [explicit form](../samples/EquipmentCheckout/Verification/CompiledButtonCallProbe.xaml) and [stock WPF](../samples/EquipmentCheckout/Verification/StockButtonCallProbe.xaml) using the same draft changes and button actions. |
 
 The [Checkout search](../samples/EquipmentCheckout/Verification/CompiledLoanSearchProbe.xaml)
-also exercises two control helpers in the 1.2 build.
+exercises the 1.2 control helpers alongside the [row actions view](../samples/EquipmentCheckout/Verification/CompiledLoanActionsProbe.xaml).
 
 - [Submit on Enter](SimpleXaml.md#submit-a-search-on-enter) commits the pending edit
   before checking validation and the command guard.
 - [Share selected rows](SimpleXaml.md#share-a-selection-between-a-list-and-a-grid)
   between a ListBox and a full-row DataGrid. Compare resets, sorting, recycling
   and draft changes with [stock WPF](../samples/EquipmentCheckout/Verification/StockLoanSearchProbe.xaml).
+- [Clear an editable field and reveal trimmed text](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text)
+  while keeping the field binding and explicit tooltips.
+- [Scroll to a selection and open the clicked row](SimpleXaml.md#reveal-and-open-rows)
+  in virtualized lists. DataGrid row actions skip headers and active editors.
 
 ## Typed XAML 1.1
 
@@ -44,12 +48,8 @@ Evaluate each row independently as real examples justify it.
 
 | Area | Proposed API | What still needs solving |
 | --- | --- | --- |
-| Text entry | `tx:TextBox.ClearButton` | Clear an editable field without losing its binding, focus or accessible name. |
 | Selection | `tx:TreeView.SelectedItem` | Follow selection both ways and define how to reveal nodes under collapsed ancestors. |
-| Navigation | `tx:ListBox.ScrollToSelection` | Reveal a programmatic selection in a virtualized list. |
-| Row actions | `tx:DataGrid.RowDoubleClick`, `tx:ListBox.DoubleClick` | Pass the clicked item to a method. Ignore headers, empty space and active editors. |
 | Scrolling | `tx:ScrollViewer.AutoScroll` | Follow appended content only while the reader is at the end. |
-| Text display | `tx:TextBlock.AutoToolTip` | Show a tooltip only for trimmed text. Preserve explicit tooltips. |
 
 ## Ideas to evaluate separately
 

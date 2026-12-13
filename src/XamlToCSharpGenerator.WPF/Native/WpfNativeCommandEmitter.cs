@@ -74,11 +74,11 @@ internal static class WpfNativeCommandEmitter
                         OnCanExecuteChanged();
                     }
 
-                    public bool CanExecute(object parameter) => TryGetCurrentModel(out _, out _, out _);
+                    public bool CanExecute(object parameter) => TryGetCurrentModel(parameter, out _, out _, out _);
 
                     public void Execute(object parameter)
                     {
-                        if (!TryGetCurrentModel(out var binding, out var model, out var parent))
+                        if (!TryGetCurrentModel(parameter, out var binding, out var model, out var parent))
                             return;
 
                         if (converter.invoke != null)
@@ -88,7 +88,7 @@ internal static class WpfNativeCommandEmitter
                             binding.Dispatcher.Invoke(new global::System.Action(() => RunAsync(model, parent)));
                     }
 
-                    private bool TryGetCurrentModel(out global::System.Windows.DependencyObject binding, out TModel model, out TParent parent)
+                    private bool TryGetCurrentModel(object parameter, out global::System.Windows.DependencyObject binding, out TModel model, out TParent parent)
                     {
                         binding = null;
                         model = null;
@@ -114,6 +114,9 @@ internal static class WpfNativeCommandEmitter
                                 !global::System.Object.ReferenceEquals(owner.ItemContainerGenerator.ItemFromContainer(container), model))
                                 return false;
                         }
+                        // Row actions receive the clicked item only for this invocation.
+                        else if (converter.attachedCommand != null)
+                            parent = parameter as TParent;
                         return GuardAllows(model, parent);
                     }
 

@@ -568,6 +568,9 @@ state, put the buttons in the view itself.
 
 **1.2 development build.** In a class-backed view, bind `tx:TextBox.Submit` to
 a method or an `ICommand` property. The command receives a null parameter.
+With `{tx:Bind SearchCommand}`, a command that requires a non-nullable value
+such as `IRelayCommand<int>` produces `TX0225`. Use a parameterless command
+or pass the value explicitly with `{tx:Call Search(Quantity)}`.
 
 ~~~xml
 <TextBox Text="{tx:Bind Equipment, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
@@ -613,13 +616,75 @@ public ObservableCollection<Loan> SelectedLoans { get; } = new();
   mode with `FullRow`. Switching into single or cell selection at runtime
   is unsupported. WPF owns `SelectedItems`, so keep the attached names
   even when shorthand is enabled.
-- Use a direct `tx:Bind` path for compile-time checks. With ordinary
-  `{Binding}`, WPF resolves the path at runtime. Fixed-size, read-only or
+- Use a direct `tx:Bind` path for compile-time checks. If the selected
+  collection cannot hold the rows from `ItemsSource` or `tx:DataGrid.RowType`,
+  the compiler reports `TX0218`. With ordinary `{Binding}`, WPF resolves
+  the path at runtime. Fixed-size, read-only or
   non-notifying collections cannot synchronize.
 
 Compare the [typed search](../samples/EquipmentCheckout/Verification/CompiledLoanSearchProbe.xaml)
 with [stock WPF](../samples/EquipmentCheckout/Verification/StockLoanSearchProbe.xaml)
 and the [selection transfers and keyboard checks](../samples/EquipmentCheckout/Verification/CheckoutLoanSearchSmoke.cs).
+
+### Clear a field and reveal trimmed text
+
+**1.2 development build.** In a class-backed view, let the user clear a query
+and read a description that does not fit.
+
+~~~xml
+<StackPanel>
+    <TextBox Text="{tx:Bind Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+             tx:TextBox.ClearButton="True" />
+    <TextBlock Text="{tx:Bind Description}" TextTrimming="CharacterEllipsis"
+               tx:TextBlock.AutoToolTip="True" />
+</StackPanel>
+~~~
+
+- The clear button appears on a nonempty, editable field. It keeps the
+  existing text binding and its update policy. It has the accessible name
+  **Clear text** and stays out of the tab order. Keep a label for the field.
+- As with placeholders, the button needs an `AdornerLayer`. The helper reserves
+  20 device-independent pixels on the template's `PART_ContentHost`. Custom
+  templates that bind, animate or coerce its margin should leave room themselves.
+- Use `AutoToolTip` with plain, single-line text, `NoWrap` and ellipsis trimming.
+  The helper measures the text against the available width. Explicit tooltips,
+  including styles and bindings that return null, take priority.
+
+### Reveal and open rows
+
+**1.2 development build.** A double-click passes the item under the pointer to
+the view model. `Item` can differ from `SelectedItem`, especially in a list
+where several rows are selected.
+
+~~~xml
+<ListBox ItemsSource="{tx:Bind Results}" SelectionMode="Extended"
+         tx:ListBox.ScrollToSelection="True"
+         tx:ListBox.DoubleClick="{tx:Call Open(Item)}" />
+
+<DataGrid ItemsSource="{tx:Bind Results}"
+          tx:DataGrid.RowDoubleClick="{tx:Call Edit(Item.Title), When='Item.CanEdit'}" />
+~~~
+
+- The compiler infers the item type from `ItemsSource`. For a dynamic grid,
+  declare `tx:DataGrid.RowType`. The method belongs to the view model. The
+  guard runs on the clicked item and leaves the rest of the control enabled.
+- For an existing command, use `tx:ListBox.DoubleClick="{tx:Bind OpenCommand}"`
+  or a normal `{Binding OpenCommand}`. The clicked item is the command parameter.
+  Headers, empty space, secondary clicks and editing rows are ignored.
+  Keep a keyboard-accessible route such as an Open button.
+- `ScrollToSelection` asks WPF to bring the latest selection into view, including
+  a virtualized item. With multiple selections, adding a row reveals that row
+  and removing a row leaves the viewport alone.
+
+Compare the [stock Checkout controls](../samples/EquipmentCheckout/Verification/StockLoanActionsProbe.xaml)
+with [the typed view](../samples/EquipmentCheckout/Verification/CompiledLoanActionsProbe.xaml).
+With [both shorthand switches](NativeDevelopment.md#control-properties-without-the-tx-prefix)
+enabled, the list can be written as follows.
+
+~~~xml
+<ListBox ItemsSource="{Bind Results}" ScrollToSelection="True"
+         DoubleClick="{Call Open(Item)}" />
+~~~
 
 ### Load a view section when it is needed
 

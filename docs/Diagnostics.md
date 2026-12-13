@@ -186,8 +186,11 @@ with a writable property of the same name. This advisory is part of
 
 ### TX0225
 
-The authored `CommandParameter` has a type the bound generic command cannot
-accept. Compare the parameter's binding or value with the argument type on
+The bound generic command cannot accept the supplied argument. In 1.2,
+[Enter to submit](SimpleXaml.md#submit-a-search-on-enter) supplies `null`
+and [row double-click](SimpleXaml.md#reveal-and-open-rows) supplies the
+clicked item. For an explicit `CommandParameter`, compare its value with
+the argument type on
 the CommunityToolkit relay interface, Prism `DelegateCommand<T>`, or ReactiveUI
 `ReactiveCommand<TParam, TResult>`. For an object-valued WPF command parameter,
 an untyped XAML literal is a string. To pass a Boolean to a command expecting

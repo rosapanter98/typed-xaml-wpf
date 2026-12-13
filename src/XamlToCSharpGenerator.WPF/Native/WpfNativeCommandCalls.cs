@@ -83,10 +83,11 @@ internal static class WpfNativeCommandCalls
                 ownerNamespace, owner.Name, member, respectExplicitOwner: true);
     }
 
-    // Submit is an attached ICommand target. Use the same guards, parent lookup and async
+    // Attached ICommand targets use the same guards, parent lookup and async
     // command lifetime as Command, but check ownership against the generated property.
     internal static ResolvedPropertyAssignment? BindCall(XamlPropertyAssignment assignment,
-        BindingContext context, bool directInputBinding, INamedTypeSymbol? itemParent, string? submitOwner = null)
+        BindingContext context, bool directInputBinding, INamedTypeSymbol? itemParent, string? attachedOwner = null,
+        string? rowName = null)
     {
         if (context.DataType is not { IsReferenceType: true } model)
         {
@@ -115,9 +116,10 @@ internal static class WpfNativeCommandCalls
             call = call.WithExpression(method);
             parentName = itemParent.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         }
-        var parameters = modelName + " __context" + (parentName is null ? "" : ", " + parentName + " __parent");
+        var parameters = modelName + " __context" + (parentName is null ? "" : ", " + parentName + " __parent") +
+            (rowName is null ? "" : ", " + rowName + " __item");
         if (!WpfNativeEventCalls.TryValidateInvocation(assignment, context, call, parameters,
-                eventOperands: false, out var invocation, out var awaits, parentCall: parentName is not null))
+                eventOperands: false, out var invocation, out var awaits, parentCall: parentName is not null, rowCall: rowName is not null))
             return null;
 
         // Implicit Binding(".") can retain an Equals-equal row when a container is recycled.
@@ -134,24 +136,33 @@ internal static class WpfNativeCommandCalls
         string? guardExpression = null;
         if (guard is not null)
         {
-            if (!WpfNativeEventCalls.TryValidateGuard(assignment, context, guard, modelName, out guardExpression, parentName))
+            if (!WpfNativeEventCalls.TryValidateGuard(assignment, context, guard, modelName, out guardExpression, parentName, rowName))
                 return null;
-            if (!WpfExpressionBinding.TryBindCommandGuard(assignment, context, guard,
-                    parentName is null ? null : itemParent, sourceBinding, out var observers))
-                return null;
-            inputs.AddRange(observers);
+            // A row guard runs against the clicked item. It never enables or disables the list.
+            if (rowName is null)
+            {
+                if (!WpfExpressionBinding.TryBindCommandGuard(assignment, context, guard,
+                        parentName is null ? null : itemParent, sourceBinding, out var observers))
+                    return null;
+                inputs.AddRange(observers);
+            }
         }
 
         const string args = "(__context, __parent) => ";
-        var sync = awaits ? "null" : args + "{ " + invocation + "; }";
-        var asynchronous = awaits ? "async " + args + "{ await " + invocation + "; }" : "null";
+        var property = attachedOwner is null ? Command : assignment.PropertyName.Substring(assignment.PropertyName.IndexOf('.') + 1);
+        var body = rowName is null ? "" : "var __item = (" + rowName + ")__parent; ";
+        if (rowName is not null)
+            guardExpression = "__parent is " + rowName + " __item" +
+                (guardExpression is null ? "" : " && (" + guardExpression + ")");
+        var sync = awaits ? "null" : args + "{ " + body + invocation + "; }";
+        var asynchronous = awaits ? "async " + args + "{ " + body + "await " + invocation + "; }" : "null";
         var condition = guardExpression is null ? "null" : args + "(" + guardExpression + ")";
         var expression = "new global::System.Windows.Data.MultiBinding { Mode = global::System.Windows.Data.BindingMode.OneWay, " +
             "Converter = new " + WpfNativeCommandEmitter.ConverterName + "<" + modelName + ", " + (parentName ?? "object") + ">(" +
             sync + ", " + asynchronous + ", " + condition + ", " + (parentName is null ? "false" : "true") +
-            (submitOwner is null ? "" : ", " + submitOwner + ".SubmitProperty") + "), " +
+            (attachedOwner is null ? "" : ", " + attachedOwner + "." + property + "Property") + "), " +
             "Bindings = { " + string.Join(", ", inputs) + " } }";
-        return new ResolvedPropertyAssignment(submitOwner is null ? Command : "Submit", expression, null, null, assignment.Line, assignment.Column,
+        return new ResolvedPropertyAssignment(property, expression, null, null, assignment.Line, assignment.Column,
             ValueKind: ResolvedValueKind.Binding, PreserveBindingValue: true,
             FrameworkPayload: new ResolvedFrameworkPropertyPayload(FrameworkId: "WPF", PropertyOwnerTypeName: null,
                 PropertyFieldName: null, BindingKind: BindingKind));

@@ -495,12 +495,15 @@ internal static class Program
 
         await CheckAttribute(implicitContext, "<StackPanel Spa| />", "Spacing");
         await CheckAttribute(implicitContext, "<Grid | />", "ColumnSpacing", "RowSpacing");
-        await CheckAttribute(implicitContext, "<Grid><TextBox | /></Grid>", "Cell", "Placeholder", "SelectAllOnFocus", "Submit");
+        await CheckAttribute(implicitContext, "<Grid><TextBox | /></Grid>", "Cell", "ClearButton", "Placeholder", "SelectAllOnFocus", "Submit");
+        await CheckAttribute(implicitContext, "<ListBox | />", "DoubleClick", "ScrollToSelection");
+        await CheckAttribute(implicitContext, "<TextBlock Auto| />", "AutoToolTip");
+        await CheckAttribute(implicitContext, "<DataGrid Row| />", "RowDoubleClick");
         await CheckAttribute(implicitContext, """<TextBox tx:TextBox.Submit="{Binding SearchCommand}" Sub| />""");
         await CheckAttribute(implicitContext, "<Label F| />", "For");
         await CheckAttribute(implicitContext, """<Button><Button.Template><tx:Template TargetType="Button"><Label F| /></tx:Template></Button.Template></Button>""");
         await CheckAttribute(implicitContext, "<ItemsControl><ItemsControl.ItemTemplate><DataTemplate><Label F| /></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>");
-        await CheckAttribute(implicitContext, """<Grid><TextBox Grid.Row="1" C| /></Grid>""");
+        await CheckAttribute(implicitContext, """<Grid><TextBox Grid.Row="1" C| /></Grid>""", "ClearButton");
         await CheckAttribute(implicitContext, """<StackPanel><Label For="Ed|"/><TextBox x:Name="Editor"/></StackPanel>""", "Editor");
         await CheckAttribute(implicitContext, """<StackPanel tx:Spacing="4" Spa| />""");
         await CheckAttribute(implicitContext, """<TextBox Placeholder="Hint" P| />""");
@@ -564,6 +567,8 @@ internal static class Program
                 (list is null || list.Span.Contains(new TextSpan(at, 0))),
                 "Unexpected members for " + body + " [" + string.Join(", ", members) + "]");
         }
+        await CheckMembers("""<DataGrid ItemsSource="{tx:Bind Rows}" tx:DataGrid.RowDoubleClick="{tx:Call Return(It|)}" />""", new[] { "Item" }, "Parent", "sender");
+        await CheckMembers("""<ListBox ItemsSource="{tx:Bind Rows}" tx:ListBox.DoubleClick="{tx:Call Edit(Item.La|)}" />""", new[] { "LabelText" }, "Owner");
         await CheckMembers("""<TextBox tx:TextBox.Submit="{tx:Call Sa|()}" />""", new[] { "SaveAsync" }, "CanEdit", "Name");
         await CheckMembers("""<ListBox SelectionMode="Multiple" tx:ListBox.SelectedItems="{tx:Bind Cho|}" />""", new[] { "Chosen" }, "Name");
         await CheckMembers("""<DataGrid tx:DataGrid.SelectedItems="{tx:Bind Cho|}" />""", new[] { "Chosen" }, "Name");

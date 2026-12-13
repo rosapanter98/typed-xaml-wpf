@@ -2,6 +2,8 @@
 
 ## 1.2.0 (unreleased)
 
+- [Reveal selections and open the clicked row](docs/SimpleXaml.md#reveal-and-open-rows) with typed commands on ListBox and DataGrid.
+- [Add a clear button and automatic tooltips](docs/SimpleXaml.md#clear-a-field-and-reveal-trimmed-text) to stock WPF controls.
 - [Submit a TextBox on Enter](docs/SimpleXaml.md#submit-a-search-on-enter) with a guarded method or an existing command.
 - [Synchronize selected rows](docs/SimpleXaml.md#share-a-selection-between-a-list-and-a-grid) between a ListBox, a DataGrid and a view-model collection.
 - [Omit the prefix on Bind, Call and Visible](docs/SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible)

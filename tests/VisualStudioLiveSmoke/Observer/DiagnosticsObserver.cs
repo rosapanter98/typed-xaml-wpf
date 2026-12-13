@@ -358,6 +358,10 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 element: "<StackPanel><Label tx:Label.For=\"Equ\"/><TextBox x:Name=\"EquipmentField\"/></StackPanel>");
             passed &= await CheckCompletionAsync("Columns", "", "Location", commitPrefix: "Lo",
                 element: "<DataGrid ItemsSource=\"{tx:Bind Rows}\" tx:DataGrid.Columns=\"Equipment, Lo\"/>");
+            passed &= await CheckCompletionAsync("RowArgument", "", "Item", commitPrefix: "It",
+                element: "<DataGrid RowDoubleClick=\"{Call Return(It)}\" ItemsSource=\"{Bind Rows}\" />");
+            passed &= await CheckCompletionAsync("ClearButton", "", "ClearButton", commitPrefix: "Clea",
+                element: "<TextBox Clea=\"True\" />");
             passed &= await CheckCompletionAsync("ImplicitProperty", "", "Spacing", commitPrefix: "Spa",
                 element: "<StackPanel Spa=\"8\" />");
             passed &= await CheckCompletionAsync("CompactStyle", "", "Padding", commitPrefix: "Pad",

@@ -29,6 +29,9 @@ public sealed partial class LoanSearchDraft : ObservableObject
 
     public bool CanSearch => !string.IsNullOrWhiteSpace(Equipment);
     internal List<string> Searches { get; } = [];
+    internal List<LoanResult> Opened { get; } = [];
+
+    public void Open(LoanResult loan) => Opened.Add(loan);
 
     [RelayCommand(CanExecute = nameof(CanSearch))]
     public void Search() => Searches.Add(Equipment);

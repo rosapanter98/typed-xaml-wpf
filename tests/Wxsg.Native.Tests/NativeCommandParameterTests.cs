@@ -652,6 +652,30 @@ public sealed class NativeCommandParameterTests
         Assert.Contains("expecting '" + expected + "'", issue.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Submit_checks_the_null_parameter_against_the_bound_command_contract()
+    {
+        var fixture = Prepare("<TextBox tx:TextBox.Submit='{tx:Bind Checkout}' />");
+        fixture.AssertFailure("TX0225");
+        var issue = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Equal(2, issue.Line);
+        Assert.Contains("TextBox.Submit passes null", issue.Message, StringComparison.Ordinal);
+        Assert.Contains("'int'", issue.Message, StringComparison.Ordinal);
+
+        Prepare("<TextBox tx:TextBox.Submit='{tx:Bind CheckoutNullable}' />").AssertSuccess(1);
+        Prepare("<TextBox tx:TextBox.Submit='{tx:Bind CheckoutText}' />").AssertSuccess(1);
+        Prepare("<TextBox tx:TextBox.Submit='{tx:Bind UntypedCommand}' />").AssertSuccess(1);
+        PrepareReactive("<TextBox tx:TextBox.Submit='{tx:Bind ApplyQuantity}' />").AssertSuccess(1);
+    }
+
+    [Fact]
+    public void Row_actions_check_the_bound_generic_command_against_the_clicked_item()
+    {
+        Prepare("<ListBox tx:ListBox.DoubleClick='{tx:Bind CheckoutRow}' ItemsSource='{tx:Bind DerivedRows}' />").AssertSuccess(2);
+        Prepare("<DataGrid ItemsSource='{tx:Bind DerivedRows}' tx:DataGrid.RowDoubleClick='{tx:Bind Checkout}' />")
+            .AssertFailure("TX0225");
+    }
+
     private static NativeFixture Prepare(string body, MetadataReference? reference = null, string? dataType = "local:CommandModel") =>
         NativeTestSchema.Prepare(body, dataType: dataType,
             declarations: "xmlns:tx=\"urn:typed-xaml\" xmlns:sys=\"clr-namespace:System;assembly=mscorlib\"",

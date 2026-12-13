@@ -74,7 +74,8 @@
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifyLoanSearch)' != 'true'">
     <Page Remove="Verification\StockLoanSearchProbe.xaml;Verification\CompiledLoanSearchProbe.xaml" />
-    <Compile Remove="Verification\CheckoutLoanSearchSmoke.cs" />
+    <Page Remove="Verification\StockLoanActionsProbe.xaml;Verification\CompiledLoanActionsProbe.xaml" />
+    <Compile Remove="Verification\CheckoutLoanSearchSmoke.cs;Verification\CheckoutLoanActionsSmoke.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifyImplicitExtensions)' != 'true'">
     <Page Remove="Verification\ImplicitButtonCallProbe.xaml" />

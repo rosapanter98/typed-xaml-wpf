@@ -6,6 +6,17 @@ namespace TypedXaml.Wpf.DesignTime;
 /// <summary>Stores TextBox options for the XAML editor without running the behavior.</summary>
 public static class TextBox
 {
+    /// <summary>Identifies the option to clear an editable field.</summary>
+    public static readonly DependencyProperty ClearButtonProperty =
+        DependencyProperty.RegisterAttached("ClearButton", typeof(bool), typeof(TextBox));
+
+    /// <summary>Gets the option to clear an editable field.</summary>
+    [AttachedPropertyBrowsableForType(typeof(Target))]
+    public static bool GetClearButton(Target target) => (bool)target.GetValue(ClearButtonProperty);
+
+    /// <summary>Stores the option to clear an editable field for the editor.</summary>
+    public static void SetClearButton(Target target, bool value) => target.SetValue(ClearButtonProperty, value);
+
     /// <summary>Identifies the command invoked by Enter in a single-line field.</summary>
     public static readonly DependencyProperty SubmitProperty =
         DependencyProperty.RegisterAttached("Submit", typeof(System.Windows.Input.ICommand), typeof(TextBox));

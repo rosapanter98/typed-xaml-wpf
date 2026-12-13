@@ -65,9 +65,15 @@ internal sealed class WpfNativeImplicitProperties
             if (parent is null) return false;
             target = parent;
         }
-        if (target.Name.LocalName != owner ||
-            !WpfKnownTypeResolver.TryResolve("System.Windows.Controls", owner, context.Compilation, out var stock) ||
-            stock is null || !SymbolEqualityComparer.Default.Equals(stock, ResolveType(target))) return false;
+        if (target.Name.LocalName != owner) return false;
+        var stock = ResolveType(target);
+        if (stock is null) return false;
+        if (owner == "DataGrid")
+        {
+            if (!WpfDataGridRowType.IsStockGrid(stock, context)) return false;
+        }
+        else if (!WpfKnownTypeResolver.TryResolve("System.Windows.Controls", owner, context.Compilation, out var expected) ||
+                 !SymbolEqualityComparer.Default.Equals(expected, stock)) return false;
 
         // Grid.Cell belongs to its parent, but the child may have a real Cell property.
         // The root's code-behind class may also introduce its own members.

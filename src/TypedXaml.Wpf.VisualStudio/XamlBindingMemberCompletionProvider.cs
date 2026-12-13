@@ -21,6 +21,7 @@ using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Text.Operations;
 using Microsoft.VisualStudio.TextManager.Interop;
 using Microsoft.VisualStudio.Utilities;
+using XamlToCSharpGenerator.Generator.WPF;
 using XamlToCSharpGenerator.WPF.Binding;
 
 namespace TypedXaml.Wpf.VisualStudio;
@@ -49,7 +50,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
     public ICompletionSource TryCreateCompletionSource(ITextBuffer textBuffer) => new Source(textBuffer);
 
     internal static async Task<WpfBindingMemberCompletion?> FindMembersAsync(IReadOnlyCollection<Project> contexts,
-        IReadOnlyCollection<string> owners, string path, string text, int caret, CancellationToken token)
+        IReadOnlyCollection<string> owners, string path, string text, int caret, CancellationToken token, bool attributeName = false)
     {
         var projects = contexts.Where(p => p.Language == LanguageNames.CSharp).ToArray();
         if (!XamlBindingQuickFixProvider.HasCompleteFrameworkCoverage(projects, owners)) return null;
@@ -57,9 +58,12 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         foreach (var project in projects)
         {
             token.ThrowIfCancellationRequested();
+            var implicitProperties = WpfNativeDesignTimeOptions.IsTrue(
+                project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, "TypedXamlImplicitProperties");
+            if (attributeName && !implicitProperties && !IsStyleTag(text, caret)) return null;
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
             if (scope is not { } s || WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
-                    caret, token) is not { } current || common is not null &&
+                    caret, token, implicitProperties, attributeName) is not { } current || common is not null &&
                     (common.Span != current.Span || common.Import?.Edits[0] != current.Import?.Edits[0]))
                 return null;
             common = common is null ? current : common with
@@ -88,8 +92,33 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             kind is "Bind" or "Expression" or "Format" or "Visible" or "Not";
     }
 
-    internal static bool InTypedAttribute(string tag, bool typedCharacter)
+    // Avoid starting a compilation for List Members on ordinary WPF attributes.
+    // The compiler still verifies the actual XML namespace and template namescope.
+    private static bool IsStyleTag(string text, int caret)
     {
+        if (caret <= 0 || caret > text.Length) return false;
+        var start = text.LastIndexOf('<', caret - 1, Math.Min(4096, caret));
+        if (start < 0) return false;
+        return TagName(text, start + 1, caret) is "Style" or "Template" or "When" or "Set";
+    }
+
+    private static string TagName(string text, int start, int limit)
+    {
+        var end = start;
+        while (end < limit && !char.IsWhiteSpace(text[end]))
+        {
+            if (text[end] == ':') start = end + 1;
+            end++;
+        }
+        return text.Substring(start, end - start);
+    }
+
+    internal static bool InTypedAttribute(string tag, bool typedCharacter) =>
+        TryGetTrigger(tag, typedCharacter, out var attributeName) && !attributeName;
+
+    internal static bool TryGetTrigger(string tag, bool typedCharacter, out bool attributeName)
+    {
+        attributeName = false;
         // XML entities cannot close the attribute. Ignore inner XAML quotes
         // and completed attributes, even when they contain several format holes.
         var start = -1;
@@ -102,12 +131,25 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             else if (tag[i] is '\'' or '"') start = i;
             else if (tag[i] == '>') return false;
         }
-        if (start < 0) return false;
+        if (start < 0)
+        {
+            // Only explicit List Members or continued filtering may request property names.
+            // Never take over normal stock WPF completion when a space is typed.
+            if (typedCharacter) return false;
+            var word = tag.Length;
+            while (word > 0 && char.IsLetter(tag[word - 1])) word--;
+            attributeName = word > 0 && char.IsWhiteSpace(tag[word - 1]);
+            return attributeName;
+        }
         var attribute = tag.Substring(0, start).TrimEnd();
         if (attribute.EndsWith("=", StringComparison.Ordinal))
         {
             var name = attribute.Substring(0, attribute.Length - 1).TrimEnd();
-            if (name.EndsWith(":Label.For", StringComparison.Ordinal))
+            if (name.EndsWith("TargetName", StringComparison.Ordinal) &&
+                name.Length > 10 && char.IsWhiteSpace(name[name.Length - 11]) && TagName(name, 0, name.Length) == "Set")
+                return !typedCharacter || start == tag.Length - 1;
+            if (name.EndsWith(":Label.For", StringComparison.Ordinal) ||
+                name.EndsWith("For", StringComparison.Ordinal) && name.Length > 3 && char.IsWhiteSpace(name[name.Length - 4]))
                 return !typedCharacter || start == tag.Length - 1;
             if (name.EndsWith(":DataGrid.Columns", StringComparison.Ordinal))
                 return !typedCharacter || start == tag.Length - 1 || tag.TrimEnd().EndsWith(",", StringComparison.Ordinal);
@@ -216,18 +258,18 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 provider.Documents.TryGetTextDocument(b, out _), PositionAffinity.Predecessor);
             if (point is not { } caret || !provider.Documents.TryGetTextDocument(caret.Snapshot.TextBuffer, out var doc) ||
                 !string.Equals(Path.GetExtension(doc.FilePath), ".xaml", StringComparison.OrdinalIgnoreCase)) return hr;
-            // Avoid querying the solution for regular element, attribute, or stock Binding completion.
+            // Avoid querying the solution while typing ordinary WPF markup.
             // A Format pattern may have several {...} placeholders before the caret.
             // Look back within this tag only. Native parsing verifies the exact operand.
             var start = caret.Position;
             var lowerBound = Math.Max(0, start - 4096);
             while (start > lowerBound && caret.Snapshot[start - 1] != '<') start--;
             var tag = caret.Snapshot.GetText(start, caret.Position - start);
-            if (!InTypedAttribute(tag, typing && !continuing)) return hr;
+            if (!TryGetTrigger(tag, typing && !continuing, out var attributeName)) return hr;
             var path = Path.GetFullPath(doc.FilePath);
             var request = new CancellationTokenSource();
             pending = request;
-            _ = ThreadHelper.JoinableTaskFactory.RunAsync(() => ShowAsync(path, caret, request));
+            _ = ThreadHelper.JoinableTaskFactory.RunAsync(() => ShowAsync(path, caret, request, attributeName));
             return hr;
         }
 
@@ -256,7 +298,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 session.Properties.RemoveProperty(typeof(Source));
         }
 
-        private async Task ShowAsync(string path, SnapshotPoint caret, CancellationTokenSource request)
+        private async Task ShowAsync(string path, SnapshotPoint caret, CancellationTokenSource request, bool attributeName)
         {
             var token = request.Token;
             try
@@ -271,7 +313,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 var solution = provider.Workspace.CurrentSolution;
                 var result = await Task.Run(() => FindMembersAsync(
                     XamlProjectOwnership.Contexts(solution, owners, token), owners, path,
-                    snapshot.GetText(), caret.Position, token), token).ConfigureAwait(false);
+                    snapshot.GetText(), caret.Position, token, attributeName), token).ConfigureAwait(false);
                 if (result is null) return;
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
                 if (view.IsClosed || snapshot.TextBuffer.CurrentSnapshot != snapshot ||

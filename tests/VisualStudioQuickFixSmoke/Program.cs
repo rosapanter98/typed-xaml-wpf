@@ -436,6 +436,85 @@ internal static class Program
             path, foreign, foreign.IndexOf("Owner.Na", StringComparison.Ordinal) + 8, token).ConfigureAwait(false) is null,
             "Never repurpose a locally bound prefix.");
 
+        var implicitContext = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true))).GetProject(projectId)!;
+        var resourceProject = selectedDictionary.GetProject(projectId)!;
+        async Task CheckAttribute(Project project, string body, params string[] expected)
+        {
+            var markup = project == resourceProject
+                ? dictionaryMarkup.Substring(0, dictionaryMarkup.IndexOf("<DataTemplate", StringComparison.Ordinal)) +
+                    body + "</ResourceDictionary>"
+                : typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", body);
+            var at = markup.IndexOf('|');
+            var tag = markup.Substring(0, at);
+            Require(XamlBindingMemberCompletionProvider.TryGetTrigger(tag.Substring(tag.LastIndexOf('<') + 1),
+                typedCharacter: false, out var attributeName), "List Members should accept " + body);
+            var result = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { project },
+                new[] { projectPath }, path, markup.Remove(at, 1), at, token, attributeName).ConfigureAwait(false);
+            var members = result?.Members.ToArray() ?? Array.Empty<string>();
+            Require(members.SequenceEqual(expected) && result?.Import is null &&
+                (result is null || result.Span.Contains(new TextSpan(at, 0))),
+                "Unexpected attribute suggestions for " + body + " [" + string.Join(", ", members) + "]");
+        }
+        await CheckAttribute(implicitContext, "<StackPanel Spa| />", "Spacing");
+        await CheckAttribute(implicitContext, "<Grid | />", "ColumnSpacing", "RowSpacing");
+        await CheckAttribute(implicitContext, "<Grid><TextBox | /></Grid>", "Cell", "Placeholder", "SelectAllOnFocus");
+        await CheckAttribute(implicitContext, "<Label F| />", "For");
+        await CheckAttribute(implicitContext, """<Button><Button.Template><tx:Template TargetType="Button"><Label F| /></tx:Template></Button.Template></Button>""");
+        await CheckAttribute(implicitContext, "<ItemsControl><ItemsControl.ItemTemplate><DataTemplate><Label F| /></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>");
+        await CheckAttribute(implicitContext, """<Grid><TextBox Grid.Row="1" C| /></Grid>""");
+        await CheckAttribute(implicitContext, """<StackPanel><Label For="Ed|"/><TextBox x:Name="Editor"/></StackPanel>""", "Editor");
+        await CheckAttribute(implicitContext, """<StackPanel tx:Spacing="4" Spa| />""");
+        await CheckAttribute(implicitContext, """<TextBox Placeholder="Hint" P| />""");
+        await CheckAttribute(implicitContext, "<local:CustomEditor Pla| />");
+        await CheckAttribute(implicitContext, "<StackPanel><TextBox Ce| /></StackPanel>");
+        await CheckAttribute(typedContext, "<StackPanel Spa| />");
+        await CheckAttribute(typedContext, """<StackPanel><Label For="Ed|"/><TextBox x:Name="Editor"/></StackPanel>""");
+        Require(!XamlBindingMemberCompletionProvider.TryGetTrigger("Grid ", typedCharacter: true, out _) &&
+            XamlBindingMemberCompletionProvider.InTypedAttribute("Label For=\"", true) &&
+            !XamlBindingMemberCompletionProvider.InTypedAttribute("Label local:For=\"", true),
+            "Automatic completion must leave ordinary control attributes to the stock editor.");
+
+        // Compact styles are independent of the opt-in for bare control properties.
+        await CheckAttribute(resourceProject, """<tx:Style Tar| />""", "TargetType");
+        await CheckAttribute(resourceProject, """<tx:Style TargetType="Button" Pad| />""", "Padding");
+        await CheckAttribute(typedContext, """<tx:Style TargetType="Button" Padding="4" Pad| />""");
+        await CheckAttribute(typedContext, """<tx:Style TargetType="Button" IsMouseO| />""");
+        await CheckAttribute(typedContext, """<tx:Style TargetType="Button"><tx:When IsMouseO| /></tx:Style>""", "IsMouseOver");
+        await CheckAttribute(typedContext, """<tx:Style TargetType="Button"><tx:When IsEnabled="False" Opac| /></tx:Style>""", "Opacity", "OpacityMask");
+        await CheckAttribute(typedContext, """<tx:Style TargetType="Button"><tx:When IsEnabled="False" IsMouseO| /></tx:Style>""");
+        await CheckAttribute(typedContext, """<tx:Style TargetType="Button"><tx:When Opacity="0.5" IsEna| /></tx:Style>""", "IsEnabled");
+        await CheckAttribute(typedContext, """<tx:Style TargetType="Button"><tx:When Opac| IsEnabled="False" /></tx:Style>""", "Opacity", "OpacityMask");
+        await CheckAttribute(typedContext, """<tx:Style TargetType="Button"><tx:When IsPressed="True" IsEna| /></tx:Style>""");
+        await CheckAttribute(typedContext, """<Style TargetType="Button" Pad| />""");
+        await CheckAttribute(implicitContext, """<Style TargetType="Button" Pad| />""", "Padding");
+        await CheckAttribute(implicitContext, """<Style TargetType="Button"><When IsEna| /></Style>""", "IsEnabled");
+        await CheckAttribute(implicitContext, """<Style TargetType="Button"><When IsEnabled="False" Opac| /></Style>""", "Opacity", "OpacityMask");
+        await CheckAttribute(implicitContext, """<local:Style TargetType="Button" Pad| />""");
+        await CheckAttribute(typedContext, """<tx:Style xmlns:tx="urn:another" TargetType="Button" Pad| />""");
+        await CheckAttribute(typedContext, """<ui:Style xmlns:ui="urn:typed-xaml" TargetType="Button" Pad| />""", "Padding");
+        await CheckAttribute(typedContext, """<tx:Template Tar| />""", "TargetType");
+        const string rowTemplate = """
+            <tx:Template TargetType="ListBoxItem">
+                <Border x:Name="RowChrome" />
+                <tx:When IsSelected="True"><tx:Set ATTRIBUTES /></tx:When>
+            </tx:Template>
+            """;
+        await CheckAttribute(typedContext, rowTemplate.Replace("ATTRIBUTES", "Targe|"), "TargetName");
+        var implicitTemplate = rowTemplate.Replace("tx:", "");
+        await CheckAttribute(implicitContext, implicitTemplate.Replace("ATTRIBUTES", """TargetName="Row|" """), "RowChrome");
+        await CheckAttribute(implicitContext, implicitTemplate.Replace("ATTRIBUTES", """TargetName="RowChrome" Corner|"""), "CornerRadius");
+        await CheckAttribute(typedContext, implicitTemplate.Replace("ATTRIBUTES", """TargetName="RowChrome" Corner|"""));
+        var nestedTemplate = rowTemplate.Replace("""<Border x:Name="RowChrome" />""",
+            """<Border x:Name="RowChrome"><Border.Resources><DataTemplate x:Key="Inner"><TextBlock x:Name="RowText" /></DataTemplate></Border.Resources></Border>""");
+        await CheckAttribute(resourceProject, nestedTemplate.Replace("ATTRIBUTES", "TargetName=\"Row|\""), "RowChrome");
+        await CheckAttribute(typedContext, rowTemplate.Replace("ATTRIBUTES", "TargetName=\"Row|\""), "RowChrome");
+        await CheckAttribute(typedContext, rowTemplate.Replace("ATTRIBUTES", """TargetName="RowChrome" Corner|"""), "CornerRadius");
+        await CheckAttribute(typedContext, rowTemplate.Replace("ATTRIBUTES", """TargetName="Missing" Corner|"""));
+        await CheckAttribute(typedContext, rowTemplate.Replace("ATTRIBUTES", """TargetName="RowChrome" IsSelec|"""));
+        Require(!XamlBindingMemberCompletionProvider.InTypedAttribute("Setter TargetName=\"", true),
+            "Named child suggestions should not interfere with stock WPF setters.");
+
         async Task CheckMembers(string body, string[] expected, params string[] excluded)
         {
             var markup = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", body);
@@ -525,6 +604,52 @@ internal static class Program
         Require(findings.Length == 1 && findings[0].Diagnostic.Id == "TX0215" &&
             brokenText.ToString(findings[0].Diagnostic.Location.SourceSpan) == "Naem",
             "An unsaved first typed binding in an automatic migration candidate should underline the missing property.");
+
+        var badStyle = SourceText.From(typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""",
+            """<UserControl.Resources><tx:Style TargetType="Button" Pading="4" /></UserControl.Resources>"""));
+        var styleErrors = await AnalyzeAsync(opened, badStyle).ConfigureAwait(false);
+        Require(styleErrors.Length == 1 && styleErrors[0].Diagnostic.Id == "TX0218" &&
+            styleErrors[0].Diagnostic.Location.SourceSpan.Start == badStyle.ToString().IndexOf("Pading", StringComparison.Ordinal),
+            "Expected a setter diagnostic at " + badStyle.ToString().IndexOf("Pading", StringComparison.Ordinal) +
+            ", received " + string.Join(", ", styleErrors.Select(e => e.Diagnostic + " " + e.Diagnostic.Location.SourceSpan)));
+        var goodStyle = SourceText.From(badStyle.ToString().Replace("Pading", "Padding"));
+        Require((await AnalyzeAsync(opened, goodStyle).ConfigureAwait(false)).IsEmpty,
+            "Repairing an unsaved compact setter should clear its diagnostic.");
+
+        var template = SourceText.From(typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""",
+            """
+            <UserControl.Resources>
+                <tx:Template x:Key="SaveTemplate" TargetType="Button">
+                    <Border x:Name="Chrome" />
+                    <tx:When IsEnabled="False"><tx:Set TargetName="Chrome" Opacity="0.5" /></tx:When>
+                </tx:Template>
+            </UserControl.Resources>
+            <Button x:Name="Chrome" Template="{StaticResource SaveTemplate}" />
+            """));
+        Require((await AnalyzeAsync(opened, template).ConfigureAwait(false)).IsEmpty,
+            "A named visual inside a compact template should not conflict with a view field.");
+
+        var implicitPage = opened.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, implicitProperties: true)));
+        var implicitStyle = SourceText.From(EditorXaml.Replace("""<TextBlock Text="{Binding Name}" />""",
+            """<UserControl.Resources><Style TargetType="Button" Pading="4" /></UserControl.Resources>"""));
+        var setterErrors = await AnalyzeAsync(implicitPage, implicitStyle).ConfigureAwait(false);
+        Require(setterErrors.Length == 1 && setterErrors[0].Diagnostic.Id == "TX0218" &&
+            setterErrors[0].Diagnostic.Location.SourceSpan.Start == implicitStyle.ToString().IndexOf("Pading", StringComparison.Ordinal) &&
+            (await AnalyzeAsync(opened, implicitStyle).ConfigureAwait(false)).IsEmpty,
+            "A first bare style should report a misspelled setter only with the project option.");
+        var bareTemplate = SourceText.From(template.ToString().Replace("tx:", ""));
+        Require((await AnalyzeAsync(implicitPage, bareTemplate).ConfigureAwait(false)).IsEmpty,
+            "Implicit templates should preserve their own namescope at design time.");
+        var badGap = SourceText.From(EditorXaml.Replace("""<TextBlock Text="{Binding Name}" />""",
+            """<StackPanel Spacing="-1"><TextBlock /></StackPanel>"""));
+        var spacingErrors = await AnalyzeAsync(implicitPage, badGap).ConfigureAwait(false);
+        Require(spacingErrors.Length == 1 && spacingErrors[0].Diagnostic.Id == "TX0226" &&
+            (await AnalyzeAsync(opened, badGap).ConfigureAwait(false)).IsEmpty,
+            "An unsaved bare Spacing should select the page and report invalid lengths only with project opt-in.");
+        var goodGap = SourceText.From(badGap.ToString().Replace("-1", "8"));
+        Require((await AnalyzeAsync(implicitPage, goodGap).ConfigureAwait(false)).IsEmpty,
+            "Repairing an unsaved bare Spacing should clear its diagnostic.");
 
         var aliasOnly = SourceText.From(brokenText.ToString().Replace("xmlns:tx=\"urn:typed-xaml\" ", ""));
         var configuredAlias = opened.WithAnalyzerConfigDocumentText(configId,
@@ -987,12 +1112,13 @@ internal static class Program
     private static string CreateConfig(string path, bool enabled = true, string? backend = null,
         string itemGroup = "TypedXamlMigrationPage", bool designTime = true, string targetFramework = "net48",
         string targetFrameworks = "", bool automaticSelection = false, bool validateBindings = false, string projectAliases = "",
-        string migrationSidecar = "") =>
+        string migrationSidecar = "", bool implicitProperties = false) =>
         $"""
         is_global = true
         build_property.TypedXamlEnabled = {enabled}
         build_property.DesignTimeBuild = {designTime}
         build_property.TypedXamlValidateBindings = {validateBindings}
+        build_property.TypedXamlImplicitProperties = {implicitProperties}
         build_property._TypedXamlCompilerXmlnsPrefixes = {projectAliases}
         build_property.SkipCompilerExecution = true
         {(backend is null ? "" : "build_property.TypedXamlBackend = " + backend)}

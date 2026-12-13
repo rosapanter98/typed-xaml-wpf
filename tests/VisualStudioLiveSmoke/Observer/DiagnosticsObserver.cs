@@ -351,6 +351,21 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 element: "<StackPanel><Label tx:Label.For=\"Equ\"/><TextBox x:Name=\"EquipmentField\"/></StackPanel>");
             passed &= await CheckCompletionAsync("Columns", "", "Location", commitPrefix: "Lo",
                 element: "<DataGrid ItemsSource=\"{tx:Bind Rows}\" tx:DataGrid.Columns=\"Equipment, Lo\"/>");
+            passed &= await CheckCompletionAsync("ImplicitProperty", "", "Spacing", commitPrefix: "Spa",
+                element: "<StackPanel Spa=\"8\" />");
+            passed &= await CheckCompletionAsync("CompactStyle", "", "Padding", commitPrefix: "Pad",
+                element: "<Button><Button.Style><tx:Style TargetType=\"Button\" Pad=\"4\" /></Button.Style></Button>");
+            passed &= await CheckCompletionAsync("ImplicitStyle", "", "Padding", commitPrefix: "Pad",
+                element: "<Button><Button.Style><Style TargetType=\"Button\" Pad=\"4\" /></Button.Style></Button>");
+            passed &= await CheckCompletionAsync("ImplicitTemplateTarget", "", "ItemChrome", commitPrefix: "ItemC",
+                element: "<ListBoxItem><ListBoxItem.Template><Template TargetType=\"ListBoxItem\">" +
+                    "<When IsSelected=\"True\"><Set TargetName=\"ItemC\" Background=\"Blue\" /></When>" +
+                    "<Border x:Name=\"ItemChrome\"/></Template></ListBoxItem.Template></ListBoxItem>");
+            passed &= await CheckCompletionAsync("TemplateTarget", "", "ItemChrome", commitPrefix: "ItemC",
+                element: "<ListBoxItem><ListBoxItem.Template><tx:Template TargetType=\"ListBoxItem\">" +
+                    "<tx:When IsSelected=\"True\">" +
+                    "<tx:Set TargetName=\"ItemC\" Background=\"Blue\" /></tx:When><Border x:Name=\"ItemChrome\"/>" +
+                    "</tx:Template></ListBoxItem.Template></ListBoxItem>");
             passed &= await CheckFeatureAsync("Import", () => CheckCompletionAsync("Import", "{tx:Bind Sto}", "StockName", commitPrefix: "Sto", import: true));
             passed &= propertiesPassed;
             Write(run, $"MemberCompletion.Passed={passed}");

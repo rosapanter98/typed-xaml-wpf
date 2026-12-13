@@ -107,18 +107,24 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
                 var path = Path.GetFullPath(document.FilePath);
                 if (provider.Services.GetService(typeof(SVsSolution)) is not IVsSolution vs ||
                     XamlProjectOwnership.FindOwners(vs, path) is not { Count: > 0 } owners) return null;
-                var solution = provider.Workspace.CurrentSolution;
-                var result = await Task.Run(() => FindAsync(
-                    XamlProjectOwnership.Contexts(solution, owners, cancellationToken), owners, path,
-                    snapshot.GetText(), point.Position, cancellationToken), cancellationToken).ConfigureAwait(false);
-                if (result is not { } info) return null;
-                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
-                if (buffer.CurrentSnapshot != snapshot || !ReferenceEquals(solution, provider.Workspace.CurrentSolution) ||
-                    XamlProjectOwnership.FindOwners(vs, path) is not { } now ||
-                    !new HashSet<string>(owners, StringComparer.OrdinalIgnoreCase).SetEquals(now)) return null;
-
-                return new QuickInfoItem(snapshot.CreateTrackingSpan(info.Span.Start, info.Span.Length,
-                    SpanTrackingMode.EdgeExclusive), info.Content);
+                // Undoing a C# rename can publish a new Roslyn solution during hover.
+                // Recompute once if only the solution changed. Never return a stale span.
+                for (var attempt = 0; attempt < 2; attempt++)
+                {
+                    var solution = provider.Workspace.CurrentSolution;
+                    var result = await Task.Run(() => FindAsync(
+                        XamlProjectOwnership.Contexts(solution, owners, cancellationToken), owners, path,
+                        snapshot.GetText(), point.Position, cancellationToken), cancellationToken).ConfigureAwait(false);
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+                    if (buffer.CurrentSnapshot != snapshot ||
+                        XamlProjectOwnership.FindOwners(vs, path) is not { } now ||
+                        !new HashSet<string>(owners, StringComparer.OrdinalIgnoreCase).SetEquals(now)) return null;
+                    if (!ReferenceEquals(solution, provider.Workspace.CurrentSolution)) continue;
+                    if (result is not { } info) return null;
+                    return new QuickInfoItem(snapshot.CreateTrackingSpan(info.Span.Start, info.Span.Length,
+                        SpanTrackingMode.EdgeExclusive), info.Content);
+                }
+                return null;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return null; }
             catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or

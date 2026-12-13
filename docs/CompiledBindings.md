@@ -4,7 +4,7 @@ With a standard WPF `Binding`, WPF resolves a property path at runtime.
 Typed XAML checks `tx:Bind` at build time and generates C# accessors in
 the app. WPF still manages the binding and its update timing.
 
-Install `dotnet add package TypedXaml.Wpf --version 1.1.0` in a C# WPF project.
+Install `dotnet add package TypedXaml.Wpf --version 1.2.0` in a C# WPF project.
 Use the [quickstart](Quickstart.md) window with `xmlns:tx="urn:typed-xaml"`
 and `tx:Scope.DataType="vm:CheckoutViewModel"`.
 

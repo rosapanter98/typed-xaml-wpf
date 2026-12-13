@@ -36,8 +36,8 @@ other properties without a prefix](NativeDevelopment.md#control-properties-witho
 
 ## Omit the prefix on Bind, Call and Visible
 
-**1.2 development build only.** The published 1.1 package uses `{tx:Bind}`,
-`{tx:Call}` and `{tx:Visible}`. Enable the shorter forms in the WPF project file.
+**New in 1.2.** Keep `{tx:Bind}`, `{tx:Call}` and `{tx:Visible}` or enable the
+shorter forms in the WPF project file.
 
 ~~~xml
 <PropertyGroup>
@@ -566,7 +566,7 @@ state, put the buttons in the view itself.
 
 ### Submit a search on Enter
 
-**1.2 development build.** In a class-backed view, bind `tx:TextBox.Submit` to
+**New in 1.2.** In a class-backed view, bind `tx:TextBox.Submit` to
 a method or an `ICommand` property. The command receives a null parameter.
 With `{tx:Bind SearchCommand}`, a command that requires a non-nullable value
 such as `IRelayCommand<int>` produces `TX0225`. Use a parameterless command
@@ -591,7 +591,7 @@ already update on every keystroke and just need a keyboard shortcut.
 
 ### Share a selection between a list and a grid
 
-**1.2 development build.** Keep the selected rows in a mutable, notifying
+**New in 1.2.** Keep the selected rows in a mutable, notifying
 collection on your view model. Both controls can share one instance.
 
 ~~~csharp
@@ -628,7 +628,7 @@ and the [selection transfers and keyboard checks](../samples/EquipmentCheckout/V
 
 ### Clear a field and reveal trimmed text
 
-**1.2 development build.** In a class-backed view, let the user clear a query
+**New in 1.2.** In a class-backed view, let the user clear a query
 and read a description that does not fit.
 
 ~~~xml
@@ -652,7 +652,7 @@ and read a description that does not fit.
 
 ### Reveal and open rows
 
-**1.2 development build.** A double-click passes the item under the pointer to
+**New in 1.2.** A double-click passes the item under the pointer to
 the view model. `Item` can differ from `SelectedItem`, especially in a list
 where several rows are selected.
 

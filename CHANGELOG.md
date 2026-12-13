@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 (unreleased)
+## [1.2.0]
 
 - [Reveal selections and open the clicked row](docs/SimpleXaml.md#reveal-and-open-rows) with typed commands on ListBox and DataGrid.
 - [Add a clear button and automatic tooltips](docs/SimpleXaml.md#clear-a-field-and-reveal-trimmed-text) to stock WPF controls.
@@ -474,6 +474,7 @@ covers both the Visual Studio syntax and the shorthand. See the
 - First preview of `TypedXaml.Wpf` with Native compiled bindings, inline C#
   expressions, visibility helpers, and the SourceGen backend.
 
+[1.2.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.2.0
 [1.1.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.1.0
 [1.0.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.0.0
 [0.9.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.9.0

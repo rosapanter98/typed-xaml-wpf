@@ -1,12 +1,12 @@
 # Typed XAML for WPF syntax index
 
-> Use this guide with the C# Native compiler in TypedXaml.Wpf 1.1.
+> Use this guide with the C# Native compiler in TypedXaml.Wpf 1.2.
 > Follow a task link for a complete example, restrictions and WPF behavior.
 
 Version 1.1 adds [prefix-free control properties](NativeDevelopment.md#control-properties-without-the-tx-prefix)
 and [compact styles and templates](SimpleXaml.md#write-a-compact-style-or-control-template).
 
-The 1.2 development build adds [shorter Bind, Call and Visible syntax](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible),
+Version 1.2 adds [shorter Bind, Call and Visible syntax](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible),
 [Enter to submit](SimpleXaml.md#submit-a-search-on-enter),
 [shared ListBox and DataGrid selections](SimpleXaml.md#share-a-selection-between-a-list-and-a-grid),
 [clear buttons and automatic tooltips](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text),
@@ -14,7 +14,7 @@ and [row actions and scrolling](SimpleXaml.md#reveal-and-open-rows).
 
 ## Start a view
 
-1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf --version 1.1.0`.
+1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf --version 1.2.0`.
 2. Keep the normal WPF and `x:` declarations. Add `xmlns:tx="urn:typed-xaml"`,
    `xmlns:vm="clr-namespace:CheckoutDemo"` and `tx:Scope.DataType="vm:CheckoutViewModel"`
    to the root. Substitute your actual namespace and type.

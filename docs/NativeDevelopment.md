@@ -230,8 +230,8 @@ Existing WPF and custom properties take precedence. Keep `tx:DataGrid.Columns`
 explicit because WPF already owns `Columns`. The [prefixed forms](SimpleXaml.md#native-xaml-syntax)
 still work. Use one spelling per property on an element.
 
-The property switch alone leaves `{tx:Bind Query}` unchanged. The 1.2 development
-build adds a [separate opt-in for `{Bind}`, `{Call}` and `{Visible}`](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible).
+The property switch alone leaves `{tx:Bind Query}` unchanged. Version 1.2
+adds a [separate opt-in for `{Bind}`, `{Call}` and `{Visible}`](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible).
 
 Use the matching Visual Studio extension and invoke **List Members** after
 typing part of a property name, or inside `For=""` for named controls.
@@ -593,8 +593,8 @@ probe supplies a fixed trigger, then records the Visual Studio broker and
 popup results separately because the private desktop can cancel a session.
 
 The same switch checks that Tab commits suggestions in `tx:Bind`, `tx:Call`
-(method and argument), `tx:Label.For` and `tx:DataGrid.Columns`. The 1.1
-fixture also checks `Spacing`, style setters and named template targets
+(method and argument), `tx:Label.For` and `tx:DataGrid.Columns`. The 1.2
+fixture also checks `Submit`, row action arguments, `ClearButton`, `Spacing`, style setters and named template targets
 with and without the `tx:` prefix. It verifies that a missing `xmlns:tx` declaration and the selected member undo together.
 It checks the typed identifier color tag and verifies that ordinary WPF
 bindings have no Typed XAML color tags. The hosted IDE workflow runs both

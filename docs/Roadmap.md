@@ -1,9 +1,9 @@
 # Typed XAML for WPF roadmap
 
-## 1.2 in development — shorter bindings and control helpers
+## Typed XAML 1.2 — shorter bindings and control helpers
 
-The 1.2 development build adds an [opt-in for three markup extensions](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible).
-The published 1.1 package still needs the prefix.
+Version 1.2 adds an [opt-in for three markup extensions](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible).
+Version 1.1 still needs the prefix.
 
 | Area | Scope |
 | --- | --- |

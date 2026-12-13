@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Compare stock WPF XAML with Typed XAML for WPF, from compact layouts to compile-time binding errors.">
-  <title>WPF XAML before and after | Typed XAML</title>
+  <meta name="description" content="Catch WPF binding errors at build time with TypedXaml.Wpf. Compare stock XAML with typed bindings, inline expressions and compact layouts in working C# examples.">
+  <title>Typed XAML for WPF – Compiled Bindings and Simpler XAML</title>
+  <link rel="canonical" href="https://rosapanter98.github.io/typed-xaml-wpf/">
   <link rel="sitemap" type="application/xml" href="sitemap.xml">
   <link rel="stylesheet" href="gallery.css">
   <script src="gallery.js" defer></script>
@@ -17,13 +18,14 @@
         <a class="brand" href="#top">Typed XAML for WPF</a>
         <div class="top-links">
           <a href="getting-started.html">NuGet quickstart</a>
+          <a href="#guides">How-to guides</a>
           <a href="syntax.html">Syntax index</a>
           <a href="https://github.com/rosapanter98/typed-xaml-wpf">GitHub</a>
         </div>
       </nav>
       <div class="intro">
-        <h1>WPF XAML<br>before and after</h1>
-        <p>Compare stock WPF with Typed XAML. Copy either version to try it in your project.</p>
+        <h1>Typed XAML for WPF</h1>
+        <p>Catch binding errors at build time and write less XAML. Compare stock WPF with compiled bindings, inline expressions and simpler layouts.</p>
       </div>
       <nav class="section-nav" aria-label="Examples">
         <a href="#grid">Grid</a>
@@ -305,6 +307,17 @@ public sealed partial class CheckoutRow : ObservableObject
         <pre tabindex="0" aria-labelledby="compile-output-label"><code><span class="error-code">View.xaml(7,14): error TX0215:</span> Compiled binding: Path &#39;EditorTtile&#39;: &#39;EditorModel&#39; does not contain a definition for &#39;EditorTtile&#39; and no accessible extension method &#39;EditorTtile&#39; accepting a first argument of type &#39;EditorModel&#39; could be found (are you missing a using directive or an assembly reference?) Did you mean &#39;EditorTitle&#39;?</code></pre>
       </figure>
       <p class="capture-link"><a href="compile-error.png">View build error capture</a></p>
+    </section>
+    <section class="example" id="guides">
+      <h2>WPF how-to guides</h2>
+      <ul class="tutorials">
+        <li><a href="strongly-typed-bindings-wpf.html">Strongly typed bindings in WPF</a></li>
+        <li><a href="x-datatype-wpf.html">Using x:DataType in WPF</a></li>
+        <li><a href="wpf-compiled-bindings.html">Compiled vs. ordinary bindings</a></li>
+        <li><a href="wpf-inline-converters.html">Inline expressions and converters</a></li>
+        <li><a href="simplify-wpf-xaml.html">Simpler WPF layouts</a></li>
+        <li><a href="avalonia-style-wpf.html">Avalonia-style features in WPF</a></li>
+      </ul>
     </section>
   </main>
 

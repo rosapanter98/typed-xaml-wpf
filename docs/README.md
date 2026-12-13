@@ -17,6 +17,15 @@ and [compact styles and templates](SimpleXaml.md#write-a-compact-style-or-contro
 4. Use `dotnet build` on the WPF project. For [TX0215](Diagnostics.md#tx0215),
    check the binding path against the type in that scope, especially inside a template.
 
+## WPF how-to guides
+
+- [Strongly typed bindings in WPF](StronglyTypedBindings.md)
+- [Using x:DataType in WPF](DataType.md)
+- [Compiled vs. ordinary bindings](CompiledBindings.md)
+- [Inline expressions and converters](InlineConverters.md)
+- [Simpler WPF layouts](SimplerXaml.md)
+- [Avalonia-style features in WPF](AvaloniaStyle.md)
+
 ## Bind and display values
 
 | Task | XAML inside a typed view |

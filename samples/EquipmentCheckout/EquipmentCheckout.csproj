@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- An explicit -p:WxsgReleaseVersion still works for older sample scripts. -->
-    <WxsgReleaseVersion>0.9.0</WxsgReleaseVersion>
+    <WxsgReleaseVersion>1.0.0</WxsgReleaseVersion>
     <CheckoutPackageVersion Condition="'$(CheckoutPackageVersion)' == ''">$(WxsgReleaseVersion)</CheckoutPackageVersion>
     <CheckoutUsesPublishedSettings Condition="'$(CheckoutPackageVersion)' == '0.1.0'">true</CheckoutUsesPublishedSettings>
     <CheckoutUsesDevelopmentEditor Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '0.10.0'))">true</CheckoutUsesDevelopmentEditor>

@@ -1026,6 +1026,13 @@ publish option enabled. Set `$releaseTag` to the tag for the version in
 gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $releaseTag -f publish=true
 ```
 
+If a hosted Visual Studio check needs a harness fix after tagging, keep the
+tag in place. From `main`, supply the full tagged commit in `retry-tag-commit`.
+The workflow permits only the release workflow, tag check, live host entry
+point and diagnostics observer to differ. It builds and reproduces the
+original tagged source, then checks the resulting package and VSIX with
+the updated harness. All release checks still apply.
+
 Before publishing, the workflow checks that the public tag still points to
 the verified commit. It publishes the library, CLI tool, and library symbols
 to NuGet.org. The GitHub release receives the verified library archives and

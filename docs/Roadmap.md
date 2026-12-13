@@ -1,28 +1,30 @@
 # Typed XAML for WPF roadmap
 
-**Next milestone — 1.0.** Ship the C# Native compiler and the documented
+[Version 1.0.0](https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.0.0)
+ships the C# Native compiler and the documented
 [1.x compatibility contract](WpfCompatibility.md#what-stays-compatible-in-1x).
-Keep both the Visual Studio forms and [shorthand](SimpleXaml.md#wpf-before-and-after).
+It supports both the Visual Studio forms and [shorthand](SimpleXaml.md#wpf-before-and-after).
 The control and styling ideas below can ship independently after 1.0.
 
-## Before publishing 1.0
+## 1.0 release checks
 
 The API review is complete. The [changelog](../CHANGELOG.md) lists changes
-since 0.9.0. The following checks apply to the exact release candidate.
+since 0.9.0. The [release run](https://github.com/rosapanter98/typed-xaml-wpf/actions/runs/49111556913)
+verified the tagged source, including the pinned shared compiler.
 
-- [ ] Review the source changes, including new files and removed backends.
+- [x] Review the source changes, including new files and removed backends.
   Check the compiler pin and run the [source preflight](../eng/Get-TypedXamlReleaseSources.ps1)
   on a clean commit.
-- [ ] Align the package, tool, VSIX, installation examples and release notes
+- [x] Align the package, tool, VSIX, installation examples and release notes
   on 1.0.0. Explain the C# Native requirement and the
   [options for existing SourceGen and Visual Basic projects](SourceGen.md).
-- [ ] Test a fresh install and an upgrade from 0.9.0 without cleaning.
+- [x] Test a fresh install and an upgrade from 0.9.0 without cleaning.
   Exercise the documented SDKs, Equipment Checkout, incremental builds,
   migration and ejection. Confirm ordinary WPF still works and no Typed XAML
   runtime DLL reaches the app.
-- [ ] Verify the exact package and VSIX in Visual Studio 2026. Check that
+- [x] Verify the exact package and VSIX in Visual Studio 2026. Check that
   completion, navigation, diagnostics and Quick Actions work together.
-- [ ] Follow the [release procedure](NativeDevelopment.md#release-a-version).
+- [x] Follow the [release procedure](NativeDevelopment.md#release-a-version).
   Verify source and symbol provenance, reproducible archives and Windows
   ARM64 with the [release workflow](../.github/workflows/publish-nuget.yml).
   Publish only from the matching tag on `main`.

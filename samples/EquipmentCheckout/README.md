@@ -4,19 +4,19 @@ A .NET 11 WPF app that tracks equipment loans with EF Core and SQLite. MySQL is 
 
 | Stock WPF | Typed XAML |
 | --- | --- |
-| [Stock editor](Views/StockEditor.xaml) | [Compiled editor for 0.9.0](Compatibility/CompiledEditor.xaml) |
+| [Stock editor](Views/StockEditor.xaml) | [Compiled editor](Views/CompiledEditor.xaml) |
 | `Text="{Binding EditorTitle}"` | `Text="{tx:Bind EditorTitle}"` |
 
 The app opens the Typed XAML editor by default. Use `--stock` to open the stock editor. Both use the same commands and checkout records.
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
-The sample defaults to TypedXaml.Wpf 0.9.0 from NuGet and shares prefixes
-through [XamlNamespaces.cs](XamlNamespaces.cs). The stock editor builds with ordinary WPF.
+The sample uses [TypedXaml.Wpf 1.0.0](https://www.nuget.org/packages/TypedXaml.Wpf/1.0.0)
+from NuGet. The stock editor builds with ordinary WPF. When testing 0.9.0,
+the project selects the [compatibility view](Compatibility/CompiledEditor.xaml).
 
-A [local development build](#try-a-local-library-build) selects the
-[updated editor](Views/CompiledEditor.xaml). The [project](EquipmentCheckout.csproj)
-declares `tx` and `local` once for automatic discovery. The editor sets
+The [project](EquipmentCheckout.csproj) declares `tx` and `local` once for
+automatic discovery. The editor sets
 `tx:Scope.DefaultUpdateSourceTrigger="PropertyChanged"` once, checks all
 three label targets and uses `HasError(EditorForm)` to guard Save.
 Escape uses the same command as Cancel.

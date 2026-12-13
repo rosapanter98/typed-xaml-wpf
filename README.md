@@ -24,7 +24,6 @@ dotnet run
 
 [Build and run the demo](samples/EquipmentCheckout) ·
 [Stock WPF XAML](samples/EquipmentCheckout/Views/StockEditor.xaml) ·
-[Typed XAML 0.9.0](samples/EquipmentCheckout/Compatibility/CompiledEditor.xaml) ·
 [Typed XAML 1.0](samples/EquipmentCheckout/Views/CompiledEditor.xaml)
 
 ## What changes in your XAML
@@ -48,7 +47,7 @@ You can start with one page and keep your WPF bindings, converters, and
 `MultiBinding` or `PriorityBinding` where they fit. See the
 [WPF before-and-after examples](docs/SimpleXaml.md).
 
-The [1.0 editor](samples/EquipmentCheckout/Views/CompiledEditor.xaml)
+The [Typed XAML editor](samples/EquipmentCheckout/Views/CompiledEditor.xaml)
 sets [live editing once](docs/SimpleXaml.md#set-live-editing-once-per-view),
 [checks label targets](docs/SimpleXaml.md#connect-a-label-to-its-input)
 and [guards Save across the form](docs/SimpleXaml.md#guard-an-entire-editor).

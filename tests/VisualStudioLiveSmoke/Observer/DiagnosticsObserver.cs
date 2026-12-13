@@ -151,16 +151,22 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         var source = errors.Sources.Single(item => item.Identifier == SourceIdentifier);
         var release = CheckLoadedRelease(run, source);
         using var table = new ErrorListObserver(source);
-        await Task.Delay(1800);
-        await WaitUntilAsync(view, "clean baseline", () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
-        Write(run, "Baseline.NoDiagnosticRow=True; NoErrorTag=True");
-        Capture(run, "before-valid", view);
-
         const string stockMember = "StockName";
         const string stockTypo = "StcokName";
         const string stock = "Text=\"{Binding " + stockMember + "}\"";
         var stockOffset = AttributeStart(stock);
         var stockMemberOffset = stockOffset + stock.IndexOf(stockMember, StringComparison.Ordinal);
+
+        // An empty Error List can also mean the project has not loaded yet.
+        // Wait for the extension to classify a bound property before editing C#.
+        var checkMembers = Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_MEMBER_COMPLETION") == "1";
+        if (checkMembers)
+            await ObserveColorsAsync();
+        else
+            await Task.Delay(1800);
+        await WaitUntilAsync(view, "clean baseline", () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+        Write(run, "Baseline.NoDiagnosticRow=True; NoErrorTag=True");
+        Capture(run, "before-valid", view);
 
         if (Environment.GetEnvironmentVariable("TYPED_XAML_MEASURE_EDITOR") == "1")
         {
@@ -168,13 +174,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             return;
         }
         await ObserveModelRenameAsync();
-        var checkMembers = Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_MEMBER_COMPLETION") == "1";
-        var propertiesPassed = true;
-        if (checkMembers)
-        {
-            propertiesPassed = await CheckFeatureAsync("Colors", ObserveColorsAsync);
-            propertiesPassed &= await CheckFeatureAsync("QuickInfo", ObserveQuickInfoAsync);
-        }
+        var propertiesPassed = !checkMembers || await CheckFeatureAsync("QuickInfo", ObserveQuickInfoAsync);
         await ObserveTypoAsync("Root", "Text=\"{tx:Bind Name}\"", "Name", "Nmae");
         await ObserveTypoAsync("DataGridColumn", "Binding=\"{tx:Bind Equipment, Mode=OneWay}\"", "Equipment", "Equipemnt");
         await ObserveTypoAsync("GridViewColumn", "DisplayMemberBinding=\"{tx:Bind Equipment}\"", "Equipment", "Equipemnt");
@@ -370,7 +370,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             }
         }
 
-        async Task<bool> ObserveColorsAsync()
+        async Task ObserveColorsAsync()
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             var start = AttributeStart("Text=\"{tx:Bind Name}\"") + "Text=\"{tx:Bind ".Length;
@@ -380,7 +380,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             {
                 await WaitUntilAsync(view, "the Typed XAML identifier classification", () =>
                     colors.GetTags(property).Any(tag => tag.Tag.ClassificationType.IsOfType("TypedXaml.Identifier") &&
-                        tag.Span.GetSpans(property.Snapshot).Any(span => span == property)));
+                        tag.Span.GetSpans(property.Snapshot).Any(span => span == property)), timeoutSeconds: 120);
             }
             catch (TimeoutException)
             {
@@ -394,7 +394,6 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             Write(run, "Colors.TypedIdentifier=True; StockUntouched=True");
 
             Capture(run, "typed-colors", view);
-            return true;
         }
 
         async Task MeasureEditorAsync()
@@ -727,6 +726,10 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     view.BufferGraph.MapUpToSnapshot(trigger, PointTrackingMode.Positive, PositionAffinity.Successor, view.TextSnapshot) ??
                     throw new InvalidOperationException("Unable to map the authored completion position to the private editor view.");
                 view.Caret.MoveTo(viewPoint);
+                // The hosted editor can show only six lines. Give the popup a visible anchor.
+                view.Caret.EnsureVisible();
+                await view.VisualElement.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 completion.DismissAllSessions(view);
                 var commandGroup = VSConstants.VSStd2K;
                 int RequestCompletion() => commandTarget.Exec(ref commandGroup, (uint)VSConstants.VSStd2KCmdID.SHOWMEMBERLIST,
@@ -737,11 +740,20 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 {
                     if (commandResult != VSConstants.S_OK) return false;
                     ICompletionSession? memberSession = null;
-                    await WaitUntilAsync(view, "typed binding members in List Members", () =>
+                    var lastSession = "";
+                    await WaitUntilAsync(view, $"{scenario}: typed binding members in List Members", () =>
                     {
                         memberSession = completion.GetSessions(view).FirstOrDefault(session => !session.IsDismissed &&
                             session.SelectedCompletionSet?.Moniker == "TypedXamlMembers");
-                        return memberSession is not null;
+                        if (memberSession is not null) return true;
+                        var state = $"Caret={view.Caret.Position.BufferPosition == viewPoint}; Sessions=" +
+                            string.Join(",", completion.GetSessions(view).Select(item => item.SelectedCompletionSet?.Moniker));
+                        if (state != lastSession)
+                        {
+                            Write(run, $"Completion.{scenario}.Waiting; {state}");
+                            lastSession = state;
+                        }
+                        return false;
                     });
                     var set = memberSession!.SelectedCompletionSet;
                     var span = set.ApplicableTo.GetSpan(buffer.CurrentSnapshot);
@@ -1222,7 +1234,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         public void Complete() { }
     }
 
-    private static async Task WaitUntilAsync(IWpfTextView view, string phase, Func<bool> predicate, int pollMilliseconds = 250)
+    private static async Task WaitUntilAsync(IWpfTextView view, string phase, Func<bool> predicate, int pollMilliseconds = 250, int timeoutSeconds = 18)
     {
         var time = Stopwatch.StartNew();
         do
@@ -1231,7 +1243,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             if (view.IsClosed) throw new InvalidOperationException("The disposable fixture editor closed.");
             if (predicate()) return;
             await Task.Delay(pollMilliseconds);
-        } while (time.Elapsed < TimeSpan.FromSeconds(18));
+        } while (time.Elapsed < TimeSpan.FromSeconds(timeoutSeconds));
 
         throw new TimeoutException($"Timed out waiting for {phase}.");
     }

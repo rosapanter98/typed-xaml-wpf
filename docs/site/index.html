@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Compare stock WPF XAML with Typed XAML for WPF, from compact layouts to compile-time binding errors.">
   <title>WPF XAML before and after | Typed XAML</title>
+  <link rel="sitemap" type="application/xml" href="sitemap.xml">
   <link rel="stylesheet" href="gallery.css">
   <script src="gallery.js" defer></script>
 </head>
@@ -16,12 +17,13 @@
         <a class="brand" href="#top">Typed XAML for WPF</a>
         <div class="top-links">
           <a href="getting-started.html">NuGet quickstart</a>
+          <a href="syntax.html">Syntax index</a>
           <a href="https://github.com/rosapanter98/typed-xaml-wpf">GitHub</a>
         </div>
       </nav>
       <div class="intro">
         <h1>WPF XAML<br>before and after</h1>
-        <p>Compare the markup you write in stock WPF and in Typed XAML 0.2.</p>
+        <p>Compare stock WPF with Typed XAML. Copy either version to try it in your project.</p>
       </div>
       <nav class="section-nav" aria-label="Examples">
         <a href="#grid">Grid</a>
@@ -69,10 +71,10 @@
               <span class="copy-status" role="status"></span>
             </span>
           </figcaption>
-          <pre tabindex="0" aria-labelledby="grid-typed-label"><code id="grid-typed"><span class="tag">&lt;Grid</span> RowDefinitions=<span class="value">&quot;Auto,*&quot;</span> ColumnDefinitions=<span class="value">&quot;200,*&quot;</span><span class="tag">&gt;</span>
-  <span class="tag">&lt;TextBlock</span> tx:Grid=<span class="value">&quot;0,0&quot;</span> Text=<span class="value">&quot;Equipment&quot;</span> <span class="tag">/&gt;</span>
-  <span class="tag">&lt;TextBox</span> tx:Grid=<span class="value">&quot;0,1&quot;</span> <span class="tag">/&gt;</span>
-  <span class="tag">&lt;Border</span> tx:Grid=<span class="value">&quot;1,0,1,2&quot;</span> <span class="tag">/&gt;</span>
+          <pre tabindex="0" aria-labelledby="grid-typed-label"><code id="grid-typed"><span class="tag">&lt;Grid</span> tx:Grid.Rows=<span class="value">&quot;Auto,*&quot;</span> tx:Grid.Columns=<span class="value">&quot;200,*&quot;</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;TextBlock</span> tx:Grid.Cell=<span class="value">&quot;0,0&quot;</span> Text=<span class="value">&quot;Equipment&quot;</span> <span class="tag">/&gt;</span>
+  <span class="tag">&lt;TextBox</span> tx:Grid.Cell=<span class="value">&quot;0,1&quot;</span> <span class="tag">/&gt;</span>
+  <span class="tag">&lt;Border</span> tx:Grid.Cell=<span class="value">&quot;1,0,1,2&quot;</span> <span class="tag">/&gt;</span>
 <span class="tag">&lt;/Grid</span><span class="tag">&gt;</span></code></pre>
         </figure>
       </div>
@@ -80,7 +82,7 @@
 
     <section class="example" id="expressions">
       <h2>Keep a display expression in XAML</h2>
-      <p>A small C# expression can format the label where it’s used. The binding updates when the view model raises a change for ItemCount.</p>
+      <p>A small C# expression can format the label where it’s used. The binding updates when the view model raises a change for ItemCount. This example uses <a href="xaml.html#put-small-display-expressions-in-xaml">build-time shorthand</a>.</p>
       <div class="comparison">
         <figure class="panel">
           <figcaption class="panel-header" id="expressions-stock-label">
@@ -309,6 +311,7 @@ public sealed partial class CheckoutRow : ObservableObject
   <footer>
     <div class="wrap footer-inner">
       <a href="xaml.html">More XAML examples</a>
+      <a href="llms.txt">Plain text for coding agents</a>
       <a href="#top">Back to top</a>
     </div>
   </footer>

@@ -4,59 +4,95 @@
 [![NuGet version](https://img.shields.io/nuget/v/TypedXaml.Wpf)](https://www.nuget.org/packages/TypedXaml.Wpf)
 [![NuGet downloads](https://img.shields.io/nuget/dt/TypedXaml.Wpf)](https://www.nuget.org/packages/TypedXaml.Wpf)
 
-Typed XAML brings x:Bind-style compiled bindings, inline C# expressions, and
-visibility helpers to WPF. It checks property paths and expression types at build
-time. WPF compiles and loads the views, styles and resources.
+**Write less WPF markup. Catch binding mistakes at build time.**
 
-## Try the checkout demo
+[Quickstart](#quickstart) · [Syntax index](docs/README.md) · [WPF before & after](https://rosapanter98.github.io/typed-xaml-wpf/) · [Checkout demo](#try-the-checkout-demo) · [For coding agents](#for-coding-agents)
 
-Equipment Checkout is a standalone sample in this repository. Its stock WPF
-and Typed XAML editors share a ViewModel so you can compare the XAML for the
-same workflow. EF Core, SQLite, and optional MySQL support belong to the sample.
+```xml
+<StackPanel tx:StackPanel.Spacing="8">
+    <TextBox tx:TextBox.Placeholder="Search equipment"
+             Text="{tx:Bind Query, Mode=TwoWay, Debounce=250}" />
+    <TextBlock Text="{tx:Format 'Showing {VisibleCount} of {TotalCount} items'}" />
+    <Button Content="Export" Command="{tx:Call ExportAsync(), When='VisibleCount > 0'}" />
+</StackPanel>
+```
 
-To run it against the published NuGet package, clone the repository and run
-these commands on Windows with the .NET 11 SDK installed.
+Here, WPF waits 250 ms after typing to update `Query`. Export stays disabled
+when there are no results or while the call is running. Misspell `VisibleCount`
+and the build points to the XAML.
 
-~~~powershell
-Set-Location samples/EquipmentCheckout
-dotnet run
-~~~
+Add [TypedXaml.Wpf](https://www.nuget.org/packages/TypedXaml.Wpf) to a C# WPF
+project. Declare `xmlns:tx="urn:typed-xaml"` and `tx:Scope.DataType="vm:CheckoutViewModel"`
+on your view, with `vm` mapped to your model namespace. Keep setting `DataContext`
+as usual. You can adopt one view at a time, mix in ordinary `{Binding}` and
+keep your existing controls, styles and converters. No extra app runtime DLLs.
 
-[Build and run the demo](samples/EquipmentCheckout) ·
-[Stock WPF XAML](samples/EquipmentCheckout/Views/StockEditor.xaml) ·
-[Typed XAML 1.0](samples/EquipmentCheckout/Views/CompiledEditor.xaml)
+## What you can skip
 
-## What changes in your XAML
+### The visibility converter
 
-| In a stock WPF view | With Typed XAML |
-| --- | --- |
-| `Text="{Binding EditorTitle}"` | `Text="{tx:Bind EditorTitle}"` checks the property at build time. |
-| A converter resource for Boolean visibility | `Visibility="{tx:Visible IsEmpty}"` |
-| A validation trigger to disable Save on an invalid edit | [Check the field](docs/SimpleXaml.md#show-a-typed-validation-error) with `IsEnabled="{tx:Not HasError(QuantityField)}"`. |
-| An editable field with a formatting and parsing converter | [`{tx:Bind FormatKm(DistanceMeters), BindBack=ParseKm, Mode=TwoWay}`](docs/SimpleXaml.md#write-an-edited-value-back-through-a-method). |
-| A converter or a calculated view-model property for a display label | `{tx:Expression Code="ItemCount > 0"}` checks the expression at build time. |
-| An event handler that forwards to the view model | [`{tx:Call SearchAsync()}`](docs/SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) checks the method and its arguments. |
-| A command property for a single button | [`Command="{tx:Call SaveAsync(), When='CanSave'}"`](docs/SimpleXaml.md#call-a-view-model-method-from-a-command) disables the button while saving. |
-| An ancestor binding and a command parameter on a row button | [`Command="{tx:Call Parent.Return(Item)}"`](docs/SimpleXaml.md#call-the-parent-view-model-from-an-item-template) passes the row to the parent view model. |
-| Standard XAML namespace headers on each view | Selected pages can omit the standard headers. Assembly mappings can share app namespaces too. |
-| Untyped bindings in templates, styles, and grid columns | Use `tx:Scope.DataType` for a scope. Use `tx:DataGrid.RowType` for DataGrid columns. `tx:Grid.RowType` still works. |
-| Grid definitions and child placement | [Use compact Grid properties](docs/SimpleXaml.md#shorten-grid-layout) like `tx:Grid.Rows="Auto,*"`, `tx:Grid.Columns="200,*"` and `tx:Grid.Cell="1,0"`. In 0.9.0 use `RowDefinitions`, `ColumnDefinitions` and `tx:Grid` at build time. |
-| Repeated child margins in a stack panel | Set `tx:StackPanel.Spacing="8"` on the panel. |
+**Stock WPF** can use a shared Boolean converter. Here it lives in the panel resources.
 
-You can start with one page and keep your WPF bindings, converters, and
-`MultiBinding` or `PriorityBinding` where they fit. See the
-[WPF before-and-after examples](docs/SimpleXaml.md).
+```xml
+<StackPanel>
+    <StackPanel.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+    </StackPanel.Resources>
+    <TextBlock Text="No results"
+               Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}" />
+</StackPanel>
+```
 
-The [Typed XAML editor](samples/EquipmentCheckout/Views/CompiledEditor.xaml)
-sets [live editing once](docs/SimpleXaml.md#set-live-editing-once-per-view),
-[checks label targets](docs/SimpleXaml.md#connect-a-label-to-its-input)
-and [guards Save across the form](docs/SimpleXaml.md#guard-an-entire-editor).
-The [comparison view](samples/EquipmentCheckout/Verification/CompiledValidationProbe.xaml)
-also shows [formatted text](docs/SimpleXaml.md#format-a-label-or-choose-a-brush),
-[read-only fields](docs/SimpleXaml.md#make-form-text-read-only),
-[explicit grid columns](docs/SimpleXaml.md#infer-a-row-type-from-itemssource),
-[Grid spacing](docs/SimpleXaml.md#shorten-grid-layout) and
-[search and empty states](docs/SimpleXaml.md#show-a-placeholder-and-an-empty-list).
+**Typed XAML** checks the Boolean property and collapses the element when false.
+
+```xml
+<TextBlock Text="No results" Visibility="{tx:Visible IsEmpty}" />
+```
+
+### Grid definitions and repeated margins
+
+```xml
+<Grid tx:Grid.Rows="Auto,*" tx:Grid.Columns="Auto,*"
+      tx:Grid.RowSpacing="8" tx:Grid.ColumnSpacing="12">
+    <Label Content="_Search" tx:Label.For="SearchBox" />
+    <TextBox x:Name="SearchBox" tx:Grid.Cell="0,1" Text="{tx:Bind Query}" />
+    <DataGrid tx:Grid.Cell="1,0,1,2" ItemsSource="{tx:Bind Loans}"
+              IsReadOnly="True" tx:DataGrid.Columns="Equipment,Borrower,Returned" />
+</Grid>
+```
+
+`Cell` takes row, column and optional spans. Here the DataGrid spans both columns.
+[Read-only columns](docs/SimpleXaml.md#infer-a-row-type-from-itemssource)
+follow the list order and Boolean properties get checkboxes.
+
+### Walking up the tree to find a command
+
+```xml
+<ItemsControl ItemsSource="{tx:Bind Loans}">
+    <ItemsControl.ItemTemplate>
+        <DataTemplate>
+            <Button Content="Return" Command="{tx:Call Parent.Return(Item)}" />
+        </DataTemplate>
+    </ItemsControl.ItemTemplate>
+</ItemsControl>
+```
+
+In an [inline item template](docs/SimpleXaml.md#call-the-parent-view-model-from-an-item-template),
+`Parent` is the list's view model and `Item` is the current loan.
+The compiler checks the argument against `Return(Loan loan)`.
+
+### A view-model property just for a caption
+
+```xml
+<TextBlock Text='{= ItemCount is > 0 ? "Items ready" : "No items"}' />
+```
+
+This is [build-time shorthand](docs/SimpleXaml.md#put-small-display-expressions-in-xaml).
+The stock XAML editor may flag `{= ...}`. The quickstart uses the editor-friendly
+`tx:Expression` form. For reusable logic, keep a property and bind to it.
+
+[Browse more recipes](docs/README.md) for form validation, keyboard shortcuts,
+async results, typed resources, templates and shared namespaces.
 
 ## Quickstart
 
@@ -91,7 +127,8 @@ Replace `MainWindow.xaml` with the following.
         Title="Typed XAML quickstart" Width="340" Height="180">
     <StackPanel Margin="16" tx:StackPanel.Spacing="8">
         <TextBox Text="{tx:Bind EditorTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-        <TextBlock Text="{tx:Expression Code='ItemCount is > 0 ? &quot;Items ready&quot; : &quot;No items&quot;'}" />
+        <TextBlock
+            Text="{tx:Expression Code='ItemCount is > 0 ? &quot;Items ready&quot; : &quot;No items&quot;'}" />
         <Button Content="Clear" Command="{tx:Bind ClearCommand}" />
     </StackPanel>
 </Window>
@@ -138,16 +175,38 @@ To see the compile-time check, close the window, change `EditorTitle` to
 If you are migrating from LeXtudio's `XamlToCSharpGenerator.Generator.WPF`
 package, replace the original reference with `TypedXaml.Wpf`.
 
-[More XAML examples](docs/SimpleXaml.md) ·
-[Contributor guide](docs/NativeDevelopment.md) ·
-[WPF feature coverage](docs/WpfCompatibility.md) ·
-[Migration and package-free ejection](docs/Migration.md) ·
-[Inspect generated bindings](docs/NativePublication.md#read-a-generated-binding) ·
-[Compare WPF binding libraries](docs/BindingComparison.md)
+[Syntax index](docs/README.md) · [Full XAML reference](docs/SimpleXaml.md) ·
+[Build diagnostics](docs/Diagnostics.md) · [WPF compatibility](docs/WpfCompatibility.md)
 
-Compare stock WPF and Typed XAML side by side in the [examples gallery](https://rosapanter98.github.io/typed-xaml-wpf/).
-The [syntax reference](docs/SimpleXaml.md) leads with the forms the Visual Studio
-XAML schema understands and labels the shortcuts Native accepts at build time.
+## Try the checkout demo
+
+Equipment Checkout is a standalone sample in this repository. Its stock WPF
+and Typed XAML editors share a ViewModel so you can compare the XAML for the
+same workflow. EF Core, SQLite, and optional MySQL support belong to the sample.
+
+To run it against the published NuGet package, clone the repository and run
+these commands on Windows with the .NET 11 SDK installed.
+
+~~~powershell
+Set-Location samples/EquipmentCheckout
+dotnet run
+~~~
+
+[Build and run the demo](samples/EquipmentCheckout) ·
+[Stock WPF XAML](samples/EquipmentCheckout/Views/StockEditor.xaml) ·
+[Typed XAML 1.0](samples/EquipmentCheckout/Views/CompiledEditor.xaml)
+
+[See validation, placeholders and empty states in one view](samples/EquipmentCheckout/Verification/CompiledValidationProbe.xaml).
+
+## For coding agents
+
+Start with the [syntax index](docs/README.md) or give your assistant the
+[plain-text guide](https://rosapanter98.github.io/typed-xaml-wpf/llms.txt).
+For an existing app, try this prompt.
+
+> Read the Typed XAML syntax index. Convert the search box and results list
+> in this view. Check the actual view-model types, keep the existing update
+> timing and validation, and build the WPF project. Show me the XAML diff.
 
 ## Optional migration and editor tools
 
@@ -180,7 +239,7 @@ projects can [stay on 0.7.0](docs/SourceGen.md#visual-basic-projects).
 
 Upgrading from `0.1.0`? Rename `WpfXsg*` properties, `urn:wxsg`, and `WXSG*`
 suppressions (`TX0302` / `TX0229` flag any remaining legacy settings). See the
-[compatibility guide](docs/NativeDevelopment.md#development-build-compatibility-and-settings)
+[compatibility guide](docs/NativeDevelopment.md#tested-compatibility)
 for SDK and IDE coverage.
 
 Starting with 1.0, the [compatibility contract](docs/WpfCompatibility.md#what-stays-compatible-in-1x)
@@ -191,7 +250,18 @@ See [upgrading project settings](docs/Migration.md#upgrading-project-settings)
 for the 1.0 setting names.
 [Changelog](CHANGELOG.md) · [Roadmap](docs/Roadmap.md)
 
+[Contributor guide](docs/NativeDevelopment.md) ·
+[Inspect generated bindings](docs/NativePublication.md#read-a-generated-binding) ·
+[Compare WPF binding libraries](docs/BindingComparison.md)
+
 ## Performance measurements
+
+Build-time checks add work. In a 500-view project, a one-view edit took
+7.43 s with Typed XAML and 4.93 s with stock WPF. An unchanged build took
+0.89 s and 0.66 s respectively.
+
+<details>
+<summary>Build and DataGrid measurements, methodology and reproduction steps</summary>
 
 Since 0.6.0, editing one view can
 [reuse the prepared XAML and binding code for unchanged views](docs/NativePublication.md#reuse-after-editing-a-view).
@@ -239,6 +309,8 @@ at the final scroll position.
 Scrolling includes layout, virtualization and binding work. The update
 test checks the last visible cell after the model changes.
 [Reproduce the single-project and DataGrid benchmarks](docs/NativeDevelopment.md#benchmark-wpf-builds).
+
+</details>
 
 Based on [LeXtudio WXSG](https://github.com/lextudio/wxsg) and the
 [shared XAML compiler](https://github.com/rosapanter98/XamlToCSharpGenerator/tree/typed-xaml-support).

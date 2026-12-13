@@ -13,12 +13,14 @@ const source = resolve(sourceArgument)
 const output = resolve(outputArgument)
 const repository = 'https://github.com/rosapanter98/typed-xaml-wpf'
 const blob = repository + '/blob/main/'
-const site = 'https://pages.invalid/typed-xaml-wpf/'
+const site = 'https://rosapanter98.github.io/typed-xaml-wpf/'
 const gallery = ['index.html', 'gallery.css', 'gallery.js', 'compile-error.png', 'guide.css']
 const guides = [
   { source: 'README.md', file: 'getting-started.html', label: 'NuGet quickstart',
     description: 'Install the stable TypedXaml.Wpf package and check your first WPF binding at build time.',
     section: 'Quickstart' },
+  { source: 'docs/README.md', file: 'syntax.html', label: 'Syntax index',
+    description: 'Find Typed XAML for WPF examples by task, from editing and validation to templates and commands.' },
   { source: 'docs/NativeDevelopment.md', file: 'setup.html', label: 'Local package setup',
     description: 'Install a locally built Typed XAML package and enable typed bindings for one WPF view.',
     section: 'Try a locally built package' },
@@ -166,7 +168,7 @@ const galleryRoot = join(source, 'docs/site')
 const html = new Map(pages)
 html.set('index.html', readFileSync(join(galleryRoot, 'index.html'), 'utf8'))
 const inspected = new Map([...html].map(([name, body]) => [name, inspectHtml(body, name)]))
-const assets = new Set([...gallery, ...pages.keys()])
+const assets = new Set([...gallery, ...pages.keys(), 'llms.txt', 'sitemap.xml'])
 const sitePath = new URL(site).pathname
 for (const [name, { links }] of inspected) {
   for (const link of links) {
@@ -185,4 +187,18 @@ mkdirSync(dirname(output), { recursive: true })
 mkdirSync(output)
 for (const asset of gallery) copyFileSync(join(galleryRoot, asset), join(output, asset))
 for (const [name, body] of pages) writeFileSync(join(output, name), body)
+
+// Keep the machine-readable entry points in sync with the published guides.
+const urls = [...html.keys()].map(file => site + (file === 'index.html' ? '' : file))
+writeFileSync(join(output, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${urls.map(url => `  <url><loc>${escape(url)}</loc></url>`).join('\n')}
+</urlset>
+`)
+
+const raw = 'https://raw.githubusercontent.com/rosapanter98/typed-xaml-wpf/main/'
+const index = readFileSync(join(source, 'docs/README.md'), 'utf8')
+const absoluteIndex = index.replace(/\]\(([^)]+)\)/g, (_, link) =>
+  `](${new URL(link, raw + 'docs/README.md')})`)
+writeFileSync(join(output, 'llms.txt'), absoluteIndex)
 console.log(`Built and checked ${html.size} pages in ${output}`)

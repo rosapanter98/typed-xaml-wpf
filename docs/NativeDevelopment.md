@@ -922,9 +922,6 @@ diagnostic, and a successful build after correcting the typo. It loads the
 stock and typed views offscreen and compares layout, expression updates,
 DataGrid cells, resource identity, and visibility.
 
-The `0.2.0-alpha.82` run used SDK 8.0.428, covered 14 copied snippets, and
-passed six runtime checks with zero added tooling assemblies.
-
 ~~~powershell
 ./eng/Test-ExamplesGallery.ps1 -VerificationRoot $verified -OutputRoot $galleryCheck
 ~~~
@@ -938,7 +935,10 @@ node docs/site/build.mjs . artifacts/docs-site
 ```
 
 Open the generated `artifacts/docs-site/index.html`. The build renders the
-existing Markdown and checks every local page link and section reference.
+existing Markdown and checks local page links and section references.
+Edit [the syntax index](README.md) once to update both `syntax.html` and
+`llms.txt`. The latter uses absolute links to the source files on GitHub.
+The build also lists all guide pages and the gallery in `sitemap.xml`.
 
 In **Settings → Pages**, set **Source** to **GitHub Actions**. After Pages is
 enabled, changes to the documentation on `main` deploy automatically. You can

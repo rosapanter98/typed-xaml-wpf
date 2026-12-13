@@ -94,6 +94,13 @@ main { padding-block: .25rem 4rem; }
 .example h2 { margin: 0; font-size: clamp(1.55rem, 3vw, 2.13rem); line-height: 1.2; letter-spacing: -.025em; }
 .example > p { margin: .55rem 0 1.3rem; color: var(--muted); max-inline-size: 73ch; }
 
+.tutorials {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: .65rem 2rem;
+  padding-inline-start: 1.2rem;
+}
+
 .comparison {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

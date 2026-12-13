@@ -15,6 +15,20 @@ const repository = 'https://github.com/rosapanter98/typed-xaml-wpf'
 const blob = repository + '/blob/main/'
 const site = 'https://rosapanter98.github.io/typed-xaml-wpf/'
 const gallery = ['index.html', 'gallery.css', 'gallery.js', 'compile-error.png', 'guide.css']
+const tutorials = [
+  { source: 'docs/StronglyTypedBindings.md', file: 'strongly-typed-bindings-wpf.html', label: 'Strongly typed bindings in WPF',
+    description: 'Catch a misspelled WPF binding path with TX0215 and fix it before launching the window.' },
+  { source: 'docs/DataType.md', file: 'x-datatype-wpf.html', label: 'Using x:DataType in WPF',
+    description: 'Choose between tx:Scope.DataType, x:DataType and DataContext when declaring the type of a WPF view.' },
+  { source: 'docs/CompiledBindings.md', file: 'wpf-compiled-bindings.html', label: 'Compiled vs. ordinary bindings',
+    description: 'Compare WPF Binding and tx:Bind in a two-way text editor, including change notifications and update timing.' },
+  { source: 'docs/InlineConverters.md', file: 'wpf-inline-converters.html', label: 'Inline expressions and converters',
+    description: 'Replace a WPF converter resource with a typed expression and decide when to keep IValueConverter.' },
+  { source: 'docs/SimplerXaml.md', file: 'simplify-wpf-xaml.html', label: 'Simpler WPF layouts',
+    description: 'Shorten a WPF Grid with compact rows, columns and cell spans while keeping standard WPF controls.' },
+  { source: 'docs/AvaloniaStyle.md', file: 'avalonia-style-wpf.html', label: 'Avalonia-style features in WPF',
+    description: 'Add spacing, placeholder text and focus selection to stock WPF controls with Typed XAML.' },
+]
 const guides = [
   { source: 'docs/Quickstart.md', file: 'getting-started.html', label: 'NuGet quickstart',
     description: 'Install the stable TypedXaml.Wpf package and check your first WPF binding at build time.' },
@@ -42,7 +56,7 @@ const guides = [
 // The checked-in guides use native details/summary for collapsible examples.
 const markdown = new MarkdownIt({ html: true })
 const escape = markdown.utils.escapeHtml
-const rendered = guides.map(guide => {
+const rendered = [...guides, ...tutorials].map(guide => {
   let tokens = markdown.parse(readFileSync(join(source, guide.source), 'utf8'), {})
   if (guide.section) {
     const start = tokens.findIndex((token, i) => token.tag === 'h2' && token.nesting === 1 &&
@@ -117,6 +131,7 @@ function document(page) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escape(page.title.label)} | Typed XAML for WPF</title>
   <meta name="description" content="${escape(page.description)}">
+  <link rel="canonical" href="${site}${page.file}">
   <link rel="stylesheet" href="gallery.css">
   <link rel="stylesheet" href="guide.css">
 </head>
@@ -128,6 +143,7 @@ function document(page) {
         <a class="brand" href="index.html">Typed XAML for WPF</a>
         <div class="top-links">
           <a href="index.html">Examples gallery</a>
+          <a href="index.html#guides">How-to guides</a>
           <a href="${repository}">GitHub</a>
         </div>
       </nav>
@@ -186,7 +202,9 @@ for (const [name, { links }] of inspected) {
 
 mkdirSync(dirname(output), { recursive: true })
 mkdirSync(output)
-for (const asset of gallery) copyFileSync(join(galleryRoot, asset), join(output, asset))
+// Search Console checks this file at the site root after each deployment.
+const verification = 'google8f04938b5b676ab7.html'
+for (const asset of [...gallery, verification]) copyFileSync(join(galleryRoot, asset), join(output, asset))
 for (const [name, body] of pages) writeFileSync(join(output, name), body)
 
 // Keep the machine-readable entry points in sync with the published guides.

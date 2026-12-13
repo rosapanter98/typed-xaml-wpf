@@ -16,7 +16,7 @@ if ($run.StartsWith($verifiedRoot + [IO.Path]::DirectorySeparatorChar, [StringCo
     throw 'Use an OutputRoot outside VerificationRoot.'
 }
 $verified = Get-Content -LiteralPath (Join-Path $verifiedRoot 'result.json') -Raw | ConvertFrom-Json
-$baseline = '0.9.0'
+$baseline = '1.0.0'
 $candidate = [string]$verified.PackageVersion
 $archive = [string]$verified.PackagePath
 if ($verified.Passed -ne $true -or $verified.PackageId -cne 'TypedXaml.Wpf' -or

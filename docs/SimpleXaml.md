@@ -31,6 +31,9 @@ on the view for automatic discovery. If the only signal is a bare
 </ItemGroup>
 ```
 
+Starting in 1.1, you can [opt in to `Spacing="8"` and six
+other properties without a prefix](NativeDevelopment.md#control-properties-without-the-tx-prefix).
+
 ## Check the same binding at build time
 
 Keep the same view model and change the binding markup.
@@ -1431,6 +1434,80 @@ too. WPF resolves ICC profiles for `ContextColor` values at runtime.
 Runtime traces identify the authored XAML attribute when a generated CLR
 getter or expression evaluator fails. Stock WPF paths use WPF's own binding
 diagnostics. [Runtime binding traces](Diagnostics.md#runtime-binding-traces)
+
+### Write a compact style or control template
+
+In 1.1 or later, declare `xmlns:tx="urn:typed-xaml"` and put
+these entries in a WPF resource dictionary. No project switch is needed.
+A style without a key applies to its target type. Ordinary WPF setters,
+including setters with object values, can follow the attribute setters.
+
+~~~xml
+<tx:Style TargetType="Button" Background="SteelBlue" Foreground="White" Padding="12,6">
+    <tx:When IsMouseOver="True" Background="RoyalBlue" />
+    <tx:When IsPressed="True" Background="DarkBlue" />
+    <tx:When IsEnabled="False" Opacity="0.5" />
+</tx:Style>
+~~~
+
+**Designer preview** depends on the source XAML. The compiler expands these
+elements at build time. Visual Studio 2026 can complete their names and
+properties, but its Designer can show a blank view. Use ordinary WPF
+`Style`, `Setter`, `Trigger` and `ControlTemplate` markup if you rely on the preview.
+
+With [`TypedXamlImplicitProperties` enabled](NativeDevelopment.md#control-properties-without-the-tx-prefix),
+the same dictionary can omit the prefix on `Style`, `When`, `Template` and `Set`.
+For example, this style needs no Typed XAML namespace declaration.
+
+~~~xml
+<Style TargetType="Button" Background="SteelBlue" Foreground="White" Padding="12,6">
+    <When IsMouseOver="True" Background="RoyalBlue" />
+    <When IsPressed="True" Background="DarkBlue" />
+    <When IsEnabled="False" Opacity="0.5" />
+</Style>
+~~~
+
+In the WPF presentation namespace, a setter attribute such as `Padding` or a
+direct `When` child selects compact syntax. A style with just `TargetType`,
+`BasedOn`, ordinary setters and `Style.Triggers` keeps its stock WPF behavior.
+`When` goes directly inside a compact style or template. `Set` goes inside a
+template's `When`. You can mix the prefixed and bare forms. Markup extensions
+such as `{tx:Resource RowTemplate}` still require their prefix.
+
+Each `tx:When` tests one Boolean dependency property on the target control.
+Use `True` or `False`. The other attributes set non-Boolean properties.
+Attribute order has no effect. Child triggers keep their order, so when
+two active triggers set the same property the later one wins. Use a WPF
+`Trigger` for a non-Boolean condition or a Boolean setter on the control.
+Use [a typed data trigger](#apply-setters-with-a-typed-trigger) for view-model conditions.
+
+Use `tx:Set` to change several properties on one named child. Its
+`TargetName` must resolve inside this template. Each row gets its own
+`RowChrome`. WPF still applies local values, bindings and resources.
+
+~~~xml
+<tx:Template x:Key="RowTemplate" TargetType="ListBoxItem">
+    <Border x:Name="RowChrome" Background="White" BorderBrush="Gray"
+            BorderThickness="1" Padding="{TemplateBinding Padding}">
+        <ContentPresenter />
+    </Border>
+    <tx:When IsSelected="True">
+        <tx:Set TargetName="RowChrome" Background="LightBlue" BorderBrush="SteelBlue" />
+    </tx:When>
+    <tx:When IsEnabled="False">
+        <tx:Set TargetName="RowChrome" Background="Silver" />
+    </tx:When>
+</tx:Template>
+<tx:Style TargetType="ListBoxItem" Template="{tx:Resource RowTemplate}" Padding="8" />
+~~~
+
+These compile to WPF `Style`, `ControlTemplate`, `Trigger` and `Setter` elements.
+Use explicit WPF markup for multi-triggers, actions and attached property setters.
+The development Visual Studio extension offers **List Members** on the compact
+attributes and target names. The stock designer may flag the new elements.
+Compare the same Checkout theme in [ordinary WPF](../samples/EquipmentCheckout/Verification/StockCompactTheme.xaml),
+[compact XAML](../samples/EquipmentCheckout/Verification/CompiledCompactTheme.xaml)
+and [prefix-free XAML](../samples/EquipmentCheckout/Verification/ImplicitCompactTheme.xaml).
 
 ### Apply setters with a typed trigger
 

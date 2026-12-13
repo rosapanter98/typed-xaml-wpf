@@ -1,11 +1,14 @@
 # Typed XAML for WPF syntax index
 
-> Use this guide with the C# Native compiler in TypedXaml.Wpf 1.0.
+> Use this guide with the C# Native compiler in TypedXaml.Wpf 1.1.
 > Follow a task link for a complete example, restrictions and WPF behavior.
+
+Version 1.1 adds [prefix-free control properties](NativeDevelopment.md#control-properties-without-the-tx-prefix)
+and [compact styles and templates](SimpleXaml.md#write-a-compact-style-or-control-template).
 
 ## Start a view
 
-1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf --version 1.0.0`.
+1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf --version 1.1.0`.
 2. Keep the normal WPF and `x:` declarations. Add `xmlns:tx="urn:typed-xaml"`,
    `xmlns:vm="clr-namespace:CheckoutDemo"` and `tx:Scope.DataType="vm:CheckoutViewModel"`
    to the root. Substitute your actual namespace and type.

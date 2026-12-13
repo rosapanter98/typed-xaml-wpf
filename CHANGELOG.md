@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.0]
+
+- [Drop the prefix on seven control properties](docs/NativeDevelopment.md#control-properties-without-the-tx-prefix)
+  with `TypedXamlImplicitProperties`. The setting defaults to off.
+- [Write compact WPF styles and control templates](docs/SimpleXaml.md#write-a-compact-style-or-control-template)
+  with `tx:Style`, `tx:Template`, `tx:When` and `tx:Set`. The same project setting lets you omit `tx:` on all four.
+- Use List Members in the Visual Studio extension to discover properties,
+  Boolean conditions and named template targets. For Visual Studio Designer previews, keep standard WPF style and template markup.
+
 ## [1.0.0]
 
 Typed XAML 1.0 supports C# WPF projects using the Native compiler. The
@@ -454,6 +463,8 @@ covers both the Visual Studio syntax and the shorthand. See the
 - First preview of `TypedXaml.Wpf` with Native compiled bindings, inline C#
   expressions, visibility helpers, and the SourceGen backend.
 
+[1.1.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.1.0
+[1.0.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.0.0
 [0.9.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.9.0
 [0.8.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.8.0
 [0.7.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v0.7.0

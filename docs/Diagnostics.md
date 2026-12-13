@@ -143,6 +143,13 @@ literal or a typed Boolean value. Use distinct, direct row properties for
 [`tx:DataGrid.Columns`](SimpleXaml.md#infer-a-row-type-from-itemssource).
 Remove explicit columns or keep the explicit markup and omit the shorthand.
 
+Use exactly one Boolean dependency property per
+[`tx:When`](SimpleXaml.md#write-a-compact-style-or-control-template).
+For example, `<tx:When IsEnabled="False" Opacity="0.5" />` is valid.
+Two Boolean attributes make the condition ambiguous. Use a WPF `Trigger`
+with explicit setters in that case. For `tx:Set`, check that the named
+child belongs to this template and supports each property you set.
+
 ### TX0219
 
 The first member of a simple `ElementName` or `RelativeSource Self` path

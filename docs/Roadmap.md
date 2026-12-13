@@ -1,63 +1,20 @@
 # Typed XAML for WPF roadmap
 
-[1.0.0 is released](https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.0.0).
-Use the [syntax index](README.md) for what works today and the
-[changelog](../CHANGELOG.md) for shipped changes.
+## Typed XAML 1.1
 
-## 1.1 candidates
+The [syntax index](README.md) covers current features. See the
+[changelog](../CHANGELOG.md) for earlier releases.
 
-These are proposals. The spellings and release scope are still open.
-
-### Shorter styles and templates
-
-Start with the button and list row in the
-[Checkout theme](../samples/EquipmentCheckout/Views/Theme.xaml).
-Build on [typed triggers](SimpleXaml.md#apply-setters-with-a-typed-trigger),
-[template selection](SimpleXaml.md#show-a-different-template-for-each-state)
-and [template bindings](SimpleXaml.md#bind-to-a-typed-template-owner). Express
-a simple state in one line and let a state update several properties on a
-named template child.
-
-~~~xml
-<tx:Style TargetType="Button" Background="SteelBlue" Foreground="White" Padding="12,6">
-    <tx:When IsMouseOver="True" Background="RoyalBlue" />
-    <tx:When IsPressed="True" Background="DarkBlue" />
-    <tx:When IsEnabled="False" Opacity="0.5" />
-</tx:Style>
-~~~
-
-- Prototype `tx:Style` and `tx:When` with Visual Studio 2026 completion.
-  Try explicit setters if arbitrary property names cannot be checked in the editor.
-- For `tx:Template`, try a `tx:Set` targeting `RowChrome` that changes both
-  background and border on selection. Validate names in the template's own
-  namescope and report errors at the authored XAML.
-- Expand to WPF styles, setters and triggers. Compare hover, focus, pressed,
-  disabled and selected states in combination. Preserve resource lookup,
-  setter precedence, keyboard focus and access keys.
-
-### Control properties without the tx prefix
-
-[Shared namespaces](SimpleXaml.md#share-namespace-declarations) already let a
-view omit `xmlns:tx`. The next step is to let a stock WPF `StackPanel` use
-`Spacing` in place of [the existing `tx:Spacing` shorthand](SimpleXaml.md#add-spacing-between-stackpanel-children).
-
-~~~xml
-<StackPanel Spacing="8">
-    <Label Content="_Search" For="SearchBox" />
-    <TextBox x:Name="SearchBox" Placeholder="Search equipment"
-             SelectAllOnFocus="True" Text="{tx:Bind Query, Debounce=250}" />
-</StackPanel>
-~~~
-
-- Try a project opt-in named `TypedXamlImplicitProperties`. Discover pages
-  where `Spacing` is the only signal. Leave other projects unchanged.
-- Resolve the control type first. Give WPF and third-party properties precedence,
-  reuse the current rewrite and flag duplicate spellings at the attribute.
-  Keep `tx:DataGrid.Columns` explicit because WPF already owns `Columns`.
-- Compare the [checkout window](CheckoutView.md) with and without prefixes.
-  Check completion, diagnostics and designer preview in Visual Studio 2026.
-  If the prototype works, extend it to `RowSpacing`, `ColumnSpacing`, `Cell`
-  on direct Grid children, and the label and text box properties above.
+- [Enable seven prefix-free control properties](NativeDevelopment.md#control-properties-without-the-tx-prefix)
+  or try them in the [Checkout editor](../samples/EquipmentCheckout/Verification/ImplicitPropertiesProbe.xaml).
+- [Write compact styles and templates](SimpleXaml.md#write-a-compact-style-or-control-template).
+  Compare [prefix-free](../samples/EquipmentCheckout/Verification/ImplicitCompactTheme.xaml),
+  [prefixed](../samples/EquipmentCheckout/Verification/CompiledCompactTheme.xaml)
+  and [stock WPF](../samples/EquipmentCheckout/Verification/StockCompactTheme.xaml)
+  versions of the same Checkout theme.
+- Visual Studio 2026 completion covers setter names, conditions and named
+  template targets. Designer preview for compact syntax remains open.
+  Use standard WPF styles and templates when a live preview is essential.
 
 ## Control backlog
 

@@ -15,13 +15,17 @@ its temporary build and report files.
 <a id="check-sourcegen-dependencies-before-switching-to-native"></a>
 <a id="switch-one-project-to-native"></a>
 
-The 1.0 CLI works with stock WPF bindings and Native projects. For commands
+The 1.x CLI works with stock WPF bindings and Native projects. For commands
 specific to the retired SourceGen backend, see the
 [0.9.0 CLI reference](https://github.com/rosapanter98/typed-xaml-wpf/blob/v0.9.0/docs/Migration.md).
 
 ## Upgrading project settings
 
-For 1.0, remove `TypedXamlBackend` and
+Upgrading from 1.0 to 1.1 requires no project changes. To write `Spacing="8"`
+or `<Style TargetType="Button" Padding="8" />` without a prefix, enable
+[`TypedXamlImplicitProperties`](NativeDevelopment.md#control-properties-without-the-tx-prefix).
+
+When upgrading from 0.x, remove `TypedXamlBackend` and
 `TypedXamlTargetLanguage` from C# projects. An existing
 `TypedXamlBackend=Native` still works. Selecting SourceGen reports
 [TX0317](Diagnostics.md#tx0317). Projects still using it can stay on 0.9.0.
@@ -94,7 +98,7 @@ the tool can convert in place.
 ## Preview XAML references before renaming a ViewModel property
 
 Run the preview in the Native project that declares the property while the old
-name still builds. Use matching 1.0.0 versions of the package and CLI to
+name still builds. Use matching 1.1.0 versions of the package and CLI to
 find both direct properties and references in nested paths and expressions.
 
 ~~~powershell
@@ -133,8 +137,8 @@ runtime lookups can still use a resource listed here.
 
 ## Install the CLI and Visual Studio extension
 
-Install the CLI for TypedXaml.Wpf 1.0.0 from NuGet.org with
-`dotnet tool install --global TypedXaml.Wpf.Tool --version 1.0.0`.
+Install the CLI for TypedXaml.Wpf 1.1.0 from NuGet.org with
+`dotnet tool install --global TypedXaml.Wpf.Tool --version 1.1.0`.
 
 For Visual Studio 2026, download and open
 `TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
@@ -281,7 +285,7 @@ and preserve the binding mode.
 
 ### Navigate between XAML and C#
 
-With the 1.0.0 VSIX, open Quick Actions (`Ctrl+.`) on a property to navigate
+With the 1.1.0 VSIX, open Quick Actions (`Ctrl+.`) on a property to navigate
 between XAML and C#.
 
 - In `{tx:Bind Owner.Name}` or `{= Owner.Name + ' ready'}`, choose **Go to
@@ -315,7 +319,7 @@ Use `Ctrl+.` for a diagnostic repair.
 
 ### Typed XAML editor tools
 
-The 1.0.0 VSIX also offers property names inside `tx:Expression`,
+The 1.1.0 VSIX also offers property names inside `tx:Expression`,
 `tx:Format`, `tx:Visible` and `tx:Not`. In this example, put the caret after
 `Owner.` and press `Ctrl+Space` to see the owner's properties.
 

@@ -145,7 +145,7 @@ Pre-release Native builds passed the following checks on Windows x64.
 | App target | What ran |
 | --- | --- |
 | .NET 10 and 11 | The NuGet quickstart and the repository's MVVM Toolkit example built from fresh WPF templates. Both ran again after correcting a deliberate binding typo without a clean build. |
-| .NET 10 | The [in-place upgrade test](../eng/Test-NativeUpgrade.ps1) ran the same 12 WPF checks with 0.9.0 from NuGet.org and the local build, keeping `bin` and `obj`. |
+| .NET 10 | The [in-place upgrade test](../eng/Test-NativeUpgrade.ps1) ran the same 12 WPF checks with 1.0.0 from NuGet.org and the 1.1 build, keeping `bin` and `obj`. |
 | .NET Framework 4.8.1 | Visual Studio 2026 desktop MSBuild resolved the packaged .NET Framework editor schema. The SDK-style WPF app ran a two-way binding and guarded async command without shipping the editor assembly. |
 
 [The quickstart check](../eng/Test-NativeQuickstart.ps1) reads the example from
@@ -187,6 +187,59 @@ Windows ARM64 package-only job. The job verifies the archive hash, uses an
 ARM64 .NET 10 host for Native preparation, and runs a detached ARM64
 WPF app with zero additional runtime DLLs.
 [GitHub-hosted Windows ARM64 runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+
+### Control properties without the tx prefix
+
+With TypedXaml.Wpf 1.1 or later, enable the shorthand in your WPF project file.
+It defaults to off.
+
+~~~xml
+<PropertyGroup>
+  <TypedXamlImplicitProperties>true</TypedXamlImplicitProperties>
+</PropertyGroup>
+~~~
+
+In a class-backed view, the following works without a local `xmlns:tx`
+declaration. The compiler discovers the page even if `Spacing` is its only
+Typed XAML property.
+
+~~~xml
+<StackPanel Spacing="8">
+    <Label Content="_Search" For="SearchBox" />
+    <TextBox x:Name="SearchBox" Placeholder="Search equipment"
+             SelectAllOnFocus="True" />
+</StackPanel>
+~~~
+
+| Where | Properties |
+| --- | --- |
+| WPF `StackPanel` | `Spacing` |
+| WPF `Grid` | `RowSpacing`, `ColumnSpacing` |
+| Direct child of a WPF `Grid`, including inside `Grid.Children` | `Cell`, for example `Cell="1,0"` |
+| WPF `Label` | `For` names a control in the same view and namescope |
+| WPF `TextBox` | `Placeholder`, `SelectAllOnFocus` |
+
+The same switch enables [compact styles and templates](SimpleXaml.md#write-a-compact-style-or-control-template)
+without a prefix on `Style`, `When`, `Template` and `Set`. A dictionary with just
+`<Style TargetType="Button" Padding="8" />` is discovered automatically.
+
+Existing WPF and custom properties take precedence. Keep `tx:DataGrid.Columns`
+explicit because WPF already owns `Columns`. The [prefixed forms](SimpleXaml.md#native-xaml-syntax)
+still work. Use one spelling per property on an element. Markup extensions
+such as `{tx:Bind Query}` still use their prefix.
+
+With the 1.1 Visual Studio extension, invoke **List Members** after
+typing part of a property name, or inside `For=""` for named controls.
+The stock XAML editor may flag bare names. Use the attached form such as
+`tx:StackPanel.Spacing` for designer compatibility.
+
+The Visual Studio 2026 Designer (18.12) loaded a test view with a bare
+`Style` and `Template` but left the control at its default padding and showed
+a blank preview. In the same view, ordinary WPF setters and triggers applied
+the expected padding and named border background, and the preview reflected
+design model updates. Use standard WPF styles and templates for preview.
+The [Checkout theme tests](../samples/EquipmentCheckout/README.md) cover the
+compiled behavior separately.
 
 ### Optional compiler process reuse
 
@@ -535,8 +588,9 @@ probe supplies a fixed trigger, then records the Visual Studio broker and
 popup results separately because the private desktop can cancel a session.
 
 The same switch checks that Tab commits suggestions in `tx:Bind`, `tx:Call`
-(method and argument), `tx:Label.For` and `tx:DataGrid.Columns`. It verifies
-that a missing `xmlns:tx` declaration and the selected member undo together.
+(method and argument), `tx:Label.For` and `tx:DataGrid.Columns`. The 1.1
+fixture also checks `Spacing`, style setters and named template targets
+with and without the `tx:` prefix. It verifies that a missing `xmlns:tx` declaration and the selected member undo together.
 It checks the typed identifier color tag and verifies that ordinary WPF
 bindings have no Typed XAML color tags. The hosted IDE workflow runs both
 completion checks.

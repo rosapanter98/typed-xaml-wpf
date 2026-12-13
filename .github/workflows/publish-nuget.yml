@@ -182,7 +182,7 @@ jobs:
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-vb-$env:GITHUB_RUN_ATTEMPT"
           & ./eng/Test-VisualBasicRetirement.ps1 -VerificationRoot $verified -OutputRoot $output
 
-      - name: Upgrade a WPF app from NuGet 0.9.0 without a clean build
+      - name: Upgrade a WPF app from the previous stable package without a clean build
         shell: pwsh
         run: |
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"

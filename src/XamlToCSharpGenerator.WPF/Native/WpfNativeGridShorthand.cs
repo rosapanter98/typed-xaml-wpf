@@ -27,8 +27,14 @@ internal sealed class WpfNativeGridShorthand
     private readonly INamedTypeSymbol? gridType;
 
     internal WpfNativeGridShorthand(XElement root, ImmutableHashSet<string> ignoredNamespaces, BindingContext context,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, WpfNativeImplicitProperties? aliases)
     {
+        string? PropertyOf(XAttribute attribute)
+        {
+            var name = aliases?.NameOf(attribute) ?? attribute.Name;
+            return GetProperty(name.NamespaceName, name.LocalName);
+        }
+
         this.context = context;
         this.ignoredNamespaces = ignoredNamespaces;
         WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "Grid", context.Compilation, out gridType);
@@ -40,7 +46,7 @@ internal sealed class WpfNativeGridShorthand
 
             foreach (var attribute in element.Attributes())
             {
-                var property = GetProperty(attribute.Name.NamespaceName, attribute.Name.LocalName);
+                var property = PropertyOf(attribute);
                 if (property is null || WpfNativeTypeScopeEnricher.IsInIgnoredElement(attribute, ignoredNamespaces)) continue;
                 cancellationToken.ThrowIfCancellationRequested();
                 if (property != "Cell" && !IsGrid(element))
@@ -50,7 +56,7 @@ internal sealed class WpfNativeGridShorthand
                     continue;
                 }
                 if (element.Attributes().TakeWhile(other => other != attribute)
-                    .Any(other => GetProperty(other.Name.NamespaceName, other.Name.LocalName) == property))
+                    .Any(other => PropertyOf(other) == property))
                 {
                     Report(attribute, "Specify Grid." + property + " only once.");
                     continue;
@@ -214,7 +220,7 @@ internal sealed class WpfNativeGridShorthand
     {
         var element = attribute.Parent!;
         var parent = element.Parent;
-        var name = "tx:" + attribute.Name.LocalName;
+        var name = attribute.Name.Namespace == XNamespace.None ? attribute.Name.LocalName : "tx:" + attribute.Name.LocalName;
         if (element.Name.LocalName.Contains(".") || element.Name.NamespaceName is WpfXmlNamespaces.Xaml or
             "http://schemas.microsoft.com/winfx/2009/xaml" ||
             !(IsGrid(parent) || parent is not null && IsGridProperty(parent.Name, "Children") && IsGrid(parent.Parent)))

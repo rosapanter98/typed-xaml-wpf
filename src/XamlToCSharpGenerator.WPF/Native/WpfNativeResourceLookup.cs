@@ -30,6 +30,7 @@ internal sealed partial class WpfNativeResourceLookup
     private bool? applicationResourcesCanChange;
     private WpfNativeResourceLookup? authoredDocumentOnly;
     internal Action<DiagnosticInfo, XamlPropertyAssignment, string>? RecordLiteralKey { get; init; }
+    internal WpfNativeCompactStyles? CompactStyles { get; init; }
     internal Func<XamlPropertyAssignment, bool>? RequiresNonNullValue { get; init; }
 
     internal WpfNativeResourceLookup(BindingContext context)
@@ -92,6 +93,18 @@ internal sealed partial class WpfNativeResourceLookup
         var setterValueType = isSetterValue
             ? GetSetterValueType(node, nodeType, assignment, valueContext, setterScope, out owningStyle, out templateSetter)
             : null;
+        if (!isSetterValue && CompactStyles?.SetterReceiver(node, assignment, valueContext) is { } receiver &&
+            WpfNativeStyleScope.FindDependencyProperty(receiver, assignment.PropertyName, valueContext) is { } identifier)
+        {
+            isSetterValue = true;
+            setterValueType = TypeMemberFinder.FindProperty(identifier.ContainingType, assignment.PropertyName)?.Type;
+            if (WpfNativeStyleScope.Create(node, nodeType, valueContext, null) is { } scope)
+            {
+                owningStyle = node;
+                if (identifier.Name == "TemplateProperty" && IsWpfType(identifier.ContainingType, "Control", "System.Windows.Controls"))
+                    templateSetter = new TemplateSetterTarget(receiver, scope, node.ChildObjects);
+            }
+        }
         var kind = isSetterValue ? TargetKind.Property : GetTargetKind(node, nodeType, assignment, valueContext);
         var result = FindResource(node, key, requestingDocument, assignment, kind, owningStyle);
         if (result.State == LookupState.Missing)
@@ -271,7 +284,8 @@ internal sealed partial class WpfNativeResourceLookup
 
     private bool HasLaterTemplateSetter(XamlObjectNode node, TemplateSetterTarget target)
     {
-        bool afterCurrent = false;
+        // A compact Template attribute precedes all explicit child setters.
+        var afterCurrent = node.XmlTypeName == "Style";
         foreach (var setter in target.Setters)
         {
             if (!afterCurrent)
@@ -279,6 +293,7 @@ internal sealed partial class WpfNativeResourceLookup
                 afterCurrent = ReferenceEquals(setter, node);
                 continue;
             }
+            if (setter.XmlNamespace == WpfXmlNamespaces.TypedXaml && setter.XmlTypeName == "When") continue;
             var type = ResolveType(setter);
             if (IsWpfType(type, "EventSetter")) continue;
             if (!IsWpfType(type, "Setter") || setter.Condition is not null || setter.FactoryMethod is not null ||
@@ -349,7 +364,7 @@ internal sealed partial class WpfNativeResourceLookup
             }
         }
 
-        var entry = result.Entry!;
+        var entry = WpfNativeCompactStyles.NormalizeOwner(result.Entry!, CompactStyles?.ImplicitProperties == true);
         var entryContext = context.WithXmlNamespaces(entry.XmlNamespaces);
         var required = result.AssemblyName is null
             ? WpfNativeMarkupRewriter.ResolveTargetType(entry, sourceType, entryContext, sourceNamespace, sourceName)
@@ -1124,6 +1139,7 @@ internal sealed partial class WpfNativeResourceLookup
 
     private INamedTypeSymbol? ResolveType(XamlObjectNode node, string? assemblyName = null)
     {
+        node = WpfNativeCompactStyles.NormalizeOwner(node, CompactStyles?.ImplicitProperties == true);
         var namespaces = node.XmlNamespaces;
         if (assemblyName is not null && namespaces is not null)
             namespaces = namespaces.ToImmutableDictionary(pair => pair.Key, pair => Qualify(pair.Value), namespaces.KeyComparer);

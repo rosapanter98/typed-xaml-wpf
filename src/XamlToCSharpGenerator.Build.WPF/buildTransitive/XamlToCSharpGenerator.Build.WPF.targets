@@ -12,6 +12,9 @@
     <!-- Explicit item metadata can override the default selection. -->
     <TypedXamlDefaultCompile Condition="'$(TypedXamlDefaultCompile)' == ''">auto</TypedXamlDefaultCompile>
 
+    <!-- Bare control properties are opt-in. Keep existing WPF pages unchanged by default. -->
+    <TypedXamlImplicitProperties Condition="'$(TypedXamlImplicitProperties)' == ''">false</TypedXamlImplicitProperties>
+
     <!-- Compile-time checks for ordinary typed Binding paths; native execution is retained. -->
     <TypedXamlValidateBindings Condition="'$(TypedXamlValidateBindings)' == ''">false</TypedXamlValidateBindings>
     <TypedXamlValidateResourceKeys Condition="'$(TypedXamlValidateResourceKeys)' == ''">false</TypedXamlValidateResourceKeys>
@@ -118,6 +121,7 @@
     <CompilerVisibleProperty Include="_TypedXamlCompilerXmlnsPrefixes" />
     <CompilerVisibleProperty Include="TypedXamlTargetLanguage" />
     <CompilerVisibleProperty Include="TypedXamlValidateBindings" />
+    <CompilerVisibleProperty Include="TypedXamlImplicitProperties" />
   </ItemGroup>
 
   <!--

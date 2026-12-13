@@ -44,6 +44,7 @@ public sealed class WpfNativeBindingCompiler
     /// <remarks>Unrelated pre-markup C# errors, such as a missing InitializeComponent, do not invalidate semantic preparation.</remarks>
     private readonly bool useBatchedValidation;
     private readonly bool preferStockBindings;
+    private readonly bool implicitProperties;
     private readonly string? sharedSupportOwner;
 
     public WpfNativeBindingCompiler() : this(useBatchedValidation: true) { }
@@ -53,6 +54,9 @@ public sealed class WpfNativeBindingCompiler
     private readonly ImmutableHashSet<string> resourceConstants = ImmutableHashSet<string>.Empty;
 
     public WpfNativeBindingCompiler(bool useBatchedValidation) : this(useBatchedValidation, Array.Empty<XamlDocumentModel>()) { }
+
+    internal WpfNativeBindingCompiler(bool useBatchedValidation, bool implicitProperties)
+        : this(useBatchedValidation) => this.implicitProperties = implicitProperties;
 
     public WpfNativeBindingCompiler(bool useBatchedValidation, IReadOnlyList<XamlDocumentModel> resourceDocuments)
         : this(useBatchedValidation, resourceDocuments, Array.Empty<WpfNativeReferencedResourceDictionary>()) { }
@@ -73,10 +77,11 @@ public sealed class WpfNativeBindingCompiler
 
     internal WpfNativeBindingCompiler(bool useBatchedValidation, IReadOnlyList<XamlDocumentModel> resourceDocuments,
         IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources, bool preferStockBindings,
-        string? sharedSupportOwner, string? constantFingerprints)
+        string? sharedSupportOwner, string? constantFingerprints, bool implicitProperties = false)
         : this(useBatchedValidation, resourceDocuments, referencedResources, preferStockBindings)
     {
         this.sharedSupportOwner = sharedSupportOwner;
+        this.implicitProperties = implicitProperties;
         if (constantFingerprints is { Length: > 0 } && constantFingerprints.Length <= WpfResourceConstantFingerprint.MaxEntries * 45)
             resourceConstants = constantFingerprints.Split(',').ToImmutableHashSet(StringComparer.Ordinal);
     }
@@ -146,9 +151,9 @@ public sealed class WpfNativeBindingCompiler
     }
 
     internal static void CollectPathMembers(XamlFileInput input, Compilation compilation, GeneratorOptions options,
-        bool namespaceOnly, WpfNativePathQuery query, CancellationToken cancellationToken)
+        bool namespaceOnly, WpfNativePathQuery query, CancellationToken cancellationToken, bool implicitProperties = false)
     {
-        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false);
+        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false, implicitProperties: implicitProperties);
         compiler.PrepareOnce(input, compilation, options, cancellationToken, namespaceOnly, validationSession: null,
             pathQuery: query);
     }
@@ -261,7 +266,8 @@ public sealed class WpfNativeBindingCompiler
         var bindingDefaults = ReadBindingDefaults(capture.Document.Root, capture.IgnoredNamespaces, input, diagnostics, namespaceOnly);
         if (HasErrors(diagnostics)) return Failure(diagnostics);
         var declarativeTriggers = new WpfNativeDeclarativeTriggers(capture.Document.Root, capture.IgnoredNamespaces, cancellationToken);
-        document = declarativeTriggers.Normalize(document);
+        var compactStyles = new WpfNativeCompactStyles(capture.Document.Root, capture.IgnoredNamespaces, implicitProperties, cancellationToken);
+        document = declarativeTriggers.Normalize(document, compactStyles);
         var stateMatches = new WpfNativeMatch(capture.Document.Root, capture.IgnoredNamespaces, cancellationToken);
         document = stateMatches.Normalize(document, cancellationToken);
 
@@ -284,9 +290,14 @@ public sealed class WpfNativeBindingCompiler
             nativeStockBindings: nativeStockBindings, nativePathQuery: pathQuery,
             recordMissingBindingMember: includeDiagnosticSpans ? RecordMissingBindingMember : null, sharedDescriptors: sharedDescriptors,
             recordAttributeValueSpan: RecordAttributeValueSpan, nativeBindingDefaults: bindingDefaults);
+        if (compactStyles.HasDeclarations && context.NativePathQuery?.Members is not null)
+            WpfBindingMemberCompletion.CollectStyleProperties(capture.Document.Root, context);
         stateMatches.ReportDeclarations(context);
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
-        if (!namespaceOnly && document.IsClassBacked && WpfElementSource.IsUsed(document.RootObject, context))
+        var aliases = implicitProperties
+            ? new WpfNativeImplicitProperties(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken)
+            : null;
+        if (!namespaceOnly && document.IsClassBacked && (aliases?.HasLabelTarget == true || WpfElementSource.IsUsed(document.RootObject, context)))
             context = context.WithElementNames();
         var keyClass = capture.Document.Root.Attribute(XName.Get("ResourceKeys.Class", WpfXmlNamespaces.TypedXaml));
         if (keyClass is not null && !document.RootObject.PropertyAssignments.Any(WpfNativeResourceKeyClass.IsDeclaration))
@@ -296,8 +307,8 @@ public sealed class WpfNativeBindingCompiler
         }
         var resourceKeySource = WpfNativeResourceKeyClass.Emit(document, diagnostics, cancellationToken);
         var rowTypeDeclarations = ValidateRowTypeDeclarations(document, capture.Document.Root, context, namespaceOnly, cancellationToken);
-        var gridShorthand = new WpfNativeGridShorthand(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken);
-        var spacing = new WpfNativeStackPanelSpacing(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken);
+        var gridShorthand = new WpfNativeGridShorthand(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken, aliases);
+        var spacing = new WpfNativeStackPanelSpacing(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken, aliases);
         var deferredLoad = new WpfNativeDeferredLoad(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken);
         var focus = new WpfNativeFocus(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken);
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
@@ -331,9 +342,11 @@ public sealed class WpfNativeBindingCompiler
             includeDiagnosticSpans ? RecordMarkupArgument : null;
         var nativeMarkup = new WpfNativeMarkupRewriter(capture.Document.Root, settings.GlobalXmlnsPrefixes.Keys)
         {
+            ImplicitProperties = aliases,
             TypedResources = new WpfNativeResourceLookup(context, resourceDocuments, referencedResources, resourceConstants)
             {
                 RecordLiteralKey = recordMarkupArgument,
+                CompactStyles = compactStyles,
                 RequiresNonNullValue = stateMatches.RequiresNonNullResource
             }
         };
@@ -523,6 +536,8 @@ public sealed class WpfNativeBindingCompiler
         focus.Apply();
         declarativeTriggers.Apply();
         stateMatches.Apply();
+        compactStyles.Apply(context);
+        if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
 
         (ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>, Compilation)? preparedItemTypes =
             boundItemsSourceTypes.Count == 0 ? null : (boundItemsSourceTypes.ToImmutable(), compilation);
@@ -1004,9 +1019,10 @@ public sealed class WpfNativeBindingCompiler
         }
         var commandBindings = WpfNativeCommandParameterValidation.TryCreateCapture(node, scope.Type, context);
         XamlPropertyAssignment? selectedColumns = null;
-        foreach (var assignment in node.PropertyAssignments)
+        foreach (var authored in node.PropertyAssignments)
         {
             if (isDeclarativeTrigger) continue;
+            var assignment = nativeMarkup.ImplicitProperties?.Resolve(authored) ?? authored;
             if (WpfNativeMarkupRewriter.IsColumnList(assignment.XmlNamespace, assignment.PropertyName))
             {
                 selectedColumns = assignment;

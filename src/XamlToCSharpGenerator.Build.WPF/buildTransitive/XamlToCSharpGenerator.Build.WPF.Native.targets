@@ -218,6 +218,7 @@
            Text="Native WPF design-time compilation requires a nonempty IntermediateOutputPath before isolating its outputs." />
     <XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml Pages="@(Page)" Applications="@(ApplicationDefinition)"
         DefaultCompile="$(TypedXamlDefaultCompile)" GlobalXmlnsPrefixes="$(TypedXamlGlobalXmlnsPrefixes)"
+        ImplicitProperties="$(TypedXamlImplicitProperties)"
         ProjectDirectory="$(MSBuildProjectDirectory)"
         WriteManifest="false" CollectDesignTimeInputs="true"
         ExistingDesignTimeAdditionalFiles="@(AdditionalFiles)">
@@ -341,6 +342,7 @@
     </PropertyGroup>
     <XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml Pages="@(Page)" Applications="@(ApplicationDefinition)"
         DefaultCompile="$(TypedXamlDefaultCompile)" GlobalXmlnsPrefixes="$(TypedXamlGlobalXmlnsPrefixes)"
+        ImplicitProperties="$(TypedXamlImplicitProperties)"
         ProjectDirectory="$(MSBuildProjectDirectory)"
         ManifestFile="$(IntermediateOutputPath)wxsg/native.selection.inputs" WriteManifest="true">
       <Output TaskParameter="SelectedPages" ItemName="_WxsgNativeSelectedPage" />
@@ -389,6 +391,7 @@
         IntermediateDirectory="$(IntermediateOutputPath)" AssemblyName="$(AssemblyName)" ProjectName="$(MSBuildProjectName)"
         ReuseCompilerProcess="$(TypedXamlReuseCompilerProcess)"
         TimeoutSeconds="$(TypedXamlCompilerTimeoutSeconds)" ValidateResourceKeys="$(TypedXamlValidateResourceKeys)"
+        ImplicitProperties="$(TypedXamlImplicitProperties)"
         LangVersion="$(LangVersion)" DefineConstants="$(DefineConstants)" Nullable="$(Nullable)"
         AllowUnsafeBlocks="$(AllowUnsafeBlocks)" CheckForOverflowUnderflow="$(CheckForOverflowUnderflow)"
         PlatformTarget="$(PlatformTarget)" OutputType="$(OutputType)"

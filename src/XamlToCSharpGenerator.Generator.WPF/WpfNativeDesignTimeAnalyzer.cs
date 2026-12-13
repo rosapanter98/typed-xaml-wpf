@@ -93,6 +93,7 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         if (issues.Any(issue => issue.Severity == XamlSourceGenConfigurationIssueSeverity.Error)) return null;
 
         var validatePaths = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlValidateBindings");
+        var implicitProperties = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlImplicitProperties");
         var profile = WpfFrameworkProfile.Instance;
         var settings = profile.BuildParserSettings(compilation, options);
         var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
@@ -105,7 +106,7 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         var documents = new Dictionary<string, XamlDocumentModel>(StringComparer.OrdinalIgnoreCase);
         foreach (var input in WpfNativeDesignTimeSupport.GetInputs(analyzerOptions.AdditionalFiles, provider,
                      cancellationToken, (file, diagnostic) => files.GetValue(file, _ => new FileSnapshot(null, diagnostic)),
-                     includeResourceContext: true, discovery: new WpfNativeXamlDiscovery(projectAliases)))
+                     includeResourceContext: true, discovery: new WpfNativeXamlDiscovery(projectAliases, implicitProperties)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!input.ContextOnly)
@@ -125,8 +126,8 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         var referenced = ReadReferencedResources(compilation, parser, provider.GlobalOptions, cancellationToken);
         provider.GlobalOptions.TryGetValue("build_property._TypedXamlDesignTimeResourceConstants", out var constantFingerprints);
         var bindings = new WpfNativeBindingCompiler(useBatchedValidation: true, documents.Values.ToImmutableArray(), referenced,
-            preferStockBindings: false, sharedSupportOwner: null, constantFingerprints);
-        return new AnalysisSnapshot(files, documents, bindings, options, validatePaths);
+            preferStockBindings: false, sharedSupportOwner: null, constantFingerprints, implicitProperties);
+        return new AnalysisSnapshot(files, documents, bindings, options, validatePaths, implicitProperties);
     }
 
     private static void AnalyzeInput(AdditionalFileAnalysisContext context, AnalysisSnapshot prepared,
@@ -147,7 +148,7 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var declaration = new WpfNativeDesignTimeCompiler().Prepare(input, context.Compilation, prepared.Options, context.CancellationToken);
+        var declaration = prepared.Declarations.Prepare(input, context.Compilation, prepared.Options, context.CancellationToken);
         foreach (var diagnostic in declaration.Diagnostics)
             context.ReportDiagnostic(WpfNativeDesignTimeSupport.CreateDiagnostic(diagnostic, input.FilePath, text));
         if (!declaration.Success) return;
@@ -181,8 +182,9 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
 
     private sealed class AnalysisSnapshot(ConditionalWeakTable<AdditionalText, FileSnapshot> files,
         IReadOnlyDictionary<string, XamlDocumentModel> documents, WpfNativeBindingCompiler bindings,
-        GeneratorOptions options, bool validatePaths)
+        GeneratorOptions options, bool validatePaths, bool implicitProperties)
     {
+        public WpfNativeDesignTimeCompiler Declarations { get; } = new() { ImplicitProperties = implicitProperties };
         public ConditionalWeakTable<AdditionalText, FileSnapshot> Files { get; } = files;
         public IReadOnlyDictionary<string, XamlDocumentModel> Documents { get; } = documents;
         public WpfNativeBindingCompiler Bindings { get; } = bindings;

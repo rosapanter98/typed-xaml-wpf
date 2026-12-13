@@ -266,7 +266,7 @@ internal sealed class WpfNativeStyleScope
         return false;
     }
 
-    private static IFieldSymbol? FindDependencyProperty(INamedTypeSymbol owner, string member, BindingContext context)
+    internal static IFieldSymbol? FindDependencyProperty(INamedTypeSymbol owner, string member, BindingContext context)
     {
         if (!WpfKnownTypeResolver.TryResolve("System.Windows", "DependencyProperty", context.Compilation, out var dp) || dp is null)
             return null;

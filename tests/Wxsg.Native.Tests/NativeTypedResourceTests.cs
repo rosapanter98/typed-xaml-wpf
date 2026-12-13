@@ -610,6 +610,40 @@ public sealed class NativeTypedResourceTests
         }
     }
 
+    [Theory]
+    [InlineData("Style", "Button")]
+    [InlineData("Template", "Button")]
+    [InlineData("Style", "TextBox")]
+    [InlineData("Template", "TextBox")]
+    public void Compact_entries_keep_their_target_type_across_merged_dictionaries(string kind, string target)
+    {
+        var theme = Dictionary("Themes/Common.xaml",
+            $"<tx:{kind} xmlns:tx='urn:typed-xaml' x:Key='Theme' TargetType='{target}'>" +
+            (kind == "Template" ? "<Border/>" : "") + $"</tx:{kind}>");
+        const string ns = "urn:typed-xaml";
+        var view = $$"""
+            <UserControl.Resources>
+              <ResourceDictionary>
+                <ResourceDictionary.MergedDictionaries>
+                  <ResourceDictionary Source="../Themes/Common.xaml" />
+                </ResourceDictionary.MergedDictionaries>
+              </ResourceDictionary>
+            </UserControl.Resources>
+            <Button {{kind}}="{tx:Resource Theme}" />
+            """;
+        var fixture = Prepare(view, ns, theme);
+        var bare = theme with { Text = theme.Text.Replace(" xmlns:tx='urn:typed-xaml'", "").Replace("tx:", "") };
+        var implicitFixture = Prepare(view, ns, [bare], [], implicitProperties: true);
+        Assert.Equal(fixture.Result.Success, implicitFixture.Result.Success);
+        Assert.Equal(fixture.Result.Diagnostics.Select(d => d.Id), implicitFixture.Result.Diagnostics.Select(d => d.Id));
+        if (target == "Button")
+        {
+            fixture.AssertSuccess(0);
+            Assert.DoesNotContain(fixture.Result.Diagnostics, d => d.Id == "TX0228");
+        }
+        else fixture.AssertFailure("TX0227");
+    }
+
     [Fact]
     public void A_style_override_in_the_later_merge_sets_the_required_target_type()
     {
@@ -2459,7 +2493,7 @@ public sealed class NativeTypedResourceTests
     private static NativeFixture Prepare(string body, string xmlNamespace, XamlFileInput[] context,
         (string AssemblyName, XamlFileInput Input)[] referenced, string extraSource = "",
         string rootType = "UserControl", string className = "NativePrepareFixture.View", SyntaxTree? preMarkupSource = null,
-        MetadataReference? reference = null, NativeFixture? schema = null)
+        MetadataReference? reference = null, NativeFixture? schema = null, bool implicitProperties = false)
     {
         schema ??= NativeTestSchema.Prepare("", dataType: null, extraSource: extraSource, reference: reference);
         // Before WPF generates the partial class, InitializeComponent may be unresolved in authored code.
@@ -2471,13 +2505,13 @@ public sealed class NativeTypedResourceTests
                 "\" xmlns:tx=\"" + xmlNamespace + "\" xmlns:local=\"clr-namespace:NativePrepareFixture\"" +
                 " x:Class=\"" + className + "\">" + body + "</" + rootType + ">"
         };
-        var compiler = CreateCompiler(schema, context, referenced);
+        var compiler = CreateCompiler(schema, context, referenced, implicitProperties);
         var result = compiler.Prepare(input, schema.Compilation, schema.Options, TestContext.Current.CancellationToken);
         return new NativeFixture(schema.Compilation, input, schema.Options, result);
     }
 
     private static WpfNativeBindingCompiler CreateCompiler(NativeFixture schema, XamlFileInput[] context,
-        (string AssemblyName, XamlFileInput Input)[] referenced)
+        (string AssemblyName, XamlFileInput Input)[] referenced, bool implicitProperties = false)
     {
         var profile = WpfFrameworkProfile.Instance;
         var settings = profile.BuildParserSettings(schema.Compilation, schema.Options);
@@ -2487,7 +2521,8 @@ public sealed class NativeTypedResourceTests
         Assert.Equal(context.Length, documents.Length);
         var resources = referenced.Select(reference => new WpfNativeReferencedResourceDictionary(reference.AssemblyName,
             Assert.IsType<XamlDocumentModel>(parser.Parse(reference.Input).Document))).ToArray();
-        return new WpfNativeBindingCompiler(useBatchedValidation: true, documents, resources);
+        return new WpfNativeBindingCompiler(useBatchedValidation: true, documents, resources,
+            preferStockBindings: false, sharedSupportOwner: null, constantFingerprints: null, implicitProperties);
     }
 
     private static XamlFileInput App(string resources) => new("Shell/App.xaml", "Shell/App.xaml", "ApplicationDefinition",

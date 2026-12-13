@@ -22,6 +22,8 @@ namespace XamlToCSharpGenerator.WPF.Native;
 /// <remarks>No runtime object graph, constructor, binding implementation, file, or cache is produced.</remarks>
 public sealed class WpfNativeDesignTimeCompiler
 {
+    internal bool ImplicitProperties { get; init; }
+
     internal const string GeneratorName = "TypedXaml.Wpf.NativeDesignTime";
 
     /// <summary>Resolves XAML-declared view types and names against the supplied real compilation.</summary>
@@ -200,9 +202,13 @@ public sealed class WpfNativeDesignTimeCompiler
                 Report(node.Line, node.Column, "Conditional XAML declarations are not supported by native design-time view declarations.");
                 return;
             }
-            // Native binding preparation owns object-form tx:Bind. It does not declare a WPF field.
-            if (!isRoot && node.XmlTypeName == "Bind" && WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace))
-                return;
+            // Resolve compact declarations to the same WPF namescope as their expanded form.
+            // Binding preparation validates directives that cannot themselves declare fields.
+            if (!isRoot)
+            {
+                if (WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) && node.XmlTypeName is "Bind" or "When" or "Set") return;
+                node = WpfNativeCompactStyles.NormalizeOwner(node, ImplicitProperties);
+            }
 
             var type = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, current);
             if (type is null || !IsClosedType(type))

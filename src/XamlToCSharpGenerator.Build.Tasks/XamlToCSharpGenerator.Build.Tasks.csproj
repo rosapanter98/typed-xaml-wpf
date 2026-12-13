@@ -13,6 +13,7 @@
     <Compile Include="..\XamlToCSharpGenerator.WPF\Framework\WpfBamlResourceMetadata.cs" Link="WpfBamlResourceMetadata.cs" />
     <Compile Include="..\XamlToCSharpGenerator.WPF\Framework\WpfResourceConstantFingerprint.cs" Link="WpfResourceConstantFingerprint.cs" />
     <Compile Include="..\XamlToCSharpGenerator.WPF\Framework\WpfGlobalXmlnsPrefixes.cs" Link="WpfGlobalXmlnsPrefixes.cs" />
+    <Compile Include="..\XamlToCSharpGenerator.WPF\Framework\WpfImplicitPropertyAliases.cs" Link="WpfImplicitPropertyAliases.cs" />
     <Compile Include="..\XamlToCSharpGenerator.WPF\Framework\WpfNativeXamlDiscovery.cs" Link="WpfNativeXamlDiscovery.cs" />
   </ItemGroup>
 

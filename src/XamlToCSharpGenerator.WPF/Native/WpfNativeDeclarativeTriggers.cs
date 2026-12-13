@@ -37,9 +37,9 @@ internal sealed class WpfNativeDeclarativeTriggers
         }
     }
 
-    internal XamlDocumentModel Normalize(XamlDocumentModel document)
+    internal XamlDocumentModel Normalize(XamlDocumentModel document, WpfNativeCompactStyles compactStyles)
     {
-        if (authored.Count == 0) return document;
+        if (authored.Count == 0 && !compactStyles.HasDeclarations) return document;
         // Normalize the semantic identity before the resource lookup indexes
         // parents. WPF's existing trigger Setter rules can then resolve the
         // owning Style and selected dependency property.
@@ -48,6 +48,7 @@ internal sealed class WpfNativeDeclarativeTriggers
         XamlObjectNode NormalizeNode(XamlObjectNode node)
         {
             var isTrigger = IsDeclared(node);
+            if (compactStyles.HasDeclarations) node = WpfNativeCompactStyles.NormalizeOwner(node, compactStyles.ImplicitProperties);
             return node with
             {
                 XmlTypeName = isTrigger ? "DataTrigger" : node.XmlTypeName,

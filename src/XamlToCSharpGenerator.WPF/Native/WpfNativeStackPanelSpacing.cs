@@ -35,14 +35,17 @@ internal sealed class WpfNativeStackPanelSpacing
     private readonly List<(XElement Child, XAttribute? Margin, string Value)> adjustments = new();
 
     internal WpfNativeStackPanelSpacing(XElement root, ImmutableHashSet<string> ignoredNamespaces, BindingContext context,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, WpfNativeImplicitProperties? aliases)
     {
         this.context = context;
         this.ignoredNamespaces = ignoredNamespaces;
         var elements = root.DescendantsAndSelf();
         var spacingAttributes = elements.Attributes().Where(attribute =>
-            IsDeclaration(attribute.Name.NamespaceName, attribute.Name.LocalName) &&
-            !WpfNativeTypeScopeEnricher.IsInIgnoredElement(attribute, ignoredNamespaces)).ToArray();
+        {
+            var name = aliases?.NameOf(attribute) ?? attribute.Name;
+            return IsDeclaration(name.NamespaceName, name.LocalName) &&
+                !WpfNativeTypeScopeEnricher.IsInIgnoredElement(attribute, ignoredNamespaces);
+        }).ToArray();
         foreach (var property in elements.Where(element => element.Name.LocalName == "StackPanel.Spacing" &&
                      WpfXmlNamespaces.IsTypedXaml(element.Name.NamespaceName) && !IsIgnored(element)))
         {

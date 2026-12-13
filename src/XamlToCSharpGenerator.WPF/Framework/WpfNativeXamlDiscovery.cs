@@ -16,10 +16,12 @@ internal sealed class WpfNativeXamlDiscovery
 
     private readonly Dictionary<string, string> globalPrefixes;
     private readonly bool hasGlobalTypedAlias;
+    private readonly bool implicitProperties;
 
     /// <summary>Uses the project-wide prefix aliases applied by Native page selection.</summary>
-    internal WpfNativeXamlDiscovery(string? aliases)
+    internal WpfNativeXamlDiscovery(string? aliases, bool implicitProperties = false)
     {
+        this.implicitProperties = implicitProperties;
         globalPrefixes = WpfGlobalXmlnsPrefixes.Parse(aliases);
         hasGlobalTypedAlias = globalPrefixes.Values.Any(uri => IsTypedXamlSignalNamespace(uri) || IsDataTypeNamespace(uri));
     }
@@ -93,8 +95,9 @@ internal sealed class WpfNativeXamlDiscovery
         authoredNamespaces.AddNamespace(string.Empty, PresentationNamespace);
         // Keep the existing selection rules independent from project-only aliases and
         // the conservative compatibility boundaries of the new project alias signals.
-        var namespaces = hasGlobalTypedAlias ? new XmlNamespaceManager(reader.NameTable) : authoredNamespaces;
-        if (hasGlobalTypedAlias)
+        var useProjectNamespaces = hasGlobalTypedAlias || implicitProperties && globalPrefixes.Count != 0;
+        var namespaces = useProjectNamespaces ? new XmlNamespaceManager(reader.NameTable) : authoredNamespaces;
+        if (useProjectNamespaces)
         {
             namespaces.AddNamespace("x", XamlNamespace);
             namespaces.AddNamespace(string.Empty, PresentationNamespace);
@@ -104,24 +107,24 @@ internal sealed class WpfNativeXamlDiscovery
         }
         try
         {
-            var ignoredScopes = new Stack<HashSet<string>?>();
-            ignoredScopes.Push(null);
+            var scopes = new Stack<(HashSet<string>? Ignored, bool GridChildren, bool Style)>();
+            scopes.Push((null, false, false));
             var ignoredDepth = int.MaxValue;
             do
             {
                 if (reader.NodeType == XmlNodeType.EndElement)
                 {
                     authoredNamespaces.PopScope();
-                    if (hasGlobalTypedAlias) namespaces.PopScope();
-                    ignoredScopes.Pop();
+                    if (useProjectNamespaces) namespaces.PopScope();
+                    scopes.Pop();
                     continue;
                 }
 
                 if (reader.NodeType != XmlNodeType.Element) continue;
                 authoredNamespaces.PushScope();
-                if (hasGlobalTypedAlias) namespaces.PushScope();
+                if (useProjectNamespaces) namespaces.PushScope();
 
-                var ignored = ignoredScopes.Peek();
+                var (ignored, gridChild, styleChild) = scopes.Peek();
                 List<KeyValuePair<string, string>>? ignorableDeclarations = null;
 
                 // Any alias for Typed XAML can select the file. Route retired
@@ -129,7 +132,7 @@ internal sealed class WpfNativeXamlDiscovery
                 while (reader.MoveToNextAttribute())
                 {
                     var name = reader.Name;
-                    if (hasGlobalTypedAlias && name.EndsWith(":Ignorable", StringComparison.Ordinal))
+                    if ((hasGlobalTypedAlias || implicitProperties) && name.EndsWith(":Ignorable", StringComparison.Ordinal))
                     {
                         ignorableDeclarations ??= new List<KeyValuePair<string, string>>();
                         ignorableDeclarations.Add(new KeyValuePair<string, string>(name.Substring(0, name.IndexOf(':')), reader.Value));
@@ -140,7 +143,7 @@ internal sealed class WpfNativeXamlDiscovery
                     if (name is "xmlns:xml" or "xmlns:xmlns") continue;
                     var prefix = name == "xmlns" ? string.Empty : name.Substring("xmlns:".Length);
                     authoredNamespaces.AddNamespace(prefix, uri);
-                    if (hasGlobalTypedAlias) namespaces.AddNamespace(prefix, uri);
+                    if (useProjectNamespaces) namespaces.AddNamespace(prefix, uri);
                 }
 
                 // Resolve mc:Ignorable tokens where the directive is declared, after
@@ -156,7 +159,6 @@ internal sealed class WpfNativeXamlDiscovery
                                 ignored.Add(uri);
                     }
                 }
-                ignoredScopes.Push(ignored);
 
                 reader.MoveToElement();
                 var elementColon = reader.Name.IndexOf(':');
@@ -169,11 +171,25 @@ internal sealed class WpfNativeXamlDiscovery
                 var canUseProjectAlias = hasGlobalTypedAlias && ignoredDepth == int.MaxValue;
                 if (canUseProjectAlias && IsTypedXamlSignalNamespace(elementNamespace)) return true;
 
+                var canUseImplicit = implicitProperties && ignoredDepth == int.MaxValue;
+                var control = canUseImplicit && elementNamespace is
+                    PresentationNamespace or "clr-namespace:System.Windows.Controls;assembly=PresentationFramework"
+                    ? reader.Name.Substring(elementColon + 1) : null;
+                var style = elementNamespace == PresentationNamespace && control == "Style";
+                if (elementNamespace == PresentationNamespace &&
+                    (control == "Template" || styleChild && control == "When")) return true;
+                scopes.Push((ignored, control == "Grid" || gridChild && control == "Grid.Children", style));
+
                 while (reader.MoveToNextAttribute())
                 {
                     var name = reader.Name;
                     if (name == "xmlns" || name.StartsWith("xmlns:", StringComparison.Ordinal)) continue;
                     var colon = name.IndexOf(':');
+                    // Discovery is lexical. Only the compiler can prove actual control and member identity.
+                    if (style && colon < 0 && WpfImplicitPropertyAliases.IsStyleSetter(name)) return true;
+                    if (canUseImplicit && colon < 0 && WpfImplicitPropertyAliases.GetOwner(name) is { } owner &&
+                        (name == "Cell" ? gridChild : control == owner))
+                        return true;
                     var prefix = colon > 0 ? name.Substring(0, colon) : null;
                     var uri = prefix is null ? null : namespaces.LookupNamespace(prefix);
                     if (canUseProjectAlias && IsTypedXamlSignalNamespace(uri)) return true;
@@ -190,8 +206,8 @@ internal sealed class WpfNativeXamlDiscovery
                 if (reader.IsEmptyElement)
                 {
                     authoredNamespaces.PopScope();
-                    if (hasGlobalTypedAlias) namespaces.PopScope();
-                    ignoredScopes.Pop();
+                    if (useProjectNamespaces) namespaces.PopScope();
+                    scopes.Pop();
                 }
             }
             while (reader.Read());

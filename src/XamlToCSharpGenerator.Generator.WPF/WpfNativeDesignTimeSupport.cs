@@ -55,7 +55,10 @@ internal static class WpfNativeDesignTimeSupport
         }
         if (!designTime) return;
         if (issues.Any(issue => issue.Severity == XamlSourceGenConfigurationIssueSeverity.Error)) return;
-        var compiler = new WpfNativeDesignTimeCompiler();
+        var compiler = new WpfNativeDesignTimeCompiler
+        {
+            ImplicitProperties = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlImplicitProperties")
+        };
         // The companion analyzer reports unreadable inputs once, alongside its XAML diagnostics.
         var selected = GetInputs(files, provider, production.CancellationToken, (_, diagnostic) => production.ReportDiagnostic(diagnostic),
             reportReadFailures: false).ToImmutableArray();

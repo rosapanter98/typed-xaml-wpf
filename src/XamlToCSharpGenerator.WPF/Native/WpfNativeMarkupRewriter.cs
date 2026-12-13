@@ -31,6 +31,7 @@ internal sealed partial class WpfNativeMarkupRewriter
     private readonly List<(XElement Column, string Path)> inferredColumnSortPaths = new();
     private readonly List<(XObject Target, string Path)> emptyColumnSortPaths = new();
 
+    internal WpfNativeImplicitProperties? ImplicitProperties { get; init; }
     internal WpfNativeResourceLookup? TypedResources { get; init; }
 
     internal WpfNativeMarkupRewriter(XElement root, IEnumerable<string> globalPrefixes)
@@ -164,7 +165,7 @@ internal sealed partial class WpfNativeMarkupRewriter
     private void QueuePropertyAttribute(XamlPropertyAssignment assignment, BindingContext context, XName name)
     {
         if (!attributes.TryGetValue((assignment.Line, assignment.Column), out var matches) || matches.Length != 1 ||
-            matches[0].Name != XName.Get(assignment.PropertyName, assignment.XmlNamespace))
+            (ImplicitProperties?.NameOf(matches[0]) ?? matches[0].Name) != XName.Get(assignment.PropertyName, assignment.XmlNamespace))
         {
             Report(context, assignment.Line, assignment.Column, "Cannot identify exactly one original XAML property attribute for namespace qualification.");
             return;
@@ -210,8 +211,11 @@ internal sealed partial class WpfNativeMarkupRewriter
                 {
                     var source = propertyAttributeNames.ContainsKey(attribute) ? attribute : previous;
                     var location = Location(source);
+                    var authored = ImplicitProperties?.NameOf(source) ?? source.Name;
                     Report(propertyAttributeNames[source].Context, location.Line, location.Column,
-                        "Namespace qualification would assign property '" + name.LocalName + "' more than once on the same element.");
+                        IsControlBehavior(authored.NamespaceName, authored.LocalName)
+                            ? "Specify " + authored.LocalName + " only once on the same element."
+                            : "Namespace qualification would assign property '" + name.LocalName + "' more than once on the same element.");
                     duplicate = true;
                 }
                 else names.Add(name, attribute);
@@ -611,7 +615,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 canonicalNamespace, ownerName, "TargetType");
     }
 
-    private static INamedTypeSymbol? ResolveTypeValue(string value, BindingContext context)
+    internal static INamedTypeSymbol? ResolveTypeValue(string value, BindingContext context)
     {
         var token = value.Trim();
         var parser = new MarkupExpressionParser();

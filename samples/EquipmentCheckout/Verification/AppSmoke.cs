@@ -21,6 +21,13 @@ public partial class CompiledValidationProbe : UserControl
 }
 #endif
 
+#if CHECKOUT_VERIFY_IMPLICIT_PROPERTIES
+public partial class ImplicitPropertiesProbe : UserControl
+{
+    public ImplicitPropertiesProbe() => InitializeComponent();
+}
+#endif
+
 internal static class AppSmoke
 {
     internal const int Width = 1180;
@@ -45,7 +52,14 @@ internal static class AppSmoke
         using var host = new HeadlessWindow(probe, Width, Height);
         CheckLookup(probe, model, output);
         CheckSummary(probe, model);
-        CheckEditorLayout(probe);
+        var reference = Named<Grid>(probe, "ReferenceGrid");
+        CheckEditorLayout(Named<Grid>(probe, "EditorGrid"), reference);
+#if CHECKOUT_VERIFY_IMPLICIT_PROPERTIES
+        CheckImplicitProperties(reference);
+        CheckCompactTheme("Stock");
+        CheckCompactTheme("Compiled");
+        CheckCompactTheme("Implicit");
+#endif
         CheckQuantityValidation(probe, model, "HasError(EditorGrid)");
         CheckEditorTriggers(probe, model);
         Console.WriteLine("PASS  Grid spacing matches stock WPF and live editing respects local trigger overrides.");
@@ -212,12 +226,7 @@ internal static class AppSmoke
         panel.Visibility = Visibility.Visible;
         SetText(query, "tripod");
         Require(!hint.IsVisible && empty.IsVisible, "Typing should hide only the placeholder");
-        // Exercise the WPF event without moving keyboard focus away from the user.
-        query.RaiseEvent(new System.Windows.Input.KeyboardFocusChangedEventArgs(
-            System.Windows.Input.Keyboard.PrimaryDevice, Environment.TickCount, null, query)
-            { RoutedEvent = System.Windows.Input.Keyboard.GotKeyboardFocusEvent });
-        HeadlessWindow.Pump();
-        Require(query.SelectedText == "tripod", "Keyboard focus should select the existing query");
+        CheckSelectAll(query);
         model.Checkouts.Add(model.Selection!);
         HeadlessWindow.Pump();
         Require(list.HasItems && !empty.IsVisible, "The first item should replace the empty template");
@@ -227,15 +236,112 @@ internal static class AppSmoke
         Console.WriteLine("PASS  Placeholder, keyboard selection and empty collection template.");
     }
 
-    private static void CheckEditorLayout(CompiledValidationProbe form)
+    private static void CheckSelectAll(TextBox query)
     {
-        var editor = Named<Grid>(form, "EditorGrid");
-        var reference = Named<Grid>(form, "ReferenceGrid");
+        // Exercise the WPF event without moving keyboard focus away from the user.
+        query.RaiseEvent(new System.Windows.Input.KeyboardFocusChangedEventArgs(
+            System.Windows.Input.Keyboard.PrimaryDevice, Environment.TickCount, null, query)
+            { RoutedEvent = System.Windows.Input.Keyboard.GotKeyboardFocusEvent });
+        HeadlessWindow.Pump();
+        Require(query.Text.Length > 0 && query.SelectedText == query.Text, "Keyboard focus should select the existing query");
+    }
 
-        Rect Bounds(Grid grid, string name)
+#if CHECKOUT_VERIFY_IMPLICIT_PROPERTIES
+    private static void CheckImplicitProperties(Grid reference)
+    {
+        var form = new ImplicitPropertiesProbe();
+        using var host = new HeadlessWindow(form, Width, Height);
+        var editor = Named<Grid>(form, "EditorGrid");
+        CheckEditorLayout(editor, reference);
+        var field = Named<TextBox>(form, "EquipmentField");
+        var label = Named<Label>(form, "EquipmentLabel");
+        Require(label.Target == field && VisualTreeHelper.GetOffset(editor).Y == label.ActualHeight + 8,
+            "The label should target the equipment field with an eight-unit gap before the grid");
+        var hint = AdornerLayer.GetAdornerLayer(field)?.GetAdorners(field)?.Single()
+            ?? throw new InvalidOperationException("Missing implicit placeholder");
+        Require(hint.IsVisible && field.Text == "", "A placeholder should leave the equipment field empty");
+        SetText(field, "tripod");
+        Require(!hint.IsVisible, "Entering equipment should hide the placeholder");
+        CheckSelectAll(field);
+        Console.WriteLine("PASS  Prefix-free layout, label, placeholder and keyboard selection.");
+    }
+
+    private sealed class CheckoutSaveButton : Button
+    {
+        // Set ButtonBase's actual state without capturing the mouse.
+        internal void Press(bool pressed) => IsPressed = pressed;
+    }
+
+    private static void CheckCompactTheme(string variant)
+    {
+        var theme = new ResourceDictionary
         {
-            var field = Named<TextBox>(form, name);
-            return new Rect(field.TranslatePoint(new Point(), grid), field.RenderSize);
+            Source = new Uri($"pack://application:,,,/Verification/{variant}CompactTheme.xaml")
+        };
+        var save = new CheckoutSaveButton { Style = (Style)theme["PrimaryButton"], Content = "_Save" };
+        var first = new ListBoxItem { Content = "Tripod" };
+        var second = new ListBoxItem { Content = "Camera" };
+        var panel = new StackPanel { Resources = theme, Children = { save, first, second } };
+        using var host = new HeadlessWindow(panel, Width, Height);
+        var caption = (ContentPresenter)save.Template.FindName("SaveCaption", save);
+        Require(save.Padding == new Thickness(14, 8, 14, 8) &&
+                VisualTreeHelper.GetChild(caption, 0) is AccessText { AccessKey: 'S' or 's' },
+            $"{variant}: BasedOn preserves the button padding and Save access key");
+        Require(ColorOf(save.Background) == Colors.SteelBlue, $"{variant}: primary button resolves the local accent");
+        save.Press(true);
+        Require(save.Opacity == 0.75, $"{variant}: pressed style activates");
+        save.Press(false);
+        Require(save.Opacity == 1, $"{variant}: releasing restores opacity");
+        save.Opacity = 0.8;
+        save.IsEnabled = false;
+        Require(save.Opacity == 0.8, $"{variant}: local opacity beats the disabled trigger");
+        save.ClearValue(UIElement.OpacityProperty);
+        Require(save.Opacity == 0.5, $"{variant}: clearing the local value reveals the disabled trigger");
+        save.IsEnabled = true;
+        Require(save.Opacity == 1, $"{variant}: enabling restores opacity");
+
+        // Check the WPF trigger wiring without moving the user's pointer or keyboard focus.
+        bool HasTrigger(DependencyProperty state, DependencyProperty target) =>
+            first.Template.Triggers.OfType<Trigger>().Any(t => t.Property == state && t.Value is true &&
+                t.Setters.OfType<Setter>().Any(s => s.TargetName == "RowChrome" && s.Property == target));
+        Require(HasTrigger(UIElement.IsMouseOverProperty, Border.BackgroundProperty) &&
+                HasTrigger(UIElement.IsKeyboardFocusedProperty, Border.BorderThicknessProperty),
+            $"{variant}: hover and keyboard focus target the correct row chrome properties");
+        var firstChrome = (Border)first.Template.FindName("RowChrome", first);
+        var secondChrome = (Border)second.Template.FindName("RowChrome", second);
+        static Color ColorOf(Brush brush) => ((SolidColorBrush)brush).Color;
+        void CheckRow(Color background, Color border, string step)
+        {
+            HeadlessWindow.Pump();
+            Require(ColorOf(firstChrome.Background) == background && ColorOf(firstChrome.BorderBrush) == border,
+                $"{variant}: {step} should set row background to {background} and border to {border}");
+            Require(ColorOf(secondChrome.Background) == Colors.White && ColorOf(secondChrome.BorderBrush) == Colors.Gray,
+                $"{variant}: {step} leaves the other template instance alone");
+        }
+
+        CheckRow(Colors.White, Colors.Gray, "initial state");
+        first.IsSelected = true;
+        CheckRow(Colors.LightBlue, Colors.SteelBlue, "selection");
+        theme["Accent"] = Brushes.DarkBlue;
+        HeadlessWindow.Pump();
+        Require(ColorOf(save.Background) == Colors.DarkBlue && ColorOf(firstChrome.BorderBrush) == Colors.SteelBlue,
+            $"{variant}: replacing the accent updates only DynamicResource");
+        first.IsEnabled = false;
+        CheckRow(Colors.Silver, Colors.SteelBlue, "later disabled trigger");
+        first.IsEnabled = true;
+        CheckRow(Colors.LightBlue, Colors.SteelBlue, "re-enable while selected");
+        first.IsSelected = false;
+        CheckRow(Colors.White, Colors.Gray, "deselection");
+        Console.WriteLine($"PASS  {variant} theme: button states, access key, resources and row template triggers.");
+    }
+#endif
+
+    private static void CheckEditorLayout(Grid editor, Grid reference)
+    {
+        static Rect Bounds(Grid grid, string name)
+        {
+            var field = Named<TextBox>(grid, name);
+            return new Rect(field.TransformToAncestor(grid).Transform(new Point()), field.RenderSize);
         }
 
         Require(Bounds(editor, "EquipmentField") == Bounds(reference, "DeferredEquipment"),

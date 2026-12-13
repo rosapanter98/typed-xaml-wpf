@@ -71,6 +71,16 @@ dotnet build --no-restore -p:CheckoutPackageVersion=$version -p:CheckoutIncludeV
 dotnet run --no-build -- --verify-grid
 ~~~
 
+With a local build that supports implicit properties, add
+`-p:TypedXamlImplicitProperties=true` to the build command. Then run
+`dotnet run --no-build -- --verify-workflow <folder>` to compare the
+[prefix-free editor](Verification/ImplicitPropertiesProbe.xaml) and the
+[prefixed editor](Verification/CompiledValidationProbe.xaml) against stock WPF.
+The same verification build runs the [prefix-free theme](Verification/ImplicitCompactTheme.xaml),
+[prefixed theme](Verification/CompiledCompactTheme.xaml) and
+[stock theme](Verification/StockCompactTheme.xaml) through the same button
+and row states, including simultaneous selection and disabled triggers.
+
 This build includes the individual grid, template, supplier, and async probes.
 Use `--verify <folder>` to run the checkout workflow and extended binding probes together.
 With 0.9.0 or newer, this also compares [stock WPF buttons](Verification/StockButtonCallProbe.xaml)

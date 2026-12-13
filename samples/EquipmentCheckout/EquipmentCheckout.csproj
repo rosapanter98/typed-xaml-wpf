@@ -24,6 +24,7 @@
   <PropertyGroup Condition="'$(CheckoutIncludeVerification)' == 'true' and '$(CheckoutUsesDevelopmentEditor)' == 'true'">
     <CheckoutVerifyValidation>true</CheckoutVerifyValidation>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_VALIDATION</DefineConstants>
+    <DefineConstants Condition="'$(TypedXamlImplicitProperties)' == 'true'">$(DefineConstants);CHECKOUT_VERIFY_IMPLICIT_PROPERTIES</DefineConstants>
   </PropertyGroup>
   <!-- Select the compatible editor when testing older packages. -->
   <ItemGroup Condition="'$(CheckoutUsesDevelopmentEditor)' == 'true'">
@@ -65,6 +66,9 @@
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifyValidation)' != 'true'">
     <Page Remove="Verification\CompiledValidationProbe.xaml" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyValidation)' != 'true' or '$(TypedXamlImplicitProperties)' != 'true'">
+    <Page Remove="Verification\ImplicitPropertiesProbe.xaml;Verification\StockCompactTheme.xaml;Verification\CompiledCompactTheme.xaml;Verification\ImplicitCompactTheme.xaml" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutIncludeCall)' != 'true'">
     <Page Remove="Views\CheckoutLookup.xaml" />

@@ -45,6 +45,7 @@ public sealed class WpfNativeBindingCompiler
     private readonly bool useBatchedValidation;
     private readonly bool preferStockBindings;
     private readonly bool implicitProperties;
+    private readonly bool implicitExtensions;
     private readonly string? sharedSupportOwner;
 
     public WpfNativeBindingCompiler() : this(useBatchedValidation: true) { }
@@ -55,8 +56,12 @@ public sealed class WpfNativeBindingCompiler
 
     public WpfNativeBindingCompiler(bool useBatchedValidation) : this(useBatchedValidation, Array.Empty<XamlDocumentModel>()) { }
 
-    internal WpfNativeBindingCompiler(bool useBatchedValidation, bool implicitProperties)
-        : this(useBatchedValidation) => this.implicitProperties = implicitProperties;
+    internal WpfNativeBindingCompiler(bool useBatchedValidation, bool implicitProperties, bool implicitExtensions = false)
+        : this(useBatchedValidation)
+    {
+        this.implicitProperties = implicitProperties;
+        this.implicitExtensions = implicitExtensions;
+    }
 
     public WpfNativeBindingCompiler(bool useBatchedValidation, IReadOnlyList<XamlDocumentModel> resourceDocuments)
         : this(useBatchedValidation, resourceDocuments, Array.Empty<WpfNativeReferencedResourceDictionary>()) { }
@@ -77,11 +82,13 @@ public sealed class WpfNativeBindingCompiler
 
     internal WpfNativeBindingCompiler(bool useBatchedValidation, IReadOnlyList<XamlDocumentModel> resourceDocuments,
         IReadOnlyList<WpfNativeReferencedResourceDictionary> referencedResources, bool preferStockBindings,
-        string? sharedSupportOwner, string? constantFingerprints, bool implicitProperties = false)
+        string? sharedSupportOwner, string? constantFingerprints, bool implicitProperties = false,
+        bool implicitExtensions = false)
         : this(useBatchedValidation, resourceDocuments, referencedResources, preferStockBindings)
     {
         this.sharedSupportOwner = sharedSupportOwner;
         this.implicitProperties = implicitProperties;
+        this.implicitExtensions = implicitExtensions;
         if (constantFingerprints is { Length: > 0 } && constantFingerprints.Length <= WpfResourceConstantFingerprint.MaxEntries * 45)
             resourceConstants = constantFingerprints.Split(',').ToImmutableHashSet(StringComparer.Ordinal);
     }
@@ -141,19 +148,21 @@ public sealed class WpfNativeBindingCompiler
     }
 
     internal static ImmutableArray<WpfNativePathCorrection> FindPathCorrections(XamlFileInput input, Compilation compilation,
-        GeneratorOptions options, bool namespaceOnly, CancellationToken cancellationToken)
+        GeneratorOptions options, bool namespaceOnly, CancellationToken cancellationToken, bool implicitExtensions = false)
     {
         var corrections = ImmutableArray.CreateBuilder<WpfNativePathCorrection>();
-        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false);
+        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false, implicitProperties: false, implicitExtensions: implicitExtensions);
         compiler.PrepareOnce(input, compilation, options, cancellationToken, namespaceOnly,
             validationSession: null, pathQuery: new WpfNativePathQuery { Corrections = corrections });
         return corrections.ToImmutable();
     }
 
     internal static void CollectPathMembers(XamlFileInput input, Compilation compilation, GeneratorOptions options,
-        bool namespaceOnly, WpfNativePathQuery query, CancellationToken cancellationToken, bool implicitProperties = false)
+        bool namespaceOnly, WpfNativePathQuery query, CancellationToken cancellationToken, bool implicitProperties = false,
+        bool implicitExtensions = false)
     {
-        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false, implicitProperties: implicitProperties);
+        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false, implicitProperties: implicitProperties,
+            implicitExtensions: implicitExtensions);
         compiler.PrepareOnce(input, compilation, options, cancellationToken, namespaceOnly, validationSession: null,
             pathQuery: query);
     }
@@ -289,7 +298,8 @@ public sealed class WpfNativeBindingCompiler
             nativeTemplateFactoryOwner: factoryOwner, validationSession: validationSession, nativeBindingArguments: nativeBindingArguments,
             nativeStockBindings: nativeStockBindings, nativePathQuery: pathQuery,
             recordMissingBindingMember: includeDiagnosticSpans ? RecordMissingBindingMember : null, sharedDescriptors: sharedDescriptors,
-            recordAttributeValueSpan: RecordAttributeValueSpan, nativeBindingDefaults: bindingDefaults);
+            recordAttributeValueSpan: RecordAttributeValueSpan, nativeBindingDefaults: bindingDefaults,
+            implicitExtensions: implicitExtensions);
         if (compactStyles.HasDeclarations && context.NativePathQuery?.Members is not null)
             WpfBindingMemberCompletion.CollectStyleProperties(capture.Document.Root, context);
         stateMatches.ReportDeclarations(context);
@@ -1059,7 +1069,9 @@ public sealed class WpfNativeBindingCompiler
             {
                 try
                 {
-                    nativeMarkup.RewriteControlBehavior(assignment, scope.Type, context, bindings);
+                    nativeMarkup.RewriteControlBehavior(node, assignment, scope.Type, context, bindings,
+                        !namespaceOnly && context.CompiledBindingsAllowed && resourcePlacement == ResourcePlacement.None,
+                        itemScope?.Parent, itemsSourceType);
                 }
                 catch (WpfPendingBindingValidationException pending) when (
                     ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
@@ -1080,7 +1092,7 @@ public sealed class WpfNativeBindingCompiler
                 valueContext = valueContext.WithDataType(columnRowType);
                 if (namespaceOnly) valueContext = valueContext.WithCompiledBindings();
             }
-            if (assignment.Value.IndexOf(":Call", StringComparison.Ordinal) >= 0)
+            if (assignment.Value.IndexOf(context.ImplicitExtensions ? "Call" : ":Call", StringComparison.Ordinal) >= 0)
             {
                 try
                 {

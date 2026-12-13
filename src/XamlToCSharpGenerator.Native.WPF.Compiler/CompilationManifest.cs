@@ -12,6 +12,7 @@ internal sealed class CompilationManifest
     internal string? ResourceConstantFingerprints { get; init; }
     internal bool ValidateResourceKeys { get; init; }
     internal bool ImplicitProperties { get; init; }
+    internal bool ImplicitExtensions { get; init; }
     internal string? PreviousBindingContext { get; init; }
     internal required string ProjectDirectory { get; init; }
     internal required string IntermediateDirectory { get; init; }
@@ -70,6 +71,7 @@ internal sealed class CompilationManifest
                 ? (string?)root.Attribute(XName.Get("PreviousBindingContext", NativeInputFile.SnapshotNamespace)) : null,
             ValidateResourceKeys = (bool?)root.Attribute("ValidateResourceKeys") ?? false,
             ImplicitProperties = (bool?)root.Attribute("ImplicitProperties") ?? false,
+            ImplicitExtensions = (bool?)root.Attribute("ImplicitExtensions") ?? false,
             Pages = Items(root, "Pages", project),
             ContextPages = Items(root, "ContextPages", project),
             ReferencedResourcePages = Items(root, "ReferencedResourcePages", project)

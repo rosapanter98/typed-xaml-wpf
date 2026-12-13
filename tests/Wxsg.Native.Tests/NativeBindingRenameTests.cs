@@ -58,6 +58,33 @@ public sealed class NativeBindingRenameTests
     }
 
     [Fact]
+    public void Rename_preview_includes_prefix_free_bindings_only_when_enabled()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBlock Text="{wx:Bind Name}" />
+              <TextBlock Text="{Bind Path=Name, Mode=OneWay}" />
+              <TextBlock Text="{Binding Name}" />
+            </StackPanel>
+            """, implicitExtensions: true);
+        fixture.AssertSuccess(2);
+        var property = Property(fixture.Compilation);
+        var token = TestContext.Current.CancellationToken;
+
+        var defaults = WpfBindingRenameService.FindPropertyEdits(fixture.Input, fixture.Compilation,
+            property, "Caption", fixture.Options, token);
+        var enabled = WpfBindingRenameService.FindPropertyEdits(fixture.Input, fixture.Compilation,
+            property, "Caption", fixture.Options, token, directOnly: false, implicitExtensions: true);
+
+        var first = fixture.Input.Text.IndexOf("Name}", StringComparison.Ordinal);
+        var second = fixture.Input.Text.IndexOf("Name, Mode", StringComparison.Ordinal);
+        Assert.Equal(new WpfBindingMigrationEdit(first, "Name", "Caption"), Assert.Single(defaults));
+        Assert.Collection(enabled,
+            edit => Assert.Equal(new WpfBindingMigrationEdit(first, "Name", "Caption"), edit),
+            edit => Assert.Equal(new WpfBindingMigrationEdit(second, "Name", "Caption"), edit));
+    }
+
+    [Fact]
     public void Skips_a_dotted_path_even_when_its_leaf_is_the_selected_property()
     {
         var fixture = NativeTestSchema.Prepare("""<TextBlock Text="{wx:Bind Owner.Name}" />""",

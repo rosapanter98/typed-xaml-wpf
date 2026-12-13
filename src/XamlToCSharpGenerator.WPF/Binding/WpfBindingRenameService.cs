@@ -24,9 +24,9 @@ public static class WpfBindingRenameService
         CancellationToken cancellationToken) =>
         FindPropertyEdits(input, compilation, property, newName, options, cancellationToken, directOnly: false);
 
-    private static ImmutableArray<WpfBindingMigrationEdit> FindPropertyEdits(XamlFileInput input,
+    internal static ImmutableArray<WpfBindingMigrationEdit> FindPropertyEdits(XamlFileInput input,
         Compilation compilation, IPropertySymbol property, string newName, GeneratorOptions options,
-        CancellationToken cancellationToken, bool directOnly)
+        CancellationToken cancellationToken, bool directOnly, bool implicitExtensions = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (property.IsStatic || property.IsIndexer || property.Name == newName || string.IsNullOrEmpty(newName) ||
@@ -40,7 +40,8 @@ public static class WpfBindingRenameService
             return ImmutableArray<WpfBindingMigrationEdit>.Empty;
 
         var replacement = SyntaxFacts.GetKeywordKind(newName) == SyntaxKind.None ? newName : escapedName;
-        return WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, cancellationToken, directOnly)
+        return WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, cancellationToken,
+                directOnly, implicitExtensions)
             .Where(reference => SymbolEqualityComparer.Default.Equals(reference.Property, property.OriginalDefinition))
             .Select(reference => new WpfBindingMigrationEdit(reference.Span.Start,
                 input.Text.Substring(reference.Span.Start, reference.Span.Length),

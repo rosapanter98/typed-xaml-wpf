@@ -1,0 +1,22 @@
+<UserControl x:Class="EquipmentCheckout.Verification.CompiledLoanSearchProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+             tx:Scope.DataType="local:LoanSearchDraft">
+  <StackPanel>
+    <TextBox x:Name="Query" tx:TextBox.Submit="{tx:Call Search(), When='CanSearch'}"
+             Text="{tx:Bind Equipment, Mode=TwoWay, UpdateSourceTrigger=LostFocus, ValidatesOnExceptions=True}" />
+    <ListBox x:Name="Loans" Height="100" SelectionMode="Multiple" DisplayMemberPath="Equipment"
+             VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.CacheLength="0"
+             ItemsSource="{tx:Bind Results}" tx:ListBox.SelectedItems="{tx:Bind SelectedLoans}" />
+    <DataGrid x:Name="Details" Height="130" SelectionMode="Extended" SelectionUnit="FullRow"
+              VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.CacheLength="0"
+              IsReadOnly="True" CanUserAddRows="False" AutoGenerateColumns="False"
+              ItemsSource="{tx:Bind Results}" tx:DataGrid.SelectedItems="{tx:Bind SelectedLoans}">
+      <DataGrid.Columns>
+        <DataGridTextColumn Header="Equipment" Binding="{Binding Equipment}" />
+      </DataGrid.Columns>
+    </DataGrid>
+  </StackPanel>
+</UserControl>

@@ -6,6 +6,10 @@
 Version 1.1 adds [prefix-free control properties](NativeDevelopment.md#control-properties-without-the-tx-prefix)
 and [compact styles and templates](SimpleXaml.md#write-a-compact-style-or-control-template).
 
+The 1.2 development build adds [shorter Bind, Call and Visible syntax](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible),
+[Enter to submit](SimpleXaml.md#submit-a-search-on-enter) and
+[shared ListBox and DataGrid selections](SimpleXaml.md#share-a-selection-between-a-list-and-a-grid).
+
 ## Start a view
 
 1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf --version 1.1.0`.

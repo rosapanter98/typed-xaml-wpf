@@ -343,6 +343,13 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         if (checkMembers)
         {
             var passed = await CheckCompletionAsync("TypedMembers", "{tx:Bind Path='Sto', Mode=OneWay}", "StockName", commitPrefix: "Sto");
+            passed &= await CheckCompletionAsync("ImplicitBind", "{Bind Sto}", "StockName", commitPrefix: "Sto");
+            passed &= await CheckCompletionAsync("ImplicitCall", "", "SaveAsync", commitPrefix: "Sa",
+                element: "<Button Command=\"{Call Sa()}\" />");
+            passed &= await CheckCompletionAsync("EnterSubmit", "", "SaveAsync", commitPrefix: "Sa",
+                element: "<TextBox Submit=\"{Call Sa()}\" />");
+            passed &= await CheckCompletionAsync("ImplicitVisible", "{Visible CanE}", "CanEdit",
+                property: "Visibility", commitPrefix: "CanE");
             passed &= await CheckCompletionAsync("Method", "", "SaveAsync", commitPrefix: "Sa",
                 element: "<Button Command=\"{tx:Call Sa()}\" />");
             passed &= await CheckCompletionAsync("Argument", "", "StockName", commitPrefix: "Sto",

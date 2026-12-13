@@ -6,6 +6,8 @@
              tx:Scope.DataType="local:ButtonCallDraft">
   <StackPanel>
     <Button x:Name="Save" Content="Save checkout" Command="{tx:Call SaveAsync(), When='CanSave'}" />
+    <CheckBox x:Name="AllowReturns" Content="Allow returns" IsChecked="{tx:Bind CanEdit, Mode=TwoWay}" />
+    <TextBlock x:Name="ReturnHint" Text="Select a loan to return." Visibility="{tx:Visible CanEdit}" />
     <ItemsControl x:Name="LoanList" ItemsSource="{tx:Bind Loans}">
       <ItemsControl.ItemTemplate>
         <DataTemplate>

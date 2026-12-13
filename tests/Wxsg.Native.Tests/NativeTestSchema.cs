@@ -72,7 +72,8 @@ internal static class NativeTestSchema
             .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToImmutableArray();
 
     internal static NativeFixture Prepare(string body, string? dataType = "local:Model", string declarations = "",
-        bool omittedHeaders = false, string extraSource = "", MetadataReference? reference = null, bool implicitProperties = false)
+        bool omittedHeaders = false, string extraSource = "", MetadataReference? reference = null, bool implicitProperties = false,
+        bool implicitExtensions = false)
     {
         var trees = new List<SyntaxTree> { CSharpSyntaxTree.ParseText(Source) };
         if (extraSource.Length != 0) trees.Add(CSharpSyntaxTree.ParseText(extraSource));
@@ -85,7 +86,8 @@ internal static class NativeTestSchema
             (dataType is null ? "" : " x:DataType=\"" + dataType + "\"") + ">\n" + body + "\n</UserControl>";
         var input = new XamlFileInput(FilePath, FilePath, "Page", text);
         var options = GeneratorOptions.From(new GlobalOptions(), compilation.AssemblyName);
-        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: true, implicitProperties: implicitProperties);
+        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: true, implicitProperties: implicitProperties,
+            implicitExtensions: implicitExtensions);
         var result = compiler.Prepare(input, compilation, options, TestContext.Current.CancellationToken);
         return new(compilation, input, options, result);
     }

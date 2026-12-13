@@ -19,6 +19,14 @@ internal static class WpfMarkupExtensionSemantics
     internal static bool IsMarkupAttribute(string value) =>
         value.StartsWith("{", StringComparison.Ordinal) && !value.StartsWith("{}", StringComparison.Ordinal);
 
+    // Resolve the authored head without rewriting the value. Editor spans and
+    // source mapping must continue to address the original XML, including escapes.
+    internal static bool IsImplicitExtension(string name, string? attribute, BindingContext context) =>
+        context.ImplicitExtensions && attribute is not null && IsMarkupAttribute(attribute) &&
+        WpfNativeXamlDiscovery.IsImplicitExtensionName(name) &&
+        context.XmlNamespaces.TryGetValue(string.Empty, out var uri) && uri == WpfXmlNamespaces.Presentation &&
+        !ResolveCustom(name, context).Found;
+
     internal readonly struct Resolution
     {
         internal Resolution(INamedTypeSymbol? type, string? error = null) { Type = type; Error = error; }

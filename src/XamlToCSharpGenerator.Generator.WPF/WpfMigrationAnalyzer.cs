@@ -83,6 +83,7 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
                 provider.GlobalOptions.TryGetValue("build_property.TypedXamlRenamePreviewProjectHash", out var previewProjectHash) &&
                 previewProjectHash == HashText(Path.GetFullPath(project!).ToUpperInvariant())
                     ? new List<RenamePreviewEdit>() : null;
+            var implicitExtensions = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlImplicitExtensions");
             var renameProperty = preview is not null
                 ? FindDeclaredProperty(context.Compilation, propertyName!, context.CancellationToken) : null;
             if (preview is not null && (string.IsNullOrEmpty(newName) || !SyntaxFacts.IsValidIdentifier(newName) ||
@@ -125,7 +126,8 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
                 if (preview is not null && renameProperty is not null)
                 {
                     foreach (var edit in WpfBindingRenameService.FindPropertyEdits(input, context.Compilation,
-                                 renameProperty, newName!, options, context.CancellationToken))
+                                 renameProperty, newName!, options, context.CancellationToken,
+                                 directOnly: false, implicitExtensions: implicitExtensions))
                     {
                         var location = text.Lines.GetLinePosition(edit.Start);
                         preview.Add(new RenamePreviewEdit(path, location.Line + 1, location.Character + 1,

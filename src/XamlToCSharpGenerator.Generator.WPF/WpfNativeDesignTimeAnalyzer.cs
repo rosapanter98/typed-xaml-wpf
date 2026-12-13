@@ -94,6 +94,7 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
 
         var validatePaths = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlValidateBindings");
         var implicitProperties = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlImplicitProperties");
+        var implicitExtensions = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlImplicitExtensions");
         var profile = WpfFrameworkProfile.Instance;
         var settings = profile.BuildParserSettings(compilation, options);
         var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
@@ -106,7 +107,7 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         var documents = new Dictionary<string, XamlDocumentModel>(StringComparer.OrdinalIgnoreCase);
         foreach (var input in WpfNativeDesignTimeSupport.GetInputs(analyzerOptions.AdditionalFiles, provider,
                      cancellationToken, (file, diagnostic) => files.GetValue(file, _ => new FileSnapshot(null, diagnostic)),
-                     includeResourceContext: true, discovery: new WpfNativeXamlDiscovery(projectAliases, implicitProperties)))
+                     includeResourceContext: true, discovery: new WpfNativeXamlDiscovery(projectAliases, implicitProperties, implicitExtensions)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!input.ContextOnly)
@@ -126,7 +127,8 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         var referenced = ReadReferencedResources(compilation, parser, provider.GlobalOptions, cancellationToken);
         provider.GlobalOptions.TryGetValue("build_property._TypedXamlDesignTimeResourceConstants", out var constantFingerprints);
         var bindings = new WpfNativeBindingCompiler(useBatchedValidation: true, documents.Values.ToImmutableArray(), referenced,
-            preferStockBindings: false, sharedSupportOwner: null, constantFingerprints, implicitProperties);
+            preferStockBindings: false, sharedSupportOwner: null, constantFingerprints, implicitProperties,
+            implicitExtensions: implicitExtensions);
         return new AnalysisSnapshot(files, documents, bindings, options, validatePaths, implicitProperties);
     }
 

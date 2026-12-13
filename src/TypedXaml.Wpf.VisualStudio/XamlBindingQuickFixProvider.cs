@@ -135,13 +135,17 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var conversion = dictionary ? null :
             WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, token);
         var fix = conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
-            namespaceOnly: dictionary, token);
+            namespaceOnly: dictionary, implicitExtensions: UsesImplicitExtensions(project), token);
         if (fix is not null || dictionary ||
             !WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, "TypedXamlValidateBindings"))
             return fix;
 
         return WpfBindingMigrationService.FindOrdinaryTypoFix(input, compilation, selection, generatorOptions, token);
     }
+
+    internal static bool UsesImplicitExtensions(Project project) =>
+        WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
+            "TypedXamlImplicitExtensions");
 
     internal static bool IsNativeProject(Project project)
         => project.Language == LanguageNames.CSharp &&

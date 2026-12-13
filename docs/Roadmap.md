@@ -1,5 +1,27 @@
 # Typed XAML for WPF roadmap
 
+## 1.2 in development — shorter bindings, Enter and multi-selection
+
+The 1.2 development build adds an [opt-in for three markup extensions](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible).
+The published 1.1 package still needs the prefix.
+
+| Area | Scope |
+| --- | --- |
+| Compiler | `{Bind}`, `{Call}` and `{Visible}` reuse the explicit syntax, including arguments, guards, scope and diagnostics. |
+| Compatibility | Leave ordinary WPF `{Binding}`, custom extensions, quoted values and `{}` literals alone. Keep the 1.1 property switch independent. |
+| Build | Discover a page from a bare extension alone. Change the switch and fix typos without cleaning. |
+| Tooling | Complete members and calls, navigate to a property, show hover text and preview a rename using the original XAML positions. |
+| Checkout | Compare the [short form](../samples/EquipmentCheckout/Verification/ImplicitButtonCallProbe.xaml), [explicit form](../samples/EquipmentCheckout/Verification/CompiledButtonCallProbe.xaml) and [stock WPF](../samples/EquipmentCheckout/Verification/StockButtonCallProbe.xaml) using the same draft changes and button actions. |
+
+The [Checkout search](../samples/EquipmentCheckout/Verification/CompiledLoanSearchProbe.xaml)
+also exercises two control helpers in the 1.2 build.
+
+- [Submit on Enter](SimpleXaml.md#submit-a-search-on-enter) commits the pending edit
+  before checking validation and the command guard.
+- [Share selected rows](SimpleXaml.md#share-a-selection-between-a-list-and-a-grid)
+  between a ListBox and a full-row DataGrid. Compare resets, sorting, recycling
+  and draft changes with [stock WPF](../samples/EquipmentCheckout/Verification/StockLoanSearchProbe.xaml).
+
 ## Typed XAML 1.1
 
 The [syntax index](README.md) covers current features. See the
@@ -18,14 +40,11 @@ The [syntax index](README.md) covers current features. See the
 
 ## Control backlog
 
-Each row is independent. Start with text entry and selection. The remaining
-rows can follow as real examples justify them.
+Evaluate each row independently as real examples justify it.
 
 | Area | Proposed API | What still needs solving |
 | --- | --- | --- |
-| Text entry | `tx:TextBox.Submit` | Submit the current edit once on Enter. Compare with the [existing key handler](../samples/EquipmentCheckout/Views/CheckoutLookup.xaml) and a key binding. Respect multiline input, IME composition and validation. |
 | Text entry | `tx:TextBox.ClearButton` | Clear an editable field without losing its binding, focus or accessible name. |
-| Selection | `tx:ListBox.SelectedItems`, `tx:DataGrid.SelectedItems` | Synchronize multiple selections both ways through resets, sorting and recycling. Keep grid row and cell selection distinct. |
 | Selection | `tx:TreeView.SelectedItem` | Follow selection both ways and define how to reveal nodes under collapsed ancestors. |
 | Navigation | `tx:ListBox.ScrollToSelection` | Reveal a programmatic selection in a virtualized list. |
 | Row actions | `tx:DataGrid.RowDoubleClick`, `tx:ListBox.DoubleClick` | Pass the clicked item to a method. Ignore headers, empty space and active editors. |
@@ -34,9 +53,6 @@ rows can follow as real examples justify them.
 
 ## Ideas to evaluate separately
 
-- **Markup extensions.** Investigate `{Bind Query}`, `{Call Clear()}` and
-  `{Visible IsBusy}` separately from bare attributes. Preserve WPF `{Binding}`,
-  custom extensions and every existing `tx:` form.
 - **Control helpers.** Evaluate `tx:TextBlock.Selectable`, `tx:ComboBox.Searchable`
   and `tx:Window.RememberPlacement`. For filtering, avoid modifying a shared
   collection view. For placement, handle DPI changes and missing monitors.

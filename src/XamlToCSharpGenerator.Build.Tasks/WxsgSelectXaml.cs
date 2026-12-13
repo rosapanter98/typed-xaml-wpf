@@ -18,6 +18,7 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
     public string DefaultCompile { get; set; } = "true";
     public string GlobalXmlnsPrefixes { get; set; } = string.Empty;
     public string ImplicitProperties { get; set; } = "false";
+    public string ImplicitExtensions { get; set; } = "false";
     [Required] public string ProjectDirectory { get; set; } = string.Empty;
     public string ManifestFile { get; set; } = string.Empty;
     public bool WriteManifest { get; set; } = true;
@@ -48,7 +49,12 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
             Error("TX0300", null, "TypedXamlImplicitProperties requires true or false.");
             return false;
         }
-        var discovery = new WpfNativeXamlDiscovery(automatic ? GlobalXmlnsPrefixes : null, implicitProperties);
+        if (!bool.TryParse(ImplicitExtensions, out var implicitExtensions))
+        {
+            Error("TX0300", null, "TypedXamlImplicitExtensions requires true or false.");
+            return false;
+        }
+        var discovery = new WpfNativeXamlDiscovery(automatic ? GlobalXmlnsPrefixes : null, implicitProperties, implicitExtensions);
         var selected = new List<ITaskItem>(); var native = new List<ITaskItem>(); var classless = new List<ITaskItem>();
         var dictionaries = new List<ITaskItem>();
         var selectedApps = new List<ITaskItem>(); var nativeApps = new List<ITaskItem>();

@@ -93,6 +93,31 @@ and passes the loan with `CommandParameter="{Binding}"`. Typed XAML calls
 The probe changes both permissions and returns the second loan, then repeats with
 a replacement draft.
 
+With a 1.2 development package, compare the [stock search](Verification/StockLoanSearchProbe.xaml)
+with [Enter-to-submit and multi-selection](Verification/CompiledLoanSearchProbe.xaml).
+Enter commits the pending text before calling Search. Both the list and grid share
+one `ObservableCollection<LoanResult>` through sorting, scrolling and reloading.
+
+~~~xml
+<TextBox Text="{tx:Bind Equipment, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+         tx:TextBox.Submit="{tx:Call Search(), When='CanSearch'}" />
+<ListBox ItemsSource="{tx:Bind Results}" SelectionMode="Multiple"
+         tx:ListBox.SelectedItems="{tx:Bind SelectedLoans}" />
+<DataGrid ItemsSource="{tx:Bind Results}" SelectionMode="Extended" SelectionUnit="FullRow"
+          tx:DataGrid.SelectedItems="{tx:Bind SelectedLoans}" />
+~~~
+
+To try the shorter syntax, add `-p:TypedXamlImplicitExtensions=true` to the verification
+build and run `--verify <folder>`. The [prefix-free view](Verification/ImplicitButtonCallProbe.xaml)
+uses the same draft and tests as the stock and prefixed views. Toggling the checkbox updates
+the draft and the return hint. Disabling edits in the draft clears the checkbox and hides the hint.
+
+~~~xml
+<CheckBox Content="Allow returns" IsChecked="{Bind CanEdit, Mode=TwoWay}" />
+<TextBlock Text="Select a loan to return." Visibility="{Visible CanEdit}" />
+<Button Content="Save checkout" Command="{Call SaveAsync(), When='CanSave'}" />
+~~~
+
 ## Use MySQL
 
 Unpack the Windows ZIP distribution of MySQL 8.4 and point `$mysql` at it. From this sample directory:

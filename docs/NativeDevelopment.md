@@ -145,7 +145,7 @@ Pre-release Native builds passed the following checks on Windows x64.
 | App target | What ran |
 | --- | --- |
 | .NET 10 and 11 | The NuGet quickstart and the repository's MVVM Toolkit example built from fresh WPF templates. Both ran again after correcting a deliberate binding typo without a clean build. |
-| .NET 10 | The [in-place upgrade test](../eng/Test-NativeUpgrade.ps1) ran the same 12 WPF checks with 1.0.0 from NuGet.org and the 1.1 build, keeping `bin` and `obj`. |
+| .NET 10 | The [in-place upgrade test](../eng/Test-NativeUpgrade.ps1) ran the same 12 WPF checks with 1.1.0 from NuGet.org and the 1.2 build, keeping `bin` and `obj`. |
 | .NET Framework 4.8.1 | Visual Studio 2026 desktop MSBuild resolved the packaged .NET Framework editor schema. The SDK-style WPF app ran a two-way binding and guarded async command without shipping the editor assembly. |
 
 [The quickstart check](../eng/Test-NativeQuickstart.ps1) reads the example from
@@ -217,7 +217,7 @@ Typed XAML property.
 | WPF `Grid` | `RowSpacing`, `ColumnSpacing` |
 | Direct child of a WPF `Grid`, including inside `Grid.Children` | `Cell`, for example `Cell="1,0"` |
 | WPF `Label` | `For` names a control in the same view and namescope |
-| WPF `TextBox` | `Placeholder`, `SelectAllOnFocus` |
+| WPF `TextBox` | `Placeholder`, `SelectAllOnFocus`, [`Submit` in 1.2](SimpleXaml.md#submit-a-search-on-enter) |
 
 The same switch enables [compact styles and templates](SimpleXaml.md#write-a-compact-style-or-control-template)
 without a prefix on `Style`, `When`, `Template` and `Set`. A dictionary with just
@@ -225,8 +225,10 @@ without a prefix on `Style`, `When`, `Template` and `Set`. A dictionary with jus
 
 Existing WPF and custom properties take precedence. Keep `tx:DataGrid.Columns`
 explicit because WPF already owns `Columns`. The [prefixed forms](SimpleXaml.md#native-xaml-syntax)
-still work. Use one spelling per property on an element. Markup extensions
-such as `{tx:Bind Query}` still use their prefix.
+still work. Use one spelling per property on an element.
+
+The property switch alone leaves `{tx:Bind Query}` unchanged. The 1.2 development
+build adds a [separate opt-in for `{Bind}`, `{Call}` and `{Visible}`](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible).
 
 With the 1.1 Visual Studio extension, invoke **List Members** after
 typing part of a property name, or inside `For=""` for named controls.

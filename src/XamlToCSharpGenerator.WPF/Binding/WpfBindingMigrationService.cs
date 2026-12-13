@@ -69,16 +69,22 @@ public static class WpfBindingMigrationService
 
     /// <summary>Finds and revalidates a typed path repair using the selected Native document kind.</summary>
     public static WpfBindingMigrationQuickFix? FindTypoFix(XamlFileInput input, Compilation compilation,
-        TextSpan selection, GeneratorOptions? options, bool namespaceOnly, CancellationToken cancellationToken)
+        TextSpan selection, GeneratorOptions? options, bool namespaceOnly, CancellationToken cancellationToken) =>
+        FindTypoFix(input, compilation, selection, options, namespaceOnly, implicitExtensions: false, cancellationToken);
+
+    /// <summary>Checks and revalidates a path repair using the project's markup extension setting.</summary>
+    public static WpfBindingMigrationQuickFix? FindTypoFix(XamlFileInput input, Compilation compilation,
+        TextSpan selection, GeneratorOptions? options, bool namespaceOnly, bool implicitExtensions, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!CanFindFix(input, compilation, selection) || WpfBindingMigrationEdits.TryRead(input.Text) is not { } authored ||
-            !authored.HasSelectedBind(selection))
+            !authored.HasSelectedBind(selection, implicitExtensions: implicitExtensions))
             return null;
 
         options ??= DefaultOptions(compilation);
         WpfBindingMigrationQuickFix? fix = null;
-        foreach (var candidate in WpfNativeBindingCompiler.FindPathCorrections(input, compilation, options, namespaceOnly, cancellationToken))
+        foreach (var candidate in WpfNativeBindingCompiler.FindPathCorrections(input, compilation, options,
+                     namespaceOnly, cancellationToken, implicitExtensions))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (authored.PlanTypo(candidate.Line, candidate.Column, candidate.OriginalValue,
@@ -102,7 +108,8 @@ public static class WpfBindingMigrationService
         var edit = fix.Edits.Single();
         var updatedAttribute = new TextSpan(fix.AttributeSpan.Start,
             fix.AttributeSpan.Length + edit.NewText.Length - edit.OldText.Length);
-        var compiler = new WpfNativeBindingCompiler();
+        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: true, implicitProperties: false,
+            implicitExtensions: implicitExtensions);
         var updatedInput = input with { Text = updated };
         var repaired = namespaceOnly
             ? compiler.PrepareResourceDictionary(updatedInput, compilation, options, cancellationToken)

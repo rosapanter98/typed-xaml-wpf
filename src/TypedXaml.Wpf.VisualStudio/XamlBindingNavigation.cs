@@ -53,28 +53,30 @@ internal static class XamlBindingNavigation
     // Hover and Go to Definition resolve all references in a page regardless of the caret.
     // Keep only one page per live compilation. Read fresh options before each lookup since
     // project default configuration can change independently of the Roslyn snapshot.
-    private sealed class Page(XamlFileInput input, GeneratorOptions options,
+    private sealed class Page(XamlFileInput input, GeneratorOptions options, bool implicitExtensions,
         ImmutableArray<WpfBindingPropertyReference> references)
     {
         internal XamlFileInput Input { get; } = input;
         internal GeneratorOptions Options { get; } = options;
+        internal bool ImplicitExtensions { get; } = implicitExtensions;
         internal ImmutableArray<WpfBindingPropertyReference> References { get; } = references;
     }
 
     private static readonly ConditionalWeakTable<Compilation, StrongBox<Page?>> PagesByCompilation = new();
 
     internal static ImmutableArray<WpfBindingPropertyReference> PropertyReferences(XamlFileInput input,
-        Compilation compilation, GeneratorOptions options, CancellationToken token)
+        Compilation compilation, GeneratorOptions options, bool implicitExtensions, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var slot = PagesByCompilation.GetOrCreateValue(compilation);
         var page = Volatile.Read(ref slot.Value);
-        if (page is not null && page.Input == input && page.Options == options)
+        if (page is not null && page.Input == input && page.Options == options &&
+            page.ImplicitExtensions == implicitExtensions)
             return page.References;
 
-        var references = WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, token);
+        var references = WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, implicitExtensions, token);
         token.ThrowIfCancellationRequested();
-        Interlocked.CompareExchange(ref slot.Value, new Page(input, options, references), page);
+        Interlocked.CompareExchange(ref slot.Value, new Page(input, options, implicitExtensions, references), page);
         return references;
     }
 
@@ -91,7 +93,8 @@ internal static class XamlBindingNavigation
                 .ConfigureAwait(false);
             if (scope is not { } current) return null;
             var hits = PropertyReferences(current.Input, current.Compilation,
-                current.Options, token).Where(reference => reference.Span.Contains(selection)).Take(2).ToArray();
+                current.Options, XamlBindingQuickFixProvider.UsesImplicitExtensions(project), token)
+                .Where(reference => reference.Span.Contains(selection)).Take(2).ToArray();
             if (hits.Length != 1 ||
                 await DeclarationAsync(project, hits[0].Property, token).ConfigureAwait(false) is not { } declaration ||
                 agreed is not null && !agreed.SameDeclaration(declaration)) return null;
@@ -170,7 +173,7 @@ internal static class XamlBindingNavigation
                 var input = new XamlFileInput(path, page.TargetPath!, page.Application ? "ApplicationDefinition" : "Page",
                     markup);
                 foreach (var reference in WpfBindingReferenceService.FindPropertyReferences(input, search.Compilation,
-                    options, token))
+                    options, XamlBindingQuickFixProvider.UsesImplicitExtensions(project), token))
                 {
                     if (!SymbolEqualityComparer.Default.Equals(search.Property, reference.Property)) continue;
                     if (!found.TryGetValue(path, out var results))

@@ -28,8 +28,14 @@ public static class WpfBindingReferenceService
         Compilation compilation, GeneratorOptions options, CancellationToken cancellationToken) =>
         FindPropertyReferences(input, compilation, options, cancellationToken, directOnly: false);
 
+    /// <summary>Returns references in an editor snapshot using the project's markup extension setting.</summary>
+    public static ImmutableArray<WpfBindingPropertyReference> FindPropertyReferences(XamlFileInput input,
+        Compilation compilation, GeneratorOptions options, bool implicitExtensions, CancellationToken cancellationToken) =>
+        FindPropertyReferences(input, compilation, options, cancellationToken, directOnly: false, implicitExtensions);
+
     internal static ImmutableArray<WpfBindingPropertyReference> FindPropertyReferences(XamlFileInput input,
-        Compilation compilation, GeneratorOptions options, CancellationToken cancellationToken, bool directOnly)
+        Compilation compilation, GeneratorOptions options, CancellationToken cancellationToken, bool directOnly,
+        bool implicitExtensions = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || input.SourceItemGroup is not ("Page" or "ApplicationDefinition"))
@@ -48,7 +54,8 @@ public static class WpfBindingReferenceService
             RecordPathProperty = RecordPath,
             RecordExpressionProperty = directOnly ? null : RecordExpression
         };
-        WpfNativeBindingCompiler.CollectPathMembers(input, compilation, options, dictionary, query, cancellationToken);
+        WpfNativeBindingCompiler.CollectPathMembers(input, compilation, options, dictionary, query, cancellationToken,
+            implicitExtensions: implicitExtensions);
         return references.Distinct().OrderBy(reference => reference.Span.Start).ToImmutableArray();
 
         void RecordPath(XamlPropertyAssignment assignment, int index, int count, IPropertySymbol property)

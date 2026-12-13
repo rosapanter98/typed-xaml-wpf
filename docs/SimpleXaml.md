@@ -34,6 +34,45 @@ on the view for automatic discovery. If the only signal is a bare
 Starting in 1.1, you can [opt in to `Spacing="8"` and six
 other properties without a prefix](NativeDevelopment.md#control-properties-without-the-tx-prefix).
 
+## Omit the prefix on Bind, Call and Visible
+
+**1.2 development build only.** The published 1.1 package uses `{tx:Bind}`,
+`{tx:Call}` and `{tx:Visible}`. Enable the shorter forms in the WPF project file.
+
+~~~xml
+<PropertyGroup>
+    <TypedXamlImplicitExtensions>true</TypedXamlImplicitExtensions>
+</PropertyGroup>
+~~~
+
+In a view with a typed data context, use the same arguments as the prefixed
+forms. For example, a checkout editor can bind its checkbox, show a hint and
+call the same method as the Save command.
+
+~~~xml
+<StackPanel>
+    <CheckBox Content="Allow returns" IsChecked="{Bind CanEdit, Mode=TwoWay}" />
+    <TextBlock Text="Select a loan to return." Visibility="{Visible CanEdit}" />
+    <Button Content="Save checkout" Command="{Call SaveAsync(), When='CanSave'}" />
+</StackPanel>
+~~~
+
+[Open the complete Checkout view](../samples/EquipmentCheckout/Verification/ImplicitButtonCallProbe.xaml)
+to see the data type and a call to the parent model from an item template.
+
+- The switch defaults to `false`. It works independently of
+  [`TypedXamlImplicitProperties`](NativeDevelopment.md#control-properties-without-the-tx-prefix).
+- Use a direct attribute value in the default WPF presentation namespace.
+  Only the exact names `Bind`, `Call` and `Visible` qualify. The compiler can
+  select the page without a local `xmlns:tx` declaration.
+- WPF `{Binding}`, qualified names such as `{local:Bind}`, and existing custom
+  markup extensions keep their meaning. If an extension of the same name is
+  already mapped, use the explicit `tx:` prefix to select Typed XAML.
+- Write `Text="{}{Bind Title}"` for literal text. Nested arguments do not
+  enable another level of shorthand.
+- Use the prefixed forms if you need stock Visual Studio schema support.
+  Member completion in the 1.2 extension is separate from Designer preview.
+
 ## Check the same binding at build time
 
 Keep the same view model and change the binding markup.
@@ -524,6 +563,63 @@ view with an `AdornerLayer` (the default Window template provides one).
 In a custom host, wrap the content in an `AdornerDecorator`. Allow space
 for an empty list with a star row or `MinHeight`. For an interactive empty
 state, put the buttons in the view itself.
+
+### Submit a search on Enter
+
+**1.2 development build.** In a class-backed view, bind `tx:TextBox.Submit` to
+a method or an `ICommand` property. The command receives a null parameter.
+
+~~~xml
+<TextBox Text="{tx:Bind Equipment, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+         tx:TextBox.Submit="{tx:Call Search(), When='CanSearch'}" />
+~~~
+
+Plain Enter pushes the pending edit before checking the guard. A rejected
+update, a validation error or a disabled command prevents the search.
+The field consumes that Enter so the default button cannot also submit.
+Held-key repeats are ignored. Modified keys, already handled input, IME
+composition and multiline fields with `AcceptsReturn="True"` keep their usual
+behavior. Avoid a competing Enter key binding on the same field.
+
+With both [shorthand switches](NativeDevelopment.md#control-properties-without-the-tx-prefix)
+enabled, write `Submit="{Call Search(), When='CanSearch'}"`. A WPF
+`{Binding SearchCommand}` also works. Use a normal `KeyBinding` when you
+already update on every keystroke and just need a keyboard shortcut.
+
+### Share a selection between a list and a grid
+
+**1.2 development build.** Keep the selected rows in a mutable, notifying
+collection on your view model. Both controls can share one instance.
+
+~~~csharp
+public ObservableCollection<Loan> SelectedLoans { get; } = new();
+~~~
+
+~~~xml
+<StackPanel>
+    <ListBox SelectionMode="Multiple" ItemsSource="{tx:Bind Results}"
+             tx:ListBox.SelectedItems="{tx:Bind SelectedLoans}" />
+    <DataGrid SelectionMode="Extended" SelectionUnit="FullRow"
+              ItemsSource="{tx:Bind Results}"
+              tx:DataGrid.SelectedItems="{tx:Bind SelectedLoans}" />
+</StackPanel>
+~~~
+
+- Add or remove rows in `SelectedLoans` to update the controls. Selecting
+  rows updates that collection in place. A setter and `Mode=TwoWay` are
+  optional. Raise `PropertyChanged` if you replace the collection.
+- Use a separate collection of the actual rows on the UI thread. Keep
+  `ListBox` in `Multiple` or `Extended` mode and `DataGrid` in `Extended`
+  mode with `FullRow`. Switching into single or cell selection at runtime
+  is unsupported. WPF owns `SelectedItems`, so keep the attached names
+  even when shorthand is enabled.
+- Use a direct `tx:Bind` path for compile-time checks. With ordinary
+  `{Binding}`, WPF resolves the path at runtime. Fixed-size, read-only or
+  non-notifying collections cannot synchronize.
+
+Compare the [typed search](../samples/EquipmentCheckout/Verification/CompiledLoanSearchProbe.xaml)
+with [stock WPF](../samples/EquipmentCheckout/Verification/StockLoanSearchProbe.xaml)
+and the [selection transfers and keyboard checks](../samples/EquipmentCheckout/Verification/CheckoutLoanSearchSmoke.cs).
 
 ### Load a view section when it is needed
 

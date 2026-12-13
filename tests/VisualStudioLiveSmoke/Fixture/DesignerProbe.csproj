@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
     <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
     <TypedXamlImplicitProperties>true</TypedXamlImplicitProperties>
+    <TypedXamlImplicitExtensions>true</TypedXamlImplicitExtensions>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="TypedXaml.Wpf" Version="__TYPED_XAML_PACKAGE_VERSION__" PrivateAssets="all" />

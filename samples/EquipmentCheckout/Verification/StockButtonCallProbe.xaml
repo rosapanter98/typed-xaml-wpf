@@ -3,6 +3,9 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <StackPanel>
     <Button x:Name="Save" Content="Save checkout" Command="{Binding SaveCommand}" />
+    <CheckBox x:Name="AllowReturns" Content="Allow returns" IsChecked="{Binding CanEdit, Mode=TwoWay}" />
+    <TextBlock x:Name="ReturnHint" Text="Select a loan to return."
+               Visibility="{Binding CanEdit, Converter={StaticResource BoolToVisibility}}" />
     <ItemsControl x:Name="LoanList" ItemsSource="{Binding Loans}">
       <ItemsControl.ItemTemplate>
         <DataTemplate>

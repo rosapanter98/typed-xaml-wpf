@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0 (unreleased)
+
+- [Submit a TextBox on Enter](docs/SimpleXaml.md#submit-a-search-on-enter) with a guarded method or an existing command.
+- [Synchronize selected rows](docs/SimpleXaml.md#share-a-selection-between-a-list-and-a-grid) between a ListBox, a DataGrid and a view-model collection.
+- [Omit the prefix on Bind, Call and Visible](docs/SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible)
+  with `TypedXamlImplicitExtensions`. Existing projects keep their current syntax by default.
+- Use the Visual Studio extension to complete members in these shorter forms and
+  preview property renames with the CLI.
+
 ## [1.1.0]
 
 - [Drop the prefix on seven control properties](docs/NativeDevelopment.md#control-properties-without-the-tx-prefix)

@@ -1,0 +1,24 @@
+<UserControl x:Class="EquipmentCheckout.Verification.StockLoanSearchProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <StackPanel>
+    <TextBox x:Name="Query" KeyDown="SearchOnEnter"
+             Text="{Binding Equipment, Mode=TwoWay, UpdateSourceTrigger=LostFocus, ValidatesOnExceptions=True}" />
+    <TextBox x:Name="LiveQuery" Text="{Binding Equipment, UpdateSourceTrigger=PropertyChanged}">
+      <TextBox.InputBindings>
+        <KeyBinding Key="Enter" Command="{Binding SearchCommand}" />
+      </TextBox.InputBindings>
+    </TextBox>
+    <ListBox x:Name="Loans" Height="100" SelectionMode="Multiple" DisplayMemberPath="Equipment"
+             VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.CacheLength="0"
+             ItemsSource="{Binding Results}" />
+    <DataGrid x:Name="Details" Height="130" SelectionMode="Extended" SelectionUnit="FullRow"
+              VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.CacheLength="0"
+              IsReadOnly="True" CanUserAddRows="False" AutoGenerateColumns="False"
+              ItemsSource="{Binding Results}">
+      <DataGrid.Columns>
+        <DataGridTextColumn Header="Equipment" Binding="{Binding Equipment}" />
+      </DataGrid.Columns>
+    </DataGrid>
+  </StackPanel>
+</UserControl>

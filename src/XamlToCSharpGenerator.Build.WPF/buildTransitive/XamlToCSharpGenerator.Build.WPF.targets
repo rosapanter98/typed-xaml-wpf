@@ -14,6 +14,7 @@
 
     <!-- Bare control properties are opt-in. Keep existing WPF pages unchanged by default. -->
     <TypedXamlImplicitProperties Condition="'$(TypedXamlImplicitProperties)' == ''">false</TypedXamlImplicitProperties>
+    <TypedXamlImplicitExtensions Condition="'$(TypedXamlImplicitExtensions)' == ''">false</TypedXamlImplicitExtensions>
 
     <!-- Compile-time checks for ordinary typed Binding paths; native execution is retained. -->
     <TypedXamlValidateBindings Condition="'$(TypedXamlValidateBindings)' == ''">false</TypedXamlValidateBindings>
@@ -122,6 +123,7 @@
     <CompilerVisibleProperty Include="TypedXamlTargetLanguage" />
     <CompilerVisibleProperty Include="TypedXamlValidateBindings" />
     <CompilerVisibleProperty Include="TypedXamlImplicitProperties" />
+    <CompilerVisibleProperty Include="TypedXamlImplicitExtensions" />
   </ItemGroup>
 
   <!--

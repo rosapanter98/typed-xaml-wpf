@@ -17,11 +17,13 @@ internal sealed class WpfNativeXamlDiscovery
     private readonly Dictionary<string, string> globalPrefixes;
     private readonly bool hasGlobalTypedAlias;
     private readonly bool implicitProperties;
+    private readonly bool implicitExtensions;
 
     /// <summary>Uses the project-wide prefix aliases applied by Native page selection.</summary>
-    internal WpfNativeXamlDiscovery(string? aliases, bool implicitProperties = false)
+    internal WpfNativeXamlDiscovery(string? aliases, bool implicitProperties = false, bool implicitExtensions = false)
     {
         this.implicitProperties = implicitProperties;
+        this.implicitExtensions = implicitExtensions;
         globalPrefixes = WpfGlobalXmlnsPrefixes.Parse(aliases);
         hasGlobalTypedAlias = globalPrefixes.Values.Any(uri => IsTypedXamlSignalNamespace(uri) || IsDataTypeNamespace(uri));
     }
@@ -95,7 +97,7 @@ internal sealed class WpfNativeXamlDiscovery
         authoredNamespaces.AddNamespace(string.Empty, PresentationNamespace);
         // Keep the existing selection rules independent from project-only aliases and
         // the conservative compatibility boundaries of the new project alias signals.
-        var useProjectNamespaces = hasGlobalTypedAlias || implicitProperties && globalPrefixes.Count != 0;
+        var useProjectNamespaces = hasGlobalTypedAlias || (implicitProperties || implicitExtensions) && globalPrefixes.Count != 0;
         var namespaces = useProjectNamespaces ? new XmlNamespaceManager(reader.NameTable) : authoredNamespaces;
         if (useProjectNamespaces)
         {
@@ -132,7 +134,7 @@ internal sealed class WpfNativeXamlDiscovery
                 while (reader.MoveToNextAttribute())
                 {
                     var name = reader.Name;
-                    if ((hasGlobalTypedAlias || implicitProperties) && name.EndsWith(":Ignorable", StringComparison.Ordinal))
+                    if ((hasGlobalTypedAlias || implicitProperties || implicitExtensions) && name.EndsWith(":Ignorable", StringComparison.Ordinal))
                     {
                         ignorableDeclarations ??= new List<KeyValuePair<string, string>>();
                         ignorableDeclarations.Add(new KeyValuePair<string, string>(name.Substring(0, name.IndexOf(':')), reader.Value));
@@ -171,6 +173,9 @@ internal sealed class WpfNativeXamlDiscovery
                 var canUseProjectAlias = hasGlobalTypedAlias && ignoredDepth == int.MaxValue;
                 if (canUseProjectAlias && IsTypedXamlSignalNamespace(elementNamespace)) return true;
 
+                // An unqualified extension resolves in the default namespace, even on a prefixed control.
+                var canUseImplicitExtension = implicitExtensions && ignoredDepth == int.MaxValue &&
+                    namespaces.DefaultNamespace == PresentationNamespace;
                 var canUseImplicit = implicitProperties && ignoredDepth == int.MaxValue;
                 var control = canUseImplicit && elementNamespace is
                     PresentationNamespace or "clr-namespace:System.Windows.Controls;assembly=PresentationFramework"
@@ -199,7 +204,9 @@ internal sealed class WpfNativeXamlDiscovery
 
                     // Foreign attribute content may be design-only or ignorable metadata.
                     var projectMarkupNamespaces = canUseProjectAlias && (colon < 0 || uri == PresentationNamespace) ? namespaces : null;
-                    if (HasMarkupSignal(reader.Value, authoredNamespaces, projectMarkupNamespaces)) return true;
+                    var allowBare = canUseImplicitExtension && uri is not (BlendNamespace or CompatibilityNamespace) &&
+                        (uri is null || ignored?.Contains(uri) != true);
+                    if (HasMarkupSignal(reader.Value, authoredNamespaces, projectMarkupNamespaces, allowBare)) return true;
                 }
 
                 reader.MoveToElement();
@@ -219,11 +226,14 @@ internal sealed class WpfNativeXamlDiscovery
         return false;
     }
 
+    internal static bool IsImplicitExtensionName(string name) => name is "Bind" or "Call" or "Visible";
+
     // This is an automatic-selection signal. The compiler owns parsing and validation.
-    private static bool HasMarkupSignal(string attribute, XmlNamespaceManager authoredNamespaces, XmlNamespaceManager? projectNamespaces)
+    private static bool HasMarkupSignal(string attribute, XmlNamespaceManager authoredNamespaces,
+        XmlNamespaceManager? projectNamespaces, bool allowBare)
     {
         var hasTypeHint = attribute.IndexOf(":DataType", StringComparison.Ordinal) >= 0;
-        if (projectNamespaces is null && !hasTypeHint) return false;
+        if (projectNamespaces is null && !hasTypeHint && !allowBare) return false;
         var value = attribute.Trim();
         if (value.Length < 3 || value[0] != '{' || value[value.Length - 1] != '}') return false;
 
@@ -232,6 +242,7 @@ internal sealed class WpfNativeXamlDiscovery
         var end = start;
         while (end < value.Length && !char.IsWhiteSpace(value[end]) && value[end] is not (',' or '}')) end++;
         var head = value.Substring(start, end - start);
+        if (allowBare && attribute[0] == '{' && IsImplicitExtensionName(head)) return true;
         var prefixEnd = head.IndexOf(':');
         var prefix = prefixEnd < 0 ? string.Empty : head.Substring(0, prefixEnd);
         var name = prefixEnd < 0 ? head : head.Substring(prefixEnd + 1);

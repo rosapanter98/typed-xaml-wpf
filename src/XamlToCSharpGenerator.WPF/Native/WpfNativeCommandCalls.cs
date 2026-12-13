@@ -70,16 +70,34 @@ internal static class WpfNativeCommandCalls
                 "A tx:Call command takes its arguments from the view model. Remove CommandParameter and CommandTarget.");
             return true;
         }
+        binding = BindCall(assignment, context, directInputBinding, itemParent);
+        return true;
+
+        bool OwnsInputOption(string member) =>
+            node.PropertyAssignments.Any(property => IsInputOption(property.PropertyName, property.XmlNamespace, member, context)) ||
+            node.PropertyElements.Any(property => IsInputOption(property.PropertyName, property.XmlNamespace, member,
+                context.WithXmlNamespaces(property.XmlNamespaces)));
+
+        bool IsInputOption(string name, string xmlNamespace, string member, BindingContext scope) =>
+            WpfNativeMarkupRewriter.IsCanonicalProperty(name, xmlNamespace, node.XmlNamespace, receiver, scope,
+                ownerNamespace, owner.Name, member, respectExplicitOwner: true);
+    }
+
+    // Submit is an attached ICommand target. Use the same guards, parent lookup and async
+    // command lifetime as Command, but check ownership against the generated property.
+    internal static ResolvedPropertyAssignment? BindCall(XamlPropertyAssignment assignment,
+        BindingContext context, bool directInputBinding, INamedTypeSymbol? itemParent, string? submitOwner = null)
+    {
         if (context.DataType is not { IsReferenceType: true } model)
         {
             WpfNativeEventCalls.Report(context, assignment,
                 "Declare the command's view-model type with tx:Scope.DataType or x:DataType.");
-            return true;
+            return null;
         }
         if (!WpfNativeEventCalls.TryReadOptions(assignment.Value, out var source, out var guard))
         {
             WpfNativeEventCalls.Report(context, assignment, "Use tx:Call Method(arguments) with an optional When expression.");
-            return true;
+            return null;
         }
 
         var call = WpfNativeEventCalls.ParseInvocation(context, source);
@@ -92,7 +110,7 @@ internal static class WpfNativeCommandCalls
             {
                 WpfNativeEventCalls.Report(context, assignment,
                     "Parent requires an inline ItemTemplate on a typed list such as ItemsControl or ListBox. Keep the item's DataContext on the command source.");
-                return true;
+                return null;
             }
             call = call.WithExpression(method);
             parentName = itemParent.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
@@ -100,7 +118,7 @@ internal static class WpfNativeCommandCalls
         var parameters = modelName + " __context" + (parentName is null ? "" : ", " + parentName + " __parent");
         if (!WpfNativeEventCalls.TryValidateInvocation(assignment, context, call, parameters,
                 eventOperands: false, out var invocation, out var awaits, parentCall: parentName is not null))
-            return true;
+            return null;
 
         // Implicit Binding(".") can retain an Equals-equal row when a container is recycled.
         // Observe the actual dependency property for both the receiver and its guard paths.
@@ -117,10 +135,10 @@ internal static class WpfNativeCommandCalls
         if (guard is not null)
         {
             if (!WpfNativeEventCalls.TryValidateGuard(assignment, context, guard, modelName, out guardExpression, parentName))
-                return true;
+                return null;
             if (!WpfExpressionBinding.TryBindCommandGuard(assignment, context, guard,
                     parentName is null ? null : itemParent, sourceBinding, out var observers))
-                return true;
+                return null;
             inputs.AddRange(observers);
         }
 
@@ -130,22 +148,13 @@ internal static class WpfNativeCommandCalls
         var condition = guardExpression is null ? "null" : args + "(" + guardExpression + ")";
         var expression = "new global::System.Windows.Data.MultiBinding { Mode = global::System.Windows.Data.BindingMode.OneWay, " +
             "Converter = new " + WpfNativeCommandEmitter.ConverterName + "<" + modelName + ", " + (parentName ?? "object") + ">(" +
-            sync + ", " + asynchronous + ", " + condition + ", " + (parentName is null ? "false" : "true") + "), " +
+            sync + ", " + asynchronous + ", " + condition + ", " + (parentName is null ? "false" : "true") +
+            (submitOwner is null ? "" : ", " + submitOwner + ".SubmitProperty") + "), " +
             "Bindings = { " + string.Join(", ", inputs) + " } }";
-        binding = new ResolvedPropertyAssignment(Command, expression, null, null, assignment.Line, assignment.Column,
+        return new ResolvedPropertyAssignment(submitOwner is null ? Command : "Submit", expression, null, null, assignment.Line, assignment.Column,
             ValueKind: ResolvedValueKind.Binding, PreserveBindingValue: true,
             FrameworkPayload: new ResolvedFrameworkPropertyPayload(FrameworkId: "WPF", PropertyOwnerTypeName: null,
                 PropertyFieldName: null, BindingKind: BindingKind));
-        return true;
-
-        bool OwnsInputOption(string member) =>
-            node.PropertyAssignments.Any(property => IsInputOption(property.PropertyName, property.XmlNamespace, member, context)) ||
-            node.PropertyElements.Any(property => IsInputOption(property.PropertyName, property.XmlNamespace, member,
-                context.WithXmlNamespaces(property.XmlNamespaces)));
-
-        bool IsInputOption(string name, string xmlNamespace, string member, BindingContext scope) =>
-            WpfNativeMarkupRewriter.IsCanonicalProperty(name, xmlNamespace, node.XmlNamespace, receiver, scope,
-                ownerNamespace, owner.Name, member, respectExplicitOwner: true);
     }
 
     private static bool IsStockGesture(INamedTypeSymbol type, BindingContext context) =>

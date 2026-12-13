@@ -17,17 +17,20 @@ internal static class WpfNativeCommandEmitter
                 private readonly global::System.Func<TModel, TParent, global::System.Threading.Tasks.Task> invokeAsync;
                 private readonly global::System.Func<TModel, TParent, bool> guard;
                 private readonly bool usesParent;
+                private readonly global::System.Windows.DependencyProperty attachedCommand;
                 private readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.DependencyObject, MethodCommand>
                     commands = new global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.DependencyObject, MethodCommand>();
 
                 internal __WXSG_MethodCommandConverter(global::System.Action<TModel, TParent> invoke,
                     global::System.Func<TModel, TParent, global::System.Threading.Tasks.Task> invokeAsync,
-                    global::System.Func<TModel, TParent, bool> guard, bool usesParent)
+                    global::System.Func<TModel, TParent, bool> guard, bool usesParent,
+                    global::System.Windows.DependencyProperty attachedCommand = null)
                 {
                     this.invoke = invoke;
                     this.invokeAsync = invokeAsync;
                     this.guard = guard;
                     this.usesParent = usesParent;
+                    this.attachedCommand = attachedCommand;
                 }
 
                 public object Convert(object[] values, global::System.Type targetType, object parameter, global::System.Globalization.CultureInfo culture)
@@ -90,9 +93,12 @@ internal static class WpfNativeCommandEmitter
                         binding = null;
                         model = null;
                         parent = null;
-                        if (running || !target.TryGetTarget(out binding) || !binding.CheckAccess() ||
-                            !(binding is global::System.Windows.Input.ICommandSource source) ||
-                            !global::System.Object.ReferenceEquals(source.Command, this) || !context.TryGetTarget(out model))
+                        if (running || !target.TryGetTarget(out binding) || !binding.CheckAccess())
+                            return false;
+                        var current = converter.attachedCommand == null
+                            ? (binding as global::System.Windows.Input.ICommandSource)?.Command
+                            : binding.GetValue(converter.attachedCommand);
+                        if (!global::System.Object.ReferenceEquals(current, this) || !context.TryGetTarget(out model))
                             return false;
 
                         // WPF can disconnect a recycled container without transferring its MultiBinding.

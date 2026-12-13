@@ -35,27 +35,29 @@ internal static class WpfCompiledBinding
         HyperlinkLabel
     }
 
-    private static bool IsMarker(MarkupExtensionInfo markup, BindingContext context)
-        => XamlTokenSplitSemantics.TrySplitAtFirstSeparator(markup.Name, ':', out var prefix, out var local) &&
+    private static bool IsMarker(MarkupExtensionInfo markup, BindingContext context, string? attribute = null)
+        => markup.Name == "Bind" && WpfMarkupExtensionSemantics.IsImplicitExtension(markup.Name, attribute, context) ||
+            XamlTokenSplitSemantics.TrySplitAtFirstSeparator(markup.Name, ':', out var prefix, out var local) &&
             local == "Bind" && context.XmlNamespaces.TryGetValue(prefix, out var uri) && WpfXmlNamespaces.IsTypedXaml(uri);
 
     internal static bool IsDirectMarker(string raw, BindingContext context)
-        => Parser.TryParseMarkupExtension(raw.Trim(), out var markup) && IsMarker(markup, context);
+        => Parser.TryParseMarkupExtension(raw.Trim(), out var markup) && IsMarker(markup, context, raw);
 
     internal static bool HasElementName(string raw, BindingContext context)
-        => Parser.TryParseMarkupExtension(raw.Trim(), out var markup) && IsMarker(markup, context) &&
+        => Parser.TryParseMarkupExtension(raw.Trim(), out var markup) && IsMarker(markup, context, raw) &&
             markup.NamedArguments.ContainsKey("ElementName");
 
     internal static bool HasExplicitSource(string raw, BindingContext context)
-        => Parser.TryParseMarkupExtension(raw.Trim(), out var markup) && IsMarker(markup, context) &&
+        => Parser.TryParseMarkupExtension(raw.Trim(), out var markup) && IsMarker(markup, context, raw) &&
             (markup.NamedArguments.ContainsKey("ElementName") || markup.NamedArguments.ContainsKey("RelativeSource"));
 
     internal static bool IsTransferNotificationOption(string? name)
         => name is "NotifyOnSourceUpdated" or "NotifyOnTargetUpdated";
 
-    internal static bool ContainsMarker(string raw, BindingContext context)
+    internal static bool ContainsMarker(string raw, BindingContext context, bool nested = false)
         => Parser.TryParseMarkupExtension(raw.Trim(), out var markup) &&
-            (IsMarker(markup, context) || markup.Arguments.Any(argument => ContainsMarker(argument.RawValue ?? argument.Value, context)));
+            (IsMarker(markup, context, nested ? null : raw) ||
+             markup.Arguments.Any(argument => ContainsMarker(argument.RawValue ?? argument.Value, context, nested: true)));
 
     internal static bool IsDeferredScope(INamedTypeSymbol? type, BindingContext context)
         => new[] { "System.Windows.Style", "System.Windows.ResourceDictionary", "System.Windows.Controls.DataGridColumn" }
@@ -185,6 +187,15 @@ internal static class WpfCompiledBinding
             WpfMarkupExtensionSemantics.Classify(markup.Name, context) == XamlMarkupExtensionKind.Null;
     }
 
+    // These DPs are generated after semantic analysis. The caller has checked the host
+    // and validates the path's result against the generated property type.
+    internal static void BindControlRead(MarkupExtensionInfo markup, XamlPropertyAssignment assignment,
+        INamedTypeSymbol host, string property, BindingContext context, out string expression,
+        Action<BoundValueType> captureValueType) =>
+        BindCore(markup, assignment, host, property, false, host, context,
+            requiresDependencyPropertyTarget: true, allowTwoWay: false, out expression, out _, out _,
+            captureValueType: captureValueType, generatedControlTarget: true);
+
     internal static bool TryBindNativeTrigger(XamlPropertyAssignment assignment, INamedTypeSymbol owner,
         BindingContext context, out string expression)
         // The caller has identified a native read sink on a directly owned trigger or condition.
@@ -253,7 +264,7 @@ internal static class WpfCompiledBinding
         bool allowDeferredPathCorrection = false, ITypeSymbol? deferredLiteralTarget = null, bool nestedItemsSource = false)
     {
         if (Parser.TryParseMarkupExtension(assignment.Value.Trim(), out var markup) &&
-            IsMarker(markup, context))
+            IsMarker(markup, context, assignment.Value))
             return BindCore(markup, assignment, targetOwner, targetProperty, attached, targetObjectType, context,
                 requiresDependencyPropertyTarget, allowTwoWay, out expression, out sortPath, out bindingKind,
                 columnUse, captureValueType: captureValueType, allowDeferredPathCorrection: allowDeferredPathCorrection,
@@ -271,7 +282,7 @@ internal static class WpfCompiledBinding
         Action<BoundValueType>? captureValueType = null, bool allowDeferredPathCorrection = false,
         ITypeSymbol? deferredLiteralTarget = null, bool defaultChildWritesSource = false,
         WpfNativeOwningViewBindings.Source? owningViewSource = null, INamedTypeSymbol? templateParentType = null,
-        bool nestedItemsSource = false)
+        bool nestedItemsSource = false, bool generatedControlTarget = false)
     {
         var objectForm = !objectAttributes.IsDefault;
         sortPath = string.Empty;
@@ -280,6 +291,10 @@ internal static class WpfCompiledBinding
         var defaultMode = context.NativeBindingDefaults.Mode ?? (allowTwoWay ? "Default" : "OneWay");
         var mode = markup.NamedArguments.TryGetValue("Mode", out var modeText)
             ? XamlQuotedValueSemantics.TrimAndUnquote(modeText).Trim() : defaultMode;
+        // Selection edits mutate a collection. Never write a replacement to its getter.
+        if (generatedControlTarget && (!markup.NamedArguments.ContainsKey("Mode") ||
+            mode == "Default" || targetProperty == "SelectedItems" && mode == "TwoWay"))
+            mode = "OneWay";
         var requiresNotifications = mode is not ("OneTime" or "OneWayToSource");
         var writesSource = mode is "TwoWay" or "OneWayToSource";
         var defaultWritesSource = mode == "Default" && allowTwoWay &&
@@ -362,7 +377,7 @@ internal static class WpfCompiledBinding
         else if (requiresDependencyPropertyTarget &&
             (targetObjectType is null || context.Compilation.GetTypeByMetadataName("System.Windows.DependencyObject") is not { } dependencyObject ||
              !TypeMemberFinder.IsSameOrDerivedFrom(targetObjectType, dependencyObject) ||
-             !HasWritableDependencyProperty(targetOwner!, targetProperty, attached, context)))
+             !generatedControlTarget && !HasWritableDependencyProperty(targetOwner!, targetProperty, attached, context)))
             failure ??= "The target must be a writable dependency property; deferred BindingBase and CLR value sinks are not supported.";
 
 
@@ -573,7 +588,7 @@ internal static class WpfCompiledBinding
             failure = "Path '" + path + "': " + pathError;
             if (context.NativePathQuery?.Corrections is { } corrections && suggestion is { } fix &&
                 indexedAccess is null && (requiresDependencyPropertyTarget || allowDeferredPathCorrection) && !objectForm && !attached &&
-                assignment.XmlNamespace.Length == 0 && assignment.Condition is null &&
+                (generatedControlTarget || assignment.XmlNamespace.Length == 0) && assignment.Condition is null &&
                 fix.SegmentIndex < memberNames.Length && memberNames[fix.SegmentIndex] == fix.OldMember)
             {
                 var repairedPath = (string[])memberNames.Clone();
@@ -621,7 +636,7 @@ internal static class WpfCompiledBinding
         }
         if (context.NativePathQuery?.RecordPathProperty is { } recordPathProperty &&
             requiresDependencyPropertyTarget && !explicitSource && !ambientDependencyPath && !objectForm && !attached &&
-            assignment is { Condition: null, XmlNamespace.Length: 0 } &&
+            assignment.Condition is null && (generatedControlTarget || assignment.XmlNamespace.Length == 0) &&
             indexedAccess is null && steps.Count == memberNames.Length)
         {
             for (var index = 0; index < steps.Count; index++)
@@ -932,7 +947,7 @@ internal static class WpfCompiledBinding
         var value = XamlQuotedValueSemantics.TrimAndUnquote(raw);
         return IsMarkup(value) &&
             Parser.TryParseMarkupExtension(value, out var markup) &&
-            (IsMarker(markup, context) || WpfExpressionOptions.IsMarker(value, context) ||
+            (IsMarker(markup, context) || WpfExpressionOptions.IsMarker(value, context, nested: true) ||
              markup.Arguments.Any(argument => ContainsCompilerMarkup(argument.RawValue ?? argument.Value, context)));
     }
 

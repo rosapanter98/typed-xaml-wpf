@@ -178,6 +178,9 @@ internal static class Program
 #if CHECKOUT_VERIFY_BUTTON_CALL
                     CheckoutButtonCallSmoke.Run();
 #endif
+#if CHECKOUT_VERIFY_LOAN_SEARCH
+                    CheckoutLoanSearchSmoke.Run();
+#endif
                     CheckoutCollectionViewSmoke.Run();
                     CheckoutAllocationSmoke.Run();
                     CheckoutDistanceSmoke.Run();

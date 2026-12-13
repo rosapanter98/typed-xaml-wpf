@@ -219,6 +219,7 @@
     <XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml Pages="@(Page)" Applications="@(ApplicationDefinition)"
         DefaultCompile="$(TypedXamlDefaultCompile)" GlobalXmlnsPrefixes="$(TypedXamlGlobalXmlnsPrefixes)"
         ImplicitProperties="$(TypedXamlImplicitProperties)"
+        ImplicitExtensions="$(TypedXamlImplicitExtensions)"
         ProjectDirectory="$(MSBuildProjectDirectory)"
         WriteManifest="false" CollectDesignTimeInputs="true"
         ExistingDesignTimeAdditionalFiles="@(AdditionalFiles)">
@@ -343,6 +344,7 @@
     <XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml Pages="@(Page)" Applications="@(ApplicationDefinition)"
         DefaultCompile="$(TypedXamlDefaultCompile)" GlobalXmlnsPrefixes="$(TypedXamlGlobalXmlnsPrefixes)"
         ImplicitProperties="$(TypedXamlImplicitProperties)"
+        ImplicitExtensions="$(TypedXamlImplicitExtensions)"
         ProjectDirectory="$(MSBuildProjectDirectory)"
         ManifestFile="$(IntermediateOutputPath)wxsg/native.selection.inputs" WriteManifest="true">
       <Output TaskParameter="SelectedPages" ItemName="_WxsgNativeSelectedPage" />
@@ -392,6 +394,7 @@
         ReuseCompilerProcess="$(TypedXamlReuseCompilerProcess)"
         TimeoutSeconds="$(TypedXamlCompilerTimeoutSeconds)" ValidateResourceKeys="$(TypedXamlValidateResourceKeys)"
         ImplicitProperties="$(TypedXamlImplicitProperties)"
+        ImplicitExtensions="$(TypedXamlImplicitExtensions)"
         LangVersion="$(LangVersion)" DefineConstants="$(DefineConstants)" Nullable="$(Nullable)"
         AllowUnsafeBlocks="$(AllowUnsafeBlocks)" CheckForOverflowUnderflow="$(CheckForOverflowUnderflow)"
         PlatformTarget="$(PlatformTarget)" OutputType="$(OutputType)"

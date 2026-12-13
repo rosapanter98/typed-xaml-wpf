@@ -6,6 +6,17 @@ namespace TypedXaml.Wpf.DesignTime;
 /// <summary>Describes the row type and read-only column list to the XAML editor.</summary>
 public static class DataGrid
 {
+    /// <summary>Identifies the mutable collection of selected rows.</summary>
+    public static readonly DependencyProperty SelectedItemsProperty =
+        DependencyProperty.RegisterAttached("SelectedItems", typeof(System.Collections.IList), typeof(DataGrid));
+
+    /// <summary>Gets the mutable collection of selected rows.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfDataGrid))]
+    public static System.Collections.IList? GetSelectedItems(WpfDataGrid target) => (System.Collections.IList?)target.GetValue(SelectedItemsProperty);
+
+    /// <summary>Stores the mutable collection of selected rows for the editor.</summary>
+    public static void SetSelectedItems(WpfDataGrid target, System.Collections.IList? value) => target.SetValue(SelectedItemsProperty, value);
+
     /// <summary>Identifies the literal row type used to check column bindings.</summary>
     public static readonly DependencyProperty RowTypeProperty =
         DependencyProperty.RegisterAttached("RowType", typeof(string), typeof(DataGrid));

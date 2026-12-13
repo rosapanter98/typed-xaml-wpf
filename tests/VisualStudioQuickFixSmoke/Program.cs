@@ -94,6 +94,7 @@ internal static class Program
                 /// <summary>Equipment display name.</summary>
                 public string Name { get; set; } = "Quick fix";
         #endif
+                public System.Collections.ObjectModel.ObservableCollection<CheckoutRow> Chosen { get; } = new System.Collections.ObjectModel.ObservableCollection<CheckoutRow>();
                 public CheckoutRow[] Rows { get; } = new CheckoutRow[0];
                 public bool CanEdit => true;
                 public System.Threading.Tasks.Task SaveAsync() => System.Threading.Tasks.Task.CompletedTask;
@@ -456,9 +457,46 @@ internal static class Program
                 (result is null || result.Span.Contains(new TextSpan(at, 0))),
                 "Unexpected attribute suggestions for " + body + " [" + string.Join(", ", members) + "]");
         }
+        var extensionContext = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", implicitExtensions: true))).GetProject(projectId)!;
+        await CheckAttribute(extensionContext, """<TextBlock Text="{Bind Path='Owner.Na|', Mode=OneWay}" />""", "Name");
+        await CheckAttribute(extensionContext, """<Button Click="{Call Sa|}" />""", "SaveAsync");
+        await CheckAttribute(extensionContext, """<Button Click="{Call Edit(Owner.Na|" />""", "Name");
+        await CheckAttribute(extensionContext, """<Button Visibility="{Visible Owner.Can|}" />""", "CanEdit");
+        await CheckAttribute(extensionContext, """<TextBlock Text="{tx:Bind Owner.Na|}" />""", "Name");
+        await CheckAttribute(extensionContext, """<TextBlock Text="{Bind Owner.Na|}" xmlns="urn:foreign" />""");
+        await CheckAttribute(extensionContext, "<StackPanel Spa| />");
+        await CheckAttribute(implicitContext, """<TextBlock Text="{Bind Owner.Na|}" />""");
+        await CheckAttribute(typedContext, """<Button Click="{Call Sa|}" />""");
+        Require(XamlBindingMemberCompletionProvider.InTypedAttribute("Button Click=\"{Call Edit(", true) &&
+            XamlBindingMemberCompletionProvider.InTypedAttribute("TextBlock Text=\"{Bind Owner.", true) &&
+            !XamlBindingMemberCompletionProvider.InTypedAttribute("TextBlock Text=\"{bind Owner.", true) &&
+            !XamlBindingMemberCompletionProvider.InTypedAttribute("TextBlock Text=\"{}{Bind Owner.", true) &&
+            !XamlBindingMemberCompletionProvider.InTypedAttribute("TextBlock Text=\"{Binding Owner.", true),
+            "Only the supported case-sensitive heads should trigger implicit completion.");
+
+        var bareBinding = tooltipText.Replace("xmlns:tx=\"urn:typed-xaml\" ", "").Replace("{tx:Bind ", "{Bind ");
+        var nameStart = bareBinding.IndexOf("Owner.Name", StringComparison.Ordinal) + "Owner.".Length;
+        var bareInfo = await XamlPropertyQuickInfoProvider.FindAsync(new[] { extensionContext }, new[] { projectPath },
+            path, bareBinding, nameStart, token).ConfigureAwait(false);
+        Require(bareInfo is { } bareTip && bareTip.Span == new TextSpan(nameStart, 4) && bareTip.Content == info?.Content &&
+            await XamlPropertyQuickInfoProvider.FindAsync(new[] { typedContext }, new[] { projectPath },
+                path, bareBinding, nameStart, token).ConfigureAwait(false) is null,
+            "Bare hover must use the authored span and require the project opt-in.");
+        var bareList = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { extensionContext },
+            new[] { projectPath }, path, bareBinding, nameStart + 2, token).ConfigureAwait(false);
+        Require(bareList is { Import: null } && bareList.Members.Contains("Name") &&
+            bareList.Span == new TextSpan(nameStart, 4), "Prefix-free completion should never add xmlns:tx.");
+        var bareTypo = bareBinding.Replace("Owner.Name", "Owner.Naem");
+        var bareFix = await XamlBindingQuickFixProvider.FindProjectFixAsync(extensionContext, path, bareTypo,
+            new TextSpan(nameStart, 0), token).ConfigureAwait(false);
+        Require(bareFix is { SuggestedMember: "Name" } && bareFix.TryApply(bareTypo, out var bareRepaired) &&
+            bareRepaired == bareBinding, "A bare binding repair must preserve the spelling and omit xmlns:tx.");
+
         await CheckAttribute(implicitContext, "<StackPanel Spa| />", "Spacing");
         await CheckAttribute(implicitContext, "<Grid | />", "ColumnSpacing", "RowSpacing");
-        await CheckAttribute(implicitContext, "<Grid><TextBox | /></Grid>", "Cell", "Placeholder", "SelectAllOnFocus");
+        await CheckAttribute(implicitContext, "<Grid><TextBox | /></Grid>", "Cell", "Placeholder", "SelectAllOnFocus", "Submit");
+        await CheckAttribute(implicitContext, """<TextBox tx:TextBox.Submit="{Binding SearchCommand}" Sub| />""");
         await CheckAttribute(implicitContext, "<Label F| />", "For");
         await CheckAttribute(implicitContext, """<Button><Button.Template><tx:Template TargetType="Button"><Label F| /></tx:Template></Button.Template></Button>""");
         await CheckAttribute(implicitContext, "<ItemsControl><ItemsControl.ItemTemplate><DataTemplate><Label F| /></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>");
@@ -526,6 +564,9 @@ internal static class Program
                 (list is null || list.Span.Contains(new TextSpan(at, 0))),
                 "Unexpected members for " + body + " [" + string.Join(", ", members) + "]");
         }
+        await CheckMembers("""<TextBox tx:TextBox.Submit="{tx:Call Sa|()}" />""", new[] { "SaveAsync" }, "CanEdit", "Name");
+        await CheckMembers("""<ListBox SelectionMode="Multiple" tx:ListBox.SelectedItems="{tx:Bind Cho|}" />""", new[] { "Chosen" }, "Name");
+        await CheckMembers("""<DataGrid tx:DataGrid.SelectedItems="{tx:Bind Cho|}" />""", new[] { "Chosen" }, "Name");
         await CheckMembers("""<Button Click="{tx:Call Sa|}" />""", new[] { "SaveAsync" }, "CanEdit", "Return");
         await CheckMembers("""<Button Command="{tx:Call |()}" />""", new[] { "Return", "SaveAsync" }, "GetType", "Name", "InvalidResult");
         await CheckMembers("""<Button Click="{tx:Call Sa|" />""", new[] { "SaveAsync" }, "CanEdit");
@@ -628,6 +669,15 @@ internal static class Program
             """));
         Require((await AnalyzeAsync(opened, template).ConfigureAwait(false)).IsEmpty,
             "A named visual inside a compact template should not conflict with a view field.");
+
+        var implicitExtensionPage = opened.WithAnalyzerConfigDocumentText(configId,
+            SourceText.From(CreateConfig(path, implicitExtensions: true)));
+        var implicitTypo = SourceText.From(typedXaml.Replace("xmlns:tx=\"urn:typed-xaml\" ", "").Replace("{tx:Bind ", "{Bind "));
+        var implicitFindings = await AnalyzeAsync(implicitExtensionPage, implicitTypo).ConfigureAwait(false);
+        Require(implicitFindings.Length == 1 && implicitFindings[0].Diagnostic.Id == "TX0215" &&
+            implicitTypo.ToString(implicitFindings[0].Diagnostic.Location.SourceSpan) == "Naem" &&
+            (await AnalyzeAsync(implicitExtensionPage, SourceText.From(implicitTypo.ToString().Replace("Naem", "Name"))).ConfigureAwait(false)).IsEmpty,
+            "A bare binding diagnostic should underline the authored typo and clear after an unsaved repair.");
 
         var implicitPage = opened.WithAnalyzerConfigDocumentText(configId,
             SourceText.From(CreateConfig(path, implicitProperties: true)));
@@ -1112,13 +1162,14 @@ internal static class Program
     private static string CreateConfig(string path, bool enabled = true, string? backend = null,
         string itemGroup = "TypedXamlMigrationPage", bool designTime = true, string targetFramework = "net48",
         string targetFrameworks = "", bool automaticSelection = false, bool validateBindings = false, string projectAliases = "",
-        string migrationSidecar = "", bool implicitProperties = false) =>
+        string migrationSidecar = "", bool implicitProperties = false, bool implicitExtensions = false) =>
         $"""
         is_global = true
         build_property.TypedXamlEnabled = {enabled}
         build_property.DesignTimeBuild = {designTime}
         build_property.TypedXamlValidateBindings = {validateBindings}
         build_property.TypedXamlImplicitProperties = {implicitProperties}
+        build_property.TypedXamlImplicitExtensions = {implicitExtensions}
         build_property._TypedXamlCompilerXmlnsPrefixes = {projectAliases}
         build_property.SkipCompilerExecution = true
         {(backend is null ? "" : "build_property.TypedXamlBackend = " + backend)}

@@ -6,6 +6,17 @@ namespace TypedXaml.Wpf.DesignTime;
 /// <summary>Stores TextBox options for the XAML editor without running the behavior.</summary>
 public static class TextBox
 {
+    /// <summary>Identifies the command invoked by Enter in a single-line field.</summary>
+    public static readonly DependencyProperty SubmitProperty =
+        DependencyProperty.RegisterAttached("Submit", typeof(System.Windows.Input.ICommand), typeof(TextBox));
+
+    /// <summary>Gets the command invoked by Enter in a single-line field.</summary>
+    [AttachedPropertyBrowsableForType(typeof(Target))]
+    public static System.Windows.Input.ICommand? GetSubmit(Target target) => (System.Windows.Input.ICommand?)target.GetValue(SubmitProperty);
+
+    /// <summary>Stores the command invoked by Enter in a single-line field for the editor.</summary>
+    public static void SetSubmit(Target target, System.Windows.Input.ICommand? value) => target.SetValue(SubmitProperty, value);
+
     /// <summary>Identifies the hint shown when the text is empty.</summary>
     public static readonly DependencyProperty PlaceholderProperty =
         DependencyProperty.RegisterAttached("Placeholder", typeof(string), typeof(TextBox));

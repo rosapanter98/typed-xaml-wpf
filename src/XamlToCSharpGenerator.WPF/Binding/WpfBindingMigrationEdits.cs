@@ -172,7 +172,7 @@ internal sealed class WpfBindingMigrationEdits
         return new EditPlan(TextSpan.FromBounds(attributeStart, valueEnd + 1), edits.ToImmutable());
     }
 
-    internal bool HasSelectedBind(TextSpan selection, bool ordinaryBinding = false)
+    internal bool HasSelectedBind(TextSpan selection, bool ordinaryBinding = false, bool implicitExtensions = false)
     {
         foreach (var entry in attributes)
         {
@@ -180,7 +180,7 @@ internal sealed class WpfBindingMigrationEdits
             var attributeStart = lineStarts[line - 1] + column - 1;
             var attribute = entry.Value;
             if (attributeStart > selection.Start ||
-                attribute.Value.IndexOf(ordinaryBinding ? "Binding" : ":Bind", StringComparison.Ordinal) < 0 ||
+                attribute.Value.IndexOf(ordinaryBinding ? "Binding" : implicitExtensions ? "Bind" : ":Bind", StringComparison.Ordinal) < 0 ||
                 !TryGetValueSpan(attribute, out _, out var valueEnd))
                 continue;
 
@@ -327,7 +327,8 @@ internal sealed class WpfBindingMigrationEdits
             var local = name.Substring(name.LastIndexOf(':') + 1);
             if (local is not ("Binding" or "BindingExtension") && !name.EndsWith(":Self", StringComparison.Ordinal)) return false;
         }
-        else if (!name.EndsWith(":Bind", StringComparison.Ordinal)) return false;
+        // Span lookup uses the original spelling after the compiler has classified the binding.
+        else if (name != "Bind" && !name.EndsWith(":Bind", StringComparison.Ordinal)) return false;
 
         var innerStart = decodedValue.IndexOf(inner, decodedValue.IndexOf('{') + 1, StringComparison.Ordinal);
         if (innerStart < 0) return false;

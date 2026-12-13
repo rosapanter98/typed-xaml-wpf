@@ -385,22 +385,23 @@ internal sealed class WpfNativeEventCalls
     private static string? FirstError(WpfBindingValidationContext.Snapshot validation) =>
         validation.Diagnostics.FirstOrDefault(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)?.GetMessage();
 
-    internal static bool IsCall(string value, BindingContext context) =>
+    internal static bool IsCall(string value, BindingContext context, bool nested = false) =>
         MarkupExpressionEnvelopeSemantics.TryExtractInnerContent(value, out var inner) &&
         XamlMarkupArgumentSemantics.TryParseHead(inner, out var name, out _) &&
-        XamlTokenSplitSemantics.TrySplitAtFirstSeparator(name, ':', out var prefix, out var local) &&
-        local == "Call" && context.XmlNamespaces.TryGetValue(prefix, out var uri) && WpfXmlNamespaces.IsTypedXaml(uri);
+        (!nested && name == "Call" && WpfMarkupExtensionSemantics.IsImplicitExtension(name, value, context) ||
+         XamlTokenSplitSemantics.TrySplitAtFirstSeparator(name, ':', out var prefix, out var local) &&
+         local == "Call" && context.XmlNamespaces.TryGetValue(prefix, out var uri) && WpfXmlNamespaces.IsTypedXaml(uri));
 
-    private static bool ContainsCall(string value, BindingContext context)
+    private static bool ContainsCall(string value, BindingContext context, bool nested = false)
     {
-        if (IsCall(value, context)) return true;
+        if (IsCall(value, context, nested)) return true;
         if (!Parser.TryParseMarkupExtension(value, out var markup)) return false;
         return markup.Arguments.Any(argument =>
         {
             var raw = (argument.RawValue ?? argument.Value).Trim();
             return raw.IndexOf(":Call", StringComparison.Ordinal) >= 0 &&
                 !XamlQuotedValueSemantics.IsWrapped(raw) && !raw.StartsWith("{}", StringComparison.Ordinal) &&
-                ContainsCall(raw, context);
+                ContainsCall(raw, context, nested: true);
         });
     }
 

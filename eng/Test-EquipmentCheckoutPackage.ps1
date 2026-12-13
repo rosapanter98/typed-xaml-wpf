@@ -140,6 +140,11 @@ function Invoke-CheckoutRuntime([string]$Name, [string]$Directory, [string]$Prov
             if (!($lines -clike "PASS  $proof*")) { throw "Missing Checkout verification for $proof See $log." }
         }
     }
+    if ($checkControls12) {
+        foreach ($proof in 'Prefix-free Bind, Visible and Call ', 'Enter submit and multi-selection ') {
+            if (!($lines -clike "PASS  $proof*")) { throw "Missing Checkout verification for $proof See $log." }
+        }
+    }
     $lockResult = @($lines | Where-Object { $_ -ceq 'PASS  both editors block input during real MySQL saves and removes.' })
     if ($lockResult.Count -ne [int]($Provider -ceq 'MySQL')) {
         throw "Checkout MySQL lock probe completion did not match the database provider. See $log."
@@ -256,8 +261,11 @@ try {
     if (!$leanStock -or !$leanTyped) { throw 'The default checkout build must compile both editors.' }
 
     $common = @('--artifacts-path', $artifacts, '-p:CheckoutIncludeVerification=true') + $common
-    $checkCompactSyntax = [version]($version.Split('-')[0]) -ge [version]'1.1.0'
+    $releaseVersion = [version]($version.Split('-')[0])
+    $checkCompactSyntax = $releaseVersion -ge [version]'1.1.0'
+    $checkControls12 = $releaseVersion -ge [version]'1.2.0'
     if ($checkCompactSyntax) { $common += '-p:TypedXamlImplicitProperties=true' }
+    if ($checkControls12) { $common += '-p:TypedXamlImplicitExtensions=true' }
     Invoke-CheckoutStep 'restore' (@('restore', $project, '--configfile', $config) + $common)
     $assets = Get-Content -LiteralPath (Join-Path $artifacts 'obj/EquipmentCheckout/project.assets.json') -Raw | ConvertFrom-Json
     if ($assets.libraries.PSObject.Properties.Name -notcontains "$packageId/$version") {

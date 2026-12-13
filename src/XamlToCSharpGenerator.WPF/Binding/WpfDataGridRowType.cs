@@ -25,7 +25,7 @@ internal static class WpfDataGridRowType
         var declaration = node.PropertyAssignments.FirstOrDefault(IsDeclaration);
         if (declaration is null) return null;
         context = context.WithXmlNamespaces(node.XmlNamespaces);
-        if (!context.Document.IsClassBacked || !IsSameOrDerived(nodeType, FrameworkType("DataGrid", context)))
+        if (!context.Document.IsClassBacked || !IsGrid(nodeType, context))
         {
             Report("TX0218", "tx:DataGrid.RowType is supported only on DataGrid objects in class-backed native views.");
             return null;
@@ -63,6 +63,9 @@ internal static class WpfDataGridRowType
             : grid is not null && SymbolEqualityComparer.Default.Equals(type, grid);
         return hasSupportedOwner ? inferredType : null;
     }
+
+    internal static bool IsGrid(INamedTypeSymbol? type, BindingContext context) =>
+        IsSameOrDerived(type, FrameworkType("DataGrid", context));
 
     internal static bool IsStockGrid(INamedTypeSymbol? type, BindingContext context) =>
         type is not null && SymbolEqualityComparer.Default.Equals(type, FrameworkType("DataGrid", context));

@@ -1,0 +1,19 @@
+<UserControl x:Class="EquipmentCheckout.Verification.ImplicitButtonCallProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+             x:DataType="local:ButtonCallDraft">
+  <StackPanel>
+    <Button x:Name="Save" Content="Save checkout" Command="{Call SaveAsync(), When='CanSave'}" />
+    <CheckBox x:Name="AllowReturns" Content="Allow returns" IsChecked="{Bind CanEdit, Mode=TwoWay}" />
+    <TextBlock x:Name="ReturnHint" Text="Select a loan to return." Visibility="{Visible CanEdit}" />
+    <ItemsControl x:Name="LoanList" ItemsSource="{Bind Loans}">
+      <ItemsControl.ItemTemplate>
+        <DataTemplate>
+          <Button x:Name="ReturnButton" Content="Return"
+                  Command="{Call Parent.Return(Item), When='Parent.CanEdit &amp;&amp; Item.CanReturn'}" />
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+  </StackPanel>
+</UserControl>

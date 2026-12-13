@@ -18,17 +18,25 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     internal static bool IsControlBehavior(string xmlNamespace, string name) =>
         WpfXmlNamespaces.IsTypedXaml(xmlNamespace) &&
-        name is "TextBox.Placeholder" or "TextBox.SelectAllOnFocus" or "Items.EmptyTemplate" or FormTextReadOnly or FormerFormReadOnly;
+        name is "TextBox.Placeholder" or "TextBox.SelectAllOnFocus" or "Items.EmptyTemplate" or FormTextReadOnly or FormerFormReadOnly
+            or "TextBox.Submit" or "ListBox.SelectedItems" or "DataGrid.SelectedItems";
 
-    internal void RewriteControlBehavior(XamlPropertyAssignment assignment, INamedTypeSymbol? host, BindingContext context,
-        ImmutableArray<ResolvedPropertyAssignment>.Builder bindings)
+    internal void RewriteControlBehavior(XamlObjectNode node, XamlPropertyAssignment assignment, INamedTypeSymbol? host,
+        BindingContext context, ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, bool commandScope,
+        INamedTypeSymbol? itemParent, INamedTypeSymbol? itemsSourceType)
     {
         var name = assignment.PropertyName;
         bool Is(string ns, string type) =>
             WpfKnownTypeResolver.TryResolve(ns, type, context.Compilation, out var expected) &&
             expected is not null && host is not null && TypeMemberFinder.IsSameOrDerivedFrom(host, expected);
 
-        var control = name == "Items.EmptyTemplate" ? "ItemsControl" : "TextBox";
+        var control = name switch
+        {
+            "Items.EmptyTemplate" => "ItemsControl",
+            "ListBox.SelectedItems" => "ListBox",
+            "DataGrid.SelectedItems" => "DataGrid",
+            _ => "TextBox"
+        };
         if (name == FormerFormReadOnly)
         {
             Fail("was renamed to tx:" + FormTextReadOnly + ".");
@@ -38,15 +46,23 @@ internal sealed partial class WpfNativeMarkupRewriter
         if (!context.Document.IsClassBacked || assignment.Condition is not null || host is null ||
             !(form ? WpfExpressionBinding.IsFormContainer(host, context.Compilation) ||
                 Is("System.Windows.Controls", "UserControl") || Is("System.Windows", "Window") :
-                Is("System.Windows.Controls", control)))
+                control == "DataGrid" ? WpfDataGridRowType.IsGrid(host, context) : Is("System.Windows.Controls", control)))
         {
             Fail("requires a WPF " + (form ? "form container" : control) + " in a class-backed view.");
             return;
         }
 
+        behaviorOwner ??= "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document);
         var value = assignment.Value.Trim();
         switch (name)
         {
+            case "TextBox.Submit":
+            case "ListBox.SelectedItems":
+            case "DataGrid.SelectedItems":
+                if (!BindControlInput(node, assignment, host, context, bindings, commandScope,
+                        itemParent, itemsSourceType, behaviorOwner)) return;
+                behaviors |= name == "TextBox.Submit" ? WpfControlBehavior.Submit : WpfControlBehavior.SelectedItems;
+                break;
             case "TextBox.Placeholder":
                 if (WpfMarkupExtensionSemantics.IsMarkupAttribute(value) && !Resource())
                 {
@@ -95,7 +111,6 @@ internal sealed partial class WpfNativeMarkupRewriter
                 break;
         }
 
-        behaviorOwner ??= "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document);
         // TextBoxBase.IsReadOnly retains its WPF name on the generated attached owner.
         var suffix = form ? ".IsReadOnly" : name.Substring(name.IndexOf('.'));
         var property = XName.Get(behaviorOwner + suffix, "clr-namespace:" + context.Document.ClassNamespace);

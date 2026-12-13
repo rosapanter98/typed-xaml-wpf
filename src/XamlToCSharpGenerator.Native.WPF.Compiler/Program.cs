@@ -557,7 +557,8 @@ internal static class Program
         var resources = referencedResources.ToImmutable();
         var supportOwner = preferStockBindings ? null : GetSharedBindingSupportOwner(compilation);
         var compiler = new WpfNativeBindingCompiler(useBatchedValidation, documents, resources, preferStockBindings,
-            supportOwner, manifest.ResourceConstantFingerprints, manifest.ImplicitProperties);
+            supportOwner, manifest.ResourceConstantFingerprints, manifest.ImplicitProperties,
+            implicitExtensions: manifest.ImplicitExtensions);
         if (manifest.ValidateResourceKeys)
         {
             foreach (var diagnostic in compiler.ValidateResourceKeys(compilation, cancellationToken))

@@ -3,9 +3,9 @@ using XamlToCSharpGenerator.WPF.Emission;
 namespace XamlToCSharpGenerator.WPF.Native;
 
 [System.Flags]
-internal enum WpfControlBehavior { None = 0, Placeholder = 1, SelectAllOnFocus = 2, EmptyTemplate = 4, FormReadOnly = 8 }
+internal enum WpfControlBehavior { None = 0, Placeholder = 1, SelectAllOnFocus = 2, EmptyTemplate = 4, FormReadOnly = 8, Submit = 16, SelectedItems = 32 }
 
-internal static class WpfNativeControlBehaviorEmitter
+internal static partial class WpfNativeControlBehaviorEmitter
 {
     internal static string Emit(string classNamespace, string attachedOwner, WpfControlBehavior features)
     {
@@ -32,6 +32,8 @@ internal static class WpfNativeControlBehaviorEmitter
             {{(emptyTemplate ? Property("EmptyTemplate", "ItemsControl", "global::System.Windows.DataTemplate", "null", "OnOverlayChanged") : "")}}
             {{(selectAllOnFocus ? Property("SelectAllOnFocus", "TextBox", "bool", "false", "OnSelectionChanged") : "")}}
             {{((features & WpfControlBehavior.FormReadOnly) != 0 ? EmitReadOnly(attachedOwner) : "")}}
+            {{((features & WpfControlBehavior.Submit) != 0 ? EmitSubmit(attachedOwner) : "")}}
+            {{((features & WpfControlBehavior.SelectedItems) != 0 ? EmitSelectedItems(attachedOwner) : "")}}
             {{(selectAllOnFocus ? Selection : "")}}
             {{(placeholder || emptyTemplate ? EmitOverlay(placeholder, emptyTemplate) : "")}}
             }

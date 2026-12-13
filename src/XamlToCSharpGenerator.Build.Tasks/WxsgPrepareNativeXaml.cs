@@ -19,6 +19,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     public ITaskItem[] ContextPages { get; set; } = Array.Empty<ITaskItem>();
     public bool ValidateResourceKeys { get; set; }
     public bool ImplicitProperties { get; set; }
+    public bool ImplicitExtensions { get; set; }
     public ITaskItem[] ResourceProjectReferences { get; set; } = Array.Empty<ITaskItem>();
     public ITaskItem[] ResourceDirectProjects { get; set; } = Array.Empty<ITaskItem>();
     public ITaskItem[] ResourceCopyLocalFiles { get; set; } = Array.Empty<ITaskItem>();
@@ -313,6 +314,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         }
         if (ValidateResourceKeys) root.SetAttribute("ValidateResourceKeys", "true");
         if (ImplicitProperties) root.SetAttribute("ImplicitProperties", "true");
+        if (ImplicitExtensions) root.SetAttribute("ImplicitExtensions", "true");
         Add("Sources", Sources);
         Add("References", References, "Aliases", "EmbedInteropTypes");
         Add("Analyzers", Analyzers);

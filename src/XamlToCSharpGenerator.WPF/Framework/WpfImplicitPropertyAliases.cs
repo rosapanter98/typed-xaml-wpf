@@ -13,7 +13,8 @@ internal static class WpfImplicitPropertyAliases
         ["Cell"] = "Grid.Cell",
         ["For"] = "Label.For",
         ["Placeholder"] = "TextBox.Placeholder",
-        ["SelectAllOnFocus"] = "TextBox.SelectAllOnFocus"
+        ["SelectAllOnFocus"] = "TextBox.SelectAllOnFocus",
+        ["Submit"] = "TextBox.Submit"
     };
 
     // Leave Style metadata and qualified attached properties to the WPF parser.

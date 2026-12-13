@@ -34,7 +34,14 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
 
     /// <summary>Resolves opt-in control property names or typed operands in an editor snapshot.</summary>
     public static WpfBindingMemberCompletion? Find(XamlFileInput input, Compilation compilation, GeneratorOptions options,
-        bool namespaceOnly, int caret, CancellationToken cancellationToken, bool implicitProperties, bool attributeName)
+        bool namespaceOnly, int caret, CancellationToken cancellationToken, bool implicitProperties, bool attributeName) =>
+        Find(input, compilation, options, namespaceOnly, caret, cancellationToken, implicitProperties, attributeName,
+            implicitExtensions: false);
+
+    /// <summary>Resolves member suggestions with the project's independent markup extension setting.</summary>
+    public static WpfBindingMemberCompletion? Find(XamlFileInput input, Compilation compilation, GeneratorOptions options,
+        bool namespaceOnly, int caret, CancellationToken cancellationToken, bool implicitProperties, bool attributeName,
+        bool implicitExtensions)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || caret < 0 || caret > input.Text.Length ||
@@ -52,7 +59,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         // authored word is empty or already names a property. The editor buffer is never modified.
         var marker = "__TypedXamlCompletion_" + Guid.NewGuid().ToString("N");
         var import = attributeName ? null : WpfBindingMigrationService.FindNamespaceImport(input, compilation, span, options);
-        var probe = attributeName ? CompleteAttribute(input.Text, span.End, marker) : CloseIncompleteCall(input.Text, span, marker);
+        var probe = attributeName ? CompleteAttribute(input.Text, span.End, marker) : CloseIncompleteCall(input.Text, span, marker, implicitExtensions);
         var text = input.Text.Remove(start, span.Length).Insert(start, probe);
         if (import is not null)
             text = text.Insert(import.Edits[0].Start, import.Edits[0].NewText);
@@ -61,7 +68,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         var members = ImmutableSortedSet.CreateBuilder<string>(StringComparer.Ordinal);
         var query = new WpfNativePathQuery { ProbeMember = marker, Prefix = prefix, Members = members };
         WpfNativeBindingCompiler.CollectPathMembers(input with { Text = text }, compilation, options, namespaceOnly,
-            query, cancellationToken, implicitProperties);
+            query, cancellationToken, implicitProperties, implicitExtensions);
         return members.Count == 0 ? null : new WpfBindingMemberCompletion(span, members.ToImmutableArray()) { Import = import };
     }
 
@@ -150,7 +157,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                     !owner.Ancestors().Any(node => node.Name.LocalName is "DataTemplate" or "ControlTemplate" or
                         "HierarchicalDataTemplate" or "ResourceDictionary" or "Style" || node.Name == tx + "Template" ||
                         node.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal)),
-                "Placeholder" or "SelectAllOnFocus" => context.Document.IsClassBacked,
+                "Placeholder" or "SelectAllOnFocus" or "Submit" => context.Document.IsClassBacked,
                 _ => true
             };
             if (available) members.Add(name);
@@ -159,7 +166,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
 
     // List Members also runs immediately after '(' or ',' before the user has
     // finished the expression. Complete delimiters only in the probe copy.
-    private static string CloseIncompleteCall(string source, TextSpan span, string marker)
+    private static string CloseIncompleteCall(string source, TextSpan span, string marker, bool implicitExtensions)
     {
         var end = span.End;
         while (end < source.Length && char.IsWhiteSpace(source[end])) end++;
@@ -168,7 +175,9 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         if (open < 0 || open >= span.Start) return marker;
         var head = source.Substring(open + 1, span.Start - open - 1);
         var space = head.IndexOfAny([' ', '\t', '\r', '\n']);
-        if (space <= 0 || !head.Substring(0, space).EndsWith(":Call", StringComparison.Ordinal)) return marker;
+        if (space <= 0) return marker;
+        var name = head.Substring(0, space);
+        if (!name.EndsWith(":Call", StringComparison.Ordinal) && !(implicitExtensions && name == "Call")) return marker;
         var expression = head.Substring(space) + marker;
         if (SyntaxFactory.ParseExpression(expression) is InvocationExpressionSyntax { ArgumentList.CloseParenToken.IsMissing: true })
             marker += ")";

@@ -63,7 +63,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             if (attributeName && !implicitProperties && !IsStyleTag(text, caret)) return null;
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
             if (scope is not { } s || WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
-                    caret, token, implicitProperties, attributeName) is not { } current || common is not null &&
+                    caret, token, implicitProperties, attributeName, XamlBindingQuickFixProvider.UsesImplicitExtensions(project))
+                is not { } current || common is not null &&
                     (common.Span != current.Span || common.Import?.Edits[0] != current.Import?.Edits[0]))
                 return null;
             common = common is null ? current : common with
@@ -77,12 +78,14 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
 
     internal static bool CanTrigger(string head, bool typedCharacter)
     {
-        var colon = head.IndexOf(':');
-        if (colon <= 0) return false;
-        var end = colon + 1;
+        var end = 0;
         while (end < head.Length && !char.IsWhiteSpace(head[end])) end++;
-        if (end == head.Length) return false;
+        if (end == 0 || end == head.Length) return false;
+        var colon = head.IndexOf(':', 0, end);
+        if (colon == 0) return false;
         var kind = head.Substring(colon + 1, end - colon - 1);
+        // The compiler checks project opt-in, in-scope namespaces and custom extensions.
+        if (colon < 0 && kind is not ("Bind" or "Call" or "Visible")) return false;
         if (kind == "Call")
         {
             var tail = head.TrimEnd();

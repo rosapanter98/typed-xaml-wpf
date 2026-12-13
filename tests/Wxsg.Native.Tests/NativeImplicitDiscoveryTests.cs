@@ -19,6 +19,7 @@ public sealed class NativeImplicitDiscoveryTests
     [InlineData("<Label For='Search'/>")]
     [InlineData("<TextBox Placeholder='Find'/>")]
     [InlineData("<TextBox SelectAllOnFocus='True'/>")]
+    [InlineData("<TextBox Submit='{Binding SearchCommand}'/>")]
     [InlineData("<p:StackPanel xmlns:p='" + Wpf + "' Spacing='8'/>")]
     [InlineData("<p:StackPanel xmlns:p='clr-namespace:System.Windows.Controls;assembly=PresentationFramework' Spacing='8'/>")]
     public void Bare_properties_can_select_a_view_only_with_opt_in(string body)
@@ -54,7 +55,45 @@ public sealed class NativeImplicitDiscoveryTests
         Assert.False(Select("<p:Label xmlns:p='urn:third-party' For='Search'/>", true, aliases));
     }
 
-    private static bool Select(string body, bool enabled, string? aliases = null) =>
-        new WpfNativeXamlDiscovery(aliases, enabled).IsAutomaticCandidate(
+    [Theory]
+    [InlineData("<TextBox Text='{Bind Query, Mode=TwoWay}'/>")]
+    [InlineData("<Button Click='{Call Save()}'/>")]
+    [InlineData("<TextBlock Visibility='{Visible IsReady}'/>")]
+    [InlineData("<local:Editor xmlns:local='urn:custom' local:Grid.Title='{Bind Title}'/>")]
+    public void Bare_extensions_select_views_independently_of_bare_properties(string body)
+    {
+        Assert.False(Select(body, false));
+        Assert.False(Select(body, true));
+        Assert.True(Select(body, false, extensions: true));
+        Assert.True(Select(body, true, extensions: true));
+    }
+
+    [Theory]
+    [InlineData("<StackPanel Spacing='8'/>")]
+    [InlineData("<TextBlock Text='{Binding Title}'/>")]
+    [InlineData("<TextBlock Text='{BindExtension Title}'/>")]
+    [InlineData("<TextBlock Text='{bind Title}'/>")]
+    [InlineData("<TextBlock Text='{}{Bind Title}'/>")]
+    [InlineData("<TextBlock Text=' {Bind Title}'/>")]
+    [InlineData("<TextBlock Text='{Binding Title, FallbackValue={Bind Other}}'/>")]
+    [InlineData("<TextBlock xmlns:l='urn:custom' Text='{l:Bind Title}'/>")]
+    [InlineData("<p:TextBlock xmlns:p='" + Wpf + "' xmlns='urn:custom' Text='{Bind Title}'/>")]
+    [InlineData("<TextBlock xmlns:d='http://schemas.microsoft.com/expression/blend/2008' d:Text='{Bind Title}'/>")]
+    [InlineData("<Grid xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006' xmlns:p='urn:preview' mc:Ignorable='p'><TextBlock p:Text='{Bind Title}'/><p:Box Text='{Bind Title}'/></Grid>")]
+    public void Bare_extensions_leave_other_markup_and_ignored_content_unselected(string body) =>
+        Assert.False(Select(body, false, extensions: true));
+
+    [Fact]
+    public void Extension_discovery_tracks_the_default_namespace_in_each_scope()
+    {
+        const string nested = "<Grid xmlns='urn:custom'><Box Text='{Bind Title}'/></Grid>";
+        Assert.False(Select(nested, false, extensions: true));
+        Assert.True(Select(nested + "<TextBlock Text='{Bind Title}'/>", false, extensions: true));
+        Assert.False(Select("<Box Text='{Bind Title}'/>", false, "=urn:custom", extensions: true));
+        Assert.True(Select("<TextBlock xmlns='" + Wpf + "' Text='{Bind Title}'/>", false, "=urn:custom", extensions: true));
+    }
+
+    private static bool Select(string body, bool enabled, string? aliases = null, bool extensions = false) =>
+        new WpfNativeXamlDiscovery(aliases, enabled, extensions).IsAutomaticCandidate(
             $"<Window x:Class='Example.View'>{body}</Window>", false, out _, out _);
 }

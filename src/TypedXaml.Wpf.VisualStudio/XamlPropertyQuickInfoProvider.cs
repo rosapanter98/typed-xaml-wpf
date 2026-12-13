@@ -49,7 +49,8 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
             token.ThrowIfCancellationRequested();
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
             if (scope is not { } page) return null;
-            var hits = XamlBindingNavigation.PropertyReferences(page.Input, page.Compilation, page.Options, token)
+            var hits = XamlBindingNavigation.PropertyReferences(page.Input, page.Compilation, page.Options,
+                    XamlBindingQuickFixProvider.UsesImplicitExtensions(project), token)
                 .Where(hit => hit.Span.Contains(position)).Take(2).ToArray();
             if (hits.Length != 1) return null;
             var property = hits[0].Property;

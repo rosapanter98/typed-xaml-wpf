@@ -26,6 +26,14 @@
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_VALIDATION</DefineConstants>
     <DefineConstants Condition="'$(TypedXamlImplicitProperties)' == 'true'">$(DefineConstants);CHECKOUT_VERIFY_IMPLICIT_PROPERTIES</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutIncludeVerification)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '1.2.0'))">
+    <CheckoutVerifyLoanSearch>true</CheckoutVerifyLoanSearch>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_LOAN_SEARCH</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutVerifyLoanSearch)' == 'true' and '$(TypedXamlImplicitExtensions)' == 'true'">
+    <CheckoutVerifyImplicitExtensions>true</CheckoutVerifyImplicitExtensions>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_IMPLICIT_EXTENSIONS</DefineConstants>
+  </PropertyGroup>
   <!-- Select the compatible editor when testing older packages. -->
   <ItemGroup Condition="'$(CheckoutUsesDevelopmentEditor)' == 'true'">
     <Page Remove="Compatibility\CompiledEditor.xaml" />
@@ -63,6 +71,13 @@
   <ItemGroup Condition="'$(CheckoutVerifyButtonCall)' != 'true'">
     <Page Remove="Verification\StockButtonCallProbe.xaml;Verification\CompiledButtonCallProbe.xaml" />
     <Compile Remove="Verification\CheckoutButtonCallSmoke.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyLoanSearch)' != 'true'">
+    <Page Remove="Verification\StockLoanSearchProbe.xaml;Verification\CompiledLoanSearchProbe.xaml" />
+    <Compile Remove="Verification\CheckoutLoanSearchSmoke.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyImplicitExtensions)' != 'true'">
+    <Page Remove="Verification\ImplicitButtonCallProbe.xaml" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifyValidation)' != 'true'">
     <Page Remove="Verification\CompiledValidationProbe.xaml" />

@@ -28,6 +28,7 @@ the only compiler. No backend or language setting is needed.
 | `TypedXamlDefaultCompile` | Choose `auto` (default), `true` or `false` for page selection. |
 | `TypedXamlCompile` | Override selection on a `Page` or `ApplicationDefinition` item. |
 | `TypedXamlGlobalXmlnsPrefixes` | Supply shared XAML prefixes. |
+| `TypedXamlImplicitExtensions` | 1.2 development build. [Omit the prefix on Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible). Defaults to `false`. |
 | `TypedXamlImplicitProperties` | Since 1.1. [Enable prefix-free control properties, styles and templates](NativeDevelopment.md#control-properties-without-the-tx-prefix). Defaults to `false`. |
 | `TypedXamlValidateBindings`, `TypedXamlValidateResourceKeys` | Enable extra checks for ordinary bindings or resource keys. |
 | `TypedXamlEmitGeneratedFiles`, `TypedXamlMapDiagnostics` | Inspect generated output or control source mapping. |

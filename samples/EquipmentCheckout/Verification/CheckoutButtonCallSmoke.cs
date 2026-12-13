@@ -1,3 +1,4 @@
+using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
@@ -62,23 +63,36 @@ public partial class CompiledButtonCallProbe : UserControl
     public CompiledButtonCallProbe() => InitializeComponent();
 }
 
+#if CHECKOUT_VERIFY_IMPLICIT_EXTENSIONS
+public partial class ImplicitButtonCallProbe : UserControl
+{
+    public ImplicitButtonCallProbe() => InitializeComponent();
+}
+#endif
+
 internal static class CheckoutButtonCallSmoke
 {
     internal static void Run()
     {
         Exercise(new StockButtonCallProbe());
         Exercise(new CompiledButtonCallProbe());
+#if CHECKOUT_VERIFY_IMPLICIT_EXTENSIONS
+        Exercise(new ImplicitButtonCallProbe());
+        Console.WriteLine("PASS  Prefix-free Bind, Visible and Call matched stock WPF on both drafts.");
+#endif
         Console.WriteLine("PASS  stock and tx:Call buttons guarded saves and returned the correct loan on both drafts.");
     }
 
     private static void ExerciseReturns(UserControl view, ButtonCallDraft draft)
     {
+        var allow = AppSmoke.Named<CheckBox>(view, "AllowReturns");
+        var hint = AppSmoke.Named<TextBlock>(view, "ReturnHint");
         var list = AppSmoke.Named<ItemsControl>(view, "LoanList");
         list.UpdateLayout();
         var first = ReturnButton(0);
         var second = ReturnButton(1);
         CheckRows(false, false, "before editing");
-        draft.CanEdit = true;
+        allow.SetCurrentValue(CheckBox.IsCheckedProperty, true);
         CheckRows(true, false, "after enabling edits");
         draft.Loans[1].CanReturn = true;
         CheckRows(true, true, "after enabling the second loan");
@@ -89,6 +103,9 @@ internal static class CheckoutButtonCallSmoke
         if (!ReferenceEquals(draft.LastReturned, draft.Loans[1]))
             throw new InvalidOperationException($"{view.GetType().Name} did not return the current draft's second loan.");
 
+        draft.CanEdit = false;
+        CheckRows(false, false, "after the model disabled edits");
+
         Button ReturnButton(int index)
         {
             var presenter = list.ItemContainerGenerator.ContainerFromIndex(index) as ContentPresenter
@@ -97,10 +114,13 @@ internal static class CheckoutButtonCallSmoke
             return (Button)list.ItemTemplate.FindName("ReturnButton", presenter);
         }
 
-        void CheckRows(bool firstEnabled, bool secondEnabled, string stage)
+        void CheckRows(bool canEdit, bool secondEnabled, string stage)
         {
             HeadlessWindow.Pump();
-            if (first.IsEnabled != firstEnabled || second.IsEnabled != secondEnabled)
+            if (allow.IsChecked != canEdit || draft.CanEdit != canEdit ||
+                hint.Visibility != (canEdit ? Visibility.Visible : Visibility.Collapsed))
+                throw new InvalidOperationException($"{view.GetType().Name} did not synchronize the edit setting and hint {stage}.");
+            if (first.IsEnabled != canEdit || second.IsEnabled != secondEnabled)
                 throw new InvalidOperationException($"{view.GetType().Name} had incorrect Return buttons {stage}.");
         }
     }
@@ -109,7 +129,7 @@ internal static class CheckoutButtonCallSmoke
     {
         var first = new ButtonCallDraft();
         view.DataContext = first;
-        using var window = new HeadlessWindow(view, 240, 120);
+        using var window = new HeadlessWindow(view, 240, 200);
         var save = AppSmoke.Named<Button>(view, "Save");
         var invoke = (IInvokeProvider)new ButtonAutomationPeer(save).GetPattern(PatternInterface.Invoke);
 

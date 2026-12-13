@@ -48,17 +48,25 @@ internal sealed class WpfExpressionOptions
     internal bool ObservesTask { get; }
     internal bool ReadsTaskStatus { get; }
 
-    internal static bool IsMarker(string value, BindingContext context) => TryGetMarker(value, context, out _);
+    internal static bool IsMarker(string value, BindingContext context, bool nested = false) =>
+        TryGetMarker(value, context, out _, nested: nested);
 
-    private static bool TryGetMarker(string value, BindingContext context, out string marker, bool templateParent = false)
+    private static bool TryGetMarker(string value, BindingContext context, out string marker, bool templateParent = false, bool nested = false)
     {
         marker = string.Empty;
         var raw = value.Trim();
         // An owned head remains compiler syntax when its argument list is malformed.
         if (raw.Length < 2 || raw[0] != '{' || raw[raw.Length - 1] != '}' ||
             raw.StartsWith("{}", StringComparison.Ordinal) ||
-            !XamlMarkupArgumentSemantics.TryParseHead(raw.Substring(1, raw.Length - 2), out var name, out _) ||
-            !XamlTokenSplitSemantics.TrySplitAtFirstSeparator(name, ':', out var prefix, out var local) ||
+            !XamlMarkupArgumentSemantics.TryParseHead(raw.Substring(1, raw.Length - 2), out var name, out _))
+            return false;
+        if (!nested && !templateParent && name == "Visible" &&
+            WpfMarkupExtensionSemantics.IsImplicitExtension(name, value, context))
+        {
+            marker = name;
+            return true;
+        }
+        if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(name, ':', out var prefix, out var local) ||
             !(templateParent ? local == "TemplateBind" : IsExpressionName(local)) ||
             !context.XmlNamespaces.TryGetValue(prefix, out var uri) || !WpfXmlNamespaces.IsTypedXaml(uri))
             return false;
@@ -68,18 +76,18 @@ internal sealed class WpfExpressionOptions
 
     internal static bool IsExpressionName(string name) => name is "Expression" or "Visible" or "Not" or "Error" or "Async" or "Format";
 
-    internal static bool ContainsMarker(string value, BindingContext context)
+    internal static bool ContainsMarker(string value, BindingContext context, bool nested = false)
     {
         var raw = value.Trim();
         if (raw.StartsWith("{}", StringComparison.Ordinal)) return false;
-        if (IsMarker(raw, context)) return true;
+        if (IsMarker(value, context, nested)) return true;
         if (!Parser.TryParseMarkupExtension(raw, out var markup)) return false;
         foreach (var argument in markup.Arguments)
         {
             var token = (argument.RawValue ?? argument.Value).Trim();
             // Quoted leaves and escaped markup are data, not nested compiler syntax.
             if (!XamlQuotedValueSemantics.IsWrapped(token) && !token.StartsWith("{}", StringComparison.Ordinal) &&
-                ContainsMarker(token, context)) return true;
+                ContainsMarker(token, context, nested: true)) return true;
         }
         return false;
     }

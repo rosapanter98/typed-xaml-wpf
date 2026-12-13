@@ -5,7 +5,7 @@
 
 ## Start a view
 
-1. [Install the package](../README.md#quickstart) with `dotnet add package TypedXaml.Wpf --version 1.0.0`.
+1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf --version 1.0.0`.
 2. Keep the normal WPF and `x:` declarations. Add `xmlns:tx="urn:typed-xaml"`,
    `xmlns:vm="clr-namespace:CheckoutDemo"` and `tx:Scope.DataType="vm:CheckoutViewModel"`
    to the root. Substitute your actual namespace and type.
@@ -90,3 +90,9 @@ and [resource key constants in C#](SimpleXaml.md#use-resource-keys-from-c).
   and [diagnostics](Diagnostics.md) for supported behavior. The
   [roadmap](Roadmap.md) includes proposals. For compiler work, start with
   [local builds](NativeDevelopment.md) and [generated bindings](NativePublication.md#read-a-generated-binding).
+
+## Further reading
+
+- [CLI and Visual Studio setup](Migration.md#install-the-cli-and-visual-studio-extension) · [Upgrade settings](Migration.md#upgrading-project-settings) · [Retired backends](SourceGen.md)
+- [Compare WPF binding libraries](BindingComparison.md) · [Build and DataGrid measurements](BindingComparison.md#performance-measurements)
+- [Annotated checkout window](CheckoutView.md) · [Checkout demo](Quickstart.md#try-the-checkout-demo) · [Using a coding assistant](Quickstart.md#for-coding-agents)

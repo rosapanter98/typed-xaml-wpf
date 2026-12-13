@@ -16,9 +16,10 @@ const blob = repository + '/blob/main/'
 const site = 'https://rosapanter98.github.io/typed-xaml-wpf/'
 const gallery = ['index.html', 'gallery.css', 'gallery.js', 'compile-error.png', 'guide.css']
 const guides = [
-  { source: 'README.md', file: 'getting-started.html', label: 'NuGet quickstart',
-    description: 'Install the stable TypedXaml.Wpf package and check your first WPF binding at build time.',
-    section: 'Quickstart' },
+  { source: 'docs/Quickstart.md', file: 'getting-started.html', label: 'NuGet quickstart',
+    description: 'Install the stable TypedXaml.Wpf package and check your first WPF binding at build time.' },
+  { source: 'docs/CheckoutView.md', file: 'checkout.html', label: 'Annotated view',
+    description: 'Run a complete WPF window with typed search, compact layout, inline templates and row commands.' },
   { source: 'docs/README.md', file: 'syntax.html', label: 'Syntax index',
     description: 'Find Typed XAML for WPF examples by task, from editing and validation to templates and commands.' },
   { source: 'docs/NativeDevelopment.md', file: 'setup.html', label: 'Local package setup',

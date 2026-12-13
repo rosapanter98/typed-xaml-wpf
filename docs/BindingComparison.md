@@ -44,4 +44,57 @@ Misspelling `ItemCount` produced a build error on the XAML line in Typed XAML
 example, a misspelling in the ordinary `P={Binding ItemCount}` path built
 successfully and left the text empty at runtime.
 
-Typed XAML also checks resource keys and value types, infers supported template and DataGrid item types, and expands compact Grid and StackPanel markup. See the examples and the measured stock WPF comparison for details. [Before and after examples](SimpleXaml.md) · [Performance measurements](../README.md#performance-measurements)
+Typed XAML also checks resource keys and value types, infers supported template and DataGrid item types, and expands compact Grid and StackPanel markup. [See WPF before and after](SimpleXaml.md).
+
+## Performance measurements
+
+### Build times
+
+Since 0.6.0, editing one view can
+[reuse the prepared XAML and binding code for unchanged views](NativePublication.md#reuse-after-editing-a-view).
+WPF still runs its own markup and C# compilation steps.
+
+For projects that keep their view models in a referenced library, an
+implementation-only change can rebuild the model DLL and reuse the prepared
+XAML. [When a C# edit rebuilds typed XAML](NativeDevelopment.md#when-a-c-edit-rebuilds-typed-xaml)
+
+We measured 500 views on Windows x64 with SDK 10.0.405 and
+`net10.0-windows`. Each view had two one-way bindings and a local control
+that required WPF's second markup pass.
+
+| Project layout | Compiler | Clean build | Edit one view | No changes |
+| --- | --- | ---: | ---: | ---: |
+| One project | Stock WPF | 4.96 s | 4.93 s | 0.66 s |
+| One project | Typed XAML | 17.03 s | 7.43 s | 0.89 s |
+| Seven projects | Stock WPF | 9.24 s | 5.74 s | 1.40 s |
+| Seven projects | Typed XAML | 16.01 s | 7.56 s | 1.51 s |
+
+These are medians of three Release builds per case on the development
+branch. We alternated build order, disabled build servers and excluded
+restore and clean commands. The XAML edit changed a single `Tag`.
+Clean builds varied most. The single-project Typed XAML timings ranged
+from 12.16 to 33.21 seconds.
+
+In the single project, editing an unrelated C# method took 4.84 seconds
+with stock WPF and 9.06 seconds with Typed XAML. Native ran preparation
+again for each C# edit and reused its outputs on all unchanged builds.
+
+The seven-project test used a host, a shared MVVM Toolkit model and five
+100-view libraries. Both apps loaded every view and checked property
+updates before and after each XAML edit.
+
+### DataGrid runtime
+
+For runtime measurements, we used two detached WPF DataGrids on .NET 10.0.16
+with 10,000 source rows. Each value is the median of seven alternating
+pairs following three warm-up pairs. Both grids realized up to 24 rows
+at the final scroll position.
+
+| DataGrid workload | Stock WPF | Typed XAML |
+| --- | ---: | ---: |
+| Scroll to 100 positions and check the bound cells | 248.74 ms | 264.29 ms |
+| Increment 10,000 values and let the grid settle | 0.63 ms | 0.65 ms |
+
+Scrolling includes layout, virtualization and binding work. The update
+test checks the last visible cell after the model changes.
+[Reproduce the single-project and DataGrid benchmarks](NativeDevelopment.md#benchmark-wpf-builds).

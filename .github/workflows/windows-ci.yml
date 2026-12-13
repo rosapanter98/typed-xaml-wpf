@@ -204,7 +204,7 @@ jobs:
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           if ($result.Passed -ne $true) { throw "Equipment Checkout published package smoke failed. See $output." }
 
-      - name: Test the NuGet quickstart and the .NET 11 MVVM Toolkit README example
+      - name: Test the NuGet and .NET 11 MVVM Toolkit quickstarts
         shell: pwsh
         run: |
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"

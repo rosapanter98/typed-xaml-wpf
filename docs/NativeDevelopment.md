@@ -3,7 +3,7 @@
 ## Tested compatibility
 
 For new C# WPF applications, use .NET SDK 10 or 11 and Visual Studio 2026
-or the .NET CLI. Start with the [NuGet quickstart](../README.md#quickstart).
+or the .NET CLI. Start with the [NuGet quickstart](Quickstart.md).
 Equipment Checkout requires the .NET 11 SDK.
 
 Typed XAML 1.0 keeps the .NET 8 SDK analyzer baseline for
@@ -149,7 +149,7 @@ Pre-release Native builds passed the following checks on Windows x64.
 | .NET Framework 4.8.1 | Visual Studio 2026 desktop MSBuild resolved the packaged .NET Framework editor schema. The SDK-style WPF app ran a two-way binding and guarded async command without shipping the editor assembly. |
 
 [The quickstart check](../eng/Test-NativeQuickstart.ps1) reads the example from
-the verified package. Add `-Toolkit` to check the repository README instead.
+the verified package. Add `-Toolkit` to check the [MVVM Toolkit quickstart](Quickstart.md) instead.
 Pass `-SdkVersion` to test a specific .NET 10 or 11 SDK.
 
 To repeat the upgrade check, run the following after [verifying the local package](../eng/Test-Native.ps1).
@@ -455,7 +455,7 @@ as a package source in NuGet.Config or in Visual Studio.
 
 ## Enable a WPF view
 
-The [quickstart](../README.md#quickstart) puts the package install, Native
+The [quickstart](Quickstart.md) puts the package install, Native
 settings, and runnable example in one place. To try it in an existing
 C# WPF project, use the typed markup in one view. Native discovers it
 automatically.
@@ -739,7 +739,7 @@ the edited page. The report gives Native preparation time and elapsed build
 time separately. The latter excludes starting the MSBuild host. Use up to
 31 measured pairs to stay within a single worker lifetime.
 
-The [README](../README.md#performance-measurements) reports three alternating
+The [performance comparison](BindingComparison.md#performance-measurements) reports three alternating
 runs with build servers disabled. Both benchmarks use the selected SDK's
 target framework. To measure warm edits separately, reuse the restored
 fixtures, enable build servers and keep the same artifact paths and build

@@ -231,7 +231,7 @@ and frameworks evaluated from the requested entry point with the SDK's default
 build configuration.
 
 For a stock WPF project, apply the edits, then reference `TypedXaml.Wpf` and
-follow the [setup guide](../README.md#quickstart).
+follow the [setup guide](Quickstart.md).
 
 In a solution already using Native, the tool converts bindings in
 pages that Native compiles in every project and target framework that includes

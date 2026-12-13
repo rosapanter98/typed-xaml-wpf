@@ -78,10 +78,9 @@ $projectName = 'NameDemo'
 $member = 'Name'
 $typo = 'Naem'
 if ($Toolkit) {
-    $rootReadme = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../README.md') -Raw
-    $quickstart = [regex]::Match($rootReadme, '(?ms)^## Quickstart\r?\n.*?(?=^## |\z)').Value
-    $xaml = Read-QuickstartSnippet $quickstart 'xml' 'The repository README'
-    $code = Read-QuickstartSnippet $quickstart 'csharp' 'The repository README'
+    $quickstart = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../docs/Quickstart.md') -Raw
+    $xaml = Read-QuickstartSnippet $quickstart 'xml' 'The MVVM Toolkit quickstart'
+    $code = Read-QuickstartSnippet $quickstart 'csharp' 'The MVVM Toolkit quickstart'
     $toolkitVersion = [regex]::Match($quickstart, '(?m)^dotnet add package CommunityToolkit\.Mvvm --version ([\d.]+)\r?$').Groups[1].Value
     if (!$toolkitVersion) { throw 'The repository quickstart must specify the MVVM Toolkit version.' }
     $projectName = 'CheckoutDemo'

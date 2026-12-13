@@ -1,6 +1,6 @@
 # WPF before and after
 
-The [NuGet quickstart](../README.md#quickstart) shows how to install the package
+The [NuGet quickstart](Quickstart.md) shows how to install the package
 and build your first typed view. These examples use `xmlns:tx="urn:typed-xaml"`
 and the forms that Visual Studio's XAML schema can resolve.
 
@@ -55,7 +55,7 @@ for updates as you type.
 <Button Content="Clear" Command="{tx:Bind ClearCommand}" />
 ```
 
-The command in the README comes from MVVM Toolkit's `[RelayCommand]`.
+The command in the [quickstart](Quickstart.md) comes from MVVM Toolkit's `[RelayCommand]`.
 
 ## Skip simple converter resources
 
@@ -376,7 +376,7 @@ from the control named `Editor`.
 
 ## Native XAML syntax
 
-Install [TypedXaml.Wpf](../README.md#quickstart) and declare `xmlns:tx="urn:typed-xaml"` in the view.
+Install [TypedXaml.Wpf](Quickstart.md) and declare `xmlns:tx="urn:typed-xaml"` in the view.
 The following features use Native preparation.
 
 ### Shorten Grid layout

@@ -7,6 +7,10 @@ on:
         description: Publish the library and CLI for the selected release tag and attach the verified release assets
         type: boolean
         default: false
+      retry-tag-commit:
+        description: Full tagged commit to rebuild from main after a release harness fix
+        type: string
+        default: ''
       recover-symbols-run:
         description: Original successful release run ID for symbols-only recovery from main
         type: string
@@ -19,9 +23,13 @@ on:
 permissions:
   contents: read
 
+env:
+  TYPED_XAML_RETRY_SHA: ${{ inputs.retry-tag-commit }}
+  RELEASE_SOURCE_SHA: ${{ inputs.retry-tag-commit || github.sha }}
+
 jobs:
   verify:
-    if: inputs.recover-symbols-run == ''
+    if: inputs.recover-symbols-run == '' || inputs.retry-tag-commit != ''
     runs-on: windows-latest
     env:
       ContinuousIntegrationBuild: 'true'
@@ -62,6 +70,28 @@ jobs:
             10.0.4xx
             11.0.100
 
+      - name: Select the unchanged release source after a harness fix
+        if: inputs.retry-tag-commit != ''
+        shell: pwsh
+        env:
+          RECOVER_SYMBOLS_RUN: ${{ inputs.recover-symbols-run }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RECOVER_SYMBOLS_RUN) { throw 'Retry a tag or recover symbols separately.' }
+          $sha = $env:TYPED_XAML_RETRY_SHA
+          if ($env:GITHUB_REF -cne 'refs/heads/main' -or $sha -cnotmatch '^[0-9a-f]{40}$') {
+              throw 'Retry only from main with the exact commit of a stable release tag.'
+          }
+          git merge-base --is-ancestor $sha $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'The release must be an ancestor of this workflow commit.' }
+          git diff --exit-code --quiet $sha $env:GITHUB_SHA -- . ':!.github/workflows/publish-nuget.yml' ':!eng/Assert-TypedXamlReleaseTag.ps1' ':!tests/VisualStudioLiveSmoke/Host/Program.cs'
+          if ($LASTEXITCODE -ne 0) { throw 'Only release infrastructure changes are allowed for a tag retry.' }
+          $version = ([xml](Get-Content -Raw Directory.Build.props)).Project.PropertyGroup.WxsgReleaseVersion
+          if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a stable version.' }
+          & ./eng/Assert-TypedXamlReleaseTag.ps1 -Version $version
+          git checkout --detach $sha
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to check out the tagged source.' }
+
       - name: Test Native MSBuild tasks
         run: dotnet run --project tests/Wxsg.Tests/Wxsg.Tests.csproj
 
@@ -79,16 +109,16 @@ jobs:
               throw 'Could not determine the package version.'
           }
           if ($env:PUBLISH_REQUESTED -eq 'true') {
-              if ($env:GITHUB_REF -cne "refs/tags/v$version") {
+              if (!$env:TYPED_XAML_RETRY_SHA -and $env:GITHUB_REF -cne "refs/tags/v$version") {
                   throw "Select the release tag v$version when publishing."
               }
-              git merge-base --is-ancestor $env:GITHUB_SHA refs/remotes/origin/main
+              git merge-base --is-ancestor $env:RELEASE_SOURCE_SHA refs/remotes/origin/main
               if ($LASTEXITCODE -ne 0) {
                   throw 'The release tag must point to a commit on main.'
               }
           }
 
-          $sources = & ./eng/Get-TypedXamlReleaseSources.ps1 -ExpectedRevision $env:GITHUB_SHA
+          $sources = & ./eng/Get-TypedXamlReleaseSources.ps1 -ExpectedRevision $env:RELEASE_SOURCE_SHA
           $commit = $sources.PackageRevision
           $compilerRevision = $sources.CompilerRevision
           $env:WxsgCompilerSourceRevision = $compilerRevision
@@ -461,6 +491,7 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
+          ref: ${{ env.RELEASE_SOURCE_SHA }}
           path: reproduction checkout
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -500,7 +531,7 @@ jobs:
               (Get-FileHash -LiteralPath (Join-Path $original $env:SYMBOLS_FILE)).Hash -cne $env:SYMBOLS_HASH) {
               throw 'The downloaded archives differ from the verified producer output.'
           }
-          $sources = & ./eng/Get-TypedXamlReleaseSources.ps1 -ExpectedRevision $env:GITHUB_SHA
+          $sources = & ./eng/Get-TypedXamlReleaseSources.ps1 -ExpectedRevision $env:RELEASE_SOURCE_SHA
           $timestamp = & git show -s --format=%ct $sources.PackageRevision
           if ($LASTEXITCODE -ne 0 -or $timestamp -notmatch '^\d+$') {
               throw 'Could not determine the release commit timestamp.'
@@ -671,7 +702,7 @@ jobs:
           exit $LASTEXITCODE
 
   recover-symbols-source:
-    if: inputs.recover-symbols-run != '' && github.repository == 'rosapanter98/typed-xaml-wpf'
+    if: inputs.recover-symbols-run != '' && inputs.retry-tag-commit == '' && github.repository == 'rosapanter98/typed-xaml-wpf'
     runs-on: ubuntu-latest
     permissions:
       actions: read

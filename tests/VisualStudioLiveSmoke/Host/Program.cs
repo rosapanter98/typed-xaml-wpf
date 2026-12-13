@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using EnvDTE;
 using EnvDTE80;
 using Process = System.Diagnostics.Process;
@@ -24,6 +25,7 @@ internal static partial class Program
     private const uint CleanupExit = 125;
     private const int DefaultSolutionStartupSeconds = 85;
     private const int HostedVisualStudio2022StartupSeconds = 180;
+    private const int HostedVisualStudio2026StartupSeconds = 240;
     private static int ObserverSeconds =>
         Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_MEMBER_COMPLETION") == "1" ? 420 : 150;
     private static readonly JsonSerializerOptions JsonSettings = new() { WriteIndented = true };
@@ -89,21 +91,35 @@ internal static partial class Program
         return fullPath;
     }
 
-    private static int SolutionStartupSeconds(Inputs inputs)
+    private static (int Seconds, bool InitializeProfile, bool SkipBrowserLink) StartupPolicy(Inputs inputs)
     {
-        if (inputs.Designer || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
-            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
-            return DefaultSolutionStartupSeconds;
-
+        var hosted = Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true" &&
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted";
         var version = FileVersionInfo.GetVersionInfo(inputs.Devenv);
-        return version.FileMajorPart == 17 && version.FileMinorPart == 14
-            ? HostedVisualStudio2022StartupSeconds
-            : DefaultSolutionStartupSeconds;
+        if (version.FileMajorPart == 18)
+            return (hosted ? HostedVisualStudio2026StartupSeconds : DefaultSolutionStartupSeconds, true, hosted);
+        if (hosted && !inputs.Designer && version.FileMajorPart == 17 && version.FileMinorPart == 14)
+            return (HostedVisualStudio2022StartupSeconds, true, false);
+        return (DefaultSolutionStartupSeconds, Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_VS_FLOOR") == "1", false);
+    }
+
+    private static string CreateHostedProfile(Inputs inputs)
+    {
+        // Browser Link can stall hosted VS 2026 during settings import, before DTE registration.
+        var source = Path.Combine(Path.GetDirectoryName(inputs.Devenv)!, "Profiles", "General.vssettings");
+        var settings = XDocument.Load(source, LoadOptions.PreserveWhitespace);
+        settings.Root!.Elements("Category")
+            .Where(category => (string?)category.Attribute("PackageName") == "EurekaPackage")
+            .Remove();
+        var copy = Path.Combine(inputs.Run, "General.vssettings");
+        using var stream = File.Open(copy, FileMode.CreateNew, FileAccess.Write);
+        settings.Save(stream, SaveOptions.DisableFormatting);
+        return copy;
     }
 
     private static int Launch(Inputs inputs)
     {
-        var workerSeconds = SolutionStartupSeconds(inputs) + ObserverSeconds + 30;
+        var workerSeconds = StartupPolicy(inputs).Seconds + ObserverSeconds + 30;
         var run = Directory.CreateDirectory(inputs.Run);
         if (run.Attributes.HasFlag(FileAttributes.ReparsePoint) || run.EnumerateFileSystemInfos().Any())
             throw new InvalidOperationException("Use a new or empty run directory that is not a reparse point.");
@@ -280,11 +296,9 @@ internal static partial class Program
             RequireOwned(worker.Handle, job);
 
             // Initialize this disposable editor profile without showing the first-launch dialog.
-            var startupSeconds = SolutionStartupSeconds(inputs);
-            bool initializeEditorProfile = startupSeconds == HostedVisualStudio2022StartupSeconds ||
-                FileVersionInfo.GetVersionInfo(inputs.Devenv).FileMajorPart == 18;
-            string[] profileInitialization = initializeEditorProfile || Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_VS_FLOOR") == "1"
-                ? ["/ResetSettings", "General"]
+            var (startupSeconds, initializeProfile, skipBrowserLink) = StartupPolicy(inputs);
+            string[] profileInitialization = initializeProfile
+                ? ["/ResetSettings", skipBrowserLink ? CreateHostedProfile(inputs) : "General"]
                 : [];
             started = Native.Start(inputs.Devenv, Path.GetDirectoryName(inputs.Solution)!, inputs.Suffix, false, 0,
                 [inputs.Solution, "/RootSuffix", inputs.Suffix, .. profileInitialization, "/NoSplash", "/Log", activityLog]);

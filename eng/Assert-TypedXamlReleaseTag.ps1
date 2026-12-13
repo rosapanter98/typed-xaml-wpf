@@ -6,8 +6,18 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $tag = "refs/tags/v$Version"
+$expectedCommit = $env:GITHUB_SHA
+$expectedRef = $tag
+if ($env:TYPED_XAML_RETRY_SHA) {
+    # The retry preflight permits only a descendant with harness-only changes.
+    if ($env:TYPED_XAML_RETRY_SHA -cnotmatch '^[0-9a-f]{40}$' -or $Version.Contains('-')) {
+        throw 'Expected the full commit of a stable release tag.'
+    }
+    $expectedCommit = $env:TYPED_XAML_RETRY_SHA
+    $expectedRef = 'refs/heads/main'
+}
 if ($env:GITHUB_REPOSITORY -cne 'rosapanter98/typed-xaml-wpf' -or
-    $env:GITHUB_REF -cne $tag -or $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') {
+    $env:GITHUB_REF -cne $expectedRef -or $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$') {
     throw 'Expected the exact release repository, tag, and commit for the verified package version.'
 }
 
@@ -27,6 +37,6 @@ foreach ($line in $tagRefs) {
 }
 if (!$refs.ContainsKey($tag)) { throw "Release tag $tag no longer exists." }
 $remoteCommit = $refs[$peeledTag] ?? $refs[$tag]
-if ($remoteCommit -cne $env:GITHUB_SHA) {
-    throw "Release tag $tag now resolves to $remoteCommit. Expected $env:GITHUB_SHA."
+if ($remoteCommit -cne $expectedCommit) {
+    throw "Release tag $tag now resolves to $remoteCommit. Expected $expectedCommit."
 }

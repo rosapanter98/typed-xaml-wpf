@@ -7,9 +7,18 @@
 - [Submit a TextBox on Enter](docs/SimpleXaml.md#submit-a-search-on-enter) with a guarded method or an existing command.
 - [Synchronize selected rows](docs/SimpleXaml.md#share-a-selection-between-a-list-and-a-grid) between a ListBox, a DataGrid and a view-model collection.
 - [Omit the prefix on Bind, Call and Visible](docs/SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible)
-  with `TypedXamlImplicitExtensions`. Existing projects keep their current syntax by default.
-- Use the Visual Studio extension to complete members in these shorter forms and
-  preview property renames with the CLI.
+  with `TypedXamlImplicitExtensions`. This switch works independently of
+  `TypedXamlImplicitProperties`. Existing projects keep their current syntax by default.
+- Use the Visual Studio extension to complete members in these shorter forms,
+  navigate to a property and see its type on hover. The CLI can
+  [preview XAML references before a rename](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property).
+
+Compare the Checkout [short form](samples/EquipmentCheckout/Verification/ImplicitButtonCallProbe.xaml),
+[explicit form](samples/EquipmentCheckout/Verification/CompiledButtonCallProbe.xaml)
+and [stock WPF](samples/EquipmentCheckout/Verification/StockButtonCallProbe.xaml).
+The [search](samples/EquipmentCheckout/Verification/CompiledLoanSearchProbe.xaml)
+and [row actions](samples/EquipmentCheckout/Verification/CompiledLoanActionsProbe.xaml)
+examples show the new control helpers.
 
 ## [1.1.0]
 
@@ -19,6 +28,12 @@
   with `tx:Style`, `tx:Template`, `tx:When` and `tx:Set`. The same project setting lets you omit `tx:` on all four.
 - Use List Members in the Visual Studio extension to discover properties,
   Boolean conditions and named template targets. For Visual Studio Designer previews, keep standard WPF style and template markup.
+
+Try the [Checkout editor](samples/EquipmentCheckout/Verification/ImplicitPropertiesProbe.xaml)
+and compare the [prefix-free](samples/EquipmentCheckout/Verification/ImplicitCompactTheme.xaml),
+[prefixed](samples/EquipmentCheckout/Verification/CompiledCompactTheme.xaml)
+and [stock WPF](samples/EquipmentCheckout/Verification/StockCompactTheme.xaml) themes.
+[1.1 verification run](https://github.com/rosapanter98/typed-xaml-wpf/actions/runs/49136080698)
 
 ## [1.0.0]
 

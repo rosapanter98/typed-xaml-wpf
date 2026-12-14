@@ -14,7 +14,7 @@ const output = resolve(outputArgument)
 const repository = 'https://github.com/rosapanter98/typed-xaml-wpf'
 const blob = repository + '/blob/main/'
 const site = 'https://rosapanter98.github.io/typed-xaml-wpf/'
-const gallery = ['index.html', 'gallery.css', 'gallery.js', 'compile-error.png', 'guide.css']
+const gallery = ['index.html', 'gallery.css', 'gallery.js', 'compile-error.png', 'social-preview.png', 'guide.css']
 const tutorials = [
   { source: 'docs/StronglyTypedBindings.md', file: 'strongly-typed-bindings-wpf.html', label: 'Strongly typed bindings in WPF',
     description: 'Catch a misspelled WPF binding path with TX0215 and fix it before launching the window.' },
@@ -129,9 +129,16 @@ function document(page) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escape(page.title.label)} | Typed XAML for WPF</title>
+  <title>${escape(page.title.label)} | TypedXaml.Wpf</title>
   <meta name="description" content="${escape(page.description)}">
   <link rel="canonical" href="${site}${page.file}">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="TypedXaml.Wpf">
+  <meta property="og:title" content="${escape(page.title.label)} | TypedXaml.Wpf">
+  <meta property="og:description" content="${escape(page.description)}">
+  <meta property="og:url" content="${site}${page.file}">
+  <meta property="og:image" content="${site}social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="gallery.css">
   <link rel="stylesheet" href="guide.css">
 </head>
@@ -185,7 +192,7 @@ const galleryRoot = join(source, 'docs/site')
 const html = new Map(pages)
 html.set('index.html', readFileSync(join(galleryRoot, 'index.html'), 'utf8'))
 const inspected = new Map([...html].map(([name, body]) => [name, inspectHtml(body, name)]))
-const assets = new Set([...gallery, ...pages.keys(), 'llms.txt', 'sitemap.xml'])
+const assets = new Set([...gallery, ...pages.keys(), 'llms.txt', 'robots.txt', 'sitemap.xml'])
 const sitePath = new URL(site).pathname
 for (const [name, { links }] of inspected) {
   for (const link of links) {
@@ -213,6 +220,12 @@ writeFileSync(join(output, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${urls.map(url => `  <url><loc>${escape(url)}</loc></url>`).join('\n')}
 </urlset>
+`)
+
+writeFileSync(join(output, 'robots.txt'), `User-agent: *
+Allow: /
+
+Sitemap: ${site}sitemap.xml
 `)
 
 const raw = 'https://raw.githubusercontent.com/rosapanter98/typed-xaml-wpf/main/'

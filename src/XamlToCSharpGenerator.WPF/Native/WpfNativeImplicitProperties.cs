@@ -72,7 +72,8 @@ internal sealed class WpfNativeImplicitProperties
         {
             if (!WpfDataGridRowType.IsStockGrid(stock, context)) return false;
         }
-        else if (!WpfKnownTypeResolver.TryResolve("System.Windows.Controls", owner, context.Compilation, out var expected) ||
+        else if (!WpfKnownTypeResolver.TryResolve(owner == "Window" ? "System.Windows" : "System.Windows.Controls",
+                     owner, context.Compilation, out var expected) ||
                  !SymbolEqualityComparer.Default.Equals(expected, stock)) return false;
 
         // Grid.Cell belongs to its parent, but the child may have a real Cell property.

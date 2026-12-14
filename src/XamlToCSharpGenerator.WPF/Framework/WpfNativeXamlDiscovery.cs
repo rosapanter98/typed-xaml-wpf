@@ -177,9 +177,11 @@ internal sealed class WpfNativeXamlDiscovery
                 var canUseImplicitExtension = implicitExtensions && ignoredDepth == int.MaxValue &&
                     namespaces.DefaultNamespace == PresentationNamespace;
                 var canUseImplicit = implicitProperties && ignoredDepth == int.MaxValue;
-                var control = canUseImplicit && elementNamespace is
-                    PresentationNamespace or "clr-namespace:System.Windows.Controls;assembly=PresentationFramework"
-                    ? reader.Name.Substring(elementColon + 1) : null;
+                var control = canUseImplicit ? reader.Name.Substring(elementColon + 1) : null;
+                if (elementNamespace != PresentationNamespace && elementNamespace != (control == "Window"
+                        ? "clr-namespace:System.Windows;assembly=PresentationFramework"
+                        : "clr-namespace:System.Windows.Controls;assembly=PresentationFramework"))
+                    control = null;
                 var style = elementNamespace == PresentationNamespace && control == "Style";
                 if (elementNamespace == PresentationNamespace &&
                     (control == "Template" || styleChild && control == "When")) return true;

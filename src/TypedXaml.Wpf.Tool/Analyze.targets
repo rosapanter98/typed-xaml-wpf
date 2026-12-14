@@ -4,9 +4,12 @@
   <PropertyGroup>
     <_TypedXamlMigrationRoot>$(MSBuildThisFileDirectory)</_TypedXamlMigrationRoot>
   </PropertyGroup>
+  <ItemGroup Condition="'$(_TypedXamlRequestRepairs)' == 'true'">
+    <CompilerVisibleProperty Include="MSBuildProjectFullPath;TargetFramework" />
+  </ItemGroup>
   <Target Name="_TypedXamlPrepareMigrationScan"
           BeforeTargets="GenerateMSBuildEditorConfigFileShouldRun;_ComputeSkipAnalyzers;CoreCompile"
-          Condition="'$(MSBuildProjectExtension)' == '.csproj' and '$(UseWPF)' == 'true' and
+          Condition="'$(_TypedXamlRequestRepairs)' != 'true' and '$(MSBuildProjectExtension)' == '.csproj' and '$(UseWPF)' == 'true' and
                      '$(IsCrossTargetingBuild)' != 'true' and '$(DesignTimeBuild)' != 'true' and
                      '$(_TargetAssemblyProjectName)' == ''">
     <Error Condition="'$(ErrorLog)' != ''" Text="Typed XAML migration analysis needs its own C# ErrorLog. Remove the project's ErrorLog override before scanning." />

@@ -145,6 +145,12 @@ function Invoke-CheckoutRuntime([string]$Name, [string]$Directory, [string]$Prov
             if (!($lines -clike "PASS  $proof*")) { throw "Missing Checkout verification for $proof See $log." }
         }
     }
+    if ($checkSharedRow -and !($lines -clike 'PASS  shared checkout row matches the stock dashboard*')) {
+        throw "Missing Checkout shared row verification. See $log."
+    }
+    if ($checkControls14 -and (!($lines -clike 'PASS  searchable ComboBox*') -or !($lines -clike 'PASS  selectable receipt*'))) {
+        throw "Missing Checkout search, text selection or window placement verification. See $log."
+    }
     if ($checkTreeNavigation -and !($lines -clike 'PASS  two-way tree selection matches stock removal and appended history respects manual scrolling*')) {
         throw "Missing Checkout tree and scroll verification. See $log."
     }
@@ -268,6 +274,8 @@ try {
     $checkCompactSyntax = $releaseVersion -ge [version]'1.1.0'
     $checkControls12 = $releaseVersion -ge [version]'1.2.0'
     $checkTreeNavigation = $releaseVersion -ge [version]'1.3.0'
+    $checkControls14 = $releaseVersion -ge [version]'1.4.0'
+    $checkSharedRow = $releaseVersion -ge [version]'1.5.0'
     if ($checkCompactSyntax) { $common += '-p:TypedXamlImplicitProperties=true' }
     if ($checkControls12) { $common += '-p:TypedXamlImplicitExtensions=true' }
     Invoke-CheckoutStep 'restore' (@('restore', $project, '--configfile', $config) + $common)

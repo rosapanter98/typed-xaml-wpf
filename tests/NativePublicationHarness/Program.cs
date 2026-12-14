@@ -20,6 +20,7 @@ internal static class Program
                 return CheckOwnerRecovery(args[1]);
             if (args.Length == 2 && args[0] == "--candidate-tamper")
             {
+                CheckObjectReuse(Path.Combine(args[1], "reuse"));
                 CheckCandidateTamper(Path.Combine(args[1], "page"), "after-object", "view_harness.xaml",
                     "Text=\"new\"", "Text=\"bad\"");
                 CheckCandidateTamper(Path.Combine(args[1], "context"), "after-context", NativePublicationStore.ManifestFileName,
@@ -213,6 +214,49 @@ internal static class Program
             }
             finally { target.RemoveStagingDirectory(staging); }
         }
+    }
+
+    private static void CheckObjectReuse(string root)
+    {
+        if (!Path.IsPathFullyQualified(root) || Directory.Exists(root))
+            throw new ArgumentException("Object reuse verification requires a fresh absolute root.");
+        var store = new NativePublicationStore(Path.Combine(root, "intermediate"));
+        var previous = Publish(store, root, "old");
+        var page = ((XmlElement)previous.Document.SelectSingleNode("/NativeOutputs/Page")!).GetAttribute("Path");
+        var digest = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(page)));
+        var staging = store.NewStagingDirectory();
+        try
+        {
+            // A C# change regenerated the binding source but left the page identical.
+            // The new candidate should not need to stage another copy of the page.
+            var request = CreateRequest(root, store, "new");
+            var candidateRoot = Path.Combine(staging, "candidate");
+            var candidate = CreateCandidate(root, candidateRoot, "new");
+            var marker = (XmlElement)candidate.SelectSingleNode("/NativeOutputs/File[1]")!;
+            File.Delete(marker.GetAttribute("Path"));
+            using var mutation = store.AcquireMutation();
+            NativePublication Prepare() => store.Prepare(request, InputSignature("new"), candidate, candidateRoot, staging, previous);
+
+            marker.SetAttribute("PreviousSHA256", new string('0', 64));
+            try
+            {
+                Prepare();
+                throw new InvalidOperationException("Accepted an object with the wrong digest.");
+            }
+            catch (InvalidDataException error) when (error.Message.StartsWith("No matching Native object", StringComparison.Ordinal)) { }
+
+            marker.SetAttribute("PreviousSHA256", digest);
+            var updated = Prepare();
+            store.Commit(updated);
+            var current = store.ReadCurrent() ?? throw new InvalidDataException("Missing updated publication.");
+            var binding = ((XmlElement)current.Document.SelectSingleNode("/NativeOutputs/Source")!).GetAttribute("Path");
+            if (current.InputSignature != InputSignature("new") ||
+                ((XmlElement)current.Document.SelectSingleNode("/NativeOutputs/Page")!).GetAttribute("Path") != page ||
+                !File.ReadAllText(binding).Contains("Value = \"new\"", StringComparison.Ordinal) ||
+                current.Document.SelectSingleNode("//*[@PreviousSHA256]") is not null)
+                throw new InvalidDataException("Reused page or regenerated binding missing from updated publication.");
+        }
+        finally { store.RemoveStagingDirectory(staging); }
     }
 
     private static void CheckCandidateTamper(string root, string checkpoint, string fileName, string expected, string replacement)

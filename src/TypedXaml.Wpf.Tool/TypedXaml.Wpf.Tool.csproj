@@ -40,6 +40,9 @@
           Pack="true" PackagePath="notices/System.Text.Encodings.Web/" />
     <None Include="$(PkgMicrosoft_Bcl_AsyncInterfaces)/LICENSE.TXT;$(PkgMicrosoft_Bcl_AsyncInterfaces)/THIRD-PARTY-NOTICES.TXT"
           Pack="true" PackagePath="notices/Microsoft.Bcl.AsyncInterfaces/" />
+    <!-- The SDK hosts our build logger. Do not ship MSBuild with the tool. -->
+    <PackageReference Include="Microsoft.Build.Framework" Version="17.8.43" PrivateAssets="all" ExcludeAssets="runtime" />
+    <Compile Include="..\XamlToCSharpGenerator.Native.WPF.Compiler\BindingRepairReport.cs" Link="BindingRepairReport.cs" />
     <None Update="Analyze.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativePublicationStore.cs" Link="NativePublicationStore.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativeXamlSourceMap.cs" Link="NativeXamlSourceMap.cs" />

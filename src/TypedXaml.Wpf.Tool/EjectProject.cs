@@ -43,7 +43,7 @@ internal static partial class Program
                 !selected.Updated.AsSpan().SequenceEqual(entry.Value.Updated))))
             throw new InvalidOperationException("Target frameworks produced different WPF outputs. Eject requires identical output across the project's frameworks.");
 
-        await graph.CheckEjectionPageOwnersAsync(plan.Values.Where(change => change.Original is not null)
+        await graph.CheckExclusivePageOwnersAsync(plan.Values.Where(change => change.Original is not null)
             .Select(change => change.File), token);
 
         var pagesByFramework = exports.ToDictionary(export => export.Framework, export => export.Pages, StringComparer.OrdinalIgnoreCase);

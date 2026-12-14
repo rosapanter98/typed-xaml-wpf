@@ -18,6 +18,9 @@ internal static class WpfImplicitPropertyAliases
         ["ClearButton"] = "TextBox.ClearButton",
         ["AutoToolTip"] = "TextBlock.AutoToolTip",
         ["AutoScroll"] = "ScrollViewer.AutoScroll",
+        ["Searchable"] = "ComboBox.Searchable",
+        ["Selectable"] = "TextBlock.Selectable",
+        ["RememberPlacement"] = "Window.RememberPlacement",
         ["ScrollToSelection"] = "ListBox.ScrollToSelection",
         ["DoubleClick"] = "ListBox.DoubleClick",
         ["RowDoubleClick"] = "DataGrid.RowDoubleClick"

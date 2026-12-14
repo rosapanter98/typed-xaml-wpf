@@ -1,0 +1,14 @@
+<Window x:Class="EquipmentCheckout.Verification.CompiledReceiptProbe"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:tx="urn:typed-xaml"
+        Title="Equipment receipt" Width="390" Height="180"
+        ShowActivated="False" ShowInTaskbar="False" Opacity="0"
+        WindowStartupLocation="Manual" tx:Window.RememberPlacement="True">
+    <StackPanel Background="White">
+        <TextBlock Text="EQUIPMENT RECEIPT" Foreground="#44536B" FontWeight="SemiBold" Margin="20,14,20,4" />
+        <TextBlock x:Name="Serial" Text="{Binding Equipment}" FontSize="19" Foreground="#0C203F"
+                   Margin="20,0,20,8" TextWrapping="Wrap" tx:TextBlock.Selectable="True" />
+        <TextBlock Text="Select the serial number to copy it." Margin="20,0" Foreground="#44536B" />
+    </StackPanel>
+</Window>

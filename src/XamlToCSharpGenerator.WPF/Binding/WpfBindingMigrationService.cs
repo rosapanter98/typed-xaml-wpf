@@ -77,11 +77,12 @@ public static class WpfBindingMigrationService
         TextSpan selection, GeneratorOptions? options, bool namespaceOnly, bool implicitExtensions, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!CanFindFix(input, compilation, selection) || WpfBindingMigrationEdits.TryRead(input.Text) is not { } authored ||
+        if (!CanFindFix(input, compilation, selection)) return null;
+        options ??= DefaultOptions(compilation);
+        var prefixes = WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes;
+        if (WpfBindingMigrationEdits.TryRead(input.Text, prefixes) is not { } authored ||
             !authored.HasSelectedBind(selection, implicitExtensions: implicitExtensions))
             return null;
-
-        options ??= DefaultOptions(compilation);
         WpfBindingMigrationQuickFix? fix = null;
         foreach (var candidate in WpfNativeBindingCompiler.FindPathCorrections(input, compilation, options,
                      namespaceOnly, cancellationToken, implicitExtensions))

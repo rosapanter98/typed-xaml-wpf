@@ -261,6 +261,19 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             }
         }
 
+        else if (previous is not null)
+        {
+            // A changed compilation still needs every semantic check. Supply only
+            // output fingerprints so identical results need not be staged again.
+            foreach (var entry in previous.Objects)
+            {
+                var file = request.CreateElement("PreviousObject", NativeInputFile.SnapshotNamespace);
+                file.SetAttribute("Path", entry.Key);
+                file.SetAttribute("SHA256", entry.Value.Digest);
+                request.DocumentElement!.AppendChild(file);
+            }
+        }
+
         // Tie preparation to the text bytes already hashed into the signature.
         // These digests belong to this private request, not to the retained context.
         foreach (XmlElement item in request.SelectNodes(SnapshotItems)!)

@@ -1,0 +1,9 @@
+<UserControl x:Class="EquipmentCheckout.Verification.CheckoutListView"
+             tx:Scope.DataType="local:CheckoutViewModel">
+  <UserControl.Resources>
+    <ResourceDictionary Source="CheckoutRow.xaml" />
+  </UserControl.Resources>
+  <ListBox x:Name="Rows" ItemsSource="{tx:Bind Checkouts}" SelectedItem="{tx:Bind Selection, Mode=TwoWay}"
+           ItemTemplate="{StaticResource CheckoutRow}" ItemContainerStyle="{StaticResource CheckoutListItem}"
+           VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+</UserControl>

@@ -419,7 +419,14 @@ internal sealed partial class WpfNativeResourceLookup
         return conversion.IsImplicit && !conversion.IsNumeric && !conversion.IsUserDefined;
     }
 
-    private Lookup FindResource(XamlObjectNode node, string key, XamlDocumentModel document,
+    // Implicit styles are keyed by the control type. They must follow the same
+    // ancestor, merged dictionary and application precedence as named resources.
+    private readonly record struct LookupKey(string? Name, INamedTypeSymbol? StyleTarget)
+    {
+        public static implicit operator LookupKey(string name) => new(name, null);
+    }
+
+    private Lookup FindResource(XamlObjectNode node, LookupKey key, XamlDocumentModel document,
         XamlPropertyAssignment assignment, TargetKind kind, XamlObjectNode? requestingSetterStyle)
     {
         if (parents.Count == 0) IndexParents(document.RootObject);
@@ -503,7 +510,7 @@ internal sealed partial class WpfNativeResourceLookup
                 !HasProvenResourceConstruction(compilation, owner, constructor, allowCodeAfterMarkup: false)));
     }
 
-    private Lookup FindInOwnerResources(XamlDocumentModel document, XamlObjectNode node, string key,
+    private Lookup FindInOwnerResources(XamlDocumentModel document, XamlObjectNode node, LookupKey key,
         XamlObjectNode? child, XamlPropertyElement? childProperty, HashSet<string> visited,
         XamlPropertyAssignment? requestingBasedOn = null, bool deferOwnResources = false,
         XamlObjectNode? requestingStyleSetter = null, (int Line, int Column)? requestPosition = null)
@@ -680,7 +687,7 @@ internal sealed partial class WpfNativeResourceLookup
             attribute.ConstructorArguments.Length == 2 &&
             attribute.ConstructorArguments[0].Value is "PresentationBuildTasks" or WpfNativeDesignTimeCompiler.GeneratorName);
 
-    private Lookup FindInResources(XamlDocumentModel document, XamlPropertyElement resources, string key,
+    private Lookup FindInResources(XamlDocumentModel document, XamlPropertyElement resources, LookupKey key,
         XamlObjectNode? before, HashSet<string> visited, out bool replaced)
     {
         replaced = false;
@@ -704,7 +711,7 @@ internal sealed partial class WpfNativeResourceLookup
         return FindEntry(resources.ObjectValues, key, before);
     }
 
-    private Lookup FindInDictionary(XamlDocumentModel document, XamlObjectNode dictionary, string key,
+    private Lookup FindInDictionary(XamlDocumentModel document, XamlObjectNode dictionary, LookupKey key,
         XamlObjectNode? before, HashSet<string> visited, string? assemblyName = null,
         bool beforePrimaryEntries = false, DictionaryPart part = DictionaryPart.All)
     {
@@ -799,7 +806,7 @@ internal sealed partial class WpfNativeResourceLookup
                 HasProvenResourceConstruction(compilation, owner, constructor, allowCodeAfterMarkup: false));
     }
 
-    private Lookup FindInMergedDictionaries(XamlDocumentModel document, ImmutableArray<XamlObjectNode> merges, string key,
+    private Lookup FindInMergedDictionaries(XamlDocumentModel document, ImmutableArray<XamlObjectNode> merges, LookupKey key,
         XamlObjectNode? before, HashSet<string> visited, string? assemblyName)
     {
         var nullMatch = Lookup.Missing;
@@ -875,16 +882,31 @@ internal sealed partial class WpfNativeResourceLookup
         raw.StartsWith("{}", StringComparison.Ordinal) ? raw.Substring(2) :
         raw.StartsWith("{", StringComparison.Ordinal) ? null : raw;
 
-    private Lookup FindEntry(IEnumerable<XamlObjectNode> entries, string key, XamlObjectNode? before, string? assemblyName = null)
+    private Lookup FindEntry(IEnumerable<XamlObjectNode> entries, LookupKey key, XamlObjectNode? before, string? assemblyName = null)
     {
         XamlObjectNode? found = null;
         var unknownKey = false;
         foreach (var entry in entries)
         {
-            if (entry.Key is not { } raw || !IsBefore(entry, before)) continue;
+            if (!IsBefore(entry, before)) continue;
+            if (key.StyleTarget is { } target)
+            {
+                if (entry.Key is not null && !entry.Key.StartsWith("{", StringComparison.Ordinal)) continue;
+                var style = WpfNativeCompactStyles.NormalizeOwner(entry, CompactStyles?.ImplicitProperties == true);
+                var styleType = ResolveType(style, assemblyName);
+                if (styleType is null || !IsWpfType(styleType, "Style")) continue;
+                var required = assemblyName is null
+                    ? WpfNativeMarkupRewriter.ResolveTargetType(style, styleType,
+                        context.WithXmlNamespaces(style.XmlNamespaces), "System.Windows", "Style")
+                    : ResolveReferencedTargetType(style);
+                if (SymbolEqualityComparer.Default.Equals(required, target))
+                    return new Lookup(LookupState.Found, entry, assemblyName);
+                continue;
+            }
+            if (entry.Key is not { } raw) continue;
             var (entryKey, unresolved) = ReadStringKey(raw, entry.XmlNamespaces, assemblyName);
             unknownKey |= unresolved;
-            if (!string.Equals(entryKey, key, StringComparison.Ordinal)) continue;
+            if (!string.Equals(entryKey, key.Name, StringComparison.Ordinal)) continue;
             if (found is not null || entry.Condition is not null) return Lookup.Unknown;
             found = entry;
         }

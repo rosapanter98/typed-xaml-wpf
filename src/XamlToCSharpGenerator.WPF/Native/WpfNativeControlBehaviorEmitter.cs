@@ -7,7 +7,8 @@ internal enum WpfControlBehavior
 {
     None = 0, Placeholder = 1, SelectAllOnFocus = 2, EmptyTemplate = 4, FormReadOnly = 8,
     Submit = 16, SelectedItems = 32, ClearButton = 64, ScrollToSelection = 128, AutoToolTip = 256,
-    DoubleClick = 512, RowDoubleClick = 1024, TreeSelection = 2048, AutoScroll = 4096
+    DoubleClick = 512, RowDoubleClick = 1024, TreeSelection = 2048, AutoScroll = 4096,
+    Searchable = 8192, Selectable = 16384, RememberPlacement = 32768
 }
 
 internal static partial class WpfNativeControlBehaviorEmitter
@@ -27,10 +28,10 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     global::System.Windows.DependencyProperty.RegisterAttached("{{name}}", typeof({{type}}), typeof({{attachedOwner}}),
                         new global::System.Windows.PropertyMetadata({{initial}}, {{changed}}));
 
-                public static {{type}} Get{{name}}(global::System.Windows.Controls.{{target}} element) =>
+                public static {{type}} Get{{name}}(global::System.Windows.{{(target == "Window" ? target : "Controls." + target)}} element) =>
                     ({{type}})element.GetValue({{name}}Property);
 
-                public static void Set{{name}}(global::System.Windows.Controls.{{target}} element, {{type}} value) =>
+                public static void Set{{name}}(global::System.Windows.{{(target == "Window" ? target : "Controls." + target)}} element, {{type}} value) =>
                     element.SetValue({{name}}Property, value);
             """;
 
@@ -53,6 +54,9 @@ internal static partial class WpfNativeControlBehaviorEmitter
             {{((features & WpfControlBehavior.ScrollToSelection) != 0 ? EmitScrollToSelection(attachedOwner) : "")}}
             {{((features & WpfControlBehavior.TreeSelection) != 0 ? EmitTreeSelection(attachedOwner) : "")}}
             {{((features & WpfControlBehavior.AutoScroll) != 0 ? Property("AutoScroll", "ScrollViewer", "bool", "false", "OnAutoScrollChanged") + AutoScroll : "")}}
+            {{((features & WpfControlBehavior.Searchable) != 0 ? Property("Searchable", "ComboBox", "bool", "false", "OnSearchableChanged") + Searchable : "")}}
+            {{((features & WpfControlBehavior.Selectable) != 0 ? Property("Selectable", "TextBlock", "bool", "false", "OnSelectableChanged") + Selectable : "")}}
+            {{((features & WpfControlBehavior.RememberPlacement) != 0 ? Property("RememberPlacement", "Window", "bool", "false", "OnRememberPlacementChanged") + RememberPlacement : "")}}
             {{((features & WpfControlBehavior.AutoToolTip) != 0 ? EmitAutoToolTip(attachedOwner) : "")}}
             {{(listAction ? Property("DoubleClick", "ListBox", command, "null", "OnRowActionChanged") : "")}}
             {{(gridAction ? Property("RowDoubleClick", "DataGrid", command, "null", "OnRowActionChanged") : "")}}

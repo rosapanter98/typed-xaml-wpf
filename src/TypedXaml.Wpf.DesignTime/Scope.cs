@@ -27,7 +27,7 @@ public static class Scope
     public static void SetDataType(object target, string? value)
         => AttachablePropertyServices.SetProperty(target, DataTypeMember, value);
 
-    /// <summary>Gets the compiler default mode declared on a Native view root.</summary>
+    /// <summary>Gets the compiler default mode declared on a Native view or resource dictionary root.</summary>
     public static BindingMode GetDefaultBindMode(object target)
         => AttachablePropertyServices.TryGetProperty<BindingMode>(target, DefaultBindModeMember, out var value)
             ? value : BindingMode.Default;

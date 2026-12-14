@@ -754,6 +754,11 @@ public sealed class WpfNativeBindingCompiler
         ImmutableHashSet<string> ignoredNamespaces, XamlFileInput input,
         ImmutableArray<DiagnosticInfo>.Builder diagnostics, bool namespaceOnly)
     {
+        static string DefaultLocation(XName name) => "Use tx:" + name.LocalName +
+            (name == WpfNativeTypeScopeEnricher.DefaultBindModeAttribute
+                ? " on the root of a class-backed Native view or ResourceDictionary."
+                : " as a root attribute on a class-backed Native view.");
+
         static bool IsDefault(XName name) => name == WpfNativeTypeScopeEnricher.DefaultBindModeAttribute ||
             name == WpfNativeTypeScopeEnricher.DefaultUpdateSourceTriggerAttribute;
 
@@ -764,16 +769,17 @@ public sealed class WpfNativeBindingCompiler
             if (!IsDefault(element.Name)) continue;
             var location = (IXmlLineInfo)element;
             Report(diagnostics, input, location.LineNumber, location.LinePosition,
-                $"Use tx:{element.Name.LocalName} as a root attribute on a class-backed Native view.");
+                DefaultLocation(element.Name));
         }
         foreach (var attribute in root.DescendantsAndSelf().Attributes().Where(a => IsDefault(a.Name)).ToArray())
         {
             if (WpfNativeTypeScopeEnricher.IsInIgnoredElement(attribute, ignoredNamespaces)) continue;
             var location = Location(attribute);
-            if (namespaceOnly || attribute.Parent != root)
+            if (attribute.Parent != root || namespaceOnly &&
+                (root.Name.LocalName != "ResourceDictionary" || attribute.Name != WpfNativeTypeScopeEnricher.DefaultBindModeAttribute))
             {
                 Report(diagnostics, input, location.Line, location.Column,
-                    $"Use tx:{attribute.Name.LocalName} as a root attribute on a class-backed Native view.");
+                    DefaultLocation(attribute.Name));
                 continue;
             }
 
@@ -1044,6 +1050,8 @@ public sealed class WpfNativeBindingCompiler
         }
 
         XamlPropertyAssignment? selectedColumns = null;
+        XamlPropertyAssignment? itemTemplate = null, contentTemplate = null;
+        WpfCompiledBinding.BoundValueType? boundContent = null;
         List<XamlPropertyAssignment>? rowBehaviors = null;
         foreach (var authored in node.PropertyAssignments)
         {
@@ -1090,6 +1098,11 @@ public sealed class WpfNativeBindingCompiler
                 else
                     RewriteBehavior(assignment, itemsSourceType);
                 continue;
+            }
+            if (assignment.XmlNamespace.Length == 0 && assignment.Condition is null && !assignment.IsAttached)
+            {
+                if (assignment.PropertyName == "ItemTemplate") itemTemplate = assignment;
+                if (assignment.PropertyName == "ContentTemplate") contentTemplate = assignment;
             }
             nativeMarkup.RewritePropertyAttribute(assignment, node.XmlNamespace, context);
             var valueContext = WpfSemanticBinder.ResolvePropertyValueContext(assignment.PropertyName, assignment.XmlNamespace,
@@ -1176,6 +1189,9 @@ public sealed class WpfNativeBindingCompiler
             Action<WpfCompiledBinding.BoundValueType>? captureValueType =
                 itemsSourceCapture is not null && ReferenceEquals(assignment, itemsSourceCapture.Assignment)
                     ? itemsSourceCapture.Record : commandBindings?.For(assignment);
+            if (assignment is { PropertyName: "Content", XmlNamespace.Length: 0, Condition: null, IsAttached: false } &&
+                node.PropertyAssignments.Any(a => a.PropertyName == "ContentTemplate"))
+                captureValueType = value => boundContent = value;
             var evaluated = BindAttribute(node, scope.Type, assignment, valueContext, bindings, namespaceOnly,
                 setterScope, nativeMarkup, triggerScope, typedResource, captureValueType, gridViewColumnRowType,
                 nestedList && WpfNativeMarkupRewriter.IsCanonicalProperty(assignment.PropertyName, assignment.XmlNamespace,
@@ -1198,6 +1214,9 @@ public sealed class WpfNativeBindingCompiler
             itemsSourceType = boundItemType;
             boundItemsSourceTypes[(node.Line, node.Column)] = boundItemType;
         }
+        if (attributesEvaluated && (itemTemplate is not null || contentTemplate is not null))
+            nativeMarkup.TypedResources?.ValidateTemplateConsumer(node, scope.Type, context, itemTemplate, itemsSourceType,
+                contentTemplate, boundContent);
         var effectiveRowType = WpfDataGridRowType.ResolveEffectiveType(node, scope.Type, context, itemsSourceType);
         if (rowBehaviors is not null)
             foreach (var behavior in rowBehaviors)

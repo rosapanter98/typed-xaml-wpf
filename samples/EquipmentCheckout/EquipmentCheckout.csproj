@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- An explicit -p:WxsgReleaseVersion still works for older sample scripts. -->
-    <WxsgReleaseVersion>1.2.0</WxsgReleaseVersion>
+    <WxsgReleaseVersion>1.5.0</WxsgReleaseVersion>
     <CheckoutPackageVersion Condition="'$(CheckoutPackageVersion)' == ''">$(WxsgReleaseVersion)</CheckoutPackageVersion>
     <CheckoutUsesPublishedSettings Condition="'$(CheckoutPackageVersion)' == '0.1.0'">true</CheckoutUsesPublishedSettings>
     <CheckoutUsesDevelopmentEditor Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '0.10.0'))">true</CheckoutUsesDevelopmentEditor>
@@ -34,6 +34,22 @@
     <CheckoutVerifyTreeNavigation>true</CheckoutVerifyTreeNavigation>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_TREE_NAVIGATION</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutIncludeVerification)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '1.4.0'))">
+    <CheckoutVerifyControls14>true</CheckoutVerifyControls14>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_CONTROLS_14</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutIncludeVerification)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '1.5.0'))">
+    <CheckoutVerifySharedRow>true</CheckoutVerifySharedRow>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_SHARED_ROW</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutVerifySharedRow)' != 'true'">
+    <Page Remove="Verification\CheckoutRow.xaml;Verification\CheckoutListView.xaml;Verification\CheckoutDetailView.xaml" />
+    <Compile Remove="Verification\CheckoutRowSmoke.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyControls14)' != 'true'">
+    <Page Remove="Verification\CompiledSearchProbe.xaml;Verification\CompiledReceiptProbe.xaml" />
+    <Compile Remove="Verification\CheckoutSearchSmoke.cs;Verification\CheckoutReceiptSmoke.cs" />
+  </ItemGroup>
   <PropertyGroup Condition="'$(CheckoutVerifyLoanSearch)' == 'true' and '$(TypedXamlImplicitExtensions)' == 'true'">
     <CheckoutVerifyImplicitExtensions>true</CheckoutVerifyImplicitExtensions>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_IMPLICIT_EXTENSIONS</DefineConstants>

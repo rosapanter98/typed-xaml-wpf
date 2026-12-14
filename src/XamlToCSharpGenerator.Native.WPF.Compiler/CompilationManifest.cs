@@ -14,6 +14,7 @@ internal sealed class CompilationManifest
     internal bool ImplicitProperties { get; init; }
     internal bool ImplicitExtensions { get; init; }
     internal string? PreviousBindingContext { get; init; }
+    internal IReadOnlyDictionary<string, string>? PreviousObjects { get; init; }
     internal required string ProjectDirectory { get; init; }
     internal required string IntermediateDirectory { get; init; }
     internal required CSharpCommandLineArguments Arguments { get; init; }
@@ -69,6 +70,10 @@ internal sealed class CompilationManifest
             // A standalone export must be self-contained even when replaying a private build request.
             PreviousBindingContext = reusePages
                 ? (string?)root.Attribute(XName.Get("PreviousBindingContext", NativeInputFile.SnapshotNamespace)) : null,
+            PreviousObjects = reusePages
+                ? root.Elements(XName.Get("PreviousObject", NativeInputFile.SnapshotNamespace))
+                    .ToDictionary(file => Required(file, "Path"), file => Required(file, "SHA256"), StringComparer.Ordinal)
+                : null,
             ValidateResourceKeys = (bool?)root.Attribute("ValidateResourceKeys") ?? false,
             ImplicitProperties = (bool?)root.Attribute("ImplicitProperties") ?? false,
             ImplicitExtensions = (bool?)root.Attribute("ImplicitExtensions") ?? false,

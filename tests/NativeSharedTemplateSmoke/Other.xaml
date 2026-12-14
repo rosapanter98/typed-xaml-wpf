@@ -1,0 +1,8 @@
+<UserControl x:Class="SharedTemplates.Other"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:local="clr-namespace:SharedTemplates"
+             tx:Scope.DataType="local:Model">
+    <TextBlock Text="{tx:Bind Selection.Code, Mode=OneTime}" Tag="initial" />
+</UserControl>

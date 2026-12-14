@@ -158,6 +158,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                         "HierarchicalDataTemplate" or "ResourceDictionary" or "Style" || node.Name == tx + "Template" ||
                         node.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal)),
                 "Placeholder" or "SelectAllOnFocus" or "Submit" or "ClearButton" or "AutoToolTip" or
+                    "Searchable" or "Selectable" or "RememberPlacement" or
                     "AutoScroll" or "ScrollToSelection" or "DoubleClick" or "RowDoubleClick" => context.Document.IsClassBacked,
                 _ => true
             };

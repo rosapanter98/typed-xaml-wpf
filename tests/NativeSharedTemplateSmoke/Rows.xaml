@@ -1,0 +1,17 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:tx="urn:typed-xaml"
+                    xmlns:row="clr-namespace:SharedTemplates" tx:Scope.DefaultBindMode="OneTime">
+    <DataTemplate x:Key="Summary" DataType="{x:Type row:Loan}">
+        <TextBlock Text="{tx:Bind Name}" />
+    </DataTemplate>
+    <Style x:Key="Redirect" TargetType="ListBoxItem">
+        <Setter Property="Content" Value="{Binding Detail}" />
+    </Style>
+    <Style x:Key="Wrapper" TargetType="ListBox">
+        <Setter Property="ItemContainerStyle" Value="{StaticResource Redirect}" />
+    </Style>
+    <DataTemplate x:Key="Nested" DataType="{x:Type row:Part}">
+        <TextBlock Text="{tx:Bind Code}" />
+    </DataTemplate>
+</ResourceDictionary>

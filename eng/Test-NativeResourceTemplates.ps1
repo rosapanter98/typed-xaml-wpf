@@ -9,7 +9,8 @@ param(
     [switch]$IncludeOneTime,
     [switch]$IncludeStyles,
     [switch]$IncludeStyleContexts,
-    [switch]$IncludeStyleBindings
+    [switch]$IncludeStyleBindings,
+    [switch]$IncludeSharedTemplates
 )
 $ErrorActionPreference = 'Stop'
 if ($IncludeVisibility) { $IncludeExpressions = $true }
@@ -47,7 +48,8 @@ $cached = Join-Path $packages "$packageId/$($version.ToLowerInvariant())/$packag
 if ($hash -cne $verified.PackageSHA256 -or -not (Test-Path -LiteralPath $cached) -or
     (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $hash) { throw 'Exact verified package archive required.' }
 $fixture = Join-Path $repo 'tests/NativeResourceTemplateSmoke'
-$protected = @(@($archive,$cached,$config) + @(Get-ChildItem -LiteralPath $fixture -File -Recurse | ForEach-Object FullName) |
+$sharedInputs = @(if ($IncludeSharedTemplates) { Get-ChildItem -LiteralPath (Join-Path $repo 'tests/NativeSharedTemplateSmoke') -File | ForEach-Object FullName })
+$protected = @(@($archive,$cached,$config) + $sharedInputs + @(Get-ChildItem -LiteralPath $fixture -File -Recurse | ForEach-Object FullName) |
     Sort-Object -Unique | ForEach-Object { [pscustomobject]@{ Path=$_; SHA256=(Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash } })
 New-Item -ItemType Directory -Path $OutputRoot | Out-Null
 $names = @('TEMP','TMP','NUGET_PACKAGES','NUGET_HTTP_CACHE_PATH','NUGET_PLUGINS_CACHE_PATH','NUGET_SCRATCH',
@@ -58,6 +60,81 @@ function Run-DotNet([string]$Step,[string[]]$Arguments) {
     $log = Join-Path $OutputRoot ($Step + '.log')
     & dotnet @Arguments *> $log
     if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath $log -Tail 25; throw "$Step failed. See $log" }
+}
+function Test-SharedTemplateEdits {
+    $source = Join-Path $OutputRoot 'shared'
+    New-Item -ItemType Directory -Path $source | Out-Null
+    Copy-Item -LiteralPath $sharedInputs -Destination $source
+    $project = Join-Path $source 'NativeSharedTemplateSmoke.csproj'
+    $rows = Join-Path $source 'Rows.xaml'
+    $model = Join-Path $source 'Model.cs'
+    $other = Join-Path $source 'Other.xaml'
+    $dictionary = [IO.File]::ReadAllText($rows)
+    $types = [IO.File]::ReadAllText($model)
+    $buildRoot = Join-Path $OutputRoot 'shared-incremental'
+
+    function Build-Shared([string]$Name, [switch]$Clean, [switch]$Invalid) {
+        $output = if ($Clean) { Join-Path $OutputRoot $Name } else { $buildRoot }
+        $log = Join-Path $OutputRoot "$Name.log"
+        $argsBuild = @('build', $project, '-c', 'Release', '--artifacts-path', $output, '-v:q',
+            "-p:WxsgPackageVersion=$version", "-p:WxsgPackageId=$packageId",
+            "-p:RestoreConfigFile=$config", "-p:RestoreSources=$feed", '-p:NuGetAudit=false')
+        if (!$Clean -and $Name -ne 'shared-initial') { $argsBuild += '--no-restore' }
+        & dotnet @argsBuild *> $log
+        if (($LASTEXITCODE -ne 0) -ne $Invalid.IsPresent) {
+            Get-Content -LiteralPath $log -Tail 20 | Write-Host
+            throw "Unexpected shared template build outcome. See $log"
+        }
+        if ($Invalid) { return [IO.File]::ReadAllText($log) }
+
+        $publication = Read-WxsgPublication (Join-Path $output 'obj/NativeSharedTemplateSmoke/release/wxsg')
+        if ($publication.Document.SelectNodes('/NativeOutputs/Page').Count -ne 4) { throw "Missing page in $Name" }
+        $files = foreach ($file in $publication.Document.SelectNodes('/NativeOutputs/Page | /NativeOutputs/Source')) {
+            $path = $file.GetAttribute('Path')
+            [IO.Path]::GetFileName($path) + '=' + (Get-FileHash -LiteralPath $path).Hash
+        }
+        return ($files | Sort-Object) -join "`n"
+    }
+
+    function Assert-TemplateError([string]$Log, [string]$File, [string]$Attribute, [string]$Pattern) {
+        $match = Select-String -LiteralPath (Join-Path $source $File) -SimpleMatch "$Attribute=" | Select-Object -First 1
+        $column = $match.Line.IndexOf("$Attribute=", [StringComparison]::Ordinal) + 1
+        $location = [regex]::Escape("$File($($match.LineNumber),$column")
+        if ($Log -notmatch "$location(?:,\d+,\d+)?\):\s+error $Pattern") {
+            throw "Expected $Pattern at $File($($match.LineNumber),$column). $Log"
+        }
+    }
+
+    $initial = Build-Shared 'shared-initial'
+    # Keep both length and timestamp unchanged. Only the dictionary's content has changed.
+    $stamp = [IO.File]::GetLastWriteTimeUtc($rows)
+    [IO.File]::WriteAllText($rows, $dictionary.Replace('row:Loan', 'row:Part'))
+    [IO.File]::SetLastWriteTimeUtc($rows, $stamp)
+    foreach ($log in @((Build-Shared 'shared-mismatch' -Invalid), (Build-Shared 'shared-mismatch-clean' -Invalid -Clean))) {
+        Assert-TemplateError $log 'ListView.xaml' 'ItemTemplate' 'TX0234:.*requires.*Part.*Loan'
+        Assert-TemplateError $log 'Details.xaml' 'ContentTemplate' 'TX0234:.*requires.*Part.*Loan'
+    }
+
+    [IO.File]::WriteAllText($rows, $dictionary.Replace('Bind Name', 'Bind Missing'))
+    $log = Build-Shared 'shared-bad-member' -Invalid
+    Assert-TemplateError $log 'Rows.xaml' 'Text' 'TX0215:.*Missing'
+
+    [IO.File]::WriteAllText($rows, $dictionary)
+    [IO.File]::SetLastWriteTimeUtc($rows, $stamp)
+    [IO.File]::WriteAllText($model, $types.Replace('Loan Selection => Rows[0]', 'Part Selection => new("Pump", "P1")'))
+    $log = Build-Shared 'shared-model' -Invalid
+    Assert-TemplateError $log 'Details.xaml' 'ContentTemplate' 'TX0234:.*requires.*Loan.*Part'
+    if ($log -match 'ListView\.xaml\(.*TX0234') { throw 'A valid list was rejected after only the selection type changed.' }
+
+    [IO.File]::WriteAllText($model, $types)
+    [IO.File]::WriteAllText($rows, $dictionary.Replace('Bind Name', 'Bind Code'))
+    $repaired = Build-Shared 'shared-repaired'
+    if ($initial -ceq $repaired) { throw 'The new template binding was not compiled.' }
+    [IO.File]::WriteAllText($other, [IO.File]::ReadAllText($other).Replace('Tag="initial"', 'Tag="edited"'))
+    $incremental = Build-Shared 'shared-unrelated'
+    if ($incremental -ceq $repaired -or $incremental -cne (Build-Shared 'shared-clean' -Clean)) {
+        throw 'Editing an unrelated view did not yield the same Native pages and C# as a clean build.'
+    }
 }
 Push-Location $repo
 try {
@@ -112,10 +189,11 @@ try {
             throw 'Prepared dictionary gained a class or changed its root.'
         }
     }
+    if ($IncludeSharedTemplates) { Test-SharedTemplateEdits }
     $changed = @($protected | Where-Object { (Get-FileHash -LiteralPath $_.Path -Algorithm SHA256).Hash -cne $_.SHA256 })
     if ($changed.Count) { throw 'A package/config/fixture input changed.' }
     [pscustomobject]@{ Passed=$true; PackageVersion=$version; PackageSHA256=$hash; RuntimeChecks=$expectedChecks; IncludesExpressions=$IncludeExpressions.IsPresent; IncludesVisibility=$IncludeVisibility.IsPresent; IncludesFormatting=$IncludeFormatting.IsPresent; IncludesOneTime=$IncludeOneTime.IsPresent; IncludesStyles=$IncludeStyles.IsPresent; IncludesStyleContexts=$IncludeStyleContexts.IsPresent; IncludesStyleBindings=$IncludeStyleBindings.IsPresent
-        ClasslessPages=$expectedPages; Factories=$expectedPages; InputFilesUnchanged=$protected.Count; AppBuilt=$false; PresentedUi=$false; Published=$false
+        IncludesSharedTemplates=$IncludeSharedTemplates.IsPresent; ClasslessPages=$expectedPages; Factories=$expectedPages; InputFilesUnchanged=$protected.Count; AppBuilt=$false; PresentedUi=$false; Published=$false
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
     Get-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
 } finally {

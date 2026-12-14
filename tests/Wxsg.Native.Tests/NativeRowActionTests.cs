@@ -64,6 +64,10 @@ public sealed class NativeRowActionTests
     [InlineData("<Grid wx:ListBox.ScrollToSelection='True' />", "TX0218")]
     [InlineData("<TextBlock wx:TextBlock.AutoToolTip='Sometimes' />", "TX0218")]
     [InlineData("<TextBox wx:TextBox.ClearButton='True' ClearButton='False' />", "TX0218")]
+    [InlineData("<TextBox wx:TextBlock.Selectable='True' />", "TX0218")]
+    [InlineData("<TextBlock wx:TextBlock.Selectable='Sometimes' />", "TX0218")]
+    [InlineData("<UserControl wx:Window.RememberPlacement='True' />", "TX0218")]
+    [InlineData("<Window wx:Window.RememberPlacement='{Binding Save}' />", "TX0218")]
     public void Invalid_row_and_control_markup_reports_the_view(string markup, string id)
     {
         var fixture = Prepare(markup, true);
@@ -75,6 +79,8 @@ public sealed class NativeRowActionTests
     [InlineData("TextBox", "ClearButton")]
     [InlineData("TextBlock", "AutoToolTip")]
     [InlineData("ScrollViewer", "AutoScroll")]
+    [InlineData("TextBlock", "Selectable")]
+    [InlineData("Window", "RememberPlacement")]
     [InlineData("ListBox", "ScrollToSelection")]
     public void Shorthand_requires_the_switch_and_emits_only_the_requested_helper(string control, string feature)
     {
@@ -82,7 +88,7 @@ public sealed class NativeRowActionTests
         var enabled = Prepare(body, true);
         Assert.True(enabled.Result.Success, string.Join(Environment.NewLine, enabled.Result.Diagnostics));
         NativeFixture.AssertCompiles(enabled.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(enabled.Result.GeneratedSource)));
-        foreach (var name in new[] { "ClearButton", "ScrollToSelection", "AutoScroll", "AutoToolTip", "DoubleClick" })
+        foreach (var name in new[] { "ClearButton", "ScrollToSelection", "AutoScroll", "AutoToolTip", "DoubleClick", "Selectable", "RememberPlacement", "Searchable" })
             Assert.Equal(name == feature, enabled.Result.GeneratedSource.Contains("Get" + name + "(", StringComparison.Ordinal));
         var disabled = Prepare(body);
         Assert.Equal("True", (string?)XDocument.Parse(disabled.Result.PreparedXaml).Descendants()

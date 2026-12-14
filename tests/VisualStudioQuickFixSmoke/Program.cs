@@ -497,6 +497,9 @@ internal static class Program
         await CheckAttribute(implicitContext, "<Grid | />", "ColumnSpacing", "RowSpacing");
         await CheckAttribute(implicitContext, "<Grid><TextBox | /></Grid>", "Cell", "ClearButton", "Placeholder", "SelectAllOnFocus", "Submit");
         await CheckAttribute(implicitContext, "<ScrollViewer | />", "AutoScroll");
+        await CheckAttribute(implicitContext, "<TextBlock Sel| />", "Selectable");
+        await CheckAttribute(implicitContext, "<ComboBox Sear| />", "Searchable");
+        await CheckAttribute(implicitContext, "<Window Rem| />", "RememberPlacement");
         await CheckAttribute(implicitContext, "<ListBox | />", "DoubleClick", "ScrollToSelection");
         await CheckAttribute(implicitContext, "<TextBlock Auto| />", "AutoToolTip");
         await CheckAttribute(implicitContext, "<DataGrid Row| />", "RowDoubleClick");

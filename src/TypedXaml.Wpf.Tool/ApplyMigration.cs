@@ -148,7 +148,7 @@ internal static partial class Program
         return new FileMigration(candidates.Length, new EditPlan(hash, edits));
     }
 
-    private static PreparedMigration PrepareMigration(string file, EditPlan plan)
+    private static PreparedMigration PrepareMigration(string file, EditPlan plan, bool implicitNamespaces = false)
     {
         var input = ReadSourceDocument(file);
         var source = input.Text;
@@ -169,8 +169,11 @@ internal static partial class Program
         }
 
         var updated = result.ToString();
-        using (var xml = XmlReader.Create(new StringReader(updated),
-            new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
+        // Native views may import prefixes from the project. The repair transaction
+        // rebuilds these pages with their actual namespace settings before committing.
+        using (var xml = implicitNamespaces
+            ? new XmlTextReader(new StringReader(updated)) { Namespaces = false, DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }
+            : XmlReader.Create(new StringReader(updated), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }))
         {
             while (xml.Read()) { }
         }

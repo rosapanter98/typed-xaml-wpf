@@ -1,0 +1,7 @@
+<UserControl x:Class="EquipmentCheckout.Verification.CheckoutDetailView"
+             tx:Scope.DataType="local:CheckoutViewModel">
+  <UserControl.Resources>
+    <ResourceDictionary Source="CheckoutRow.xaml" />
+  </UserControl.Resources>
+  <ContentControl x:Name="Selected" Content="{tx:Bind Selection}" ContentTemplate="{StaticResource CheckoutRow}" />
+</UserControl>

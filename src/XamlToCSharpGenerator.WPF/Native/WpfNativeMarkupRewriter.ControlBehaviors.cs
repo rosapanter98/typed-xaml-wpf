@@ -20,6 +20,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         WpfXmlNamespaces.IsTypedXaml(xmlNamespace) &&
         name is "TextBox.Placeholder" or "TextBox.SelectAllOnFocus" or "Items.EmptyTemplate" or FormTextReadOnly or FormerFormReadOnly
             or "TreeView.SelectedItem" or "ScrollViewer.AutoScroll"
+            or "TextBlock.Selectable" or "ComboBox.Searchable" or "Window.RememberPlacement"
             or "TextBox.Submit" or "ListBox.SelectedItems" or "DataGrid.SelectedItems"
             or "TextBox.ClearButton" or "TextBlock.AutoToolTip" or "ListBox.ScrollToSelection"
             or "ListBox.DoubleClick" or "DataGrid.RowDoubleClick";
@@ -40,7 +41,9 @@ internal sealed partial class WpfNativeMarkupRewriter
             "ScrollViewer.AutoScroll" => "ScrollViewer",
             "ListBox.SelectedItems" or "ListBox.ScrollToSelection" or "ListBox.DoubleClick" => "ListBox",
             "DataGrid.SelectedItems" or "DataGrid.RowDoubleClick" => "DataGrid",
-            "TextBlock.AutoToolTip" => "TextBlock",
+            "TextBlock.AutoToolTip" or "TextBlock.Selectable" => "TextBlock",
+            "ComboBox.Searchable" => "ComboBox",
+            "Window.RememberPlacement" => "Window",
             _ => "TextBox"
         };
         if (name == FormerFormReadOnly)
@@ -52,7 +55,8 @@ internal sealed partial class WpfNativeMarkupRewriter
         if (!context.Document.IsClassBacked || assignment.Condition is not null || host is null ||
             !(form ? WpfExpressionBinding.IsFormContainer(host, context.Compilation) ||
                 Is("System.Windows.Controls", "UserControl") || Is("System.Windows", "Window") :
-                control == "DataGrid" ? WpfDataGridRowType.IsGrid(host, context) : Is("System.Windows.Controls", control)))
+                control == "DataGrid" ? WpfDataGridRowType.IsGrid(host, context) :
+                Is(control == "Window" ? "System.Windows" : "System.Windows.Controls", control)))
         {
             Fail("requires a WPF " + (form ? "form container" : control) + " in a class-backed view.");
             return;
@@ -89,6 +93,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                 break;
             case "TextBox.ClearButton":
             case "ScrollViewer.AutoScroll":
+            case "ComboBox.Searchable":
+            case "TextBlock.Selectable":
+            case "Window.RememberPlacement":
             case "TextBlock.AutoToolTip":
             case "ListBox.ScrollToSelection":
             case "TextBox.SelectAllOnFocus":
@@ -101,6 +108,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                 {
                     "TextBox.ClearButton" => WpfControlBehavior.ClearButton,
                     "ScrollViewer.AutoScroll" => WpfControlBehavior.AutoScroll,
+                    "ComboBox.Searchable" => WpfControlBehavior.Searchable,
+                    "TextBlock.Selectable" => WpfControlBehavior.Selectable,
+                    "Window.RememberPlacement" => WpfControlBehavior.RememberPlacement,
                     "TextBlock.AutoToolTip" => WpfControlBehavior.AutoToolTip,
                     "ListBox.ScrollToSelection" => WpfControlBehavior.ScrollToSelection,
                     _ => WpfControlBehavior.SelectAllOnFocus

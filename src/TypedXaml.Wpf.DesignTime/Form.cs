@@ -15,7 +15,7 @@ public static class Form
     [AttachedPropertyBrowsableForType(typeof(Border))]
     [AttachedPropertyBrowsableForType(typeof(GroupBox))]
     [AttachedPropertyBrowsableForType(typeof(UserControl))]
-    [AttachedPropertyBrowsableForType(typeof(Window))]
+    [AttachedPropertyBrowsableForType(typeof(System.Windows.Window))]
     public static bool GetIsTextReadOnly(FrameworkElement element) => (bool)element.GetValue(IsTextReadOnlyProperty);
 
     /// <summary>Stores the option for the editor.</summary>

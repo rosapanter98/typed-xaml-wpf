@@ -597,6 +597,12 @@ internal static class Program
             }, index => preparedPages[index] = PreparePage(inputs[index]));
         }
 
+        var repairReport = BindingRepairCollector.Create(optionsProvider);
+        // A skipped generator can supply the missing member during the final C# build.
+        // Keep the page snapshots for target agreement, but offer no edits on partial symbols.
+        var repairs = skippedPeers is { Count: > 0 } &&
+            (skippedPeers.Contains("*") || manifest.Analyzers.Any(item => skippedPeers.Contains(Path.GetFileName(item.Path))))
+            ? null : repairReport;
         // Report diagnostics and stage outputs in manifest order on the calling thread.
         for (var index = 0; index < inputs.Length; index++)
         {
@@ -605,6 +611,7 @@ internal static class Program
             var (prepared, namespaceOnly, preparationError) = preparedPages is null ? PreparePage(input) : preparedPages[index];
             preparationError?.Throw();
             var result = prepared!;
+            repairReport?.BeginPage(input.Input);
             SourceText? authoredText = null;
             foreach (var diagnostic in result.Diagnostics)
             {
@@ -614,6 +621,18 @@ internal static class Program
                 {
                     authoredText ??= SourceText.From(input.Input.Text);
                     range = authoredText.Lines.GetLinePositionSpan(span);
+                }
+                if (repairs is not null && diagnostic.Id == "TX0215" && error &&
+                    diagnostic.Line > 0 && diagnostic.Column > 0 && diagnostic.FilePath == input.Input.FilePath)
+                {
+                    authoredText ??= SourceText.From(input.Input.Text);
+                    if (diagnostic.Line <= authoredText.Lines.Count && diagnostic.Column <= authoredText.Lines[diagnostic.Line - 1].Span.Length)
+                    {
+                        var selection = range is { } location ? authoredText.Lines.GetTextSpan(location)
+                            : new TextSpan(authoredText.Lines[diagnostic.Line - 1].Start + diagnostic.Column - 1, 0);
+                        range = repairs.Record(diagnostic.Id, authoredText, selection, WpfBindingMigrationService.FindTypoFix(
+                            input.Input, compilation, selection, generatorOptions, namespaceOnly, manifest.ImplicitExtensions, cancellationToken)) ?? range;
+                    }
                 }
                 Write(diagnostic.FilePath, diagnostic.Line, diagnostic.Column, error ? "error" : "warning",
                     WpfDiagnosticCatalog.MapDiagnosticId(diagnostic.Id), diagnostic.Message, range);
@@ -630,8 +649,11 @@ internal static class Program
                     using (timings?.MeasureBindingStep("validate-ordinary-paths"))
                         validationDiagnostics = WpfSemanticBinder.ValidateNativeBindingPaths(validationDocument, compilation,
                             input.Input.Text, namespaceOnly, result, cancellationToken);
-                    foreach (var (diagnostic, _) in validationDiagnostics)
+                    foreach (var (diagnostic, memberSpan) in validationDiagnostics)
                     {
+                        if (repairs is not null && diagnostic.Id == "TX0210" && memberSpan is { } span)
+                            repairs.Record(diagnostic.Id, authoredText ??= SourceText.From(input.Input.Text), span, WpfBindingMigrationService.FindOrdinaryTypoFix(
+                                input.Input, compilation, span, generatorOptions, cancellationToken));
                         var error = diagnostic.IsError || WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id)?.DefaultSeverity == DiagnosticSeverity.Error;
                         Write(diagnostic.FilePath, diagnostic.Line, diagnostic.Column, error ? "error" : "warning",
                             WpfDiagnosticCatalog.MapDiagnosticId(diagnostic.Id), diagnostic.Message);
@@ -642,6 +664,7 @@ internal static class Program
             failed |= !result.Success;
             preparations.Add((input.Page, result, namespaceOnly));
         }
+        repairReport?.Write();
         if (failed) return false;
 
         (WpfNativeBindingCompilation? Result, bool NamespaceOnly, ExceptionDispatchInfo? Error)
@@ -761,14 +784,22 @@ internal static class Program
         foreach (var path in files.Keys.Append(outputManifestPath)) candidateStorage.CheckPrivatePath(path);
         // Csc applies /codepage to BOM-free sources, including generated binding accessors.
         var needsCSharpPreamble = manifest.Arguments.Encoding is { } encoding && encoding.CodePage != Encoding.UTF8.CodePage;
-        string WriteCandidate(KeyValuePair<string, string> file)
+        XElement WriteCandidate(KeyValuePair<string, string> file)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            WriteIfChanged(file.Key, file.Value, needsCSharpPreamble && file.Key.EndsWith(".cs", StringComparison.OrdinalIgnoreCase));
-            return file.Key;
+            var entry = new XElement("File", new XAttribute("Path", file.Key));
+            var preamble = needsCSharpPreamble && file.Key.EndsWith(".cs", StringComparison.OrdinalIgnoreCase);
+            // Compare the regenerated bytes, not the XAML inputs. For non-default
+            // codepages let the normal writer handle the C# BOM.
+            if (!preamble && manifest.PreviousObjects is { Count: > 0 } objects &&
+                objects.TryGetValue(Path.GetRelativePath(outputRoot, file.Key), out var digest) &&
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(file.Value))) == digest)
+                entry.SetAttributeValue("PreviousSHA256", digest);
+            else
+                WriteIfChanged(file.Key, file.Value, preamble);
+            return entry;
         }
-        foreach (var path in NativeFileBatch.Process(files.ToArray(), WriteCandidate))
-            output.Add(new XElement("File", new XAttribute("Path", path)));
+        foreach (var entry in NativeFileBatch.Process(files.ToArray(), WriteCandidate)) output.Add(entry);
         output.Add(new XElement("File", new XAttribute("Path", outputManifestPath)));
         cancellationToken.ThrowIfCancellationRequested();
         WriteIfChanged(outputManifestPath, new XDocument(output).ToString(SaveOptions.DisableFormatting));

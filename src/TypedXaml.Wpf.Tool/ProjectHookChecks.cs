@@ -29,7 +29,7 @@ internal static partial class Program
         public Task CheckReportedProjectsAsync(IEnumerable<ProjectScan> reports, CancellationToken token) =>
             CheckProjectsAsync(reports.Select(report => new Evaluation(report.Project, report.Framework)), token);
 
-        public async Task CheckEjectionPageOwnersAsync(IEnumerable<string> changedPages, CancellationToken token)
+        public async Task CheckExclusivePageOwnersAsync(IEnumerable<string> changedPages, CancellationToken token)
         {
             var changed = changedPages.ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (changed.Count == 0) return;
@@ -73,7 +73,7 @@ internal static partial class Program
                     if (!ReadProperty(properties, "IsCrossTargetingBuild").Equals("true", StringComparison.OrdinalIgnoreCase))
                         foreach (var file in ReadPagePaths(result.RootElement.GetProperty("Items")))
                             if (changed.Contains(file))
-                                throw new InvalidOperationException($"The Native page {file} is shared with {sibling}. Eject would change it for both projects.");
+                                throw new InvalidOperationException($"The Native page {file} is shared with {sibling}. Editing this file would change it for both projects.");
 
                     if (scope.Framework.Length != 0) continue;
                     if (scope.Configuration.Length == 0)

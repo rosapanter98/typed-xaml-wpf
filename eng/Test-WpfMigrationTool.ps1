@@ -87,6 +87,122 @@ function Assert-Findings([string]$Report, [int]$Projects) {
     }
 }
 
+function Test-BindingRepairs([string]$LibraryVersion) {
+    $folder = Join-Path $workspace 'Repairs'
+    New-Item -ItemType Directory -Path $folder | Out-Null
+    $project = Join-Path $folder 'Repairs.csproj'
+    $xaml = Join-Path $folder 'Editor.xaml'
+    @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0-windows;net8.0-windows8.0</TargetFrameworks>
+    <UseWPF>true</UseWPF>
+    <TypedXamlValidateBindings>true</TypedXamlValidateBindings>
+    <TypedXamlGlobalXmlnsPrefixes>tx=urn:typed-xaml;local=clr-namespace:Repairs</TypedXamlGlobalXmlnsPrefixes>
+    <DefineConstants Condition="'$(TargetFramework)' == 'net8.0-windows'">$(DefineConstants);FIRST</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup><PackageReference Include="TypedXaml.Wpf" Version="VERSION" /></ItemGroup>
+</Project>
+'@.Replace('VERSION', $LibraryVersion) | Set-Content -LiteralPath $project
+    @'
+namespace Repairs;
+public partial class Editor : System.Windows.Controls.UserControl { }
+public sealed class ViewModel : System.ComponentModel.INotifyPropertyChanged
+{
+    public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged { add {} remove {} }
+    public string Name { get; set; }
+#if FIRST
+    public string Cast { get; set; }
+#else
+    public string Cost { get; set; }
+#endif
+}
+'@ | Set-Content -LiteralPath (Join-Path $folder 'Editor.xaml.cs')
+    $source = @'
+<UserControl x:Class="Repairs.Editor" tx:Scope.DataType="local:ViewModel">
+    <TextBlock Text="{tx:Bind Naem}" />
+</UserControl>
+'@
+    function Invoke-Repair([string]$Name, [int]$Expected, [switch]$Apply) {
+        $arguments = @('typed-xaml','fix',$project,'--json','--scratch',$scratch)
+        if ($Apply) { $arguments += '--apply' }
+        $json = Join-Path $OutputRoot "$Name.json"
+        & $dotnet @arguments > $json 2> (Join-Path $OutputRoot "$Name.log")
+        if ($LASTEXITCODE -ne $Expected) { throw "Unexpected exit $LASTEXITCODE for $Name. See $json." }
+        $result = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
+        if ($result.schemaVersion -ne 1 -or $result.project -ne $project -or
+            (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1)) {
+            throw "Invalid repair report or leaked scratch files. See $json."
+        }
+        return $result
+    }
+    [IO.File]::WriteAllText($xaml, $source.Replace('Naem','Cest'))
+    $disagree = Invoke-Repair 'repair-disagreement' 1 -Apply
+    if ($disagree.applied -or $disagree.edits.Count -or $disagree.failure -or
+        @($disagree.build.diagnostics | Where-Object diagnosticId -eq TX0215).Count -ne 2 -or
+        [IO.File]::ReadAllText($xaml) -cne $source.Replace('Naem','Cest')) {
+        throw 'A target-dependent spelling correction was not withheld.'
+    }
+
+    [IO.File]::WriteAllText($xaml, $source, [Text.UTF8Encoding]::new($true))
+    $hash = (Get-FileHash -LiteralPath $xaml).Hash
+    $preview = Invoke-Repair 'repair-preview' 1
+    $edit = $preview.edits[0]
+    if ($preview.applied -or $preview.build.succeeded -or $preview.failure -or $preview.edits.Count -ne 1 -or
+        $edit.oldText -cne 'Naem' -or $edit.newText -cne 'Name' -or $edit.frameworks.Count -ne 2 -or
+        $edit.start -ne $source.IndexOf('Naem') -or $edit.line -ne 2 -or $edit.diagnosticId -ne 'TX0215' -or
+        (Get-FileHash -LiteralPath $xaml).Hash -ne $hash) { throw 'Unexpected binding repair preview.' }
+
+    $broken = Join-Path $folder 'Broken.cs'
+    '#error deliberate verification failure' | Set-Content -LiteralPath $broken
+    $rollback = Invoke-Repair 'repair-rollback' 1 -Apply
+    if ($rollback.applied -or !$rollback.failure -or $rollback.verification.succeeded -or
+        $rollback.verification.diagnostics.diagnosticId -notcontains 'CS1029' -or
+        (Get-FileHash -LiteralPath $xaml).Hash -ne $hash) { throw 'Failed verification did not restore the original bytes.' }
+
+    '' | Set-Content -LiteralPath $broken
+    $applied = Invoke-Repair 'repair-apply' 0 -Apply
+    if (!$applied.applied -or !$applied.verification.succeeded -or $applied.failure -or
+        [IO.File]::ReadAllText($xaml) -cne $source.Replace('Naem','Name')) { throw 'Verified repair failed.' }
+
+    $ordinary = $source.Replace('tx:Bind Naem','Binding Naem, Mode=OneWay')
+    [IO.File]::WriteAllText($xaml, $ordinary)
+    $stock = Invoke-Repair 'repair-ordinary' 0 -Apply
+    if (!$stock.applied -or !$stock.verification.succeeded -or $stock.edits[0].diagnosticId -ne 'TX0210' -or
+        [IO.File]::ReadAllText($xaml) -cne $ordinary.Replace('Naem','Name')) { throw 'Ordinary binding options were not preserved.' }
+
+    # The final C# compilation still generates Name. Native only sees Names when the
+    # peer is skipped, so its warning must never redirect a working TwoWay binding.
+    @'
+namespace Repairs;
+public sealed partial class GeneratedModel : CommunityToolkit.Mvvm.ComponentModel.ObservableObject
+{
+    [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty] private string name;
+    public string Names { get; set; }
+    public string ReadGeneratedName() => Name;
+}
+'@ | Set-Content -LiteralPath (Join-Path $folder 'GeneratedModel.cs')
+    $generated = $source.Replace('local:ViewModel','local:GeneratedModel').Replace('tx:Bind Naem','Binding Name, Mode=TwoWay')
+    [IO.File]::WriteAllText($xaml, $generated)
+    $hash = (Get-FileHash -LiteralPath $xaml).Hash
+    $settings = @'
+  <PropertyGroup><TypedXamlSkipGenerators>SKIP</TypedXamlSkipGenerators></PropertyGroup>
+  <ItemGroup><PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" /></ItemGroup>
+</Project>
+'@
+    $projectXml = [IO.File]::ReadAllText($project)
+    foreach ($skip in @('CommunityToolkit.Mvvm.SourceGenerators.dll', '*')) {
+        [IO.File]::WriteAllText($project, $projectXml.Replace('</Project>', $settings.Replace('SKIP', $skip)))
+        $label = if ($skip -eq '*') { 'all' } else { 'named' }
+        $skipped = Invoke-Repair "repair-skipped-$label" 0 -Apply
+        if (!$skipped.build.succeeded -or $skipped.failure -or $skipped.applied -or $skipped.edits.Count -or
+            @($skipped.build.diagnostics | Where-Object diagnosticId -eq TX0210).Count -ne 2 -or
+            (Get-FileHash -LiteralPath $xaml).Hash -ne $hash) {
+            throw "A skipped generator ($skip) must leave the working binding intact and preserve both warnings."
+        }
+    }
+}
+
 function Test-RenamePreviewJson([string]$LibraryVersion) {
     $folder = Join-Path $workspace 'Rename'
     New-Item -ItemType Directory -Path $folder | Out-Null
@@ -924,6 +1040,7 @@ internal static class Program
             }
             Test-NativeMigrationOwners $libraryVersion
             Test-RenamePreviewJson $libraryVersion
+            Test-BindingRepairs $libraryVersion
             $link = '<Page Include="../Primary/Editor.xaml" Link="Editor.xaml" />'
             $releaseLink = '<Page Include="../Primary/Editor.xaml" Link="Editor.xaml" Condition="''$(Configuration)'' == ''Release''" />'
             $hiddenXml = [IO.File]::ReadAllText($hiddenProject)

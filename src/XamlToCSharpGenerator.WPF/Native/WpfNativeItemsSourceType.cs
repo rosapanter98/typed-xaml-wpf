@@ -84,6 +84,22 @@ internal static class WpfNativeItemsSourceType
                 return null;
             }
         }
+        return ResolvePath(source, path, usesStockLookup) is { } result ? GetItemType(result, context.Compilation) : null;
+    }
+
+    // Content and ItemsSource have the same restrictions on ordinary WPF property lookup.
+    internal static INamedTypeSymbol? InferStockContent(XamlObjectNode node, BindingContext context)
+    {
+        if (context.DataType is not { } source) return null;
+        var content = node.PropertyAssignments.FirstOrDefault(a =>
+            a is { PropertyName: "Content", XmlNamespace.Length: 0, Condition: null, IsAttached: false });
+        if (content is null || ReadAttributePath(content, context, out var stock) is not { } path || !stock)
+            return null;
+        return path is "" or "." ? source : ResolvePath(source, path, true) as INamedTypeSymbol;
+    }
+
+    private static ITypeSymbol? ResolvePath(INamedTypeSymbol source, string path, bool usesStockLookup)
+    {
         if (!CompiledBindingPathParser.TryParse(path, out var segments, out var notCount, out _) ||
             notCount != 0 || segments.IsEmpty ||
             segments.Any(segment => !segment.Indexers.IsEmpty || segment.CastTypeToken is not null ||
@@ -102,7 +118,7 @@ internal static class WpfNativeItemsSourceType
                 return null;
             result = property.Type;
         }
-        return GetItemType(result, context.Compilation);
+        return result;
     }
 
     internal static bool IsInlineItemTemplate(XamlPropertyElement property, XamlObjectNode owner,
@@ -135,8 +151,8 @@ internal static class WpfNativeItemsSourceType
             type is not null && TypeMemberFinder.IsSameOrDerivedFrom(ownerType, type);
     }
 
-    private static bool MayRedirectItemTemplate(XamlObjectNode owner, INamedTypeSymbol ownerType, BindingContext context,
-        WpfNativeResourceLookup? resources)
+    internal static bool MayRedirectItemTemplate(XamlObjectNode owner, INamedTypeSymbol ownerType, BindingContext context,
+        WpfNativeResourceLookup? resources, bool requireKnownStyle = false)
     {
         // WPF applies the container style before assigning the collection item and its template.
         // A style can provide the content or header that the template actually displays.
@@ -148,11 +164,24 @@ internal static class WpfNativeItemsSourceType
             !WpfKnownTypeResolver.TryResolve("System.Windows", "Setter", context.Compilation, out var stockSetter))
             return MayUseStyleSelector();
 
-        // An inline Style takes precedence. For keyed styles use only evidence
-        // of a redirect and leave the existing selector safeguard in place.
         if (ReadInlineStyle(styleProperty, ownerContext) is { } style)
             return MayRedirectThroughStyle(style, ownerContext);
-        return ReadKeyedStyle() is { } keyedStyle && MayRedirectThroughStyle(keyedStyle, ownerContext) || MayUseStyleSelector();
+        var attribute = styleProperty is null ? owner.PropertyAssignments.FirstOrDefault(assignment =>
+            WpfNativeMarkupRewriter.IsCanonicalProperty(assignment.PropertyName, assignment.XmlNamespace,
+                owner.XmlNamespace, ownerType, ownerContext, "System.Windows.Controls", "ItemsControl", member,
+                respectExplicitOwner: true)) : null;
+        if (MayUseStyleSelector()) return true;
+        if (styleProperty is null && attribute is null)
+        {
+            // Without a local ItemContainerStyle the list's own Style can supply it.
+            return requireKnownStyle &&
+                (owner.PropertyAssignments.Any(a => a.PropertyName == "Style" && !IsNullSelector(a.Value)) ||
+                 owner.PropertyElements.Any(p => IsStockPropertyElement(p, owner, ownerType, ownerContext, "Style")));
+        }
+        if (attribute is not null && IsNullSelector(attribute.Value)) return false;
+        // Inline inference stays document-local. A mismatch diagnostic needs proof
+        // that even a style supplied by another dictionary preserves the item.
+        return ReadKeyedStyle() is { } keyedStyle ? MayRedirectThroughStyle(keyedStyle, ownerContext) : requireKnownStyle;
 
         XamlObjectNode? ReadKeyedStyle()
         {
@@ -161,9 +190,6 @@ internal static class WpfNativeItemsSourceType
             XamlPropertyAssignment position;
             if (styleProperty is null)
             {
-                var attribute = owner.PropertyAssignments.FirstOrDefault(assignment => WpfNativeMarkupRewriter.IsCanonicalProperty(
-                    assignment.PropertyName, assignment.XmlNamespace, owner.XmlNamespace, ownerType, ownerContext,
-                    "System.Windows.Controls", "ItemsControl", member, respectExplicitOwner: true));
                 if (attribute is not { Condition: null } || !WpfMarkupExtensionSemantics.IsMarkupAttribute(attribute.Value) ||
                     !Parser.TryParseMarkupExtension(attribute.Value, out var markup) ||
                     WpfMarkupExtensionSemantics.Classify(markup.Name, ownerContext) != XamlMarkupExtensionKind.StaticResource ||
@@ -189,7 +215,9 @@ internal static class WpfNativeItemsSourceType
                 position = resourceKey;
             }
 
-            return key is not null ? ReadStockStyle(resources.FindAuthoredStaticResource(owner, key, position), ownerContext) : null;
+            if (key is null) return null;
+            return ReadStockStyle(requireKnownStyle ? resources.FindStableStaticResource(owner, key, position)
+                : resources.FindAuthoredStaticResource(owner, key, position), ownerContext);
         }
 
         bool MayUseStyleSelector()
@@ -220,7 +248,8 @@ internal static class WpfNativeItemsSourceType
         {
             var styleContext = parentContext.WithXmlNamespaces(current.XmlNamespaces);
             if (WpfNativeStyleScope.Create(current, stockStyle, styleContext, normalizedObjectTarget: null) is not { } styleScope)
-                return false;
+                return requireKnownStyle;
+            if (requireKnownStyle && current.PropertyAssignments.Any(a => a.PropertyName == "BasedOn")) return true;
             return current.ChildObjects.Any(MayRedirectThroughSetter) ||
                 current.PropertyElements.Any(MayRedirectThroughStyleProperty);
 
@@ -231,8 +260,8 @@ internal static class WpfNativeItemsSourceType
                     property.PropertyName, property.XmlNamespace, current, stockStyle, propertyContext, member);
                 if (IsStyleProperty("Setters")) return property.ObjectValues.Any(MayRedirectThroughSetter);
                 if (IsStyleProperty("Triggers")) return property.ObjectValues.Any(MayRedirectThroughTrigger);
-                return IsStyleProperty("BasedOn") && ReadInlineStyle(property, propertyContext) is { } basedOn &&
-                    MayRedirectThroughStyle(basedOn, propertyContext);
+                return IsStyleProperty("BasedOn") && (ReadInlineStyle(property, propertyContext) is { } basedOn
+                    ? MayRedirectThroughStyle(basedOn, propertyContext) : requireKnownStyle);
             }
 
             bool MayRedirectThroughSetter(XamlObjectNode setter)

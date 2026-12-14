@@ -291,20 +291,36 @@ internal sealed class NativePublicationStore
             .GroupBy(entry => Confined(candidateRoot, entry.GetAttribute("Path")), StringComparer.OrdinalIgnoreCase).ToArray();
         // Check the entire staging inventory before installing even the first object.
         // A failed first build otherwise leaves partial content without an ownership record.
-        var declared = new HashSet<string>(candidate.SelectNodes("/NativeOutputs/File")!.Cast<XmlElement>()
-            .Select(file => Confined(candidateRoot, file.GetAttribute("Path"))), StringComparer.OrdinalIgnoreCase);
+        var declared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var retained = new Dictionary<string, NativeDependency>(StringComparer.OrdinalIgnoreCase);
+        foreach (XmlElement file in candidate.SelectNodes("/NativeOutputs/File")!)
+        {
+            var path = Confined(candidateRoot, file.GetAttribute("Path"));
+            if (!declared.Add(path)) throw new InvalidDataException("Duplicate Native candidate File: " + path);
+            if (!file.HasAttribute("PreviousSHA256")) continue;
+
+            // The worker supplies a digest, never a destination. Only this project's
+            // validated inventory can authorize an object. Recheck its bytes below
+            // with every other dependency before publishing the new record.
+            if (previous is null ||
+                !previous.Objects.TryGetValue(Relative(candidateRoot, path), out var dependency) ||
+                dependency.Digest != file.GetAttribute("PreviousSHA256"))
+                throw new InvalidDataException("No matching Native object for " + path);
+            retained.Add(path, dependency);
+        }
         var expected = new HashSet<string>(generated.Select(group => group.Key), StringComparer.OrdinalIgnoreCase);
         if (declared.Count != 0) expected.Add(Path.Combine(Path.GetFullPath(candidateRoot), "outputs.xml"));
         if (!declared.SetEquals(expected))
             throw new InvalidDataException("Native candidate File entries do not match its generated outputs.");
         foreach (var path in declared)
-            if (!File.Exists(path))
+            if (!retained.ContainsKey(path) && !File.Exists(path))
                 throw new InvalidDataException("Missing Native candidate output: " + path);
 
         // Only independent objects can be installed concurrently. Keep XML mutation,
         // dependency order and the fault-injection checkpoints on the publishing thread.
         (IGrouping<string, XmlElement> Entries, string Destination, string Digest) Install(IGrouping<string, XmlElement> entries)
         {
+            if (retained.TryGetValue(entries.Key, out var existing)) return (entries, existing.Path, existing.Digest);
             var relative = Relative(candidateRoot, entries.Key);
             var destination = InstallObject(relative, File.ReadAllBytes(entries.Key), out var digest);
             return (entries, destination, digest);
@@ -505,7 +521,7 @@ internal sealed class NativePublicationStore
         foreach (XmlElement entry in root.SelectNodes("Page | Source")!)
             if (!references.Add(Confined(contentRoot, entry.GetAttribute("Path")))) return null;
         if (!references.SetEquals(paths)) return null;
-        return new NativePublication(recordPath, document, pendingPath, dependencies, descriptorDigest);
+        return new NativePublication(recordPath, document, pendingPath, dependencies, descriptorDigest, contentRoot);
     }
 
     private bool ValidateDependencies(NativePublication publication)
@@ -781,13 +797,34 @@ internal readonly struct NativeDependency(string path, long length, long utcTick
 internal sealed class NativePublication
 {
     internal NativePublication(string recordPath, XmlDocument document, string? pendingPath,
-        IReadOnlyList<NativeDependency> dependencies, string? descriptorDigest)
+        IReadOnlyList<NativeDependency> dependencies, string? descriptorDigest, string contentRoot)
     {
+        this.contentRoot = contentRoot;
         DescriptorDigest = descriptorDigest;
         RecordPath = recordPath;
         Document = document;
         PendingPath = pendingPath;
         Dependencies = dependencies;
+    }
+
+    private readonly string contentRoot;
+    private Dictionary<string, NativeDependency>? objects;
+
+    // Build this index only on a cache miss that needs output comparison.
+    // Exclude contexts and collision-recovery folders. Their paths are not
+    // the canonical content-addressed locations InstallObject would choose.
+    internal IReadOnlyDictionary<string, NativeDependency> Objects => objects ??= IndexObjects();
+
+    private Dictionary<string, NativeDependency> IndexObjects()
+    {
+        var index = new Dictionary<string, NativeDependency>(StringComparer.Ordinal);
+        foreach (var file in Dependencies)
+        {
+            var prefix = Path.Combine(contentRoot, "objects", file.Digest.Substring(0, 24)) + Path.DirectorySeparatorChar;
+            if (file.Path.StartsWith(prefix, StringComparison.Ordinal))
+                index.Add(file.Path.Substring(prefix.Length), file);
+        }
+        return index;
     }
 
     internal string? DescriptorDigest { get; }

@@ -47,6 +47,19 @@ public sealed class NativeImplicitDiscoveryTests
     public void Unrelated_or_ignored_attributes_do_not_select_a_view(string body) =>
         Assert.False(Select(body, true));
 
+    [Theory]
+    [InlineData(Wpf, true)]
+    [InlineData("clr-namespace:System.Windows;assembly=PresentationFramework", true)]
+    [InlineData("clr-namespace:System.Windows.Controls;assembly=PresentationFramework", false)]
+    [InlineData("urn:third-party", false)]
+    public void Window_placement_selects_only_WPF_windows_with_opt_in(string uri, bool expected)
+    {
+        var view = $"<w:Window xmlns:w='{uri}' x:Class='Example.View' RememberPlacement='True'/>";
+        Assert.False(new WpfNativeXamlDiscovery(null).IsAutomaticCandidate(view, false, out _, out _));
+        Assert.Equal(expected, new WpfNativeXamlDiscovery(null, implicitProperties: true)
+            .IsAutomaticCandidate(view, false, out _, out _));
+    }
+
     [Fact]
     public void Discovery_respects_project_prefixes_and_local_overrides()
     {

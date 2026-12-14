@@ -256,6 +256,22 @@ jobs:
           }
           exit 0
 
+      - name: Test shared DataTemplates with the verified package
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ steps.verify.outputs.package-version }}
+          VERIFIED_SHA256: ${{ steps.verify.outputs.sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-shared-templates-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeResourceTemplates.ps1 -VerificationRoot $verified -OutputRoot $output -IncludeSharedTemplates
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true -or $result.IncludesSharedTemplates -ne $true -or
+              $result.PackageVersion -cne $env:PACKAGE_VERSION -or $result.PackageSHA256 -cne $env:VERIFIED_SHA256) {
+              throw "Shared DataTemplate verification failed for the release package. See $output."
+          }
+
       - name: Test multi-project WPF resources
         shell: pwsh
         run: |

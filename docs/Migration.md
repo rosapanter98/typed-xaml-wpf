@@ -53,9 +53,62 @@ checkboxes, DataGrid editing and commands alone.
 ## CLI exit codes
 
 `analyze` produces a report. `migrate` and `eject` preview their changes
-until you pass `--apply`. A successful command returns 0, including a report
+until you pass `--apply`. A successful analysis returns 0, including a report
 with findings. Operational failures return 1, invalid arguments return 2,
 and cancellation returns 130.
+
+## Preview and verify binding repairs
+
+With the 1.5 CLI, run `fix` on a single C# WPF project. Preview is the
+default. For example, a typo in `{tx:Bind Draft.Borower}` can produce a
+`TX0215` error and a proposed replacement of `Borower` with `Borrower`.
+
+~~~powershell
+dotnet typed-xaml fix .\MyApp.csproj
+$report = dotnet typed-xaml fix .\MyApp.csproj --json | ConvertFrom-Json
+$report.build.diagnostics | Select-Object diagnosticId, severity, file, line, column, message
+$report.edits | Select-Object file, line, column, oldText, newText
+dotnet typed-xaml fix .\MyApp.csproj --apply --json
+~~~
+
+Use the matching 1.5 library for repairs. The CLI builds in a fresh scratch
+directory and captures MSBuild warnings and errors, including build failures
+before the C# compiler runs. Only run it on trusted projects. A stock WPF
+project or older package can report diagnostics without offering edits.
+
+Repairs use the Visual Studio spelling checks on Native pages. They cover
+`{tx:Bind}` and, with `TypedXamlValidateBindings` enabled, ordinary
+`{Binding}` paths with a proven source type (`TX0210`). The CLI preserves
+binding options and skips suggestions based only on a prefix, ambiguous
+names, external pages and edits that differ between target frameworks.
+If `TypedXamlSkipGenerators` skips a generator, the build still reports
+diagnostics but the CLI withholds edits because a generated member may be
+missing from the compiler’s view of the model. The CLI checks for other
+owners in the project graph and enclosing solutions. Check for consumers
+outside those solutions before applying changes.
+
+`--apply` calculates a fresh plan, checks each source snapshot, writes the
+changes together and rebuilds. Verification checks the updated source in
+the original target frameworks and checks the repaired locations for the
+diagnostics. If verification fails, the tool rolls back. If another writer
+changes a file before rollback, the tool preserves that change and reports
+where to recover the backup.
+
+**JSON schema version 1.** Standard output contains one JSON object. SDK
+output goes to standard error. Check `failure` before using the report.
+
+| Field | Meaning |
+| --- | --- |
+| `schemaVersion`, `project` | Format version and absolute project path. |
+| `build` | Initial `succeeded` and `diagnostics`, or null if the scan could not run. Each event has severity, diagnostic ID, message, project, file and start/end coordinates. Missing coordinates are zero. |
+| `edits` | Verified candidates with target frameworks, original and replacement text, diagnostic ID and source hash (SHA-256 of UTF-8 text without BOM). Lines and columns start at 1. `start` is a zero-based UTF-16 offset. |
+| `applied` | True only when edits were written and verification passed. |
+| `verification` | The second build in the same format as `build`, or null when unavailable. |
+| `failure` | Operational or verification error, otherwise null. |
+
+`fix` returns 1 when the final build failed, including a preview of a
+broken project. The JSON report is still available. A successful repair
+returns 0 even if the initial build failed.
 
 ## Migration diagnostics
 
@@ -99,10 +152,10 @@ the tool can convert in place.
 
 Run the preview while the old name still builds. Use the Native project that
 declares the property. The 1.2 package and CLI support a text preview for
-typed bindings. Use matching 1.3.0 versions of the package and CLI for ordinary bindings
+typed bindings. Use matching 1.5.0 versions of the package and CLI for ordinary bindings
 and JSON.
 
-In Visual Studio 2026 with the 1.3 extension, put the caret on a public
+In Visual Studio 2026 with the 1.5 extension, put the caret on a public
 instance property in C# and open Quick Actions (`Ctrl+.`). Choose **Preview
 XAML rename**, enter the new name and click **Preview**. Review the proposed
 edits and any uncertain references. The preview leaves C# and XAML untouched.
@@ -172,8 +225,8 @@ runtime lookups can still use a resource listed here.
 
 ## Install the CLI and Visual Studio extension
 
-Install the CLI for TypedXaml.Wpf 1.3.0 from NuGet.org with
-`dotnet tool install --global TypedXaml.Wpf.Tool --version 1.3.0`.
+Install the CLI for TypedXaml.Wpf 1.5.0 from NuGet.org with
+`dotnet tool install --global TypedXaml.Wpf.Tool --version 1.5.0`.
 
 For Visual Studio 2026, download and open
 `TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
@@ -320,7 +373,7 @@ and preserve the binding mode.
 
 ### Navigate between XAML and C#
 
-With the 1.3.0 VSIX, open Quick Actions (`Ctrl+.`) on a property to navigate
+With the 1.5.0 VSIX, open Quick Actions (`Ctrl+.`) on a property to navigate
 between XAML and C#.
 
 - In `{tx:Bind Owner.Name}` or `{= Owner.Name + ' ready'}`, choose **Go to
@@ -354,7 +407,7 @@ Use `Ctrl+.` for a diagnostic repair.
 
 ### Typed XAML editor tools
 
-The 1.3.0 VSIX also offers property names inside `tx:Expression`,
+The 1.5.0 VSIX also offers property names inside `tx:Expression`,
 `tx:Format`, `tx:Visible` and `tx:Not`. In this example, put the caret after
 `Owner.` and press `Ctrl+Space` to see the owner's properties.
 

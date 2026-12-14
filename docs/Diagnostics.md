@@ -4,6 +4,10 @@ Typed XAML 0.1 used the WXSG prefix for its own diagnostics. Use the same
 four-digit suffix with `TX` in 0.2. Diagnostics produced by stock WPF, Roslyn,
 and other analyzers keep their original IDs.
 
+In 1.5, [preview verified fixes](Migration.md#preview-and-verify-binding-repairs)
+for `TX0210` and `TX0215` with `dotnet typed-xaml fix App.csproj --json`.
+The report includes build diagnostics even when no safe edit is available.
+
 For `TX0700` through `TX0705`, see the [migration diagnostics](Migration.md#migration-diagnostics).
 
 ## Shared compiler diagnostics
@@ -123,6 +127,9 @@ The generated template cannot apply the specified property element. Check whethe
 ### TX0218
 
 Native preparation rejected the XAML construct or could not preserve its ownership. The diagnostic identifies the unsupported target, directive, or markup shape.
+
+For [search, text selection and window placement](SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window),
+use a literal `True` or `False` on the matching control in a class-backed view.
 
 For [compact Grid layout](SimpleXaml.md#shorten-grid-layout), specify each
 property once. For example, `tx:Grid.Cell="1,0"` already sets both
@@ -271,6 +278,22 @@ context. [Parent commands](SimpleXaml.md#call-the-parent-view-model-from-an-item
 [Typed commands](SimpleXaml.md#call-a-view-model-method-from-a-command) ·
 [Typed event calls](SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) ·
 [Typed keyboard shortcuts](SimpleXaml.md#call-a-view-model-method-from-a-keyboard-shortcut)
+
+### TX0234
+
+The type supplied to a named [data template](SimpleXaml.md#share-a-typed-template-across-views)
+cannot satisfy its declared model type. For example, a list of `Location`
+records cannot use a checkout template requiring `Checkout`. Check the
+reported `ItemTemplate` against the element type of `ItemsSource`, or
+`ContentTemplate` against the type of `Content`. Change the resource key,
+the source binding or the template's type declaration.
+
+This check applies to resolvable literal `StaticResource` and `tx:Resource`
+references on stock controls in typed Native pages. A model might arrive
+through a subtype, a converter, a custom control, a container style that
+redirects the displayed content or a runtime-selected resource. In uncertain cases WPF makes the choice at runtime. A typo in a
+compiled template binding is reported separately as [TX0215](#tx0215) in
+the dictionary.
 
 ## Build configuration and Native preparation
 

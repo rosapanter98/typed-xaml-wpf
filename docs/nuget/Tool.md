@@ -11,11 +11,16 @@ Replace `MyApp.csproj` with your project path.
 dotnet tool install --global TypedXaml.Wpf.Tool
 dotnet typed-xaml analyze .\MyApp.csproj
 dotnet typed-xaml migrate .\MyApp.csproj
+dotnet typed-xaml fix .\MyApp.csproj --json
 ~~~
 
 `analyze` reports valid, broken, convertible and unverified bindings.
 `migrate` previews the changes. Review the preview before running
 `dotnet typed-xaml migrate .\MyApp.csproj --apply` to edit files.
+
+`fix` reports build warnings and errors and previews verified spelling
+repairs on Native pages. Add `--apply` to write the edits and rebuild.
+A failed verification rolls the edits back.
 
 Use the same version of the CLI and the library for Native projects.
 

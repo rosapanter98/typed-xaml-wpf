@@ -3,7 +3,7 @@
 A binding typo can leave a WPF label blank. With Typed XAML for WPF, you
 can make that typo fail `dotnet build` and get the location in the XAML file.
 
-In a C# WPF project on Windows, run `dotnet add package TypedXaml.Wpf --version 1.3.0`.
+In a C# WPF project on Windows, run `dotnet add package TypedXaml.Wpf --version 1.5.0`.
 This example uses the [quickstart window and view model](Quickstart.md).
 
 ## Start with a working label

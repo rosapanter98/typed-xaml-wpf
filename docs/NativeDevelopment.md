@@ -145,7 +145,7 @@ Pre-release Native builds passed the following checks on Windows x64.
 | App target | What ran |
 | --- | --- |
 | .NET 10 and 11 | The NuGet quickstart and the repository's MVVM Toolkit example built from fresh WPF templates. Both ran again after correcting a deliberate binding typo without a clean build. |
-| .NET 10 | The [in-place upgrade test](../eng/Test-NativeUpgrade.ps1) ran the same 12 WPF checks with 1.2.0 from NuGet.org and the 1.3 build, keeping `bin` and `obj`. |
+| .NET 10 | The [in-place upgrade test](../eng/Test-NativeUpgrade.ps1) ran the same 12 WPF checks with 1.3.0 from NuGet.org and the 1.5.0 build, keeping `bin` and `obj`. |
 | .NET Framework 4.8.1 | Visual Studio 2026 desktop MSBuild resolved the packaged .NET Framework editor schema. The SDK-style WPF app ran a two-way binding and guarded async command without shipping the editor assembly. |
 
 [The quickstart check](../eng/Test-NativeQuickstart.ps1) reads the example from
@@ -218,7 +218,9 @@ Typed XAML property.
 | Direct child of a WPF `Grid`, including inside `Grid.Children` | `Cell`, for example `Cell="1,0"` |
 | WPF `Label` | `For` names a control in the same view and namescope |
 | WPF `TextBox` | `Placeholder`, `SelectAllOnFocus`, [`Submit` in 1.2](SimpleXaml.md#submit-a-search-on-enter), [`ClearButton` in 1.2](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text) |
-| WPF `TextBlock` | [`AutoToolTip` in 1.2](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text) |
+| WPF `TextBlock` | [`AutoToolTip` in 1.2](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text), [`Selectable` in 1.5](SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window) |
+| WPF `ComboBox` | [`Searchable` in 1.5](SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window) |
+| WPF `Window` | [`RememberPlacement` in 1.5](SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window) |
 | WPF `ScrollViewer` | [`AutoScroll` in 1.3](SimpleXaml.md#select-a-tree-item-and-follow-a-log) |
 | WPF `ListBox` | [`ScrollToSelection` and `DoubleClick` in 1.2](SimpleXaml.md#reveal-and-open-rows) |
 | WPF `DataGrid` | [`RowDoubleClick` in 1.2](SimpleXaml.md#reveal-and-open-rows) |
@@ -531,6 +533,18 @@ $run = Join-Path ([IO.Path]::GetTempPath()) ('wxsg-native-' + [guid]::NewGuid())
 The script builds a local package, runs the Native tests, and builds and
 exercises a WPF consumer that references only the package. It writes the
 feed, test results, and logs under the run directory.
+
+To test [shared data templates](SimpleXaml.md#share-a-typed-template-across-views)
+with that package, use a separate output directory for each check.
+
+~~~powershell
+./eng/Test-NativeResourceTemplates.ps1 -VerificationRoot $run -OutputRoot "$run-templates" -IncludeSharedTemplates
+./eng/Test-EquipmentCheckoutPackage.ps1 -VerificationRoot $run -OutputRoot "$run-checkout"
+~~~
+
+The first check edits a copy of the dictionary, its C# model and an unrelated
+view. It compares incremental and clean builds. The second uses the .NET 11
+Checkout app to check rendered rows, selection, recycling and view lifetime.
 
 Windows CI and NuGet verification build WPF consumers with SDKs 10 and 11.
 The .NET 10 single-file checks run on Windows x64 and ARM64. They launch

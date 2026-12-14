@@ -1,6 +1,6 @@
 # Typed XAML for WPF syntax index
 
-> Use this guide with the C# Native compiler in TypedXaml.Wpf 1.3.
+> Use this guide with the C# Native compiler in TypedXaml.Wpf 1.5.
 > Follow a task link for a complete example, restrictions and WPF behavior.
 
 Version 1.1 adds [prefix-free control properties](NativeDevelopment.md#control-properties-without-the-tx-prefix)
@@ -15,9 +15,13 @@ and [row actions and scrolling](SimpleXaml.md#reveal-and-open-rows).
 Version 1.3 adds [tree selection and log following](SimpleXaml.md#select-a-tree-item-and-follow-a-log)
 and [rename previews for ordinary WPF bindings](Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property).
 
+Version 1.5 adds [shared typed templates](SimpleXaml.md#share-a-typed-template-across-views),
+[verified binding repairs](Migration.md#preview-and-verify-binding-repairs)
+and [ComboBox search, selectable text and window placement](SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window).
+
 ## Start a view
 
-1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf --version 1.3.0`.
+1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf --version 1.5.0`.
 2. Keep the normal WPF and `x:` declarations. Add `xmlns:tx="urn:typed-xaml"`,
    `xmlns:vm="clr-namespace:CheckoutDemo"` and `tx:Scope.DataType="vm:CheckoutViewModel"`
    to the root. Substitute your actual namespace and type.

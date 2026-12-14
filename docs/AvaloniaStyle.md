@@ -4,7 +4,7 @@ If you like [Avalonia StackPanel spacing](https://docs.avaloniaui.net/controls/l
 you can use the same layout idea with WPF controls. Typed XAML adds a
 build step and requires no Avalonia runtime.
 
-In a C# WPF project, run `dotnet add package TypedXaml.Wpf --version 1.3.0`
+In a C# WPF project, run `dotnet add package TypedXaml.Wpf --version 1.5.0`
 and add `xmlns:tx="urn:typed-xaml"` to the window.
 
 ## Before · margins on each child

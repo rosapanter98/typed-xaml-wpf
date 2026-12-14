@@ -71,7 +71,7 @@ to see the data type and a call to the parent model from an item template.
 - Write `Text="{}{Bind Title}"` for literal text. Nested arguments do not
   enable another level of shorthand.
 - Use the prefixed forms if you need stock Visual Studio schema support.
-  Member completion in the 1.3 extension is separate from Designer preview.
+  Member completion in the 1.5 extension is separate from Designer preview.
 
 ## Check the same binding at build time
 
@@ -657,6 +657,54 @@ It does not fetch missing nodes or wait for lazy loading.
 to pause and back to the bottom to resume. Give the viewer a finite height so
 its content can overflow. See the [Checkout example](../samples/EquipmentCheckout/Verification/CompiledTreeNavigationProbe.xaml).
 
+### Search a ComboBox, copy text and restore a window
+
+**New in 1.5.** In a class-backed view, let a user search by
+part of an equipment name and copy the selected item's serial number.
+
+~~~xml
+<Window x:Class="Checkout.Receipt"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:tx="urn:typed-xaml"
+        tx:Window.RememberPlacement="True">
+    <StackPanel Margin="16">
+        <ComboBox x:Name="Picker" ItemsSource="{Binding Equipment}"
+                  DisplayMemberPath="Name" tx:ComboBox.Searchable="True" />
+        <TextBlock Text="{Binding SelectedItem.Serial, ElementName=Picker}"
+                   tx:TextBlock.Selectable="True" />
+    </StackPanel>
+</Window>
+~~~
+
+With [implicit properties](NativeDevelopment.md#control-properties-without-the-tx-prefix)
+enabled, use `Searchable`, `Selectable` and `RememberPlacement` on the same controls.
+
+- **Search.** Use an editable WPF template with `PART_EditableTextBox`. Typing
+  filters the visible items locally by case-insensitive substring. The label
+  comes from `TextSearch.TextPath`, then `DisplayMemberPath` (simple or dotted
+  properties), otherwise `ToString()`. A sibling control retains its own list.
+  Clearing the query, choosing a match or closing the dropdown restores the
+  source. As with WPF filtering, a selection can clear when it disappears.
+  Use an in-memory list with a direct, OneWay or OneTime source. The helper
+  skips writable, multi and priority source bindings. Leave `IsEditable` and
+  `IsTextSearchEnabled` unset or supply true and false respectively.
+- **Selection.** Drag over plain text or focus it and press Ctrl+A, then
+  Ctrl+C. Shift with Left, Right, Home or End extends the selection. Escape,
+  leaving the control or a new text value clears it. Use a standard WPF
+  adorner layer for highlighting. The text stays bound to the model.
+- **Window placement.** After a successful close, the next instance of
+  the same window class restores its normal bounds and maximized state.
+  Minimized windows reopen normally. Positions are constrained to a connected
+  monitor's work area. Exact placement across displays with different scaling
+  is best effort. Bound size, position and state properties keep their bindings.
+  Settings live under `%LOCALAPPDATA%\TypedXaml\<entry assembly>` by default.
+  To choose a folder, set `AppContext.SetData("TypedXaml.WindowPlacementDirectory", absolutePath)`
+  before opening the window. Missing or invalid settings keep the XAML defaults.
+
+See Checkout's [search comparison](../samples/EquipmentCheckout/Verification/CompiledSearchProbe.xaml)
+and [receipt](../samples/EquipmentCheckout/Verification/CompiledReceiptProbe.xaml).
+
 ### Clear a field and reveal trimmed text
 
 **New in 1.2.** In a class-backed view, let the user clear a query
@@ -863,6 +911,82 @@ With a nullable property, `null == Overdue` evaluates to false.
 Typed XAML reads the item type from WPF's `DataType` declaration. WPF still
 uses that declaration to select the template by type. An explicit `tx:Scope.DataType`
 takes precedence when both declarations are present.
+
+### Share a typed template across views
+
+**New in 1.5.** Use one `DataTemplate` to display a checkout
+in a list and again in the details pane. The two views share the layout
+and type declaration. Each rendered copy gets its own data context.
+
+For example, save this as `CheckoutRow.xaml`. The checkout records here
+are immutable, so the dictionary declares `OneTime` once for all four fields.
+
+~~~xml
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:tx="urn:typed-xaml"
+                    xmlns:data="clr-namespace:EquipmentCheckout.Data"
+                    tx:Scope.DefaultBindMode="OneTime">
+    <DataTemplate x:Key="CheckoutRow" DataType="{x:Type data:Checkout}">
+        <Grid tx:Grid.Columns="*,Auto">
+            <StackPanel>
+                <TextBlock Text="{tx:Bind Equipment}" FontWeight="SemiBold" />
+                <TextBlock Text="{tx:Bind Borrower}" />
+            </StackPanel>
+            <StackPanel Grid.Column="1">
+                <TextBlock Text="{tx:Bind Status}" />
+                <TextBlock Text="{tx:Bind QuantityLabel}" />
+            </StackPanel>
+        </Grid>
+    </DataTemplate>
+</ResourceDictionary>
+~~~
+
+Bring the dictionary into scope in each view, or merge it once in application
+resources. When a view already has resources, add it to `MergedDictionaries`.
+
+~~~xml
+<UserControl.Resources>
+    <ResourceDictionary Source="CheckoutRow.xaml" />
+</UserControl.Resources>
+~~~
+
+Use the same key in two typed views. WPF reads the template once per
+dictionary instance and creates separate visual trees for each use.
+
+~~~xml
+<!-- CheckoutListView.xaml -->
+<ListBox ItemsSource="{tx:Bind Checkouts}" ItemTemplate="{StaticResource CheckoutRow}" />
+
+<!-- CheckoutDetailView.xaml -->
+<ContentControl Content="{tx:Bind Selection}" ContentTemplate="{StaticResource CheckoutRow}" />
+~~~
+
+The compiler checks the field names in the dictionary. It also reports
+[TX0234](Diagnostics.md#tx0234) on a named template reference when it can
+prove that the supplied model and template type are incompatible. Use a
+literal key with `StaticResource` or `tx:Resource` for this check.
+
+**One layout for every checkout?** Omit `x:Key` on the template and both
+template references. WPF selects the implicit template by runtime type.
+With [short bindings](#omit-the-prefix-on-bind-call-and-visible) enabled,
+the consumers reduce to these two lines.
+
+~~~xml
+<ListBox ItemsSource="{Bind Checkouts}" />
+<ContentControl Content="{Bind Selection}" />
+~~~
+
+The compiler still checks the template body. WPF chooses the template at
+runtime, so there is no explicit consumer reference to validate. A new
+selection or recycled row refreshes `OneTime` reads when the data context
+changes. For editable rows, use a notifying model and `OneWay` on the fields
+that should stay live. A binding's own `Mode` takes precedence.
+
+Use a style for shared property values on an existing control. Use a
+`UserControl` when the component needs its own properties, events or
+code-behind. This row only displays a model, so the template needs no C# class.
+[See the runnable Checkout comparison](../samples/EquipmentCheckout/README.md#reuse-the-checkout-row).
 
 ### Infer a row type from ItemsSource
 
@@ -1845,7 +1969,9 @@ known. See [binding advisories](Diagnostics.md#tx0219).
 ### Set a default binding mode for a view
 
 Set `tx:Scope.DefaultBindMode` on the root of a class-backed Native view when
-most of its typed bindings use the same mode.
+most of its typed bindings use the same mode. Starting with 1.5, a separate
+[resource dictionary](#share-a-typed-template-across-views) can set its own
+default. The setting stays in that XAML file.
 
 ~~~xml
 <UserControl x:Class="CheckoutDemo.CheckoutSummary"

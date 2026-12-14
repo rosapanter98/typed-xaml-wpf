@@ -4,7 +4,7 @@ If a label only needs to distinguish an empty list from a nonempty one,
 put the rule beside the label. Typed XAML checks the expression against
 the view model at build time.
 
-Install with `dotnet add package TypedXaml.Wpf --version 1.3.0`. Start with
+Install with `dotnet add package TypedXaml.Wpf --version 1.5.0`. Start with
 the [C# WPF quickstart](Quickstart.md). Its `ItemCount` starts at one
 and its **Clear** button sets the count to zero.
 

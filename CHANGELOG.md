@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.5.0]
+
+Use one WPF `DataTemplate` for a list and its detail pane. The compiler checks
+typed bindings in the template and reports [TX0234](docs/Diagnostics.md#tx0234)
+at a named reference when the model types are incompatible. WPF still picks
+implicit and dynamic templates at runtime.
+
+- [Share a checkout row across views](docs/SimpleXaml.md#share-a-typed-template-across-views). Use `tx:Scope.DefaultBindMode="OneTime"` once per dictionary for immutable records.
+- [Preview binding repairs](docs/Migration.md#preview-and-verify-binding-repairs) and build diagnostics with `dotnet typed-xaml fix App.csproj --json`. Add `--apply` to write the edits and rebuild. The CLI rolls back its changes if verification fails.
+- [Search a ComboBox, select text and remember window placement](docs/SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window) on standard WPF controls.
+- [Reuse identical generated files](docs/BindingComparison.md#reusing-unchanged-generated-files) after rechecking views on C# edits.
+
+Upgrade [TypedXaml.Wpf](https://www.nuget.org/packages/TypedXaml.Wpf/1.5.0) and the optional
+[CLI](https://www.nuget.org/packages/TypedXaml.Wpf.Tool/1.5.0) together to use repairs.
+Existing bindings need no migration. No new runtime DLLs are required.
+
 ## [1.3.0]
 
 - [Preview a property rename](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property) in Visual Studio 2026 or the CLI. Check ordinary WPF paths alongside typed bindings and report uncertain references separately with `--json`.
@@ -495,6 +511,7 @@ covers both the Visual Studio syntax and the shorthand. See the
 - First preview of `TypedXaml.Wpf` with Native compiled bindings, inline C#
   expressions, visibility helpers, and the SourceGen backend.
 
+[1.5.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.5.0
 [1.3.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.3.0
 [1.2.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.2.0
 [1.1.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.1.0

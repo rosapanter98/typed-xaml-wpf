@@ -11,7 +11,7 @@ The app opens the Typed XAML editor by default. Use `--stock` to open the stock 
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
-The sample uses [TypedXaml.Wpf 1.2.0](https://www.nuget.org/packages/TypedXaml.Wpf/1.2.0)
+The sample uses [TypedXaml.Wpf 1.5.0](https://www.nuget.org/packages/TypedXaml.Wpf/1.5.0)
 from NuGet. The stock editor builds with ordinary WPF. When testing 0.9.0,
 the project selects the [compatibility view](Compatibility/CompiledEditor.xaml).
 
@@ -49,6 +49,35 @@ Windows CI runs the checkout workflow and extended binding probes against
 fresh SQLite using both the published and candidate packages. It checks the
 built app for Typed XAML tooling DLLs. [Package smoke script](../../eng/Test-EquipmentCheckoutPackage.ps1)
 
+## Reuse the checkout row
+
+In the 1.5 verification views, [CheckoutRow.xaml](Verification/CheckoutRow.xaml)
+defines the [dashboard](Views/Dashboard.xaml) row once. The dictionary sets
+`tx:Scope.DefaultBindMode="OneTime"` because checkout records are immutable.
+A recycled row or a new selection gives the template a new data context.
+
+Both views import the dictionary with `<ResourceDictionary Source="CheckoutRow.xaml" />`
+in their resources. The [list](Verification/CheckoutListView.xaml) supplies
+checkouts and the [detail view](Verification/CheckoutDetailView.xaml) supplies
+one selected checkout.
+
+~~~xml
+<ListBox ItemsSource="{tx:Bind Checkouts}" SelectedItem="{tx:Bind Selection, Mode=TwoWay}"
+         ItemTemplate="{StaticResource CheckoutRow}" />
+<ContentControl Content="{tx:Bind Selection}" ContentTemplate="{StaticResource CheckoutRow}" />
+~~~
+
+For a single default layout per type, remove `x:Key="CheckoutRow"`, `ItemTemplate`
+and `ContentTemplate`. Keep the dictionary imports and the template's WPF
+`DataType`. WPF will pick the row for each `Checkout` at runtime. Use the explicit
+key when choosing between layouts for the same type or when you want the
+compiler to check a particular template reference.
+
+The [shared row check](Verification/CheckoutRowSmoke.cs) compares the rendered
+pixels against stock WPF and verifies recycling, selection, replacing the model
+and releasing both views. It writes `stock-row.png` and `shared-row.png` to
+the [verification folder](#compare-both-editors).
+
 ## Open the typed checkout lookup
 
 The checkout history lookup uses `tx:Call` for keyboard and button events.
@@ -60,7 +89,7 @@ Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The reposi
 
 ~~~powershell
 git submodule update --init
-$version = '1.3.0-local'
+$version = '1.5.0-local'
 $feed = Join-Path (Get-Location).Path 'artifacts/local-packages'
 dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o $feed -p:Version=$version -p:PackageVersion=$version
 $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'
@@ -71,7 +100,7 @@ dotnet build --no-restore -p:CheckoutPackageVersion=$version -p:CheckoutIncludeV
 dotnet run --no-build -- --verify-grid
 ~~~
 
-With either the published 1.2 package or a local build, add
+With either the published 1.5 package or a local build, add
 `-p:TypedXamlImplicitProperties=true` to the build command. Then run
 `dotnet run --no-build -- --verify-workflow <folder>` to compare the
 [prefix-free editor](Verification/ImplicitPropertiesProbe.xaml) and the
@@ -166,7 +195,13 @@ the same command. This also works after ejecting the app to stock WPF. The
 full `--verify` run additionally checks how the Typed XAML compiler builds
 its bindings.
 
-With a local 1.3 build, the [tree and history probe](Verification/CompiledTreeNavigationProbe.xaml)
+With 1.5 or later, the [search probe](Verification/CompiledSearchProbe.xaml)
+filters one ComboBox alongside a stock control using the same source.
+The [receipt probe](Verification/CompiledReceiptProbe.xaml) selects bound text,
+checks that a cancelled close leaves saved bounds alone and reopens the window
+with valid, off-screen and damaged placement records.
+
+With 1.3 or later, the [tree and history probe](Verification/CompiledTreeNavigationProbe.xaml)
 selects a nested item, compares removal with stock WPF and checks that a
 reader who scrolls up stays in place as history grows.
 

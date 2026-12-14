@@ -1,8 +1,38 @@
 # Typed XAML for WPF roadmap
 
-The next priorities are faster builds and safer edits across C# and XAML.
+The next priority is Visual Studio 2026 support for compact XAML.
 The versions below describe a proposed order. For supported syntax, see
 the [syntax index](README.md). For released features, see the [changelog](../CHANGELOG.md).
+
+## 1.5 — Reusable typed components
+
+Version 1.5 includes the work originally planned for 1.4.
+
+### Share a typed checkout row across two views
+
+[Declare one template](SimpleXaml.md#share-a-typed-template-across-views)
+for equipment, borrower, status and quantity. The
+[Checkout example](../samples/EquipmentCheckout/README.md#reuse-the-checkout-row)
+uses the same WPF resource in a list and a detail pane. The dictionary sets
+`tx:Scope.DefaultBindMode="OneTime"` once for these immutable records.
+No new component type or runtime library is needed.
+
+The build checks typed members at the template and reports
+[TX0234](Diagnostics.md#tx0234) at incompatible named uses when it can
+prove both types. WPF still chooses implicit and dynamic templates.
+The [Checkout test](../samples/EquipmentCheckout/Verification/CheckoutRowSmoke.cs)
+compares the result with the dashboard and exercises selection, recycling,
+model replacement and collection after close. The
+[shared dictionary fixture](../tests/NativeSharedTemplateSmoke)
+checks incremental edits against clean output. See [build times for 40 consumers](BindingComparison.md#editing-a-shared-template-in-15).
+
+### Other changes in 1.5
+
+| Area | What to try |
+| --- | --- |
+| [Build diagnostics and fixes](Migration.md#preview-and-verify-binding-repairs) | Run `dotnet typed-xaml fix App.csproj --json` to inspect build findings and proposed binding edits. Add `--apply` to rebuild and verify the changes. |
+| [Incremental builds](BindingComparison.md#reusing-unchanged-generated-files) | After a C# change, check each binding again and reuse generated files with identical bytes. |
+| [Everyday controls](SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window) | Filter a ComboBox independently, select text on a receipt and reopen a window on an available display. |
 
 ## [1.3 — Release highlights](../CHANGELOG.md)
 
@@ -30,16 +60,8 @@ experimental and off by default.
 
 | Proposed milestone | Focus | What success looks like |
 | --- | --- | --- |
-| 1.4 | Diagnostics and automated fixes | Extend the JSON report to build findings. Let an agent preview and apply verified fixes, then rebuild and check the reported locations. |
-| 1.5 | Reusable components | Prototype sharing a typed form or item template across two views. Compare the result with existing WPF resources, styles and templates. |
 | 1.6 | Visual Studio 2026 | Preview compact styles and templates in the Designer. Check that completion, hover, navigation and diagnostics agree with the build. |
 | Later 1.x | Cross-project refactoring | Rename a property in a referenced view-model project and update verified C# and XAML references together, with one preview and one undo. |
-
-Consider these smaller helpers when a real view demonstrates the benefit.
-
-- `tx:ComboBox.Searchable` should filter one control without changing a shared collection view.
-- `tx:TextBlock.Selectable` should support keyboard selection and copying while preserving accessibility.
-- `tx:Window.RememberPlacement` should restore a usable window across DPI changes and missing monitors.
 
 Keep the [1.x compatibility contract](WpfCompatibility.md#what-stays-compatible-in-1x).
 Prefer native WPF controls and build-time expansion. Keep one app package,

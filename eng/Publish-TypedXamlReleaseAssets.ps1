@@ -57,7 +57,17 @@ function Get-MissingAssets($Release) {
 
 $release = Get-MatchingRelease
 if ($null -eq $release) {
-    $createArgs = @('release', 'create', $tag, '--repo', $repository, '--verify-tag', '--title', $tag, '--generate-notes')
+    $createArgs = @('release', 'create', $tag, '--repo', $repository, '--verify-tag', '--title', $tag)
+    # Use the version's changelog entry for direct releases without a pull request.
+    $changelog = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../CHANGELOG.md') -Raw
+    $pattern = '(?ms)^## \[' + [regex]::Escape($Version) + '\]\r?\n(.+?)(?=^## |\z)'
+    $entry = [regex]::Match($changelog, $pattern)
+    if ($entry.Success) {
+        $notes = $entry.Groups[1].Value.Trim().Replace('](docs/', "](https://github.com/$repository/blob/$tag/docs/")
+        $createArgs += @('--notes', $notes)
+    } else {
+        $createArgs += '--generate-notes'
+    }
     if ($prerelease) { $createArgs += '--prerelease' }
     $createArgs += $assets.Path
     & gh @createArgs

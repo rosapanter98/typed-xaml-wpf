@@ -35,8 +35,9 @@ The quickstart shows the forms Visual Studio recognizes. You can
 [drop `tx:` on control properties](docs/NativeDevelopment.md#control-properties-without-the-tx-prefix)
 and [write compact styles and templates](docs/SimpleXaml.md#write-a-compact-style-or-control-template).
 
-New in 1.3 — [bind tree selection and follow scrolling logs](docs/SimpleXaml.md#select-a-tree-item-and-follow-a-log)
-or [preview XAML edits before renaming a C# property](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property).
+New in 1.5 — [reuse one typed template across views](docs/SimpleXaml.md#share-a-typed-template-across-views),
+[preview binding fixes](docs/Migration.md#preview-and-verify-binding-repairs)
+and [add search to a ComboBox](docs/SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window).
 
 [More comparisons](https://rosapanter98.github.io/typed-xaml-wpf/) · [Checkout demo](samples/EquipmentCheckout) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
 

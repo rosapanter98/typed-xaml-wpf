@@ -76,6 +76,13 @@ The build task takes the reusable files from the last verified record. It
 checks their hashes again before committing the new publication. A diagnostic
 build log reports how many pages were reused.
 
+After a C# edit, Native still runs the generators and checks all selected
+pages. If a regenerated file has the same relative path and SHA-256 digest
+as a verified output, the compiler can skip writing a temporary copy.
+MSBuild resolves that path from the previous record and checks the stored
+bytes again before committing. Standalone CLI exports still include every
+generated file.
+
 For large projects the build task checks up to four files at once. It combines
 input hashes in the same order on every build. It also checks the contents of
 each generated file before reuse, even when the length and timestamp match.

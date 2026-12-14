@@ -145,7 +145,7 @@ Pre-release Native builds passed the following checks on Windows x64.
 | App target | What ran |
 | --- | --- |
 | .NET 10 and 11 | The NuGet quickstart and the repository's MVVM Toolkit example built from fresh WPF templates. Both ran again after correcting a deliberate binding typo without a clean build. |
-| .NET 10 | The [in-place upgrade test](../eng/Test-NativeUpgrade.ps1) ran the same 12 WPF checks with 1.1.0 from NuGet.org and the 1.2 build, keeping `bin` and `obj`. |
+| .NET 10 | The [in-place upgrade test](../eng/Test-NativeUpgrade.ps1) ran the same 12 WPF checks with 1.2.0 from NuGet.org and the 1.3 build, keeping `bin` and `obj`. |
 | .NET Framework 4.8.1 | Visual Studio 2026 desktop MSBuild resolved the packaged .NET Framework editor schema. The SDK-style WPF app ran a two-way binding and guarded async command without shipping the editor assembly. |
 
 [The quickstart check](../eng/Test-NativeQuickstart.ps1) reads the example from

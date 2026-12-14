@@ -4,9 +4,9 @@ The next priorities are faster builds and safer edits across C# and XAML.
 The versions below describe a proposed order. For supported syntax, see
 the [syntax index](README.md). For released features, see the [changelog](../CHANGELOG.md).
 
-## 1.3 — In development
+## [1.3 — Release highlights](../CHANGELOG.md)
 
-| Area | What works in the development build |
+| Area | What changed |
 | --- | --- |
 | [Build speed](BindingComparison.md#build-times) | Clean builds of 500 views took 25% less time than 1.2 at the median. The [follow-up measurement](BindingComparison.md#incremental-builds-after-tuning-file-processing) showed faster checks on unchanged builds and mixed edit times. |
 | [Property rename previews](Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property) | The CLI and Visual Studio 2026 separate verified XAML edits from uncertain bindings. The CLI also emits versioned JSON. |
@@ -56,7 +56,7 @@ existing projects' defaults would need a major release, evidence that it
 helps real apps, and a migration preview that detects name collisions.
 
 **Design sketch only.** This window combines proposed defaults and control
-helpers. The full example does not compile with 1.2.
+helpers. The full example does not compile with 1.3.
 
 ~~~xml
 <Window DataType="CheckoutViewModel" Title="Equipment checkout"

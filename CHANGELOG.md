@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.3.0]
 
 - [Preview a property rename](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property) in Visual Studio 2026 or the CLI. Check ordinary WPF paths alongside typed bindings and report uncertain references separately with `--json`.
 - [Bind tree selection and follow a scrolling log](docs/SimpleXaml.md#select-a-tree-item-and-follow-a-log) using standard WPF controls.
@@ -495,6 +495,7 @@ covers both the Visual Studio syntax and the shorthand. See the
 - First preview of `TypedXaml.Wpf` with Native compiled bindings, inline C#
   expressions, visibility helpers, and the SourceGen backend.
 
+[1.3.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.3.0
 [1.2.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.2.0
 [1.1.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.1.0
 [1.0.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.0.0

@@ -30,10 +30,13 @@ dotnet add package TypedXaml.Wpf
 | `UpdateSourceTrigger=PropertyChanged, Delay=250` | `Debounce=250` |
 
 The opening example uses [shorthand](docs/SimpleXaml.md#wpf-before-and-after).
-The quickstart shows the forms Visual Studio recognizes. In 1.2 you can
+The quickstart shows the forms Visual Studio recognizes. You can
 [use `{Bind}`, `{Call}` and `{Visible}`](docs/SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible),
 [drop `tx:` on control properties](docs/NativeDevelopment.md#control-properties-without-the-tx-prefix)
 and [write compact styles and templates](docs/SimpleXaml.md#write-a-compact-style-or-control-template).
+
+New in 1.3 — [bind tree selection and follow scrolling logs](docs/SimpleXaml.md#select-a-tree-item-and-follow-a-log)
+or [preview XAML edits before renaming a C# property](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property).
 
 [More comparisons](https://rosapanter98.github.io/typed-xaml-wpf/) · [Checkout demo](samples/EquipmentCheckout) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
 

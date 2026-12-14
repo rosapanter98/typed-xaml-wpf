@@ -71,7 +71,7 @@ to see the data type and a call to the parent model from an item template.
 - Write `Text="{}{Bind Title}"` for literal text. Nested arguments do not
   enable another level of shorthand.
 - Use the prefixed forms if you need stock Visual Studio schema support.
-  Member completion in the 1.2 extension is separate from Designer preview.
+  Member completion in the 1.3 extension is separate from Designer preview.
 
 ## Check the same binding at build time
 
@@ -637,7 +637,7 @@ and the [selection transfers and keyboard checks](../samples/EquipmentCheckout/V
 </ScrollViewer>
 ```
 
-**1.3 development build.** Use these attached properties in a class-backed view.
+**New in 1.3.** Use these attached properties in a class-backed view.
 With `TypedXamlImplicitProperties`, you can write `AutoScroll="True"`.
 Keep the full `tx:TreeView.SelectedItem` name because WPF's own
 `TreeView.SelectedItem` stays read-only. The attached property defaults to

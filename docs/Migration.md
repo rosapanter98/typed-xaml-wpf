@@ -99,7 +99,7 @@ the tool can convert in place.
 
 Run the preview while the old name still builds. Use the Native project that
 declares the property. The 1.2 package and CLI support a text preview for
-typed bindings. Use matching 1.3 development builds for ordinary bindings
+typed bindings. Use matching 1.3.0 versions of the package and CLI for ordinary bindings
 and JSON.
 
 In Visual Studio 2026 with the 1.3 extension, put the caret on a public
@@ -172,8 +172,8 @@ runtime lookups can still use a resource listed here.
 
 ## Install the CLI and Visual Studio extension
 
-Install the CLI for TypedXaml.Wpf 1.2.0 from NuGet.org with
-`dotnet tool install --global TypedXaml.Wpf.Tool --version 1.2.0`.
+Install the CLI for TypedXaml.Wpf 1.3.0 from NuGet.org with
+`dotnet tool install --global TypedXaml.Wpf.Tool --version 1.3.0`.
 
 For Visual Studio 2026, download and open
 `TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
@@ -320,7 +320,7 @@ and preserve the binding mode.
 
 ### Navigate between XAML and C#
 
-With the 1.2.0 VSIX, open Quick Actions (`Ctrl+.`) on a property to navigate
+With the 1.3.0 VSIX, open Quick Actions (`Ctrl+.`) on a property to navigate
 between XAML and C#.
 
 - In `{tx:Bind Owner.Name}` or `{= Owner.Name + ' ready'}`, choose **Go to
@@ -354,7 +354,7 @@ Use `Ctrl+.` for a diagnostic repair.
 
 ### Typed XAML editor tools
 
-The 1.2.0 VSIX also offers property names inside `tx:Expression`,
+The 1.3.0 VSIX also offers property names inside `tx:Expression`,
 `tx:Format`, `tx:Visible` and `tx:Not`. In this example, put the caret after
 `Owner.` and press `Ctrl+Space` to see the owner's properties.
 

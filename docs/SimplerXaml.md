@@ -4,7 +4,7 @@ Typed XAML lets you declare WPF rows, columns and cell spans directly on
 the controls. This example keeps the label and input on the first row
 and gives the equipment list the remaining space.
 
-Run `dotnet add package TypedXaml.Wpf --version 1.2.0` in your C# WPF
+Run `dotnet add package TypedXaml.Wpf --version 1.3.0` in your C# WPF
 project. Add `xmlns:tx="urn:typed-xaml"` to the window. A layout needs
 no view model. Try either version as the content of `MainWindow.xaml`.
 

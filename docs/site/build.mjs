@@ -151,6 +151,7 @@ function document(page) {
         <div class="top-links">
           <a href="index.html">Examples gallery</a>
           <a href="index.html#guides">How-to guides</a>
+          <a href="https://www.nuget.org/packages/TypedXaml.Wpf">NuGet</a>
           <a href="${repository}">GitHub</a>
         </div>
       </nav>

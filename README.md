@@ -2,7 +2,7 @@
 
 [![NuGet version](https://img.shields.io/nuget/v/TypedXaml.Wpf)](https://www.nuget.org/packages/TypedXaml.Wpf)
 
-Write less XAML. Catch binding errors at build time.
+**TypedXaml.Wpf** lets you write less XAML and catch WPF binding errors at build time.
 
 ```xml
 <StackPanel tx:Spacing="8">

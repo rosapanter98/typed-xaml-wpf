@@ -19,6 +19,7 @@ internal sealed partial class WpfNativeMarkupRewriter
     internal static bool IsControlBehavior(string xmlNamespace, string name) =>
         WpfXmlNamespaces.IsTypedXaml(xmlNamespace) &&
         name is "TextBox.Placeholder" or "TextBox.SelectAllOnFocus" or "Items.EmptyTemplate" or FormTextReadOnly or FormerFormReadOnly
+            or "TreeView.SelectedItem" or "ScrollViewer.AutoScroll"
             or "TextBox.Submit" or "ListBox.SelectedItems" or "DataGrid.SelectedItems"
             or "TextBox.ClearButton" or "TextBlock.AutoToolTip" or "ListBox.ScrollToSelection"
             or "ListBox.DoubleClick" or "DataGrid.RowDoubleClick";
@@ -35,6 +36,8 @@ internal sealed partial class WpfNativeMarkupRewriter
         var control = name switch
         {
             "Items.EmptyTemplate" => "ItemsControl",
+            "TreeView.SelectedItem" => "TreeView",
+            "ScrollViewer.AutoScroll" => "ScrollViewer",
             "ListBox.SelectedItems" or "ListBox.ScrollToSelection" or "ListBox.DoubleClick" => "ListBox",
             "DataGrid.SelectedItems" or "DataGrid.RowDoubleClick" => "DataGrid",
             "TextBlock.AutoToolTip" => "TextBlock",
@@ -61,6 +64,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         {
             case "ListBox.DoubleClick":
             case "DataGrid.RowDoubleClick":
+            case "TreeView.SelectedItem":
             case "TextBox.Submit":
             case "ListBox.SelectedItems":
             case "DataGrid.SelectedItems":
@@ -68,6 +72,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                         itemParent, itemsSourceType, behaviorOwner)) return;
                 behaviors |= name switch
                 {
+                    "TreeView.SelectedItem" => WpfControlBehavior.TreeSelection,
                     "TextBox.Submit" => WpfControlBehavior.Submit,
                     "ListBox.DoubleClick" => WpfControlBehavior.DoubleClick,
                     "DataGrid.RowDoubleClick" => WpfControlBehavior.RowDoubleClick,
@@ -83,6 +88,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 behaviors |= WpfControlBehavior.Placeholder;
                 break;
             case "TextBox.ClearButton":
+            case "ScrollViewer.AutoScroll":
             case "TextBlock.AutoToolTip":
             case "ListBox.ScrollToSelection":
             case "TextBox.SelectAllOnFocus":
@@ -94,6 +100,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 behaviors |= name switch
                 {
                     "TextBox.ClearButton" => WpfControlBehavior.ClearButton,
+                    "ScrollViewer.AutoScroll" => WpfControlBehavior.AutoScroll,
                     "TextBlock.AutoToolTip" => WpfControlBehavior.AutoToolTip,
                     "ListBox.ScrollToSelection" => WpfControlBehavior.ScrollToSelection,
                     _ => WpfControlBehavior.SelectAllOnFocus

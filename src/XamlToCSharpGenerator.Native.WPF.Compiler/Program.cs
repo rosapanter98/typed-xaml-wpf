@@ -279,13 +279,6 @@ internal static class Program
         }
     }
 
-    private static int PageWorkerLimit(int pageCount)
-    {
-        // Leave capacity for other projects and inner builds.
-        var processors = Environment.ProcessorCount;
-        return pageCount >= 256 && processors >= 16 ? 8 : Math.Min(4, processors);
-    }
-
     private static ImmutableArray<XamlDocumentModel> ParseContext(XamlFileInput[] inputs,
         SimpleXamlDocumentParser parser, CancellationToken cancellationToken,
         Dictionary<string, (XamlFileInput Input, XamlDocumentModel Document)>? validationDocuments)
@@ -294,7 +287,7 @@ internal static class Program
         validationDocuments?.Clear();
         // Only parse captured text in parallel. Replay results and failures in manifest order
         // so augmentation and peer-generated namespace retries see the same documents.
-        var maxWorkers = PageWorkerLimit(inputs.Length);
+        var maxWorkers = NativeFileBatch.WorkerLimit(inputs.Length);
         var results = maxWorkers > 1 && inputs.Length >= 3
             ? new (XamlDocumentModel? Document, ExceptionDispatchInfo? Error)[inputs.Length]
             : null;
@@ -591,7 +584,7 @@ internal static class Program
             inputs = inputs.Where(input => !reused.ContainsKey(input.Page.Path)).ToArray();
         }
 
-        var maxWorkers = PageWorkerLimit(inputs.Length);
+        var maxWorkers = NativeFileBatch.WorkerLimit(inputs.Length);
         var preparedPages = maxWorkers > 1 && inputs.Length >= 3
             ? new (WpfNativeBindingCompilation? Result, bool NamespaceOnly, ExceptionDispatchInfo? Error)[inputs.Length]
             : null;

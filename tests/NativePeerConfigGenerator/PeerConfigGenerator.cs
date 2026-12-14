@@ -15,6 +15,20 @@ public sealed class PeerConfigGenerator : ISourceGenerator
         if (!options.GlobalOptions.Keys.Contains("build_property.RootNamespace", StringComparer.OrdinalIgnoreCase))
             return;
 
+        var labelName = context.Compilation.GetTypeByMetadataName("NativeReactiveUiPeerSmoke.PeerModel")?
+            .GetMembers("LabelName").OfType<IMethodSymbol>().SingleOrDefault()?
+            .DeclaringSyntaxReferences.Single().GetSyntax(context.CancellationToken).DescendantTokens()
+            .Select(token => token.ValueText).SingleOrDefault(text => text is "OldLabel" or "NewLabel");
+        if (labelName is not null)
+        {
+            context.AddSource("BodyLabel.g.cs", $$"""
+                namespace NativeReactiveUiPeerSmoke
+                {
+                    public sealed partial class PeerModel { public string {{labelName}} => LabelName(); }
+                }
+                """);
+        }
+
         var keys = context.Compilation.GetTypeByMetadataName("NativeReactiveUiPeerSmoke.ThemeKeys");
         if (keys?.GetMembers("Accent").OfType<IFieldSymbol>().Any(field => field.ConstantValue is "Accent") == true)
         {

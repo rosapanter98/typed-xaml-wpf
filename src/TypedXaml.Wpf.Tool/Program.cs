@@ -9,7 +9,7 @@ internal static partial class Program
 {
     private const string Usage = """
         dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources]
-        dotnet typed-xaml analyze <project.csproj> --rename-preview <Namespace.Type.Property> <NewName> [--scratch <directory>]
+        dotnet typed-xaml analyze <project.csproj> --rename-preview <Namespace.Type.Property> <NewName> [--json] [--scratch <directory>]
         dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--apply]
         dotnet typed-xaml eject <project.csproj> [--scratch <directory>] [--apply]
         """;
@@ -116,6 +116,7 @@ internal static partial class Program
         resources = false;
         scratch = null;
         renamePreview = null;
+        var json = false;
         if (args.Length < 2 || args[0] is not ("analyze" or "migrate" or "eject") || args[1].StartsWith("-", StringComparison.Ordinal))
             return false;
 
@@ -128,6 +129,8 @@ internal static partial class Program
                 apply = true;
             else if (args[index] == "--resources" && args[0] == "analyze" && !resources && renamePreview is null)
                 resources = true;
+            else if (args[index] == "--json" && !json)
+                json = true;
             else if (args[index] == "--rename-preview" && args[0] == "analyze" && !resources && renamePreview is null &&
                 index + 2 < args.Length && TryReadRenamePreview(args[index + 1], args[index + 2], out renamePreview))
                 index += 2;
@@ -135,6 +138,11 @@ internal static partial class Program
                 return false;
         }
 
+        if (json)
+        {
+            if (renamePreview is null) return false;
+            renamePreview = renamePreview with { Json = true };
+        }
         return true;
     }
 
@@ -248,8 +256,13 @@ internal static partial class Program
                 start.ArgumentList.Add($"-p:_TypedXamlRenamePreviewProjectHash={GetRenamePreviewProjectHash(project)}");
             }
 
+            // Keep stdout machine-readable even if the SDK prints warnings or a build summary.
+            start.RedirectStandardOutput = renamePreview?.Json == true;
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the .NET SDK.");
+            var log = start.RedirectStandardOutput
+                ? process.StandardOutput.BaseStream.CopyToAsync(Console.OpenStandardError(), token) : Task.CompletedTask;
             await WaitForSdkAsync(process, token);
+            await log;
             if (process.ExitCode != 0)
                 throw new InvalidOperationException(renamePreview is null
                     ? "The build failed. A complete Typed XAML migration report is unavailable."

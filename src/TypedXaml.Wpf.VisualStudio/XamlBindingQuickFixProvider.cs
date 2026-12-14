@@ -315,7 +315,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                 var action = await XamlNavigationAction.CreateAsync(provider.workspace, provider.services,
                     provider.adapters, Path.GetFullPath(document.FilePath), selection, token).ConfigureAwait(false);
                 return action is null || !IsCurrent(range.Snapshot) ? null :
-                    new SuggestedActionSet(Category, new[] { action }, title: null,
+                    new SuggestedActionSet(Category, action.Actions(), title: null,
                         priority: SuggestedActionSetPriority.Low,
                         applicableToSpan: new Span(selection.Start.Position, selection.Length));
             }

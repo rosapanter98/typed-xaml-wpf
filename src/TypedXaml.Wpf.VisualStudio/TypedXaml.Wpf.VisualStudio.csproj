@@ -18,6 +18,9 @@
 
   <ItemGroup>
     <Reference Include="System.ComponentModel.Composition" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="WindowsBase" />
     <InternalsVisibleTo Include="VisualStudioQuickFixSmoke" />
     <Compile Include="..\XamlToCSharpGenerator.Generator.WPF\WpfNativeDesignTimeItem.cs" Link="WpfNativeDesignTimeItem.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Generator.WPF\WpfNativeDesignTimeOptions.cs" Link="WpfNativeDesignTimeOptions.cs" />

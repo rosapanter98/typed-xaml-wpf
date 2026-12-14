@@ -189,11 +189,11 @@ internal static class WpfCompiledBinding
 
     // These DPs are generated after semantic analysis. The caller has checked the host
     // and validates the path's result against the generated property type.
-    internal static void BindControlRead(MarkupExtensionInfo markup, XamlPropertyAssignment assignment,
+    internal static void BindControlTarget(MarkupExtensionInfo markup, XamlPropertyAssignment assignment,
         INamedTypeSymbol host, string property, BindingContext context, out string expression,
-        Action<BoundValueType> captureValueType) =>
+        out string bindingKind, Action<BoundValueType> captureValueType) =>
         BindCore(markup, assignment, host, property, false, host, context,
-            requiresDependencyPropertyTarget: true, allowTwoWay: false, out expression, out _, out _,
+            requiresDependencyPropertyTarget: true, allowTwoWay: property == "SelectedItem", out expression, out _, out bindingKind,
             captureValueType: captureValueType, generatedControlTarget: true);
 
     internal static bool TryBindNativeTrigger(XamlPropertyAssignment assignment, INamedTypeSymbol owner,
@@ -291,8 +291,12 @@ internal static class WpfCompiledBinding
         var defaultMode = context.NativeBindingDefaults.Mode ?? (allowTwoWay ? "Default" : "OneWay");
         var mode = markup.NamedArguments.TryGetValue("Mode", out var modeText)
             ? XamlQuotedValueSemantics.TrimAndUnquote(modeText).Trim() : defaultMode;
-        // Selection edits mutate a collection. Never write a replacement to its getter.
-        if (generatedControlTarget && (!markup.NamedArguments.ContainsKey("Mode") ||
+        // Tree selection replaces a scalar. Multiple selection only mutates the existing collection.
+        if (generatedControlTarget && targetProperty == "SelectedItem")
+        {
+            if (mode == "Default") mode = "TwoWay";
+        }
+        else if (generatedControlTarget && (!markup.NamedArguments.ContainsKey("Mode") ||
             mode == "Default" || targetProperty == "SelectedItems" && mode == "TwoWay"))
             mode = "OneWay";
         var requiresNotifications = mode is not ("OneTime" or "OneWayToSource");

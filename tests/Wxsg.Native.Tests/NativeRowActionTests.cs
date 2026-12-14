@@ -74,6 +74,7 @@ public sealed class NativeRowActionTests
     [Theory]
     [InlineData("TextBox", "ClearButton")]
     [InlineData("TextBlock", "AutoToolTip")]
+    [InlineData("ScrollViewer", "AutoScroll")]
     [InlineData("ListBox", "ScrollToSelection")]
     public void Shorthand_requires_the_switch_and_emits_only_the_requested_helper(string control, string feature)
     {
@@ -81,7 +82,7 @@ public sealed class NativeRowActionTests
         var enabled = Prepare(body, true);
         Assert.True(enabled.Result.Success, string.Join(Environment.NewLine, enabled.Result.Diagnostics));
         NativeFixture.AssertCompiles(enabled.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(enabled.Result.GeneratedSource)));
-        foreach (var name in new[] { "ClearButton", "ScrollToSelection", "AutoToolTip", "DoubleClick" })
+        foreach (var name in new[] { "ClearButton", "ScrollToSelection", "AutoScroll", "AutoToolTip", "DoubleClick" })
             Assert.Equal(name == feature, enabled.Result.GeneratedSource.Contains("Get" + name + "(", StringComparison.Ordinal));
         var disabled = Prepare(body);
         Assert.Equal("True", (string?)XDocument.Parse(disabled.Result.PreparedXaml).Descendants()

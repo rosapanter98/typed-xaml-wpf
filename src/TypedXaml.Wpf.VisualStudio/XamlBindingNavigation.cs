@@ -145,6 +145,12 @@ internal static class XamlBindingNavigation
             .GroupBy(file => Path.GetFullPath(file.Path), StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1).Select(group => group.Single());
 
+    // Numeric XML entities and C# escapes can spell identifiers indirectly.
+    internal static bool MayReference(string markup, string property) =>
+        markup.IndexOf(property, StringComparison.Ordinal) >= 0 ||
+        markup.IndexOf("&#", StringComparison.Ordinal) >= 0 ||
+        markup.IndexOf(@"\u", StringComparison.OrdinalIgnoreCase) >= 0;
+
     internal static ImmutableArray<Target> FindReferences(ImmutableArray<Search> searches,
         IReadOnlyDictionary<string, SourceText?> openPages, CancellationToken token)
     {
@@ -166,10 +172,7 @@ internal static class XamlBindingNavigation
                 var source = openPages.TryGetValue(path, out var open) ? open : file.GetText(token);
                 if (source is null) continue;
                 var markup = source.ToString();
-                // A negative filter only. Numeric XML entities and C# escapes can spell identifiers indirectly.
-                if (markup.IndexOf(search.Property.Name, StringComparison.Ordinal) < 0 &&
-                    markup.IndexOf("&#", StringComparison.Ordinal) < 0 &&
-                    markup.IndexOf(@"\u", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (!MayReference(markup, search.Property.Name)) continue;
                 var input = new XamlFileInput(path, page.TargetPath!, page.Application ? "ApplicationDefinition" : "Page",
                     markup);
                 foreach (var reference in WpfBindingReferenceService.FindPropertyReferences(input, search.Compilation,

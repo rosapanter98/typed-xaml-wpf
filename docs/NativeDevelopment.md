@@ -219,6 +219,7 @@ Typed XAML property.
 | WPF `Label` | `For` names a control in the same view and namescope |
 | WPF `TextBox` | `Placeholder`, `SelectAllOnFocus`, [`Submit` in 1.2](SimpleXaml.md#submit-a-search-on-enter), [`ClearButton` in 1.2](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text) |
 | WPF `TextBlock` | [`AutoToolTip` in 1.2](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text) |
+| WPF `ScrollViewer` | [`AutoScroll` in 1.3](SimpleXaml.md#select-a-tree-item-and-follow-a-log) |
 | WPF `ListBox` | [`ScrollToSelection` and `DoubleClick` in 1.2](SimpleXaml.md#reveal-and-open-rows) |
 | WPF `DataGrid` | [`RowDoubleClick` in 1.2](SimpleXaml.md#reveal-and-open-rows) |
 
@@ -852,9 +853,13 @@ files. This includes writing candidate files, installing immutable objects
 and reading WPF-generated C# files. The publishing thread retains manifest
 order and commits only after validation.
 
-Native can prepare pages and check event mappings on up to eight workers
-when there are at least 256 pages to process and the process sees at least
-16 logical processors. In a 500-view replay with one edited page, the 0.8.0
+Native uses up to eight workers for page preparation and event mapping
+when the batch contains at least 256 pages and the process sees at least
+16 logical processors. In 1.3, the same limit applies to file batches such
+as input hashing and output verification. Smaller batches retain the previous
+limits. [Incremental build measurements](BindingComparison.md#incremental-builds-after-tuning-file-processing)
+
+In a 500-view replay with one edited page, the 0.8.0
 candidate shared verified XAML inputs and reduced read operations from
 3,347 on 0.7.0 to 2,347. Both versions reused 499 pages and produced identical
 outputs for the changed view. That count covers one compiler process,

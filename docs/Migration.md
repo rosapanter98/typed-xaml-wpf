@@ -97,24 +97,59 @@ the tool can convert in place.
 
 ## Preview XAML references before renaming a ViewModel property
 
-Run the preview in the Native project that declares the property while the old
-name still builds. Use matching 1.2.0 versions of the package and CLI to
-find both direct properties and references in nested paths and expressions.
+Run the preview while the old name still builds. Use the Native project that
+declares the property. The 1.2 package and CLI support a text preview for
+typed bindings. Use matching 1.3 development builds for ordinary bindings
+and JSON.
+
+In Visual Studio 2026 with the 1.3 extension, put the caret on a public
+instance property in C# and open Quick Actions (`Ctrl+.`). Choose **Preview
+XAML rename**, enter the new name and click **Preview**. Review the proposed
+edits and any uncertain references. The preview leaves C# and XAML untouched.
+Reopen it if you change the source.
+
+For the command line, run the following from the project directory.
 
 ~~~powershell
 dotnet typed-xaml analyze .\OrdersApp.csproj --rename-preview OrdersApp.OrderEditor.Name DisplayName
 ~~~
 
-The report gives the authored file, line, column, and proposed replacement for
-each verified read in inline `tx:Bind` paths and reactive expressions. For
-example, it can find `Name` in `{tx:Bind Name}`, `{tx:Bind Order.Name}`, and
-`{= Order.Name + ' details'}` when those reads refer to `OrderEditor.Name`.
-It checks each segment against the C# declaration, so a different model's
-`Name` and string literals stay out of the report.
+The command leaves your files unchanged. Review its XAML edits before you
+rename the property in C#. The same property can occur in several forms.
 
-The preview leaves files unchanged. Use your C# rename tool for C# references
-and review the reported XAML locations. Check stock bindings, explicit binding
-sources, object-element syntax, indexers, and runtime lookups separately.
+| Before | Proposed edit |
+| --- | --- |
+| `{tx:Bind Name}` | `{tx:Bind DisplayName}` |
+| `{tx:Bind Order.Name}` | `{tx:Bind Order.DisplayName}` |
+| `{= Order.Name + ' details'}` | `{= Order.DisplayName + ' details'}` |
+| `{Binding Order.Name}` | `{Binding Order.DisplayName}` if every receiver has a stable CLR property |
+| `<Binding Path="Order.Name" />` | `<Binding Path="Order.DisplayName" />` under the same rule |
+
+A different model's verified `Name` and string literals stay untouched.
+Ordinary paths with only a designer hint, an explicit or unknown source, or a
+receiver that could hide the property appear under manual review. Every
+target framework that builds the file must agree on the edit. Check indexers,
+dynamic lookups and other binding forms separately.
+
+### Read a rename preview from a script
+
+~~~powershell
+$preview = dotnet typed-xaml analyze .\OrdersApp.csproj --rename-preview OrdersApp.OrderEditor.Name DisplayName --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $preview.schemaVersion -ne 1) { throw 'Rename preview unavailable' }
+$preview.edits | Select-Object file, line, column, oldText, newText
+$preview.unresolved | Select-Object file, line, column, diagnosticId, reason
+~~~
+
+Version 1 writes one JSON object to stdout and routes build messages to stderr.
+It includes `project`, `property`, `newName`, `edits` and `unresolved`. Each
+entry identifies the absolute file, frameworks, one-based line and column,
+zero-based UTF-16 `start` and `length`, and whether it is an ordinary WPF
+binding (`isStock`). Unresolved entries have a null `newText` and a reason.
+
+Before using an edit, compare `sourceHash` with the uppercase SHA-256 hex
+digest of the document text encoded as UTF-8 without a BOM, preserving line
+endings. Check that the span still contains `oldText`. If either check fails,
+discard the preview and run it again.
 
 ## Inventory resource references
 

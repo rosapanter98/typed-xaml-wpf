@@ -303,6 +303,28 @@ try {
     Run-Step 'metadata-edit-build' 'dotnet' $buildArguments
     Run-Step 'metadata-edit-runtime' 'dotnet' @($binary, $updatedLabel)
 
+    # Only a method body changes. A peer reads the literal and removes OldLabel.
+    # The incremental error must point at the same XAML as a fresh compilation.
+    $model = Join-Path $source 'Program.cs'
+    $view = Join-Path $source 'PeerView.xaml'
+    $line = (Select-String -LiteralPath $view -SimpleMatch 'tx:Bind OldLabel').LineNumber
+    [IO.File]::WriteAllText($model, [IO.File]::ReadAllText($model).Replace('"OldLabel"', '"NewLabel"'))
+    $errors = foreach ($mode in 'incremental', 'rebuild') {
+        $log = Join-Path $OutputRoot "body-edit-$mode.log"
+        $arguments = $buildArguments
+        if ($mode -eq 'rebuild') { $arguments += '-t:Rebuild' }
+        & dotnet @arguments *> $log
+        if (!$LASTEXITCODE) { throw "Expected $mode to reject the missing peer property." }
+        $failure = Select-String -LiteralPath $log -Pattern "PeerView\.xaml\($line,\d+\).*error TX0215.*OldLabel" |
+            Select-Object -First 1
+        if (!$failure) { throw "Missing TX0215 for OldLabel. See $log." }
+        $failure.Matches[0].Value
+    }
+    if ($errors[0] -cne $errors[1]) { throw 'Incremental and clean peer diagnostics differ.' }
+    [IO.File]::WriteAllText($view, [IO.File]::ReadAllText($view).Replace('tx:Bind OldLabel', 'tx:Bind NewLabel'))
+    Run-Step 'body-edit-repair' 'dotnet' $buildArguments
+    Run-Step 'body-edit-runtime' 'dotnet' @($binary, $updatedLabel)
+
     Test-ResourceAuditAnalyzerReuse
 
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $hash -or
@@ -322,6 +344,7 @@ try {
         NativePreparationRuns = $preparations.Count
         NativePeerReplayMilliseconds = $phase[0].Milliseconds
         NativeGeneratorDriverMilliseconds = $report.GeneratorDriverMilliseconds
+        BodyEditDiagnostic = $errors[0]
         ConfigurationGenerator = $configPeer
         NativeConfigurationGeneratorMilliseconds = $configPeerTiming[0].Milliseconds
         NativeReactiveUIGenerators = $reactive

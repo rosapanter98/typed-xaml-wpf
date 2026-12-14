@@ -277,6 +277,97 @@ public sealed class NativeBindingRenameTests
             Property(other.Compilation), "DisplayName", fixture.Options, TestContext.Current.CancellationToken));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Preview_matches_typed_and_stable_ordinary_property_tokens_without_guessing_sources(bool omitHeaders)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBlock Text="{wx:Bind Owner.Name}" />
+              <TextBlock Text="{Binding Path=Owner.N&#x61;me, FallbackValue=Name}" />
+              <TextBlock><TextBlock.Text><Binding Path="Owner.Name" /></TextBlock.Text></TextBlock>
+              <TextBlock Text="{Binding Name, ElementName=Name}" />
+              <TextBlock x:Name="Name" Text="Name" />
+              <TextBlock wx:Scope.DataType="local:Other" Text="{Binding Name}" />
+            </StackPanel>
+            """, dataType: "local:Editor", omittedHeaders: omitHeaders, extraSource: """
+                namespace NativePrepareFixture;
+                public sealed class Editor : Model { public Editor Owner => this; }
+                public sealed class Other { public string Name => ""; }
+                """);
+
+        var candidates = WpfBindingRenameService.PreviewPropertyRename(fixture.Input, fixture.Compilation,
+            Property(fixture.Compilation), "Caption", fixture.Options, false, TestContext.Current.CancellationToken);
+        var source = fixture.Input.Text;
+        Assert.Collection(candidates,
+            typed =>
+            {
+                Assert.False(typed.IsStock);
+                Assert.Equal("Caption", typed.NewText);
+                Assert.Equal(source.IndexOf("Name}", StringComparison.Ordinal), typed.Span.Start);
+            },
+            inline =>
+            {
+                Assert.True(inline.IsStock);
+                Assert.Equal("Caption", inline.NewText);
+                Assert.Equal("N&#x61;me", inline.OldText);
+                Assert.Equal(source.IndexOf(inline.OldText, StringComparison.Ordinal), inline.Span.Start);
+            },
+            element =>
+            {
+                Assert.True(element.IsStock);
+                Assert.Equal("Caption", element.NewText);
+                Assert.Equal(source.IndexOf("Name\"", StringComparison.Ordinal), element.Span.Start);
+            },
+            review =>
+            {
+                Assert.True(review.IsStock);
+                Assert.Null(review.NewText);
+                Assert.Equal("TX0704", review.DiagnosticId);
+                Assert.NotEmpty(review.Reason!);
+                Assert.Equal(source.IndexOf("Name, Element", StringComparison.Ordinal), review.Span.Start);
+            });
+    }
+
+    [Fact]
+    public void Preview_does_not_treat_unknown_polymorphic_or_design_time_sources_as_proof()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel xmlns:d="http://schemas.microsoft.com/expression/blend/2008">
+                <TextBlock Text="{Binding Name}" />
+                <TextBlock wx:Scope.DataType="local:Model" Text="{Binding Name}" />
+                <TextBlock d:DataContext="{d:DesignInstance local:Editor}" Text="{Binding Name}" />
+            </StackPanel>
+            """, dataType: null, extraSource: """
+                namespace NativePrepareFixture;
+                public sealed class Editor : Model { }
+                """);
+        var candidates = WpfBindingRenameService.PreviewPropertyRename(fixture.Input, fixture.Compilation,
+            Property(fixture.Compilation), "Caption", fixture.Options, false, TestContext.Current.CancellationToken);
+        Assert.Equal(3, candidates.Length);
+        Assert.All(candidates, candidate =>
+        {
+            Assert.Null(candidate.NewText);
+            Assert.NotEmpty(candidate.Reason!);
+        });
+    }
+
+    [Fact]
+    public void Preview_rejects_a_new_name_that_would_bind_to_a_different_derived_member()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <TextBlock Text="{Binding Name}" Tag="{wx:Bind Name}" />
+            """, dataType: "local:Editor", extraSource: """
+                namespace NativePrepareFixture;
+                public sealed class Editor : Model { public string Caption => ""; }
+                """);
+        var property = Property(fixture.Compilation);
+        Assert.NotNull(WpfBindingRenameService.ValidatePropertyRename(property, "Caption", fixture.Compilation));
+        Assert.Empty(WpfBindingRenameService.PreviewPropertyRename(fixture.Input, fixture.Compilation, property,
+            "Caption", fixture.Options, false, TestContext.Current.CancellationToken));
+    }
+
     private static IPropertySymbol Property(Compilation compilation) =>
         (IPropertySymbol)compilation.GetTypeByMetadataName("NativePrepareFixture.Model")!.GetMembers("Name").Single();
 }

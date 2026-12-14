@@ -87,6 +87,83 @@ function Assert-Findings([string]$Report, [int]$Projects) {
     }
 }
 
+function Test-RenamePreviewJson([string]$LibraryVersion) {
+    $folder = Join-Path $workspace 'Rename'
+    New-Item -ItemType Directory -Path $folder | Out-Null
+    $project = Join-Path $folder 'Rename.csproj'
+    $xaml = Join-Path $folder 'Editor.xaml'
+    @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0-windows;net8.0-windows8.0</TargetFrameworks>
+    <UseWPF>true</UseWPF>
+    <DefineConstants Condition="'$(TargetFramework)' == 'net8.0-windows'">$(DefineConstants);FIRST</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup><PackageReference Include="TypedXaml.Wpf" Version="VERSION" /></ItemGroup>
+</Project>
+'@.Replace('VERSION', $LibraryVersion) | Set-Content -LiteralPath $project
+    @'
+namespace Rename;
+public partial class Editor : System.Windows.Controls.UserControl { }
+public sealed class Draft { public string Borrower => ""; }
+public sealed class Row { public string Borrower => ""; }
+public sealed class ViewModel
+{
+    public Draft Draft => new();
+    public Row Row => new();
+#if FIRST
+    public Draft Selection => new();
+#else
+    public Row Selection => new();
+#endif
+}
+'@ | Set-Content -LiteralPath (Join-Path $folder 'Editor.xaml.cs')
+    @'
+<UserControl x:Class="Rename.Editor"
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Rename"
+  xmlns:tx="urn:typed-xaml" tx:Scope.DataType="local:ViewModel">
+  <StackPanel>
+    <TextBlock Text="{Binding Draft.Borrower}" />
+    <TextBlock Text="{Binding Row.Borrower}" />
+    <TextBlock Text="{Binding Selection.Borrower}" />
+    <TextBlock Text="{Binding Borrower, ElementName=BorrowerField}" />
+    <Label x:Name="BorrowerField" Content="_Borrower" />
+  </StackPanel>
+</UserControl>
+'@ | Set-Content -LiteralPath $xaml
+    $before = [IO.File]::ReadAllText($xaml)
+    $arguments = @('typed-xaml','analyze',$project,'--rename-preview','Rename.Draft.Borrower','BorrowerName','--json','--scratch',$scratch)
+    $json = Join-Path $OutputRoot 'rename.json'
+    & $dotnet @arguments > $json 2> (Join-Path $OutputRoot 'rename-build.log')
+    if ($LASTEXITCODE) { throw 'The multi-target rename preview failed.' }
+    $report = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
+    $edit = $report.edits[0]
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($before)))
+    if ($report.schemaVersion -ne 1 -or $report.edits.Count -ne 1 -or $edit.frameworks.Count -ne 2 -or
+        !$edit.isStock -or $edit.file -ine $xaml -or $edit.sourceHash -cne $hash -or
+        $edit.start -ne $before.IndexOf('Borrower', [StringComparison]::Ordinal) -or $edit.length -ne 8 -or
+        $edit.oldText -cne 'Borrower' -or $edit.newText -cne 'BorrowerName' -or
+        $report.unresolved.Count -ne 2 -or $report.unresolved[0].reason -notmatch 'frameworks' -or
+        $report.unresolved[1].diagnosticId -cne 'TX0704' -or ($report.unresolved | Where-Object newText) -or
+        [IO.File]::ReadAllText($xaml) -cne $before) {
+        throw "Unexpected multi-target rename report. See $json."
+    }
+
+    # Change unrelated text after the analyzer has emitted its spans. Matching tokens alone cannot prove freshness.
+    @'
+<Project>
+  <Target Name="ChangeAfterScan" AfterTargets="Build" Condition="'$(IsCrossTargetingBuild)' == 'true'">
+    <WriteLinesToFile File="$(MSBuildProjectDirectory)/Editor.xaml" Lines="&lt;!-- changed after scan --&gt;" />
+  </Target>
+</Project>
+'@ | Set-Content -LiteralPath (Join-Path $folder 'Directory.Build.targets')
+    $stale = Run-DotNet 'reject-stale-rename' $arguments 1
+    if ($stale -notmatch 'changed during analysis' -or $stale -match '"schemaVersion"') {
+        throw "A changed source snapshot did not invalidate the rename preview. $stale"
+    }
+}
+
 function Test-NativeMigrationOwners([string]$LibraryVersion) {
     $nativeOwner = Join-Path $workspace 'MigrationOwners/Native'
     $stockOwner = Join-Path $workspace 'MigrationOwners/Stock'
@@ -737,17 +814,17 @@ internal static class Program
             }
             $nativeAnalysisChecked = $true
 
-            # Only the property tokens are references. Exclude the stock binding and the string literal.
-            $renameSites = @(Select-String -LiteralPath $primaryXaml -SimpleMatch 'x:Name="RenamePreview')
+            # The root now declares EditorModel. Include its ordinary binding, excluding the expression literal.
+            $renameSites = @(Select-String -LiteralPath $primaryXaml -SimpleMatch 'x:Name="RenamePreview','{Binding ReadOnlyName,')
             $renameArguments = @('typed-xaml','analyze',$primaryProject,'--rename-preview',
                 'WpfMigrationSmoke.EditorModel.ReadOnlyName','DisplayName','--scratch',$scratch)
             $renamePreview = Run-DotNet 'rename-preview-native' $renameArguments
             $renameEdits = @($renamePreview -split '\r?\n' | Where-Object { $_ -cmatch '\(\d+,\d+\) \[[^\]]+\] .+ -> .+$' })
-            if ($renameSites.Count -ne 3 -or $renameEdits.Count -ne 3 -or
-                $renamePreview -cnotmatch 'XAML rename preview: 3 candidate edit\(s\)\.' -or
+            if ($renameSites.Count -ne 4 -or $renameEdits.Count -ne 4 -or
+                $renamePreview -cnotmatch 'XAML rename preview: 4 candidate edit\(s\)\.' -or
                 (Read-SourceSnapshot) -cne $beforeEjection -or
                 (Get-ChildItem -LiteralPath $scratch -Force | Select-Object -First 1)) {
-                throw "The rename preview did not report three edits or left changes behind. $renamePreview"
+                throw "The rename preview did not report four edits or left changes behind. $renamePreview"
             }
             for ($index = 0; $index -lt $renameSites.Count; $index++) {
                 $site = $renameSites[$index]
@@ -846,6 +923,7 @@ internal static class Program
                 throw "Repeating Native migration changed the source snapshot. $nativeRepeat"
             }
             Test-NativeMigrationOwners $libraryVersion
+            Test-RenamePreviewJson $libraryVersion
             $link = '<Page Include="../Primary/Editor.xaml" Link="Editor.xaml" />'
             $releaseLink = '<Page Include="../Primary/Editor.xaml" Link="Editor.xaml" Condition="''$(Configuration)'' == ''Release''" />'
             $hiddenXml = [IO.File]::ReadAllText($hiddenProject)

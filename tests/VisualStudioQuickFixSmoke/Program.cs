@@ -496,6 +496,7 @@ internal static class Program
         await CheckAttribute(implicitContext, "<StackPanel Spa| />", "Spacing");
         await CheckAttribute(implicitContext, "<Grid | />", "ColumnSpacing", "RowSpacing");
         await CheckAttribute(implicitContext, "<Grid><TextBox | /></Grid>", "Cell", "ClearButton", "Placeholder", "SelectAllOnFocus", "Submit");
+        await CheckAttribute(implicitContext, "<ScrollViewer | />", "AutoScroll");
         await CheckAttribute(implicitContext, "<ListBox | />", "DoubleClick", "ScrollToSelection");
         await CheckAttribute(implicitContext, "<TextBlock Auto| />", "AutoToolTip");
         await CheckAttribute(implicitContext, "<DataGrid Row| />", "RowDoubleClick");
@@ -1051,7 +1052,55 @@ internal static class Program
             hits.All(hit => hit.Path == path && hit.Matches(markup) && !hit.Matches(disk)) &&
             hits[0].Label != hits[1].Label,
             "Find References must include unsaved path and expression reads and exclude Row.Name and literals.");
+        var mixed = markup.Replace("<TextBlock ", "<StackPanel><TextBlock Uid=\"Name\" ")
+            .Replace("</UserControl>", "<TextBlock Text=\"{Binding Owner.Name}\" Tag=\"{Binding Name, ElementName=Unknown}\" /></StackPanel></UserControl>");
+        open[path] = SourceText.From(mixed);
+        var preview = XamlRenamePreview.Create(searches, open, "DisplayName", token);
+        var sections = preview.Split(new[] { "Needs review" }, StringSplitOptions.None);
+        Require(sections.Length == 2 &&
+            sections[0].Split(new[] { "Name → DisplayName" }, StringSplitOptions.None).Length == 4 &&
+            sections[0].Contains("Binding TX07") && sections[0].Contains(path) &&
+            sections[1].Contains("TX07") && !sections[1].Contains("→"),
+            "Rename must deduplicate both frameworks, map typed and ordinary reads, and separate uncertain sources. " + preview);
+        Require(!XamlRenamePreview.Create(searches, open, "Owner", token).Contains("→") &&
+            !XamlRenamePreview.Create(searches, open, "invalid name", token).Contains("→") &&
+            !XamlRenamePreview.Create(searches.RemoveAt(0), open, "DisplayName", token).Contains("→"),
+            "A conflicting name, invalid name or missing framework allowed edits.");
+        var duplicateTarget = targets.AddAdditionalDocument(DocumentId.CreateNewId(secondProjectId),
+            "Duplicate.xaml", SourceText.From(disk), filePath: Path.Combine(Path.GetDirectoryName(path)!, ".", "Editor.xaml"));
+        var duplicates = await XamlBindingNavigation.FindPropertiesAsync(duplicateTarget, viewModelPath,
+            () => SourceText.From(source), property, token).ConfigureAwait(false);
+        var ambiguous = XamlRenamePreview.Create(duplicates, open, "DisplayName", token);
+        Require(duplicates.Length == 2 && ambiguous.Contains("Needs review") && !ambiguous.Contains("→"),
+            "A duplicate path in one framework silently removed it from the rename agreement check.");
+        open[path] = SourceText.From(mixed.Replace("</UserControl>", string.Empty));
+        Require(XamlRenamePreview.Create(searches, open, "DisplayName", token).Contains("Needs review"),
+            "A page with a parse error must not silently disappear from the preview.");
+        var otherTarget = targets.WithAdditionalDocumentText(
+            targets.GetProject(secondProjectId)!.AdditionalDocumentIds.Single(), SourceText.From(markup));
+        var differing = await XamlBindingNavigation.FindPropertiesAsync(otherTarget, viewModelPath, () => SourceText.From(source),
+            new TextSpan(property.Start + 1, 0), token).ConfigureAwait(false);
+        open.Clear();
+        var noReference = targets;
+        foreach (var project in targets.Projects)
+            noReference = noReference.WithAdditionalDocumentText(project.AdditionalDocumentIds.Single(), SourceText.From("<Grid />"));
+        var outdated = await XamlBindingNavigation.FindPropertiesAsync(noReference, viewModelPath,
+            () => SourceText.From(source), property, token).ConfigureAwait(false);
+        Require(outdated.Length == 2 && XamlRenamePreview.Create(outdated, open, "DisplayName", token).Contains(path),
+            "A missing closed file was ignored because the saved snapshot contained no references.");
+        var changedTarget = noReference.WithAdditionalDocumentText(
+            noReference.GetProject(outdated[1].Project.Id)!.AdditionalDocumentIds.Single(), SourceText.From(markup));
+        var changed = await XamlBindingNavigation.FindPropertiesAsync(changedTarget, viewModelPath,
+            () => SourceText.From(source), property, token).ConfigureAwait(false);
+        Require(changed.Length == 2 && XamlRenamePreview.Create(changed, open, "DisplayName", token).Contains("Needs review"),
+            "An old first target with no references masked the second framework's changed text.");
+        Require(differing.Length == 2 && !XamlRenamePreview.Create(differing, open, "DisplayName", token).Contains("→"),
+            "Inconsistent saved snapshots allowed edits.");
+        Require(!XamlRenamePreview.Create(searches, open, "DisplayName", token).Contains("→"),
+            "A saved Roslyn snapshot without its original file must not be proposed.");
         open[path] = null;
+        Require(!XamlRenamePreview.Create(searches, open, "DisplayName", token).Contains("→"),
+            "A missing open snapshot must block rename proposals for that file.");
         Require(XamlBindingNavigation.FindReferences(searches, open, token).IsEmpty,
             "An unavailable open buffer must not silently fall back to a saved file.");
         Require((await XamlBindingNavigation.FindPropertiesAsync(targets, viewModelPath, () => SourceText.From(ModelSource),

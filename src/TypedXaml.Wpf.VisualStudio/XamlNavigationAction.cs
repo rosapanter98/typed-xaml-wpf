@@ -36,14 +36,26 @@ internal sealed class XamlNavigationAction : ISuggestedAction
     private readonly Request request;
     private readonly ImmutableArray<XamlBindingNavigation.Search> searches;
     private readonly XamlBindingNavigation.Target? target;
+    private readonly bool rename;
 
     private XamlNavigationAction(Request request, string label, XamlBindingNavigation.Target? target,
-        ImmutableArray<XamlBindingNavigation.Search> searches = default)
+        ImmutableArray<XamlBindingNavigation.Search> searches = default, bool rename = false)
     {
         this.request = request;
         this.searches = searches;
         this.target = target;
+        this.rename = rename;
         DisplayText = label;
+    }
+
+    // Both C# actions use the same property lookup. Do not analyze any XAML until invoked.
+    internal IEnumerable<ISuggestedAction> Actions()
+    {
+        yield return this;
+        if (!searches.IsDefaultOrEmpty && searches.All(search =>
+            search.Property.DeclaredAccessibility == Microsoft.CodeAnalysis.Accessibility.Public))
+            yield return new XamlNavigationAction(request, $"Preview XAML rename for '{searches[0].Property.Name}'…",
+                null, searches, rename: true);
     }
 
     internal static async Task<XamlNavigationAction?> CreateAsync(VisualStudioWorkspace workspace,
@@ -88,7 +100,7 @@ internal sealed class XamlNavigationAction : ISuggestedAction
     public string? InputGestureText => null;
     public string? IconAutomationText => null;
     public ImageMoniker IconMoniker => default;
-    public bool HasActionSets => !searches.IsDefaultOrEmpty;
+    public bool HasActionSets => !rename && !searches.IsDefaultOrEmpty;
     public bool HasPreview => false;
     public Task<object?> GetPreviewAsync(CancellationToken cancellationToken) => Task.FromResult<object?>(null);
 
@@ -104,12 +116,17 @@ internal sealed class XamlNavigationAction : ISuggestedAction
         };
     }
 
-    private async Task<ImmutableArray<XamlBindingNavigation.Target>> SearchAsync(CancellationToken token)
+    private Task<ImmutableArray<XamlBindingNavigation.Target>> SearchAsync(CancellationToken token) =>
+        QueryAsync(open => XamlBindingNavigation.FindReferences(searches, open, token),
+            ImmutableArray<XamlBindingNavigation.Target>.Empty, token);
+
+    private async Task<T> QueryAsync<T>(Func<IReadOnlyDictionary<string, SourceText?>, T> query,
+        T unavailable, CancellationToken token)
     {
         try
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
-            if (!request.IsCurrent) return ImmutableArray<XamlBindingNavigation.Target>.Empty;
+            if (!request.IsCurrent) return unavailable;
             // The C# project's AdditionalFile can still contain the saved text of an open XAML editor.
             // Never fall back to the saved copy of an open document whose buffer isn't available.
             var documents = new RunningDocumentTable(request.Services);
@@ -124,10 +141,11 @@ internal sealed class XamlNavigationAction : ISuggestedAction
                 snapshots[path] = data is IVsTextBuffer buffer ? request.Adapters.GetDataBuffer(buffer)?.CurrentSnapshot : null;
             }
 
-            var results = await Task.Run(() => XamlBindingNavigation.FindReferences(searches,
+            var results = await Task.Run(() => query(
                 snapshots.ToDictionary(pair => pair.Key, pair => pair.Value is { } snapshot ?
-                    SourceText.From(snapshot.GetText()) : null, StringComparer.OrdinalIgnoreCase), token), token)
+                    SourceText.From(snapshot.GetText()) : null, StringComparer.OrdinalIgnoreCase)), token)
                 .ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
             if (request.IsCurrent && snapshots.Values.All(s => s is null || s.TextBuffer.CurrentSnapshot == s))
                 return results;
         }
@@ -136,7 +154,7 @@ internal sealed class XamlNavigationAction : ISuggestedAction
             token.ThrowIfCancellationRequested();
             Trace.TraceWarning("Typed XAML could not search for references: {0}", error.Message);
         }
-        return ImmutableArray<XamlBindingNavigation.Target>.Empty;
+        return unavailable;
     }
 
     public void Invoke(CancellationToken cancellationToken) =>
@@ -146,6 +164,16 @@ internal sealed class XamlNavigationAction : ISuggestedAction
     {
         try
         {
+            if (rename)
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                if (request.IsCurrent)
+                    new XamlRenameDialog(searches[0].Property.Name, (name, cancellation) =>
+                        QueryAsync(open => XamlRenamePreview.Create(searches, open, name, cancellation),
+                            "The project or editor changed or could not be read. Reopen the Quick Action.", cancellation))
+                        .ShowModal();
+                return;
+            }
             var hit = target ?? (await SearchAsync(token).ConfigureAwait(false)).FirstOrDefault();
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
             if (!request.IsCurrent) return;

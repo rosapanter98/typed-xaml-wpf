@@ -14,9 +14,10 @@ internal sealed partial class WpfNativeMarkupRewriter
         INamedTypeSymbol? itemParent, INamedTypeSymbol? itemsSourceType, string owner)
     {
         var property = assignment.PropertyName.Substring(assignment.PropertyName.IndexOf('.') + 1);
-        var command = property != "SelectedItems";
+        var tree = property == "SelectedItem";
+        var command = !tree && property != "SelectedItems";
         var value = assignment.Value.Trim();
-        if (!command)
+        if (property == "SelectedItems")
         {
             foreach (var option in node.PropertyAssignments)
             {
@@ -53,17 +54,22 @@ internal sealed partial class WpfNativeMarkupRewriter
         if (parser.TryParseMarkupExtension(value, out var markup))
         {
             // Native bindings and resource references are evaluated by WPF on the generated DP.
-            if (WpfMarkupExtensionSemantics.Classify(markup.Name, context) is XamlMarkupExtensionKind.Binding
-                or XamlMarkupExtensionKind.StaticResource or XamlMarkupExtensionKind.DynamicResource)
+            var kind = WpfMarkupExtensionSemantics.Classify(markup.Name, context);
+            // OneWayToSource would send the uninitialized attached value to the model before a node is selected.
+            if (tree && markup.NamedArguments.TryGetValue("Mode", out var mode) &&
+                XamlQuotedValueSemantics.TrimAndUnquote(mode).Trim() == "OneWayToSource")
+                return Fail("does not support Mode=OneWayToSource. Use the default two-way binding.");
+            if (kind == XamlMarkupExtensionKind.Binding ||
+                !tree && kind is (XamlMarkupExtensionKind.StaticResource or XamlMarkupExtensionKind.DynamicResource))
                 return true;
             if (WpfCompiledBinding.IsDirectMarker(value, context))
             {
                 if (markup.NamedArguments.Keys.Any(key => key is not ("Mode" or "Path")))
                     return Fail("expects a direct property path. Use a WPF Binding for other options.");
                 WpfCompiledBinding.BoundValueType? source = null;
-                WpfCompiledBinding.BindControlRead(markup, assignment, host, property, context,
-                    out var expression, result => source = result);
-                if (source is { } bound)
+                WpfCompiledBinding.BindControlTarget(markup, assignment, host, property, context,
+                    out var expression, out var bindingKind, result => source = result);
+                if (!tree && source is { } bound)
                 {
                     bool Implements(string name) => bound.Compilation.GetTypeByMetadataName(name) is { } contract &&
                         (SymbolEqualityComparer.Default.Equals(bound.Type, contract) ||
@@ -100,11 +106,12 @@ internal sealed partial class WpfNativeMarkupRewriter
                 bindings.Add(new ResolvedPropertyAssignment(property, expression, null, null, assignment.Line, assignment.Column,
                     ValueKind: ResolvedValueKind.Binding, PreserveBindingValue: true,
                     FrameworkPayload: new ResolvedFrameworkPropertyPayload("WPF", null, null,
-                        BindingKind: WpfCompiledBinding.BindingKind)));
+                        BindingKind: bindingKind)));
                 return true;
             }
         }
-        return Fail(command ? "requires a tx:Call or a binding to an ICommand."
+        return Fail(tree ? "requires a tx:Bind property path or a WPF Binding."
+            : command ? "requires a tx:Call or a binding to an ICommand."
             : "requires a binding to a mutable notifying list such as ObservableCollection<T>.");
 
         bool Fail(string message)

@@ -8,6 +8,7 @@
     <ResourceDictionary Source="Theme.xaml" />
   </UserControl.Resources>
   <StackPanel>
+    <TextBlock Text="{tx:Bind OldLabel, Mode=OneWay}" />
     <TextBlock x:Name="MetadataLabel" Text="{tx:Bind MetadataLabel, Mode=OneWay}" Tag="{tx:Bind AccentKey, Mode=OneTime}" />
     <local:ProbeLabel x:Name="TitleLabel" Text="{tx:Bind Title, Mode=OneWay}" />
     <Button xmlns:app="urn:peer-smoke" x:Name="SaveButton" Content="Save"

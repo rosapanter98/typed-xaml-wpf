@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- [Preview a property rename](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property) in Visual Studio 2026 or the CLI. Check ordinary WPF paths alongside typed bindings and report uncertain references separately with `--json`.
+- [Bind tree selection and follow a scrolling log](docs/SimpleXaml.md#select-a-tree-item-and-follow-a-log) using standard WPF controls.
+- Batch disk writes through the operating system cache for [generated XAML and C#](docs/NativePublication.md#storage-and-authority). The build still validates the files before publishing them.
+
 ## [1.2.0]
 
 - [Reveal selections and open the clicked row](docs/SimpleXaml.md#reveal-and-open-rows) with typed commands on ListBox and DataGrid.

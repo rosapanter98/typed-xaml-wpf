@@ -92,9 +92,9 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
                 ReportIncomplete(context, path, "The rename preview requires a new C# property identifier.");
                 return;
             }
-            if (renameProperty is not null && renameProperty.ContainingType.GetMembers(newName!).Length != 0)
+            if (renameProperty is not null && WpfBindingRenameService.ValidatePropertyRename(renameProperty, newName!, context.Compilation) is { } error)
             {
-                ReportIncomplete(context, path, "The declared source type already has a member named '" + newName + "'.");
+                ReportIncomplete(context, path, error);
                 return;
             }
 
@@ -123,21 +123,24 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
                 if (resources is not null)
                     WpfNativeResourceLookup.CollectInventory(document, context.Compilation, resources, context.CancellationToken);
 
+                string? sourceHash = null;
+                ImmutableArray<WpfBindingMigrationFinding> findings;
                 if (preview is not null && renameProperty is not null)
                 {
-                    foreach (var edit in WpfBindingRenameService.FindPropertyEdits(input, context.Compilation,
-                                 renameProperty, newName!, options, context.CancellationToken,
-                                 directOnly: false, implicitExtensions: implicitExtensions))
+                    foreach (var edit in WpfBindingRenameService.PreviewPropertyRename(input, context.Compilation,
+                                 renameProperty, newName!, options, implicitExtensions, context.CancellationToken, document, out findings))
                     {
-                        var location = text.Lines.GetLinePosition(edit.Start);
+                        var location = text.Lines.GetLinePosition(edit.Span.Start);
                         preview.Add(new RenamePreviewEdit(path, location.Line + 1, location.Character + 1,
-                            edit.OldText, edit.NewText));
+                            edit.OldText, edit.NewText, edit.Span.Start, sourceHash ??= HashText(authored),
+                            edit.IsStock, edit.DiagnosticId, edit.Reason));
                     }
                 }
+                else
+                    findings = WpfSemanticBinder.ClassifyMigrationBindings(document, authored,
+                        context.Compilation, context.CancellationToken);
 
-                string? sourceHash = null;
-                foreach (var finding in WpfSemanticBinder.ClassifyMigrationBindings(document, authored,
-                             context.Compilation, context.CancellationToken))
+                foreach (var finding in findings)
                 {
                     var descriptor = finding.Kind switch
                     {
@@ -167,7 +170,7 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
                 coverageProperties = coverageProperties.Add("TypedXamlResourceInventory", JsonSerializer.Serialize(resources));
             if (preview is not null)
                 coverageProperties = coverageProperties.Add("TypedXamlRenamePreview",
-                    JsonSerializer.Serialize(new { Found = renameProperty is not null, Edits = preview }));
+                    JsonSerializer.Serialize(new { SchemaVersion = 1, Found = renameProperty is not null, Edits = preview }));
             context.ReportDiagnostic(Diagnostic.Create(Coverage, Location.None, coverageProperties, scanned.Count, project, framework,
                 Count(WpfBindingMigrationKind.Valid), Count(WpfBindingMigrationKind.Broken),
                 Count(WpfBindingMigrationKind.Convertible), Count(WpfBindingMigrationKind.Unverified)));
@@ -181,7 +184,8 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private sealed record RenamePreviewEdit(string File, int Line, int Column, string OldText, string NewText);
+    private sealed record RenamePreviewEdit(string File, int Line, int Column, string OldText, string? NewText,
+        int Start, string SourceHash, bool IsStock, string? DiagnosticId, string? Reason);
 
     private static IPropertySymbol? FindDeclaredProperty(Compilation compilation, string qualifiedName, System.Threading.CancellationToken token)
     {

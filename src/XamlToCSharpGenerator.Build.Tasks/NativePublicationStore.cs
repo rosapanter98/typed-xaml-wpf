@@ -278,9 +278,14 @@ internal sealed class NativePublicationStore
         if (signature.Length != 64 || !signature.All(Uri.IsHexDigit))
             throw new InvalidDataException("Invalid Native publication input signature.");
 
-        var output = (XmlDocument)candidate.CloneNode(deep: true);
-        var root = output.DocumentElement!;
-        foreach (XmlNode file in root.SelectNodes("File")!.Cast<XmlNode>().ToArray()) root.RemoveChild(file);
+        // File entries describe staging, not installed content. Avoid cloning and then
+        // unlinking each one from XmlDocument's singly linked list of siblings.
+        var output = new XmlDocument { XmlResolver = null };
+        var root = (XmlElement)output.ImportNode(candidate.DocumentElement, deep: false);
+        output.AppendChild(root);
+        foreach (XmlNode node in candidate.DocumentElement.ChildNodes)
+            if (node is not XmlElement { Name: "File", NamespaceURI: "" })
+                root.AppendChild(output.ImportNode(node, deep: true));
         var dependencies = new Dictionary<string, (string Kind, string ExpectedDigest)>(StringComparer.OrdinalIgnoreCase);
         var generated = root.SelectNodes("Page | Source")!.Cast<XmlElement>()
             .GroupBy(entry => Confined(candidateRoot, entry.GetAttribute("Path")), StringComparer.OrdinalIgnoreCase).ToArray();
@@ -574,7 +579,10 @@ internal sealed class NativePublicationStore
             // file an older publication may still reference.
             destination = Confined(ContentRoot, Path.Combine(directory + "_" + Guid.NewGuid().ToString("N"), relative));
         }
-        WriteNew(destination, bytes);
+        // Generated XAML and C# are rebuildable. Close each file before the final
+        // digest check, but avoid a disk barrier for every view. The publication
+        // record and context still flush before the atomic rename.
+        WriteNew(destination, bytes, flushToDisk: false);
         return destination;
     }
 
@@ -608,13 +616,13 @@ internal sealed class NativePublicationStore
         }
     }
 
-    private void WriteNew(string path, byte[] bytes)
+    private void WriteNew(string path, byte[] bytes, bool flushToDisk = true)
     {
         CheckPrivatePath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
         file.Write(bytes, 0, bytes.Length);
-        file.Flush(flushToDisk: true);
+        if (flushToDisk) file.Flush(flushToDisk: true);
     }
 
     private static bool IsAbsolute(string path) => Path.IsPathRooted(path) && (Path.GetPathRoot(path)?.Length ?? 0) >= 3;
@@ -717,6 +725,13 @@ internal sealed class NativeBuildLeaseContentionException : IOException
 // Bound concurrent disk access per project and preserve the first failure in input order.
 internal static class NativeFileBatch
 {
+    internal static int WorkerLimit(int count)
+    {
+        // Reserve capacity for other projects and inner builds.
+        var processors = Environment.ProcessorCount;
+        return count >= 256 && processors >= 16 ? 8 : Math.Min(4, processors);
+    }
+
     internal static IEnumerable<TResult> Process<T, TResult>(IReadOnlyList<T> items, Func<T, TResult> process,
         bool allowParallel = true)
     {
@@ -727,7 +742,7 @@ internal static class NativeFileBatch
         }
 
         var results = new (TResult Value, ExceptionDispatchInfo? Error)[items.Count];
-        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, Environment.ProcessorCount) };
+        var options = new ParallelOptions { MaxDegreeOfParallelism = WorkerLimit(items.Count) };
         Parallel.For(0, items.Count, options, (index, loop) =>
         {
             try { results[index].Value = process(items[index]); }

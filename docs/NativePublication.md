@@ -21,6 +21,12 @@ The task owns publication because it knows the input signature, current Page
 metadata, zero-selection case and cancellation state. The compiler host prepares
 only a private candidate under native-staging.
 
+Generated XAML and C# files close before the publisher checks the recorded
+hashes. In 1.3 these rebuildable files use the operating system's write cache.
+The publisher still flushes the context and publication record to disk.
+Recovery checks each dependency and can reuse an older valid record or
+rebuild if a file is missing or damaged.
+
 For a nonempty MSBuild preparation request, its signature supplies the expected
 SHA-256 of each local XAML, C# source, additional file and analyzer config.
 The compiler verifies the exact bytes it reads for preparation against those

@@ -556,6 +556,9 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 if (declaration < 0 || selected.GetText() != "Name" || selected.Start.Position != declaration + "string ".Length)
                     throw new InvalidOperationException("Go to Definition did not select EditorModel.Name.");
                 Write(run, "Navigation.Definition=Views.cs; Property=EditorModel.Name");
+                using var rename = await FindActionAsync(model, document.TextBuffer, selected.Start.Position + 1,
+                    "Preview XAML rename");
+                Write(run, "Navigation.RenamePreviewAvailable=True");
                 using var references = await FindActionAsync(model, document.TextBuffer, selected.Start.Position + 1,
                     "Find References in XAML");
                 Capture(run, "after-go-to-definition", model);

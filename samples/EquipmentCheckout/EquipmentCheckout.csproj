@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- An explicit -p:WxsgReleaseVersion still works for older sample scripts. -->
-    <WxsgReleaseVersion>1.1.0</WxsgReleaseVersion>
+    <WxsgReleaseVersion>1.2.0</WxsgReleaseVersion>
     <CheckoutPackageVersion Condition="'$(CheckoutPackageVersion)' == ''">$(WxsgReleaseVersion)</CheckoutPackageVersion>
     <CheckoutUsesPublishedSettings Condition="'$(CheckoutPackageVersion)' == '0.1.0'">true</CheckoutUsesPublishedSettings>
     <CheckoutUsesDevelopmentEditor Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '0.10.0'))">true</CheckoutUsesDevelopmentEditor>
@@ -29,6 +29,10 @@
   <PropertyGroup Condition="'$(CheckoutIncludeVerification)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '1.2.0'))">
     <CheckoutVerifyLoanSearch>true</CheckoutVerifyLoanSearch>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_LOAN_SEARCH</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutIncludeVerification)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '1.3.0'))">
+    <CheckoutVerifyTreeNavigation>true</CheckoutVerifyTreeNavigation>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_TREE_NAVIGATION</DefineConstants>
   </PropertyGroup>
   <PropertyGroup Condition="'$(CheckoutVerifyLoanSearch)' == 'true' and '$(TypedXamlImplicitExtensions)' == 'true'">
     <CheckoutVerifyImplicitExtensions>true</CheckoutVerifyImplicitExtensions>
@@ -71,6 +75,10 @@
   <ItemGroup Condition="'$(CheckoutVerifyButtonCall)' != 'true'">
     <Page Remove="Verification\StockButtonCallProbe.xaml;Verification\CompiledButtonCallProbe.xaml" />
     <Compile Remove="Verification\CheckoutButtonCallSmoke.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyTreeNavigation)' != 'true'">
+    <Page Remove="Verification\CompiledTreeNavigationProbe.xaml" />
+    <Compile Remove="Verification\CheckoutTreeNavigationSmoke.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifyLoanSearch)' != 'true'">
     <Page Remove="Verification\StockLoanSearchProbe.xaml;Verification\CompiledLoanSearchProbe.xaml" />

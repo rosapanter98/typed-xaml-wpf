@@ -62,6 +62,50 @@ We measured 500 views on Windows x64 with SDK 10.0.405 and
 `net10.0-windows`. Each view had two one-way bindings and a local control
 that required WPF's second markup pass.
 
+#### 1.3 development build compared with 1.2
+
+The table shows median seconds across six rounds of the
+[one-project benchmark](NativeDevelopment.md#benchmark-wpf-builds).
+Each round used a different ordering of stock WPF, NuGet 1.2.0 and the
+local 1.3 build. We disabled build servers, used Release and excluded
+restore and the clean command from the timer.
+
+| 500 views | Clean build | Edit one XAML tag | No changes | Edit unrelated C# |
+| --- | ---: | ---: | ---: | ---: |
+| Stock WPF | 4.87 | 4.81 | 0.66 | 4.85 |
+| Typed XAML 1.2.0 | 13.48 | 7.85 | 0.93 | 8.84 |
+| Typed XAML 1.3 development | 10.12 | 8.20 | 1.19 | 10.07 |
+
+The build now lets Windows cache writes to [generated files](NativePublication.md#storage-and-authority)
+while retaining the final hash checks. Clean builds beat 1.2 in all six
+rounds. Each incremental case beat 1.2 in only two rounds. Timings varied
+substantially even for stock WPF, so we cannot claim an incremental speedup.
+Both versions reused their publication on every unchanged build. The generated
+XAML and C# after edits matched a fresh build of the same inputs.
+
+#### Incremental builds after tuning file processing
+
+We ran six more rounds on the same 500 views, rotating the three package
+versions within each edit. Each run recorded MSBuild task times alongside
+wall-clock time. Compare medians within this table because machine load
+varied between runs.
+
+| Package | No changes | Edit one XAML tag | Edit unrelated C# |
+| --- | ---: | ---: | ---: |
+| NuGet 1.2.0 | 950 ms | 8.45 s | 9.42 s |
+| Initial 1.3 build | 977 ms | 7.59 s | 9.17 s |
+| Revised 1.3 build | 946 ms | 7.77 s | 8.61 s |
+
+The revised build uses up to eight workers for large file batches and skips
+copying temporary file entries into the output record. On unchanged builds,
+Native preparation fell from 121 to 92 ms at the median and beat the initial
+1.3 build in five of six rounds. Results for edits were mixed. A XAML edit
+took slightly longer overall even though Native preparation dropped from
+1.53 to 1.52 seconds. Each version produced the same generated files and
+diagnostics as its own clean rebuild.
+
+#### Earlier comparison across project layouts
+
 | Project layout | Compiler | Clean build | Edit one view | No changes |
 | --- | --- | ---: | ---: | ---: |
 | One project | Stock WPF | 4.96 s | 4.93 s | 0.66 s |

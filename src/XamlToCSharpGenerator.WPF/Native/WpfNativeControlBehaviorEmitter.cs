@@ -7,7 +7,7 @@ internal enum WpfControlBehavior
 {
     None = 0, Placeholder = 1, SelectAllOnFocus = 2, EmptyTemplate = 4, FormReadOnly = 8,
     Submit = 16, SelectedItems = 32, ClearButton = 64, ScrollToSelection = 128, AutoToolTip = 256,
-    DoubleClick = 512, RowDoubleClick = 1024
+    DoubleClick = 512, RowDoubleClick = 1024, TreeSelection = 2048, AutoScroll = 4096
 }
 
 internal static partial class WpfNativeControlBehaviorEmitter
@@ -51,6 +51,8 @@ internal static partial class WpfNativeControlBehaviorEmitter
             {{((features & WpfControlBehavior.SelectedItems) != 0 ? EmitSelectedItems(attachedOwner) : "")}}
             {{((features & WpfControlBehavior.ClearButton) != 0 ? EmitClearButton(attachedOwner) : "")}}
             {{((features & WpfControlBehavior.ScrollToSelection) != 0 ? EmitScrollToSelection(attachedOwner) : "")}}
+            {{((features & WpfControlBehavior.TreeSelection) != 0 ? EmitTreeSelection(attachedOwner) : "")}}
+            {{((features & WpfControlBehavior.AutoScroll) != 0 ? Property("AutoScroll", "ScrollViewer", "bool", "false", "OnAutoScrollChanged") + AutoScroll : "")}}
             {{((features & WpfControlBehavior.AutoToolTip) != 0 ? EmitAutoToolTip(attachedOwner) : "")}}
             {{(listAction ? Property("DoubleClick", "ListBox", command, "null", "OnRowActionChanged") : "")}}
             {{(gridAction ? Property("RowDoubleClick", "DataGrid", command, "null", "OnRowActionChanged") : "")}}

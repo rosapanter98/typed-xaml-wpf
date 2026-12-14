@@ -12,6 +12,9 @@ Version 1.2 adds [shorter Bind, Call and Visible syntax](SimpleXaml.md#omit-the-
 [clear buttons and automatic tooltips](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text),
 and [row actions and scrolling](SimpleXaml.md#reveal-and-open-rows).
 
+The 1.3 development build adds [tree selection and log following](SimpleXaml.md#select-a-tree-item-and-follow-a-log)
+and [rename previews for ordinary WPF bindings](Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property).
+
 ## Start a view
 
 1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf --version 1.2.0`.

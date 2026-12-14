@@ -6,8 +6,13 @@ namespace TypedXaml.Wpf.Tool;
 
 internal static partial class Program
 {
-    private sealed record RenamePreviewRequest(string Property, string NewName);
-    private sealed record RenamePreviewEdit(string File, int Line, int Column, string OldText, string NewText);
+    private sealed record RenamePreviewRequest(string Property, string NewName, bool Json = false);
+    private sealed record RenamePreviewEdit(string File, int Line, int Column, string OldText, string? NewText,
+        int Start, string SourceHash, bool IsStock, string? DiagnosticId, string? Reason)
+    {
+        public int Length => OldText.Length;
+        public string[] Frameworks { get; init; } = [];
+    }
     private sealed record RenamePreviewReport(bool Found, RenamePreviewEdit[] Edits);
 
     private static bool TryReadRenamePreview(string property, string newName, out RenamePreviewRequest? request)
@@ -41,6 +46,9 @@ internal static partial class Program
         {
             using var document = JsonDocument.Parse(payload);
             var root = document.RootElement;
+            if (!root.TryGetProperty("SchemaVersion", out var schema) || schema.GetInt32() != 1)
+                throw new InvalidDataException("Use a matching 1.3 or later Typed XAML package and CLI for rename previews.");
+
             var found = root.GetProperty("Found").GetBoolean();
             var edits = new List<RenamePreviewEdit>();
             var locations = new HashSet<BindingLocation>();
@@ -51,23 +59,31 @@ internal static partial class Program
                 var column = entry.GetProperty("Column").GetInt32();
                 var oldText = entry.GetProperty("OldText").GetString();
                 var newText = entry.GetProperty("NewText").GetString();
-                if (!found || path is null || !Path.IsPathFullyQualified(path) || line < 1 || column < 1 ||
-                    string.IsNullOrEmpty(oldText) || oldText.Any(char.IsControl) || newText is null ||
-                    (newText != request.NewName && newText != "@" + request.NewName))
+                var start = entry.GetProperty("Start").GetInt32();
+                var sourceHash = entry.GetProperty("SourceHash").GetString();
+                var stock = entry.GetProperty("IsStock").GetBoolean();
+                var diagnostic = entry.GetProperty("DiagnosticId").GetString();
+                var reason = entry.GetProperty("Reason").GetString();
+                if (!found || path is null || !Path.IsPathFullyQualified(path) || line < 1 || column < 1 || start < 0 ||
+                    sourceHash is not { Length: 64 } || !sourceHash.All(char.IsAsciiHexDigit) ||
+                    string.IsNullOrEmpty(oldText) || oldText.Any(char.IsControl) ||
+                    (stock ? diagnostic is not ("TX0701" or "TX0702" or "TX0703" or "TX0704") : diagnostic is not null) ||
+                    (newText is null ? !stock || string.IsNullOrWhiteSpace(reason) :
+                        reason is not null || newText != request.NewName && (stock || newText != "@" + request.NewName)))
                     throw new InvalidDataException("The report contains an invalid rename edit.");
 
                 var file = Path.GetFullPath(path);
                 if (!files.Contains(file) || !locations.Add(new BindingLocation(context[0], file, line, column)))
                     throw new InvalidDataException("The report contains an unknown or repeated rename location.");
 
-                if (nativePages?.Contains(file) == true)
-                    edits.Add(new RenamePreviewEdit(file, line, column, oldText, newText));
+                if (stock || nativePages?.Contains(file) == true)
+                    edits.Add(new RenamePreviewEdit(file, line, column, oldText, newText, start, sourceHash, stock, diagnostic, reason));
             }
 
             return new RenamePreviewReport(found, edits.ToArray());
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or
-                                      FormatException or ArgumentException or InvalidDataException)
+                                      FormatException or ArgumentException)
         {
             throw new InvalidDataException($"Invalid Typed XAML rename preview for {owner}.", error);
         }
@@ -81,24 +97,60 @@ internal static partial class Program
         if (!reports.Any(report => report.NativePages is not null && report.RenamePreview?.Found == true))
             throw new InvalidDataException($"CLR property '{request.Property}' was found in stock WPF only. The rename preview requires an active Typed XAML Native project.");
 
-        Console.WriteLine($"Read-only XAML rename preview for '{request.Property}' to '{request.NewName}'.");
-        Console.WriteLine("Candidates cover verified typed binding paths and reactive expressions in Native-prepared XAML.");
-        var count = 0;
-        foreach (var report in reports.Where(report => report.RenamePreview is not null)
-                     .OrderBy(report => report.Framework, StringComparer.Ordinal))
+        var targets = reports.Where(report => report.RenamePreview is not null)
+            .OrderBy(report => report.Framework, StringComparer.Ordinal).ToArray();
+        var edits = new List<RenamePreviewEdit>();
+        var unresolved = new List<RenamePreviewEdit>();
+        var files = targets.SelectMany(report => report.RenamePreview!.Edits)
+            .GroupBy(edit => edit.File, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(file => file.Key, StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files)
         {
-            var edits = report.RenamePreview!.Edits;
-            if (edits.Length == 0)
-                continue;
+            var source = ReadSourceDocument(file.Key).Text;
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
+            var frameworks = targets.Where(report => report.Files.Contains(file.Key)).Select(report => report.Framework).ToArray();
+            var end = 0;
+            foreach (var site in file.GroupBy(edit => edit.Start).OrderBy(group => group.Key))
+            {
+                var edit = site.First() with { Frameworks = frameworks };
+                if (site.Any(item => item.SourceHash != hash || item.Start > source.Length - item.Length ||
+                        !source.AsSpan(item.Start, item.Length).SequenceEqual(item.OldText)))
+                    throw new IOException($"{file.Key} changed during analysis. Run the rename preview again.");
+                if (edit.Start < end)
+                    throw new InvalidDataException($"Overlapping rename locations in {file.Key}.");
+                end = edit.Start + edit.Length;
 
-            Console.WriteLine($"{report.Project} [{report.Framework}]");
-            foreach (var edit in edits.OrderBy(edit => edit.File, StringComparer.OrdinalIgnoreCase)
-                         .ThenBy(edit => edit.Line).ThenBy(edit => edit.Column))
-                Console.WriteLine($"{edit.File}({edit.Line},{edit.Column}) [{report.Framework}] {edit.OldText} -> {edit.NewText}");
+                // An omitted reference in another target can mean that it resolves to a different model.
+                if (site.Count() != frameworks.Length || site.Any(item => item.OldText != edit.OldText ||
+                        item.NewText != edit.NewText || item.IsStock != edit.IsStock))
+                    edit = edit with { NewText = null, DiagnosticId = null,
+                        Reason = "The target frameworks do not agree on this reference." };
 
-            count += edits.Length;
+                (edit.NewText is null ? unresolved : edits).Add(edit);
+            }
         }
 
-        Console.WriteLine($"XAML rename preview: {count} candidate edit(s).");
+        if (request.Json)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1, targets[0].Project, request.Property, request.NewName, edits, unresolved
+            }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+            return;
+        }
+
+        Console.WriteLine($"Read-only XAML rename preview for '{request.Property}' to '{request.NewName}'.");
+        foreach (var edit in edits)
+            Console.WriteLine($"{Location(edit)} {edit.OldText} -> {edit.NewText}");
+        Console.WriteLine($"XAML rename preview: {edits.Count} candidate edit(s).");
+        if (unresolved.Count > 0)
+        {
+            Console.WriteLine($"Review manually: {unresolved.Count} unresolved reference(s).");
+            foreach (var item in unresolved)
+                Console.WriteLine($"{Location(item)} {item.OldText} — {item.Reason}");
+        }
+
+        static string Location(RenamePreviewEdit edit) =>
+            $"{edit.File}({edit.Line},{edit.Column}) [{string.Join(", ", edit.Frameworks)}]";
     }
 }

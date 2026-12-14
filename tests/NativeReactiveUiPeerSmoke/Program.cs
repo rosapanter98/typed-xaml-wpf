@@ -109,6 +109,9 @@ public sealed class ProbeLabel : TextBlock { }
 
 public sealed partial class PeerModel : ReactiveObject
 {
+    // The generator reads this body. Changing it leaves the declared API intact.
+    private static string LabelName() => "OldLabel";
+
     [Reactive]
     private string _title = "initial";
 

@@ -145,6 +145,9 @@ function Invoke-CheckoutRuntime([string]$Name, [string]$Directory, [string]$Prov
             if (!($lines -clike "PASS  $proof*")) { throw "Missing Checkout verification for $proof See $log." }
         }
     }
+    if ($checkTreeNavigation -and !($lines -clike 'PASS  two-way tree selection matches stock removal and appended history respects manual scrolling*')) {
+        throw "Missing Checkout tree and scroll verification. See $log."
+    }
     $lockResult = @($lines | Where-Object { $_ -ceq 'PASS  both editors block input during real MySQL saves and removes.' })
     if ($lockResult.Count -ne [int]($Provider -ceq 'MySQL')) {
         throw "Checkout MySQL lock probe completion did not match the database provider. See $log."
@@ -264,6 +267,7 @@ try {
     $releaseVersion = [version]($version.Split('-')[0])
     $checkCompactSyntax = $releaseVersion -ge [version]'1.1.0'
     $checkControls12 = $releaseVersion -ge [version]'1.2.0'
+    $checkTreeNavigation = $releaseVersion -ge [version]'1.3.0'
     if ($checkCompactSyntax) { $common += '-p:TypedXamlImplicitProperties=true' }
     if ($checkControls12) { $common += '-p:TypedXamlImplicitExtensions=true' }
     Invoke-CheckoutStep 'restore' (@('restore', $project, '--configfile', $config) + $common)

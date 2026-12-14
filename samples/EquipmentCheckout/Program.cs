@@ -173,6 +173,9 @@ internal static class Program
                     await NavigationJournalSmoke.RunAsync();
                     await DraftTabsSmoke.RunAsync();
                     CheckoutTreeSmoke.Run();
+#if CHECKOUT_VERIFY_TREE_NAVIGATION
+                    await CheckoutTreeNavigationSmoke.RunAsync();
+#endif
                     CheckoutDesignerProbe.VerifyRuntime();
                     CheckoutCommandSmoke.Run();
 #if CHECKOUT_VERIFY_BUTTON_CALL

@@ -626,6 +626,37 @@ Compare the [typed search](../samples/EquipmentCheckout/Verification/CompiledLoa
 with [stock WPF](../samples/EquipmentCheckout/Verification/StockLoanSearchProbe.xaml)
 and the [selection transfers and keyboard checks](../samples/EquipmentCheckout/Verification/CheckoutLoanSearchSmoke.cs).
 
+### Select a tree item and follow a log
+
+```xml
+<TreeView ItemsSource="{tx:Bind Locations}"
+          tx:TreeView.SelectedItem="{tx:Bind CurrentLocation}" />
+
+<ScrollViewer Height="140" tx:ScrollViewer.AutoScroll="True">
+    <ItemsControl ItemsSource="{tx:Bind History}" />
+</ScrollViewer>
+```
+
+**1.3 development build.** Use these attached properties in a class-backed view.
+With `TypedXamlImplicitProperties`, you can write `AutoScroll="True"`.
+Keep the full `tx:TreeView.SelectedItem` name because WPF's own
+`TreeView.SelectedItem` stays read-only. The attached property defaults to
+two-way binding and accepts a direct `tx:Bind` path or a WPF `Binding`.
+A scoped `DefaultBindMode` also applies to the typed path.
+`OneWayToSource` is unsupported. Use a writable, nullable property that can
+hold every selectable node. Assign a node
+already in the tree to reveal it, or `null` to deselect. Removing the selected
+node lets WPF choose the replacement and reports that selection to the model.
+
+The helper looks for visible nodes first. It can temporarily expand branches
+to locate a descendant, restoring branches outside the selected path. Use it
+with loaded, nonvirtualized data and a normal `HierarchicalDataTemplate`.
+It does not fetch missing nodes or wait for lazy loading.
+
+`AutoScroll` follows vertical growth while the reader is at the end. Scroll up
+to pause and back to the bottom to resume. Give the viewer a finite height so
+its content can overflow. See the [Checkout example](../samples/EquipmentCheckout/Verification/CompiledTreeNavigationProbe.xaml).
+
 ### Clear a field and reveal trimmed text
 
 **New in 1.2.** In a class-backed view, let the user clear a query

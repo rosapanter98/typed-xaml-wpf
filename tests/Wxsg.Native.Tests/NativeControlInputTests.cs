@@ -23,6 +23,7 @@ public sealed class NativeControlInputTests
             public System.Collections.Generic.List<Row> PlainList { get; } = new();
             public System.Windows.Input.ICommand FindCommand => throw new System.NotImplementedException();
             public bool Ready => true;
+            public object? Current { get; set; }
             public System.Threading.Tasks.Task Find() => System.Threading.Tasks.Task.CompletedTask;
         }
         public sealed record Row(string Title);
@@ -55,6 +56,37 @@ public sealed class NativeControlInputTests
         AssertGenerated(fixture, "SelectedItems");
     }
 
+    [Theory]
+    [InlineData("{wx:Bind Current}")]
+    [InlineData("{wx:Bind Current, Mode=TwoWay}")]
+    public void Tree_selection_and_scroll_following_can_share_a_helper(string value)
+    {
+        var fixture = Prepare($"""
+            <StackPanel>
+              <TreeView wx:TreeView.SelectedItem="{value}" />
+              <ScrollViewer wx:ScrollViewer.AutoScroll="True" />
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(1);
+        AssertGenerated(fixture, "SelectedItem");
+        AssertGenerated(fixture, "AutoScroll");
+    }
+
+    [Theory]
+    [InlineData("OneWay")]
+    [InlineData("OneTime")]
+    public void Tree_selection_respects_the_read_only_scope(string mode)
+    {
+        var fixture = NativeTestSchema.Prepare("<TreeView wx:TreeView.SelectedItem='{wx:Bind Ready}' />",
+            "local:Search", extraSource: Source, declarations: $"wx:Scope.DefaultBindMode='{mode}'");
+        fixture.AssertSuccess(1);
+        Assert.Contains("BindingMode." + mode, fixture.Result.GeneratedSource);
+    }
+
+    [Fact]
+    public void Tree_selection_requires_a_writable_property_by_default() =>
+        Prepare("<TreeView wx:TreeView.SelectedItem='{wx:Bind Ready}' />").AssertFailure("TX0215");
+
     [Fact]
     public void Stock_bindings_keep_their_paths_and_controls_can_share_the_helper()
     {
@@ -63,6 +95,7 @@ public sealed class NativeControlInputTests
               <TextBox wx:TextBox.Submit="{Binding FindCommand}" wx:TextBox.SelectAllOnFocus="True" />
               <ListBox SelectionMode="Multiple" wx:ListBox.SelectedItems="{Binding Selection}" />
               <DataGrid wx:DataGrid.SelectedItems="{Binding Selection}" />
+              <TreeView wx:TreeView.SelectedItem="{Binding Current}" />
             </StackPanel>
             """);
         Assert.True(fixture.Result.Success, string.Join(Environment.NewLine, fixture.Result.Diagnostics));
@@ -71,9 +104,16 @@ public sealed class NativeControlInputTests
         var attributes = XDocument.Parse(fixture.Result.PreparedXaml).Descendants().Attributes().ToArray();
         Assert.Equal(2, attributes.Count(a => a.Value == "{Binding Selection}"));
         Assert.Contains(attributes, a => a.Value == "{Binding FindCommand}");
+        Assert.Contains(attributes, a => a.Value == "{Binding Current}");
     }
 
     [Theory]
+    [InlineData("<TreeView wx:TreeView.SelectedItem='Current' />")]
+    [InlineData("<TreeView wx:TreeView.SelectedItem='{wx:Bind Current, Mode=OneWayToSource}' />")]
+    [InlineData("<TreeView wx:TreeView.SelectedItem='{Binding Current, Mode=OneWayToSource}' />")]
+    [InlineData("<ListBox wx:TreeView.SelectedItem='{wx:Bind Current}' />")]
+    [InlineData("<ScrollViewer wx:ScrollViewer.AutoScroll='sometimes' />")]
+    [InlineData("<ListBox wx:ScrollViewer.AutoScroll='True' />")]
     [InlineData("<TextBox wx:TextBox.Submit='Find' />")]
     [InlineData("<TextBox wx:TextBox.Submit='{wx:Bind Ready}' />")]
     [InlineData("<Button wx:TextBox.Submit='{wx:Call Find()}' />")]

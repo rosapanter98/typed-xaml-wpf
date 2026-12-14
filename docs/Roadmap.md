@@ -4,48 +4,27 @@ The next priorities are faster builds and safer edits across C# and XAML.
 The versions below describe a proposed order. For supported syntax, see
 the [syntax index](README.md). For released features, see the [changelog](../CHANGELOG.md).
 
-## 1.3 — Next implementation targets
+## 1.3 — In development
 
-### Speed up the edit and build loop
+| Area | What works in the development build |
+| --- | --- |
+| [Build speed](BindingComparison.md#build-times) | Clean builds of 500 views took 25% less time than 1.2 at the median. The [follow-up measurement](BindingComparison.md#incremental-builds-after-tuning-file-processing) showed faster checks on unchanged builds and mixed edit times. |
+| [Property rename previews](Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property) | The CLI and Visual Studio 2026 separate verified XAML edits from uncertain bindings. The CLI also emits versioned JSON. |
+| [Tree selection and log following](SimpleXaml.md#select-a-tree-item-and-follow-a-log) | `tx:TreeView.SelectedItem` synchronizes a loaded tree with the model. `tx:ScrollViewer.AutoScroll` follows appended entries until the reader scrolls up. |
 
-Start with the [500-view benchmark](BindingComparison.md#build-times).
-Measure stock WPF, 1.2 and the candidate on the same SDK and machine.
-Alternate the build order and compare medians over at least five runs for
-a clean build, one XAML edit, an unrelated C# edit and an unchanged build.
+In Equipment Checkout, previewing `CheckoutDraft.Borrower` → `BorrowerName`
+proposes one change in the [typed editor](../samples/EquipmentCheckout/Views/CompiledEditor.xaml).
+The [stock editor](../samples/EquipmentCheckout/Views/StockEditor.xaml) needs
+manual review because the binding source is unknown. The
+[dashboard](../samples/EquipmentCheckout/Views/Dashboard.xaml) declares the
+row type, so its unrelated property stays untouched. The
+[tree and history probe](../samples/EquipmentCheckout/Verification/CheckoutTreeNavigationSmoke.cs)
+compares selection after removal with stock WPF and checks pause and resume.
 
-Profile the slowest step before changing the cache. Compare generated output
-and diagnostics with a clean build. A [method-body edit](NativeDevelopment.md#when-a-c-edit-rebuilds-typed-xaml)
-can change a generated property. If the property disappears, the incremental
-build must still report `TX0215` at the binding. Keep [compiler process reuse](NativeDevelopment.md#optional-compiler-process-reuse)
+For further speed work, profile the two C# compilation passes separately. Preserve
+the [method-body invalidation check](NativeDevelopment.md#when-a-c-edit-rebuilds-typed-xaml)
+and keep [compiler process reuse](NativeDevelopment.md#optional-compiler-process-reuse)
 experimental and off by default.
-
-### Preview a property rename across C# and XAML
-
-Extend the [CLI rename preview](Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property)
-to ordinary WPF bindings whose source type the compiler can prove. Show
-unresolved references separately. Give Visual Studio 2026 and coding agents
-the same proposed edits through a Quick Action and a versioned JSON report.
-
-Test by renaming `CheckoutDraft.Borrower` to `BorrowerName` in
-[Equipment Checkout](../samples/EquipmentCheckout/CheckoutViewModel.cs).
-
-| Reference | Expected preview |
-| --- | --- |
-| [Typed editor](../samples/EquipmentCheckout/Views/CompiledEditor.xaml) | Change `Draft.Borrower` to `Draft.BorrowerName`. |
-| [Stock editor](../samples/EquipmentCheckout/Views/StockEditor.xaml) | Offer the edit only if the source type is known. Otherwise flag it for review. |
-| [Dashboard row](../samples/EquipmentCheckout/Views/Dashboard.xaml) | Leave the other model's `Borrower` property alone. |
-| Labels, element names and strings | Keep `_Borrower`, `BorrowerField` and literal text unchanged. |
-
-Include the file, source span, diagnostic ID where applicable, suggested
-replacement and reason for any skipped edit. Require agreement across target
-frameworks and reject stale edits if the document changes after preview.
-
-### Reduce code-behind for selection and scrolling
-
-| Proposed API | First scenario to prove |
-| --- | --- |
-| `tx:TreeView.SelectedItem` | Synchronize selection both ways in the [Checkout tree](../samples/EquipmentCheckout/Verification/CheckoutTreeSmoke.cs). Define how to reveal a selected child under collapsed ancestors and what happens when the item is removed. |
-| `tx:ScrollViewer.AutoScroll` | Follow appended log entries while the reader is at the end. Pause when they scroll up and resume when they return to the end. |
 
 ## 1.x — Longer-term improvements
 

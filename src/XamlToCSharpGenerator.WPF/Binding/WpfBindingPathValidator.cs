@@ -75,14 +75,16 @@ internal static partial class WpfBindingPathValidator
         }
     }
 
+    internal delegate void BindingObserver(XamlPropertyAssignment assignment, ITypeSymbol? source, WpfBindingMigrationFinding finding);
+
     public static ImmutableArray<WpfBindingMigrationFinding> ClassifyMigrationBindings(XamlDocumentModel document,
-        string authoredXaml, Compilation compilation, CancellationToken cancellationToken)
+        string authoredXaml, Compilation compilation, CancellationToken cancellationToken, BindingObserver? observe = null)
     {
         if (!document.IsValid) return ImmutableArray<WpfBindingMigrationFinding>.Empty;
         var findings = ImmutableArray.CreateBuilder<WpfBindingMigrationFinding>();
         var authored = WpfBindingMigrationEdits.TryRead(authoredXaml);
         ValidateCore(document, compilation, cancellationToken, resourceDictionary: false, nativeRowTypes: true, findings,
-            authored);
+            authored, observe: observe);
         return findings.ToImmutable().Sort(static (left, right) =>
         {
             var line = left.Line.CompareTo(right.Line);
@@ -124,7 +126,8 @@ internal static partial class WpfBindingPathValidator
         CancellationToken cancellationToken, bool resourceDictionary, bool nativeRowTypes = false,
         ImmutableArray<WpfBindingMigrationFinding>.Builder? findings = null,
         WpfBindingMigrationEdits? migrationEdits = null,
-        MissingBindingMemberReporter? recordMissingBindingMember = null, WpfNativeBindingCompilation? preparation = null)
+        MissingBindingMemberReporter? recordMissingBindingMember = null, WpfNativeBindingCompilation? preparation = null,
+        BindingObserver? observe = null)
     {
         var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
         var context = new BindingContext(document, compilation, XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(compilation),
@@ -227,8 +230,13 @@ internal static partial class WpfBindingPathValidator
                 var line = path?.Line ?? pathElement?.Line ?? node.Line;
                 var column = path?.Column ?? pathElement?.Column ?? node.Column;
                 if (findings is not null)
+                {
                     AddMigrationFinding(findings, bindingPath, mode, current, line, column, supportsPathCheck,
                         plan: null, ownDesignHint is not null);
+                    if (path is not null)
+                        observe?.Invoke(path, supportsPathCheck && ownDesignHint is null ? current.DataType : null,
+                            findings[findings.Count - 1]);
+                }
                 else if (supportsPathCheck)
                     ValidatePath(bindingPath, mode, current, line, column, authoredAssignment: path);
                 else if (pageNames is not null && explicitSource && !string.IsNullOrWhiteSpace(node.DataType) &&
@@ -258,7 +266,7 @@ internal static partial class WpfBindingPathValidator
                     ValidateMarkup(assignment, assignmentContext, node, directTarget, pageNames, itemsSourceType);
                 else
                     InspectMarkup(node, type, assignment, assignmentContext, findings, migrationEdits,
-                        EffectiveDesignHint(assignmentContext, ReferenceEquals(assignmentContext, scope.InheritedContext)));
+                        EffectiveDesignHint(assignmentContext, ReferenceEquals(assignmentContext, scope.InheritedContext)), observe);
             }
             foreach (var property in node.PropertyElements)
             {
@@ -479,7 +487,7 @@ internal static partial class WpfBindingPathValidator
 
     private static void InspectMarkup(XamlObjectNode node, INamedTypeSymbol? type, XamlPropertyAssignment assignment,
         BindingContext context, ImmutableArray<WpfBindingMigrationFinding>.Builder findings,
-        WpfBindingMigrationEdits? migrationEdits, DesignTypeHint? designHint)
+        WpfBindingMigrationEdits? migrationEdits, DesignTypeHint? designHint, BindingObserver? observe)
     {
         if (!WpfMarkupExtensionSemantics.IsMarkupAttribute(assignment.Value) ||
             !MarkupParser.TryParseMarkupExtension(assignment.Value, out var markup) ||
@@ -534,7 +542,11 @@ internal static partial class WpfBindingPathValidator
             normalizedPath, replacementMode, updateTrigger, designHint?.DataContext, designHint?.TypeToken) : null;
         AddMigrationFinding(findings, path, effectiveMode, context, assignment.Line, assignment.Column, supportsPathCheck,
             plan, designHint is not null, requireStableEndpoint: declaredMode == "Default" && effectiveMode == "TwoWay");
+        observe?.Invoke(assignment, supportsPathCheck && designHint is null ? context.DataType : null, findings[findings.Count - 1]);
     }
+
+    internal static IPropertySymbol? ResolveStableProperty(string path, ITypeSymbol? source) =>
+        CheckPath(path, "OneWay", source, requireStablePath: true).Endpoint;
 
     private static bool HasSupportedConversionSource(BindingContext context, string path, bool requireWritable)
     {

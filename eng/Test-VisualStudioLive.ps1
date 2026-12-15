@@ -296,13 +296,17 @@ $fixtureProject = Join-Path $fixture 'DesignerProbe.csproj'
 $projectText = [IO.File]::ReadAllText($fixtureProject).Replace('__TYPED_XAML_PACKAGE_VERSION__',$package.PackageVersion)
 [xml]$project = $projectText
 $project.Project.PropertyGroup.TargetFramework = $fixtureTarget
+# 2.0 defaults to compact mode, where tx is already in scope. The import/undo
+# scenario needs an unbound prefix while keeping the two shorthand switches on.
+$properties = $project.Project.PropertyGroup
 if ($IncludeCompact) {
-    $properties = $project.Project.PropertyGroup
     foreach ($name in 'TypedXamlImplicitProperties','TypedXamlImplicitExtensions') {
         $null = $properties.RemoveChild($properties.SelectSingleNode($name))
     }
+}
+if ($IncludeMemberCompletion) {
     $null = $properties.AppendChild($project.CreateElement('TypedXamlCompact'))
-    $properties.TypedXamlCompact = 'true'
+    $properties.TypedXamlCompact = if ($IncludeCompact) { 'true' } else { 'false' }
 }
 $project.Save($fixtureProject)
 $xaml = Join-Path $fixture 'Live.xaml'

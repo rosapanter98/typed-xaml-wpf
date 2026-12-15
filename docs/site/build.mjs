@@ -61,8 +61,131 @@ const guides = [
     description: 'Compare Typed XAML for WPF, CompiledBindings, and QuickConverter.' },
 ]
 
+// Lightweight zero-dependency highlighter for XAML/XML, C#, PowerShell, and JSON.
+function escapeHtml(text) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+function highlightXml(code) {
+  const token = /<!--[\s\S]*?-->|<\/?[\w:.-]+|\s+[\w:.-]+(?==)|="[^"]*"|='[^']*'|\/?>/g
+  let out = ''
+  let last = 0
+  for (const m of code.matchAll(token)) {
+    if (m.index > last) out += escapeHtml(code.slice(last, m.index))
+    const raw = m[0]
+    if (raw.startsWith('<!--')) {
+      out += `<span class="hl-comment">${escapeHtml(raw)}</span>`
+    } else if (raw.startsWith('<') || raw === '>' || raw === '/>') {
+      out += `<span class="hl-tag">${escapeHtml(raw)}</span>`
+    } else if (raw.startsWith('=')) {
+      const val = raw.slice(1)
+      const isMarkup = /^["']\s*\{/.test(val)
+      out += `=<span class="${isMarkup ? 'hl-type' : 'hl-value'}">${escapeHtml(val)}</span>`
+    } else {
+      const lead = raw.match(/^\s+/)[0]
+      const name = raw.slice(lead.length)
+      out += `${lead}<span class="hl-attr">${escapeHtml(name)}</span>`
+    }
+    last = m.index + raw.length
+  }
+  if (last < code.length) out += escapeHtml(code.slice(last))
+  return out
+}
+
+const csKeywords = new Set([
+  'abstract', 'as', 'async', 'await', 'base', 'bool', 'break', 'byte', 'case', 'catch',
+  'char', 'class', 'const', 'continue', 'decimal', 'default', 'delegate', 'do', 'double',
+  'else', 'enum', 'event', 'explicit', 'extern', 'false', 'finally', 'float', 'for',
+  'foreach', 'get', 'if', 'implicit', 'in', 'init', 'int', 'interface', 'internal', 'is',
+  'lock', 'long', 'nameof', 'namespace', 'new', 'not', 'null', 'object', 'operator', 'or',
+  'out', 'override', 'params', 'partial', 'private', 'protected', 'public', 'readonly',
+  'record', 'ref', 'required', 'return', 'sealed', 'set', 'short', 'sizeof', 'static',
+  'string', 'struct', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'uint', 'ulong',
+  'using', 'value', 'var', 'virtual', 'void', 'when', 'where', 'while', 'with', 'yield',
+])
+
+function highlightCSharp(code) {
+  const token = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|\$@"(?:""|[^"])*"|@"(?:""|[^"])*"|\$?"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b\d+(?:\.\d+)?[fFdDmMuUlL]*\b|\b[A-Za-z_]\w*\b/g
+  let out = ''
+  let last = 0
+  for (const m of code.matchAll(token)) {
+    if (m.index > last) out += escapeHtml(code.slice(last, m.index))
+    const raw = m[0]
+    if (raw.startsWith('//') || raw.startsWith('/*')) {
+      out += `<span class="hl-comment">${escapeHtml(raw)}</span>`
+    } else if (raw.startsWith('"') || raw.startsWith('$') || raw.startsWith('@') || raw.startsWith("'")) {
+      out += `<span class="hl-value">${escapeHtml(raw)}</span>`
+    } else if (/^\d/.test(raw)) {
+      out += `<span class="hl-number">${escapeHtml(raw)}</span>`
+    } else if (csKeywords.has(raw)) {
+      out += `<span class="hl-keyword">${escapeHtml(raw)}</span>`
+    } else if (/^[A-Z]/.test(raw)) {
+      out += `<span class="hl-type">${escapeHtml(raw)}</span>`
+    } else {
+      out += escapeHtml(raw)
+    }
+    last = m.index + raw.length
+  }
+  if (last < code.length) out += escapeHtml(code.slice(last))
+  return out
+}
+
+function highlightShell(code) {
+  const token = /#[^\n]*|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|\$[A-Za-z_]\w*|--?[A-Za-z][\w-]*|\b(?:dotnet|pwsh|git|Set-Location|Join-Path|Select-Object|ConvertFrom-Json|if|throw)\b/g
+  let out = ''
+  let last = 0
+  for (const m of code.matchAll(token)) {
+    if (m.index > last) out += escapeHtml(code.slice(last, m.index))
+    const raw = m[0]
+    if (raw.startsWith('#')) {
+      out += `<span class="hl-comment">${escapeHtml(raw)}</span>`
+    } else if (raw.startsWith('"') || raw.startsWith("'")) {
+      out += `<span class="hl-value">${escapeHtml(raw)}</span>`
+    } else if (raw.startsWith('$')) {
+      out += `<span class="hl-type">${escapeHtml(raw)}</span>`
+    } else if (raw.startsWith('-')) {
+      out += `<span class="hl-attr">${escapeHtml(raw)}</span>`
+    } else {
+      out += `<span class="hl-keyword">${escapeHtml(raw)}</span>`
+    }
+    last = m.index + raw.length
+  }
+  if (last < code.length) out += escapeHtml(code.slice(last))
+  return out
+}
+
+function highlightJson(code) {
+  const token = /"(?:\\.|[^"\\\n])*"(?=\s*:)|"(?:\\.|[^"\\\n])*"|\b(?:true|false|null)\b|-?\b\d+(?:\.\d+)?\b/g
+  let out = ''
+  let last = 0
+  for (const m of code.matchAll(token)) {
+    if (m.index > last) out += escapeHtml(code.slice(last, m.index))
+    const raw = m[0]
+    if (raw.startsWith('"')) {
+      const isKey = code.slice(m.index + raw.length).match(/^\s*:/)
+      out += `<span class="${isKey ? 'hl-attr' : 'hl-value'}">${escapeHtml(raw)}</span>`
+    } else if (/^-?\d/.test(raw)) {
+      out += `<span class="hl-number">${escapeHtml(raw)}</span>`
+    } else {
+      out += `<span class="hl-keyword">${escapeHtml(raw)}</span>`
+    }
+    last = m.index + raw.length
+  }
+  if (last < code.length) out += escapeHtml(code.slice(last))
+  return out
+}
+
+function highlightCode(code, lang) {
+  const key = (lang || '').trim().toLowerCase()
+  if (key === 'xml' || key === 'xaml' || key === 'html') return highlightXml(code)
+  if (key === 'csharp' || key === 'cs' || key === 'c#') return highlightCSharp(code)
+  if (key === 'powershell' || key === 'pwsh' || key === 'ps1' || key === 'sh' || key === 'bash') return highlightShell(code)
+  if (key === 'json') return highlightJson(code)
+  return escapeHtml(code)
+}
+
 // The checked-in guides use native details/summary for collapsible examples.
-const markdown = new MarkdownIt({ html: true })
+const markdown = new MarkdownIt({ html: true, highlight: highlightCode })
 const escape = markdown.utils.escapeHtml
 const rendered = [...guides, ...tutorials].map(guide => {
   let tokens = markdown.parse(readFileSync(join(source, guide.source), 'utf8'), {})

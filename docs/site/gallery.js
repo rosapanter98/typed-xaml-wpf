@@ -42,3 +42,26 @@ if ("commandForElement" in HTMLButtonElement.prototype) {
 for (const button of copyButtons) {
     button.hidden = false;
 }
+
+const themeToggle = document.getElementById("theme-toggle");
+if (themeToggle) {
+    const root = document.documentElement;
+    const isDark = () => {
+        if (root.dataset.theme === "dark") return true;
+        if (root.dataset.theme === "light") return false;
+        return window.matchMedia("(prefers-color-scheme: dark)").matches;
+    };
+    const syncLabel = () => {
+        const dark = isDark();
+        themeToggle.textContent = dark ? "Light" : "Dark";
+        themeToggle.setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
+    };
+    syncLabel();
+    themeToggle.hidden = false;
+    themeToggle.addEventListener("click", () => {
+        const next = isDark() ? "light" : "dark";
+        root.dataset.theme = next;
+        try { localStorage.setItem("tx-theme", next); } catch { }
+        syncLabel();
+    });
+}

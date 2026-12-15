@@ -1,9 +1,6 @@
-/* Desktop-first documentation layout with a slim top bar and grouped left sidebar. */
-.guide-header .top-nav {
-  border-block-end: 0;
-}
-
+/* Desktop-first documentation layout sharing gallery.css tokens and dark code blocks. */
 .guide-shell {
+  flex: 1;
   display: grid;
   grid-template-columns: 15.5rem minmax(0, 1fr);
   gap: 2.5rem;
@@ -13,14 +10,12 @@
 
 .sidebar {
   position: sticky;
-  inset-block-start: 1.5rem;
+  inset-block-start: 5rem;
   padding-inline-end: 1rem;
   border-inline-end: 1px solid var(--line);
 }
 
-.sidebar-group + .sidebar-group {
-  margin-block-start: 1.35rem;
-}
+.sidebar-group + .sidebar-group { margin-block-start: 1.35rem; }
 
 .sidebar-group h2 {
   margin: 0 0 .45rem;
@@ -32,11 +27,7 @@
   color: var(--muted);
 }
 
-.sidebar-group ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
+.sidebar-group ul { margin: 0; padding: 0; list-style: none; }
 
 .sidebar-group a {
   display: block;
@@ -50,14 +41,14 @@
 }
 
 .sidebar-group a:hover {
-  background: #e9eef4;
+  background: var(--surface-subtle);
   color: var(--teal);
 }
 
 .sidebar-group a[aria-current="page"] {
   border-inline-start-color: var(--teal);
-  background: #e3f3ef;
-  color: #0b4a44;
+  background: var(--teal-soft);
+  color: var(--teal-ink);
   font-weight: 650;
 }
 
@@ -77,6 +68,16 @@
   max-inline-size: 72ch;
 }
 
+.guide article p code,
+.guide article li code,
+.guide article td code {
+  padding: .12rem .35rem;
+  border-radius: .28rem;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  font-size: .86em;
+}
+
 .guide article h1 {
   margin-block-start: 0;
   font-size: 2.15rem;
@@ -87,18 +88,37 @@
 .guide article h2, .guide article h3 {
   margin-block-start: 1.9em;
   line-height: 1.25;
-  scroll-margin-block-start: 1rem;
+  scroll-margin-block-start: 4.5rem;
 }
 
-.guide article pre, .guide-table {
+.guide article pre {
+  margin-block: 1rem;
+  border: 1px solid var(--code-line);
+  border-radius: .5rem;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.guide article pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+}
+
+.guide article img { max-inline-size: 100%; height: auto; border-radius: .45rem; }
+
+.guide-table {
+  margin-block: 1rem;
   border: 1px solid var(--line);
   border-radius: .5rem;
-  background: white;
+  background: var(--surface);
+  overflow-x: auto;
 }
 
-.guide article pre { white-space: pre; overflow-x: auto; }
-.guide article img { max-inline-size: 100%; height: auto; }
-.guide-table { overflow-x: auto; }
 .guide-table table { inline-size: 100%; border-collapse: collapse; }
 .guide-table th, .guide-table td {
   padding: .65rem .95rem;
@@ -112,7 +132,7 @@
   font-weight: 600;
 }
 
-.guide-table th { background: #e9edf2; }
+.guide-table th { background: var(--surface-subtle); color: var(--ink); }
 .guide-table tr:last-child td { border-block-end: 0; }
 
 @media (max-width: 56rem) {

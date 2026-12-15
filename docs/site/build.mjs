@@ -164,20 +164,24 @@ function document(page) {
   <meta property="og:url" content="${site}${page.file}">
   <meta property="og:image" content="${site}social-preview.png">
   <meta name="twitter:card" content="summary_large_image">
+  <script>try{var t=localStorage.getItem('tx-theme');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t;}catch{}</script>
   <link rel="stylesheet" href="gallery.css">
   <link rel="stylesheet" href="guide.css">
+  <script src="gallery.js" defer></script>
 </head>
 <body class="guide">
   <a class="skip-link" href="#${escape(page.title.id)}">Skip to guide</a>
-  <header class="hero guide-header">
+  <header class="site-header">
     <div class="wrap">
       <nav class="top-nav" aria-label="Project">
         <a class="brand" href="index.html"><img src="favicon.png" width="24" height="24" alt="">TypedXaml.Wpf</a>
         <div class="top-links">
           <a href="index.html">Examples</a>
-          <a href="getting-started.html">Docs</a>
+          <a href="getting-started.html"${page.file !== 'syntax.html' ? ' aria-current="page"' : ''}>Docs</a>
+          <a href="syntax.html"${page.file === 'syntax.html' ? ' aria-current="page"' : ''}>Syntax</a>
           <a href="https://www.nuget.org/packages/TypedXaml.Wpf">NuGet</a>
           <a href="${repository}">GitHub</a>
+          <button type="button" class="theme-toggle" id="theme-toggle" hidden>Dark</button>
         </div>
       </nav>
     </div>
@@ -191,6 +195,17 @@ function document(page) {
 ${markdown.renderer.render(page.tokens, markdown.options, page)}      </article>
     </main>
   </div>
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <span>TypedXaml.Wpf · MIT License</span>
+      <div class="footer-links">
+        <a href="index.html">Examples</a>
+        <a href="getting-started.html">Docs</a>
+        <a href="https://www.nuget.org/packages/TypedXaml.Wpf">NuGet</a>
+        <a href="${repository}">GitHub</a>
+      </div>
+    </div>
+  </footer>
 </body>
 </html>
 `

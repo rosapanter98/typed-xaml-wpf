@@ -132,7 +132,7 @@ function Build-Success([string]$Name,[string[]]$Pages,[bool]$Restore = $false,[b
     if ($LASTEXITCODE -ne 0 -or ([IO.File]::ReadAllText($smokeLog)).Trim() -cne 'Native package smoke: 12 checks passed.') { throw "Unexpected smoke result; see $smokeLog." }
     $phase.SmokeChecks = 12
     $message = if ($Reuse) { "WXSG native preparation is unchanged; reused $($Pages.Count) prepared pages." } else { "WXSG native preparation completed for $($Pages.Count) pages." }
-    if (-not ([IO.File]::ReadAllText($build.Log)).Contains($message)) { throw 'Unexpected native preparation reuse result.' }
+    if (-not ([IO.File]::ReadAllText($build.Log)).Contains($message)) { throw "$Name expected $message See $($build.Log)." }
     return $phase
 }
 function Publication-Deltas($Before,$After) {
@@ -267,12 +267,29 @@ try {
     (Get-Item -LiteralPath $model).LastWriteTimeUtc = (Get-Item -LiteralPath $model).LastWriteTimeUtc.AddSeconds(2)
     $afterModel = @(Snapshot-Files @($model) $source)[0]
     if ($beforeModel.SHA256 -cne $afterModel.SHA256 -or $beforeModel.Length -ne $afterModel.Length -or $afterModel.UtcTicks -ne $beforeModel.UtcTicks + 20000000L) { throw 'Metadata probe must change only the source timestamp by two seconds.' }
-    $touch = Build-Success '05-source-metadata-touch' $expectedPages
-    if ($touch.Publication.ManifestPath -ceq $retry.Publication.ManifestPath -or $touch.Publication.InputSignature -ceq $retry.Publication.InputSignature) { throw 'Source metadata change did not create a new current record and input signature.' }
-    Assert-Same $retry.Publication.Dependencies $touch.Publication.Dependencies 'Metadata-only input change rewrote immutable dependency paths, bytes or timestamps.'
+    $touch = Build-Success '05-source-metadata-touch' $expectedPages -Reuse $true
+    Assert-Same $reuse.Publication $touch.Publication 'A timestamp-only source save changed the publication.'
     $touch | Add-Member NoteProperty MetadataOnlyTouch ([pscustomobject]@{ Before = $beforeModel; After = $afterModel })
-    $touchReuse = Build-Success '06-metadata-reuse' $expectedPages -Reuse $true
-    Assert-Same $touch.Publication $touchReuse.Publication 'Metadata-only publication was not reusable.'
+
+    # A same-length source edit must invalidate preparation even if the timestamp is restored.
+    # Change whitespace between C# tokens so generated bindings should stay byte-identical.
+    $bytes = [IO.File]::ReadAllBytes($model)
+    $space = [Array]::IndexOf($bytes, [byte]32)
+    if ($space -lt 0) { throw 'Expected a space in the C# fixture.' }
+    $bytes[$space] = 9
+    [IO.File]::WriteAllBytes($model, $bytes)
+    [IO.File]::SetLastWriteTimeUtc($model, [DateTime]::new($afterModel.UtcTicks, [DateTimeKind]::Utc))
+    $edited = @(Snapshot-Files @($model) $source)[0]
+    if ($edited.SHA256 -ceq $afterModel.SHA256 -or $edited.Length -ne $afterModel.Length -or $edited.UtcTicks -ne $afterModel.UtcTicks) {
+        throw 'Content probe must change source bytes while preserving length and timestamp.'
+    }
+    $edit = Build-Success '06-same-metadata-edit' $expectedPages
+    if ($edit.Publication.ManifestPath -ceq $touch.Publication.ManifestPath -or $edit.Publication.InputSignature -ceq $touch.Publication.InputSignature) {
+        throw 'Changed source bytes did not create a new publication and input signature.'
+    }
+    Assert-Same $touch.Publication.Dependencies $edit.Publication.Dependencies 'A whitespace edit rewrote immutable dependencies.'
+    $editReuse = Build-Success '07-edit-reuse' $expectedPages -Reuse $true
+    Assert-Same $edit.Publication $editReuse.Publication 'The publication after a source edit was not reusable.'
     $result.Passed = $true
 } catch { $result.Failure = $_.Exception.Message; throw }
 finally {
@@ -283,4 +300,4 @@ finally {
     foreach ($name in $environmentNames) { [Environment]::SetEnvironmentVariable($name,$previous[$name],'Process') }
 }
 if (-not $result.Passed) { throw $result.Failure }
-Write-Host 'Native atomic publication: 6 phases passed.'
+Write-Host "Native atomic publication passed ($($result.Phases.Count) recorded phases)."

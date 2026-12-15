@@ -143,11 +143,11 @@ internal static partial class Program
     private static bool MatchesExpectedObservation(DesignerEvent data)
     {
         const string title = "Title from d:DataContext";
-        var designModel = data.ModelType == "TypedXaml.DesignerSmoke.EditorModel" && data.ModelTitle == title;
+        var designModel = data.ModelType == "TypedXaml.DesignerSmoke.DesignerSampleModel" && data.ModelTitle == title;
         return data.Case switch
         {
             "Stock" => designModel && data.Text == title,
-            "WithData" => data.ModelType == "TypedXaml.DesignerSmoke.EditorModel" &&
+            "WithData" => data.ModelType == "TypedXaml.DesignerSmoke.DesignerSampleModel" &&
                 data.ModelTitle == "Updated by the design model" && data.Text == data.ModelTitle &&
                 data.BindingMode == "OneWay" && data.ValidationAccesses == 0,
             "WithoutData" => data.Text == "" && data.ModelType is null && data.ModelTitle is null,

@@ -50,15 +50,23 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
             if (scope is not { } page) return null;
             var hits = XamlBindingNavigation.PropertyReferences(page.Input, page.Compilation, page.Options,
-                    XamlBindingQuickFixProvider.UsesImplicitExtensions(project), token)
+                    project, token)
                 .Where(hit => hit.Span.Contains(position)).Take(2).ToArray();
-            if (hits.Length != 1) return null;
-            var property = hits[0].Property;
-            var content = property.ToDisplayString(Signature);
-            var summary = Summary(property.GetDocumentationCommentXml(cancellationToken: token));
-            if (summary.Length > 0) content += Environment.NewLine + summary;
-            if (common is { } previous && (previous.Span != hits[0].Span || previous.Content != content)) return null;
-            common = (hits[0].Span, content);
+            (TextSpan Span, string Content) current;
+            if (hits.Length == 1)
+            {
+                var property = hits[0].Property;
+                var content = property.ToDisplayString(Signature);
+                var summary = Summary(property.GetDocumentationCommentXml(cancellationToken: token));
+                if (summary.Length > 0) content += Environment.NewLine + summary;
+                current = (hits[0].Span, content);
+            }
+            else if (hits.Length == 0 && XamlTemplateEditor.Hover(project, page.Input, page.Compilation,
+                page.Options, position, token) is { } template)
+                current = template;
+            else return null;
+            if (common is { } previous && previous != current) return null;
+            common = current;
         }
         return common;
     }

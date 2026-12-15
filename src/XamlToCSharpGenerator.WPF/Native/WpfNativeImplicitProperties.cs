@@ -36,7 +36,8 @@ internal sealed class WpfNativeImplicitProperties
             }
             if (canonical is null || !AppliesTo(attribute.Parent!, name, context)) continue;
             var info = (IXmlLineInfo)attribute;
-            resolved[(info.LineNumber, info.LinePosition)] = XName.Get(canonical, WpfXmlNamespaces.TypedXaml);
+            resolved[(info.LineNumber, info.LinePosition)] = XName.Get(canonical,
+                name is "Row" or "Column" ? string.Empty : WpfXmlNamespaces.TypedXaml);
             if (name == "For") HasLabelTarget = true;
         }
     }
@@ -57,7 +58,8 @@ internal sealed class WpfNativeImplicitProperties
         var owner = WpfImplicitPropertyAliases.GetOwner(name);
         if (owner is null || element.Name.LocalName.Contains(".")) return false;
         var target = element;
-        if (name == "Cell")
+        var placement = WpfImplicitPropertyAliases.IsGridPlacement(name);
+        if (placement)
         {
             var parent = element.Parent;
             if (parent?.Name.LocalName == "Grid.Children" &&
@@ -65,7 +67,9 @@ internal sealed class WpfNativeImplicitProperties
             if (parent is null) return false;
             target = parent;
         }
-        if (target.Name.LocalName != owner) return false;
+        if (!WpfImplicitPropertyAliases.MatchesOwner(owner, target.Name.LocalName)) return false;
+        if (name == "Virtualize" && target.Name.LocalName is not ("ListBox" or "ListView" or "DataGrid")) return false;
+        if (owner == "Items") owner = target.Name.LocalName;
         var stock = ResolveType(target);
         if (stock is null) return false;
         if (owner == "DataGrid")
@@ -76,11 +80,11 @@ internal sealed class WpfNativeImplicitProperties
                      owner, context.Compilation, out var expected) ||
                  !SymbolEqualityComparer.Default.Equals(expected, stock)) return false;
 
-        // Grid.Cell belongs to its parent, but the child may have a real Cell property.
+        // Grid placement belongs to the parent, but the child may own the name.
         // The root's code-behind class may also introduce its own members.
         var receiver = element.Parent is null && context.Document.ClassFullName is { } rootClass
             ? context.Compilation.GetTypeByMetadataName(rootClass) ?? stock
-            : name == "Cell" ? ResolveType(element) : stock;
+            : placement ? ResolveType(element) : stock;
         return receiver is not null && TypeMemberFinder.FindProperty(receiver, name) is null &&
             TypeMemberFinder.FindEvent(receiver, name) is null;
 

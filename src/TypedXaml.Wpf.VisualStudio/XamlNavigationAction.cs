@@ -16,6 +16,7 @@ using Microsoft.VisualStudio.LanguageServices;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
+using Microsoft.VisualStudio.Text.Operations;
 using Microsoft.VisualStudio.TextManager.Interop;
 using TextSpan = Microsoft.CodeAnalysis.Text.TextSpan;
 
@@ -24,8 +25,9 @@ namespace TypedXaml.Wpf.VisualStudio;
 internal sealed class XamlNavigationAction : ISuggestedAction
 {
     private sealed class Request(VisualStudioWorkspace workspace, IServiceProvider services,
-        IVsEditorAdaptersFactoryService adapters, ITextSnapshot snapshot)
+        IVsEditorAdaptersFactoryService adapters, ITextSnapshot snapshot, ITextBufferUndoManagerProvider? undoManagers)
     {
+        internal ITextBufferUndoManagerProvider? UndoManagers { get; } = undoManagers;
         internal Solution Solution { get; } = workspace.CurrentSolution;
         internal IServiceProvider Services { get; } = services;
         internal IVsEditorAdaptersFactoryService Adapters { get; } = adapters;
@@ -60,10 +62,10 @@ internal sealed class XamlNavigationAction : ISuggestedAction
 
     internal static async Task<XamlNavigationAction?> CreateAsync(VisualStudioWorkspace workspace,
         IServiceProvider services, IVsEditorAdaptersFactoryService adapters, string path, SnapshotSpan selection,
-        CancellationToken token)
+        CancellationToken token, ITextBufferUndoManagerProvider? undoManagers = null)
     {
         await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
-        var request = new Request(workspace, services, adapters, selection.Snapshot);
+        var request = new Request(workspace, services, adapters, selection.Snapshot, undoManagers);
         var span = new TextSpan(selection.Start.Position, selection.Length);
         var extension = Path.GetExtension(path);
         if (string.Equals(extension, ".cs", StringComparison.OrdinalIgnoreCase))
@@ -87,12 +89,13 @@ internal sealed class XamlNavigationAction : ISuggestedAction
 
     // Avoid a second compiler query for ordinary element, attribute and literal positions.
     // A numeric XML entity can also encode a brace. Trigger conditions allow bare expressions.
-    private static bool MayContainBinding(SnapshotSpan selection)
+    internal static bool MayContainBinding(SnapshotSpan selection)
     {
         var snapshot = selection.Snapshot;
         for (var i = selection.Start.Position - 1; i >= 0 && snapshot[i] != '<'; i--)
-            if (snapshot[i] is '{' or '&' || snapshot[i] == 'W' && i + 4 <= snapshot.Length &&
-                snapshot.GetText(i, 4) == "When") return true;
+            if (snapshot[i] is '{' or '&' ||
+                snapshot[i] is 'W' or 'B' && i + 4 <= snapshot.Length && snapshot.GetText(i, 4) is "When" or "Bind")
+                return true;
         return false;
     }
 
@@ -117,21 +120,25 @@ internal sealed class XamlNavigationAction : ISuggestedAction
     }
 
     private Task<ImmutableArray<XamlBindingNavigation.Target>> SearchAsync(CancellationToken token) =>
-        QueryAsync(open => XamlBindingNavigation.FindReferences(searches, open, token),
+        QueryAsync((consumers, open) => Task.FromResult(XamlBindingNavigation.FindReferences(consumers, open, token)),
             ImmutableArray<XamlBindingNavigation.Target>.Empty, token);
 
-    private async Task<T> QueryAsync<T>(Func<IReadOnlyDictionary<string, SourceText?>, T> query,
+    private async Task<T> QueryAsync<T>(Func<ImmutableArray<XamlBindingNavigation.Search>,
+        IReadOnlyDictionary<string, SourceText?>, Task<T>> query,
         T unavailable, CancellationToken token)
     {
         try
         {
+            var consumers = await Task.Run(() => XamlBindingNavigation.FindConsumersAsync(searches, token), token)
+                .ConfigureAwait(false);
+            if (consumers.IsDefaultOrEmpty) return unavailable;
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
             if (!request.IsCurrent) return unavailable;
             // The C# project's AdditionalFile can still contain the saved text of an open XAML editor.
             // Never fall back to the saved copy of an open document whose buffer isn't available.
             var documents = new RunningDocumentTable(request.Services);
             var snapshots = new Dictionary<string, ITextSnapshot?>(StringComparer.OrdinalIgnoreCase);
-            foreach (var path in searches.SelectMany(search => XamlBindingNavigation.Pages(search.Project))
+            foreach (var path in consumers.SelectMany(search => XamlBindingNavigation.Pages(search.Project))
                 .Select(file => Path.GetFullPath(file.Path)).Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 token.ThrowIfCancellationRequested();
@@ -141,7 +148,7 @@ internal sealed class XamlNavigationAction : ISuggestedAction
                 snapshots[path] = data is IVsTextBuffer buffer ? request.Adapters.GetDataBuffer(buffer)?.CurrentSnapshot : null;
             }
 
-            var results = await Task.Run(() => query(
+            var results = await Task.Run(() => query(consumers,
                 snapshots.ToDictionary(pair => pair.Key, pair => pair.Value is { } snapshot ?
                     SourceText.From(snapshot.GetText()) : null, StringComparer.OrdinalIgnoreCase)), token)
                 .ConfigureAwait(false);
@@ -160,18 +167,71 @@ internal sealed class XamlNavigationAction : ISuggestedAction
     public void Invoke(CancellationToken cancellationToken) =>
         ThreadHelper.JoinableTaskFactory.Run(() => NavigateAsync(cancellationToken));
 
-    private async Task NavigateAsync(CancellationToken token)
+    internal async Task<bool> ShowReferencesAsync(CancellationToken token)
+    {
+        if (target is not { } declaration || !declaration.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var properties = await Task.Run(() => XamlBindingNavigation.FindPropertiesAsync(request.Solution,
+            declaration.Path, () => declaration.Text, declaration.Span, token), token).ConfigureAwait(false);
+        if (properties.IsDefaultOrEmpty) return false;
+        using var action = new XamlNavigationAction(request, DisplayText, null, properties);
+        var hits = await action.SearchAsync(token).ConfigureAwait(false);
+        if (hits.IsDefaultOrEmpty) return false;
+
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+        if (!request.IsCurrent || request.Services.GetService(typeof(SVsOutputWindow)) is not IVsOutputWindow output)
+            return false;
+        var id = new Guid("d4321124-5297-4b2b-924f-8359382d6242");
+        if (output.CreatePane(ref id, "Typed XAML references", 1, 1) < 0 ||
+            output.GetPane(ref id, out var pane) < 0 || pane is null) return false;
+        pane.Clear();
+        foreach (var hit in hits)
+        {
+            var line = hit.Text.Lines.GetLineFromPosition(hit.Span.Start);
+            pane.OutputStringThreadSafe($"{hit.Path}({line.LineNumber + 1},{hit.Span.Start - line.Start + 1}): {line.ToString().Trim()}\r\n");
+        }
+        pane.Activate();
+        var window = new Guid(EnvDTE.Constants.vsWindowKindOutput);
+        if (request.Services.GetService(typeof(SVsUIShell)) is IVsUIShell shell &&
+            shell.FindToolWindow((uint)__VSFINDTOOLWIN.FTW_fForceCreate, ref window, out var frame) >= 0)
+            frame.ShowNoActivate();
+        return true;
+    }
+
+    internal Task<XamlRenamePlan> PreviewRenameAsync(string name, CancellationToken token) =>
+        QueryAsync((consumers, open) => XamlRenamePlan.CreateAsync(searches, consumers, open, name, token),
+            new XamlRenamePlan("Load the owning projects and reopen the Quick Action."), token);
+
+    internal void ApplyRename(XamlRenamePlan plan, CancellationToken token)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (!request.IsCurrent || request.UndoManagers is not { } undoManagers)
+            throw new InvalidOperationException("The solution changed. Reopen the preview.");
+        XamlRenameApply.Apply(plan, request.Services, request.Adapters, undoManagers, token);
+    }
+
+    internal async Task NavigateAsync(CancellationToken token)
     {
         try
         {
             if (rename)
             {
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
-                if (request.IsCurrent)
-                    new XamlRenameDialog(searches[0].Property.Name, (name, cancellation) =>
-                        QueryAsync(open => XamlRenamePreview.Create(searches, open, name, cancellation),
-                            "The project or editor changed or could not be read. Reopen the Quick Action.", cancellation))
-                        .ShowModal();
+                if (!request.IsCurrent || request.UndoManagers is null) return;
+                var dialog = new XamlRenameDialog(searches[0].Property.Name, PreviewRenameAsync);
+                if (dialog.ShowModal() == true && dialog.SelectedPlan is { CanApply: true } plan)
+                {
+                    try
+                    {
+                        ApplyRename(plan, token);
+                    }
+                    catch (Exception error) when (XamlEditorDiagnostics.IsRecoverable(error))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        VsShellUtilities.ShowMessageBox(request.Services, error.Message, "Typed XAML rename",
+                            OLEMSGICON.OLEMSGICON_WARNING, OLEMSGBUTTON.OLEMSGBUTTON_OK, OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_FIRST);
+                    }
+                }
                 return;
             }
             var hit = target ?? (await SearchAsync(token).ConfigureAwait(false)).FirstOrDefault();

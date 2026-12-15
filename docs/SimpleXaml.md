@@ -71,7 +71,7 @@ to see the data type and a call to the parent model from an item template.
 - Write `Text="{}{Bind Title}"` for literal text. Nested arguments do not
   enable another level of shorthand.
 - Use the prefixed forms if you need stock Visual Studio schema support.
-  Member completion in the 1.5 extension is separate from Designer preview.
+  The editor can suggest members independently of Designer preview.
 
 ## Check the same binding at build time
 
@@ -558,6 +558,18 @@ enters the field. Each option works independently.
 data context. Reference a `DataTemplate` with `StaticResource` or
 `DynamicResource`. The existing list, selection and item template stay in place.
 
+**New in 1.8.** For a single message, replace `tx:Items.EmptyTemplate`
+with `tx:Items.EmptyText`. Supply literal text or a string resource
+(`StaticResource` or `DynamicResource`). Choose one empty state per control.
+
+~~~xml
+<ListBox ItemsSource="{tx:Bind Results}" MinHeight="80"
+         tx:Items.EmptyText="No equipment found" />
+~~~
+
+With `TypedXamlImplicitProperties`, write `EmptyText="No equipment found"`
+on `ItemsControl`, `ListBox`, `ListView`, `TreeView` or `DataGrid`.
+
 The hint and empty state are display-only WPF adorners. Use a class-backed
 view with an `AdornerLayer` (the default Window template provides one).
 In a custom host, wrap the content in an `AdornerDecorator`. Allow space
@@ -988,6 +1000,51 @@ Use a style for shared property values on an existing control. Use a
 code-behind. This row only displays a model, so the template needs no C# class.
 [See the runnable Checkout comparison](../samples/EquipmentCheckout/README.md#reuse-the-checkout-row).
 
+### Write a compact DataGrid
+
+**New in 1.8.** Enable the [compact preset](NativeDevelopment.md#compact-project-preset)
+to use a project model name and omit WPF namespace declarations. This
+[Checkout view](../samples/EquipmentCheckout/Verification/CompactInventoryProbe.xaml)
+uses typed, read-only columns.
+
+~~~xml
+<UserControl x:Class="EquipmentCheckout.Verification.CompactInventoryProbe"
+             DataType="InventoryModel">
+    <DataGrid ItemsSource="{Bind Rows}" Virtualize="True">
+        <Column Header="Equipment" Bind="Label" Width="2*" />
+        <Column Header="Borrower" Bind="Borrower.Name" Width="2*" />
+        <Column Bind="Returned" Width="*" />
+    </DataGrid>
+</UserControl>
+~~~
+
+The compiler checks each path against the row type, emits a native text or
+checkbox column and sets its sort path. A missing header defaults to the
+last member name. Set `Width`, `MinWidth` or `MaxWidth` on individual columns.
+Omit `AutoGenerateColumns` or set it to `False`. To include editable columns or
+custom templates, put all columns inside `DataGrid.Columns`. Use a native
+column for editing and `tx:Column` for a compact read-only column without
+enabling shorthand. A plain record uses `OneTime`. On a notifying row,
+use notifying receivers throughout a nested path.
+
+### Virtualize grouped lists
+
+**New in 1.8.** Use `tx:Items.Virtualize="True"` on a standard WPF
+`ListBox`, `ListView` or `DataGrid`, or `Virtualize="True"` with implicit properties.
+This enables WPF container recycling, logical scrolling and virtualization
+when grouping. The grid also virtualizes rows and columns. The compiler
+emits native properties without adding event handlers or runtime code.
+
+~~~xml
+<ListView ItemsSource="{tx:Bind Equipment}" tx:Items.Virtualize="True" />
+~~~
+
+Give the control a bounded viewport. An outer scroll viewer or an
+unconstrained stack can make every row visible to layout. Keep explicit
+virtualization settings and custom items panels on the native WPF path.
+Setting the shortcut to `False` leaves WPF defaults in place. This optimizes
+UI containers. The full collection still lives in memory.
+
 ### Infer a row type from ItemsSource
 
 In 1.0, a class-backed view can select just the columns it
@@ -1407,8 +1464,26 @@ WPF still honors an independent `IsEnabled` rule. The command reads arguments
 at execution and prevents a second invocation on that control until an async
 call finishes.
 
-Use the same form on controls inheriting `ButtonBase.Command`, on `MenuItem`
-and on `Hyperlink`. In an inline item template, Native can infer the source
+**New in 1.8.** Add `tx:Button.ShowBusy="True"` on a WPF `Button` to
+show an indeterminate progress bar along its bottom edge during an async call.
+The button keeps its content, template and command. With
+`TypedXamlImplicitProperties`, write `ShowBusy="True"`.
+
+~~~xml
+<Button Content="Save" Command="{tx:Call SaveAsync(), When='CanSave'}"
+        tx:Button.ShowBusy="True" />
+<Button Content="Refresh" Command="{Binding RefreshCommand}"
+        tx:Button.ShowBusy="True" />
+~~~
+
+Use a `tx:Call` command or a command with a public Boolean `IsRunning`
+property that raises `PropertyChanged`, such as MVVM Toolkit's
+`AsyncRelayCommand`. A `Click` handler alone has no command state to observe.
+The indicator uses the window's adorner layer. In a custom host, add an
+`AdornerDecorator` around the view.
+
+`{tx:Call ...}` also works on controls inheriting `ButtonBase.Command`, on
+`MenuItem` and on `Hyperlink`. In an inline item template, Native can infer the source
 type from [the collection](#infer-a-row-type-from-itemssource).
 
 ~~~xml
@@ -1766,10 +1841,26 @@ including setters with object values, can follow the attribute setters.
 </tx:Style>
 ~~~
 
-**Designer preview** depends on the source XAML. The compiler expands these
-elements at build time. Visual Studio 2026 can complete their names and
-properties, but its Designer can show a blank view. Use ordinary WPF
-`Style`, `Setter`, `Trigger` and `ControlTemplate` markup if you rely on the preview.
+**Designer preview in the 1.8 VSIX.** Put the caret on the
+opening line of a compact style or template, press `Ctrl+.` and choose
+**Preview compact styles and templates in Designer**. The action opens a
+generated WPF snapshot. If the view also uses compact Grid layout, the snapshot
+contains ordinary WPF row and column definitions and child placements. The
+raw Designer does not apply the layout shorthand. A Grid alone does not
+activate this style and template action.
+
+For a resource dictionary the action creates sample controls for supported targets. Compare checked and disabled buttons,
+selected list and combo box items, or a read-only text box side by side
+with their default states.
+
+The snapshot lives under the project's intermediate output directory.
+It is excluded from the app. Edit the original and invoke the action
+again to refresh a clean, reloadable preview in place. The action leaves
+unsaved changes and edits on disk alone. Move a modified snapshot out
+of the way before retrying. The command requires a single owner and
+matching framework results. It skips pages that need generated
+C# for the preview. The original Designer surface can still appear blank.
+For the exact build output, [expand the saved page](Migration.md#inspect-the-wpf-behind-a-view).
 
 With [`TypedXamlImplicitProperties` enabled](NativeDevelopment.md#control-properties-without-the-tx-prefix),
 the same dictionary can omit the prefix on `Style`, `When`, `Template` and `Set`.
@@ -1893,6 +1984,29 @@ Native expands these forms to ordinary WPF bindings with `RelativeSource
 Self` or `RelativeSource TemplatedParent`. Use the second form inside a
 control template. The shorthand accepts regular binding options such as
 `Mode`, converters, and fallback values. Each form supplies its own source.
+
+### Keep a context menu bound to its current row
+
+**New in 1.8.** In a row template, bind menu items to the row under
+the pointer. A WPF popup has its own visual tree. The following menu tracks
+both changes to its placement target and replacement of that target's data
+context when WPF recycles a row.
+
+~~~xml
+<Border>
+    <Border.ContextMenu>
+        <ContextMenu tx:ContextMenu.InheritDataContext="True">
+            <MenuItem Header="Return" Command="{Binding ReturnCommand}" />
+        </ContextMenu>
+    </Border.ContextMenu>
+    <TextBlock Text="{Binding Equipment}" />
+</Border>
+~~~
+
+This expands to a one-way WPF binding on `DataContext` using
+`RelativeSource Self` and `PlacementTarget.DataContext`. Leave off the option
+if you set `DataContext` yourself. With `TypedXamlImplicitProperties`,
+write `InheritDataContext="True"`.
 
 ### Bind a child to its owning UserControl
 

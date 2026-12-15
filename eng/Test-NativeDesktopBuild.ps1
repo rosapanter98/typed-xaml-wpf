@@ -251,6 +251,27 @@ function Test-DesktopToolkitPeer([string[]]$BuildOptions, [string]$CompilerVersi
         (Get-FileHash -LiteralPath $toolkitArchive).Hash -cne $toolkitHash) {
         throw 'The signed Toolkit BAML app failed its runtime check or the restored Toolkit archive changed.'
     }
+    # The model member exists only after the peer generator runs. Change just
+    # that generator input first, leaving both authored XAML uses untouched.
+    $model = Join-Path $application 'Program.cs'
+    $view = Join-Path $application 'MainWindow.xaml'
+    $updated = [IO.File]::ReadAllText($model).Replace('private string name =', 'private string displayName =')
+    [IO.File]::WriteAllText($model, ($updated -creplace '\bName\b', 'DisplayName'))
+    $staleLog = Join-Path $run 'toolkit-stale.log'
+    $PSNativeCommandUseErrorActionPreference = $false
+    & $MSBuildPath @options *> $staleLog
+    if ($LASTEXITCODE -eq 0 -or
+        !(Select-String -LiteralPath $staleLog -Pattern 'MainWindow\.xaml\(.+error TX0215:' -Quiet) -or
+        !(Select-String -LiteralPath $staleLog -Pattern 'MainWindow\.xaml\(.+error TX0201:' -Quiet)) {
+        throw "Expected errors for both the stale typed path and expression. See $staleLog."
+    }
+    [IO.File]::WriteAllText($view, ([IO.File]::ReadAllText($view) -creplace '\bName\b', 'DisplayName'))
+    Invoke-Checked 'toolkit-repair' $MSBuildPath $options
+    Invoke-Checked 'toolkit-repair-runtime' dotnet @($output.Assembly)
+    if ((Get-Content -LiteralPath (Join-Path $run 'toolkit-repair-runtime.log') -Raw).Trim() -cne $runtime) {
+        throw 'The incremental Toolkit repair did not restore the generated property and command.'
+    }
+
     [pscustomobject]@{
         Passed = $true
         PackageVersion = $toolkitVersion

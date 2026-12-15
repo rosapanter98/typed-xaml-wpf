@@ -7,9 +7,17 @@ internal static class WpfImplicitPropertyAliases
 {
     private static readonly Dictionary<string, string> Aliases = new()
     {
+        ["Virtualize"] = "Items.Virtualize",
+        ["EmptyText"] = "Items.EmptyText",
+        ["ShowBusy"] = "Button.ShowBusy",
+        ["InheritDataContext"] = "ContextMenu.InheritDataContext",
         ["Spacing"] = "StackPanel.Spacing",
         ["RowSpacing"] = "Grid.RowSpacing",
         ["ColumnSpacing"] = "Grid.ColumnSpacing",
+        ["Rows"] = "Grid.Rows",
+        ["Columns"] = "Grid.Columns",
+        ["Row"] = "Grid.Row",
+        ["Column"] = "Grid.Column",
         ["Cell"] = "Grid.Cell",
         ["For"] = "Label.For",
         ["Placeholder"] = "TextBox.Placeholder",
@@ -30,6 +38,12 @@ internal static class WpfImplicitPropertyAliases
     internal static bool IsStyleSetter(string name) =>
         name is not ("TargetType" or "BasedOn" or "Resources" or "Setters" or "Triggers" or "IsSealed" or "Dispatcher") &&
         name.IndexOf('.') < 0;
+
+    internal static bool IsGridPlacement(string name) => name is "Cell" or "Row" or "Column";
+
+    internal static bool MatchesOwner(string owner, string? element) => owner == "Items"
+        ? element is "ItemsControl" or "ListBox" or "ListView" or "DataGrid" or "TreeView"
+        : owner == element;
 
     internal static IEnumerable<string> Names => Aliases.Keys;
     internal static string? GetCanonicalName(string name) => Aliases.TryGetValue(name, out var property) ? property : null;

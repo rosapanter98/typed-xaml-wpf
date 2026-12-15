@@ -22,6 +22,11 @@ dotnet typed-xaml fix .\MyApp.csproj --json
 repairs on Native pages. Add `--apply` to write the edits and rebuild.
 A failed verification rolls the edits back.
 
+For a Native project, `dotnet typed-xaml expand .\Views\Editor.xaml`
+prints the prepared WPF markup and generated C# without editing the source.
+Add `--json` for one result per target framework. Run it on trusted projects
+because it builds the application.
+
 Use the same version of the CLI and the library for Native projects.
 
 [Migration, rename previews and returning to stock WPF](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md)

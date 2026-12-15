@@ -38,7 +38,8 @@ the only compiler. No backend or language setting is needed.
 
 See [upgrading project settings](Migration.md#upgrading-project-settings) for
 older names. [Compiler process reuse](NativeDevelopment.md#optional-compiler-process-reuse)
-is experimental and off by default. Its switch, lifetime and caching strategy
+is automatic in 1.8 for eligible local Windows edits without peer generators.
+Explicit reuse with generators remains experimental. Worker lifetime and caching strategy
 may change within 1.x.
 
 ### Implementation details

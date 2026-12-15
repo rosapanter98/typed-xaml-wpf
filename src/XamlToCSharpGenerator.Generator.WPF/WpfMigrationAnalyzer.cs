@@ -128,7 +128,8 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
                 if (preview is not null && renameProperty is not null)
                 {
                     foreach (var edit in WpfBindingRenameService.PreviewPropertyRename(input, context.Compilation,
-                                 renameProperty, newName!, options, implicitExtensions, context.CancellationToken, document, out findings))
+                                 renameProperty, newName!, options, implicitExtensions, context.CancellationToken, document, out findings,
+                                 WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlImplicitProperties")))
                     {
                         var location = text.Lines.GetLinePosition(edit.Span.Start);
                         preview.Add(new RenamePreviewEdit(path, location.Line + 1, location.Character + 1,
@@ -138,7 +139,7 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
                 }
                 else
                     findings = WpfSemanticBinder.ClassifyMigrationBindings(document, authored,
-                        context.Compilation, context.CancellationToken);
+                        context.Compilation, implicitExtensions, context.CancellationToken);
 
                 foreach (var finding in findings)
                 {

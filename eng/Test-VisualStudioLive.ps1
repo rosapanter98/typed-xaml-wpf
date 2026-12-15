@@ -9,6 +9,7 @@ param(
     [switch]$IncludeDesigner,
     [switch]$IncludeCompletion,
     [switch]$IncludeMemberCompletion,
+    [switch]$IncludeCompact,
     [switch]$IncludeNavigation,
     [switch]$IncludeOrdinaryBindingQuickAction,
     [ValidatePattern('^(?:8|10)\.[0-9]+\.[0-9]+$')][string]$FixtureSdkVersion,
@@ -17,6 +18,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'The live Visual Studio smoke requires Windows.' }
+if ($IncludeCompact) { $IncludeMemberCompletion = $true }
 if ($MeasureEditorOnly -and ($IncludeDesigner -or $IncludeCompletion -or $IncludeMemberCompletion -or
     $IncludeNavigation -or $IncludeOrdinaryBindingQuickAction)) {
     throw 'Run MeasureEditorOnly separately from the functional checks.'
@@ -294,6 +296,14 @@ $fixtureProject = Join-Path $fixture 'DesignerProbe.csproj'
 $projectText = [IO.File]::ReadAllText($fixtureProject).Replace('__TYPED_XAML_PACKAGE_VERSION__',$package.PackageVersion)
 [xml]$project = $projectText
 $project.Project.PropertyGroup.TargetFramework = $fixtureTarget
+if ($IncludeCompact) {
+    $properties = $project.Project.PropertyGroup
+    foreach ($name in 'TypedXamlImplicitProperties','TypedXamlImplicitExtensions') {
+        $null = $properties.RemoveChild($properties.SelectSingleNode($name))
+    }
+    $null = $properties.AppendChild($project.CreateElement('TypedXamlCompact'))
+    $properties.TypedXamlCompact = 'true'
+}
 $project.Save($fixtureProject)
 $xaml = Join-Path $fixture 'Live.xaml'
 [IO.File]::WriteAllText($xaml,([IO.File]::ReadAllText($xaml) -replace '\r?\n',[Environment]::NewLine))
@@ -335,6 +345,7 @@ $environment = @{
     NUGET_SCRATCH = (Join-Path $OutputRoot 'nuget-scratch')
     TYPED_XAML_MEASURE_EDITOR = $(if ($MeasureEditorOnly) { '1' } else { '0' })
     TYPED_XAML_LIVE_COMPLETION = $(if ($IncludeCompletion) { '1' } else { '0' })
+    TYPED_XAML_LIVE_COMPACT = $(if ($IncludeCompact) { '1' } else { '0' })
     TYPED_XAML_LIVE_MEMBER_COMPLETION = $(if ($IncludeMemberCompletion) { '1' } else { '0' })
     TYPED_XAML_LIVE_NAVIGATION = $(if ($IncludeNavigation) { '1' } else { '0' })
     TYPED_XAML_LIVE_ORDINARY_QUICK_ACTION = $(if ($IncludeOrdinaryBindingQuickAction) { '1' } else { '0' })
@@ -456,6 +467,14 @@ try {
             (Select-String -LiteralPath $memberReport -Pattern ' MemberCompletion\.Passed=True$' -CaseSensitive -Quiet)
         $result | Add-Member -NotePropertyName MemberCompletionReport -NotePropertyValue $memberReport
         $result | Add-Member -NotePropertyName MemberCompletionPassed -NotePropertyValue $memberPassed
+        if ($IncludeCompact) {
+            $compactPassed = $memberPassed -and
+                (Select-String -LiteralPath $memberReport -Pattern ' Completion\.CompactView=True;' -CaseSensitive -Quiet)
+            $result | Add-Member -NotePropertyName CompactViewPassed -NotePropertyValue $compactPassed
+            if (!$compactPassed) {
+                $qualificationFailures.Add("The compact view checks did not pass. See $memberReport.")
+            }
+        }
         if (!$memberPassed) {
             $qualificationFailures.Add("The live typed binding member completion did not pass. See $memberReport.")
         }

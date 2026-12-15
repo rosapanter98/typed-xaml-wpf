@@ -35,6 +35,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     public string DotNetHostPath { get; set; } = string.Empty;
     public string ReadyToRun { get; set; } = string.Empty;
     public bool ReuseCompilerProcess { get; set; }
+    public bool AutomaticCompilerReuse { get; set; }
     public int TimeoutSeconds { get; set; } = 300;
     [Required] public string ProjectDirectory { get; set; } = string.Empty;
     [Required] public string IntermediateDirectory { get; set; } = string.Empty;
@@ -149,7 +150,13 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     WriteIfChanged(inputs, CompilerRequest(manifest, referencedResources, constantEvidence, snapshotHashes,
                         sharedInputs, publication));
                     var warnings = new List<BuildWarningEventArgs>();
-                    if (!RunCompiler(launch, inputs, candidateRoot, warnings)) return false;
+                    // Only a verified previous compilation can prove that the effective
+                    // analyzer configuration skipped peer discovery. Any shared input
+                    // change (including analyzer configs) requires a fresh process.
+                    var prior = publication?.Document.DocumentElement;
+                    var automatic = AutomaticCompilerReuse && prior?.GetAttribute("PeerFree") == "true" &&
+                        prior.GetAttribute("SharedInputs") == sharedInputs;
+                    if (!RunCompiler(launch, inputs, candidateRoot, warnings, automatic)) return false;
                     candidate = LoadXml(Path.Combine(candidateRoot, "outputs.xml"));
                     RecordWarnings(candidate, warnings);
                     candidate.DocumentElement!.SetAttribute("SharedInputs", sharedInputs);
@@ -487,7 +494,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     }
 
     private bool RunCompiler(NativeCompilerLaunch launch, string inputsPath, string candidateDirectory,
-        List<BuildWarningEventArgs> warnings)
+        List<BuildWarningEventArgs> warnings, bool automatic)
     {
         const int maxErrorDetailLength = 8192;
         var errorDetail = new StringBuilder();
@@ -511,9 +518,9 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
 
         // Process lifetime is independent of the publication cache. Only run when
         // preparation already needs a new candidate, never for an unchanged build.
-        var exitCode = ReuseCompilerProcess
+        var exitCode = ReuseCompilerProcess || automatic
             ? launch.RunReusablePreparation(ProjectDirectory, TimeoutSeconds, ThrowIfCancelled, OnLine,
-                inputsPath, candidateDirectory, message => Log.LogMessage(MessageImportance.Normal, "{0}", message))
+                inputsPath, candidateDirectory, message => Log.LogMessage(MessageImportance.Normal, "{0}", message), automatic)
             : launch.RunPreparation(ProjectDirectory, TimeoutSeconds, ThrowIfCancelled, OnLine, inputsPath, candidateDirectory);
         if (exitCode == 0) return !Log.HasLoggedErrors;
         if (errorDetail.Length > 0)

@@ -1,0 +1,12 @@
+<UserControl x:Class="EquipmentCheckout.Verification.CompactInventoryProbe"
+             DataType="InventoryModel">
+    <Grid x:Name="Layout" Rows="*,*">
+        <DataGrid x:Name="Equipment" ItemsSource="{Bind Rows}" Virtualize="True"
+                  CanUserAddRows="False" HeadersVisibility="Column">
+            <Column Header="Equipment" Bind="Label" Width="2*" />
+            <Column Header="Borrower" Bind="Borrower.Name" Width="2*" />
+            <Column Bind="Returned" Width="*" />
+        </DataGrid>
+        <ListBox Row="1" x:Name="Grouped" Virtualize="True" DisplayMemberPath="Label" />
+    </Grid>
+</UserControl>

@@ -1,4 +1,6 @@
+using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Linq;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using XamlToCSharpGenerator.Core.Models;
@@ -12,6 +14,60 @@ internal sealed partial class WpfNativeMarkupRewriter
 {
     private string? behaviorOwner;
     private WpfControlBehavior behaviors;
+    internal bool ShowsBusy => (behaviors & WpfControlBehavior.ShowBusy) != 0;
+    internal const string Virtualize = "Items.Virtualize";
+    private List<(XAttribute Attribute, bool Grid, bool Enabled)>? virtualization;
+
+    internal void QueueVirtualization(XamlPropertyAssignment assignment, INamedTypeSymbol? host,
+        BindingContext context)
+    {
+        var grid = WpfDataGridRowType.IsStockGrid(host, context);
+        var list = host?.Name is "ListBox" or "ListView" &&
+            WpfKnownTypeResolver.TryResolve("System.Windows.Controls", host.Name, context.Compilation, out var type) &&
+            SymbolEqualityComparer.Default.Equals(host, type);
+        if ((!grid && !list) || assignment.Condition is not null || !bool.TryParse(assignment.Value, out var enabled) ||
+            !attributes.TryGetValue((assignment.Line, assignment.Column), out var matches) || matches.Length != 1 ||
+            matches[0].Parent is not { } element)
+        {
+            Report(context, assignment.Line, assignment.Column,
+                "tx:Items.Virtualize requires True or False on a stock ListBox, ListView or DataGrid.");
+            return;
+        }
+
+        // The preset must never replace an existing binding, local option or custom panel.
+        static bool Conflicts(string name) => name.Substring(name.LastIndexOf('.') + 1) is
+            "IsVirtualizing" or "IsVirtualizingWhenGrouping" or "VirtualizationMode" or "CanContentScroll"
+            or "EnableRowVirtualization" or "EnableColumnVirtualization" or "ItemsPanel";
+        if (enabled && (element.Attributes().Any(a => !a.IsNamespaceDeclaration && Conflicts(a.Name.LocalName)) ||
+                element.Elements().Any(e => Conflicts(e.Name.LocalName))) ||
+            virtualization?.Any(entry => entry.Attribute.Parent == element) == true)
+        {
+            Report(context, assignment.Line, assignment.Column,
+                "Specify tx:Items.Virtualize once and omit explicit virtualization settings and ItemsPanel.");
+            return;
+        }
+        (virtualization ??= new()).Add((matches[0], grid, enabled));
+    }
+
+    internal void ApplyVirtualization()
+    {
+        if (virtualization is null) return;
+        foreach (var (attribute, grid, enabled) in virtualization)
+        {
+            var element = attribute.Parent!;
+            attribute.Remove();
+            if (!enabled) continue;
+            XNamespace wpf = WpfXmlNamespaces.Presentation;
+            var attached = element.GetDefaultNamespace() == wpf ? XNamespace.None : wpf;
+            element.SetAttributeValue(attached + "ScrollViewer.CanContentScroll", "True");
+            element.SetAttributeValue(attached + "VirtualizingPanel.VirtualizationMode", "Recycling");
+            element.SetAttributeValue(attached + "VirtualizingPanel.IsVirtualizingWhenGrouping", "True");
+            element.SetAttributeValue(grid ? XName.Get("EnableRowVirtualization") : attached + "VirtualizingPanel.IsVirtualizing", "True");
+            if (grid) element.SetAttributeValue("EnableColumnVirtualization", "True");
+        }
+    }
+
+    internal const string InheritContext = "ContextMenu.InheritDataContext";
 
     private const string FormTextReadOnly = "Form.IsTextReadOnly";
     private const string FormerFormReadOnly = "Form.IsReadOnly";
@@ -19,6 +75,7 @@ internal sealed partial class WpfNativeMarkupRewriter
     internal static bool IsControlBehavior(string xmlNamespace, string name) =>
         WpfXmlNamespaces.IsTypedXaml(xmlNamespace) &&
         name is "TextBox.Placeholder" or "TextBox.SelectAllOnFocus" or "Items.EmptyTemplate" or FormTextReadOnly or FormerFormReadOnly
+            or Virtualize or InheritContext or "Items.EmptyText" or "Button.ShowBusy"
             or "TreeView.SelectedItem" or "ScrollViewer.AutoScroll"
             or "TextBlock.Selectable" or "ComboBox.Searchable" or "Window.RememberPlacement"
             or "TextBox.Submit" or "ListBox.SelectedItems" or "DataGrid.SelectedItems"
@@ -36,7 +93,8 @@ internal sealed partial class WpfNativeMarkupRewriter
 
         var control = name switch
         {
-            "Items.EmptyTemplate" => "ItemsControl",
+            "Items.EmptyTemplate" or "Items.EmptyText" => "ItemsControl",
+            "Button.ShowBusy" => "Button",
             "TreeView.SelectedItem" => "TreeView",
             "ScrollViewer.AutoScroll" => "ScrollViewer",
             "ListBox.SelectedItems" or "ListBox.ScrollToSelection" or "ListBox.DoubleClick" => "ListBox",
@@ -83,14 +141,22 @@ internal sealed partial class WpfNativeMarkupRewriter
                     _ => WpfControlBehavior.SelectedItems
                 };
                 break;
+            case "Items.EmptyText":
             case "TextBox.Placeholder":
+                if (name == "Items.EmptyText" && node.PropertyAssignments.Any(p =>
+                        WpfXmlNamespaces.IsTypedXaml(p.XmlNamespace) && p.PropertyName == "Items.EmptyTemplate"))
+                {
+                    Fail("cannot be combined with tx:Items.EmptyTemplate. Choose one empty state.");
+                    return;
+                }
                 if (WpfMarkupExtensionSemantics.IsMarkupAttribute(value) && !Resource())
                 {
                     Fail("requires text or a WPF resource reference.");
                     return;
                 }
-                behaviors |= WpfControlBehavior.Placeholder;
+                behaviors |= name == "Items.EmptyText" ? WpfControlBehavior.EmptyText : WpfControlBehavior.Placeholder;
                 break;
+            case "Button.ShowBusy":
             case "TextBox.ClearButton":
             case "ScrollViewer.AutoScroll":
             case "ComboBox.Searchable":
@@ -106,6 +172,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 }
                 behaviors |= name switch
                 {
+                    "Button.ShowBusy" => WpfControlBehavior.ShowBusy,
                     "TextBox.ClearButton" => WpfControlBehavior.ClearButton,
                     "ScrollViewer.AutoScroll" => WpfControlBehavior.AutoScroll,
                     "ComboBox.Searchable" => WpfControlBehavior.Searchable,
@@ -160,6 +227,44 @@ internal sealed partial class WpfNativeMarkupRewriter
             !string.IsNullOrWhiteSpace(markup.Arguments[0].Value);
 
         void Fail(string reason) => Report(context, assignment.Line, assignment.Column, "tx:" + name + " " + reason);
+    }
+
+    internal string? RewriteMenuContext(XamlObjectNode node, XamlPropertyAssignment assignment,
+        INamedTypeSymbol? host, BindingContext context)
+    {
+        if (assignment.Condition is not null || !bool.TryParse(assignment.Value, out var enabled) ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "ContextMenu", context.Compilation, out var menu) ||
+            host is null || menu is null || !TypeMemberFinder.IsSameOrDerivedFrom(host, menu) ||
+            !IsDataContext("DataContext", "", context))
+            return Fail("requires True or False on a WPF ContextMenu.");
+
+        if (!enabled)
+        {
+            if (!attributes.TryGetValue((assignment.Line, assignment.Column), out var matches) || matches.Length != 1)
+                return Fail("cannot identify its source attribute.");
+            matches[0].Remove();
+            return null;
+        }
+
+        if (node.PropertyAssignments.Any(p => IsDataContext(p.PropertyName, p.XmlNamespace, context)) ||
+            node.PropertyElements.Any(p => IsDataContext(p.PropertyName, p.XmlNamespace, context.WithXmlNamespaces(p.XmlNamespaces))))
+            return Fail("cannot override an explicit DataContext.");
+
+        QueuePropertyAttribute(assignment, context, "DataContext");
+        var prefix = context.XmlNamespaces.TryGetValue(string.Empty, out var ns) && ns == WpfXmlNamespaces.Presentation
+            ? "" : Qualify(WpfXmlNamespaces.Presentation) + ":";
+        // Popup trees do not inherit DataContext. Re-evaluate the placement target on each open and row reuse.
+        return "{" + prefix + "Binding PlacementTarget.DataContext, RelativeSource={" + prefix + "RelativeSource Self}, Mode=OneWay}";
+
+        bool IsDataContext(string member, string xmlNamespace, BindingContext scope) =>
+            IsCanonicalProperty(member, xmlNamespace, node.XmlNamespace, host, scope,
+                "System.Windows", "FrameworkElement", "DataContext", respectExplicitOwner: true);
+
+        string? Fail(string reason)
+        {
+            Report(context, assignment.Line, assignment.Column, "tx:" + InheritContext + " " + reason);
+            return null;
+        }
     }
 
     internal string EmitControlBehaviors(string classNamespace) =>

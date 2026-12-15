@@ -24,6 +24,12 @@
     <CompilerVisibleProperty Include="SkipCompilerExecution" />
   </ItemGroup>
 
+  <!-- Give the Designer a project context without compiling the generated snapshot as a Page. -->
+  <ItemGroup Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgCSharpMode)' == 'true' and '$(BuildingInsideVisualStudio)' == 'true' and '$(BaseIntermediateOutputPath)' != ''">
+    <None Include="$(BaseIntermediateOutputPath)wxsg\designer\$(MSBuildProjectName).preview.xaml"
+          Visible="false" SubType="Designer" Pack="false" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
   <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgAcquireIntermediateLease" AssemblyFile="$(_WxsgPackagedTaskAssembly)"
              Condition="Exists('$(_WxsgPackagedTaskAssembly)')" />
   <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgAcquireIntermediateLease" AssemblyFile="$(_WxsgSourceTaskAssembly)"
@@ -190,6 +196,7 @@
       <TypedXamlReadyToRun Condition="'$(TypedXamlReadyToRun)' == ''">$(TypedXamlNativeReadyToRun)</TypedXamlReadyToRun>
       <TypedXamlCompilerTimeoutSeconds Condition="'$(TypedXamlCompilerTimeoutSeconds)' == ''">300</TypedXamlCompilerTimeoutSeconds>
       <TypedXamlMappingTimeoutSeconds Condition="'$(TypedXamlMappingTimeoutSeconds)' == ''">30</TypedXamlMappingTimeoutSeconds>
+      <_TypedXamlAutomaticWorker Condition="'$(TypedXamlReuseCompilerProcess)' == '' and '$(ContinuousIntegrationBuild)' != 'true' and '$(CI)' != 'true'">true</_TypedXamlAutomaticWorker>
       <TypedXamlReuseCompilerProcess Condition="'$(TypedXamlReuseCompilerProcess)' == ''">false</TypedXamlReuseCompilerProcess>
       <TypedXamlReadyToRun Condition="'$(TypedXamlReadyToRun)' == ''">true</TypedXamlReadyToRun>
     </PropertyGroup>
@@ -218,6 +225,7 @@
            Text="Native WPF design-time compilation requires a nonempty IntermediateOutputPath before isolating its outputs." />
     <XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml Pages="@(Page)" Applications="@(ApplicationDefinition)"
         DefaultCompile="$(TypedXamlDefaultCompile)" GlobalXmlnsPrefixes="$(TypedXamlGlobalXmlnsPrefixes)"
+        Compact="$(TypedXamlCompact)"
         ImplicitProperties="$(TypedXamlImplicitProperties)"
         ImplicitExtensions="$(TypedXamlImplicitExtensions)"
         ProjectDirectory="$(MSBuildProjectDirectory)"
@@ -343,6 +351,7 @@
     </PropertyGroup>
     <XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml Pages="@(Page)" Applications="@(ApplicationDefinition)"
         DefaultCompile="$(TypedXamlDefaultCompile)" GlobalXmlnsPrefixes="$(TypedXamlGlobalXmlnsPrefixes)"
+        Compact="$(TypedXamlCompact)"
         ImplicitProperties="$(TypedXamlImplicitProperties)"
         ImplicitExtensions="$(TypedXamlImplicitExtensions)"
         ProjectDirectory="$(MSBuildProjectDirectory)"
@@ -392,6 +401,7 @@
         ReadyToRunCompilerAssembly="$(_WxsgNativeReadyToRunCompilerAssembly)" ReadyToRun="$(TypedXamlReadyToRun)" DotNetHostPath="$(DotNetHostPath)"
         IntermediateDirectory="$(IntermediateOutputPath)" AssemblyName="$(AssemblyName)" ProjectName="$(MSBuildProjectName)"
         ReuseCompilerProcess="$(TypedXamlReuseCompilerProcess)"
+        AutomaticCompilerReuse="$(_TypedXamlAutomaticWorker)"
         TimeoutSeconds="$(TypedXamlCompilerTimeoutSeconds)" ValidateResourceKeys="$(TypedXamlValidateResourceKeys)"
         ImplicitProperties="$(TypedXamlImplicitProperties)"
         ImplicitExtensions="$(TypedXamlImplicitExtensions)"

@@ -132,8 +132,13 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var (input, compilation, generatorOptions, dictionary) = scope;
         if (WpfBindingMigrationService.FindNamespaceImport(input, compilation, selection, generatorOptions) is { } import)
             return import;
+        if (!dictionary && XamlTemplateEditor.Fix(project, input, compilation, generatorOptions, selection, token) is { } template)
+            return template;
+        if (XamlCompactAction.Find(input, compilation, generatorOptions, dictionary, selection,
+            UsesImplicitProperties(project), UsesImplicitExtensions(project), token) is { } compact)
+            return compact;
         var conversion = dictionary ? null :
-            WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, token);
+            WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, UsesImplicitExtensions(project), token);
         var fix = conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
             namespaceOnly: dictionary, implicitExtensions: UsesImplicitExtensions(project), token);
         if (fix is not null || dictionary ||
@@ -142,6 +147,10 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
 
         return WpfBindingMigrationService.FindOrdinaryTypoFix(input, compilation, selection, generatorOptions, token);
     }
+
+    internal static bool UsesImplicitProperties(Project project) =>
+        WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
+            "TypedXamlImplicitProperties");
 
     internal static bool UsesImplicitExtensions(Project project) =>
         WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
@@ -188,19 +197,24 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         => first.AttributeSpan.Equals(second.AttributeSpan) && first.Edits.SequenceEqual(second.Edits) &&
            first.ImportsTypedNamespace == second.ImportsTypedNamespace &&
            first.IsPrefixCompletion == second.IsPrefixCompletion &&
+           first.SuggestedTemplate == second.SuggestedTemplate && first.CompactSpelling == second.CompactSpelling &&
            string.Equals(first.SuggestedMember, second.SuggestedMember, StringComparison.Ordinal) &&
            string.Equals(first.SourceSnapshot, second.SourceSnapshot, StringComparison.Ordinal);
 
     private static string GetActionLabel(WpfBindingMigrationQuickFix fix)
     {
         if (fix.ImportsTypedNamespace) return "Import xmlns:tx for Typed XAML";
+        if (fix.CompactSpelling is { } alias) return "Use compact spelling '" + alias + "'";
+        if (fix.SuggestedTemplate is { } key) return "Use compatible data template '" + key + "'";
         if (fix.SuggestedMember is { } suggested)
             return fix.IsPrefixCompletion ? "Complete binding property with '" + suggested + "'" :
                 "Replace binding property with '" + suggested + "'";
 
+        var label = fix.Edits.Any(edit => edit.NewText.StartsWith("{Bind ", StringComparison.Ordinal))
+            ? "Convert to {Bind}" : ActionLabel;
         return fix.Edits.Any(edit => edit.OldText.Length == 0 &&
             edit.NewText.IndexOf(":Scope.DataType=", StringComparison.Ordinal) >= 0)
-            ? "Convert to {tx:Bind} and declare the runtime data type" : ActionLabel;
+            ? label + " and declare the runtime data type" : label;
     }
 
     private sealed class Proposal
@@ -313,9 +327,18 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                     !provider.documents.TryGetTextDocument(buffer, out var document)) return null;
 
                 var action = await XamlNavigationAction.CreateAsync(provider.workspace, provider.services,
-                    provider.adapters, Path.GetFullPath(document.FilePath), selection, token).ConfigureAwait(false);
-                return action is null || !IsCurrent(range.Snapshot) ? null :
-                    new SuggestedActionSet(Category, action.Actions(), title: null,
+                    provider.adapters, Path.GetFullPath(document.FilePath), selection, token, provider.undoManagers).ConfigureAwait(false);
+                var actions = action?.Actions();
+                if (actions is null && XamlDesignerAction.IsCandidate(selection))
+                {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                    if (GetOwnership(range.Snapshot) is { } ownership &&
+                        await XamlDesignerAction.CreateAsync(provider.workspace, provider.services, ownership.Path,
+                            ownership.Owners, selection, token).ConfigureAwait(false) is { } preview)
+                        actions = new[] { preview };
+                }
+                return actions is null || !IsCurrent(range.Snapshot) ? null :
+                    new SuggestedActionSet(Category, actions, title: null,
                         priority: SuggestedActionSetPriority.Low,
                         applicableToSpan: new Span(selection.Start.Position, selection.Length));
             }

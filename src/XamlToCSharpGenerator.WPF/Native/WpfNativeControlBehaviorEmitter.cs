@@ -8,7 +8,8 @@ internal enum WpfControlBehavior
     None = 0, Placeholder = 1, SelectAllOnFocus = 2, EmptyTemplate = 4, FormReadOnly = 8,
     Submit = 16, SelectedItems = 32, ClearButton = 64, ScrollToSelection = 128, AutoToolTip = 256,
     DoubleClick = 512, RowDoubleClick = 1024, TreeSelection = 2048, AutoScroll = 4096,
-    Searchable = 8192, Selectable = 16384, RememberPlacement = 32768
+    Searchable = 8192, Selectable = 16384, RememberPlacement = 32768,
+    EmptyText = 65536, ShowBusy = 131072
 }
 
 internal static partial class WpfNativeControlBehaviorEmitter
@@ -17,6 +18,8 @@ internal static partial class WpfNativeControlBehaviorEmitter
     {
         var placeholder = (features & WpfControlBehavior.Placeholder) != 0;
         var selectAllOnFocus = (features & WpfControlBehavior.SelectAllOnFocus) != 0;
+        var emptyText = (features & WpfControlBehavior.EmptyText) != 0;
+        var showBusy = (features & WpfControlBehavior.ShowBusy) != 0;
         var emptyTemplate = (features & WpfControlBehavior.EmptyTemplate) != 0;
 
         var listAction = (features & WpfControlBehavior.DoubleClick) != 0;
@@ -45,6 +48,8 @@ internal static partial class WpfNativeControlBehaviorEmitter
             public static class {{attachedOwner}}
             {
             {{(placeholder ? Property("Placeholder", "TextBox", "string", "null", "OnOverlayChanged") : "")}}
+            {{(emptyText ? Property("EmptyText", "ItemsControl", "string", "null", "OnOverlayChanged") : "")}}
+            {{(showBusy ? Property("ShowBusy", "Button", "bool", "false", "OnOverlayChanged") : "")}}
             {{(emptyTemplate ? Property("EmptyTemplate", "ItemsControl", "global::System.Windows.DataTemplate", "null", "OnOverlayChanged") : "")}}
             {{(selectAllOnFocus ? Property("SelectAllOnFocus", "TextBox", "bool", "false", "OnSelectionChanged") : "")}}
             {{((features & WpfControlBehavior.FormReadOnly) != 0 ? EmitReadOnly(attachedOwner) : "")}}
@@ -62,7 +67,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
             {{(gridAction ? Property("RowDoubleClick", "DataGrid", command, "null", "OnRowActionChanged") : "")}}
             {{rowAction}}
             {{(selectAllOnFocus ? Selection : "")}}
-            {{(placeholder || emptyTemplate ? EmitOverlay(placeholder, emptyTemplate) : "")}}
+            {{(placeholder || emptyTemplate || emptyText || showBusy ? EmitOverlay(placeholder, emptyTemplate, emptyText, showBusy) : "")}}
             }
             """;
 
@@ -128,7 +133,44 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     };
                     hint.SetResourceReference(global::System.Windows.Controls.TextBlock.ForegroundProperty,
                         global::System.Windows.SystemColors.GrayTextBrushKey);
-                    return new Overlay(box, hint, global::System.Windows.Controls.TextBox.TextProperty, string.Empty);
+                    return new Overlay(box, hint, Read(box, global::System.Windows.Controls.TextBox.TextProperty), string.Empty);
+                }
+        """;
+
+    private const string EmptyText = """
+                if (target is global::System.Windows.Controls.ItemsControl emptyList && GetEmptyText(emptyList) is string message)
+                {
+                    var text = new global::System.Windows.Controls.TextBlock
+                    {
+                        Style = null, Text = message, TextAlignment = global::System.Windows.TextAlignment.Center,
+                        TextWrapping = global::System.Windows.TextWrapping.Wrap,
+                        VerticalAlignment = global::System.Windows.VerticalAlignment.Center
+                    };
+                    text.SetResourceReference(global::System.Windows.Controls.TextBlock.ForegroundProperty,
+                        global::System.Windows.SystemColors.GrayTextBrushKey);
+                    return new Overlay(emptyList, text, Read(emptyList, global::System.Windows.Controls.ItemsControl.HasItemsProperty), false);
+                }
+        """;
+
+    private const string ShowBusy = """
+                if (target is global::System.Windows.Controls.Button button && GetShowBusy(button))
+                {
+                    var progress = new global::System.Windows.Controls.ProgressBar
+                    {
+                        Style = null, Focusable = false, IsIndeterminate = true, Height = 4, BorderThickness = new global::System.Windows.Thickness(0),
+                        VerticalAlignment = global::System.Windows.VerticalAlignment.Bottom
+                    };
+                    progress.SetResourceReference(global::System.Windows.Controls.Control.BackgroundProperty,
+                        global::System.Windows.SystemColors.HighlightBrushKey);
+                    progress.SetResourceReference(global::System.Windows.Controls.Control.ForegroundProperty,
+                        global::System.Windows.SystemColors.HighlightTextBrushKey);
+                    global::System.Windows.Automation.AutomationProperties.SetName(progress,
+                        global::System.Windows.Automation.AutomationProperties.GetName(button));
+                    return new Overlay(button, progress, new global::System.Windows.Data.Binding("Command.IsRunning")
+                    {
+                        Source = button, Mode = global::System.Windows.Data.BindingMode.OneWay,
+                        ValidatesOnNotifyDataErrors = false, FallbackValue = false
+                    }, true);
                 }
         """;
 
@@ -143,11 +185,11 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     };
                     presenter.SetBinding(global::System.Windows.Controls.ContentPresenter.ContentProperty,
                         Read(items, global::System.Windows.FrameworkElement.DataContextProperty));
-                    return new Overlay(items, presenter, global::System.Windows.Controls.ItemsControl.HasItemsProperty, false);
+                    return new Overlay(items, presenter, Read(items, global::System.Windows.Controls.ItemsControl.HasItemsProperty), false);
                 }
         """;
 
-    private static string EmitOverlay(bool placeholder, bool emptyTemplate) => $$"""
+    private static string EmitOverlay(bool placeholder, bool emptyTemplate, bool emptyText, bool showBusy) => $$"""
             private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<
                 global::System.Windows.FrameworkElement, Overlay> Overlays = new();
 
@@ -158,7 +200,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 target.Loaded -= OnLoaded;
                 target.Unloaded -= OnUnloaded;
                 Detach(target);
-                if (args.NewValue == null || args.NewValue is string text && text.Length == 0 ||
+                if (args.NewValue == null || args.NewValue is false || args.NewValue is string text && text.Length == 0 ||
                     global::System.ComponentModel.DesignerProperties.GetIsInDesignMode(target)) return;
                 target.Loaded += OnLoaded;
                 target.Unloaded += OnUnloaded;
@@ -193,7 +235,9 @@ internal static partial class WpfNativeControlBehaviorEmitter
             private static Overlay CreateOverlay(global::System.Windows.FrameworkElement target)
             {
         {{(placeholder ? Placeholder : "")}}
+        {{(emptyText ? EmptyText : "")}}
         {{(emptyTemplate ? EmptyTemplate : "")}}
+        {{(showBusy ? ShowBusy : "")}}
                 return null;
             }
 
@@ -209,7 +253,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 private readonly global::System.Windows.FrameworkElement content;
 
                 public Overlay(global::System.Windows.FrameworkElement target, global::System.Windows.FrameworkElement content,
-                    global::System.Windows.DependencyProperty property, object empty) : base(target)
+                    global::System.Windows.Data.Binding binding, object expected) : base(target)
                 {
                     this.content = content;
                     IsHitTestVisible = false;
@@ -221,7 +265,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     // An adorner lives outside the target's visual parent, which may itself be hidden.
                     var show = new global::System.Windows.MultiDataTrigger();
                     show.Conditions.Add(new global::System.Windows.Condition(Read(target, IsVisibleProperty), true));
-                    show.Conditions.Add(new global::System.Windows.Condition(Read(target, property), empty));
+                    show.Conditions.Add(new global::System.Windows.Condition(binding, expected));
                     show.Setters.Add(new global::System.Windows.Setter(VisibilityProperty, global::System.Windows.Visibility.Visible));
                     Style = new global::System.Windows.Style(typeof(Overlay))
                     {

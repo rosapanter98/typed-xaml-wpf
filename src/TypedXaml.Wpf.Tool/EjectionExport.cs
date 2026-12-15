@@ -12,9 +12,9 @@ internal static partial class Program
         public string? AdapterPath => GeneratedSource is null ? null :
             Path.Combine(Path.GetDirectoryName(OriginalPath)!, "TypedXaml.Ejected." + Path.GetFileName(GeneratedSource));
     }
-    private sealed record EjectionExport(string Framework, IReadOnlyList<EjectionPage> Pages);
+    private sealed record EjectionExport(string Framework, IReadOnlyList<EjectionPage> Pages, string? SharedSource);
 
-    private static IReadOnlyList<EjectionExport> ReadEjectionExports(string directory, string buildRoot, string project)
+    private static IReadOnlyList<EjectionExport> ReadEjectionExports(string directory, string buildRoot, string project, bool expand = false)
     {
         const string noExports = "The build produced no Native ejection exports for the requested project.";
         if (!Directory.Exists(directory))
@@ -63,6 +63,14 @@ internal static partial class Program
             var originals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var pages = new List<EjectionPage>();
             var sources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string? sharedSource = null;
+            if (expand && outputs.SelectSingleNode("Source[@Kind='BindingSupport']") is XmlElement support)
+            {
+                sharedSource = NativePublicationStore.Confined(store.ContentRoot, ReadEjectionPath(support.GetAttribute("Path")));
+                if (!sharedSource.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Unexpected shared binding support file [{framework}].");
+                sources.Add(sharedSource);
+            }
             foreach (XmlElement page in outputs.SelectNodes("Page")!)
             {
                 var original = ReadEjectionPath(page.GetAttribute("OriginalPath"));
@@ -80,7 +88,8 @@ internal static partial class Program
                 // Native writes a page's optional adapter immediately after the Page record.
                 // Publication preserves that order even when moving both files into the content store.
                 string? generated = null;
-                if (page.SelectSingleNode("following-sibling::*[1]") is XmlElement { Name: "Source" } source)
+                if (page.SelectSingleNode("following-sibling::*[1]") is XmlElement { Name: "Source" } source &&
+                    (!expand || !source.HasAttribute("Kind")))
                 {
                     generated = NativePublicationStore.Confined(store.ContentRoot, ReadEjectionPath(source.GetAttribute("Path")));
                     if (source.HasAttribute("Kind") || !generated.EndsWith(".native-bindings.g.cs", StringComparison.OrdinalIgnoreCase) ||
@@ -93,7 +102,7 @@ internal static partial class Program
             if (pages.Count != pageCount || sources.Count != sourceCount || sources.Count != outputs.SelectNodes("Source")!.Count)
                 throw new InvalidDataException($"The Native publication does not match the ejection receipt [{framework}].");
 
-            exports.Add(new EjectionExport(framework, pages));
+            exports.Add(new EjectionExport(framework, pages, sharedSource));
         }
 
         return exports.OrderBy(export => export.Framework, StringComparer.Ordinal).ToArray();

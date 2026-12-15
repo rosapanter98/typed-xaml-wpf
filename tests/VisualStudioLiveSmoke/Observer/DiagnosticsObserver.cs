@@ -23,6 +23,8 @@ using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Adornments;
 using Microsoft.VisualStudio.Text.Classification;
 using Microsoft.VisualStudio.Text.Editor;
+using Microsoft.VisualStudio.Text.Editor.Commanding;
+using Microsoft.VisualStudio.Text.Editor.Commanding.Commands;
 using Microsoft.VisualStudio.Text.Operations;
 using Microsoft.VisualStudio.Text.Tagging;
 using Microsoft.VisualStudio.TextManager.Interop;
@@ -55,6 +57,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
     private readonly ITextBufferUndoManagerProvider undoManagers;
     [ImportMany]
     internal Lazy<IAsyncQuickInfoSourceProvider, System.Collections.Generic.IDictionary<string, object>>[] QuickInfoSources = null!;
+    [Import(AllowDefault = true)]
+    internal IEditorCommandHandlerServiceFactory? CommandFactory = null!;
     private bool started;
 
     [ImportingConstructor]
@@ -142,7 +146,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
 
     private async Task ObserveAsync(string run, string fixture, ITextBuffer buffer, IWpfTextView view)
     {
-        ThreadHelper.ThrowIfNotOnUIThread();
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
         using var tags = tagFactory.CreateTagAggregator<IErrorTag>(view);
         var initial = buffer.CurrentSnapshot.GetText();
         var initialHash = HashFile(fixture);
@@ -174,7 +178,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             return;
         }
         await ObserveModelRenameAsync();
-        var propertiesPassed = !checkMembers || await CheckFeatureAsync("QuickInfo", ObserveQuickInfoAsync);
+        var propertiesPassed = !checkMembers || await CheckFeatureAsync("QuickInfo", () =>
+            ObserveQuickInfoAsync(initial, AttributeStart("Text=\"{tx:Bind Name}\"") + "Text=\"{tx:Bind ".Length, "QuickInfo"));
         await ObserveTypoAsync("Root", "Text=\"{tx:Bind Name}\"", "Name", "Nmae");
         await ObserveTypoAsync("DataGridColumn", "Binding=\"{tx:Bind Equipment, Mode=OneWay}\"", "Equipment", "Equipemnt");
         await ObserveTypoAsync("GridViewColumn", "DisplayMemberBinding=\"{tx:Bind Equipment}\"", "Equipment", "Equipemnt");
@@ -315,12 +320,19 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         await ObserveReplacementAsync("FallbackValue");
         await ObserveReplacementAsync("TargetNullValue");
 
-        await ObserveMigrationAsync("Migration", stockMember, stock, "Text=\"{tx:Bind StockName, Mode=OneWay}\"");
+        await ObserveMigrationAsync("Migration", stockMember, stock, "Text=\"{Bind StockName, Mode=OneWay}\"");
         await ObserveMigrationAsync("Migration.EditableDefault", "EditableName",
-            "Text=\"{Binding EditableName}\"", "Text=\"{tx:Bind EditableName}\"");
+            "Text=\"{Binding EditableName}\"", "Text=\"{Bind EditableName}\"");
         await ObserveMigrationAsync("Migration.EditablePropertyChanged", "EditableName",
             "Text=\"{Binding EditableName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}\"",
-            "Text=\"{tx:Bind EditableName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}\"");
+            "Text=\"{Bind EditableName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}\"");
+        const string typedName = "Text=\"{tx:Bind Name}\"";
+        var compactStart = AttributeStart(typedName);
+        await ApplyQuickActionAsync(compactStart + typedName.IndexOf("tx:Bind", StringComparison.Ordinal) + 1,
+            "Use compact spelling 'Bind'", initial.Remove(compactStart, typedName.Length)
+                .Insert(compactStart, "Text=\"{Bind Name}\""), "CompactBinding");
+        UndoTo(initial, "CompactBinding");
+        Write(run, "CompactBinding.QuickAction.Applied=True; OneUndoRestoredBinding=True; DiskIntact=True");
         Capture(run, "after-repair", view);
 
         if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_COMPLETION") == "1")
@@ -343,6 +355,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         if (checkMembers)
         {
             var passed = await CheckCompletionAsync("TypedMembers", "{tx:Bind Path='Sto', Mode=OneWay}", "StockName", commitPrefix: "Sto");
+            passed &= await CheckCompletionAsync("ConditionalMember", "{tx:Expression 'Name?.Len ?? 0'}", "Length", commitPrefix: "Len");
             passed &= await CheckCompletionAsync("ImplicitBind", "{Bind Sto}", "StockName", commitPrefix: "Sto");
             passed &= await CheckCompletionAsync("ImplicitCall", "", "SaveAsync", commitPrefix: "Sa",
                 element: "<Button Command=\"{Call Sa()}\" />");
@@ -350,6 +363,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 element: "<TextBox Submit=\"{Call Sa()}\" />");
             passed &= await CheckCompletionAsync("ImplicitVisible", "{Visible CanE}", "CanEdit",
                 property: "Visibility", commitPrefix: "CanE");
+            passed &= await CheckCompletionAsync("PropertyPattern", "{tx:Visible 'Name is { Len: > 0 }'}", "Length",
+                property: "Visibility", commitPrefix: "Len");
             passed &= await CheckCompletionAsync("Method", "", "SaveAsync", commitPrefix: "Sa",
                 element: "<Button Command=\"{tx:Call Sa()}\" />");
             passed &= await CheckCompletionAsync("Argument", "", "StockName", commitPrefix: "Sto",
@@ -358,6 +373,8 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 element: "<StackPanel><Label tx:Label.For=\"Equ\"/><TextBox x:Name=\"EquipmentField\"/></StackPanel>");
             passed &= await CheckCompletionAsync("Columns", "", "Location", commitPrefix: "Lo",
                 element: "<DataGrid ItemsSource=\"{tx:Bind Rows}\" tx:DataGrid.Columns=\"Equipment, Lo\"/>");
+            passed &= await CheckCompletionAsync("CompactColumn", "", "Location", commitPrefix: "Lo",
+                element: "<DataGrid ItemsSource=\"{Bind Rows}\"><Column Header=\"Where\" Bind=\"Lo\" /></DataGrid>");
             passed &= await CheckCompletionAsync("RowArgument", "", "Item", commitPrefix: "It",
                 element: "<DataGrid RowDoubleClick=\"{Call Return(It)}\" ItemsSource=\"{Bind Rows}\" />");
             passed &= await CheckCompletionAsync("ClearButton", "", "ClearButton", commitPrefix: "Clea",
@@ -377,7 +394,10 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     "<tx:When IsSelected=\"True\">" +
                     "<tx:Set TargetName=\"ItemC\" Background=\"Blue\" /></tx:When><Border x:Name=\"ItemChrome\"/>" +
                     "</tx:Template></ListBoxItem.Template></ListBoxItem>");
-            passed &= await CheckFeatureAsync("Import", () => CheckCompletionAsync("Import", "{tx:Bind Sto}", "StockName", commitPrefix: "Sto", import: true));
+            if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_COMPACT") == "1")
+                passed &= await CheckFeatureAsync("CompactView", ObserveCompactViewAsync);
+            else
+                passed &= await CheckFeatureAsync("Import", () => CheckCompletionAsync("Import", "{tx:Bind Sto}", "StockName", commitPrefix: "Sto", import: true));
             passed &= propertiesPassed;
             Write(run, $"MemberCompletion.Passed={passed}");
         }
@@ -476,11 +496,39 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
             }
         }
 
-        async Task<bool> ObserveQuickInfoAsync()
+        async Task<bool> ObserveCompactViewAsync()
+        {
+            // Replace the entire editor snapshot so no declarations from Live.xaml can supply context.
+            const string page = "<UserControl x:Class=\"LiveDiagnosticsFixture.Live\" DataType=\"EditorModel\">\r\n" +
+                "    <StackPanel><TextBlock Text=\"{Bind Name}\"/>\r\n" +
+                "        <DataGrid ItemsSource=\"{Bind Rows}\"><Column Bind=\"Location\"/></DataGrid>\r\n" +
+                "    </StackPanel>\r\n</UserControl>";
+            var offset = page.IndexOf("Name", StringComparison.Ordinal);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            Replace(buffer, 0, initial, page.Replace("Name", "Nmae"));
+            try
+            {
+                await WaitForDiagnosticAsync("CompactView", DiagnosticCode, "EC_ERROR",
+                    PredefinedErrorTypeNames.OtherError, offset, "Nmae", "'Name'");
+                Replace(buffer, offset, "Nmae", "Name");
+                await WaitUntilAsync(view, "compact view repair", () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
+                await ObserveQuickInfoAsync(page, offset, "CompactView.QuickInfo");
+            }
+            finally
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                Replace(buffer, 0, buffer.CurrentSnapshot.GetText(), initial);
+                AssertBuffer(initial, "Compact view cleanup");
+            }
+
+            return await CheckCompletionAsync("CompactView", "", "Location", commitPrefix: "Lo",
+                element: page.Replace("Location", "Lo"), wholeView: true);
+        }
+
+        async Task<bool> ObserveQuickInfoAsync(string page, int start, string scenario)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             var quickInfo = quickInfoBroker ?? throw new InvalidOperationException("The XAML view did not supply Quick Info.");
-            var start = AttributeStart("Text=\"{tx:Bind Name}\"") + "Text=\"{tx:Bind ".Length;
             var marker = new SnapshotPoint(buffer.CurrentSnapshot, start + 1);
             var at = marker.Snapshot == view.TextSnapshot ? marker :
                 view.BufferGraph.MapUpToSnapshot(marker, PointTrackingMode.Positive, PositionAffinity.Successor, view.TextSnapshot)
@@ -503,7 +551,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 if (item?.Item as string != expected ||
                     item.ApplicableToSpan.GetSpan(buffer.CurrentSnapshot) != new SnapshotSpan(buffer.CurrentSnapshot, start, 4))
                     throw new InvalidOperationException("Expected the property type and summary on the exact Name span. " + item?.Item);
-                Write(run, "QuickInfo.Provider=True; Type=True; Summary=True; Applicable=True");
+                Write(run, $"{scenario}.Provider=True; Type=True; Summary=True; Applicable=True");
 
                 session = await quickInfo.TriggerQuickInfoAsync(view, point, QuickInfoSessionOptions.None, timeout.Token);
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
@@ -518,7 +566,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     fromBroker = result?.Items?.OfType<string>().Contains(expected) == true &&
                         result.ApplicableToSpan?.GetSpan(view.TextSnapshot).Contains(at) == true;
                 }
-                Write(run, $"QuickInfo.Broker={fromBroker}; Visible={visible}");
+                Write(run, $"{scenario}.Broker={fromBroker}; Visible={visible}");
             }
             finally
             {
@@ -526,7 +574,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 view.Caret.MoveTo(originalCaret);
             }
-            AssertBuffer(initial, "Property tools");
+            AssertBuffer(page, scenario);
             return true;
         }
 
@@ -575,6 +623,74 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     throw new InvalidOperationException("Find References did not select the unsaved expression or changed a file.");
                 Capture(run, "after-find-references", view);
                 Write(run, "Navigation.References=2; SelectedExpression=True; DiskIntact=True");
+
+                // Route the editor commands through MEF on the private test desktop.
+                // No keyboard synthesis or global shortcut changes.
+                view.Selection.Clear();
+                view.Caret.MoveTo(new SnapshotPoint(buffer.CurrentSnapshot, offset + 3));
+                var commands = CommandFactory?.GetService(view, buffer)
+                    ?? throw new InvalidOperationException("Missing editor command broker.");
+                commands.Execute((editor, subject) => new FindReferencesCommandArgs(editor, subject),
+                    () => throw new InvalidOperationException("XAML references command was not handled."));
+                var paneId = new Guid("d4321124-5297-4b2b-924f-8359382d6242");
+                if (ServiceProvider.GlobalProvider.GetService(typeof(SVsOutputWindow)) is not IVsOutputWindow output ||
+                    output.GetPane(ref paneId, out var pane) < 0 || pane is null)
+                    throw new InvalidOperationException("The XAML references output pane was not created.");
+                Write(run, "Navigation.ReferenceCommand=True");
+                model.Selection.Clear();
+                commands.Execute((editor, subject) => new GoToDefinitionCommandArgs(editor, subject),
+                    () => throw new InvalidOperationException("XAML definition command was not handled."));
+                if (model.Selection.StreamSelectionSpan.SnapshotSpan != selected)
+                    throw new InvalidOperationException("The definition command did not return to EditorModel.Name.");
+                Write(run, "Navigation.DefinitionCommand=True");
+
+                // Exercise the installed action on the private desktop without driving a modal dialog.
+                // Undo through the native editor so that Visual Studio owns the linked operation.
+                var modelBefore = model.TextSnapshot.GetText();
+                var xamlBefore = buffer.CurrentSnapshot.GetText();
+                const BindingFlags methods = BindingFlags.Instance | BindingFlags.NonPublic;
+                var type = rename.GetType();
+                var preview = (Task)type.GetMethod("PreviewRenameAsync", methods)!
+                    .Invoke(rename, new object[] { "DisplayName", token })!;
+                await preview;
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                var plan = preview.GetType().GetProperty("Result")!.GetValue(preview)!;
+                var report = (string)plan.GetType().GetProperty("Preview", methods)!.GetValue(plan)!;
+                Write(run, "Navigation.RenamePreview=" + report);
+                type.GetMethod("ApplyRename", methods)!.Invoke(rename, new object[] { plan, token });
+                if (model.TextSnapshot.GetText() != modelBefore.Replace("string Name =>", "string DisplayName =>") ||
+                    buffer.CurrentSnapshot.GetText() != xamlBefore.Replace("  Name}", "  DisplayName}")
+                        .Replace("Name.Length", "DisplayName.Length").Replace("Binding Name}", "Binding DisplayName}") ||
+                    HashFile(modelPath) != modelHash || HashFile(fixture) != initialHash)
+                    throw new InvalidOperationException("The unified rename did not match the preview.");
+                var native = (IOleCommandTarget)editorAdapters.GetViewAdapter(model)!;
+                var group = VSConstants.GUID_VSStandardCommandSet97;
+                ErrorHandler.ThrowOnFailure(native.Exec(ref group, (uint)VSConstants.VSStd97CmdID.Undo, 0, IntPtr.Zero, IntPtr.Zero));
+                if (model.TextSnapshot.GetText() != modelBefore || buffer.CurrentSnapshot.GetText() != xamlBefore)
+                    throw new InvalidOperationException("A single undo did not restore both original editors.");
+                Write(run, "Navigation.RenameApplied=True; OneUndoRestoredBoth=True; DiskIntact=True");
+
+                // The same VS service reloads a clean generated snapshot in an open code view.
+                var refresh = type.Assembly.GetType("TypedXaml.Wpf.VisualStudio.XamlDesignerAction")!
+                    .GetMethod("RefreshSnapshot", BindingFlags.NonPublic | BindingFlags.Static)!;
+                var snapshotPath = Path.Combine(run, "StylePreview.xaml");
+                bool Refresh(string label, object? data) => (bool)refresh.Invoke(null, new object?[] {
+                    snapshotPath, $"<TextBlock xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" Text=\"{label}\"/>", data })!;
+                if (!Refresh("Initial", null)) throw new InvalidOperationException("Cannot write the initial snapshot.");
+                VsShellUtilities.OpenDocument(ServiceProvider.GlobalProvider, snapshotPath, VSConstants.LOGVIEWID_Code,
+                    out _, out _, out _, out var previewView);
+                var docData = new RunningDocumentTable(ServiceProvider.GlobalProvider).FindDocument(snapshotPath);
+                var sample = editorAdapters.GetWpfTextView(previewView)!.TextBuffer;
+                if (docData is null || !Refresh("Updated", docData) || !sample.CurrentSnapshot.GetText().Contains("Updated"))
+                    throw new InvalidOperationException("A clean designer snapshot did not refresh.");
+                var saved = HashFile(snapshotPath);
+                sample.Insert(0, "<!-- edited -->");
+                if (Refresh("Unexpected", docData) || saved != HashFile(snapshotPath))
+                    throw new InvalidOperationException("The Designer action overwrote an edited snapshot.");
+                undoManagers.GetTextBufferUndoManager(sample).TextBufferUndoHistory.Undo(1);
+                Write(run, "Navigation.SnapshotRefreshed=True; DirtySnapshotProtected=True");
+                VsShellUtilities.OpenDocument(ServiceProvider.GlobalProvider, fixture, VSConstants.LOGVIEWID_Code,
+                    out _, out _, out _, out _);
             }
             finally
             {
@@ -582,7 +698,51 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 Replace(buffer, offset, "  Name", "Name");
                 AssertBuffer(initial, "Navigation cleanup");
             }
+            if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_COMPACT") == "1")
+                await ObserveDesignerActionAsync();
             Write(run, "Navigation.Passed=True");
+
+            async Task ObserveDesignerActionAsync()
+            {
+                const string page = "<UserControl x:Class=\"LiveDiagnosticsFixture.Live\">\r\n" +
+                    "    <UserControl.Resources>\r\n" +
+                    "        <tx:Style TargetType=\"Button\" Padding=\"12,6\" />\r\n" +
+                    "    </UserControl.Resources>\r\n" +
+                    "    <Grid Rows=\"Auto,*\" Columns=\"120,*\">\r\n" +
+                    "        <Button Row=\"1\" Column=\"1\" Content=\"Check out\" />\r\n" +
+                    "    </Grid>\r\n</UserControl>";
+                var previewPath = Path.Combine(Path.GetDirectoryName(fixture)!, "obj", "wxsg", "designer",
+                    "DesignerProbe.preview.xaml");
+                var originalHash = HashFile(fixture);
+                Replace(buffer, 0, initial, page);
+                try
+                {
+                    using var preview = await FindActionAsync(view, buffer, page.IndexOf("Style", StringComparison.Ordinal),
+                        "Preview compact styles");
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                    preview.Invoke(token);
+                    if (!File.Exists(previewPath) || !VsShellUtilities.IsDocumentOpen(ServiceProvider.GlobalProvider,
+                            previewPath, VSConstants.LOGVIEWID_Designer, out _, out _, out var designer) || designer is null)
+                        throw new InvalidOperationException("The Designer Quick Action did not open its generated preview.");
+                    var xml = new System.Xml.XmlDocument { XmlResolver = null };
+                    xml.Load(previewPath);
+                    var ns = new System.Xml.XmlNamespaceManager(xml.NameTable);
+                    ns.AddNamespace("w", "http://schemas.microsoft.com/winfx/2006/xaml/presentation");
+                    if (xml.SelectSingleNode("//w:Style/w:Setter[@Property='Padding' and @Value='12,6']", ns) is null ||
+                        xml.SelectSingleNode("//w:Grid/w:Grid.RowDefinitions/w:RowDefinition[2]", ns) is null ||
+                        xml.SelectSingleNode("//w:Grid/w:Grid.ColumnDefinitions/w:ColumnDefinition[@Width='120']", ns) is null ||
+                        xml.SelectSingleNode("//w:Grid/w:Button[@Grid.Row='1' and @Grid.Column='1']", ns) is null ||
+                        buffer.CurrentSnapshot.GetText() != page || originalHash != HashFile(fixture))
+                        throw new InvalidOperationException("The Designer snapshot lost the compact style or layout, or changed the original view.");
+                    Write(run, "Navigation.DesignerAction=True; GridExpanded=True; StyleExpanded=True; DiskIntact=True");
+                }
+                finally
+                {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                    Replace(buffer, 0, page, initial);
+                    AssertBuffer(initial, "Designer preview cleanup");
+                }
+            }
 
             async Task<ISuggestedAction> FindActionAsync(IWpfTextView editor, ITextBuffer subject, int position, string label)
             {
@@ -715,7 +875,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         {
             var start = AttributeStart(before);
             var memberOffset = start + before.IndexOf(member, StringComparison.Ordinal);
-            await ApplyQuickActionAsync(memberOffset, "Convert to {tx:Bind}",
+            await ApplyQuickActionAsync(memberOffset, "Convert to {Bind}",
                 initial.Remove(start, before.Length).Insert(start, after), scenario);
             await WaitUntilAsync(view, scenario + ": clean migrated binding", () => IsClear(table, fixture, tags, buffer.CurrentSnapshot));
             UndoTo(initial, scenario);
@@ -723,14 +883,14 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
         }
 
         async Task<bool> CheckCompletionAsync(string scenario, string expression, string expectedItem,
-            string property = "Text", string? commitPrefix = null, string? element = null, bool import = false)
+            string property = "Text", string? commitPrefix = null, string? element = null, bool import = false, bool wholeView = false)
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             var completion = completionBroker ?? throw new InvalidOperationException("The editor did not supply ICompletionBroker.");
             var commandTarget = editorAdapters?.GetViewAdapter(view) as IOleCommandTarget ??
                 throw new InvalidOperationException("The private XAML view did not supply IOleCommandTarget.");
             var originalCaret = view.Caret.Position.VirtualBufferPosition;
-            var original = element is null ? stock : "<TextBlock " + stock + " />";
+            var original = wholeView ? initial : element is null ? stock : "<TextBlock " + stock + " />";
             var offset = AttributeStart(original);
             var replacement = element ?? $"{property}=\"{expression}\"";
             var triggerOffset = commitPrefix is null ? replacement.Length - 2 :

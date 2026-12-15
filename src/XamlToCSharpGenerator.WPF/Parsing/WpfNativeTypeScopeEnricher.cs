@@ -3,9 +3,11 @@ using System.Collections.Immutable;
 using System.Linq;
 using System.Xml;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
 using XamlToCSharpGenerator.Core.Abstractions;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
+using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Framework;
 
 namespace XamlToCSharpGenerator.WPF.Parsing;
@@ -26,7 +28,10 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
 
     internal static WpfNativeTypeScopeEnricher Instance { get; } = new();
 
-    private WpfNativeTypeScopeEnricher() { }
+    private readonly Compilation? compactCompilation;
+
+    internal WpfNativeTypeScopeEnricher(Compilation? compactCompilation = null) =>
+        this.compactCompilation = compactCompilation;
 
     internal static bool IsDataType(XName name) => IsDataType(name.NamespaceName, name.LocalName);
 
@@ -45,8 +50,20 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
     public (XamlDocumentModel Document, ImmutableArray<DiagnosticInfo> Diagnostics) Enrich(
         XamlDocumentModel document, XamlDocumentParseContext parseContext)
     {
-        var declarations = parseContext.RootElement.DescendantsAndSelf().Attributes()
-            .Where(attribute => IsDataType(attribute.Name) && !IsInIgnoredElement(attribute, parseContext.IgnoredNamespaces))
+        var rootElement = parseContext.RootElement;
+        var compactType = compactCompilation is not null && document.IsClassBacked &&
+            rootElement.Name.NamespaceName == WpfXmlNamespaces.Presentation &&
+            rootElement.Name.LocalName is "Window" or "Page" or "UserControl"
+            ? rootElement.Attribute(DataTypeName) : null;
+        if (compactType is not null && document.ClassFullName is { } rootName &&
+            compactCompilation!.GetTypeByMetadataName(rootName) is { } rootClass &&
+            (TypeMemberFinder.FindProperty(rootClass, DataTypeName) is not null ||
+             TypeMemberFinder.FindEvent(rootClass, DataTypeName) is not null))
+            compactType = null;
+
+        var declarations = rootElement.DescendantsAndSelf().Attributes()
+            .Where(attribute => (attribute == compactType || IsDataType(attribute.Name)) &&
+                !IsInIgnoredElement(attribute, parseContext.IgnoredNamespaces))
             .GroupBy(attribute => Position(attribute.Parent!))
             .ToDictionary(group => group.Key);
         if (parseContext.RootElement.Attributes().Any(attribute => IsPreviewBindings(attribute.Name)))
@@ -63,6 +80,8 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
 
         var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
         var root = Apply(document.RootObject);
+        // Keep WPF DataTemplate.DataType and every custom control property untouched.
+        compactType?.Remove();
         foreach (var declaration in declarations.Values.SelectMany(group => group))
             Report(declaration, "The Native type annotation requires an object element.");
 
@@ -84,10 +103,12 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
                         "http://schemas.microsoft.com/winfx/2009/xaml"))
                     Report(declaration, DuplicateAnnotation);
                 else
-                    type = declaration.Value;
+                    type = declaration == compactType ? ResolveCompactType(declaration) : declaration.Value;
 
                 assignments = assignments.Where(assignment =>
-                    !IsDataType(assignment.XmlNamespace, assignment.PropertyName)).ToImmutableArray();
+                    !IsDataType(assignment.XmlNamespace, assignment.PropertyName) &&
+                    !(ReferenceEquals(node, document.RootObject) && compactType is not null &&
+                      assignment.PropertyName == DataTypeName && assignment.XmlNamespace.Length == 0)).ToImmutableArray();
             }
 
             return node with
@@ -101,6 +122,28 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
                     ObjectValues = property.ObjectValues.Select(Apply).ToImmutableArray()
                 }).ToImmutableArray()
             };
+        }
+
+        string ResolveCompactType(XAttribute attribute)
+        {
+            var token = attribute.Value.Trim();
+            // Qualified CLR names and XML prefixes follow the ordinary resolver.
+            if (token.IndexOf(':') >= 0 || token.IndexOf('.') >= 0) return token;
+            var compilation = compactCompilation!;
+            var matches = compilation.GetSymbolsWithName(token, SymbolFilter.Type).OfType<INamedTypeSymbol>()
+                .Where(symbol => symbol.ContainingType is null && symbol.Arity == 0 &&
+                    SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, compilation.Assembly))
+                .Take(2).ToArray();
+            if (matches.Length != 1)
+            {
+                Report(attribute, matches.Length == 0
+                    ? $"Cannot find a project type named '{token}'. Use a qualified name or XML prefix."
+                    : $"More than one project type is named '{token}'. Use a qualified name or XML prefix.");
+                return token;
+            }
+            var type = matches[0];
+            return type.ContainingNamespace.IsGlobalNamespace
+                ? type.Name : type.ContainingNamespace.ToDisplayString() + "." + type.Name;
         }
 
         void Report(XAttribute attribute, string message)

@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -16,6 +18,14 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 /// <summary>Typed members or element names valid at the editor caret in a Native view.</summary>
 public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<string> Members)
 {
+    // Only the identifier changes while the user filters a list. Keep a single result per
+    // live compilation, excluding the probe word but including its position and all other text.
+    // Import edits and replacement spans always belong to the current snapshot.
+    private sealed record Probe(XamlFileInput Input, int Start, GeneratorOptions Options, bool Dictionary,
+        bool ImplicitProperties, bool AttributeName, bool ImplicitExtensions, WpfBindingMigrationEdit? Import);
+    private sealed record Candidates(Probe Probe, string Prefix, ImmutableArray<string> Members);
+    private static readonly ConditionalWeakTable<Compilation, StrongBox<Candidates?>> LastProbe = new();
+
     /// <summary>A missing canonical prefix to declare only if the user accepts a matching member.</summary>
     public WpfBindingMigrationQuickFix? Import { get; private init; }
 
@@ -57,19 +67,33 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         var prefix = input.Text.Substring(start, caret - start).TrimStart('@');
         // Resolve the receiver through the same Roslyn lookup as a typed binding, even when the
         // authored word is empty or already names a property. The editor buffer is never modified.
-        var marker = "__TypedXamlCompletion_" + Guid.NewGuid().ToString("N");
         var import = attributeName ? null : WpfBindingMigrationService.FindNamespaceImport(input, compilation, span, options);
-        var probe = attributeName ? CompleteAttribute(input.Text, span.End, marker) : CloseIncompleteCall(input.Text, span, marker, implicitExtensions);
-        var text = input.Text.Remove(start, span.Length).Insert(start, probe);
-        if (import is not null)
-            text = text.Insert(import.Edits[0].Start, import.Edits[0].NewText);
-        // Native parsing owns prefix resolution (including project prefixes), typed scopes
-        // and quoted expressions. Only a supported typed operand can consume the probe.
-        var members = ImmutableSortedSet.CreateBuilder<string>(StringComparer.Ordinal);
-        var query = new WpfNativePathQuery { ProbeMember = marker, Prefix = prefix, Members = members };
-        WpfNativeBindingCompiler.CollectPathMembers(input with { Text = text }, compilation, options, namespaceOnly,
-            query, cancellationToken, implicitProperties, implicitExtensions);
-        return members.Count == 0 ? null : new WpfBindingMemberCompletion(span, members.ToImmutableArray()) { Import = import };
+        var key = new Probe(input with { Text = input.Text.Remove(start, span.Length) }, start, options,
+            namespaceOnly, implicitProperties, attributeName, implicitExtensions, import?.Edits[0]);
+        var slot = LastProbe.GetOrCreateValue(compilation);
+        var candidates = Volatile.Read(ref slot.Value);
+        if (candidates?.Probe != key || !prefix.StartsWith(candidates.Prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var marker = "__TypedXamlCompletion_" + Guid.NewGuid().ToString("N");
+            var probe = attributeName ? CompleteAttribute(input.Text, span.End, marker) :
+                CloseIncompleteCall(input.Text, span, marker, implicitExtensions);
+            var text = key.Input.Text.Insert(start, probe);
+            if (import is not null)
+                text = text.Insert(import.Edits[0].Start, import.Edits[0].NewText);
+            // Native parsing owns prefix resolution (including project prefixes), typed scopes
+            // and quoted expressions. Only a supported typed operand can consume the probe.
+            var members = ImmutableSortedSet.CreateBuilder<string>(StringComparer.Ordinal);
+            var query = new WpfNativePathQuery { ProbeMember = marker, Prefix = prefix, Members = members };
+            WpfNativeBindingCompiler.CollectPathMembers(input with { Text = text }, compilation, options, namespaceOnly,
+                query, cancellationToken, implicitProperties, implicitExtensions);
+            cancellationToken.ThrowIfCancellationRequested();
+            candidates = new Candidates(key, prefix, members.ToImmutableArray());
+            Volatile.Write(ref slot.Value, candidates);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        var matches = prefix.Length == candidates.Prefix.Length ? candidates.Members : candidates.Members
+            .Where(name => name.TrimStart('@').StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToImmutableArray();
+        return matches.IsEmpty ? null : new WpfBindingMemberCompletion(span, matches) { Import = import };
     }
 
     // Complete the probe as a valid XML attribute without replacing the user's value.
@@ -77,6 +101,119 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     {
         while (end < source.Length && char.IsWhiteSpace(source[end])) end++;
         return end < source.Length && source[end] == '=' ? marker : marker + "=\"\"";
+    }
+
+    // In "Item is { Address.City: ... }" Roslyn parses the name as a constant
+    // pattern until the colon is typed. Follow the same receiver in either form.
+    internal static void CollectExpressionMembers(ExpressionSyntax syntax, BindingContext context)
+    {
+        var query = context.NativePathQuery!;
+        var probe = syntax.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+            .FirstOrDefault(node => node.Identifier.ValueText == query.ProbeMember);
+        if (probe is null) return;
+        var parts = new Stack<ExpressionSyntax>();
+        if (probe.FirstAncestorOrSelf<SubpatternSyntax>() is { } member)
+        {
+            var path = member.ExpressionColon?.Expression ?? (member.Pattern as ConstantPatternSyntax)?.Expression;
+            if (path is null || path.Span.End != probe.Span.End) return;
+            parts.Push(path);
+            foreach (var parent in member.Ancestors())
+            {
+                if (parent is RecursivePatternSyntax { Type: not null } || WpfExpressionPaths.GetUnsupportedRead(parent) is not null)
+                    return;
+                if (parent is SubpatternSyntax outer)
+                {
+                    if (outer.ExpressionColon is null) return;
+                    parts.Push(outer.ExpressionColon.Expression);
+                }
+                if (parent is IsPatternExpressionSyntax test)
+                {
+                    parts.Push(test.Expression);
+                    break;
+                }
+                if (parent is SwitchExpressionArmSyntax { Parent: SwitchExpressionSyntax selection })
+                {
+                    parts.Push(selection.GoverningExpression);
+                    break;
+                }
+            }
+            if (parts.Count < 2) return;
+        }
+        else
+        {
+            if (syntax.ContainsDiagnostics || probe.FirstAncestorOrSelf<PatternSyntax>() is not null ||
+                probe.Parent is NameColonSyntax) return;
+            ExpressionSyntax path = probe;
+            while (path.Parent is MemberAccessExpressionSyntax or MemberBindingExpressionSyntax or
+                   ConditionalAccessExpressionSyntax or ParenthesizedExpressionSyntax)
+                path = (ExpressionSyntax)path.Parent;
+            if (path.Parent is InvocationExpressionSyntax or ElementAccessExpressionSyntax) return;
+            parts.Push(path);
+        }
+
+        // Use the reactive expression rules for both patterns and value reads. A string,
+        // for instance, has Length even though it isn't an INotifyPropertyChanged model.
+        if (context.Compilation.SyntaxTrees.FirstOrDefault() is not { } tree) return;
+        var model = context.Compilation.GetSemanticModel(tree);
+        var receiver = context.DataType!;
+        var steps = new List<(string Name, bool Conditional)>();
+        foreach (var part in parts)
+        {
+            if (steps.Count != 0)
+            {
+                if (WpfExpressionPaths.UnwrapNullable(receiver) is not INamedTypeSymbol unwrapped) return;
+                receiver = unwrapped;
+            }
+            steps.Clear();
+            if (!Append(part)) return;
+            foreach (var (name, conditional) in steps)
+            {
+                if (conditional)
+                {
+                    if (receiver.IsValueType && receiver.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T) return;
+                    if (WpfExpressionPaths.UnwrapNullable(receiver) is not INamedTypeSymbol underlying) return;
+                    receiver = underlying;
+                }
+                var properties = model.LookupSymbols(0, receiver).OfType<IPropertySymbol>()
+                    .Where(property => property.CanBeReferencedByName && WpfExpressionPaths.IsObservableProperty(property));
+                if (name == query.ProbeMember)
+                {
+                    if (name != steps[steps.Count - 1].Name) return;
+                    foreach (var property in properties.Where(p => p.Name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase)))
+                        query.Members!.Add(SyntaxFacts.GetKeywordKind(property.Name) == SyntaxKind.None ?
+                            property.Name : "@" + property.Name);
+                    return;
+                }
+                var candidates = properties.Where(property => property.Name == name).Take(2).ToArray();
+                if (candidates.Length != 1 || candidates[0].Type is not INamedTypeSymbol next) return;
+                receiver = next;
+            }
+        }
+
+        // Follow syntax nodes instead of deleting '?' characters from arbitrary C#.
+        // Only chains composed of property reads qualify. Calls and indexers stay out.
+        bool Append(ExpressionSyntax node)
+        {
+            switch (node)
+            {
+                case IdentifierNameSyntax id:
+                    steps.Add((id.Identifier.ValueText, false));
+                    return true;
+                case MemberBindingExpressionSyntax { Name: IdentifierNameSyntax bound }:
+                    steps.Add((bound.Identifier.ValueText, true));
+                    return true;
+                case MemberAccessExpressionSyntax { Name: IdentifierNameSyntax name } access
+                    when access.IsKind(SyntaxKind.SimpleMemberAccessExpression) && Append(access.Expression):
+                    steps.Add((name.Identifier.ValueText, false));
+                    return true;
+                case ParenthesizedExpressionSyntax parens:
+                    return Append(parens.Expression);
+                case ConditionalAccessExpressionSyntax conditional:
+                    return Append(conditional.Expression) && Append(conditional.WhenNotNull);
+                default:
+                    return false;
+            }
+        }
     }
 
     internal static void CollectStyleProperties(XElement root, BindingContext context)
@@ -151,13 +288,21 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
             var available = name switch
             {
                 "Spacing" => owner.Attribute(tx + "Spacing") is null,
+                "Rows" => owner.Attribute("RowDefinitions") is null && !owner.Elements().Any(e => e.Name.LocalName == "Grid.RowDefinitions"),
+                "Columns" => owner.Attribute("ColumnDefinitions") is null && !owner.Elements().Any(e => e.Name.LocalName == "Grid.ColumnDefinitions"),
+                "Row" or "Column" => owner.Attribute(tx + "Grid") is null && owner.Attribute(tx + "Grid.Cell") is null &&
+                    owner.Attribute("Cell") is null && owner.Attribute("Grid." + name) is null,
                 "Cell" => owner.Attribute(tx + "Grid") is null &&
+                    owner.Attribute("Row") is null && owner.Attribute("Column") is null &&
                     owner.Attribute("Grid.Row") is null && owner.Attribute("Grid.Column") is null,
                 "For" => context.Document.IsClassBacked && owner.Attribute("Target") is null &&
                     !owner.Ancestors().Any(node => node.Name.LocalName is "DataTemplate" or "ControlTemplate" or
                         "HierarchicalDataTemplate" or "ResourceDictionary" or "Style" || node.Name == tx + "Template" ||
                         node.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal)),
-                "Placeholder" or "SelectAllOnFocus" or "Submit" or "ClearButton" or "AutoToolTip" or
+                "EmptyText" => context.Document.IsClassBacked && owner.Attribute(tx + "Items.EmptyTemplate") is null,
+                "InheritDataContext" => owner.Attribute("DataContext") is null &&
+                    !owner.Elements().Any(child => child.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal)),
+                "ShowBusy" or "Placeholder" or "SelectAllOnFocus" or "Submit" or "ClearButton" or "AutoToolTip" or
                     "Searchable" or "Selectable" or "RememberPlacement" or
                     "AutoScroll" or "ScrollToSelection" or "DoubleClick" or "RowDoubleClick" => context.Document.IsClassBacked,
                 _ => true

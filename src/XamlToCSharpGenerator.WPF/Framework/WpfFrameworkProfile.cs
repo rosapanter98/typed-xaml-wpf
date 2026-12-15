@@ -111,6 +111,12 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
             WpfNativeTypeScopeEnricher.Instance,
             WpfDocumentFeatureEnricher.NativeInstance);
 
+    internal ImmutableArray<IXamlDocumentEnricher> CreateNativeDocumentEnrichers(Compilation compilation, GeneratorOptions options) =>
+        options.ImplicitProjectNamespacesEnabled
+            ? ImmutableArray.Create<IXamlDocumentEnricher>(
+                new WpfNativeTypeScopeEnricher(compilation), WpfDocumentFeatureEnricher.NativeInstance)
+            : CreateNativeDocumentEnrichers();
+
     /// <summary>
     /// MAUI-style "simpler XAML" support for WXSG:
     /// 1. Implicit default namespace points to WPF presentation.
@@ -133,6 +139,9 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
         {
             globalPrefixes[entry.Key] = entry.Value;
         }
+
+        if (options.ImplicitProjectNamespacesEnabled)
+            AddImplicitPrefix(globalPrefixes, "tx", WpfXmlNamespaces.TypedXaml);
 
         if (allowImplicitXmlns &&
             options.ImplicitStandardXmlnsPrefixesEnabled)

@@ -78,13 +78,14 @@ internal static partial class WpfBindingPathValidator
     internal delegate void BindingObserver(XamlPropertyAssignment assignment, ITypeSymbol? source, WpfBindingMigrationFinding finding);
 
     public static ImmutableArray<WpfBindingMigrationFinding> ClassifyMigrationBindings(XamlDocumentModel document,
-        string authoredXaml, Compilation compilation, CancellationToken cancellationToken, BindingObserver? observe = null)
+        string authoredXaml, Compilation compilation, CancellationToken cancellationToken, BindingObserver? observe = null,
+        bool implicitExtensions = false)
     {
         if (!document.IsValid) return ImmutableArray<WpfBindingMigrationFinding>.Empty;
         var findings = ImmutableArray.CreateBuilder<WpfBindingMigrationFinding>();
         var authored = WpfBindingMigrationEdits.TryRead(authoredXaml);
         ValidateCore(document, compilation, cancellationToken, resourceDictionary: false, nativeRowTypes: true, findings,
-            authored, observe: observe);
+            authored, observe: observe, implicitExtensions: implicitExtensions);
         return findings.ToImmutable().Sort(static (left, right) =>
         {
             var line = left.Line.CompareTo(right.Line);
@@ -127,11 +128,12 @@ internal static partial class WpfBindingPathValidator
         ImmutableArray<WpfBindingMigrationFinding>.Builder? findings = null,
         WpfBindingMigrationEdits? migrationEdits = null,
         MissingBindingMemberReporter? recordMissingBindingMember = null, WpfNativeBindingCompilation? preparation = null,
-        BindingObserver? observe = null)
+        BindingObserver? observe = null, bool implicitExtensions = false)
     {
         var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
         var context = new BindingContext(document, compilation, XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(compilation),
-            diagnostics, false, false, false, recordMissingBindingMember: recordMissingBindingMember);
+            diagnostics, false, false, false, recordMissingBindingMember: recordMissingBindingMember,
+            implicitExtensions: implicitExtensions);
         if (resourceDictionary)
         {
             var root = document.RootObject;
@@ -539,7 +541,8 @@ internal static partial class WpfBindingPathValidator
 
         var replacementMode = displayText ? "OneWay" : mode is null ? null : declaredMode;
         var plan = canConvert ? migrationEdits?.Plan(assignment.Line, assignment.Column, assignment.Value,
-            normalizedPath, replacementMode, updateTrigger, designHint?.DataContext, designHint?.TypeToken) : null;
+            normalizedPath, replacementMode, updateTrigger, designHint?.DataContext, designHint?.TypeToken,
+            WpfMarkupExtensionSemantics.IsImplicitExtension("Bind", assignment.Value, context)) : null;
         AddMigrationFinding(findings, path, effectiveMode, context, assignment.Line, assignment.Column, supportsPathCheck,
             plan, designHint is not null, requireStableEndpoint: declaredMode == "Default" && effectiveMode == "TwoWay");
         observe?.Invoke(assignment, supportsPathCheck && designHint is null ? context.DataType : null, findings[findings.Count - 1]);

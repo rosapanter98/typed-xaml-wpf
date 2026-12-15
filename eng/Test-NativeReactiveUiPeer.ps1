@@ -327,6 +327,28 @@ try {
 
     Test-ResourceAuditAnalyzerReuse
 
+    # Move the prefix into ordinary C# so generation no longer changes the parser's
+    # XML namespaces. Only the peer can resolve this compact view's short type.
+    $prefix, $declarations = [IO.File]::ReadAllText($peerInput) -split '\r?\n', 2
+    [IO.File]::WriteAllText((Join-Path $source 'Prefix.cs'), $prefix)
+    $generated = $declarations + "`npublic sealed class GeneratedModel { public string Caption => `"Ready`"; }"
+    [IO.File]::WriteAllText($peerInput, $generated)
+    [IO.File]::WriteAllText((Join-Path $source 'GeneratedView.xaml'), @'
+<UserControl x:Class="NativeReactiveUiPeerSmoke.GeneratedView" DataType="GeneratedModel">
+    <TextBlock Text="{Binding Caption}" />
+</UserControl>
+'@)
+    $compact = $buildArguments + @('-p:TypedXamlCompact=true', '-p:TypedXamlValidateBindings=true')
+    Run-Step 'compact-peer' 'dotnet' $compact
+    if (Select-String -LiteralPath (Join-Path $OutputRoot 'compact-peer.log') -Pattern 'GeneratedView\.xaml.*TX0210' -Quiet) {
+        throw 'Ordinary binding validation rejected the generated Caption property.'
+    }
+    [IO.File]::WriteAllText($peerInput, $generated.Replace('string Caption', 'string Title'))
+    Run-Step 'compact-peer-rename' 'dotnet' $compact
+    if (!(Select-String -LiteralPath (Join-Path $OutputRoot 'compact-peer-rename.log') -Pattern 'GeneratedView\.xaml\(2,\d+\).*warning TX0210.*Caption' -Quiet)) {
+        throw 'Renaming a generated property must warn at the original compact binding.'
+    }
+
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $hash -or
         (Get-FileHash -LiteralPath $cached -Algorithm SHA256).Hash -cne $hash) {
         throw 'The verified package or restored package changed.'

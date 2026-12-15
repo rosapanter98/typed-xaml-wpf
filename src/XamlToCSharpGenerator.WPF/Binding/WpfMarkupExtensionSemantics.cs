@@ -27,6 +27,13 @@ internal static class WpfMarkupExtensionSemantics
         context.XmlNamespaces.TryGetValue(string.Empty, out var uri) && uri == WpfXmlNamespaces.Presentation &&
         !ResolveCustom(name, context).Found;
 
+    // The colorizer has XML namespace scope but no bound element. Respect the same
+    // project opt-in and mapped extension precedence without binding an entire page.
+    internal static bool IsImplicitExtension(string name, string? defaultNamespace, Compilation compilation) =>
+        defaultNamespace == WpfXmlNamespaces.Presentation && WpfNativeXamlDiscovery.IsImplicitExtensionName(name) &&
+        !Selections.GetValue(compilation, static c => new SelectionCache(c))
+            .Resolve(XmlnsDefinitionCache.GetOrBuildXmlnsDefinitionMap(compilation), WpfXmlNamespaces.Presentation, name).Found;
+
     internal readonly struct Resolution
     {
         internal Resolution(INamedTypeSymbol? type, string? error = null) { Type = type; Error = error; }

@@ -13,6 +13,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\..\samples\EquipmentCheckout\Verification\*CompactTheme.xaml" LogicalName="%(Filename)%(Extension)" />
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.8.37222" />
     <PackageReference Include="Microsoft.VisualStudio.LanguageServices" Version="$(MicrosoftCodeAnalysisVersion)" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="$(MicrosoftCodeAnalysisVersion)" />

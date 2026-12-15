@@ -18,13 +18,16 @@ internal sealed class WpfNativeXamlDiscovery
     private readonly bool hasGlobalTypedAlias;
     private readonly bool implicitProperties;
     private readonly bool implicitExtensions;
+    private readonly bool compact;
 
     /// <summary>Uses the project-wide prefix aliases applied by Native page selection.</summary>
-    internal WpfNativeXamlDiscovery(string? aliases, bool implicitProperties = false, bool implicitExtensions = false)
+    internal WpfNativeXamlDiscovery(string? aliases, bool implicitProperties = false, bool implicitExtensions = false, bool compact = false)
     {
         this.implicitProperties = implicitProperties;
         this.implicitExtensions = implicitExtensions;
+        this.compact = compact;
         globalPrefixes = WpfGlobalXmlnsPrefixes.Parse(aliases);
+        if (compact && !globalPrefixes.ContainsKey("tx")) globalPrefixes.Add("tx", "urn:typed-xaml");
         hasGlobalTypedAlias = globalPrefixes.Values.Any(uri => IsTypedXamlSignalNamespace(uri) || IsDataTypeNamespace(uri));
     }
 
@@ -173,6 +176,13 @@ internal sealed class WpfNativeXamlDiscovery
                 var canUseProjectAlias = hasGlobalTypedAlias && ignoredDepth == int.MaxValue;
                 if (canUseProjectAlias && IsTypedXamlSignalNamespace(elementNamespace)) return true;
 
+                // A compact class-backed view can omit either standard declaration even without bindings.
+                if (compact && reader.Depth == 0 && elementNamespace == PresentationNamespace &&
+                    ((elementPrefix.Length == 0 && reader.GetAttribute("xmlns") is null) ||
+                     (reader.GetAttribute("x:Class") is not null && reader.GetAttribute("xmlns:x") is null) ||
+                     (reader.Name.Substring(elementColon + 1) is "Window" or "Page" or "UserControl" &&
+                      reader.GetAttribute("DataType") is not null))) return true;
+
                 // An unqualified extension resolves in the default namespace, even on a prefixed control.
                 var canUseImplicitExtension = implicitExtensions && ignoredDepth == int.MaxValue &&
                     namespaces.DefaultNamespace == PresentationNamespace;
@@ -184,7 +194,7 @@ internal sealed class WpfNativeXamlDiscovery
                     control = null;
                 var style = elementNamespace == PresentationNamespace && control == "Style";
                 if (elementNamespace == PresentationNamespace &&
-                    (control == "Template" || styleChild && control == "When")) return true;
+                    (control is "Template" or "Column" || styleChild && control == "When")) return true;
                 scopes.Push((ignored, control == "Grid" || gridChild && control == "Grid.Children", style));
 
                 while (reader.MoveToNextAttribute())
@@ -195,7 +205,7 @@ internal sealed class WpfNativeXamlDiscovery
                     // Discovery is lexical. Only the compiler can prove actual control and member identity.
                     if (style && colon < 0 && WpfImplicitPropertyAliases.IsStyleSetter(name)) return true;
                     if (canUseImplicit && colon < 0 && WpfImplicitPropertyAliases.GetOwner(name) is { } owner &&
-                        (name == "Cell" ? gridChild : control == owner))
+                        (WpfImplicitPropertyAliases.IsGridPlacement(name) ? gridChild : WpfImplicitPropertyAliases.MatchesOwner(owner, control)))
                         return true;
                     var prefix = colon > 0 ? name.Substring(0, colon) : null;
                     var uri = prefix is null ? null : namespaces.LookupNamespace(prefix);

@@ -11,7 +11,7 @@ The app opens the Typed XAML editor by default. Use `--stock` to open the stock 
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
-The sample uses [TypedXaml.Wpf 1.5.0](https://www.nuget.org/packages/TypedXaml.Wpf/1.5.0)
+The sample uses [TypedXaml.Wpf 1.8.0](https://www.nuget.org/packages/TypedXaml.Wpf/1.8.0)
 from NuGet. The stock editor builds with ordinary WPF. When testing 0.9.0,
 the project selects the [compatibility view](Compatibility/CompiledEditor.xaml).
 
@@ -25,6 +25,15 @@ Escape uses the same command as Cancel.
 <Label Content="_Equipment" tx:Label.For="EquipmentField" />
 <TextBox x:Name="EquipmentField" MaxLength="100" Text="{tx:Bind Draft.Equipment}" />
 ~~~
+
+## Try compact inventory columns
+
+With verification enabled on 1.8.0,
+[CompactInventoryProbe.xaml](Verification/CompactInventoryProbe.xaml) uses a short
+model name, a nested borrower path and an inferred checkbox. The
+[verification code](Verification/CheckoutInventorySmoke.cs) compares the grid with
+stock WPF, scrolls to distant rows, then counts realized containers in two
+grouped lists of 2,000 items. The default demo excludes this probe.
 
 ## Run the demo
 
@@ -89,7 +98,7 @@ Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The reposi
 
 ~~~powershell
 git submodule update --init
-$version = '1.5.0-local'
+$version = '1.8.0-local'
 $feed = Join-Path (Get-Location).Path 'artifacts/local-packages'
 dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o $feed -p:Version=$version -p:PackageVersion=$version
 $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'

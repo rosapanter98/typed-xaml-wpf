@@ -4,9 +4,11 @@ namespace XamlToCSharpGenerator.WPF.Native;
 
 internal static class WpfNativeCommandEmitter
 {
+    private const string BusyProperties = "\n        public bool IsRunning => running;\n        public event global::System.ComponentModel.PropertyChangedEventHandler PropertyChanged;";
+    private const string NotifyRunning = "\n                PropertyChanged?.Invoke(this, new global::System.ComponentModel.PropertyChangedEventArgs(nameof(IsRunning)));";
     internal const string ConverterName = "__WXSG_MethodCommandConverter";
 
-    internal static void EmitHelpers(StringBuilder builder, string indent)
+    internal static void EmitHelpers(StringBuilder builder, string indent, bool exposeRunning)
     {
         builder.AppendLine(indent + "private sealed class " + ConverterName + "<TModel, TParent> : global::System.Windows.Data.IMultiValueConverter");
         foreach (var line in $$"""
@@ -49,13 +51,13 @@ internal static class WpfNativeCommandEmitter
 
                 private MethodCommand CreateCommand(global::System.Windows.DependencyObject target) => new MethodCommand(target, this);
 
-                private sealed class MethodCommand : global::System.Windows.Input.ICommand
+                private sealed class MethodCommand : global::System.Windows.Input.ICommand{{(exposeRunning ? ", global::System.ComponentModel.INotifyPropertyChanged" : "")}}
                 {
                     private readonly global::System.WeakReference<global::System.Windows.DependencyObject> target;
                     private readonly global::System.WeakReference<TModel> context = new global::System.WeakReference<TModel>(null);
                     private readonly global::System.WeakReference<TParent> parentContext;
                     private readonly __WXSG_MethodCommandConverter<TModel, TParent> converter;
-                    private bool running;
+                    private bool running;{{(exposeRunning ? BusyProperties : "")}}
 
                     internal MethodCommand(global::System.Windows.DependencyObject target, __WXSG_MethodCommandConverter<TModel, TParent> converter)
                     {
@@ -138,13 +140,13 @@ internal static class WpfNativeCommandEmitter
                         running = true;
                         try
                         {
-                            OnCanExecuteChanged();
+                            OnCanExecuteChanged();{{(exposeRunning ? NotifyRunning : "")}}
                             await converter.invokeAsync(model, parent);
                         }
                         finally
                         {
                             running = false;
-                            OnCanExecuteChanged();
+                            OnCanExecuteChanged();{{(exposeRunning ? NotifyRunning : "")}}
                         }
                     }
 

@@ -63,6 +63,9 @@ internal sealed class WpfNativeCompactStyles
 
     internal bool HasDeclarations => declarations.Count != 0;
 
+    internal bool HasDeclarationAt(int line) =>
+        declarations.Any(element => ((IXmlLineInfo)element).LineNumber == line);
+
     // Also used for design-time declarations and unprepared merged dictionaries.
     internal static XamlObjectNode NormalizeOwner(XamlObjectNode node, bool implicitProperties) =>
         (node.XmlNamespace == WpfXmlNamespaces.TypedXaml && node.XmlTypeName is "Style" or "Template") ||

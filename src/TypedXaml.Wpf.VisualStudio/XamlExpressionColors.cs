@@ -9,6 +9,7 @@ using System.Xml;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
+using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Framework;
 using Colors = TypedXaml.Wpf.VisualStudio.XamlExpressionFormats;
 
@@ -31,15 +32,17 @@ internal static class XamlExpressionColors
             var input = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, source, token).ConfigureAwait(false);
             if (input is not { } page) return ImmutableArray<(TextSpan, string)>.Empty;
             var settings = WpfFrameworkProfile.Instance.BuildParserSettings(page.Compilation, page.Options);
-            var spans = Read(text, settings.GlobalXmlnsPrefixes, token);
+            var spans = Read(text, settings.GlobalXmlnsPrefixes, page.Compilation,
+                XamlBindingQuickFixProvider.UsesImplicitExtensions(project), page.Options.CSharpExpressionsEnabled, token);
             if (spans.IsEmpty || common is { } prior && !prior.SequenceEqual(spans)) return ImmutableArray<(TextSpan, string)>.Empty;
             common = spans;
         }
         return common ?? ImmutableArray<(TextSpan, string)>.Empty;
     }
 
-    internal static ImmutableArray<(TextSpan Span, string Kind)> Read(SourceText text,
-        IReadOnlyDictionary<string, string> prefixes, CancellationToken token)
+    private static ImmutableArray<(TextSpan Span, string Kind)> Read(SourceText text,
+        IReadOnlyDictionary<string, string> prefixes, Compilation compilation,
+        bool implicitExtensions, bool expressions, CancellationToken token)
     {
         var colors = ImmutableArray.CreateBuilder<(TextSpan, string)>();
         var table = new NameTable();
@@ -61,14 +64,21 @@ internal static class XamlExpressionColors
                     var value = reader.Value;
                     if (value.Length < 4 || value[0] != '{' || value[1] == '}' ||
                         reader.NamespaceURI == "http://www.w3.org/2000/xmlns/") continue;
-                    var colon = value.IndexOf(':');
-                    if (colon < 2 || reader.LookupNamespace(value.Substring(1, colon - 1)) != WpfXmlNamespaces.TypedXaml)
+                    var end = 1;
+                    while (end < value.Length && !char.IsWhiteSpace(value[end])) end++;
+                    if (end == value.Length || end == 1) continue;
+                    var colon = value.IndexOf(':', 1, end - 1);
+                    var nameStart = colon < 0 ? 1 : colon + 1;
+                    var name = value.Substring(nameStart, end - nameStart);
+                    if (colon < 0)
+                    {
+                        if (name != "=" && (!implicitExtensions || !WpfMarkupExtensionSemantics.IsImplicitExtension(
+                            name, reader.LookupNamespace(string.Empty), compilation))) continue;
+                    }
+                    else if (colon == 1 || reader.LookupNamespace(value.Substring(1, colon - 1)) != WpfXmlNamespaces.TypedXaml ||
+                        name is not ("Format" or "Expression" or "Visible" or "Not" or "Bind" or "Call" or "TemplateBind"))
                         continue;
-                    var end = colon + 1;
-                    while (end < value.Length && char.IsLetter(value[end])) end++;
-                    var name = value.Substring(colon + 1, end - colon - 1);
-                    if (end == value.Length || !char.IsWhiteSpace(value[end]) ||
-                        name is not ("Format" or "Expression" or "Visible" or "Not" or "Bind" or "Call")) continue;
+                    if (!expressions && name is not ("Bind" or "Call" or "TemplateBind")) continue;
 
                     var line = (IXmlLineInfo)reader;
                     var raw = text.Lines[line.LineNumber - 1].Start + line.LinePosition - 1 + reader.Name.Length;
@@ -100,10 +110,16 @@ internal static class XamlExpressionColors
                     var last = value.Length;
                     if (value[last - 1] == '}') Add(--last, value.Length, Colors.BracePairLevelOne);
                     var code = value.Substring(end, last - end).TrimStart();
-                    var option = name switch { "Format" => "Pattern=", "Bind" => "Path=", _ => "Code=" };
-                    if (code.StartsWith(option, StringComparison.Ordinal)) code = code.Substring(option.Length).TrimStart();
+                    var option = name switch { "Format" => "Pattern", "Bind" => "Path",
+                        "TemplateBind" when code.StartsWith("Path", StringComparison.Ordinal) => "Path", _ => "Code" };
+                    if (name != "=" && code.StartsWith(option, StringComparison.Ordinal))
+                    {
+                        var tail = code.Substring(option.Length).TrimStart();
+                        if (tail.StartsWith("=", StringComparison.Ordinal) && !tail.StartsWith("==", StringComparison.Ordinal))
+                            code = tail.Substring(1).TrimStart();
+                    }
                     var start = last - code.Length;
-                    if (code.Length > 0 && code[0] is '\'' or '"')
+                    if (name != "=" && code.Length > 0 && code[0] is '\'' or '"')
                     {
                         var close = code.IndexOf(code[0], 1);
                         if (close < 0) continue;

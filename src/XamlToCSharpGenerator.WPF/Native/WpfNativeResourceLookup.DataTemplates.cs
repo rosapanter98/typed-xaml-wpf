@@ -8,6 +8,8 @@ namespace XamlToCSharpGenerator.WPF.Native;
 
 internal sealed partial class WpfNativeResourceLookup
 {
+    internal WpfNativeTemplateQuery? TemplateQuery { get; init; }
+
     internal XamlObjectNode? FindStableStaticResource(XamlObjectNode node, string key, XamlPropertyAssignment position)
     {
         var found = FindResource(node, key, context.Document, position, TargetKind.Property, requestingSetterStyle: null);
@@ -58,16 +60,15 @@ internal sealed partial class WpfNativeResourceLookup
             var token = (argument.RawValue ?? argument.Value).Trim();
             if (ReadLiteralKey(XamlQuotedValueSemantics.TrimAndUnquote(token)) is not { Length: > 0 } key) return;
 
+            if (TemplateQuery is { } query && query.TrySelect(assignment, token, out var span))
+            {
+                if (MayRedirect(assignment)) return;
+                query.Record(this, node, assignment, context.Document, documents, key, span, actual, compilation);
+            }
+
             var found = FindResource(node, key, context.Document, assignment, TargetKind.Property, requestingSetterStyle: null);
             if (found is not { State: LookupState.Found, AssemblyName: null, Entry: { FactoryMethod: null } template } ||
-                ResolveType(template) is not { } type || !IsWpfType(type, "DataTemplate")) return;
-
-            // Resolve the declaration with the dictionary's prefixes, never the caller's.
-            var declaration = context.WithXmlNamespaces(template.XmlNamespaces);
-            var expected = template.DataType is { Length: > 0 } annotation
-                ? TypeResolver.ResolveTypeToken(annotation, declaration) as INamedTypeSymbol
-                : WpfNativeTemplateSourceType.Infer(template, type, declaration);
-            if (expected is null || expected.TypeKind == TypeKind.Error) return;
+                TemplateModel(template) is not { } expected) return;
 
             // WPF passes the original boxed object. A runtime subtype can satisfy
             // an explicit reference cast, but numeric and user-defined conversions do not run.
@@ -75,14 +76,7 @@ internal sealed partial class WpfNativeResourceLookup
             if (conversion.IsIdentity || conversion.IsReference || conversion.IsBoxing || conversion.IsUnboxing ||
                 ApplicationResourcesCanChange(found)) return;
 
-            if (assignment == itemTemplate)
-            {
-                if (WpfNativeItemsSourceType.MayRedirectItemTemplate(node, target, scope, this, requireKnownStyle: true)) return;
-                // A list's implicit style can supply ItemContainerStyle, which
-                // changes the content WPF passes to the selected template.
-                if (FindResource(node, new LookupKey(null, target), context.Document, assignment,
-                        TargetKind.Style, requestingSetterStyle: null).State == LookupState.Found) return;
-            }
+            if (MayRedirect(assignment)) return;
 
             var diagnostic = new DiagnosticInfo("TX0234",
                 assignment.PropertyName + " '" + key + "' requires '" + expected.ToDisplayString() +
@@ -91,5 +85,25 @@ internal sealed partial class WpfNativeResourceLookup
             scope.Diagnostics.Add(diagnostic);
             RecordLiteralKey?.Invoke(diagnostic, assignment, token);
         }
+
+        // A list's implicit style can supply ItemContainerStyle, which changes the
+        // content WPF passes to the selected template. Require the same proof for fixes.
+        bool MayRedirect(XamlPropertyAssignment assignment) => assignment == itemTemplate &&
+            (WpfNativeItemsSourceType.MayRedirectItemTemplate(node, target, scope, this, requireKnownStyle: true) ||
+             FindResource(node, new LookupKey(null, target), context.Document, assignment,
+                 TargetKind.Style, requestingSetterStyle: null).State == LookupState.Found);
+    }
+
+    internal INamedTypeSymbol? TemplateModel(XamlObjectNode template)
+    {
+        if (template.FactoryMethod is not null || ResolveType(template) is not { } type || !IsWpfType(type, "DataTemplate"))
+            return null;
+
+        // Resolve the declaration with the dictionary's prefixes, never the caller's.
+        var declaration = context.WithXmlNamespaces(template.XmlNamespaces);
+        var expected = template.DataType is { Length: > 0 } annotation
+            ? TypeResolver.ResolveTypeToken(annotation, declaration) as INamedTypeSymbol
+            : WpfNativeTemplateSourceType.Infer(template, type, declaration);
+        return expected is { TypeKind: not TypeKind.Error } ? expected : null;
     }
 }

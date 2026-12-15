@@ -20,7 +20,7 @@ internal sealed class WpfNativeGridShorthand
     private static readonly XNamespace Wpf = WpfXmlNamespaces.Presentation;
     private static readonly string[] PlacementProperties = ["Row", "Column", "RowSpan", "ColumnSpan"];
     private readonly List<(XAttribute Attribute, XElement Property)> definitions = new();
-    private readonly List<(XAttribute Attribute, int[] Indices)> placements = new();
+    private readonly List<(XAttribute Attribute, int Offset, int[] Indices)> placements = new();
     private readonly List<(XAttribute Attribute, bool Rows, double Gap)> spacing = new();
     private readonly ImmutableHashSet<string> ignoredNamespaces;
     private readonly BindingContext context;
@@ -32,6 +32,7 @@ internal sealed class WpfNativeGridShorthand
         string? PropertyOf(XAttribute attribute)
         {
             var name = aliases?.NameOf(attribute) ?? attribute.Name;
+            if (name != attribute.Name && attribute.Name.LocalName is "Row" or "Column") return attribute.Name.LocalName;
             return GetProperty(name.NamespaceName, name.LocalName);
         }
 
@@ -49,7 +50,7 @@ internal sealed class WpfNativeGridShorthand
                 var property = PropertyOf(attribute);
                 if (property is null || WpfNativeTypeScopeEnricher.IsInIgnoredElement(attribute, ignoredNamespaces)) continue;
                 cancellationToken.ThrowIfCancellationRequested();
-                if (property != "Cell" && !IsGrid(element))
+                if (!WpfImplicitPropertyAliases.IsGridPlacement(property) && !IsGrid(element))
                 {
                     if (attribute.Name.Namespace != XNamespace.None)
                         Report(attribute, "tx:" + attribute.Name.LocalName + " requires a WPF Grid.");
@@ -62,7 +63,12 @@ internal sealed class WpfNativeGridShorthand
                     continue;
                 }
 
-                if (property == "Cell") QueuePlacement(attribute);
+                if (WpfImplicitPropertyAliases.IsGridPlacement(property))
+                {
+                    if (property != "Cell" && element.Attributes().Any(other => PropertyOf(other) == "Cell"))
+                        Report(attribute, "Cell and " + property + " assign the same property. Specify it only once.");
+                    else QueuePlacement(attribute, property);
+                }
                 else if (property is "RowSpacing" or "ColumnSpacing")
                 {
                     if (WpfLayoutLength.TryParse(attribute.Value, out var gap) && gap >= 0)
@@ -85,12 +91,12 @@ internal sealed class WpfNativeGridShorthand
             foreach (var item in grid) item.Attribute.Remove();
         }
 
-        foreach (var (attribute, indices) in placements)
+        foreach (var (attribute, offset, indices) in placements)
         {
             var owner = attribute.Parent!;
             var propertyNamespace = owner.GetDefaultNamespace() == Wpf ? XNamespace.None : Wpf;
             for (var index = 0; index < indices.Length; index++)
-                owner.Add(new XAttribute(propertyNamespace + ("Grid." + PlacementProperties[index]),
+                owner.Add(new XAttribute(propertyNamespace + ("Grid." + PlacementProperties[index + offset]),
                     indices[index].ToString(CultureInfo.InvariantCulture)));
             attribute.Remove();
         }
@@ -216,7 +222,7 @@ internal sealed class WpfNativeGridShorthand
         definitions.Add((attribute, definitionsElement));
     }
 
-    private void QueuePlacement(XAttribute attribute)
+    private void QueuePlacement(XAttribute attribute, string placement)
     {
         var element = attribute.Parent!;
         var parent = element.Parent;
@@ -230,7 +236,13 @@ internal sealed class WpfNativeGridShorthand
         }
 
         var tokens = attribute.Value.Split(',');
-        if (tokens.Length is not (2 or 4))
+        var offset = placement == "Column" ? 1 : 0;
+        if (placement != "Cell" && tokens.Length != 1)
+        {
+            Report(attribute, name + " requires a single nonnegative index.");
+            return;
+        }
+        if (placement == "Cell" && tokens.Length is not (2 or 4))
         {
             Report(attribute, name + " requires row,column or row,column,rowSpan,columnSpan.");
             return;
@@ -246,7 +258,7 @@ internal sealed class WpfNativeGridShorthand
                 return;
             }
 
-            var property = PlacementProperties[index];
+            var property = PlacementProperties[index + offset];
             if (element.Attributes().Any(other => IsGridProperty(other.Name, property)) ||
                 element.Elements().Any(child => IsGridProperty(child.Name, property)))
             {
@@ -254,7 +266,7 @@ internal sealed class WpfNativeGridShorthand
                 return;
             }
         }
-        placements.Add((attribute, values));
+        placements.Add((attribute, offset, values));
     }
 
     private bool IsGrid(XElement? element) =>

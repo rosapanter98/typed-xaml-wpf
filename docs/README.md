@@ -1,6 +1,6 @@
 # Typed XAML for WPF syntax index
 
-> Use this guide with the C# Native compiler in TypedXaml.Wpf 1.5.
+> Use this guide with the C# Native compiler in TypedXaml.Wpf 1.8.
 > Follow a task link for a complete example, restrictions and WPF behavior.
 
 Version 1.1 adds [prefix-free control properties](NativeDevelopment.md#control-properties-without-the-tx-prefix)
@@ -19,9 +19,17 @@ Version 1.5 adds [shared typed templates](SimpleXaml.md#share-a-typed-template-a
 [verified binding repairs](Migration.md#preview-and-verify-binding-repairs)
 and [ComboBox search, selectable text and window placement](SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window).
 
+[Version 1.8](Roadmap.md) includes [empty list messages](SimpleXaml.md#show-a-placeholder-and-an-empty-list),
+[async button progress](SimpleXaml.md#call-a-view-model-method-from-a-command) and
+[context menu data binding](SimpleXaml.md#keep-a-context-menu-bound-to-its-current-row).
+
+It also adds the [compact preset](NativeDevelopment.md#compact-project-preset),
+[typed DataGrid columns](SimpleXaml.md#write-a-compact-datagrid) and
+[grouped list virtualization](SimpleXaml.md#virtualize-grouped-lists).
+
 ## Start a view
 
-1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf --version 1.5.0`.
+1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf --version 1.8.0`.
 2. Keep the normal WPF and `x:` declarations. Add `xmlns:tx="urn:typed-xaml"`,
    `xmlns:vm="clr-namespace:CheckoutDemo"` and `tx:Scope.DataType="vm:CheckoutViewModel"`
    to the root. Substitute your actual namespace and type.

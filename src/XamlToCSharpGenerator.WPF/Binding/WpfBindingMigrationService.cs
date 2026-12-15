@@ -22,7 +22,7 @@ public static class WpfBindingMigrationService
         var profile = WpfFrameworkProfile.Instance;
         var settings = profile.BuildParserSettings(compilation, options);
         return new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
-            settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
+            settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers(compilation, options));
     }
 
     /// <summary>Adds the canonical tx namespace for an unbound typed attribute at the caret.</summary>
@@ -37,6 +37,11 @@ public static class WpfBindingMigrationService
     /// <remarks>Pass the current editor text and the compilation that owns this XAML file.</remarks>
     public static WpfBindingMigrationQuickFix? FindQuickFix(XamlFileInput input, Compilation compilation, TextSpan selection,
         GeneratorOptions? options = null, CancellationToken cancellationToken = default)
+        => FindQuickFix(input, compilation, selection, options, false, cancellationToken);
+
+    /// <summary>Find a conversion using the current project's markup extension setting.</summary>
+    public static WpfBindingMigrationQuickFix? FindQuickFix(XamlFileInput input, Compilation compilation, TextSpan selection,
+        GeneratorOptions? options, bool implicitExtensions, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!CanFindFix(input, compilation, selection))
@@ -48,7 +53,7 @@ public static class WpfBindingMigrationService
             return null;
 
         WpfBindingMigrationQuickFix? fix = null;
-        foreach (var finding in WpfSemanticBinder.ClassifyMigrationBindings(document, input.Text, compilation, cancellationToken))
+        foreach (var finding in WpfSemanticBinder.ClassifyMigrationBindings(document, input.Text, compilation, implicitExtensions, cancellationToken))
         {
             if (finding.AttributeSpan is not { } attribute || !ContainsSelection(attribute, selection))
                 continue;
@@ -184,6 +189,9 @@ public sealed class WpfBindingMigrationQuickFix
 
     /// <summary>The proposed member token, or null for a binding conversion.</summary>
     public string? SuggestedMember { get; }
+
+    internal string? SuggestedTemplate { get; init; }
+    internal string? CompactSpelling { get; init; }
 
     /// <summary>Whether applying this action includes a declaration of the Typed XAML namespace.</summary>
     public bool ImportsTypedNamespace { get; internal init; }

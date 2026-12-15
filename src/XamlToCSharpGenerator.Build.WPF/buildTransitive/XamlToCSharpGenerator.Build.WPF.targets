@@ -12,7 +12,10 @@
     <!-- Explicit item metadata can override the default selection. -->
     <TypedXamlDefaultCompile Condition="'$(TypedXamlDefaultCompile)' == ''">auto</TypedXamlDefaultCompile>
 
-    <!-- Bare control properties are opt-in. Keep existing WPF pages unchanged by default. -->
+    <!-- The compact preset supplies defaults. Explicit choices for either shorthand win. -->
+    <TypedXamlCompact Condition="'$(TypedXamlCompact)' == ''">false</TypedXamlCompact>
+    <TypedXamlImplicitProperties Condition="'$(TypedXamlImplicitProperties)' == '' and '$(TypedXamlCompact)' == 'true'">true</TypedXamlImplicitProperties>
+    <TypedXamlImplicitExtensions Condition="'$(TypedXamlImplicitExtensions)' == '' and '$(TypedXamlCompact)' == 'true'">true</TypedXamlImplicitExtensions>
     <TypedXamlImplicitProperties Condition="'$(TypedXamlImplicitProperties)' == ''">false</TypedXamlImplicitProperties>
     <TypedXamlImplicitExtensions Condition="'$(TypedXamlImplicitExtensions)' == ''">false</TypedXamlImplicitExtensions>
 
@@ -122,6 +125,7 @@
     <CompilerVisibleProperty Include="_TypedXamlCompilerXmlnsPrefixes" />
     <CompilerVisibleProperty Include="TypedXamlTargetLanguage" />
     <CompilerVisibleProperty Include="TypedXamlValidateBindings" />
+    <CompilerVisibleProperty Include="TypedXamlCompact" />
     <CompilerVisibleProperty Include="TypedXamlImplicitProperties" />
     <CompilerVisibleProperty Include="TypedXamlImplicitExtensions" />
   </ItemGroup>

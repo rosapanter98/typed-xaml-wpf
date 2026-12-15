@@ -29,7 +29,11 @@ public sealed class BuildEdit : Task
             foreach (var tag in new[] { "left", "right" })
             {
                 var reuse = (pair % 2 == 0) == (tag == "right");
-                globals["TypedXamlReuseCompilerProcess"] = reuse.ToString();
+                if (reuse && globals.TryGetValue("BenchAutomatic", out var automatic) &&
+                    string.Equals(automatic, "true", StringComparison.OrdinalIgnoreCase))
+                    globals.Remove("TypedXamlReuseCompilerProcess");
+                else
+                    globals["TypedXamlReuseCompilerProcess"] = reuse.ToString();
                 File.Copy(Path.Combine(source, tag + ".txt"), Path.Combine(source, "NativeBuildBenchmark", View), true);
                 using var projects = new ProjectCollection();
                 var logger = new TimingLogger();
@@ -50,9 +54,16 @@ public sealed class BuildEdit : Task
                     Log.LogError($"Unexpected build or worker state for {pair}-{tag}: {logger.Worker}, reused={logger.Reused}");
                     return false;
                 }
+                // Sample between requests, outside the timer. A fresh process has already exited.
+                long privateBytes = 0;
+                if (reuse)
+                {
+                    using var worker = Process.GetProcessById(int.Parse(logger.Worker, System.Globalization.CultureInfo.InvariantCulture));
+                    privateBytes = worker.PrivateMemorySize64;
+                }
                 var digest = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(assembly)));
                 Log.LogMessage(MessageImportance.High, FormattableString.Invariant(
-                    $"Sample {pair} {tag} {reuse} {logger.Duration} {watch.Elapsed.Ticks} {(reuse ? logger.Worker : "-")} {digest}"));
+                    $"Sample {pair} {tag} {reuse} {logger.Duration} {watch.Elapsed.Ticks} {(reuse ? logger.Worker : "-")} {digest} {privateBytes}"));
             }
         }
         return true;

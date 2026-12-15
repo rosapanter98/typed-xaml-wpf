@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.8.0]
+
+- [Opt into compact views](docs/NativeDevelopment.md#compact-project-preset) with `TypedXamlCompact`. Omit common namespace declarations, refer to a unique project model and shorten Grid layout.
+- [Define DataGrid columns by member path](docs/SimpleXaml.md#write-a-compact-datagrid) and [virtualize grouped lists](docs/SimpleXaml.md#virtualize-grouped-lists) with native WPF.
+- Complete compact column paths in Visual Studio 2026. Use [Quick Actions](docs/Migration.md#shorten-an-existing-view) to shorten equivalent properties and markup extensions.
+- [Overlap XAML preparation and generator discovery](docs/BindingComparison.md#checkout-edits-during-18-development) while preserving generated member validation.
+
+- [Rename a C# property](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property) across loaded projects and verified XAML paths with a combined preview and one Visual Studio undo.
+- Automatically [reuse the compiler](docs/NativeDevelopment.md#optional-compiler-process-reuse) on eligible local XAML edits without peer generators. Verify large sets of additional files in parallel.
+- Refresh clean Designer snapshots, preview more control states and complete null-conditional expression paths.
+- Use `tx:Items.EmptyText`, `tx:Button.ShowBusy` and `tx:ContextMenu.InheritDataContext` on standard WPF controls.
+
+- Preview compact styles and templates in the Visual Studio Designer through a generated snapshot.
+- Complete and inspect shared data template keys, navigate to definitions and correct TX0234 when exactly one compatible replacement exists.
+- Complete nested property patterns and reuse editor results while filtering members. Use F12 for definitions and Shift+F12 for XAML references.
+- Convert supported WPF text bindings to shorthand in opted-in projects. [Inspect prepared markup and generated C#](docs/Migration.md#inspect-the-wpf-behind-a-view) with `dotnet typed-xaml expand`.
+
 ## [1.5.0]
 
 Use one WPF `DataTemplate` for a list and its detail pane. The compiler checks

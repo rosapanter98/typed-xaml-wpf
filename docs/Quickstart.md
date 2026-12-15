@@ -9,7 +9,7 @@ For a new C# WPF project on Windows, use .NET SDK 10 or 11 and Visual Studio
 ```powershell
 dotnet new wpf -n CheckoutDemo
 Set-Location CheckoutDemo
-dotnet add package TypedXaml.Wpf --version 1.5.0
+dotnet add package TypedXaml.Wpf --version 1.8.0
 dotnet add package CommunityToolkit.Mvvm --version 8.4.2
 ```
 

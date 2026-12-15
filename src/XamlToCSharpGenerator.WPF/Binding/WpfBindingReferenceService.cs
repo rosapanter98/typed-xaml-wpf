@@ -35,7 +35,7 @@ public static class WpfBindingReferenceService
 
     internal static ImmutableArray<WpfBindingPropertyReference> FindPropertyReferences(XamlFileInput input,
         Compilation compilation, GeneratorOptions options, CancellationToken cancellationToken, bool directOnly,
-        bool implicitExtensions = false)
+        bool implicitExtensions = false, bool includeProjectReferences = false, bool implicitProperties = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || input.SourceItemGroup is not ("Page" or "ApplicationDefinition"))
@@ -55,7 +55,7 @@ public static class WpfBindingReferenceService
             RecordExpressionProperty = directOnly ? null : RecordExpression
         };
         WpfNativeBindingCompiler.CollectPathMembers(input, compilation, options, dictionary, query, cancellationToken,
-            implicitExtensions: implicitExtensions);
+            implicitProperties: implicitProperties, implicitExtensions: implicitExtensions);
         return references.Distinct().OrderBy(reference => reference.Span.Start).ToImmutableArray();
 
         void RecordPath(XamlPropertyAssignment assignment, int index, int count, IPropertySymbol property)
@@ -74,9 +74,21 @@ public static class WpfBindingReferenceService
         void Record(TextSpan span, IPropertySymbol property, bool escaped)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            // The binder already checked assembly ownership (linked files can share trees).
-            // Return the same declaration from the caller's compilation without synthetic accessors.
-            var declarations = property.OriginalDefinition.DeclaringSyntaxReferences;
+            // Linked files can share syntax trees across assemblies. An external property
+            // must never be rebound against a local declaration with the same source tree.
+            property = property.OriginalDefinition;
+            if (!property.ContainingAssembly.Identity.Equals(compilation.Assembly.Identity))
+            {
+                if (includeProjectReferences && !property.IsStatic && !property.IsIndexer &&
+                    property.DeclaringSyntaxReferences.Length == 1 &&
+                    compilation.SourceModule.ReferencedAssemblySymbols.Any(assembly =>
+                        SymbolEqualityComparer.Default.Equals(assembly, property.ContainingAssembly)))
+                    references.Add(new WpfBindingPropertyReference(span, property) { IsEscaped = escaped });
+                return;
+            }
+
+            // Strip the compiler's synthetic accessors from local declarations.
+            var declarations = property.DeclaringSyntaxReferences;
             if (property.IsStatic || property.IsIndexer || declarations.Length != 1 ||
                 !compilation.ContainsSyntaxTree(declarations[0].SyntaxTree) ||
                 declarations[0].GetSyntax(cancellationToken) is not PropertyDeclarationSyntax declaration)

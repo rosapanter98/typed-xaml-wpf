@@ -158,7 +158,8 @@ try {
     $arguments = @('msbuild',$fixtureProject,'-t:GenerateMSBuildEditorConfigFile','-nologo','-v:q','-nr:false',
         '-p:TargetFramework=net8.0-windows','-p:DesignTimeBuild=true','-p:SkipCompilerExecution=true',
         "-p:SelectionTaskPath=$($tasks[0].FullName)","-p:NativeTargetsPath=$nativeTargets",
-        '-getItem:Page,AdditionalFiles,_TypedXamlMigrationContext','-getProperty:GeneratedMSBuildEditorConfigFile')
+        '-p:BuildingInsideVisualStudio=true','-getItem:Page,AdditionalFiles,_TypedXamlMigrationContext,None',
+        '-getProperty:GeneratedMSBuildEditorConfigFile')
     & dotnet @arguments *> $metadataLog
     if ($LASTEXITCODE -ne 0) {
         Get-Content -LiteralPath $metadataLog -Tail 30 | Write-Host
@@ -167,6 +168,13 @@ try {
     $metadata = Get-Content -LiteralPath $metadataLog -Raw | ConvertFrom-Json
     $pages = @($metadata.Items.Page)
     $additional = @($metadata.Items.AdditionalFiles)
+    $previewPath = Join-Path $fixture 'obj/wxsg/designer/DesignTime.preview.xaml'
+    $preview = @($metadata.Items.None | Where-Object FullPath -eq $previewPath)
+    if ($preview.Count -ne 1 -or $preview[0].SubType -cne 'Designer' -or $preview[0].Visible -ne 'false' -or
+        $preview[0].CopyToOutputDirectory -ne 'Never' -or $preview[0].CopyToPublishDirectory -ne 'Never' -or
+        $preview[0].Pack -ne 'false' -or @($pages + $additional | Where-Object FullPath -eq $previewPath).Count) {
+        throw 'The generated Designer snapshot must stay a hidden project item outside app compilation and publishing.'
+    }
     $candidate = @($additional | Where-Object SourceItemGroup -ceq 'TypedXamlMigrationPage')
     $external = @($additional | Where-Object Filename -ceq 'AnalyzerInput')
     $dictionary = @($additional | Where-Object SourceItemGroup -ceq 'TypedXamlMigrationResourceDictionary')

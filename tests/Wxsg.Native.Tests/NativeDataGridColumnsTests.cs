@@ -14,6 +14,78 @@ public sealed class NativeDataGridColumnsTests
     private const string Tx = "xmlns:tx=\"urn:typed-xaml\"";
 
     [Fact]
+    public void Compact_columns_preserve_order_and_bind_nested_and_boolean_members()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid wx:DataGrid.RowType="local:Model">
+                <Column Header="Customer" Width="2*" Bind="Child.Name" />
+                <Column Bind="Flag" />
+            </DataGrid>
+            """, implicitProperties: true);
+        fixture.AssertSuccess(2);
+        var grid = XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "DataGrid").Single();
+        Assert.Equal("False", (string?)grid.Attribute("AutoGenerateColumns"));
+        var columns = grid.Element(Wpf + "DataGrid.Columns")!.Elements().ToArray();
+        Assert.Equal(["DataGridTextColumn", "DataGridCheckBoxColumn"], columns.Select(c => c.Name.LocalName));
+        Assert.Equal("Customer", (string?)columns[0].Attribute("Header"));
+        Assert.Equal("Child.Name", (string?)columns[0].Attribute("SortMemberPath"));
+        Assert.Equal("2*", (string?)columns[0].Attribute("Width"));
+        Assert.Equal("Flag", (string?)columns[1].Attribute("Header"));
+        Assert.All(columns, c => Assert.Contains("__WXSG_Binding_", (string?)c.Attribute("Binding")));
+    }
+
+    [Fact]
+    public void A_real_presentation_column_wins_over_the_short_name()
+    {
+        const string source = """
+            [assembly: System.Windows.Markup.XmlnsDefinition("http://schemas.microsoft.com/winfx/2006/xaml/presentation", "Custom")]
+            namespace Custom;
+            public sealed class Column : System.Windows.Controls.DataGridTextColumn
+            {
+                public string Bind { get; set; } = "";
+            }
+            """;
+        const string body = "<DataGrid><DataGrid.Columns><Column Bind='Custom'/></DataGrid.Columns></DataGrid>";
+        var view = NativeTestSchema.Prepare(body, extraSource: source, implicitProperties: true);
+        view.AssertSuccess(0);
+        var stock = NativeTestSchema.Prepare(body, extraSource: source);
+        stock.AssertSuccess(0);
+        Assert.Equal(stock.Result.PreparedXaml, view.Result.PreparedXaml);
+        var prepared = XDocument.Parse(view.Result.PreparedXaml);
+        Assert.True(prepared.Descendants().Any(e => e.Name.LocalName == "Column" && (string?)e.Attribute("Bind") == "Custom"),
+            view.Result.PreparedXaml);
+    }
+
+    [Fact]
+    public void Explicit_column_can_share_a_native_collection()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid tx:DataGrid.RowType="local:Model" AutoGenerateColumns="False">
+              <DataGrid.Columns>
+                <tx:Column Bind="Name"/>
+                <DataGridTextColumn Header="Notes" Binding="{Binding Notes}" />
+              </DataGrid.Columns>
+            </DataGrid>
+            """, declarations: Tx);
+        fixture.AssertSuccess(1);
+        Assert.Equal(2, XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "DataGridTextColumn").Count());
+    }
+
+    [Theory]
+    [InlineData("<StackPanel><Column Bind='Name'/></StackPanel>")]
+    [InlineData("<DataGrid><Column Bind='Name'/></DataGrid>")]
+    [InlineData("<DataGrid tx:DataGrid.RowType='local:Model'><Column Bind='Child.Typo'/></DataGrid>")]
+    [InlineData("<DataGrid tx:DataGrid.RowType='local:Model'><Column Bind='Name' IsReadOnly='False'/></DataGrid>")]
+    [InlineData("<DataGrid tx:DataGrid.RowType='local:Model' AutoGenerateColumns='True'><Column Bind='Name'/></DataGrid>")]
+    [InlineData("<DataGrid tx:DataGrid.RowType='local:Model' tx:DataGrid.Columns='Flag'><Column Bind='Name'/></DataGrid>")]
+    public void Invalid_compact_columns_fail_at_the_view(string body)
+    {
+        var result = NativeTestSchema.Prepare(body, declarations: Tx, implicitProperties: true).Result;
+        Assert.False(result.Success);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.IsError);
+    }
+
+    [Fact]
     public void Selected_columns_infer_the_row_and_compile_distinct_read_only_bindings_in_order()
     {
         var fixture = NativeTestSchema.Prepare("""

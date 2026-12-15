@@ -373,7 +373,13 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
     /// <remarks>The authored text must match the parsed document. Design hints apply only to this report.</remarks>
     public static ImmutableArray<WpfBindingMigrationFinding> ClassifyMigrationBindings(XamlDocumentModel document,
         string authoredXaml, Compilation compilation, System.Threading.CancellationToken cancellationToken = default)
-        => WpfBindingPathValidator.ClassifyMigrationBindings(document, authoredXaml, compilation, cancellationToken);
+        => ClassifyMigrationBindings(document, authoredXaml, compilation, false, cancellationToken);
+
+    /// <summary>Use short Bind syntax only when the owning project and the markup scope permit it.</summary>
+    public static ImmutableArray<WpfBindingMigrationFinding> ClassifyMigrationBindings(XamlDocumentModel document,
+        string authoredXaml, Compilation compilation, bool implicitExtensions, System.Threading.CancellationToken cancellationToken)
+        => WpfBindingPathValidator.ClassifyMigrationBindings(document, authoredXaml, compilation, cancellationToken,
+            implicitExtensions: implicitExtensions);
 
     private static bool IsFrameworkTemplate(INamedTypeSymbol? type, BindingContext context) =>
         type is not null &&

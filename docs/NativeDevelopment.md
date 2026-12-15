@@ -145,15 +145,17 @@ Pre-release Native builds passed the following checks on Windows x64.
 | App target | What ran |
 | --- | --- |
 | .NET 10 and 11 | The NuGet quickstart and the repository's MVVM Toolkit example built from fresh WPF templates. Both ran again after correcting a deliberate binding typo without a clean build. |
-| .NET 10 | The [in-place upgrade test](../eng/Test-NativeUpgrade.ps1) ran the same 12 WPF checks with 1.3.0 from NuGet.org and the 1.5.0 build, keeping `bin` and `obj`. |
+| .NET 10 | The [in-place upgrade test](../eng/Test-NativeUpgrade.ps1) ran the same 12 WPF checks with 1.5.0 from NuGet.org and a local 1.8.0 build, keeping `bin` and `obj`. |
+| .NET 11 | The 1.5.0 Equipment Checkout app passed 214 workflow assertions before and after the package upgrade. All 96 XAML files and four captured images matched across versions. |
 | .NET Framework 4.8.1 | Visual Studio 2026 desktop MSBuild resolved the packaged .NET Framework editor schema. The SDK-style WPF app ran a two-way binding and guarded async command without shipping the editor assembly. |
 
 [The quickstart check](../eng/Test-NativeQuickstart.ps1) reads the example from
 the verified package. Add `-Toolkit` to check the [MVVM Toolkit quickstart](Quickstart.md) instead.
 Pass `-SdkVersion` to test a specific .NET 10 or 11 SDK.
 
-To repeat the upgrade check, run the following after [verifying the local package](../eng/Test-Native.ps1).
-Use a fresh output directory. The first restore needs access to NuGet.org.
+To repeat the upgrade check, [verify the local package](../eng/Test-Native.ps1)
+with `-PackageVersion 1.8.0` or another version newer than 1.5.0. Use a fresh
+output directory. The first restore needs access to NuGet.org.
 
 ~~~powershell
 ./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run 'upgrade')
@@ -188,6 +190,45 @@ ARM64 .NET 10 host for Native preparation, and runs a detached ARM64
 WPF app with zero additional runtime DLLs.
 [GitHub-hosted Windows ARM64 runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
+### Compact project preset
+
+In 1.8, turn on compact syntax once in the WPF project.
+
+~~~xml
+<PropertyGroup>
+  <TypedXamlCompact>true</TypedXamlCompact>
+</PropertyGroup>
+~~~
+
+This view uses the standard WPF and XAML namespaces without repeating the
+headers. Set `DataContext` in the app as usual. Here `CheckoutModel` is an
+observable class in the same project.
+
+~~~xml
+<Window x:Class="Checkout.Views.Editor" DataType="CheckoutModel">
+    <Grid Rows="Auto,*" Columns="Auto,*" RowSpacing="8">
+        <TextBlock Text="Borrower" />
+        <TextBox Column="1" Text="{Bind Borrower}" />
+        <Button Row="1" Column="1" Content="Save" Command="{Call SaveAsync()}" />
+    </Grid>
+</Window>
+~~~
+
+- On a class-backed WPF `Window`, `UserControl` or `Page` root, a short
+  `DataType` must identify one top-level project type. For duplicate names
+  or referenced models, use `DataType="Checkout.Models.CheckoutModel"` or
+  declare a prefix and use `DataType="vm:CheckoutModel"`. WPF keeps its
+  own `DataTemplate.DataType` semantics.
+- Compact mode supplies `tx` for `urn:typed-xaml` unless an assembly, project
+  or local XML declaration already assigns the prefix. The stock Visual
+  Studio XAML editor can still require explicit declarations.
+- The preset enables `TypedXamlImplicitProperties` and
+  `TypedXamlImplicitExtensions` by default. Explicit `false` on either
+  setting disables that family of aliases. The root type declaration
+  and namespace shortcuts are part of the preset itself.
+- Leave `TypedXamlCompact` off to keep the existing defaults. For individual
+  stock pages, set `TypedXamlCompile="false"` and keep standard WPF syntax.
+
 ### Control properties without the tx prefix
 
 With TypedXaml.Wpf 1.1 or later, enable the shorthand in your WPF project file.
@@ -214,9 +255,13 @@ Typed XAML property.
 | Where | Properties |
 | --- | --- |
 | WPF `StackPanel` | `Spacing` |
-| WPF `Grid` | `RowSpacing`, `ColumnSpacing` |
-| Direct child of a WPF `Grid`, including inside `Grid.Children` | `Cell`, for example `Cell="1,0"` |
+| WPF `ListBox`, `ListView`, `DataGrid` | [`Virtualize` in 1.8](SimpleXaml.md#virtualize-grouped-lists) |
+| WPF `Grid` | `RowSpacing`, `ColumnSpacing`, `Rows` and `Columns` (1.8) |
+| Direct child of a WPF `Grid`, including inside `Grid.Children` | `Cell`, for example `Cell="1,0"`, or literal `Row` and `Column` indices (1.8) |
 | WPF `Label` | `For` names a control in the same view and namescope |
+| WPF `Button` | [`ShowBusy` in 1.8](SimpleXaml.md#call-a-view-model-method-from-a-command) |
+| WPF `ContextMenu` | [`InheritDataContext` in 1.8](SimpleXaml.md#keep-a-context-menu-bound-to-its-current-row) |
+| WPF `ItemsControl`, `ListBox`, `ListView`, `TreeView`, `DataGrid` | [`EmptyText` in 1.8](SimpleXaml.md#show-a-placeholder-and-an-empty-list) |
 | WPF `TextBox` | `Placeholder`, `SelectAllOnFocus`, [`Submit` in 1.2](SimpleXaml.md#submit-a-search-on-enter), [`ClearButton` in 1.2](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text) |
 | WPF `TextBlock` | [`AutoToolTip` in 1.2](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text), [`Selectable` in 1.5](SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window) |
 | WPF `ComboBox` | [`Searchable` in 1.5](SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window) |
@@ -251,8 +296,17 @@ compiled behavior separately.
 
 ### Optional compiler process reuse
 
-This setting is experimental. For repeated edits in a long-lived Windows MSBuild node, opt in from your
-project or `Directory.Build.props`.
+With no setting, a local Windows build can reuse a compiler process for XAML edits
+when the previous verified build had **no peer generator candidates** and the
+shared inputs still match. This covers projects with no analyzers and projects
+already configured to skip all peer generators. C# edits, reference changes and
+analyzer configuration changes require a fresh preparation. Builds with
+`ContinuousIntegrationBuild=true` or `CI=true` skip automatic reuse.
+
+Keep the default if your views rely on generated members. Disabling generators
+to obtain a warm process can break bindings. Set `TypedXamlReuseCompilerProcess`
+to `false` to force a fresh process or explicitly opt in to experimental reuse
+with generators in the project or `Directory.Build.props`.
 
 ```xml
 <PropertyGroup>
@@ -260,9 +314,11 @@ project or `Directory.Build.props`.
 </PropertyGroup>
 ```
 
-The default is `false`. A warm process saves runtime and compiler startup
-work. Each request still reads a new input snapshot, creates a compilation,
-runs peer generators and validates the candidate before publication.
+Automatic and explicit workers never share a process. Each request still reads
+a new input snapshot, creates a compilation, runs any configured peer generators
+and validates the candidate before publication. For projects with 128 or more
+distinct additional files, Native verifies their snapshots in parallel and
+delivers the results and any read failures in manifest order.
 Unchanged builds keep the existing publication cache. C# mapping is separate.
 
 The task keeps one private worker per loaded task assembly in the node.
@@ -411,7 +467,7 @@ sample values in the Designer.
 | JetBrains XAML inspections | [InspectCode 2026.3.1](https://www.jetbrains.com/help/rider/InspectCode.html) inspected four stock and Typed XAML fixture pages from package 0.3.1-rc.3 with .NET SDK 10.0.405 in a headless Windows Sandbox. The four pages, including the XML-quoted expression, had zero XAML errors or warnings. The negative control reported the unknown stock markup extension. |
 | Rider XAML editor and WPF preview | Interactive qualification is pending. The stock and typed views are available in the [Rider fixture](#check-the-xaml-editor-in-rider). |
 | Debug BAML source locations | On SDK 11.0.101, WPF reported the authored file URI and line for controls in stock and typed views. The typed fixture includes compact Grid definitions, StackPanel spacing and an inferred DataGrid sort path. |
-| Compact Grid editor schema | Visual Studio 2026 18.12 accepted `tx:Grid.Rows`, `tx:Grid.Columns` and `tx:Grid.Cell`, flagged a misspelled `Cell` and cleared the error after an unsaved repair. On SDK 11.0.101 the stock WPF reader resolved all three. The built app applied the layout. Designer layout preview remains unverified. |
+| Compact Grid editor schema | Visual Studio 2026 18.12 accepted `tx:Grid.Rows`, `tx:Grid.Columns` and `tx:Grid.Cell`, flagged a misspelled `Cell` and cleared the error after an unsaved repair. On SDK 11.0.101 the stock WPF reader resolved all three. The built app applied the layout. The 1.8 VSIX [snapshot](SimpleXaml.md#write-a-compact-style-or-control-template) expanded two rows, two columns and a child placement from an unsaved view. The attached properties alone store layout metadata in the raw Designer. |
 | XAML Hot Reload for layout | In Visual Studio 2026 18.12 with a .NET 8 app and package 0.2.0-alpha.54, unsaved text and margin edits applied in stock and selected views. The same process stayed attached and the typed binding kept its compiled accessor. |
 | XAML Hot Reload inside a spaced StackPanel | With the 0.2.0-alpha.55 package, an unsaved child text edit applied under `tx:StackPanel.Spacing`. The child kept its compiled margin and authored source location. Visual Studio reported invalid XAML during the same edit with `tx:Spacing`. Rebuild to change the spacing value. |
 | XAML Hot Reload for bindings and expressions | In the 0.2.0-alpha.54 Visual Studio session, an unsaved change to a stock `Binding` path updated the live view. The compiled view kept its previous values after saving a `tx:Bind` path edit and a `tx:Expression` branch text edit. Both edits applied after a rebuild with Visual Studio 18.12 MSBuild and SDK 8.0.428 and a restart using a 0.2.1 development package. |
@@ -600,7 +656,10 @@ Studio startup and indexing can affect both measurements. To isolate symbol
 resolution, set `TYPED_XAML_MEASURE_LOOKUPS=1` when running
 `eng/Test-VisualStudioQuickFix.ps1`. Its `editor-probe.log` records the sample
 index, hover ticks, definition ticks and stopwatch frequency for a page with
-100 bindings.
+100 bindings. Each `Completion` row records the session, prefix length, elapsed
+ticks, frequency and AppDomain-wide allocated bytes. The completion probe
+omits one warmup session. Compare the first request separately from later
+keystrokes in each session. These figures exclude popup rendering.
 
 Add `-IncludeMemberCompletion` to verify the type, XML summary and exact span
 returned by the installed Quick Info provider on a live editor buffer. The
@@ -614,6 +673,19 @@ with and without the `tx:` prefix. It verifies that a missing `xmlns:tx` declara
 It checks the typed identifier color tag and verifies that ordinary WPF
 bindings have no Typed XAML color tags. The hosted IDE workflow runs both
 completion checks.
+
+Add `-IncludeCompact` to run the member checks with `TypedXamlCompact` enabled.
+The probe replaces the open buffer with a view that omits namespace declarations.
+It checks the error span on a misspelled binding, Quick Info and Tab completion
+inside a column. On Visual Studio 2026 the extension provided the expected type,
+summary and text span. The Quick Info broker returned content intermittently
+on the private desktop. The popup itself was not visible.
+
+Combine `-IncludeCompact` with `-IncludeNavigation` to invoke the Designer
+Quick Action through the editor's suggested actions service. The test checks
+that the Designer opens the snapshot, the style and Grid expand into stock
+WPF markup, and the unsaved buffer and file on disk stay intact. It does
+not simulate a physical keyboard shortcut.
 
 Add `-IncludeNavigation` to check the extension's Quick Actions in both directions.
 The probe shifts two references in the unsaved XAML buffer, opens the C# property
@@ -805,13 +877,47 @@ worker-enabled package and a fresh output directory.
 ./eng/Measure-WpfBuild.ps1 -VerificationRoot $verified -OutputRoot (Join-Path $run "reuse") -CompilerReuse -ViewCounts 10,500 -Repetitions 5 -SdkVersion 10.0.405
 ```
 
-This mode uses one MSBuild host and submits separate incremental WPF builds
+Use `-AutomaticCompilerReuse` in place of `-CompilerReuse` to compare the
+default setting against explicit `false` in a fixture with peer generators
+disabled. Run this comparison outside CI.
+
+Either mode uses one MSBuild host and submits separate incremental WPF builds
 with shared C# compilation disabled. It primes the project and excludes the
 first pair. Each pair alternates the order of fresh and reused processes.
 It checks worker identity and compares assembly hashes for both versions of
 the edited page. The report gives Native preparation time and elapsed build
 time separately. The latter excludes starting the MSBuild host. Use up to
 31 measured pairs to stay within a single worker lifetime.
+
+In a local .NET SDK 10.0.405 run with 200 typed WPF views, five measured
+pairs of single-view edits in one MSBuild node produced identical assemblies
+for each page version. With peer generators disabled in both cases, median
+Native preparation fell from 894 ms with explicit `false` to 145 ms with
+automatic reuse. Median build time went from 4.06 s to 3.47 s. These numbers
+do not apply to separate CLI invocations or builds that run peer generators.
+
+In the 1.8 compiler, XAML parsing and root type resolution
+can overlap generator discovery on multicore systems. All generators still
+receive the augmented compilation. Discovery loads generators in the same
+order, and no new process reuse is enabled for projects with generators.
+
+In 12 alternating pairs on the same .NET 11 Checkout input snapshot with
+MVVM Toolkit 8.4.2 and SDK generators enabled, 50 of 51 pages were reused.
+Median time for context preparation and discovery fell from 143 to 102 ms.
+Median compiler process time went from 1,397 to 1,357 ms. Prepared markup,
+generated C# and output manifests matched after normalizing staging paths.
+These are fresh compiler processes, excluding WPF markup compilation and
+the two C# builds. To check generated property invalidation, run the
+desktop build test with `-IncludeToolkitPeer`. It renames the backing field,
+checks for stale bindings and expressions, then rebuilds the corrected view
+and exercises writeback and a command.
+
+In a separate fresh-process comparison against the pre-1.7 compiler, normal
+SDK generators stayed enabled and 199 of 200 views were reused. Median
+managed preparation was essentially flat at 1.10 s in eight alternating pairs.
+Adding 500 verified 24 KiB additional files to that fixture reduced median
+input read time from 142 to 110 ms with parallel verification. Total managed
+preparation for the larger fixture went from 1.62 s to 1.54 s.
 
 The [performance comparison](BindingComparison.md#performance-measurements) reports three alternating
 runs with build servers disabled. Both benchmarks use the selected SDK's
@@ -856,8 +962,8 @@ keeps peer generators such as MVVM Toolkit. The final compilation still
 loads the bundle for project diagnostics.
 
 When `TypedXamlValidateBindings` is enabled, ordinary binding checks reuse the
-context parser's final model for the same text, path, target and item group.
-Changes to peer-generated namespace mappings rebuild that model. Event source
+authored view parsed during binding preparation, after peer generators run.
+This lets compact views resolve a generated model by its short name. Event source
 mapping skips the Roslyn proof for pages with no potential hookup. Root and
 named controls with possible handler names still receive diagnostics, even
 when the handler is missing.
@@ -954,6 +1060,29 @@ template. Each probe uses its own layout file and checks that the window stays
 hidden and inactive. The Native run checks the app output and `.deps.json` for
 Typed XAML tooling. The no-op Native build retains the publication created by
 the edit.
+
+### 1.8 development result
+
+On SDK 10.0.405 the local 1.8.0 package passed the five-project Docking
+Sandbox pilot at revision `8e4e5ce77`. The hidden window loaded the merged
+brush and the inferred item template. The generated Toolkit command changed
+the docking workspace and restored it. Editing the window title produced new
+output. The unchanged build retained it. No Typed XAML tooling DLLs or
+tooling runtime dependencies reached the app.
+
+| Pilot run, seconds | Clean build | One XAML edit | No changes |
+| --- | ---: | ---: | ---: |
+| Stock WPF, first run | 12.13 | 4.06 | 1.30 |
+| Typed XAML 1.8, first run | 20.49 | 6.75 | 1.55 |
+| Stock WPF, second run | 18.96 | 6.66 | 2.13 |
+| Typed XAML 1.8, second run | 21.29 | 9.77 | 2.37 |
+
+Stock WPF ran first and finished faster in both runs. The IDE tests overlapped
+the first typed build and finished before the second run. Times varied with
+machine load. The [rotating comparison](BindingComparison.md#upgrading-from-150-to-18)
+provides repeated measurements on a separate 500-view project.
+
+### Earlier pilots
 
 The pilot passed with `0.2.0-alpha.82` on SDK `10.0.405` at DODBMS revision
 `26db5e167`. The table shows elapsed seconds from one build per step, with stock

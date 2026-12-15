@@ -65,6 +65,12 @@ internal static class AppSmoke
         Console.WriteLine("PASS  Grid spacing matches stock WPF and live editing respects local trigger overrides.");
         Console.WriteLine("PASS  The field controls its hint and HasError(EditorGrid) respects SaveCommand.CanExecute.");
 #endif
+#if CHECKOUT_VERIFY_CONTROLS_17
+        CheckoutLoanFeedbackSmoke.Run(output);
+#endif
+#if CHECKOUT_VERIFY_COMPACT_18
+        CheckoutInventorySmoke.Run(output);
+#endif
         Console.WriteLine($"Checkout workflow: {checks} assertions passed.");
     }
 

@@ -135,6 +135,9 @@ function Invoke-CheckoutRuntime([string]$Name, [string]$Directory, [string]$Prov
         $sqliteExists -ne ($Provider -ceq 'SQLite')) {
         throw "The detached checkout smoke did not prove its $Provider workflow. See $log."
     }
+    if ($releaseVersion -ge [version]'1.8.0' -and !($lines -clike 'PASS  Compact inventory columns and grouped scrolling.*')) {
+        throw "Missing Checkout verification for the compact inventory grid. See $log."
+    }
     if ($checkCompactSyntax) {
         foreach ($proof in 'Prefix-free layout,', 'Stock theme:', 'Compiled theme:', 'Implicit theme:') {
             if (!($lines -clike "PASS  $proof*")) { throw "Missing Checkout verification for $proof See $log." }

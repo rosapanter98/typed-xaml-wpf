@@ -1,0 +1,26 @@
+<UserControl x:Class="EquipmentCheckout.Verification.CompiledLoanFeedbackProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+             tx:Scope.DataType="local:ButtonCallDraft" Background="White">
+  <AdornerDecorator>
+    <StackPanel Margin="16">
+      <TextBlock Text="Equipment returns" FontSize="18" FontWeight="SemiBold" />
+      <ListBox x:Name="Queue" Height="84" Margin="0,10"
+               tx:Items.EmptyText="No outstanding loans">
+        <ListBox.ContextMenu>
+          <ContextMenu tx:ContextMenu.InheritDataContext="True">
+            <MenuItem Header="Save returns" Command="{Binding SaveCommand}" />
+          </ContextMenu>
+        </ListBox.ContextMenu>
+      </ListBox>
+      <UniformGrid Columns="2">
+        <Button x:Name="Save" Content="Save returns" Margin="0,0,4,0" Height="32"
+                Command="{tx:Call SaveAsync(), When='CanSave'}" tx:Button.ShowBusy="True" />
+        <Button x:Name="Relay" Content="Save with Toolkit" Margin="4,0,0,0" Height="32"
+                Command="{Binding SaveCommand}" tx:Button.ShowBusy="True" />
+      </UniformGrid>
+    </StackPanel>
+  </AdornerDecorator>
+</UserControl>

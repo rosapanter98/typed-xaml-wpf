@@ -6,9 +6,14 @@ param(
     [ValidateRange(1, 2147483647)][int[]]$ViewCounts = @(10, 100, 500),
     [ValidateRange(1, 2147483647)][int]$Repetitions = 3,
     [switch]$CompilerReuse,
+    [switch]$AutomaticCompilerReuse,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion
 )
 $ErrorActionPreference = 'Stop'
+if ($AutomaticCompilerReuse) {
+    if ($CompilerReuse) { throw 'Choose explicit or automatic compiler reuse.' }
+    $CompilerReuse = $true
+}
 if ($CompilerReuse -and $Repetitions -gt 31) { throw 'Use at most 31 warm pairs per compiler process.' }
 if (-not $IsWindows) { throw 'WPF builds require Windows.' }
 . (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
@@ -139,6 +144,10 @@ function Write-View($Fixture, [int]$Number, [string]$Tag) {
 $common = @("-p:ArtifactsPath=$artifacts", '-p:UseArtifactsOutput=true', "-p:RestorePackagesPath=$packages",
     "-p:RestoreSources=$feed", "-p:RestoreConfigFile=$config", '-p:RestoreFallbackFolders=',
     '-p:RestoreAdditionalProjectFallbackFolders=', '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false')
+if ($AutomaticCompilerReuse) {
+    # This synthetic project needs no generated members. Keep both legs peer-free.
+    $common += @('-p:BenchAutomatic=true', '-p:TypedXamlSkipGenerators=*')
+}
 $measurements = [Collections.Generic.List[object]]::new()
 $nativePublications = [Collections.Generic.List[object]]::new()
 $result = [ordered]@{
@@ -217,7 +226,7 @@ function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
     $hashes = @{}
     $workerId = $null
     foreach ($line in Get-Content -LiteralPath $log) {
-        if ($line -notmatch 'Sample (\d+) (left|right) (true|false) (\d+) (\d+) (\d+|-) ([A-F0-9]{64})') { continue }
+        if ($line -notmatch 'Sample (\d+) (left|right) (true|false) (\d+) (\d+) (\d+|-) ([A-F0-9]{64}) (\d+)') { continue }
         $pair = [int]$Matches[1]
         $tag = $Matches[2]
         $hash = $Matches[7]
@@ -234,6 +243,7 @@ function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
                 PrepareMilliseconds = [long]$Matches[4] / 10000.0
                 ElapsedMilliseconds = [long]$Matches[5] / 10000.0
                 WorkerPid = $Matches[6]; Log = $log
+                WorkerPrivateBytes = if ($mode -eq 'Reused') { [long]$Matches[8] } else { $null }
             })
         }
     }
@@ -376,6 +386,7 @@ public partial class $name : System.Windows.Controls.UserControl
         throw 'The benchmark feed archive changed.'
     }
     if ($CompilerReuse) {
+        $result.CompilerReuse = if ($AutomaticCompilerReuse) { 'AutomaticPeerFree' } else { 'Explicit' }
         $result.TimerScope = 'Alternating same-node MSBuild builds. First pair excluded. Shared C# compilation disabled.'
         $result.Summary = @(foreach ($count in $viewCounts) {
             foreach ($mode in 'Fresh','Reused') {

@@ -25,8 +25,20 @@ internal sealed partial class WpfNativeMarkupRewriter
     internal XAttribute BindingTarget(ResolvedPropertyAssignment binding, XAttribute original) =>
         columnTargets is not null && columnTargets.TryGetValue(binding, out var target) ? target : original;
 
+    private void RegisterColumn(XamlPropertyAssignment list, string expression, XAttribute target,
+        ImmutableArray<ResolvedPropertyAssignment>.Builder bindings)
+    {
+        var binding = new ResolvedPropertyAssignment("Binding", expression, null, null, list.Line, list.Column,
+            ValueKind: ResolvedValueKind.Binding, PreserveBindingValue: true,
+            FrameworkPayload: new ResolvedFrameworkPropertyPayload(FrameworkId: "WPF", PropertyOwnerTypeName: null,
+                PropertyFieldName: null, BindingKind: WpfCompiledBinding.BindingKind));
+        (columnTargets ??= new()).Add(binding, target);
+        bindings.Add(binding);
+    }
+
     internal void ApplyColumnLists()
     {
+        ApplyCompactColumns();
         if (columnLists is null) return;
         foreach (var (source, columns, setAutoGenerate) in columnLists)
         {
@@ -110,12 +122,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             columns.Add(new XElement(wpf + (check ? "DataGridCheckBoxColumn" : "DataGridTextColumn"),
                 new XAttribute("Header", name), new XAttribute("SortMemberPath", name),
                 new XAttribute("IsReadOnly", "True"), nullableBool ? new XAttribute("IsThreeState", "True") : null, target));
-            var binding = new ResolvedPropertyAssignment("Binding", expression, null, null, list.Line, list.Column,
-                ValueKind: ResolvedValueKind.Binding, PreserveBindingValue: true,
-                FrameworkPayload: new ResolvedFrameworkPropertyPayload(FrameworkId: "WPF", PropertyOwnerTypeName: null,
-                    PropertyFieldName: null, BindingKind: WpfCompiledBinding.BindingKind));
-            (columnTargets ??= new()).Add(binding, target);
-            bindings.Add(binding);
+            RegisterColumn(list, expression, target, bindings);
         }
         (columnLists ??= new()).Add((matches[0], columns, auto is null));
 

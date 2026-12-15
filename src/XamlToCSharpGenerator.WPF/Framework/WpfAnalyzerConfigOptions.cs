@@ -23,8 +23,10 @@ internal sealed class WpfAnalyzerConfigOptions(AnalyzerConfigOptions options) : 
             case "build_property.XamlSourceGenBackend":
             case "build_property.AvaloniaXamlCompilerBackend":
             case "build_property.AvaloniaSourceGenCompilerEnabled":
-            case "build_property.AvaloniaSourceGenImplicitProjectNamespacesEnabled":
                 break;
+
+            case "build_property.AvaloniaSourceGenImplicitProjectNamespacesEnabled":
+                return options.TryGetValue("build_property.TypedXamlCompact", out value!);
 
             default:
                 return options.TryGetValue(key, out value!);

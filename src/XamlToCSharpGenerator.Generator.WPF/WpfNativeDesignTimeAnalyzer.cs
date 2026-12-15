@@ -2,7 +2,6 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -98,7 +97,7 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         var profile = WpfFrameworkProfile.Instance;
         var settings = profile.BuildParserSettings(compilation, options);
         var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
-            settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
+            settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers(compilation, options));
         // Design-time discovery follows the project property used by MSBuild.
         // The actual parser above still receives the merged compiler settings.
         new WpfAnalyzerConfigOptions(provider.GlobalOptions)
@@ -107,7 +106,7 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         var documents = new Dictionary<string, XamlDocumentModel>(StringComparer.OrdinalIgnoreCase);
         foreach (var input in WpfNativeDesignTimeSupport.GetInputs(analyzerOptions.AdditionalFiles, provider,
                      cancellationToken, (file, diagnostic) => files.GetValue(file, _ => new FileSnapshot(null, diagnostic)),
-                     includeResourceContext: true, discovery: new WpfNativeXamlDiscovery(projectAliases, implicitProperties, implicitExtensions)))
+                     includeResourceContext: true, discovery: new WpfNativeXamlDiscovery(projectAliases, implicitProperties, implicitExtensions, options.ImplicitProjectNamespacesEnabled)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!input.ContextOnly)
@@ -124,7 +123,7 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
             }
         }
 
-        var referenced = ReadReferencedResources(compilation, parser, provider.GlobalOptions, cancellationToken);
+        var referenced = WpfNativeDesignTimeSupport.ReadReferencedResources(compilation, parser, provider.GlobalOptions, cancellationToken);
         provider.GlobalOptions.TryGetValue("build_property._TypedXamlDesignTimeResourceConstants", out var constantFingerprints);
         var bindings = new WpfNativeBindingCompiler(useBatchedValidation: true, documents.Values.ToImmutableArray(), referenced,
             preferStockBindings: false, sharedSupportOwner: null, constantFingerprints, implicitProperties,
@@ -192,40 +191,5 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         public WpfNativeBindingCompiler Bindings { get; } = bindings;
         public GeneratorOptions Options { get; } = options;
         public bool ValidatePaths { get; } = validatePaths;
-    }
-
-    private static ImmutableArray<WpfNativeReferencedResourceDictionary> ReadReferencedResources(
-        Compilation compilation, SimpleXamlDocumentParser parser, AnalyzerConfigOptions options,
-        CancellationToken cancellationToken)
-    {
-        if (!options.TryGetValue("build_property._TypedXamlDesignTimeResourceCatalog", out var snapshot) ||
-            string.IsNullOrWhiteSpace(snapshot))
-            return ImmutableArray<WpfNativeReferencedResourceDictionary>.Empty;
-
-        var identities = compilation.SourceModule.ReferencedAssemblySymbols
-            .GroupBy(assembly => assembly.Identity.Name, StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.Count() == 1)
-            .ToDictionary(group => group.Single().Identity.GetDisplayName(), group => group.Key, StringComparer.OrdinalIgnoreCase);
-        var dictionaries = ImmutableArray.CreateBuilder<WpfNativeReferencedResourceDictionary>();
-        foreach (var entry in snapshot.Split(','))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var fields = entry.Split(':');
-            if (fields.Length != 4) continue;
-            try
-            {
-                string Decode(string field) => Encoding.UTF8.GetString(Convert.FromBase64String(field));
-                if (!identities.TryGetValue(Decode(fields[2]), out var assemblyName)) continue;
-                var input = new XamlFileInput(Decode(fields[0]), Decode(fields[1]), "Page", Decode(fields[3]));
-                if (parser.Parse(input).Document is { IsValid: true } dictionary)
-                    dictionaries.Add(new WpfNativeReferencedResourceDictionary(assemblyName, dictionary));
-            }
-            catch (Exception error) when (WpfCompilerCallback.IsRecoverable(error))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                // Unavailable reference metadata falls back to WPF resource resolution.
-            }
-        }
-        return dictionaries.ToImmutable();
     }
 }

@@ -16,7 +16,7 @@ using System.Windows.Threading;
 
 namespace TypedXaml.DesignerSmoke;
 
-public sealed class EditorModel : INotifyPropertyChanged, INotifyDataErrorInfo
+public sealed class DesignerSampleModel : INotifyPropertyChanged, INotifyDataErrorInfo
 {
     public const string InitialTitle = "Title from d:DataContext";
     public const string UpdatedTitle = "Updated by the design model";
@@ -108,8 +108,8 @@ public sealed class ProbeStamp : TextBlock
         var line = JsonSerializer.Serialize(new
         {
             Case = CaseName, Text, ModelType = DataContext?.GetType().FullName,
-            ModelTitle = (DataContext as EditorModel)?.EditorTitle,
-            ValidationAccesses = (DataContext as EditorModel)?.ValidationAccesses,
+            ModelTitle = (DataContext as DesignerSampleModel)?.EditorTitle,
+            ValidationAccesses = (DataContext as DesignerSampleModel)?.ValidationAccesses,
             BindingMode = BindingOperations.GetBinding(this, TextProperty)?.Mode.ToString(), IsLoaded, IsInDesignMode = isInDesignMode,
             ProcessId = process.Id, ProcessName = process.ProcessName,
             Capture = captureHash is null ? null : preview, CaptureSHA256 = captureHash, CaptureError = captureError
@@ -121,10 +121,10 @@ public sealed class ProbeStamp : TextBlock
             using var log = new StreamWriter(stream);
             log.WriteLine(line);
             if (CaseName == "WithData" && !previewUpdateScheduled &&
-                Text == EditorModel.InitialTitle && DataContext is EditorModel { EditorTitle: EditorModel.InitialTitle } model)
+                Text == DesignerSampleModel.InitialTitle && DataContext is DesignerSampleModel { EditorTitle: DesignerSampleModel.InitialTitle } model)
             {
                 previewUpdateScheduled = true;
-                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => model.EditorTitle = EditorModel.UpdatedTitle));
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => model.EditorTitle = DesignerSampleModel.UpdatedTitle));
             }
         }
         catch (IOException)

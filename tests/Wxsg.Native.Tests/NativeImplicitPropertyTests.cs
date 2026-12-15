@@ -10,6 +10,54 @@ public sealed class NativeImplicitPropertyTests
     private static readonly XNamespace Wpf = NativeTestSchema.Presentation;
 
     [Fact]
+    public void Virtualize_attached_settings_keep_the_WPF_namespace()
+    {
+        var view = NativeTestSchema.Prepare("""
+            <p:ListBox xmlns:p="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                       xmlns="clr-namespace:NativePrepareFixture" wx:Items.Virtualize="True"/>
+            """, dataType: null);
+        view.AssertSuccess(0);
+        var box = XDocument.Parse(view.Result.PreparedXaml).Descendants(Wpf + "ListBox").Single();
+        Assert.Equal("True", (string?)box.Attribute(Wpf + "ScrollViewer.CanContentScroll"));
+        Assert.Equal("Recycling", (string?)box.Attribute(Wpf + "VirtualizingPanel.VirtualizationMode"));
+    }
+
+    [Fact]
+    public void Virtualize_expands_to_native_settings_without_runtime_code()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <ListBox Virtualize="True" />
+              <ListView wx:Items.Virtualize="True" />
+              <DataGrid Virtualize="True" />
+              <ListBox Virtualize="False" />
+            </StackPanel>
+            """, dataType: null, implicitProperties: true);
+        fixture.AssertSuccess(0);
+        var controls = XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "StackPanel").Single().Elements().ToArray();
+        foreach (var control in controls.Take(3))
+        {
+            Assert.Equal("True", (string?)control.Attribute("ScrollViewer.CanContentScroll"));
+            Assert.Equal("Recycling", (string?)control.Attribute("VirtualizingPanel.VirtualizationMode"));
+            Assert.Equal("True", (string?)control.Attribute("VirtualizingPanel.IsVirtualizingWhenGrouping"));
+        }
+        Assert.Equal("True", (string?)controls[2].Attribute("EnableColumnVirtualization"));
+        Assert.Empty(controls[3].Attributes());
+        Assert.Empty(fixture.Result.GeneratedSource);
+    }
+
+    [Theory]
+    [InlineData("<ListBox Virtualize='True' ScrollViewer.CanContentScroll='False'/>")]
+    [InlineData("<DataGrid Virtualize='True' EnableRowVirtualization='False' />")]
+    [InlineData("<ListView Virtualize='True'><ListView.ItemsPanel><ItemsPanelTemplate><StackPanel/></ItemsPanelTemplate></ListView.ItemsPanel></ListView>")]
+    [InlineData("<ListBox Virtualize='True' wx:Items.Virtualize='False'/>")]
+    [InlineData("<StackPanel wx:Items.Virtualize='True' />")]
+    public void Virtualize_rejects_unsupported_controls_and_conflicting_settings(string body)
+    {
+        Assert.False(NativeTestSchema.Prepare(body, dataType: null, implicitProperties: true).Result.Success);
+    }
+
+    [Fact]
     public void Bare_and_prefixed_attributes_prepare_the_same_WPF_view()
     {
         const string body = """
@@ -36,6 +84,31 @@ public sealed class NativeImplicitPropertyTests
         var view = XDocument.Parse(plain.Result.PreparedXaml);
         Assert.Equal("2", (string?)view.Descendants(Wpf + "StackPanel").Single().Attribute("Grid.Row"));
         Assert.Equal("{Binding ElementName=Input}", (string?)view.Descendants(Wpf + "Label").Single().Attribute("Target"));
+    }
+
+    [Fact]
+    public void Feedback_and_popup_aliases_produce_the_same_view_as_attached_properties()
+    {
+        var plain = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <ListBox EmptyText="No loans" />
+              <Button ShowBusy="True" Command="{Binding SaveCommand}">
+                <Button.ContextMenu><ContextMenu InheritDataContext="True" /></Button.ContextMenu>
+              </Button>
+            </StackPanel>
+            """, dataType: null, implicitProperties: true);
+        var canonical = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <ListBox wx:Items.EmptyText="No loans" />
+              <Button wx:Button.ShowBusy="True" Command="{Binding SaveCommand}">
+                <Button.ContextMenu><ContextMenu wx:ContextMenu.InheritDataContext="True" /></Button.ContextMenu>
+              </Button>
+            </StackPanel>
+            """, dataType: null);
+        Assert.True(plain.Result.Success, string.Join(Environment.NewLine, plain.Result.Diagnostics));
+        Assert.True(canonical.Result.Success, string.Join(Environment.NewLine, canonical.Result.Diagnostics));
+        Assert.Equal(canonical.Result.PreparedXaml, plain.Result.PreparedXaml);
+        Assert.Equal(canonical.Result.GeneratedSource, plain.Result.GeneratedSource);
     }
 
     [Fact]

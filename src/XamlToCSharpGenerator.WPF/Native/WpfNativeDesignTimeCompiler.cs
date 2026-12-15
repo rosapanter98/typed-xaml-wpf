@@ -39,7 +39,7 @@ public sealed class WpfNativeDesignTimeCompiler
         var profile = WpfFrameworkProfile.Instance;
         var settings = profile.BuildParserSettings(compilation, options);
         var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes,
-            settings.AllowImplicitDefaultXmlns, settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
+            settings.AllowImplicitDefaultXmlns, settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers(compilation, options));
         var parsed = parser.Parse(input);
         diagnostics.AddRange(parsed.Diagnostics);
         if (parsed.Document is not { IsValid: true, IsClassBacked: true } document ||
@@ -206,11 +206,13 @@ public sealed class WpfNativeDesignTimeCompiler
             // Binding preparation validates directives that cannot themselves declare fields.
             if (!isRoot)
             {
-                if (WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) && node.XmlTypeName is "Bind" or "When" or "Set") return;
+                if (WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) && node.XmlTypeName is "Bind" or "When" or "Set" or "Column") return;
                 node = WpfNativeCompactStyles.NormalizeOwner(node, ImplicitProperties);
             }
 
             var type = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, current);
+            if (!isRoot && type is null && ImplicitProperties && node.XmlNamespace == WpfXmlNamespaces.Presentation &&
+                node.XmlTypeName == "Column") return;
             if (type is null || !IsClosedType(type))
             {
                 if (HasNameCandidate(node) || node.XmlNamespace != WpfXmlNamespaces.Xaml)

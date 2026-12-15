@@ -48,6 +48,105 @@ Typed XAML also checks resource keys and value types, infers supported template 
 
 ## Performance measurements
 
+### Editor responsiveness in 1.6 development builds
+
+A headless Visual Studio workspace replayed completion on a page with 100
+bindings. Each session started after `Owner.` in a changed buffer and typed
+`Displ` one character at a time. We discarded one warmup and measured five
+sessions against 1.5.0 and the development build on the same machine.
+
+| Median work per lookup | 1.5.0 | 1.6 development |
+| --- | ---: | ---: |
+| First member list (5 requests) | 110.87 ms | 2.77 ms |
+| Filter the list (25 requests) | 116.97 ms | 0.08 ms |
+| First list allocations | 21.77 MB | 1.05 MB |
+| Filter allocations | 21.77 MB | 0.078 MB |
+
+These [measurements](NativeDevelopment.md#verify-diagnostics-in-the-live-visual-studio-editor) cover provider work and
+AppDomain allocations. They exclude Visual Studio scheduling, popup rendering
+and retained memory. Cached hover and definition lookups stayed below 0.03 ms
+at the median in both runs. The cache keeps one candidate list per live
+Roslyn compilation. A different receiver, surrounding text, target, options
+or compilation requires a fresh query. Changing a shared dictionary invalidates
+the resource query through its project snapshot.
+
+### Checkout builds during 1.6 development
+
+We built the same Equipment Checkout sources from the 1.5.0 tag with
+each package on Windows x64, .NET SDK 11.0.101, Release configuration.
+Both copies included the verification views and both shorthand settings.
+After restore and an initial build we used `--no-restore`, disabled build
+servers and left compiler worker reuse off. Each round built unchanged,
+changed a margin in `CompiledEditor.xaml`, then changed a font size in
+`CheckoutRow.xaml`. Each column reports the median elapsed time.
+
+| Build | 1.5.0 (7 rounds) | 1.6 development (7 rounds) | 1.5.0 (last 4) | 1.6 development (last 4) |
+| --- | ---: | ---: | ---: | ---: |
+| Unchanged | 0.83 s | 0.81 s | 0.74 s | 0.80 s |
+| Edit one view | 8.95 s | 10.42 s | 9.18 s | 8.71 s |
+| Edit a shared template | 11.23 s | 10.03 s | 9.98 s | 8.15 s |
+
+The initial three rounds were separate runs per version. We alternated
+which version went first in the final four. The single-view result reversed
+with the order change. Native preparation for that edit still deserves
+profiling. Its seven-round median went from 1.94 s to 2.45 s, with individual
+candidate timings from 1.64 s to 3.97 s. The variation prevents a firm
+conclusion about build speed. Across versions, the final 50 prepared pages
+and 49 generated C# files matched after normalizing checkout paths.
+
+### Checkout edits during 1.8 development
+
+Four alternating pairs of Release builds used the same 51-view Checkout
+snapshot on SDK 11.0.101 with MVVM Toolkit and SDK generators enabled.
+Each pair measured an unchanged build and a margin edit to one view
+after restore. Each build used a new process with build servers disabled.
+
+| Median | 1.7 development | 1.8 development |
+| --- | ---: | ---: |
+| Unchanged build | 866 ms | 800 ms |
+| Edit one view | 6.15 s | 6.05 s |
+| Native preparation during the edit | 1,474 ms | 1,403 ms |
+
+The total edit times overlapped, so the wall-clock difference is small
+relative to run-to-run variation. All 51 prepared pages and 50 generated
+C# files matched after normalizing paths. The [compiler-only comparison](NativeDevelopment.md#benchmark-wpf-builds)
+isolates the effect of overlapping XAML preparation and generator discovery.
+
+### Checkout edits during 1.7 development
+
+Eight alternating pairs compared the 1.6 development build with 1.7 on
+the same 50-view Checkout project, with .NET 11, verification views and
+both shorthand options enabled. Each Release build used a separate
+`dotnet build --no-restore` invocation with compiler reuse disabled.
+
+| Median | 1.6 build | 1.7 build | 1.6 preparation | 1.7 preparation |
+| --- | ---: | ---: | ---: | ---: |
+| Unchanged | 0.67 s | 0.77 s | 34 ms | 36 ms |
+| Edit the checkout editor | 6.36 s | 6.77 s | 1,491 ms | 1,515 ms |
+| Edit the shared row | 7.00 s | 6.96 s | 2,196 ms | 2,119 ms |
+
+The unchanged and editor medians increased. Other local tests overlapped
+some builds and editor times ranged from 5.88 to 10.56 seconds. These
+results do not establish a general speedup. All 50 prepared XAML files
+matched. Seven of 49 generated C# files changed with the control helpers.
+See the [separate worker benchmark](NativeDevelopment.md#benchmark-wpf-builds)
+for the effect of automatic process reuse within a single MSBuild node.
+
+### Compiler worker memory
+
+On .NET SDK 10.0.405, a separate 100-view test alternated fresh and reused
+compiler processes in the same MSBuild node. Five pairs after warmup gave
+median preparation times of 1.63 s and 0.52 s, and median edit builds of
+5.65 s and 4.53 s respectively. The two modes produced identical assemblies
+for each edit. We also ran other verification work on this machine, so use
+these figures as a local comparison. The existing worker option remains
+[experimental](NativeDevelopment.md#optional-compiler-process-reuse).
+
+`eng/Measure-WpfBuild.ps1 -CompilerReuse` records `WorkerPrivateBytes` after
+each warm request, outside the timer. The five samples ranged from 73 to
+91 MiB. The fresh worker had exited by then. This is a short run, so it
+cannot establish a long-term memory bound.
+
 ### Build times
 
 Since 0.6.0, editing one view can
@@ -57,6 +156,27 @@ WPF still runs its own markup and C# compilation steps.
 For projects that keep their view models in a referenced library, an
 implementation-only change can rebuild the model DLL and reuse the prepared
 XAML. [When a C# edit rebuilds typed XAML](NativeDevelopment.md#when-a-c-edit-rebuilds-typed-xaml)
+
+#### Upgrading from 1.5.0 to 1.8
+
+We ran the [500-view build benchmark](NativeDevelopment.md#benchmark-wpf-builds)
+on Windows x64 with SDK 10.0.405. Each view used two one-way bindings and a
+local control. Both Typed XAML versions used identical XAML with explicit
+namespaces. Stock WPF used ordinary bindings. Each of three rounds started with
+a different project. Release builds ran with build servers disabled. Times
+exclude restore and the clean command.
+
+| Median seconds, 500 views | Clean build | Edit one XAML tag | No changes | Edit unrelated C# |
+| --- | ---: | ---: | ---: | ---: |
+| Stock WPF | 5.96 | 7.83 | 0.63 | 4.81 |
+| Typed XAML 1.5.0 from NuGet | 10.94 | 8.11 | 0.98 | 8.61 |
+| Typed XAML 1.8 development | 9.85 | 7.41 | 0.85 | 7.56 |
+
+The 1.8 build retained its generated files on every unchanged build and
+reflected every edit. A single XAML edit took 7.31–9.45 seconds on 1.8,
+7.82–12.15 on 1.5 and 4.59–8.60 on stock WPF. Stock WPF finished that edit
+first in two of the three rounds. The variation makes the median alone a
+poor predictor of which will finish first on another machine.
 
 #### Editing a shared template in 1.5
 

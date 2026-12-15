@@ -12,6 +12,9 @@ public sealed class NativeControlBehaviorTests
     [Theory]
     [InlineData("TextBox", "Placeholder", "Search...", "TextBox")]
     [InlineData("TextBox", "SelectAllOnFocus", "True", "TextBox")]
+    [InlineData("Items", "EmptyText", "No loans", "ListBox")]
+    [InlineData("Items", "EmptyText", "{DynamicResource Message}", "ItemsControl")]
+    [InlineData("Button", "ShowBusy", "True", "Button")]
     [InlineData("Items", "EmptyTemplate", "{StaticResource Empty}", "ListBox")]
     [InlineData("Items", "EmptyTemplate", "{DynamicResource Empty}", "ItemsControl")]
     public void Single_option_compiles_without_a_binding_or_runtime_assembly(string owner, string name, string value, string control)
@@ -28,6 +31,29 @@ public sealed class NativeControlBehaviorTests
     }
 
     [Theory]
+    [InlineData("tx:ContextMenu.InheritDataContext", "True")]
+    [InlineData("InheritDataContext", "True")]
+    [InlineData("InheritDataContext", "False")]
+    public void Context_menu_follows_the_target_with_a_native_binding_only_when_enabled(string property, string value)
+    {
+        var fixture = NativeTestSchema.Prepare($"<ContextMenu {property}='{value}' />", declarations: TypedNamespace, implicitProperties: true);
+        Assert.True(fixture.Result.Success, string.Join(System.Environment.NewLine, fixture.Result.Diagnostics));
+        var menu = XDocument.Parse(fixture.Result.PreparedXaml).Descendants(XName.Get("ContextMenu", NativeTestSchema.Presentation)).Single();
+        Assert.DoesNotContain(menu.Attributes(), a => a.Name.LocalName.Contains("InheritDataContext"));
+        Assert.Equal(value == "True" ? "{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}, Mode=OneWay}" : null,
+            (string?)menu.Attribute("DataContext"));
+        Assert.Equal(0, fixture.Result.BindingCount);
+    }
+
+    [Theory]
+    [InlineData("<Button tx:Button.ShowBusy='Always' />")]
+    [InlineData("<TextBlock tx:Button.ShowBusy='True' />")]
+    [InlineData("<ListBox tx:Items.EmptyText='No loans' tx:Items.EmptyTemplate='{StaticResource Empty}' />")]
+    [InlineData("<ListBox tx:Items.EmptyTemplate='{StaticResource Empty}' tx:Items.EmptyText='No loans' />")]
+    [InlineData("<ListBox tx:Items.EmptyText='{Binding Text}' />")]
+    [InlineData("<ContextMenu tx:ContextMenu.InheritDataContext='True' DataContext='{Binding Model}' />")]
+    [InlineData("<ContextMenu tx:ContextMenu.InheritDataContext='Always' />")]
+    [InlineData("<Border tx:ContextMenu.InheritDataContext='True' />")]
     [InlineData("<Grid tx:TextBox.Placeholder='Search' />")]
     [InlineData("<TextBlock tx:TextBox.SelectAllOnFocus='True' />")]
     [InlineData("<TextBox tx:TextBox.SelectAllOnFocus='Yes' />")]

@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Generator.WPF;
@@ -15,7 +16,8 @@ namespace TypedXaml.Wpf.VisualStudio;
 internal static class XamlRenamePreview
 {
     internal static string Create(ImmutableArray<XamlBindingNavigation.Search> searches,
-        IReadOnlyDictionary<string, SourceText?> openPages, string name, CancellationToken token)
+        IReadOnlyDictionary<string, SourceText?> openPages, string name, CancellationToken token,
+        List<XamlRenamePlan.FileEdit>? changes = null)
     {
         token.ThrowIfCancellationRequested();
         var projects = searches.Select(search => search.Project).ToArray();
@@ -37,6 +39,8 @@ internal static class XamlRenamePreview
                 string.Equals(Path.GetExtension(file.Path), ".xaml", StringComparison.OrdinalIgnoreCase))
             .Select(file => (Search: search, File: file)))
             .GroupBy(pair => Path.GetFullPath(pair.File.Path), StringComparer.OrdinalIgnoreCase);
+        var unresolved = new Regex(@"(?<![\w])" + Regex.Escape(searches[0].Property.Name) + @"(?![\w])");
+        var verified = new List<XamlRenamePlan.FileEdit>();
         var saved = new Dictionary<string, SourceText>(StringComparer.OrdinalIgnoreCase);
         var edits = new StringBuilder();
         var review = new StringBuilder();
@@ -83,21 +87,34 @@ internal static class XamlRenamePreview
                     break;
                 }
                 var input = new XamlFileInput(path, page.TargetPath!, page.Application ? "ApplicationDefinition" : "Page", markup);
-                var candidates = WpfBindingRenameService.PreviewPropertyRename(input, search.Compilation,
-                    search.Property, name, settings, XamlBindingQuickFixProvider.UsesImplicitExtensions(project), token);
-                if (candidates.IsEmpty)
+                var (document, diagnostics) = WpfBindingMigrationService.CreateParser(search.Compilation, settings).Parse(input);
+                if (document is not { IsValid: true } || diagnostics.Any(diagnostic => diagnostic.IsError))
                 {
-                    var (document, diagnostics) = WpfBindingMigrationService.CreateParser(search.Compilation, settings).Parse(input);
-                    if (document is not { IsValid: true } || diagnostics.Any(diagnostic => diagnostic.IsError))
-                    {
-                        review.AppendLine($"{path} — Fix XAML parse errors before previewing the rename.");
-                        findings.Clear();
-                        break;
-                    }
+                    review.AppendLine($"{path} — Fix XAML parse errors before previewing the rename.");
+                    findings.Clear();
+                    break;
+                }
+                var candidates = WpfBindingRenameService.PreviewPropertyRename(input, search.Compilation,
+                    search.Property, name, settings, XamlBindingQuickFixProvider.UsesImplicitExtensions(project),
+                    token, document, out _, XamlBindingQuickFixProvider.UsesImplicitProperties(project));
+                // The navigation index intentionally excludes some forms such as indexed paths.
+                // A verified hit elsewhere in the page must not authorize an incomplete rename.
+                if (changes is not null && candidates.All(c => c.NewText is not null))
+                {
+                    var proposed = source.WithChanges(candidates.Select(c => new TextChange(c.Span, c.NewText!)));
+                    var parsed = WpfBindingMigrationEdits.TryRead(proposed.ToString(), document.XmlNamespaces);
+                    if (parsed is null || parsed.Root.DescendantsAndSelf().Any(element =>
+                        element.Attributes().Any(attribute =>
+                            (attribute.Value.TrimStart().StartsWith("{", StringComparison.Ordinal) ||
+                             attribute.Name.LocalName is "Path" or "Bind" or "When" or "Code" or "DisplayMemberPath" or "SelectedValuePath") &&
+                            (unresolved.IsMatch(attribute.Value) || attribute.Value.Contains(@"\u"))) ||
+                        element.Name.LocalName.EndsWith(".Path", StringComparison.Ordinal) && unresolved.IsMatch(element.Value)))
+                        review.AppendLine($"{path} — Check remaining uses of {search.Property.Name} in bindings or expressions.");
                 }
                 findings.AddRange(candidates);
             }
 
+            var replacements = new List<TextChange>();
             foreach (var group in findings.GroupBy(item => item.Span).OrderBy(group => group.Key.Start))
             {
                 var first = group.First();
@@ -115,8 +132,13 @@ internal static class XamlRenamePreview
                         item.IsStock != first.IsStock) || source.ToString(first.Span) != first.OldText)
                     review.AppendLine($"{location}  {first.OldText} — Targets disagree on this reference.");
                 else
+                {
+                    replacements.Add(new TextChange(first.Span, first.NewText));
                     edits.AppendLine($"{location}  {kind}  {first.OldText} → {first.NewText}");
+                }
             }
+            if (replacements.Count > 0)
+                verified.Add(new XamlRenamePlan.FileEdit(path, source, replacements.ToImmutableArray()));
         }
 
         // A closed AdditionalFile may still reflect a previous disk version in the workspace.
@@ -134,6 +156,7 @@ internal static class XamlRenamePreview
         if (edits.Length == 0) result.AppendLine("No verified references found.");
         else result.Append(edits);
         if (review.Length > 0) result.AppendLine().AppendLine("Needs review").Append(review);
+        else if (changes is not null) changes.AddRange(verified);
         return result.ToString();
     }
 }

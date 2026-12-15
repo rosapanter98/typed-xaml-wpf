@@ -120,7 +120,7 @@ internal sealed class WpfBindingMigrationEdits
     }
 
     internal EditPlan? Plan(int line, int column, string originalValue, string path, string? mode,
-        string? updateSourceTrigger, XAttribute? designDataContext, string? designTypeToken)
+        string? updateSourceTrigger, XAttribute? designDataContext, string? designTypeToken, bool implicitBind)
     {
         if (!attributes.TryGetValue((line, column), out var attribute) || attribute.Name != "Text" ||
             !string.Equals(attribute.Value, originalValue, StringComparison.Ordinal) ||
@@ -129,7 +129,7 @@ internal sealed class WpfBindingMigrationEdits
             target.AncestorsAndSelf().Any(element => element.Name.Namespace == Compatibility)) return null;
 
         var bindingPrefix = FindPrefix(target, TypedXaml, "tx");
-        var needsNamespace = bindingPrefix is null;
+        var needsNamespace = !implicitBind && bindingPrefix is null;
         WpfBindingMigrationEdit? scopeEdit = null;
         if (designDataContext is not null)
         {
@@ -167,7 +167,7 @@ internal sealed class WpfBindingMigrationEdits
         var modeOption = mode is null ? "" : ", Mode=" + mode;
         var triggerOption = updateSourceTrigger is null ? "" : ", UpdateSourceTrigger=" + updateSourceTrigger;
         edits.Add(new WpfBindingMigrationEdit(valueStart, source.Substring(valueStart, valueEnd - valueStart),
-            "{" + (bindingPrefix ?? freshTypedPrefix) + ":Bind " + path + modeOption + triggerOption + "}"));
+            "{" + (implicitBind ? "Bind " : (bindingPrefix ?? freshTypedPrefix) + ":Bind ") + path + modeOption + triggerOption + "}"));
         var attributeStart = lineStarts[line - 1] + column - 1;
         return new EditPlan(TextSpan.FromBounds(attributeStart, valueEnd + 1), edits.ToImmutable());
     }
@@ -400,7 +400,7 @@ internal sealed class WpfBindingMigrationEdits
     private static string DeclareNamespace(string prefix, XNamespace xmlNamespace)
         => " xmlns:" + prefix + "=\"" + xmlNamespace.NamespaceName + "\"";
 
-    private bool TryGetValueSpan(XAttribute attribute, out int start, out int end)
+    internal bool TryGetValueSpan(XAttribute attribute, out int start, out int end)
     {
         start = end = 0;
         var cursor = NameEnd(attribute);

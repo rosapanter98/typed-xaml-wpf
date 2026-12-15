@@ -11,6 +11,25 @@ namespace Wxsg.Native.Tests;
 public sealed class WpfBindingMigrationQuickFixTests
 {
     [Theory]
+    [InlineData(false, false, "wx:Bind")]
+    [InlineData(true, false, "Bind")]
+    [InlineData(true, true, "wx:Bind")]
+    public void Conversion_respects_implicit_opt_in_and_the_local_default_namespace(
+        bool enabled, bool foreign, string head)
+    {
+        var fixture = WpfBindingMigrationTests.PrepareDisplayMigration(foreign
+            ? """<w:TextBlock xmlns:w="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns="clr-namespace:NativePrepareFixture" Text="{w:Binding Name}" />"""
+            : """<TextBlock Text="{Binding Name}" />""");
+        var source = fixture.Input.Text;
+        var caret = new TextSpan(source.IndexOf("Binding Name", StringComparison.Ordinal), 0);
+        var fix = WpfBindingMigrationService.FindQuickFix(fixture.Input, fixture.Compilation, caret,
+            fixture.Options, enabled, TestContext.Current.CancellationToken);
+        Assert.NotNull(fix);
+        Assert.True(fix.TryApply(source, out var updated));
+        Assert.Equal(source.Replace(foreign ? "{w:Binding Name}" : "{Binding Name}", "{" + head + " Name, Mode=OneWay}", StringComparison.Ordinal), updated);
+    }
+
+    [Theory]
     [InlineData(" ")]
     [InlineData("&#x20;")]
     public void Keeps_text_with_whitespace_before_a_binding_literal(string leadingSpace)

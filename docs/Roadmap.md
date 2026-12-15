@@ -1,8 +1,36 @@
 # Typed XAML for WPF roadmap
 
-The next priority is Visual Studio 2026 support for compact XAML.
-The versions below describe a proposed order. For supported syntax, see
-the [syntax index](README.md). For released features, see the [changelog](../CHANGELOG.md).
+1.8 combines the work since 1.5.0. See [what still has limits](#what-still-has-limits-in-18)
+before adopting the new syntax. The [syntax index](README.md) lists examples
+and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
+
+## 1.8 — Compact views and large lists
+
+Existing projects keep their defaults.
+
+- Enable [compact syntax](NativeDevelopment.md#compact-project-preset) with one project setting. Omit common XML declarations, name a unique project model directly and use `Rows`, `Columns`, `Row` and `Column` for layout.
+- Declare [read-only DataGrid columns](SimpleXaml.md#write-a-compact-datagrid) by path. A Boolean property produces a checkbox and a nested path supplies the sort member.
+- Use [column completion](Migration.md#navigate-between-xaml-and-c) in Visual Studio 2026. [Shorten existing markup](Migration.md#shorten-an-existing-view) with a Quick Action that checks equivalent compiler output.
+- [Virtualize grouped lists](SimpleXaml.md#virtualize-grouped-lists) with native WPF settings. The [Checkout comparison](../samples/EquipmentCheckout/Verification/CheckoutInventorySmoke.cs) verifies recycled data, a grouped list and pixel parity for the grid.
+- Overlap XAML preparation with generator discovery. Check generated member changes with MVVM Toolkit and [compare incremental builds](BindingComparison.md#checkout-edits-during-18-development).
+
+## 1.7 — Refactoring, build speed and WPF feedback (included in 1.8)
+
+- [Rename a public C# property](Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property) across loaded projects. Preview the declaration, C# references and verified XAML bindings together. One Undo restores the open buffers.
+- [Reuse the compiler](NativeDevelopment.md#optional-compiler-process-reuse) for eligible local XAML edits and verify large sets of additional files in parallel. Preserve method-body invalidation and generator isolation.
+- Refresh an unchanged [Designer snapshot](SimpleXaml.md#write-a-compact-style-or-control-template) and inspect checked, selected and read-only states. Complete property chains such as `Owner?.Name?.Length` in expressions.
+- [Label an empty list](SimpleXaml.md#show-a-placeholder-and-an-empty-list), [show progress on async buttons](SimpleXaml.md#call-a-view-model-method-from-a-command) and [bind a context menu to the current row](SimpleXaml.md#keep-a-context-menu-bound-to-its-current-row). Try all three in the [Checkout verification view](../samples/EquipmentCheckout/Verification/CompiledLoanFeedbackProbe.xaml).
+
+## 1.6 — Visual Studio 2026 and generated output (included in 1.8)
+
+- [Preview compact styles and templates](SimpleXaml.md#write-a-compact-style-or-control-template) with a Designer snapshot. The raw source stays editable.
+- [Find compatible shared templates](Migration.md#navigate-between-xaml-and-c), inspect their model types and navigate to their definitions. Offer a TX0234 fix only for a unique compatible key.
+- Reuse completion candidates while typing. Support nested property patterns, shorthand highlighting and XAML navigation commands.
+- [Convert eligible text bindings](Migration.md#convert-verified-bindings) using the project's shorthand settings.
+- [Inspect generated WPF and C#](Migration.md#inspect-the-wpf-behind-a-view) for a saved view with `dotnet typed-xaml expand`.
+
+The [editor and build measurements](BindingComparison.md#performance-measurements)
+cover completion, worker reuse and Checkout edits.
 
 ## 1.5 — Reusable typed components
 
@@ -51,17 +79,42 @@ row type, so its unrelated property stays untouched. The
 [tree and history probe](../samples/EquipmentCheckout/Verification/CheckoutTreeNavigationSmoke.cs)
 compares selection after removal with stock WPF and checks pause and resume.
 
-For further speed work, profile the two C# compilation passes separately. Preserve
-the [method-body invalidation check](NativeDevelopment.md#when-a-c-edit-rebuilds-typed-xaml)
-and keep [compiler process reuse](NativeDevelopment.md#optional-compiler-process-reuse)
-experimental and off by default.
+## Earlier milestones and changes of direction
+
+The [changelog](../CHANGELOG.md) records releases. This table maps the original
+phases to the features and checks that replaced them.
+
+| Original goal | Outcome through 1.8 |
+| --- | --- |
+| Harden the original compiler (phase 0) | [Build isolation and recovery](NativePublication.md), [timeouts](NativeDevelopment.md#timeouts), [signing](NativeDevelopment.md#verify-signing-with-desktop-msbuild) and source and symbol checks are part of the Native build and release process. |
+| Make adoption easier (phase 1) | The package uses `TypedXaml*` settings, `urn:typed-xaml` and `TX` diagnostics. The public package targets C# on stock WPF. The [old SourceGen and Visual Basic paths](SourceGen.md) were retired. Generated helpers ship inside the app. |
+| Improve the editor and migration (phase 2) | The [CLI and Visual Studio extension](Migration.md#install-the-cli-and-visual-studio-extension) cover diagnostics, suggested fixes, conversion and [ejection](Migration.md#eject-a-native-project). The CLI can also [flag keys without a scanned XAML reference](Migration.md#inventory-resource-references). Code or runtime lookups can still use them. |
+| Reduce binding and layout boilerplate (phase 3) | The [XAML reference](SimpleXaml.md) covers inferred row types, typed resources, patterns, `Call`, `BindBack`, validation, control templates, `Trigger`, `Match` and deferred loading. The build checks supported paths and [uses WPF binding infrastructure](NativePublication.md#read-a-generated-binding) at runtime. |
+| Qualify a real app (phase 4) | [Equipment Checkout](../samples/EquipmentCheckout/README.md) runs with SQLite by default. [Lifetime checks](NativePublication.md#binding-lifetime-and-threads), [multi-project tests](NativeDevelopment.md#run-the-real-app-release-gate) and [benchmarks](BindingComparison.md#build-times) cover different failure modes. |
+| 1.1 and 1.2 | [Compact styles](SimpleXaml.md#write-a-compact-style-or-control-template), optional short properties and binding extensions, [Enter to submit](SimpleXaml.md#submit-a-search-on-enter), clear buttons, trimmed-text tooltips, [multi-selection](SimpleXaml.md#share-a-selection-between-a-list-and-a-grid) and [row actions](SimpleXaml.md#reveal-and-open-rows) shipped. |
+
+## What still has limits in 1.8
+
+- **Build speed.** The [500-view comparison](BindingComparison.md#upgrading-from-150-to-18)
+  measured 7.41 seconds for a one-view edit and 0.85 seconds with no changes
+  at the median. The earlier targets were under 5.5 and 1.2 seconds respectively.
+  Automatic worker reuse is limited to eligible local builds without peer
+  generator candidates. Keep generators enabled when the app needs their output.
+- **Design data and Hot Reload.** A typed scope gives the editor a model type.
+  Use `d:DataContext` for sample values. Edits to compiled bindings and
+  expressions can still require a rebuild. See the [editor matrix](NativeDevelopment.md#editor-and-hot-reload-coverage).
+- **Designer.** The [style and template preview](SimpleXaml.md#write-a-compact-style-or-control-template)
+  expands compact Grid layout. A Grid by itself does not offer this action.
+  The raw Designer can still require explicit namespace declarations.
+- **IDE coverage.** Visual Studio 2026 is the primary editor. The Quick Info
+  provider returned the expected type, but hover delivery varied across runs.
+  Visible popups, keyboard shortcuts and [interactive Rider preview](NativeDevelopment.md#check-the-xaml-editor-in-rider)
+  still need hands-on confirmation.
 
 ## 1.x — Longer-term improvements
 
-| Proposed milestone | Focus | What success looks like |
-| --- | --- | --- |
-| 1.6 | Visual Studio 2026 | Preview compact styles and templates in the Designer. Check that completion, hover, navigation and diagnostics agree with the build. |
-| Later 1.x | Cross-project refactoring | Rename a property in a referenced view-model project and update verified C# and XAML references together, with one preview and one undo. |
+Profile both C# compilation passes in projects with active generators.
+Preserve the [method-body invalidation check](NativeDevelopment.md#when-a-c-edit-rebuilds-typed-xaml).
 
 Keep the [1.x compatibility contract](WpfCompatibility.md#what-stays-compatible-in-1x).
 Prefer native WPF controls and build-time expansion. Keep one app package,
@@ -72,13 +125,12 @@ for projects with and without the feature.
 
 ## 2.0 — What would justify a major release?
 
-Explore a project preset that enables compact syntax and resolves common
-namespaces automatically. Try it as an opt-in during 1.x. A change to
-existing projects' defaults would need a major release, evidence that it
-helps real apps, and a migration preview that detects name collisions.
+The 1.8 preset makes compact syntax optional. Changing the defaults for
+existing projects would need a major release, evidence that it helps real
+apps, and a migration preview that detects name collisions.
 
-**Design sketch only.** This window combines proposed defaults and control
-helpers. The full example does not compile with 1.3.
+**Design sketch only.** The 1.8 compiler still requires a class declaration
+and an explicit Typed XAML prefix for synchronized multi-selection.
 
 ~~~xml
 <Window DataType="CheckoutViewModel" Title="Equipment checkout"
@@ -115,13 +167,14 @@ contract can ship in 1.x.
   light and dark modes, accent colors, spacing, typography, rounded corners
   and validation states. Respect high contrast, keyboard focus and application
   overrides. Installing the package alone must leave appearance unchanged.
-
-### Check the existing solution first
-
-| Available today | Open question |
-| --- | --- |
-| [Placeholders and empty templates](SimpleXaml.md#show-a-placeholder-and-an-empty-list) | Would `tx:Items.EmptyText` simplify enough plain labels to justify another spelling? |
-| [Guarded async commands](SimpleXaml.md#call-a-view-model-method-from-a-command) and [task status](SimpleXaml.md#show-an-async-result-and-command-state) | Would `tx:Button.IsBusy` add a useful visual indicator? Async command calls already prevent repeat execution on that control. |
-| [Context menu binding](SimpleXaml.md#bind-to-the-current-control-or-its-template-owner) with `{tx:Self PlacementTarget.DataContext}` | Check reopening on recycled rows before adding `tx:ContextMenu.InheritDataContext`. |
-
-[Release procedure](NativeDevelopment.md#release-a-version)
+- **Binding performance.** Measure the cost of WPF property lookup and notifications
+  before considering a fully reflection-free binding path. Keep the existing
+  [lifetime and threading guarantees](NativePublication.md#binding-lifetime-and-threads).
+- **Developer tools.** Evaluate Hot Reload for changes to compiled expressions,
+  a Rider plugin and Visual Studio Marketplace distribution. The current
+  [VSIX comes from GitHub Releases](Migration.md#install-the-cli-and-visual-studio-extension).
+- **Component authoring.** Explore generating dependency properties and view
+  registrations, checking template parts and simplifying transitions. Keep
+  optional controls, dialogs and project templates separate from the build package.
+- **Longer-term experiments.** Single-file components, declarative control flow,
+  signals and design tokens are ideas without a release target.

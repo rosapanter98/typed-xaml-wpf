@@ -93,10 +93,11 @@ internal static class WpfCompiledBinding
         // is read again when WPF recycles the cell for a different data item.
         var live = IsReadSource(context.DataType!, requiresNotifications: true, explicitSource: false);
         var mode = live ? "OneWay" : "OneTime";
-        if (!TryResolvePath([name], null, context, live, false, false, mode, false,
+        var parts = name.Split('.');
+        if (!TryResolvePath(parts, null, context, live, false, false, mode, false,
                 out var steps, out _, out var error, out _, out _, out var compilation, context.NativePathQuery))
         {
-            if (context.NativePathQuery is { ProbeMember: { } marker } query && name == marker)
+            if (context.NativePathQuery is { ProbeMember: { } marker } query && parts[parts.Length - 1] == marker)
             {
                 query.Members!.ExceptWith(list.Value.Split(',').Select(part => part.Trim()));
                 query.Members.ExceptWith(query.Members.Where(member => member.StartsWith("@", StringComparison.Ordinal)).ToArray());
@@ -108,15 +109,21 @@ internal static class WpfCompiledBinding
             return false;
         }
 
-        var step = steps.Single();
-        var property = step.Property!;
-        if (SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, compilation.Assembly))
-            context.NativePathQuery?.RecordExpressionProperty?.Invoke(list, span, property);
         var location = new WpfAuthoredLocation(context.Document.FilePath, list.Line, list.Column);
-        var accessor = EmitObservedProperty((INamedTypeSymbol)step.Receiver, property, false, location, context);
-        type = property.Type;
+        var accessors = new string[steps.Count];
+        var position = span.Start;
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var step = steps[i];
+            var property = step.Property!;
+            context.NativePathQuery?.RecordExpressionProperty?.Invoke(list, new TextSpan(position, parts[i].Length), property);
+            position += parts[i].Length + 1;
+            accessors[i] = EmitObservedProperty((INamedTypeSymbol)step.Receiver, property, false, location, context);
+        }
+        type = steps[steps.Count - 1].Property!.Type;
+        var format = string.Join(".", Enumerable.Range(0, steps.Count).Select(i => "(" + i.ToString(CultureInfo.InvariantCulture) + ")"));
         expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode." + mode +
-            ", Path = new global::System.Windows.PropertyPath(\"(0)\", " + accessor + ") }";
+            ", Path = new global::System.Windows.PropertyPath(\"" + format + "\", " + string.Join(", ", accessors) + ") }";
         return true;
     }
 
@@ -644,8 +651,7 @@ internal static class WpfCompiledBinding
             indexedAccess is null && steps.Count == memberNames.Length)
         {
             for (var index = 0; index < steps.Count; index++)
-                if (steps[index].Property is { } property &&
-                    SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, pathCompilation.Assembly))
+                if (steps[index].Property is { } property)
                     recordPathProperty(assignment, index, steps.Count, property);
         }
 
@@ -1005,27 +1011,6 @@ internal static class WpfCompiledBinding
 
     internal static bool IsLiteralValueOption(string name) =>
         name is "FallbackValue" or "TargetNullValue" or "StringFormat" or "BindingGroupName" or "ConverterCulture";
-
-    // Only complete a simple model path in an expression. The syntax tree keeps
-    // literal text, escaped braces and interpolation formats out of member lookup.
-    internal static void CollectExpressionMembers(ExpressionSyntax syntax, BindingContext context)
-    {
-        var query = context.NativePathQuery!;
-        var identifier = syntax.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
-            .FirstOrDefault(node => node.Identifier.ValueText == query.ProbeMember);
-        if (identifier is null || identifier.Parent is MemberBindingExpressionSyntax or NameColonSyntax ||
-            identifier.Parent is MemberAccessExpressionSyntax chain && chain.Expression == identifier)
-            return;
-        ExpressionSyntax path = identifier.Parent is MemberAccessExpressionSyntax access ? access : identifier;
-        if (path.Parent is InvocationExpressionSyntax or MemberAccessExpressionSyntax or ConditionalAccessExpressionSyntax ||
-            !TryParsePath(path.ToString(), out var names) || names[names.Length - 1] != query.ProbeMember)
-            return;
-        if (names.Length > 1 && !TryResolvePath(names.Take(names.Length - 1).ToArray(), null,
-            context, true, false, false, "OneWay", false, out _, out _, out _, out _, out _, out _))
-            return;
-        TryResolvePath(names, null, context, true, false, false, "OneWay", false,
-            out _, out _, out _, out _, out _, out _, query);
-    }
 
     internal static bool TryParsePath(string path, out string[] names)
     {

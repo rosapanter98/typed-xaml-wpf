@@ -148,19 +148,17 @@ internal static class WpfExpressionBinding
             }
             return false;
         }
+        if (context.NativePathQuery?.ProbeMember is { } probe && explicitExpression &&
+            options?.ElementName is null && !guard && code.IndexOf(probe, StringComparison.Ordinal) >= 0)
+        {
+            WpfBindingMemberCompletion.CollectExpressionMembers(syntax, context);
+            expression = "new global::System.Windows.Data.Binding()";
+            return true;
+        }
         if (syntax.ContainsDiagnostics)
         {
             if (!explicitExpression && !CSharpExpressionTextSemantics.ContainsImplicitExpressionOperator(code)) return false;
             Report(context, assignment, syntax.GetDiagnostics().First().GetMessage());
-            expression = "new global::System.Windows.Data.Binding()";
-            return true;
-        }
-
-        if (context.NativePathQuery?.ProbeMember is { } probe &&
-            options is { ElementName: null } && !templateParent && !guard &&
-            code.IndexOf(probe, StringComparison.Ordinal) >= 0)
-        {
-            WpfCompiledBinding.CollectExpressionMembers(syntax, context);
             expression = "new global::System.Windows.Data.Binding()";
             return true;
         }
@@ -558,7 +556,6 @@ internal static class WpfExpressionBinding
             return "'" + name + "' is not a public readable instance property on '" + model.ToDisplayString() + "'.";
 
         if (assignment.Condition is null && context.NativePathQuery?.RecordExpressionProperty is { } recordProperty &&
-            SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, context.Compilation.Assembly) &&
             FindMemberInMarkup(assignment.Value, syntax.ToFullString(), propertyName.Identifier, context,
                 templateParent: false, declarativeTrigger: false, searchLaterOccurrences: true) is { } span)
             recordProperty(assignment, span, property);
@@ -685,8 +682,7 @@ internal static class WpfExpressionBinding
             var position = operand.SpanStart + rewrittenName.SpanStart - sourceExpression.SpanStart;
             if (operand.FindToken(position).Parent is IdentifierNameSyntax boundName &&
                 boundName.Identifier.ValueText == identifier.Identifier.ValueText &&
-                model.GetSymbolInfo(boundName).Symbol is IPropertySymbol { IsStatic: false } property &&
-                SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, model.Compilation.Assembly))
+                model.GetSymbolInfo(boundName).Symbol is IPropertySymbol { IsStatic: false } property)
                 yield return (identifier.Identifier, property);
         }
     }

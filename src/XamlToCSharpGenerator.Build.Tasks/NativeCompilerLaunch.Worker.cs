@@ -19,7 +19,7 @@ internal sealed partial class NativeCompilerLaunch
     private static Timer? expiry;
 
     internal int RunReusablePreparation(string workingDirectory, int timeoutSeconds, Action throwIfCancelled,
-        Action<string, bool> onLine, string input, string candidate, Action<string> trace)
+        Action<string, bool> onLine, string input, string candidate, Action<string> trace, bool automatic = false)
     {
         throwIfCancelled();
 #if NETFRAMEWORK
@@ -33,7 +33,8 @@ internal sealed partial class NativeCompilerLaunch
         {
             expiry?.Dispose();
             expiry = null;
-            var key = WorkerIdentity(workingDirectory);
+            // Never inherit a process that may have executed third-party generators.
+            var key = (automatic ? "auto:" : "explicit:") + WorkerIdentity(workingDirectory);
             var reused = worker is not null && worker.CanReuse(key);
             if (!reused)
             {

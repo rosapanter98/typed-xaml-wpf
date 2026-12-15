@@ -58,13 +58,14 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         foreach (var project in projects)
         {
             token.ThrowIfCancellationRequested();
-            var implicitProperties = WpfNativeDesignTimeOptions.IsTrue(
-                project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, "TypedXamlImplicitProperties");
+            var implicitProperties = XamlBindingQuickFixProvider.UsesImplicitProperties(project);
             if (attributeName && !implicitProperties && !IsStyleTag(text, caret)) return null;
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
-            if (scope is not { } s || WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
-                    caret, token, implicitProperties, attributeName, XamlBindingQuickFixProvider.UsesImplicitExtensions(project))
-                is not { } current || common is not null &&
+            if (scope is not { } s) return null;
+            var current = attributeName ? null : XamlTemplateEditor.Complete(project, s.Input, s.Compilation, s.Options, caret, token);
+            current ??= WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
+                caret, token, implicitProperties, attributeName, XamlBindingQuickFixProvider.UsesImplicitExtensions(project));
+            if (current is null || common is not null &&
                     (common.Span != current.Span || common.Import?.Edits[0] != current.Import?.Edits[0]))
                 return null;
             common = common is null ? current : common with
@@ -76,7 +77,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         return common;
     }
 
-    internal static bool CanTrigger(string head, bool typedCharacter)
+    internal static bool CanTrigger(string head, bool typedCharacter, string? attribute = null)
     {
         var end = 0;
         while (end < head.Length && !char.IsWhiteSpace(head[end])) end++;
@@ -85,14 +86,30 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         if (colon == 0) return false;
         var kind = head.Substring(colon + 1, end - colon - 1);
         // The compiler checks project opt-in, in-scope namespaces and custom extensions.
-        if (colon < 0 && kind is not ("Bind" or "Call" or "Visible")) return false;
+        if (colon < 0 && kind is not ("Bind" or "Call" or "Visible" or "=" or "StaticResource")) return false;
+        if (kind is "Resource" or "StaticResource")
+        {
+            if (attribute is not null)
+            {
+                if (!attribute.EndsWith("=", StringComparison.Ordinal)) return false;
+                var name = attribute.Substring(0, attribute.Length - 1).TrimEnd();
+                if (!name.EndsWith("ItemTemplate", StringComparison.Ordinal) &&
+                    !name.EndsWith("ContentTemplate", StringComparison.Ordinal)) return false;
+            }
+            return !typedCharacter || head.TrimEnd().Length == end || head.EndsWith("Key=", StringComparison.Ordinal);
+        }
+        if (kind is "Expression" or "Visible" or "Not" or "TemplateBind" or "=")
+        {
+            var tail = head.TrimEnd();
+            return !typedCharacter || tail[tail.Length - 1] is '.' or '{' or ',';
+        }
         if (kind == "Call")
         {
             var tail = head.TrimEnd();
             return !typedCharacter || tail.Length == end || tail[tail.Length - 1] is '.' or '(' or ',';
         }
         return (!typedCharacter || head.EndsWith(".", StringComparison.Ordinal)) &&
-            kind is "Bind" or "Expression" or "Format" or "Visible" or "Not";
+            kind is "Bind" or "Format";
     }
 
     // Avoid starting a compilation for List Members on ordinary WPF attributes.
@@ -154,11 +171,14 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             if (name.EndsWith(":Label.For", StringComparison.Ordinal) ||
                 name.EndsWith("For", StringComparison.Ordinal) && name.Length > 3 && char.IsWhiteSpace(name[name.Length - 4]))
                 return !typedCharacter || start == tag.Length - 1;
+            if (name.EndsWith("Bind", StringComparison.Ordinal) && name.Length > 4 &&
+                char.IsWhiteSpace(name[name.Length - 5]) && TagName(name, 0, name.Length) == "Column")
+                return !typedCharacter || start == tag.Length - 1 || tag.EndsWith(".", StringComparison.Ordinal);
             if (name.EndsWith(":DataGrid.Columns", StringComparison.Ordinal))
                 return !typedCharacter || start == tag.Length - 1 || tag.TrimEnd().EndsWith(",", StringComparison.Ordinal);
         }
         do { start++; } while (start < tag.Length && char.IsWhiteSpace(tag[start]));
-        return start < tag.Length && tag[start] == '{' && CanTrigger(tag.Substring(start + 1), typedCharacter);
+        return start < tag.Length && tag[start] == '{' && CanTrigger(tag.Substring(start + 1), typedCharacter, attribute);
     }
 
     internal static bool OwnsCommit(uint command, CompletionSet? selectedSet, CompletionSet typedSet) =>
@@ -253,7 +273,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 var position = view.Caret.Position.BufferPosition;
                 if (position.Position == 0) return hr;
                 var character = position.Snapshot[position.Position - 1];
-                if (character is not ('.' or '(' or ',' or '"' or '\'' or ' ') &&
+                if (character is not ('.' or '(' or '{' or '=' or ',' or '"' or '\'' or ' ') &&
                     !(continuing && (char.IsLetterOrDigit(character) || character is '_' or '@')))
                     return hr;
             }

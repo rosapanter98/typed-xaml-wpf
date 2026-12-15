@@ -223,11 +223,11 @@ internal static class WpfExpressionPaths
     private static bool ReadsPatternProperties(PatternSyntax pattern) =>
         pattern.DescendantNodesAndSelf().Any(node => node is PropertyPatternClauseSyntax { Subpatterns.Count: > 0 });
 
-    private static ITypeSymbol UnwrapNullable(ITypeSymbol type) =>
+    internal static ITypeSymbol UnwrapNullable(ITypeSymbol type) =>
         type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
             ? nullable.TypeArguments[0] : type;
 
-    private static bool IsObservableProperty(IPropertySymbol property) =>
+    internal static bool IsObservableProperty(IPropertySymbol property) =>
         !property.IsStatic && !property.IsIndexer && property.GetMethod?.DeclaredAccessibility == Accessibility.Public &&
         !property.Type.IsRefLikeType && property.Type.TypeKind is not (TypeKind.Pointer or TypeKind.FunctionPointer);
 

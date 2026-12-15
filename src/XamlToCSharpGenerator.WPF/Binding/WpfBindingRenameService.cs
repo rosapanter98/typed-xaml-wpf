@@ -43,10 +43,23 @@ public static class WpfBindingRenameService
         return null;
     }
 
+    // Source-backed project references can supply the model. Require the actual assembly symbol
+    // visible to this compilation. Equal names in another solution are insufficient.
+    private static bool IsVisible(IPropertySymbol property, Compilation compilation) =>
+        SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, compilation.Assembly) ||
+        property.DeclaringSyntaxReferences.Length == 1 && compilation.SourceModule.ReferencedAssemblySymbols.Any(
+            assembly => SymbolEqualityComparer.Default.Equals(assembly, property.ContainingAssembly));
+
     /// <summary>Previews typed and ordinary WPF references. Pass the current name to inventory references.</summary>
     public static ImmutableArray<WpfBindingRenameCandidate> PreviewPropertyRename(XamlFileInput input,
         Compilation compilation, IPropertySymbol property, string newName, GeneratorOptions options,
-        bool implicitExtensions, CancellationToken cancellationToken)
+        bool implicitExtensions, CancellationToken cancellationToken) =>
+        PreviewPropertyRename(input, compilation, property, newName, options, implicitExtensions,
+            cancellationToken, implicitProperties: false);
+
+    internal static ImmutableArray<WpfBindingRenameCandidate> PreviewPropertyRename(XamlFileInput input,
+        Compilation compilation, IPropertySymbol property, string newName, GeneratorOptions options,
+        bool implicitExtensions, CancellationToken cancellationToken, bool implicitProperties)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var (document, diagnostics) = WpfBindingMigrationService.CreateParser(compilation, options).Parse(input);
@@ -56,22 +69,22 @@ public static class WpfBindingRenameService
         if (ValidatePropertyRename(property, newName, compilation) is not null)
             return ImmutableArray<WpfBindingRenameCandidate>.Empty;
         return PreviewPropertyRename(input, compilation, property, newName, options, implicitExtensions,
-            cancellationToken, document, out _);
+            cancellationToken, document, out _, implicitProperties);
     }
 
     internal static ImmutableArray<WpfBindingRenameCandidate> PreviewPropertyRename(XamlFileInput input,
         Compilation compilation, IPropertySymbol property, string newName, GeneratorOptions options,
         bool implicitExtensions, CancellationToken cancellationToken, XamlDocumentModel document,
-        out ImmutableArray<WpfBindingMigrationFinding> findings)
+        out ImmutableArray<WpfBindingMigrationFinding> findings, bool implicitProperties = false)
     {
         findings = ImmutableArray<WpfBindingMigrationFinding>.Empty;
         if (compilation.Language != LanguageNames.CSharp || input.SourceItemGroup is not ("Page" or "ApplicationDefinition") ||
-            !SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, compilation.Assembly))
+            !IsVisible(property, compilation))
             return ImmutableArray<WpfBindingRenameCandidate>.Empty;
 
         var candidates = ImmutableArray.CreateBuilder<WpfBindingRenameCandidate>();
         foreach (var edit in FindPropertyEdits(input, compilation, property, newName, options, cancellationToken,
-                     directOnly: false, implicitExtensions: implicitExtensions, allowSameName: true))
+                     directOnly: false, implicitExtensions: implicitExtensions, allowSameName: true, implicitProperties: implicitProperties))
             candidates.Add(new WpfBindingRenameCandidate(new TextSpan(edit.Start, edit.OldText.Length),
                 edit.OldText, edit.NewText, null, null, IsStock: false));
 
@@ -130,11 +143,11 @@ public static class WpfBindingRenameService
 
     internal static ImmutableArray<WpfBindingMigrationEdit> FindPropertyEdits(XamlFileInput input,
         Compilation compilation, IPropertySymbol property, string newName, GeneratorOptions options,
-        CancellationToken cancellationToken, bool directOnly, bool implicitExtensions = false, bool allowSameName = false)
+        CancellationToken cancellationToken, bool directOnly, bool implicitExtensions = false, bool allowSameName = false, bool implicitProperties = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (property.IsStatic || property.IsIndexer || !allowSameName && property.Name == newName || string.IsNullOrEmpty(newName) ||
-            !SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, compilation.Assembly))
+            !IsVisible(property, compilation))
             return ImmutableArray<WpfBindingMigrationEdit>.Empty;
 
         var escapedName = "@" + newName;
@@ -145,7 +158,8 @@ public static class WpfBindingRenameService
 
         var replacement = SyntaxFacts.GetKeywordKind(newName) == SyntaxKind.None ? newName : escapedName;
         return WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, cancellationToken,
-                directOnly, implicitExtensions)
+                directOnly, implicitExtensions, includeProjectReferences:
+                    !SymbolEqualityComparer.Default.Equals(property.ContainingAssembly, compilation.Assembly), implicitProperties: implicitProperties)
             .Where(reference => SymbolEqualityComparer.Default.Equals(reference.Property, property.OriginalDefinition))
             .Select(reference => new WpfBindingMigrationEdit(reference.Span.Start,
                 input.Text.Substring(reference.Span.Start, reference.Span.Length),

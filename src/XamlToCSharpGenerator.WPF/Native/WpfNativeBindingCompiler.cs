@@ -43,7 +43,10 @@ public sealed class WpfNativeBindingCompiler
     /// <summary>Returns standard XAML and binding factories without generating a view constructor or object graph.</summary>
     /// <remarks>Unrelated pre-markup C# errors, such as a missing InitializeComponent, do not invalidate semantic preparation.</remarks>
     private readonly bool useBatchedValidation;
+    internal WpfNativeTemplateQuery? TemplateQuery { get; init; }
     private readonly bool preferStockBindings;
+    internal int? CompactPreviewLine { get; init; }
+    internal bool CaptureValidationDocument { get; init; }
     private readonly bool implicitProperties;
     private readonly bool implicitExtensions;
     private readonly string? sharedSupportOwner;
@@ -215,7 +218,7 @@ public sealed class WpfNativeBindingCompiler
         var settings = profile.BuildParserSettings(compilation, options);
         var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes,
             settings.AllowImplicitDefaultXmlns, settings.ImplicitDefaultXmlns,
-            profile.CreateNativeDocumentEnrichers().Add(capture));
+            profile.CreateNativeDocumentEnrichers(compilation, options).Add(capture));
         var parsed = parser.Parse(input);
         diagnostics.AddRange(parsed.Diagnostics);
         if (parsed.Document is not { IsValid: true } document ||
@@ -276,6 +279,7 @@ public sealed class WpfNativeBindingCompiler
         if (HasErrors(diagnostics)) return Failure(diagnostics);
         var declarativeTriggers = new WpfNativeDeclarativeTriggers(capture.Document.Root, capture.IgnoredNamespaces, cancellationToken);
         var compactStyles = new WpfNativeCompactStyles(capture.Document.Root, capture.IgnoredNamespaces, implicitProperties, cancellationToken);
+        if (CompactPreviewLine is { } line && !compactStyles.HasDeclarationAt(line)) return Failure(diagnostics);
         document = declarativeTriggers.Normalize(document, compactStyles);
         var stateMatches = new WpfNativeMatch(capture.Document.Root, capture.IgnoredNamespaces, cancellationToken);
         document = stateMatches.Normalize(document, cancellationToken);
@@ -341,7 +345,8 @@ public sealed class WpfNativeBindingCompiler
             capture.Document.Root.DescendantsAndSelf().Attributes()
                 .Where(attribute => WpfNativeTypeScopeEnricher.IsDataType(attribute.Name)).Remove();
         }
-        capture.Document.Root.Attributes().Where(attribute => WpfNativeTypeScopeEnricher.IsPreviewBindings(attribute.Name)).Remove();
+        if (CompactPreviewLine is null)
+            capture.Document.Root.Attributes().Where(attribute => WpfNativeTypeScopeEnricher.IsPreviewBindings(attribute.Name)).Remove();
         keyClass?.Remove();
         var eventReceivers = namespaceOnly ? null : new WpfNativeEventReceiverCollector(document, capture.Document);
         var eventCalls = new WpfNativeEventCalls();
@@ -356,6 +361,7 @@ public sealed class WpfNativeBindingCompiler
             TypedResources = new WpfNativeResourceLookup(context, resourceDocuments, referencedResources, resourceConstants)
             {
                 RecordLiteralKey = recordMarkupArgument,
+                TemplateQuery = TemplateQuery,
                 CompactStyles = compactStyles,
                 RequiresNonNullValue = stateMatches.RequiresNonNullResource
             }
@@ -409,7 +415,10 @@ public sealed class WpfNativeBindingCompiler
         }
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
 
-        var ordered = bindings.OrderBy(binding => binding.Line).ThenBy(binding => binding.Column).ToImmutableArray();
+        // Keep design-time binding extensions and the user's PreviewBindings opt-in. The Designer
+        // can't resolve generated CLR binding factories for an unsaved editor snapshot.
+        var ordered = CompactPreviewLine is not null ? ImmutableArray<ResolvedPropertyAssignment>.Empty :
+            bindings.OrderBy(binding => binding.Line).ThenBy(binding => binding.Column).ToImmutableArray();
         var xml = capture.Document;
         var attributes = xml.Root!.DescendantsAndSelf().Attributes()
             .Where(attribute => !attribute.IsNamespaceDeclaration)
@@ -540,6 +549,7 @@ public sealed class WpfNativeBindingCompiler
         nativeMarkup.ApplyTypeTargetObjects();
         nativeMarkup.ApplyColumnSortPaths();
         nativeMarkup.ApplyColumnLists();
+        nativeMarkup.ApplyVirtualization();
         gridShorthand.Apply();
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
         deferredLoad.Apply();
@@ -565,13 +575,14 @@ public sealed class WpfNativeBindingCompiler
             {
                 SourceMap = sourceMap,
                 BindingSupport = sharedSupport,
+                ValidationDocument = CaptureValidationDocument ? parsed.Document : null,
                 BoundItemsSourceTypes = preparedItemTypes
             });
         }
 
-        // Blend markup is excluded from the semantic model. Only the package-free
-        // export keeps this designer metadata in a prepared class-backed view.
-        if (preferStockBindings)
+        // Keep Blend hints in package-free exports and Designer snapshots.
+        var preserveDesign = preferStockBindings || CompactPreviewLine is not null;
+        if (preserveDesign)
             PreserveStockDesignMetadata(xml.Root);
 
         foreach (var declaration in rowTypeDeclarations) declaration.Remove();
@@ -579,15 +590,15 @@ public sealed class WpfNativeBindingCompiler
         foreach (var attribute in xml.Root.DescendantsAndSelf().Attributes().ToArray())
             if (attribute.Name.Namespace == XamlNamespace &&
                 attribute.Name.LocalName is "DataType" or "CompileBindings" or "Precompile" ||
-                !preferStockBindings && attribute.Name.Namespace == DesignNamespace ||
+                !preserveDesign && attribute.Name.Namespace == DesignNamespace ||
                 WpfNativeTypeScopeEnricher.IsDataType(attribute.Name))
                 attribute.Remove();
-        if (!preferStockBindings)
+        if (!preserveDesign)
             xml.Root.DescendantsAndSelf().Where(IsDesignElement).Remove();
 
         var generated = WpfNativeBindingEmitter.Emit(document, extensionName, factoryName, adapters,
             markupBindings.ToImmutable(), support, includeLocalSupport: sharedDescriptors is null,
-            includeOwningViewSource: owningViewBindings.HasBindings) +
+            includeOwningViewSource: owningViewBindings.HasBindings, exposeRunning: nativeMarkup.ShowsBusy) +
             eventCalls.Emit(document) + focus.Emit() + nativeMarkup.EmitControlBehaviors(document.ClassNamespace) + resourceKeySource;
         var hint = document.ClassFullName!.Replace('.', '_').Replace('+', '_') + ".native-bindings.g.cs";
         var (preparedXaml, preparedSourceMap) = NativeXamlSourceMap.SerializeWithSourceMap(input.FilePath, input.Text, xml);
@@ -601,6 +612,7 @@ public sealed class WpfNativeBindingCompiler
             RequiresEventProof = !survivingEvents.IsEmpty ||
                 eventReceivers.MayMapDirectHook(compilation.GetTypeByMetadataName(document.ClassFullName!)),
             BindingSupport = sharedSupport,
+            ValidationDocument = CaptureValidationDocument ? parsed.Document : null,
             BoundItemsSourceTypes = preparedItemTypes
         });
     }
@@ -1089,6 +1101,19 @@ public sealed class WpfNativeBindingCompiler
                     nativeValues.Add((assignment.Line, assignment.Column), target);
                 continue;
             }
+            if (assignment.PropertyName == WpfNativeMarkupRewriter.Virtualize &&
+                WpfXmlNamespaces.IsTypedXaml(assignment.XmlNamespace))
+            {
+                nativeMarkup.QueueVirtualization(assignment, scope.Type, context);
+                continue;
+            }
+            if (assignment.PropertyName == WpfNativeMarkupRewriter.InheritContext &&
+                WpfXmlNamespaces.IsTypedXaml(assignment.XmlNamespace))
+            {
+                if (nativeMarkup.RewriteMenuContext(node, assignment, scope.Type, context) is { } menuContext)
+                    nativeValues.Add((assignment.Line, assignment.Column), menuContext);
+                continue;
+            }
             if (WpfNativeMarkupRewriter.IsControlBehavior(assignment.XmlNamespace, assignment.PropertyName))
             {
                 // Indexers and named sources can prove the row type only after ItemsSource has been bound.
@@ -1192,6 +1217,10 @@ public sealed class WpfNativeBindingCompiler
             if (assignment is { PropertyName: "Content", XmlNamespace.Length: 0, Condition: null, IsAttached: false } &&
                 node.PropertyAssignments.Any(a => a.PropertyName == "ContentTemplate"))
                 captureValueType = value => boundContent = value;
+            // List Members needs the probe and any bindings supplying a downstream type
+            // (notably ItemsSource). Unrelated values need no Roslyn validation for this query.
+            if (context.NativePathQuery?.ProbeMember is { } probe && captureValueType is null &&
+                assignment.Value.IndexOf(probe, StringComparison.Ordinal) < 0) continue;
             var evaluated = BindAttribute(node, scope.Type, assignment, valueContext, bindings, namespaceOnly,
                 setterScope, nativeMarkup, triggerScope, typedResource, captureValueType, gridViewColumnRowType,
                 nestedList && WpfNativeMarkupRewriter.IsCanonicalProperty(assignment.PropertyName, assignment.XmlNamespace,
@@ -1249,13 +1278,21 @@ public sealed class WpfNativeBindingCompiler
             ? WpfNativeTemplateBindings.ResolveParent(node, scope.Type, context) : activeTemplateParent;
         var directGridViewChildRow = gridViewRowType is not null && WpfNativeGridViewRowType.HasDirectColumns(node, scope.Type, context)
             ? gridViewRowType : null;
-        foreach (var child in node.ChildObjects) Visit(child, childContext, bindings, nativeMarkup, nativeValues,
-            cancellationToken, namespaceOnly, eventReceivers, eventCalls, deferredLoad, focus, owningViewBindings, declarativeTriggers, stateMatches, boundItemsSourceTypes, recordMarkupArgument,
-            implicitSetterScope, styleScope,
-            resourcePlacement: childResourcePlacement, parentBindingCollection: bindingCollectionOwner,
-            bindingCollectionScope: bindingCollectionOwner is not null ? bindingCollectionScope : null,
-            gridViewRowType: directGridViewChildRow,
-            deferredCallScope: deferredCalls, templateParentType: visualBodyParent, itemScope: nestedList ? null : itemScope);
+        foreach (var child in node.ChildObjects)
+        {
+            if (nativeMarkup.IsCompactColumn(child, childContext))
+            {
+                nativeMarkup.QueueCompactColumn(node, scope.Type, child, null, effectiveRowType, context, bindings);
+                continue;
+            }
+            Visit(child, childContext, bindings, nativeMarkup, nativeValues,
+                cancellationToken, namespaceOnly, eventReceivers, eventCalls, deferredLoad, focus, owningViewBindings, declarativeTriggers, stateMatches, boundItemsSourceTypes, recordMarkupArgument,
+                implicitSetterScope, styleScope,
+                resourcePlacement: childResourcePlacement, parentBindingCollection: bindingCollectionOwner,
+                bindingCollectionScope: bindingCollectionOwner is not null ? bindingCollectionScope : null,
+                gridViewRowType: directGridViewChildRow,
+                deferredCallScope: deferredCalls, templateParentType: visualBodyParent, itemScope: nestedList ? null : itemScope);
+        }
         foreach (var property in node.PropertyElements)
         {
             if (WpfNativeMarkupRewriter.IsColumnList(property.XmlNamespace, property.PropertyName))
@@ -1369,13 +1406,21 @@ public sealed class WpfNativeBindingCompiler
                 WpfNativeCommandCalls.IsCollection(node, scope.Type, property, context.WithXmlNamespaces(property.XmlNamespaces));
             if (inputBindings)
                 valueContext = valueContext.WithDataType(context.DataType, context.MissingTypeReason);
-            foreach (var value in property.ObjectValues) Visit(value, valueContext, bindings, nativeMarkup, nativeValues,
-                cancellationToken, namespaceOnly, eventReceivers, eventCalls, deferredLoad, focus, owningViewBindings, declarativeTriggers, stateMatches, boundItemsSourceTypes, recordMarkupArgument,
-                directSetterScope, nestedStyleScope, isInlineStyle,
-                directColumnHint, directTriggerScope, valueResourcePlacement,
-                isBindingCollection ? bindingCollectionOwner : null, collectionScope, directItemTemplateSource, directGridViewRowType,
-                deferredCallScope: deferredCalls || isElementResources || isTemplateResources || directSetterScope is not null,
-                templateParentType: propertyTemplateParent, directInputBinding: inputBindings, itemScope: commandScope);
+            foreach (var value in property.ObjectValues)
+            {
+                if (nativeMarkup.IsCompactColumn(value, valueContext))
+                {
+                    nativeMarkup.QueueCompactColumn(node, scope.Type, value, property, effectiveRowType, context, bindings);
+                    continue;
+                }
+                Visit(value, valueContext, bindings, nativeMarkup, nativeValues,
+                    cancellationToken, namespaceOnly, eventReceivers, eventCalls, deferredLoad, focus, owningViewBindings, declarativeTriggers, stateMatches, boundItemsSourceTypes, recordMarkupArgument,
+                    directSetterScope, nestedStyleScope, isInlineStyle,
+                    directColumnHint, directTriggerScope, valueResourcePlacement,
+                    isBindingCollection ? bindingCollectionOwner : null, collectionScope, directItemTemplateSource, directGridViewRowType,
+                    deferredCallScope: deferredCalls || isElementResources || isTemplateResources || directSetterScope is not null,
+                    templateParentType: propertyTemplateParent, directInputBinding: inputBindings, itemScope: commandScope);
+            }
         }
     }
 
@@ -1866,6 +1911,9 @@ public sealed record WpfNativeBindingCompilation(bool Success, string PreparedXa
 
     // Event proofs need the final x:Class attribute, not an inferred model name.
     internal string PreparedClassName { get; init; } = string.Empty;
+
+    // Preserve the original model, before style and trigger normalization, only for ordinary path validation.
+    internal XamlDocumentModel? ValidationDocument { get; init; }
 
     // Advisory validation consumes the row types proved by the compiled ItemsSource bindings.
     internal (ImmutableDictionary<(int Line, int Column), INamedTypeSymbol> Types, Compilation Compilation)? BoundItemsSourceTypes { get; init; }

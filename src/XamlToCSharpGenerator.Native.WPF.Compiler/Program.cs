@@ -280,11 +280,8 @@ internal static class Program
     }
 
     private static ImmutableArray<XamlDocumentModel> ParseContext(XamlFileInput[] inputs,
-        SimpleXamlDocumentParser parser, CancellationToken cancellationToken,
-        Dictionary<string, (XamlFileInput Input, XamlDocumentModel Document)>? validationDocuments)
+        SimpleXamlDocumentParser parser, CancellationToken cancellationToken)
     {
-        // A peer can introduce new XML prefixes. Only the final parse can validate the view.
-        validationDocuments?.Clear();
         // Only parse captured text in parallel. Replay results and failures in manifest order
         // so augmentation and peer-generated namespace retries see the same documents.
         var maxWorkers = NativeFileBatch.WorkerLimit(inputs.Length);
@@ -317,8 +314,6 @@ internal static class Program
             var document = results is null ? parser.Parse(inputs[index]).Document : results[index].Document;
             if (document is null) continue;
             parsed.Add(document);
-            if (validationDocuments is not null)
-                validationDocuments[inputs[index].FilePath] = (inputs[index], document);
         }
         return parsed.ToImmutable();
     }
@@ -340,12 +335,10 @@ internal static class Program
         // Selected XAML is also an AdditionalFile for peer generators. Share the
         // verified text within this preparation only, keeping each item's metadata.
         var pageText = new Dictionary<(string Path, string SnapshotHash), string>();
-        AdditionalText ReadAdditionalFile(ManifestItem item)
+        (ManifestItem Item, string Text) ReadAdditionalFile(ManifestItem item)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var text = item.ReadInputText();
-            if (item.SnapshotHash.Length != 0) pageText.Add((item.Path, item.SnapshotHash), text);
-            return new ProjectAdditionalText(item.Path, text);
+            return (item, item.ReadInputText());
         }
 
         // These inputs are independent until compilation creation. The worker only reads
@@ -361,8 +354,16 @@ internal static class Program
         {
             optionsProvider = new ProjectAnalyzerConfigOptionsProvider(manifest);
             if (Report(optionsProvider.Diagnostics, manifestPath)) return false;
-            additionalFiles = manifest.AdditionalFiles.DistinctBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
-                .Select(ReadAdditionalFile).ToImmutableArray();
+            // Parallelize snapshot verification on large projects. Fold in manifest
+            // order so generator input order and the first read error stay deterministic.
+            var items = manifest.AdditionalFiles.DistinctBy(item => item.Path, StringComparer.OrdinalIgnoreCase).ToArray();
+            var additional = ImmutableArray.CreateBuilder<AdditionalText>(items.Length);
+            foreach (var (item, text) in NativeFileBatch.Process(items, ReadAdditionalFile))
+            {
+                if (item.SnapshotHash.Length != 0) pageText.Add((item.Path, item.SnapshotHash), text);
+                additional.Add(new ProjectAdditionalText(item.Path, text));
+            }
+            additionalFiles = additional.MoveToImmutable();
             configurationRead = true;
         }
         finally
@@ -386,7 +387,7 @@ internal static class Program
         var generatorOptions = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, optionsProvider, additionalFiles,
             profile, out var configurationIssues, cancellationToken);
         if (ReportConfigurationIssues(configurationIssues, reportedConfigurationIssues, manifestPath)) return false;
-        timings?.BeginPhase("parse-xaml-and-augment-compilation");
+        timings?.BeginPhase("read-xaml-inputs");
         // The context and selected items can carry different metadata for the same file.
         // Parse each item in its own role against the same snapshot of the authored text.
         var replayHashes = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -414,9 +415,6 @@ internal static class Program
         }
 
         var inputs = manifest.Pages.Select(page => (Page: page, Input: ReadPage(page, selected: true))).ToArray();
-        var parserSettings = profile.BuildParserSettings(compilation, generatorOptions);
-        var parser = new SimpleXamlDocumentParser(parserSettings.GlobalXmlnsPrefixes, parserSettings.AllowImplicitDefaultXmlns,
-            parserSettings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
         // Canonical augmentation supplies real XAML-declared root bases before peer generators.
         // Real preparation below owns parse errors, including prefixes a peer may introduce.
         // Context-only native pages supply their XAML-declared base types, but
@@ -426,13 +424,6 @@ internal static class Program
             .Select(page => ReadPage(page, selected: false)).ToArray();
         var validateBindings = optionsProvider.GlobalOptions.TryGetValue("build_property.TypedXamlValidateBindings", out var validationText) &&
             bool.TryParse(validationText, out var validationEnabled) && validationEnabled;
-        var validationDocuments = validateBindings
-            ? new Dictionary<string, (XamlFileInput Input, XamlDocumentModel Document)>(StringComparer.Ordinal)
-            : null;
-        var documents = ParseContext(contextInputs, parser, cancellationToken, validationDocuments);
-        compilation = profile.PrepareCompilation(compilation, documents, cancellationToken);
-
-        timings?.BeginPhase("discover-peer-generators");
         optionsProvider.GlobalOptions.TryGetValue("build_property.TypedXamlSkipGenerators", out var skipPeerAssemblies);
         var skippedPeers = skipPeerAssemblies?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -441,30 +432,57 @@ internal static class Program
         var peerCandidates = inputs.Length != 0 && skippedPeers?.Contains("*") != true
             ? manifest.Analyzers : ImmutableArray<ManifestItem>.Empty;
         using var loader = new PeerAnalyzerAssemblyLoader(collectible: worker);
-        // Skipped assemblies can still be dependencies of generators that run.
-        foreach (var analyzer in peerCandidates) loader.AddDependencyLocation(analyzer.Path);
         var generators = ImmutableArray.CreateBuilder<ISourceGenerator>();
-        var seen = new HashSet<Type>();
-        foreach (var item in peerCandidates.DistinctBy(item => item.Path, StringComparer.OrdinalIgnoreCase))
+
+        (XamlFrameworkParserSettings Settings, SimpleXamlDocumentParser Parser,
+            ImmutableArray<XamlDocumentModel> Documents, Compilation Compilation) PrepareContext()
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (skippedPeers?.Contains(Path.GetFileName(item.Path)) == true) continue;
-            var reference = new AnalyzerFileReference(item.Path, loader);
-            reference.AnalyzerLoadFailed += (_, failure) =>
+            var settings = profile.BuildParserSettings(compilation, generatorOptions);
+            var reader = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
+                settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers(compilation, generatorOptions));
+            var parsed = ParseContext(contextInputs, reader, cancellationToken);
+            return (settings, reader, parsed, profile.PrepareCompilation(compilation, parsed, cancellationToken));
+        }
+
+        // Generator discovery only needs the analyzer paths. Keep generator
+        // constructors and execution on the calling thread. Always join the XAML
+        // worker before consuming the augmented compilation or releasing its inputs.
+        timings?.BeginPhase("prepare-context-and-discover-peer-generators");
+        var context = !peerCandidates.IsEmpty && Environment.ProcessorCount > 1
+            ? Task.Run(PrepareContext, cancellationToken) : null;
+        var preparedContext = context is null ? PrepareContext() : default;
+        try
+        {
+            // Skipped assemblies can still be dependencies of generators that run.
+            foreach (var analyzer in peerCandidates) loader.AddDependencyLocation(analyzer.Path);
+            var seen = new HashSet<Type>();
+            foreach (var item in peerCandidates.DistinctBy(item => item.Path, StringComparer.OrdinalIgnoreCase))
             {
-                if (failure.ErrorCode == AnalyzerLoadFailureEventArgs.FailureErrorCode.NoAnalyzers) return;
-                Write(item.Path, 1, 1, "error", HostErrorCode, "Cannot load peer generator: " + failure.Message);
-                failed = true;
-            };
-            foreach (var generator in reference.GetGenerators(LanguageNames.CSharp))
-            {
-                var type = generator.GetGeneratorType();
-                if (type.FullName == "XamlToCSharpGenerator.Generator.WPF.WpfXamlSourceGenerator" &&
-                    type.Assembly.GetName().Name == "XamlToCSharpGenerator.Generator.WPF") continue;
-                if (seen.Add(type)) generators.Add(generator);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (skippedPeers?.Contains(Path.GetFileName(item.Path)) == true) continue;
+                var reference = new AnalyzerFileReference(item.Path, loader);
+                reference.AnalyzerLoadFailed += (_, failure) =>
+                {
+                    if (failure.ErrorCode == AnalyzerLoadFailureEventArgs.FailureErrorCode.NoAnalyzers) return;
+                    Write(item.Path, 1, 1, "error", HostErrorCode, "Cannot load peer generator: " + failure.Message);
+                    failed = true;
+                };
+                foreach (var generator in reference.GetGenerators(LanguageNames.CSharp))
+                {
+                    var type = generator.GetGeneratorType();
+                    if (type.FullName == "XamlToCSharpGenerator.Generator.WPF.WpfXamlSourceGenerator" &&
+                        type.Assembly.GetName().Name == "XamlToCSharpGenerator.Generator.WPF") continue;
+                    if (seen.Add(type)) generators.Add(generator);
+                }
             }
         }
+        finally
+        {
+            if (context is not null) preparedContext = context.GetAwaiter().GetResult();
+        }
         if (failed) return false;
+        var (parserSettings, parser, documents, augmented) = preparedContext;
+        compilation = augmented;
         var selectedPaths = inputs.Select(input => input.Page.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         (string Hint, string Source)[] ReadSelectedKeys() => ReadKeyDeclarations(
             documents.Where(document => selectedPaths.Contains(document.FilePath)), cancellationToken);
@@ -494,8 +512,8 @@ internal static class Program
             {
                 parserSettings = finalSettings;
                 parser = new SimpleXamlDocumentParser(finalSettings.GlobalXmlnsPrefixes, finalSettings.AllowImplicitDefaultXmlns,
-                    finalSettings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers());
-                documents = ParseContext(contextInputs, parser, cancellationToken, validationDocuments);
+                    finalSettings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers(compilation, generatorOptions));
+                documents = ParseContext(contextInputs, parser, cancellationToken);
                 var updatedKeys = ReadSelectedKeys();
                 // A peer may supply the XML prefix that makes a dictionary readable.
                 // Replay only if that changed the C# declarations seen by the peers.
@@ -551,7 +569,12 @@ internal static class Program
         var supportOwner = preferStockBindings ? null : GetSharedBindingSupportOwner(compilation);
         var compiler = new WpfNativeBindingCompiler(useBatchedValidation, documents, resources, preferStockBindings,
             supportOwner, manifest.ResourceConstantFingerprints, manifest.ImplicitProperties,
-            implicitExtensions: manifest.ImplicitExtensions);
+            implicitExtensions: manifest.ImplicitExtensions)
+        {
+            // A peer can introduce a compact model without changing any XML namespace.
+            // Validate the authored page parsed against the final compilation.
+            CaptureValidationDocument = validateBindings
+        };
         if (manifest.ValidateResourceKeys)
         {
             foreach (var diagnostic in compiler.ValidateResourceKeys(compilation, cancellationToken))
@@ -637,28 +660,21 @@ internal static class Program
                 Write(diagnostic.FilePath, diagnostic.Line, diagnostic.Column, error ? "error" : "warning",
                     WpfDiagnosticCatalog.MapDiagnosticId(diagnostic.Id), diagnostic.Message, range);
             }
-            if (result.Success && validationDocuments is not null)
+            if (result.ValidationDocument is { } validationDocument)
             {
-                // A context-only page can share the file but have different metadata.
-                // Reuse the parsed model only for the exact input being validated.
-                var validationDocument = validationDocuments.TryGetValue(input.Input.FilePath, out var candidate) &&
-                    candidate.Input == input.Input ? candidate.Document : parser.Parse(input.Input).Document;
-                if (validationDocument is { IsValid: true })
+                ImmutableArray<(DiagnosticInfo Diagnostic, TextSpan? Span)> validationDiagnostics;
+                using (timings?.MeasureBindingStep("validate-ordinary-paths"))
+                    validationDiagnostics = WpfSemanticBinder.ValidateNativeBindingPaths(validationDocument, compilation,
+                        input.Input.Text, namespaceOnly, result, cancellationToken);
+                foreach (var (diagnostic, memberSpan) in validationDiagnostics)
                 {
-                    ImmutableArray<(DiagnosticInfo Diagnostic, TextSpan? Span)> validationDiagnostics;
-                    using (timings?.MeasureBindingStep("validate-ordinary-paths"))
-                        validationDiagnostics = WpfSemanticBinder.ValidateNativeBindingPaths(validationDocument, compilation,
-                            input.Input.Text, namespaceOnly, result, cancellationToken);
-                    foreach (var (diagnostic, memberSpan) in validationDiagnostics)
-                    {
-                        if (repairs is not null && diagnostic.Id == "TX0210" && memberSpan is { } span)
-                            repairs.Record(diagnostic.Id, authoredText ??= SourceText.From(input.Input.Text), span, WpfBindingMigrationService.FindOrdinaryTypoFix(
-                                input.Input, compilation, span, generatorOptions, cancellationToken));
-                        var error = diagnostic.IsError || WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id)?.DefaultSeverity == DiagnosticSeverity.Error;
-                        Write(diagnostic.FilePath, diagnostic.Line, diagnostic.Column, error ? "error" : "warning",
-                            WpfDiagnosticCatalog.MapDiagnosticId(diagnostic.Id), diagnostic.Message);
-                        failed |= error;
-                    }
+                    if (repairs is not null && diagnostic.Id == "TX0210" && memberSpan is { } span)
+                        repairs.Record(diagnostic.Id, authoredText ??= SourceText.From(input.Input.Text), span, WpfBindingMigrationService.FindOrdinaryTypoFix(
+                            input.Input, compilation, span, generatorOptions, cancellationToken));
+                    var error = diagnostic.IsError || WpfDiagnosticCatalog.GetDescriptor(diagnostic.Id)?.DefaultSeverity == DiagnosticSeverity.Error;
+                    Write(diagnostic.FilePath, diagnostic.Line, diagnostic.Column, error ? "error" : "warning",
+                        WpfDiagnosticCatalog.MapDiagnosticId(diagnostic.Id), diagnostic.Message);
+                    failed |= error;
                 }
             }
             failed |= !result.Success;
@@ -729,6 +745,7 @@ internal static class Program
         // trees remain in-memory; normal temporary/final Csc still owns their output.
         var outputManifestPath = Confined(outputRoot, "outputs.xml");
         var output = new XElement("NativeOutputs");
+        if (peerCandidates.IsEmpty) output.SetAttributeValue("PeerFree", "true");
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var bindingSupport = WpfNativeBindingSupport.None;
         if (bindingContext is not null) output.SetAttributeValue("BindingContext", bindingContext);

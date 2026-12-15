@@ -44,7 +44,7 @@ internal static class XamlBindingNavigation
     {
         if (property.Locations.Length != 1 ||
             property.Locations[0] is not { SourceTree: { } tree } location ||
-            project.GetDocument(tree)?.FilePath is not { } sourcePath || !Path.IsPathRooted(sourcePath)) return null;
+            project.Solution.GetDocument(tree)?.FilePath is not { } sourcePath || !Path.IsPathRooted(sourcePath)) return null;
 
         return new Target(Path.GetFullPath(sourcePath), await tree.GetTextAsync(token).ConfigureAwait(false),
             location.SourceSpan, property.ToDisplayString(SymbolDisplayFormat.CSharpShortErrorMessageFormat));
@@ -53,30 +53,34 @@ internal static class XamlBindingNavigation
     // Hover and Go to Definition resolve all references in a page regardless of the caret.
     // Keep only one page per live compilation. Read fresh options before each lookup since
     // project default configuration can change independently of the Roslyn snapshot.
-    private sealed class Page(XamlFileInput input, GeneratorOptions options, bool implicitExtensions,
+    private sealed class Page(XamlFileInput input, GeneratorOptions options, bool implicitExtensions, bool implicitProperties,
         ImmutableArray<WpfBindingPropertyReference> references)
     {
         internal XamlFileInput Input { get; } = input;
         internal GeneratorOptions Options { get; } = options;
         internal bool ImplicitExtensions { get; } = implicitExtensions;
+        internal bool ImplicitProperties { get; } = implicitProperties;
         internal ImmutableArray<WpfBindingPropertyReference> References { get; } = references;
     }
 
     private static readonly ConditionalWeakTable<Compilation, StrongBox<Page?>> PagesByCompilation = new();
 
     internal static ImmutableArray<WpfBindingPropertyReference> PropertyReferences(XamlFileInput input,
-        Compilation compilation, GeneratorOptions options, bool implicitExtensions, CancellationToken token)
+        Compilation compilation, GeneratorOptions options, Project project, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        var implicitExtensions = XamlBindingQuickFixProvider.UsesImplicitExtensions(project);
+        var implicitProperties = XamlBindingQuickFixProvider.UsesImplicitProperties(project);
         var slot = PagesByCompilation.GetOrCreateValue(compilation);
         var page = Volatile.Read(ref slot.Value);
         if (page is not null && page.Input == input && page.Options == options &&
-            page.ImplicitExtensions == implicitExtensions)
+            page.ImplicitExtensions == implicitExtensions && page.ImplicitProperties == implicitProperties)
             return page.References;
 
-        var references = WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, implicitExtensions, token);
+        var references = WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, token,
+            directOnly: false, implicitExtensions, includeProjectReferences: true, implicitProperties: implicitProperties);
         token.ThrowIfCancellationRequested();
-        Interlocked.CompareExchange(ref slot.Value, new Page(input, options, implicitExtensions, references), page);
+        Interlocked.CompareExchange(ref slot.Value, new Page(input, options, implicitExtensions, implicitProperties, references), page);
         return references;
     }
 
@@ -93,11 +97,15 @@ internal static class XamlBindingNavigation
                 .ConfigureAwait(false);
             if (scope is not { } current) return null;
             var hits = PropertyReferences(current.Input, current.Compilation,
-                current.Options, XamlBindingQuickFixProvider.UsesImplicitExtensions(project), token)
+                current.Options, project, token)
                 .Where(reference => reference.Span.Contains(selection)).Take(2).ToArray();
-            if (hits.Length != 1 ||
-                await DeclarationAsync(project, hits[0].Property, token).ConfigureAwait(false) is not { } declaration ||
-                agreed is not null && !agreed.SameDeclaration(declaration)) return null;
+            var declaration = hits.Length switch
+            {
+                0 => XamlTemplateEditor.Definition(project, current.Input, current.Compilation, current.Options, selection, token),
+                1 => await DeclarationAsync(project, hits[0].Property, token).ConfigureAwait(false),
+                _ => null
+            };
+            if (declaration is null || agreed is not null && !agreed.SameDeclaration(declaration)) return null;
             agreed = declaration;
         }
         return agreed;
@@ -122,7 +130,7 @@ internal static class XamlBindingNavigation
         {
             token.ThrowIfCancellationRequested();
             if (solution.GetDocument(id) is not { } document ||
-                !XamlBindingQuickFixProvider.IsNativeProject(document.Project)) continue;
+                document.Project.Language != LanguageNames.CSharp || !HasNativeConsumer(document.Project)) continue;
             if (await document.GetSemanticModelAsync(token).ConfigureAwait(false) is not { } model ||
                 selection.End > model.SyntaxTree.Length) return ImmutableArray<Search>.Empty;
 
@@ -136,7 +144,52 @@ internal static class XamlBindingNavigation
             agreed = declaration;
             searches.Add(new Search(document.Project, model.Compilation, property.OriginalDefinition));
         }
+        // A use in one WPF project must lead back to the model's declaration.
+        // Its sibling consumers are otherwise invisible to the dependency walk.
+        if (agreed is not null && !XamlEditorDiagnostics.PathsEqual(path, agreed.Path))
+            return await FindPropertiesAsync(solution, agreed.Path, () => agreed.Text, agreed.Span, token)
+                .ConfigureAwait(false);
         return searches.ToImmutable();
+    }
+
+    private static bool HasNativeConsumer(Project project)
+    {
+        if (XamlBindingQuickFixProvider.IsNativeProject(project)) return true;
+        var solution = project.Solution;
+        return solution.GetProjectDependencyGraph().GetProjectsThatTransitivelyDependOnThisProject(project.Id)
+            .Any(id => solution.GetProject(id) is { } user && XamlBindingQuickFixProvider.IsNativeProject(user));
+    }
+
+    // Do not load dependent compilations during caret movement. Resolve the declaration in
+    // each consuming compilation on demand, through Roslyn's actual project references.
+    internal static async Task<ImmutableArray<Search>> FindConsumersAsync(
+        ImmutableArray<Search> declarations, CancellationToken token)
+    {
+        var consumers = new Dictionary<ProjectId, Search>();
+        foreach (var declaration in declarations)
+        {
+            var source = declaration.Project;
+            if (XamlBindingQuickFixProvider.IsNativeProject(source)) consumers[source.Id] = declaration;
+            var graph = source.Solution.GetProjectDependencyGraph();
+            foreach (var id in graph.GetProjectsThatTransitivelyDependOnThisProject(source.Id))
+            {
+                token.ThrowIfCancellationRequested();
+                if (source.Solution.GetProject(id) is not { } project ||
+                    !XamlBindingQuickFixProvider.IsNativeProject(project)) continue;
+                var compilation = await project.GetCompilationAsync(token).ConfigureAwait(false);
+                if (compilation is null) return ImmutableArray<Search>.Empty;
+                var matches = SymbolFinder.FindSimilarSymbols(declaration.Property, compilation, token)
+                    .Where(p => SymbolEqualityComparer.Default.Equals(p.ContainingAssembly, declaration.Compilation.Assembly) ||
+                        source.Solution.GetProject(p.ContainingAssembly, token)?.Id == source.Id)
+                    .Take(2).ToArray();
+                if (matches.Length != 1 || matches[0].DeclaringSyntaxReferences.Length != 1 ||
+                    consumers.TryGetValue(id, out var existing) &&
+                    !SymbolEqualityComparer.Default.Equals(existing.Property, matches[0]))
+                    return ImmutableArray<Search>.Empty;
+                consumers[id] = new Search(project, compilation, matches[0]);
+            }
+        }
+        return consumers.Values.ToImmutableArray();
     }
 
     internal static IEnumerable<AdditionalText> Pages(Project project) =>
@@ -176,7 +229,8 @@ internal static class XamlBindingNavigation
                 var input = new XamlFileInput(path, page.TargetPath!, page.Application ? "ApplicationDefinition" : "Page",
                     markup);
                 foreach (var reference in WpfBindingReferenceService.FindPropertyReferences(input, search.Compilation,
-                    options, XamlBindingQuickFixProvider.UsesImplicitExtensions(project), token))
+                    options, token, directOnly: false, XamlBindingQuickFixProvider.UsesImplicitExtensions(project),
+                    includeProjectReferences: true, implicitProperties: XamlBindingQuickFixProvider.UsesImplicitProperties(project)))
                 {
                     if (!SymbolEqualityComparer.Default.Equals(search.Property, reference.Property)) continue;
                     if (!found.TryGetValue(path, out var results))

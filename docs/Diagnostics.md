@@ -288,6 +288,11 @@ reported `ItemTemplate` against the element type of `ItemsSource`, or
 `ContentTemplate` against the type of `Content`. Change the resource key,
 the source binding or the template's type declaration.
 
+With the 1.8 VSIX, put the caret on the resource key and use
+`Ctrl+.`. **Use compatible data template** appears only when one visible
+key is proven safe for the supplied model. If several templates fit,
+use `Ctrl+Space` on the key and choose one.
+
 This check applies to resolvable literal `StaticResource` and `tx:Resource`
 references on stock controls in typed Native pages. A model might arrive
 through a subtype, a converter, a custom control, a container style that

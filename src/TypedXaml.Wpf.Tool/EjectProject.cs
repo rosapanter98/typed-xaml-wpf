@@ -142,15 +142,18 @@ internal static partial class Program
     }
 
     private static async Task BuildEjectionProjectAsync(string project, string artifacts, IReadOnlyList<string> options,
-        string failure, CancellationToken token)
+        string failure, CancellationToken token, bool redirectOutput = false)
     {
         var start = CreateSdkStart(project);
         foreach (var argument in new[] { "build", project, "--artifacts-path", artifacts, "--disable-build-servers", "-nr:false", "--verbosity", "quiet" })
             start.ArgumentList.Add(argument);
         foreach (var option in options)
             start.ArgumentList.Add(option);
+        start.RedirectStandardOutput = redirectOutput;
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the .NET SDK.");
+        var log = redirectOutput ? process.StandardOutput.BaseStream.CopyToAsync(Console.OpenStandardError(), token) : Task.CompletedTask;
         await WaitForSdkAsync(process, token);
+        await log;
         if (process.ExitCode != 0) throw new InvalidOperationException(failure);
     }
 

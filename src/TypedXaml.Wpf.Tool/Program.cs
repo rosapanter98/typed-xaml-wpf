@@ -10,6 +10,7 @@ internal static partial class Program
     private const string Usage = """
         dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources]
         dotnet typed-xaml analyze <project.csproj> --rename-preview <Namespace.Type.Property> <NewName> [--json] [--scratch <directory>]
+        dotnet typed-xaml expand <view.xaml> [--project <project.csproj>] [--json] [--scratch <directory>]
         dotnet typed-xaml fix <project.csproj> [--json] [--apply] [--scratch <directory>]
         dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--apply]
         dotnet typed-xaml eject <project.csproj> [--scratch <directory>] [--apply]
@@ -17,13 +18,13 @@ internal static partial class Program
 
     private static async Task<int> Main(string[] args)
     {
-        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject" or "fix", "--help" or "-h"])
+        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject" or "fix" or "expand", "--help" or "-h"])
         {
             Console.WriteLine(Usage);
             return 0;
         }
 
-        if (!TryReadOptions(args, out var apply, out var resources, out var scratchOption, out var renamePreview, out var json))
+        if (!TryReadOptions(args, out var apply, out var resources, out var scratchOption, out var renamePreview, out var json, out var projectOption))
         {
             Console.Error.WriteLine(Usage);
             return 2;
@@ -45,6 +46,19 @@ internal static partial class Program
         try
         {
             var input = Path.GetFullPath(args[1]);
+            var scratch = Path.TrimEndingDirectorySeparator(Path.GetFullPath(scratchOption ?? Path.GetTempPath()));
+            if (!Directory.Exists(scratch))
+            {
+                Console.Error.WriteLine("The scratch directory must already exist.");
+                return 2;
+            }
+
+            if (args[0] == "expand")
+            {
+                await ExpandAsync(input, projectOption, scratch, json, cancellation.Token);
+                return 0;
+            }
+
             if (Path.GetExtension(input).ToLowerInvariant() is not (".csproj" or ".sln" or ".slnx") ||
                 !File.Exists(input))
             {
@@ -55,13 +69,6 @@ internal static partial class Program
             if (renamePreview is not null && !Path.GetExtension(input).Equals(".csproj", StringComparison.OrdinalIgnoreCase))
             {
                 Console.Error.WriteLine("Pass the C# WPF project to preview a rename.");
-                return 2;
-            }
-
-            var scratch = Path.TrimEndingDirectorySeparator(Path.GetFullPath(scratchOption ?? Path.GetTempPath()));
-            if (!Directory.Exists(scratch))
-            {
-                Console.Error.WriteLine("The scratch directory must already exist.");
                 return 2;
             }
 
@@ -121,14 +128,15 @@ internal static partial class Program
     }
 
     private static bool TryReadOptions(string[] args, out bool apply, out bool resources, out string? scratch,
-        out RenamePreviewRequest? renamePreview, out bool json)
+        out RenamePreviewRequest? renamePreview, out bool json, out string? projectOption)
     {
+        projectOption = null;
         apply = false;
         resources = false;
         scratch = null;
         renamePreview = null;
         json = false;
-        if (args.Length < 2 || args[0] is not ("analyze" or "migrate" or "eject" or "fix") || args[1].StartsWith("-", StringComparison.Ordinal))
+        if (args.Length < 2 || args[0] is not ("analyze" or "migrate" or "eject" or "fix" or "expand") || args[1].StartsWith("-", StringComparison.Ordinal))
             return false;
 
         for (var index = 2; index < args.Length; index++)
@@ -136,7 +144,10 @@ internal static partial class Program
             if (args[index] == "--scratch" && scratch is null && index + 1 < args.Length &&
                 !args[index + 1].StartsWith("-", StringComparison.Ordinal))
                 scratch = args[++index];
-            else if (args[index] == "--apply" && args[0] != "analyze" && !apply)
+            else if (args[index] == "--project" && args[0] == "expand" && projectOption is null &&
+                index + 1 < args.Length && !args[index + 1].StartsWith("-", StringComparison.Ordinal))
+                projectOption = args[++index];
+            else if (args[index] == "--apply" && args[0] is ("fix" or "migrate" or "eject") && !apply)
                 apply = true;
             else if (args[index] == "--resources" && args[0] == "analyze" && !resources && renamePreview is null)
                 resources = true;
@@ -149,7 +160,7 @@ internal static partial class Program
                 return false;
         }
 
-        if (json && args[0] != "fix")
+        if (json && args[0] is not ("fix" or "expand"))
         {
             if (renamePreview is null) return false;
             renamePreview = renamePreview with { Json = true };

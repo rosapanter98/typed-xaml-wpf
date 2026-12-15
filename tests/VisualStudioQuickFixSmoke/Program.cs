@@ -22,7 +22,7 @@ using TypedXaml.Wpf.VisualStudio;
 
 using XamlToCSharpGenerator.WPF.Binding;
 
-internal static class Program
+internal static partial class Program
 {
     private const string EditorXaml = """
         <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -63,6 +63,32 @@ internal static class Program
             Require(definition?.Text.ToString(definition.Span) == name, "Unexpected definition.");
             if (index >= 4)
                 Console.WriteLine($"Lookup {index} {hoverTicks} {definitionTicks} {System.Diagnostics.Stopwatch.Frequency}");
+        }
+
+        // Replay one completion session over unsaved snapshots. Include project configuration
+        // and provider work, exclude fixture creation, VS scheduling and popup rendering.
+        var prefixes = new[] { "", "D", "Di", "Dis", "Disp", "Displ" };
+        var edits = prefixes.Select(prefix => markup.Remove(last, 4).Insert(last, prefix)).ToArray();
+        AppDomain.MonitoringIsEnabled = true;
+        var domain = AppDomain.CurrentDomain;
+        for (var session = 0; session < 6; session++)
+        {
+            // A changed sibling prevents a cache hit when opening the next session.
+            var pages = edits.Select(page => page.Replace("<StackPanel>", $"<StackPanel Tag=\"{session}\">")).ToArray();
+            var position = pages[0].LastIndexOf("Owner.", StringComparison.Ordinal) + "Owner.".Length;
+            for (var index = 0; index < prefixes.Length; index++)
+            {
+                var allocated = domain.MonitoringTotalAllocatedMemorySize;
+                clock.Restart();
+                var list = await XamlBindingMemberCompletionProvider.FindMembersAsync(contexts, owners, path,
+                    pages[index], position + prefixes[index].Length, token).ConfigureAwait(false);
+                var elapsed = clock.ElapsedTicks;
+                allocated = domain.MonitoringTotalAllocatedMemorySize - allocated;
+                Require(list?.Span == new TextSpan(position, prefixes[index].Length) &&
+                    list.Members.Contains("DisplayTitle"), "Unexpected completion after Owner." + prefixes[index]);
+                if (session > 0)
+                    Console.WriteLine($"Completion {session} {index} {elapsed} {System.Diagnostics.Stopwatch.Frequency} {allocated}");
+            }
         }
     }
 
@@ -323,6 +349,14 @@ internal static class Program
             ("""Text="{tx:Format Pattern='Value {Dis|}'}" """, new[] { "DisplayText", "DisplayTitle" }),
             ("""Text="{tx:Expression 'CanEdit ? Owner.Dis| : Name'}" """, new[] { "DisplayText", "DisplayTitle" }),
             ("""Visibility="{tx:Visible Owner.Can|}" """, new[] { "CanEdit" }),
+            ("""Visibility="{tx:Visible 'Owner is { Can|: true }'}" """, new[] { "CanEdit" }),
+            ("""Visibility="{tx:Visible 'Owner is { Name.Len|: > 0 }'}" """, new[] { "Length" }),
+            ("""Visibility="{tx:Visible 'Owner is not { Name: { Len| } }'}" """, new[] { "Length" }),
+            ("""Text="{tx:Expression 'Owner switch { { Name.Len|: > 0 } => Name, _ => null }'}" """, new[] { "Length" }),
+            ("""Text="{= Owner is { Name: { Len|: > 0 } } ? Name : null}" """, new[] { "Length" }),
+            ("""Visibility="{tx:Visible 'Owner is { Missing: { Can| } }'}" """, Array.Empty<string>()),
+            ("""Visibility="{tx:Visible 'Owner is { Name: Dis| }'}" """, Array.Empty<string>()),
+            ("""Visibility="{tx:Visible 'Owner is { Name: { Dis| } }'}" """, Array.Empty<string>()),
             ("""IsEnabled="{tx:Not Can|}" """, new[] { "CanEdit" }),
             ("""Text="{tx:Format 'Dis| {Name}'}" """, Array.Empty<string>()),
             ("""Text="{tx:Format '{{Dis|}} {Name}'}" """, Array.Empty<string>()),
@@ -440,6 +474,34 @@ internal static class Program
         var implicitContext = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
             CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true))).GetProject(projectId)!;
         var resourceProject = selectedDictionary.GetProject(projectId)!;
+        var compact = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, implicitExtensions: true)
+                .Replace("is_global = true", "is_global = true\nbuild_property.TypedXamlCompact = true")))
+            .WithDocumentText(sourceId, SourceText.From(ModelSource.Replace("public bool CanReturn => true;",
+                "public bool CanReturn => true; public ViewModel Draft { get; }")))
+            .GetProject(projectId)!;
+        await CheckAttribute(implicitContext, """<DataGrid ItemsSource="{tx:Bind Rows}"><Column Bind="La|" /></DataGrid>""", "LabelCode", "LabelText");
+        await CheckAttribute(typedContext, """<DataGrid ItemsSource="{tx:Bind Rows}"><DataGrid.Columns><tx:Column Bind="La|" /></DataGrid.Columns></DataGrid>""", "LabelCode", "LabelText");
+        await CheckAttribute(typedContext, """<DataGrid ItemsSource="{tx:Bind Rows}"><Column Bind="La|" /></DataGrid>""");
+        await CheckAttribute(implicitContext, """<DataGrid ItemsSource="{tx:Bind Rows}"><local:Column Bind="La|" /></DataGrid>""");
+        await CheckAttribute(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Header="Owner" Bind="Draft.Na|" /></DataGrid>""", "Name");
+        var shortPage = """<UserControl x:Class="QuickFixFixture.View" DataType="ViewModel"><DataGrid ItemsSource="{Bind Rows}"><Column Bind="La" /></DataGrid></UserControl>""";
+        var shortCaret = shortPage.IndexOf("La\"", StringComparison.Ordinal) + 2;
+        var shortResult = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { compact },
+            new[] { projectPath }, path, shortPage, shortCaret, token);
+        Require(shortResult is { Import: null } && shortResult.Members.SequenceEqual(new[] { "LabelCode", "LabelText" }),
+            "A compact page should infer the local type, row and namespaces without a redundant import.");
+
+        var complete = shortPage.Replace("Bind=\"La\"", "Bind=\"LabelText\"");
+        var columnOffset = complete.IndexOf("LabelText", StringComparison.Ordinal);
+        var hit = await XamlBindingNavigation.FindDefinitionAsync(new[] { compact }, new[] { projectPath },
+            path, complete, new TextSpan(columnOffset + 1, 0), token);
+        Require(hit is not null && hit.Text.ToString(hit.Span) == "LabelText", "Compact columns should navigate to a row property.");
+        var columnDeclaration = await XamlBindingNavigation.FindPropertiesAsync(compact.Solution, hit!.Path, () => hit.Text, hit.Span, token);
+        var plan = await XamlRenamePlan.CreateAsync(columnDeclaration, await XamlBindingNavigation.FindConsumersAsync(columnDeclaration, token),
+            new System.Collections.Generic.Dictionary<string, SourceText?> { [path] = SourceText.From(complete) }, "EquipmentTitle", token);
+        Require(plan.CanApply && plan.Files.Single(f => f.Path == path).After.ToString() == complete.Replace("LabelText", "EquipmentTitle"),
+            "Compact column paths should follow a row-property rename. " + plan.Preview);
         async Task CheckAttribute(Project project, string body, params string[] expected)
         {
             var markup = project == resourceProject
@@ -459,10 +521,36 @@ internal static class Program
         }
         var extensionContext = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
             CreateConfig(path, itemGroup: "WxsgNativePage", implicitExtensions: true))).GetProject(projectId)!;
+        await VerifyCompactSyntaxAsync(implicitContext, extensionContext, typedContext, path, typedXaml, token);
+        var patternPage = SourceText.From("""
+            <StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:tx="urn:typed-xaml">
+              <TextBlock Text="{= Owner switch { { Name.Length: > 0 } => Name, _ => &quot;—&quot; }}" />
+              <TextBlock Visibility="{Visible 'Owner is not { Name: null }'}" />
+              <TextBlock Text="{tx:TemplateBind Code = 'IsEnabled ? Content : null'}" />
+              <TextBlock xmlns="urn:foreign" Text="{Bind Shadowed}" />
+              <TextBlock Text="{Binding Stock}" />
+            </StackPanel>
+            """);
+        var patternColors = await XamlExpressionColors.FindAsync(new[] { extensionContext }, new[] { projectPath },
+            path, patternPage, token).ConfigureAwait(false);
+        var keywords = patternColors.Where(c => c.Kind == XamlExpressionFormats.Keyword)
+            .Select(c => patternPage.ToString(c.Span)).ToArray();
+        Require(keywords.SequenceEqual(new[] { "=", "switch", "_", "Visible", "is", "not", "null", "tx:TemplateBind", "null" }) &&
+            patternColors.Any(c => c.Kind == XamlExpressionFormats.String && patternPage.ToString(c.Span) == "&quot;—&quot;") &&
+            patternColors.Any(c => c.Kind == XamlExpressionFormats.Identifier && patternPage.ToString(c.Span) == "Length") &&
+            !patternColors.Any(c => patternPage.ToString(c.Span) is "Shadowed" or "Stock" or "Code"),
+            "Expected keyword and XML entity classification within typed patterns, got " + string.Join(", ", keywords));
+        var optOutColors = await XamlExpressionColors.FindAsync(new[] { typedContext }, new[] { projectPath },
+            path, patternPage, token).ConfigureAwait(false);
+        Require(!optOutColors.Any(c => patternPage.ToString(c.Span) == "Visible"),
+            "Implicit extension highlighting must respect the project setting.");
         await CheckAttribute(extensionContext, """<TextBlock Text="{Bind Path='Owner.Na|', Mode=OneWay}" />""", "Name");
         await CheckAttribute(extensionContext, """<Button Click="{Call Sa|}" />""", "SaveAsync");
         await CheckAttribute(extensionContext, """<Button Click="{Call Edit(Owner.Na|" />""", "Name");
         await CheckAttribute(extensionContext, """<Button Visibility="{Visible Owner.Can|}" />""", "CanEdit");
+        await CheckAttribute(extensionContext, """<Button Visibility="{Visible 'Owner is { Can|: true }'}" />""", "CanEdit");
+        await CheckAttribute(typedContext, """<Button Visibility="{Visible 'Owner is { Can|: true }'}" />""");
+        await CheckAttribute(typedContext, """<Button Visibility="{tx:Visible 'Owner is { Name: { Len|'}" />""", "Length");
         await CheckAttribute(extensionContext, """<TextBlock Text="{tx:Bind Owner.Na|}" />""", "Name");
         await CheckAttribute(extensionContext, """<TextBlock Text="{Bind Owner.Na|}" xmlns="urn:foreign" />""");
         await CheckAttribute(extensionContext, "<StackPanel Spa| />");
@@ -494,20 +582,27 @@ internal static class Program
             bareRepaired == bareBinding, "A bare binding repair must preserve the spelling and omit xmlns:tx.");
 
         await CheckAttribute(implicitContext, "<StackPanel Spa| />", "Spacing");
-        await CheckAttribute(implicitContext, "<Grid | />", "ColumnSpacing", "RowSpacing");
-        await CheckAttribute(implicitContext, "<Grid><TextBox | /></Grid>", "Cell", "ClearButton", "Placeholder", "SelectAllOnFocus", "Submit");
+        await CheckAttribute(implicitContext, "<Grid | />", "ColumnSpacing", "Columns", "RowSpacing", "Rows");
+        await CheckAttribute(implicitContext, "<Grid><TextBox | /></Grid>", "Cell", "ClearButton", "Column", "Placeholder", "Row", "SelectAllOnFocus", "Submit");
         await CheckAttribute(implicitContext, "<ScrollViewer | />", "AutoScroll");
         await CheckAttribute(implicitContext, "<TextBlock Sel| />", "Selectable");
         await CheckAttribute(implicitContext, "<ComboBox Sear| />", "Searchable");
         await CheckAttribute(implicitContext, "<Window Rem| />", "RememberPlacement");
-        await CheckAttribute(implicitContext, "<ListBox | />", "DoubleClick", "ScrollToSelection");
+        await CheckAttribute(implicitContext, "<ListBox | />", "DoubleClick", "EmptyText", "ScrollToSelection", "Virtualize");
+        await CheckAttribute(implicitContext, "<ListView Vir| />", "Virtualize");
+        await CheckAttribute(implicitContext, "<DataGrid Vir| />", "Virtualize");
+        await CheckAttribute(implicitContext, "<ItemsControl Vir| />");
+        await CheckAttribute(implicitContext, "<DataGrid Emp| />", "EmptyText");
+        await CheckAttribute(implicitContext, "<Button Sho| />", "ShowBusy");
+        await CheckAttribute(implicitContext, "<ContextMenu Inh| />", "InheritDataContext");
+        await CheckAttribute(implicitContext, """<ContextMenu DataContext="{Binding}" Inh| />""");
         await CheckAttribute(implicitContext, "<TextBlock Auto| />", "AutoToolTip");
         await CheckAttribute(implicitContext, "<DataGrid Row| />", "RowDoubleClick");
         await CheckAttribute(implicitContext, """<TextBox tx:TextBox.Submit="{Binding SearchCommand}" Sub| />""");
         await CheckAttribute(implicitContext, "<Label F| />", "For");
         await CheckAttribute(implicitContext, """<Button><Button.Template><tx:Template TargetType="Button"><Label F| /></tx:Template></Button.Template></Button>""");
         await CheckAttribute(implicitContext, "<ItemsControl><ItemsControl.ItemTemplate><DataTemplate><Label F| /></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>");
-        await CheckAttribute(implicitContext, """<Grid><TextBox Grid.Row="1" C| /></Grid>""", "ClearButton");
+        await CheckAttribute(implicitContext, """<Grid><TextBox Grid.Row="1" C| /></Grid>""", "ClearButton", "Column");
         await CheckAttribute(implicitContext, """<StackPanel><Label For="Ed|"/><TextBox x:Name="Editor"/></StackPanel>""", "Editor");
         await CheckAttribute(implicitContext, """<StackPanel tx:Spacing="4" Spa| />""");
         await CheckAttribute(implicitContext, """<TextBox Placeholder="Hint" P| />""");
@@ -602,6 +697,9 @@ internal static class Program
         Require(XamlBindingMemberCompletionProvider.CanTrigger("tx:Bind Path='Owner.", typedCharacter: true) &&
             XamlBindingMemberCompletionProvider.CanTrigger("tx:Format 'By {Owner.", typedCharacter: true) &&
             XamlBindingMemberCompletionProvider.CanTrigger("ui:Expression Owner.", typedCharacter: true) &&
+            XamlBindingMemberCompletionProvider.CanTrigger("tx:Visible 'Owner is { ", typedCharacter: true) &&
+            XamlBindingMemberCompletionProvider.CanTrigger("tx:Expression 'Owner is { Name: null, ", typedCharacter: true) &&
+            XamlBindingMemberCompletionProvider.CanTrigger("= Owner is { Name.", typedCharacter: true) &&
             !XamlBindingMemberCompletionProvider.CanTrigger("tx:Bind Owner.D", typedCharacter: true) &&
             !XamlBindingMemberCompletionProvider.CanTrigger("Binding Owner.", typedCharacter: true),
             "Typing a dot should trigger member lookup only in a typed path.");
@@ -624,12 +722,27 @@ internal static class Program
             quotedPath.Substring(quotedList.Span.Start, quotedList.Span.Length) == "Dis",
             "Quoted Path completion should preserve the receiver, quote and other binding options.");
 
+        foreach (var (receiver, prefix, expectedNames) in new[]
+        {
+            ("Owner", "Dis", new[] { "DisplayText", "DisplayTitle" }),
+            ("Owner", "DisplayTi", new[] { "DisplayTitle" }),
+            ("Owner", "DisplayTe", new[] { "DisplayText" }),
+            ("Owner", "D", new[] { "DisplayText", "DisplayTitle" }),
+            ("Rowsx", "D", Array.Empty<string>())
+        })
+            await CheckAttribute(typedContext, "<TextBlock Text=\"{tx:Bind " + receiver + "." + prefix + "|}\" />", expectedNames);
+
         var renamedTypedContext = typedContext.Solution.WithDocumentText(sourceId,
             SourceText.From(ModelSource.Replace(" Name ", " EquipmentLabel "))).GetProject(projectId)!;
+        await CheckAttribute(typedContext, """<TextBlock Text="{tx:Bind Owner.Na|}" />""", "Name");
+        await CheckAttribute(renamedTypedContext, """<TextBlock Text="{tx:Bind Owner.Na|}" />""");
         var staleSuggestion = await XamlBindingQuickFixProvider.FindAgreedProjectFixAsync(new[] { renamedTypedContext },
             new[] { projectPath }, path, typedXaml, typedSelection, token).ConfigureAwait(false);
         Require(staleSuggestion is null, "An unchanged typed view retained a correction after a model rename.");
 
+        await VerifyResourcesAsync(typedContext.AddAnalyzerReference(reference), projectPath, path, token).ConfigureAwait(false);
+        await VerifyDesignerAsync(typedContext, projectPath, path, token).ConfigureAwait(false);
+        await VerifyNavigationAsync(extensionContext, projectPath, path, token).ConfigureAwait(false);
         await VerifyAutomaticSelectionAsync(solution, projectId, configId, projectPath, path, typedXaml, reference)
             .ConfigureAwait(false);
         await VerifyFrameworkAgreementAsync(solution, projectId, configId, projectPath, path, storedXaml, editorSelection,

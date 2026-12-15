@@ -4,7 +4,7 @@ Stock WPF does not use `x:DataType` to check binding paths. Typed XAML
 for WPF accepts it as build shorthand for `tx:Scope.DataType`. Both forms
 describe the expected type. Your app still supplies the actual object.
 
-Install with `dotnet add package TypedXaml.Wpf --version 1.5.0` in a C# WPF
+Install with `dotnet add package TypedXaml.Wpf --version 1.8.0` in a C# WPF
 project. The examples use the [quickstart](Quickstart.md) window, with
 `xmlns:vm="clr-namespace:CheckoutDemo"` and `xmlns:tx="urn:typed-xaml"`.
 

@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- An explicit -p:WxsgReleaseVersion still works for older sample scripts. -->
-    <WxsgReleaseVersion>1.5.0</WxsgReleaseVersion>
+    <WxsgReleaseVersion>1.8.0</WxsgReleaseVersion>
     <CheckoutPackageVersion Condition="'$(CheckoutPackageVersion)' == ''">$(WxsgReleaseVersion)</CheckoutPackageVersion>
     <CheckoutUsesPublishedSettings Condition="'$(CheckoutPackageVersion)' == '0.1.0'">true</CheckoutUsesPublishedSettings>
     <CheckoutUsesDevelopmentEditor Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '0.10.0'))">true</CheckoutUsesDevelopmentEditor>
@@ -42,6 +42,27 @@
     <CheckoutVerifySharedRow>true</CheckoutVerifySharedRow>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_SHARED_ROW</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutIncludeVerification)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '1.7.0'))">
+    <CheckoutVerifyControls17>true</CheckoutVerifyControls17>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_CONTROLS_17</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutIncludeVerification)' == 'true'">
+    <!-- Keep offscreen WPF captures active on headless test hosts and sleeping displays. -->
+    <RuntimeHostConfigurationOption Include="Switch.System.Windows.Media.ShouldRenderEvenWhenNoDisplayDevicesAreAvailable" Value="true" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(CheckoutIncludeVerification)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '1.8.0'))">
+    <TypedXamlCompact Condition="'$(TypedXamlCompact)' == ''">true</TypedXamlCompact>
+    <CheckoutVerifyCompact18 Condition="'$(TypedXamlCompact)' == 'true' and '$(TypedXamlImplicitProperties)' != 'false' and '$(TypedXamlImplicitExtensions)' != 'false'">true</CheckoutVerifyCompact18>
+    <DefineConstants Condition="'$(CheckoutVerifyCompact18)' == 'true'">$(DefineConstants);CHECKOUT_VERIFY_COMPACT_18</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyCompact18)' != 'true'">
+    <Page Remove="Verification\CompactInventoryProbe.xaml" />
+    <Compile Remove="Verification\CheckoutInventorySmoke.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyControls17)' != 'true'">
+    <Page Remove="Verification\CompiledLoanFeedbackProbe.xaml" />
+    <Compile Remove="Verification\CheckoutLoanFeedbackSmoke.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifySharedRow)' != 'true'">
     <Page Remove="Verification\CheckoutRow.xaml;Verification\CheckoutListView.xaml;Verification\CheckoutDetailView.xaml" />
     <Compile Remove="Verification\CheckoutRowSmoke.cs" />

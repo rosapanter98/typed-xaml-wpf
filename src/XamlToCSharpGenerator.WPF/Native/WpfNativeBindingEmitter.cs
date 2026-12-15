@@ -119,7 +119,8 @@ internal static class WpfNativeBindingEmitter
         WpfNativeBindingSupport support,
         string? factoryOwnerName = null,
         bool includeLocalSupport = true,
-        bool includeOwningViewSource = false)
+        bool includeOwningViewSource = false,
+        bool exposeRunning = false)
     {
         if (bindings.IsDefaultOrEmpty)
         {
@@ -210,7 +211,7 @@ internal static class WpfNativeBindingEmitter
         if (bindings.Any(binding => binding.FrameworkPayload is { FrameworkId: "WPF", BindingKind: WpfNativeCommandCalls.BindingKind }))
         {
             builder.AppendLine();
-            WpfNativeCommandEmitter.EmitHelpers(builder, memberIndent);
+            WpfNativeCommandEmitter.EmitHelpers(builder, memberIndent, exposeRunning);
         }
         if (markupBindings.Any(binding => binding.Statements.Any(statement =>
                 statement.IndexOf(CollectionCountSignalEmitter.HelperName + ".For", StringComparison.Ordinal) >= 0)))

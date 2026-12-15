@@ -165,6 +165,25 @@ public sealed class ViewModel : System.ComponentModel.INotifyPropertyChanged
     if (!$applied.applied -or !$applied.verification.succeeded -or $applied.failure -or
         [IO.File]::ReadAllText($xaml) -cne $source.Replace('Naem','Name')) { throw 'Verified repair failed.' }
 
+    $previewFile = Join-Path $OutputRoot 'expand.json'
+    $hash = (Get-FileHash -LiteralPath $xaml).Hash
+    & $dotnet typed-xaml expand $xaml --json --scratch $scratch > $previewFile 2> (Join-Path $OutputRoot 'expand.log')
+    if ($LASTEXITCODE) { throw 'Expansion failed. See expand.log.' }
+    $expanded = Get-Content -LiteralPath $previewFile -Raw | ConvertFrom-Json
+    if ($expanded.schemaVersion -ne 1 -or $expanded.project -ne $project -or $expanded.file -ne $xaml -or
+        ($expanded.targets.framework -join ',') -ne 'net8.0-windows,net8.0-windows8.0' -or
+        (Get-FileHash -LiteralPath $xaml).Hash -ne $hash -or (Get-ChildItem -LiteralPath $scratch -Force)) {
+        throw 'Expansion changed the source, left scratch files or missed a target.'
+    }
+    foreach ($target in $expanded.targets) {
+        if (([xml]$target.xaml).DocumentElement.LocalName -ne 'UserControl' -or
+            $target.xaml -match 'tx:Bind' -or $target.generatedCSharp -notmatch 'Name') {
+            throw 'Expansion did not return prepared WPF and generated bindings.'
+        }
+    }
+    & $dotnet typed-xaml expand $xaml --apply *> (Join-Path $OutputRoot 'expand-invalid.log')
+    if ($LASTEXITCODE -ne 2) { throw 'Expansion must reject --apply.' }
+
     $ordinary = $source.Replace('tx:Bind Naem','Binding Naem, Mode=OneWay')
     [IO.File]::WriteAllText($xaml, $ordinary)
     $stock = Invoke-Repair 'repair-ordinary' 0 -Apply

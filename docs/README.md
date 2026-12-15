@@ -2,10 +2,10 @@
 
 Find examples by task below. For release history, see the [changelog](../CHANGELOG.md).
 
-## Compact syntax in 2.0
+## Compact syntax in 2.x
 
-The 2.0 candidate enables compact syntax by default. Check the installed
-version before using shorthand. The explicit forms below also work in 2.0.
+Compact syntax is enabled by default starting with 2.0. The explicit
+forms below still work.
 
 | Task | Guide |
 | --- | --- |

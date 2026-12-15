@@ -387,6 +387,7 @@ try {
         [void][IO.Directory]::CreateDirectory($path)
     }
     $sourcePaths = @($project, (Join-Path $repo 'tests/NativePublicationHarness/Program.cs'),
+        (Join-Path $repo 'src/XamlToCSharpGenerator.Build.Tasks/NativeFileBatch.cs'),
         (Join-Path $repo 'src/XamlToCSharpGenerator.Build.Tasks/NativePublicationStore.cs'),
         (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1'), $PSCommandPath, $config)
     $result.SourceInputs = @(Snapshot-Files $sourcePaths $repo)

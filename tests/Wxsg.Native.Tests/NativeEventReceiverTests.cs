@@ -25,6 +25,18 @@ public class NativeEventReceiverTests
         Assert.Equal(expected, page.Result.RequiresEventProof);
     }
 
+    [Theory]
+    [InlineData("", "<Button Click='OnClick' />", false)]
+    [InlineData("xmlns:sys='clr-namespace:System;assembly=mscorlib'", "<Button Click='OnClick' />", false)]
+    [InlineData("", "<Button Click='OnClick' Tag='{x:Type local:Model}' />", true)]
+    public void EventProof_TracksPhysicalImportsAfterLowering(string declarations, string body, bool importsLocal)
+    {
+        var page = NativeTestSchema.Prepare(body, declarations: declarations, omittedHeaders: true);
+        page.AssertSuccess(0);
+        Assert.True(page.Result.RequiresEventProof);
+        Assert.Equal(importsLocal, page.Result.EventProofImports.Contains("NativePrepareFixture"));
+    }
+
     [Fact]
     public void FrameworkEvents_RecordInheritedReceiverAndOriginalAttributeWithoutResolvingTheHandler()
     {

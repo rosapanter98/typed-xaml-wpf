@@ -65,6 +65,22 @@ internal static partial class Program
                 Console.WriteLine($"Lookup {index} {hoverTicks} {definitionTicks} {System.Diagnostics.Stopwatch.Frequency}");
         }
 
+        // A full Find References scan cannot use a cached hover or definition result.
+        // Time the binding walk separately from acquiring the Roslyn project snapshot.
+        var snapshot = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, markup, token)
+            .ConfigureAwait(false) ?? throw new InvalidOperationException("Missing reference benchmark input.");
+        for (var index = 0; index < 24; index++)
+        {
+            clock.Restart();
+            var references = WpfBindingReferenceService.FindPropertyReferences(snapshot.Input, snapshot.Compilation,
+                snapshot.Options, token);
+            var elapsed = clock.ElapsedTicks;
+            Require(references.Length == 200 && references[0].Span == new TextSpan(first, 5) &&
+                references[199].Span == new TextSpan(last, 4), "Expected every Owner and Name reference.");
+            if (index >= 4)
+                Console.WriteLine($"References {index} {elapsed} {System.Diagnostics.Stopwatch.Frequency}");
+        }
+
         // Replay one completion session over unsaved snapshots. Include project configuration
         // and provider work, exclude fixture creation, VS scheduling and popup rendering.
         var prefixes = new[] { "", "D", "Di", "Dis", "Disp", "Displ" };

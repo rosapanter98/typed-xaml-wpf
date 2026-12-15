@@ -83,9 +83,21 @@ public sealed class NativeCompiledBindingRuntimeTests
               <TextBlock Text="{wx:Bind Name, Mode=OneWay}" />
               <TextBlock Text="{= Count + 1}" />
               <TextBlock Text="{wx:Bind Count, Mode=OneWay}" />
+              <Border Tag="{wx:Expression 'Number.Value switch { 1 => 7 }', FallbackValue=unavailable}" />
             </StackPanel>
-            """);
-        fixture.AssertSuccess(3);
+            """, dataType: "local:ExpressionModel", extraSource: """
+                namespace NativePrepareFixture
+                {
+                    public sealed class ExpressionModel : System.ComponentModel.INotifyPropertyChanged
+                    {
+                        public string Name => "Ada";
+                        public int Count => 5;
+                        public int? Number { get; set; }
+                        public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
+                    }
+                }
+                """);
+        fixture.AssertSuccess(4);
 
         const string owner = "global::__SharedBindingSupport";
         var compiler = new WpfNativeBindingCompiler(true, [], [], false, owner, null);
@@ -110,7 +122,19 @@ public sealed class NativeCompiledBindingRuntimeTests
         Assert.Equal("Name", Descriptor(name).Name);
         Assert.Equal("Count", Descriptor(count).Name);
         Assert.NotSame(Descriptor(name), Descriptor(Create<Binding>(0)));
-        Assert.NotNull(expression.Converter);
+        var converter = Assert.IsAssignableFrom<IMultiValueConverter>(expression.Converter);
+        Assert.Equal(assembly.GetType("__SharedBindingSupport", throwOnError: true), converter.GetType().DeclaringType);
+        var model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.ExpressionModel", throwOnError: true)!)!;
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        Assert.Equal("6", converter.Convert([model], typeof(string), null!, culture));
+        var selection = Assert.IsAssignableFrom<IMultiValueConverter>(Create<MultiBinding>(3).Converter);
+        Assert.Equal(converter.GetType(), selection.GetType());
+        Assert.Same(DependencyProperty.UnsetValue, selection.Convert([model], typeof(object), null!, culture));
+        var number = model.GetType().GetProperty("Number")!;
+        number.SetValue(model, 1);
+        Assert.Equal(7, selection.Convert([model], typeof(object), null!, culture));
+        number.SetValue(model, 2);
+        Assert.Same(DependencyProperty.UnsetValue, selection.Convert([model], typeof(object), null!, culture));
 
         T Create<T>(int id) where T : BindingBase
         {

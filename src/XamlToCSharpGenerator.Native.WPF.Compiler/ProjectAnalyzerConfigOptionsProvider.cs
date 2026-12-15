@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -9,6 +10,9 @@ namespace XamlToCSharpGenerator.Native.WPF.Compiler;
 internal sealed class ProjectAnalyzerConfigOptionsProvider : AnalyzerConfigOptionsProvider
 {
     private readonly AnalyzerConfigSet configs;
+    // Both configuration passes and peer generators query the same path snapshot.
+    // This provider lives for one manifest, including when a worker is reused.
+    private readonly ConcurrentDictionary<string, AnalyzerConfigOptions> byPath = new(StringComparer.Ordinal);
 
     internal ProjectAnalyzerConfigOptionsProvider(CompilationManifest manifest)
     {
@@ -25,7 +29,7 @@ internal sealed class ProjectAnalyzerConfigOptionsProvider : AnalyzerConfigOptio
     public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => ForPath(textFile.Path);
 
     private AnalyzerConfigOptions ForPath(string path)
-        => new DictionaryOptions(configs.GetOptionsForSourcePath(path).AnalyzerOptions);
+        => byPath.GetOrAdd(path, static (file, set) => new DictionaryOptions(set.GetOptionsForSourcePath(file).AnalyzerOptions), configs);
 
     private sealed class TreeOptions(AnalyzerConfigSet configs) : SyntaxTreeOptionsProvider
     {

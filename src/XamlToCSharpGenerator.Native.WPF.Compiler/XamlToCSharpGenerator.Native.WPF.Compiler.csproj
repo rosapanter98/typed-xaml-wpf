@@ -14,6 +14,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativeInputFile.cs" Link="NativeInputFile.cs" />
+    <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativeFileBatch.cs"
+             Link="NativeFileBatch.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativePublicationStore.cs"
              Link="NativePublicationStore.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativeCSharpLineEdits.cs" Link="NativeCSharpLineEdits.cs" />

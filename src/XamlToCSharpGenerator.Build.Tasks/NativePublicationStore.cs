@@ -3,8 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Diagnostics;
 using System.Threading;
-using System.Threading.Tasks;
-using System.Runtime.ExceptionServices;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -24,6 +22,9 @@ internal sealed class NativePublicationStore
     private const string RecordPrefix = "publication_";
     private const string RecordSuffix = ".xml";
     private const string Marker = "\n<!-- WXSG-COMMIT:";
+    private const string TrailerEnd = " -->\n";
+    private const int Sha256HexLength = 64;
+    private static readonly int TrailerLength = Marker.Length + Sha256HexLength + TrailerEnd.Length;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly Action<string>? checkpoint;
     private FileStream? mutationLease;
@@ -365,7 +366,13 @@ internal sealed class NativePublicationStore
         var recordPath = Path.Combine(Root, RecordPrefix + (max + 1).ToString("X16", CultureInfo.InvariantCulture) + RecordSuffix);
         var payload = output.OuterXml;
         var pendingPath = Path.Combine(Confined(StagingRoot, stagingDirectory), "publication.pending");
-        WriteNew(pendingPath, Utf8.GetBytes(payload + Marker + HashBytes(Utf8.GetBytes(payload)) + " -->\n"));
+        // Hash the exact bytes being committed. Only the fixed ASCII trailer
+        // follows the payload, so the record needs one UTF-8 buffer.
+        var record = new byte[checked(Utf8.GetByteCount(payload) + TrailerLength)];
+        var payloadLength = Utf8.GetBytes(payload, 0, payload.Length, record, 0);
+        var trailer = Marker + HashBytes(record, payloadLength) + TrailerEnd;
+        Utf8.GetBytes(trailer, 0, trailer.Length, record, payloadLength);
+        WriteNew(pendingPath, record);
         var prepared = ReadInventory(recordPath, output, pendingPath, ContentRoot);
         if (prepared is null || !ValidateDependencies(prepared))
             throw new InvalidDataException("Native publication dependencies changed during preparation.");
@@ -451,7 +458,7 @@ internal sealed class NativePublicationStore
         if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) return null;
         // The trailer is fixed-size ASCII. Authenticate the original payload
         // bytes and stream the XML without round-tripping a large UTF-16 string.
-        var payloadLength = bytes.Length - Marker.Length - 64 - 5;
+        var payloadLength = bytes.Length - TrailerLength;
         if (payloadLength <= 0) return null;
         XmlDocument document;
         string digest;
@@ -459,7 +466,7 @@ internal sealed class NativePublicationStore
         {
             var trailer = Utf8.GetString(bytes, payloadLength, bytes.Length - payloadLength);
             digest = HashBytes(bytes, payloadLength);
-            if (trailer != Marker + digest + " -->\n") return null;
+            if (trailer != Marker + digest + TrailerEnd) return null;
             // Only reuse the parse for the identical owner record. The caller still checks
             // storage ownership and verifies every dependency before consuming the outputs.
             if (allowRelocated && previous?.RecordPath == path && previous.DescriptorDigest == digest)
@@ -735,55 +742,6 @@ internal sealed class NativeBuildLeaseContentionException : IOException
 {
     internal NativeBuildLeaseContentionException(string intermediate, IOException error)
         : base(NativePublicationStore.BuildLeaseContentionMessage + " " + intermediate, error) { }
-}
-
-// The compiler, build task, migration tool and recovery harness share this file.
-// Bound concurrent disk access per project and preserve the first failure in input order.
-internal static class NativeFileBatch
-{
-    internal static int WorkerLimit(int count)
-    {
-        // Reserve capacity for other projects and inner builds.
-        var processors = Environment.ProcessorCount;
-        return count >= 256 && processors >= 16 ? 8 : Math.Min(4, processors);
-    }
-
-    internal static IEnumerable<TResult> Process<T, TResult>(IReadOnlyList<T> items, Func<T, TResult> process,
-        bool allowParallel = true)
-    {
-        if (!allowParallel || items.Count < 128 || Environment.ProcessorCount < 2)
-        {
-            foreach (var item in items) yield return process(item);
-            yield break;
-        }
-
-        var results = new (TResult Value, ExceptionDispatchInfo? Error)[items.Count];
-        var options = new ParallelOptions { MaxDegreeOfParallelism = WorkerLimit(items.Count) };
-        Parallel.For(0, items.Count, options, (index, loop) =>
-        {
-            try { results[index].Value = process(items[index]); }
-            catch (Exception error)
-            {
-                results[index].Error = ExceptionDispatchInfo.Capture(error);
-                loop.Break();
-            }
-        });
-        foreach (var result in results)
-        {
-            result.Error?.Throw();
-            yield return result.Value;
-        }
-    }
-
-    internal static string Hash(Stream stream)
-    {
-#if NET8_0_OR_GREATER
-        return Convert.ToHexString(SHA256.HashData(stream));
-#else
-        using var hash = SHA256.Create();
-        return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", string.Empty);
-#endif
-    }
 }
 
 internal readonly struct NativeDependency(string path, long length, long utcTicks, string digest)

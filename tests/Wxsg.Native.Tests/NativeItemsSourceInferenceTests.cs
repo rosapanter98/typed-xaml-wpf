@@ -14,6 +14,24 @@ public sealed class NativeItemsSourceInferenceTests
     private static readonly XNamespace Wpf = NativeTestSchema.Presentation;
 
     [Theory]
+    [InlineData("<PriorityBinding><wx:Bind Path='RowOnly' /></PriorityBinding>")]
+    [InlineData("<MultiBinding StringFormat='{}{0}'><MultiBinding.Bindings><wx:Bind Path='RowOnly' /></MultiBinding.Bindings></MultiBinding>")]
+    public void An_inline_item_template_supplies_the_row_to_binding_collection_children(string collection)
+    {
+        var fixture = Prepare($$"""
+            <ListBox ItemsSource="{Binding Rows}">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock><TextBlock.Text>{{collection}}</TextBlock.Text></TextBlock>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            """);
+        fixture.AssertSuccess(1);
+        Assert.Contains("global::NativePrepareFixture.ItemsRow", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("{Binding Rows}")]
     [InlineData("{Binding Rows, NotifyOnTargetUpdated=True}")]
     [InlineData("{wx:Bind Rows, NotifyOnTargetUpdated=True}")]

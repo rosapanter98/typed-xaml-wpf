@@ -7,7 +7,8 @@ param(
     [ValidateRange(1, 2147483647)][int]$Repetitions = 3,
     [switch]$CompilerReuse,
     [switch]$AutomaticCompilerReuse,
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion,
+    [ValidateRange(0, 2147483647)][int]$ExtraSourceFiles = 0
 )
 $ErrorActionPreference = 'Stop'
 if ($AutomaticCompilerReuse) {
@@ -111,6 +112,13 @@ public sealed class Model : INotifyPropertyChanged
 // A reference from each view ensures both projects exercise WPF's local-type pass.
 public sealed class Caption : TextBlock { }
 '@ | Set-Content -LiteralPath (Join-Path $directory 'Model.cs')
+    if ($ExtraSourceFiles) {
+        $models = [IO.Directory]::CreateDirectory((Join-Path $directory 'Models')).FullName
+        for ($number = 1; $number -le $ExtraSourceFiles; $number++) {
+            $code = "namespace BuildBenchmark.Models; public sealed class Item$number { public int Id {get;set;} public string Name {get; set;} public string Description {get; set;} public override string ToString() => Name; }"
+            [IO.File]::WriteAllText((Join-Path $models "Item$number.cs"), $code)
+        }
+    }
 }
 
 function Write-UnrelatedMethod($Fixture, [int]$Value) {
@@ -169,6 +177,7 @@ $result = [ordered]@{
     ViewCounts = $viewCounts
     Repetitions = $Repetitions
     BindingsPerView = 2
+    ExtraSourceFiles = $ExtraSourceFiles
     LocalTypePass = $true
     TimerScope = 'Elapsed dotnet build wall-clock time. Restore and Clean excluded. Build servers disabled.'
     Measurements = $measurements

@@ -9,7 +9,6 @@ using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Compiler;
 using XamlToCSharpGenerator.Core.Configuration;
 using XamlToCSharpGenerator.Core.Models;
-using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Diagnostics;
 using XamlToCSharpGenerator.WPF.Framework;
@@ -94,10 +93,7 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         var validatePaths = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlValidateBindings");
         var implicitProperties = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlImplicitProperties");
         var implicitExtensions = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlImplicitExtensions");
-        var profile = WpfFrameworkProfile.Instance;
-        var settings = profile.BuildParserSettings(compilation, options);
-        var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
-            settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers(compilation, options));
+        var parser = WpfFrameworkProfile.Instance.CreateNativeParser(compilation, options);
         // Design-time discovery follows the project property used by MSBuild.
         // The actual parser above still receives the merged compiler settings.
         new WpfAnalyzerConfigOptions(provider.GlobalOptions)

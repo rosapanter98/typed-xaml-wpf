@@ -24,9 +24,9 @@ The [quickstart](docs/Quickstart.md) includes a complete window and view model.
 
 [Annotated window](docs/CheckoutView.md) · [Syntax by task](docs/README.md) · [Visual Studio and CLI](docs/Migration.md#install-the-cli-and-visual-studio-extension)
 
-## What changes in 2.0
+## Compact XAML in 2.x
 
-Compact syntax is on by default in the **2.0 candidate**. Here’s the grid from
+Compact syntax is on by default starting with 2.0. Here’s the grid from
 [Equipment Checkout](samples/EquipmentCheckout/Verification/CompactSelectionProbe.xaml).
 The compiler checks the column names against the row type. Only the checkbox is editable.
 

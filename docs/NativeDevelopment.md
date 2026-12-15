@@ -318,7 +318,10 @@ Automatic and explicit workers never share a process. Each request still reads
 a new input snapshot, creates a compilation, runs any configured peer generators
 and validates the candidate before publication. For projects with 128 or more
 distinct additional files, Native verifies their snapshots in parallel and
-delivers the results and any read failures in manifest order.
+delivers the results and any read failures in manifest order. For projects with
+128 or more distinct C# source files, Native also reads, checks and parses
+those sources in parallel on multicore machines. The compilation still sees
+the first spelling of each path in project order.
 Unchanged builds keep the existing publication cache. C# mapping is separate.
 
 The task keeps one private worker per loaded task assembly in the node.
@@ -327,6 +330,11 @@ check whether your host actually reuses it. Separate CLI invocations can
 run in different nodes. Concurrent work uses a fresh process when the slot
 is busy. A changed project directory, launch identity, compiler dependency
 stamp or environment retires the previous worker on the next request.
+
+The worker can reuse authored C# syntax trees from its previous request
+(up to 4,096 files and 4,194,304 characters). It reopens and verifies
+each source and checks its path, parse options, encoding and checksum
+algorithm before reuse. Generated trees and compilations are rebuilt.
 
 The worker holds memory until its node exits, 60 seconds of inactivity or
 32 requests. A failed, cancelled or timed-out request retires the worker
@@ -533,6 +541,18 @@ and reruns the generators with the resulting key declarations. If a generator
 makes its namespace conditional on the very key it enables, declare the
 namespace explicitly on the dictionary.
 
+Native reads assembly settings before and after generation. A generator
+can supply `AssemblyMetadata` or `XmlnsPrefix` attributes, including a
+prefix used by another view. The analyzer options cache uses exact file paths and expires
+with the request. The [peer test](../eng/Test-NativeReactiveUiPeer.ps1)
+exercises authored and generated prefixes together.
+
+To measure generator time, use the Native compiler's `--timings` report.
+Compare `GeneratorDriverMilliseconds` with total preparation time.
+The `run-peer-generators` phase also includes reading configuration after
+generation and checking for namespace changes. See the
+[Checkout measurements](BindingComparison.md#configuration-discovery-and-source-generators).
+
 If some generator output is
 irrelevant to your XAML and to the generators that produce its types, list
 the corresponding assembly filenames to skip during Native preparation.
@@ -556,6 +576,34 @@ Native checks the markup.
 
 When upgrading a local WXSG build that used `WpfXsgNativeSkipPeerAssemblies`,
 rename the property and change semicolon separators to commas.
+
+## Where compiler changes belong
+
+| Change | Entry point | Invariant |
+| --- | --- | --- |
+| Namespace defaults or type inference | [WpfFrameworkProfile.CreateNativeParser](../src/XamlToCSharpGenerator.WPF/Framework/WpfFrameworkProfile.cs) | Use the current Roslyn compilation. Run document observers after the WPF enrichers. |
+| Binding scope and editor queries | [WpfNativeBindingCompiler](../src/XamlToCSharpGenerator.WPF/Native/WpfNativeBindingCompiler.cs) | Keep view state on the visitor and child scope on the recursive call. Diagnostics and previews still need full preparation. |
+| Inline templates | `ResolveItemTemplate` in the binding visitor | Carry the inferred row type into the direct template and keep parent commands scoped to the owning list. |
+| Binding collections | `BindingCollectionScope` in the binding visitor | Pass a deferred target only to immediate children. Explicit `.Bindings` and inline children follow the same rule. |
+| Page scheduling | [NativePageBatch](../src/XamlToCSharpGenerator.Native.WPF.Compiler/NativePageBatch.cs) | Consume results and failures in manifest order. Complete all event checks before writing outputs. |
+
+The shared [XAML compiler fork](https://github.com/rosapanter98/XamlToCSharpGenerator/tree/typed-xaml-support)
+supplies parser metadata and framework hooks for configuration and diagnostics.
+At `a257e90` the package builds five shared projects from the fork
+(`Core`, `Compiler`, `ExpressionSemantics`, `Framework.Abstractions` and
+`MiniLanguageParsing`). An isolated build with those projects, shared
+build files, compatibility source and analyzer rules reproduced the
+generated files for Checkout and the 500-view fixture. Keep the submodule
+so upstream fixes can still be merged.
+
+Each binding validation pass starts from the authored XAML. Control flow
+can rewrite the XML during discovery. Keep the serial fallback independent
+of those edits. See the [parser reuse experiment](BindingComparison.md#reusing-parsed-xaml-during-validation).
+
+Keep WPF rules in this repository. Before replacing the pin, verify that the
+replacement preserves source positions, literal and markup distinctions,
+property access metadata and the WPF configuration and diagnostic hooks.
+Microsoft supplies Roslyn and the WPF runtime.
 
 ## Build a local package
 
@@ -656,8 +704,11 @@ Studio startup and indexing can affect both measurements. To isolate symbol
 resolution, set `TYPED_XAML_MEASURE_LOOKUPS=1` when running
 `eng/Test-VisualStudioQuickFix.ps1`. Its `editor-probe.log` records the sample
 index, hover ticks, definition ticks and stopwatch frequency for a page with
-100 bindings. Each `Completion` row records the session, prefix length, elapsed
-ticks, frequency and AppDomain-wide allocated bytes. The completion probe
+100 bindings. Each `References` row records the sample index, elapsed ticks and
+frequency for a fresh scan of 200 property references in that page. The probe
+excludes project acquisition and discards four warmups. Each `Completion` row
+records the session, prefix length, elapsed ticks, frequency and AppDomain-wide
+allocated bytes. The completion probe
 omits one warmup session. Compare the first request separately from later
 keystrokes in each session. These figures exclude popup rendering.
 
@@ -870,6 +921,11 @@ For the C# edit, it checks that each app assembly changed and records whether
 Native reused its XAML publication. The output includes raw timings, medians,
 and the SDK and package used for the run.
 
+To vary the C# workload independently of view count, add
+`-ViewCounts 500 -ExtraSourceFiles 2500`. This adds 2,500 model files to each
+project before restore. The default adds none. Compare the same file count,
+SDK and view count across packages.
+
 To isolate the effect of compiler reuse, run the same script with a verified
 worker-enabled package and a fresh output directory.
 
@@ -960,6 +1016,17 @@ so adding the task times together would count that pass twice.
 The temporary compilation skips the Typed XAML analyzer bundle and
 keeps peer generators such as MVVM Toolkit. The final compilation still
 loads the bundle for project diagnostics.
+
+An unused same-assembly XML namespace can trigger a temporary assembly.
+Native drops an unused implicit `local` declaration after lowering compact
+views. Authored declarations stay in place. Event mapping must prove the
+handler against the imports that survive in WPF's generated C#. Run
+`eng/Test-NativeCSharpLines.ps1` when changing those imports.
+
+Expression bindings share one generated converter implementation per
+project. Each binding still owns its evaluator and converter instance.
+Incremental builds include the helper while any page needs it, including
+pages reused from the previous build.
 
 When `TypedXamlValidateBindings` is enabled, ordinary binding checks reuse the
 authored view parsed during binding preparation, after peer generators run.

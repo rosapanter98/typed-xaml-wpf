@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.1.0]
+
+This release keeps the 2.0 XAML syntax and package settings. No migration is required from 2.0.
+
+- WPF can skip a temporary C# build when a compact view has an unused implicit `local` namespace. Expression bindings share converter code across views.
+- Large projects can verify and parse C# files in parallel. A warm compiler worker can reuse unchanged syntax trees after checking their contents. Generator assemblies stay isolated per request.
+- The editor and build use the same WPF parser settings. Completion and reference searches skip code generation.
+- Inline item templates resolve row types separately from parent commands. Typed children of `PriorityBinding` and `MultiBinding` use the same rules with or without an explicit `.Bindings` element.
+
+See the [build and memory measurements](docs/BindingComparison.md#final-21-comparison) for 500 views and Equipment Checkout.
+
 ## [2.0.0]
 
 **Breaking change.** Compact XAML is enabled by default. Existing `tx:` markup
@@ -549,6 +560,9 @@ covers both the Visual Studio syntax and the shorthand. See the
 - First preview of `TypedXaml.Wpf` with Native compiled bindings, inline C#
   expressions, visibility helpers, and the SourceGen backend.
 
+[2.1.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v2.1.0
+[2.0.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v2.0.0
+[1.8.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.8.0
 [1.5.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.5.0
 [1.3.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.3.0
 [1.2.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.2.0

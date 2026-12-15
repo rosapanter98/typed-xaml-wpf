@@ -45,6 +45,7 @@
     <Compile Include="..\Shared\CompactProjectEdit.cs" Link="CompactProjectEdit.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Native.WPF.Compiler\BindingRepairReport.cs" Link="BindingRepairReport.cs" />
     <None Update="Analyze.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativeFileBatch.cs" Link="NativeFileBatch.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativePublicationStore.cs" Link="NativePublicationStore.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativeXamlSourceMap.cs" Link="NativeXamlSourceMap.cs" />
     <None Update="Eject.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

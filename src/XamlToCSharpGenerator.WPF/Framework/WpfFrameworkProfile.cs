@@ -7,6 +7,7 @@ using Microsoft.CodeAnalysis.Diagnostics;
 using XamlToCSharpGenerator.Core.Abstractions;
 using XamlToCSharpGenerator.Core.Configuration;
 using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.Framework.Abstractions;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Diagnostics;
@@ -111,11 +112,19 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
             WpfNativeTypeScopeEnricher.Instance,
             WpfDocumentFeatureEnricher.NativeInstance);
 
-    internal ImmutableArray<IXamlDocumentEnricher> CreateNativeDocumentEnrichers(Compilation compilation, GeneratorOptions options) =>
-        options.ImplicitProjectNamespacesEnabled
+    // Compact scopes resolve types against the current compilation. Keep the parser local
+    // to this pass and let migration or binding observers see the enriched document last.
+    internal SimpleXamlDocumentParser CreateNativeParser(Compilation compilation, GeneratorOptions options,
+        XamlFrameworkParserSettings? settings = null, IXamlDocumentEnricher? observer = null)
+    {
+        settings ??= BuildParserSettings(compilation, options);
+        var enrichers = options.ImplicitProjectNamespacesEnabled
             ? ImmutableArray.Create<IXamlDocumentEnricher>(
                 new WpfNativeTypeScopeEnricher(compilation), WpfDocumentFeatureEnricher.NativeInstance)
             : CreateNativeDocumentEnrichers();
+        return new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
+            settings.ImplicitDefaultXmlns, observer is null ? enrichers : enrichers.Add(observer));
+    }
 
     /// <summary>
     /// MAUI-style "simpler XAML" support for WXSG:
@@ -127,12 +136,15 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
     public XamlFrameworkParserSettings BuildParserSettings(Compilation compilation, GeneratorOptions options) =>
         BuildSimplerXamlParserSettings(compilation, options);
 
+    internal static ImmutableDictionary<string, string> GetAssemblyPrefixes(Compilation compilation) =>
+        AssemblyPrefixes.GetValue(compilation, static key =>
+            new Lazy<ImmutableDictionary<string, string>>(() => ReadAssemblyPrefixes(key))).Value;
+
     private static XamlFrameworkParserSettings BuildSimplerXamlParserSettings(
         Compilation compilation,
         GeneratorOptions options)
     {
-        var globalPrefixes = AssemblyPrefixes.GetValue(compilation, static key =>
-            new Lazy<ImmutableDictionary<string, string>>(() => ReadAssemblyPrefixes(key))).Value.ToBuilder();
+        var globalPrefixes = GetAssemblyPrefixes(compilation).ToBuilder();
         var allowImplicitXmlns = true;
 
         foreach (var entry in WpfGlobalXmlnsPrefixes.Parse(options.GlobalXmlnsPrefixes))

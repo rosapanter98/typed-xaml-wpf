@@ -8,7 +8,6 @@ using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
-using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.Generator.WPF;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Framework;
@@ -110,8 +109,7 @@ internal static class XamlTemplateEditor
         var profile = WpfFrameworkProfile.Instance;
         var settings = profile.BuildParserSettings(compilation, options);
         if (WpfBindingMigrationEdits.TryRead(input.Text, settings.GlobalXmlnsPrefixes) is not { } xml) return null;
-        var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
-            settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers(compilation, options));
+        var parser = profile.CreateNativeParser(compilation, options, settings);
         var documents = new List<XamlDocumentModel>();
         var sources = new Dictionary<string, SourceText>(StringComparer.OrdinalIgnoreCase)
             { [input.FilePath] = SourceText.From(input.Text) };

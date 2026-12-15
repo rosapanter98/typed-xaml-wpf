@@ -473,6 +473,11 @@ internal static class BindingSmoke
 
         Require(ancestor.Text == "outer", "FindAncestor honors AncestorLevel and selects the second panel.");
         Require(self.Text == "self", "RelativeSource Self reads the target's own property.");
+        var once = AppSmoke.Named<TextBox>(view, "OneTimeSelf");
+        Require(!once.IsEnabled, "OneTime sees the local value set before the binding in XAML.");
+        once.IsHitTestVisible = true;
+        HeadlessWindow.Pump();
+        Require(!once.IsEnabled, "OneTime keeps its initial value after the source changes.");
         Require(margin.Text == "4", "RelativeSource Self reads a nested value property.");
         margin.Margin = new Thickness(7, 0, 0, 0);
         outer.Tag = "Updated ancestor";

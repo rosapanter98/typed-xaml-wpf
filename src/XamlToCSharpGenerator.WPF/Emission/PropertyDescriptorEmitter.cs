@@ -10,6 +10,12 @@ internal static class PropertyDescriptorEmitter
         internal string Owner { get; } = owner;
         internal WpfNativeBindingSupport Usage { get; private set; }
 
+        internal string UseExpressionHelpers()
+        {
+            Usage |= WpfNativeBindingSupport.Expression;
+            return Owner + ".";
+        }
+
         internal void Record(bool writable) =>
             Usage |= writable ? WpfNativeBindingSupport.Writable : WpfNativeBindingSupport.ReadOnly;
     }

@@ -22,6 +22,8 @@ public sealed class NativeBatchedValidationTests
     [InlineData("invalid-result-conversion", false)]
     [InlineData("reserved-probe-collisions", false)]
     [InlineData("repeated-valid-paths", true)]
+    [InlineData("rewritten-conditional", true)]
+    [InlineData("rewritten-conditional-with-error", false)]
     [InlineData("errors-with-valid-siblings", false)]
     [InlineData("source-alias-readonly-target", false)]
     public void Batched_and_serial_preparation_are_exactly_equivalent(string name, bool expectedSuccess)
@@ -141,6 +143,19 @@ public sealed class NativeBatchedValidationTests
               <TextBlock Text="{wx:Bind Name}" />
             </StackPanel>
             """, source: ProbeCollisions),
+        "rewritten-conditional" => Classed("""
+            <wx:If When="{wx:Bind Flag}">
+              <TextBlock Text="{wx:Bind Name}" />
+            </wx:If>
+            """),
+        "rewritten-conditional-with-error" => Classed("""
+            <StackPanel>
+              <wx:If When="{wx:Bind Flag}">
+                <TextBlock Text="{wx:Bind Name}" />
+              </wx:If>
+              <ProgressBar Value="{wx:Expression Name}" />
+            </StackPanel>
+            """),
         "repeated-valid-paths" => Classed("""
             <StackPanel>
               <TextBlock Text="{wx:Bind Child.Name}" />

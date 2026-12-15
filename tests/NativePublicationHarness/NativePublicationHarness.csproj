@@ -7,6 +7,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/XamlToCSharpGenerator.Build.Tasks/NativeFileBatch.cs"
+             Link="NativeFileBatch.cs" />
     <Compile Include="../../src/XamlToCSharpGenerator.Build.Tasks/NativePublicationStore.cs"
              Link="NativePublicationStore.cs" />
   </ItemGroup>

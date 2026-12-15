@@ -39,6 +39,8 @@
           </StackPanel>
         </StackPanel>
         <TextBlock x:Name="SelfPreview" Tag="self" Text="{Binding Tag, RelativeSource={RelativeSource Self}}" />
+        <TextBox x:Name="OneTimeSelf" IsHitTestVisible="False"
+                 IsEnabled="{Binding IsHitTestVisible, RelativeSource={RelativeSource Self}, Mode=OneTime}" />
         <TextBlock x:Name="MarginPreview" Margin="4,0,0,0" Text="{Binding Margin.Left, RelativeSource={RelativeSource Self}}" />
         <TextBox x:Name="EscapedNull" Text="{Binding Note, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, TargetNullValue=\{x:Null\}}" />
         <TextBox x:Name="LiteralPrefix" Text="{Binding Note, TargetNullValue=\{\}pending}" />

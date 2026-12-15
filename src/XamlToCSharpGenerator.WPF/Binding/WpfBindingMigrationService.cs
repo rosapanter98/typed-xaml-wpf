@@ -5,7 +5,6 @@ using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
-using XamlToCSharpGenerator.Core.Abstractions;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Diagnostics;
@@ -19,17 +18,7 @@ public static class WpfBindingMigrationService
 {
     /// <summary>Creates the parser used to analyze authored Native WPF XAML for migration.</summary>
     public static SimpleXamlDocumentParser CreateParser(Compilation compilation, GeneratorOptions options) =>
-        CreateParser(compilation, options, null);
-
-    internal static SimpleXamlDocumentParser CreateParser(Compilation compilation, GeneratorOptions options,
-        IXamlDocumentEnricher? observer)
-    {
-        var profile = WpfFrameworkProfile.Instance;
-        var settings = profile.BuildParserSettings(compilation, options);
-        var enrichers = profile.CreateNativeDocumentEnrichers(compilation, options);
-        return new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
-            settings.ImplicitDefaultXmlns, observer is null ? enrichers : enrichers.Add(observer));
-    }
+        WpfFrameworkProfile.Instance.CreateNativeParser(compilation, options);
 
     /// <summary>Adds the canonical tx namespace for an unbound typed attribute at the caret.</summary>
     public static WpfBindingMigrationQuickFix? FindNamespaceImport(XamlFileInput input, Compilation compilation,

@@ -201,7 +201,7 @@ internal static class WpfNativeBindingEmitter
                 { FrameworkId: "WPF", BindingKind: WpfCompiledBinding.TwoWayBindingKind });
             PropertyDescriptorEmitter.EmitHelpers(builder, memberIndent, includeWritable: hasTwoWay);
         }
-        if (bindings.Any(binding => binding.FrameworkPayload is not
+        if (includeLocalSupport && bindings.Any(binding => binding.FrameworkPayload is not
                 { FrameworkId: "WPF", BindingKind: WpfCompiledBinding.BindingKind or WpfCompiledBinding.TwoWayBindingKind
                     or WpfNativeCommandCalls.BindingKind }))
         {

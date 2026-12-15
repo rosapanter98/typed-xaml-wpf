@@ -38,9 +38,7 @@ public sealed class WpfNativeDesignTimeCompiler
         options ??= GeneratorOptions.From(EmptyOptions.Instance, compilation.AssemblyName);
         var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
         var profile = WpfFrameworkProfile.Instance;
-        var settings = profile.BuildParserSettings(compilation, options);
-        var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes,
-            settings.AllowImplicitDefaultXmlns, settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers(compilation, options));
+        var parser = profile.CreateNativeParser(compilation, options);
         var parsed = parser.Parse(input);
         if (options.ImplicitProjectNamespacesEnabled)
             WpfCompactViewClass.AddParserDiagnostics(diagnostics, parsed.Diagnostics, parsed.Document);

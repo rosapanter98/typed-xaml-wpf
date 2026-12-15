@@ -1,10 +1,46 @@
 # Typed XAML for WPF roadmap
 
-The 2.0 candidate includes the 1.9 work. Read the [upgrade guide](Upgrade2.md)
+The 2.0 tag includes the 1.9 work. Read the [upgrade guide](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
 
-## 2.0 — Compact views by default (release candidate)
+## 2.1 — Compiler simplification
+
+2.1 keeps the 2.0 syntax and package contract. See the
+[compiler boundaries](NativeDevelopment.md#where-compiler-changes-belong) and
+[performance comparison](BindingComparison.md#compiler-and-editor-in-21-development).
+
+- Use one WPF parser setup for builds, design time, editor tools and migration.
+- Keep per-view state out of recursive binding calls. Stop completion, spelling
+  and reference queries before generating files.
+- Schedule parsing, binding and event checks consistently. Keep diagnostics
+  and generated output in project order.
+- Read, verify and parse C# inputs together in large projects. Compare
+  [single-view edits with 3,004 C# files](BindingComparison.md#editing-a-view-in-a-large-c-project).
+
+We [tested sharing parsed XAML across validation passes](BindingComparison.md#reusing-parsed-xaml-during-validation).
+It saved allocations but did not improve compiler time on either project.
+
+We [measured configuration discovery and source generators](BindingComparison.md#configuration-discovery-and-source-generators)
+on 500 views and Equipment Checkout. Namespace discovery now overlaps
+configuration loading. File options are shared within one request. All
+generators stay enabled by default.
+
+We [compared warm builds with stock WPF](BindingComparison.md#wpf-temporary-and-final-compilation).
+Compact views can now avoid a temporary assembly when the only local
+namespace was implicit and unused. Expression bindings share generated
+converter code across views.
+
+Inline templates now resolve row types and parent commands separately from
+the rules for binding collections. Tests cover inferred rows inside both
+`PriorityBinding` and explicit `MultiBinding.Bindings`. Command guards stop
+after building observers, before constructing unused converter code.
+
+The [final comparison](BindingComparison.md#final-21-comparison) covers stock
+WPF, 2.0 and the candidate. Keep SDK generator assembly reuse experimental.
+The package retains per-request generator isolation and the shared compiler pin.
+
+## 2.0 — Compact views by default
 
 - [Upgrade an existing project](Upgrade2.md). Keep explicit syntax, preview
   potential conflicts and disable just the shorthand that clashes. Use the
@@ -23,7 +59,7 @@ and the [release procedure](NativeDevelopment.md#release-a-version) covers publi
 - [Compare the package with 1.9 and stock WPF](BindingComparison.md#build-costs-in-the-20-candidate) on 500 views. Keep measuring
   cold builds, single edits, unrelated C# edits and unchanged builds.
 
-## 1.9 — Edit data in compact views (included in the 2.0 candidate)
+## 1.9 — Edit data in compact views (included in 2.0)
 
 - [Edit a compact column](SimpleXaml.md#edit-compact-columns) with
   `IsReadOnly="False"`. A direct, writable `string` or `bool` uses a native

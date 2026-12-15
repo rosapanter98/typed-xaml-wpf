@@ -399,28 +399,6 @@ internal static class WpfExpressionBinding
             return true;
         }
 
-        var evaluate = new StringBuilder().AppendLine("{");
-        var rootBindings = new List<string>();
-        if (rewriter.HasModelProperty || guard)
-        {
-            var source = templateParent ? " { " + WpfExpressionPaths.TemplateParentSource + " }" : "";
-            AddRoot("new global::System.Windows.Data.Binding(\".\")" + source, modelName, "__context",
-                templateParent ? "TemplatedParent" : "DataContext");
-        }
-        foreach (var element in rewriter.Elements)
-            AddRoot("new global::System.Windows.Data.Binding { ElementName = " +
-                CodeGenUtilities.EscapeStringLiteral(element.Name) + " }",
-                element.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), element.Variable,
-                "ElementName '" + element.Name + "'");
-
-        var evaluated = WpfExpressionPaths.RewriteReads(resultSyntax, semanticModel, useSwitchFallback).ToString();
-        evaluate.AppendLine(authored.LineDirective);
-        if (convertResult)
-            evaluate.Append(targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
-                .Append(" __result = ").Append(evaluated).AppendLine("; return (object)__result;");
-        else
-            evaluate.Append("return (object)(").Append(evaluated).AppendLine(");");
-        evaluate.AppendLine("#line default").Append('}');
         var observerBindings = new List<string>();
         foreach (var path in observedPaths)
         {
@@ -438,13 +416,36 @@ internal static class WpfExpressionBinding
             commandGuard.Observers = observerBindings;
             return true;
         }
+        var helperPrefix = context.SharedDescriptors?.UseExpressionHelpers() ?? "";
+        var evaluate = new StringBuilder().AppendLine("{");
+        var rootBindings = new List<string>();
+        if (rewriter.HasModelProperty || guard)
+        {
+            var source = templateParent ? " { " + WpfExpressionPaths.TemplateParentSource + " }" : "";
+            AddRoot("new global::System.Windows.Data.Binding(\".\")" + source, modelName, "__context",
+                templateParent ? "TemplatedParent" : "DataContext");
+        }
+        foreach (var element in rewriter.Elements)
+            AddRoot("new global::System.Windows.Data.Binding { ElementName = " +
+                CodeGenUtilities.EscapeStringLiteral(element.Name) + " }",
+                element.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), element.Variable,
+                "ElementName '" + element.Name + "'");
+
+        var evaluated = WpfExpressionPaths.RewriteReads(resultSyntax, semanticModel, useSwitchFallback, helperPrefix).ToString();
+        evaluate.AppendLine(authored.LineDirective);
+        if (convertResult)
+            evaluate.Append(targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                .Append(" __result = ").Append(evaluated).AppendLine("; return (object)__result;");
+        else
+            evaluate.Append("return (object)(").Append(evaluated).AppendLine(");");
+        evaluate.AppendLine("#line default").Append('}');
         var observers = string.Join(", ", observerBindings);
         expression = "new global::System.Windows.Data.MultiBinding { Mode = global::System.Windows.Data.BindingMode.OneWay, " +
             (guard ? "FallbackValue = false, " :
                 options?.Fallback is { } fallback ? "FallbackValue = " + fallback.Expression + ", " : string.Empty) +
             (options?.TargetNullValue is { } targetNull ? "TargetNullValue = " + targetNull.Expression + ", " : string.Empty) +
             (options?.StringFormatExpression is { } format ? "StringFormat = " + format + ", " : string.Empty) +
-            "Converter = new __WXSG_ExpressionConverter(__values => " + evaluate + ", " + authored.TraceLiteral +
+            "Converter = new " + helperPrefix + "__WXSG_ExpressionConverter(__values => " + evaluate + ", " + authored.TraceLiteral +
             ", " + rootBindings.Count.ToString(CultureInfo.InvariantCulture) +
             (options?.HasNonEmptyStringFormat == true ? ", preserveResult: true" : "") +
             (options?.TargetNullValue is not null ? ", preserveNull: true" : "") + "), " +
@@ -467,7 +468,7 @@ internal static class WpfExpressionBinding
             var value = "__values[" + rootBindings.Count.ToString(CultureInfo.InvariantCulture) + "]";
             rootBindings.Add(binding);
             evaluate.Append("if (!(").Append(value).Append(" is ").Append(type).Append(' ').Append(variable)
-                .Append(")) return __WXSG_ExpressionConverter.InvalidSource(").Append(value)
+                .Append(")) return ").Append(helperPrefix).Append("__WXSG_ExpressionConverter.InvalidSource(").Append(value)
                 .Append(", ").Append(CodeGenUtilities.EscapeStringLiteral(sourceName))
                 .Append(", ").Append(CodeGenUtilities.EscapeStringLiteral(type))
                 .Append(", ").Append(authored.TraceLiteral).AppendLine(");");
@@ -641,11 +642,12 @@ internal static class WpfExpressionBinding
         if (options.VisibilityWhenFalse == "Collapsed" && WpfVisibilityBinding.HasConverter(context.Compilation))
             return binding + ", " + WpfVisibilityBinding.ConverterInitializer + VisibilityFallback(options) + " }";
 
+        var helperPrefix = context.SharedDescriptors?.UseExpressionHelpers() ?? "";
         var result = options.NegatesBoolean ? "!__flag" :
             "__flag ? global::System.Windows.Visibility.Visible : global::System.Windows.Visibility." + options.VisibilityWhenFalse;
         var fallback = options.NegatesBoolean && options.Fallback is null ? ", FallbackValue = false" : VisibilityFallback(options);
         return "new global::System.Windows.Data.MultiBinding { Mode = global::System.Windows.Data.BindingMode.OneWay" +
-            fallback + ", Converter = new __WXSG_ExpressionConverter(__values => __values[0] is bool __flag ? " +
+            fallback + ", Converter = new " + helperPrefix + "__WXSG_ExpressionConverter(__values => __values[0] is bool __flag ? " +
             "(object)(" + result + ") : global::System.Windows.DependencyProperty.UnsetValue, " + authored.TraceLiteral +
             ", 1), Bindings = { " + binding + " } } }";
     }

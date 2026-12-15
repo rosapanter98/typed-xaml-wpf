@@ -7,6 +7,10 @@ using ReactiveUI;
 using ReactiveUI.Builder;
 using ReactiveUI.Primitives.Concurrency;
 using ReactiveUI.SourceGenerators;
+using XamlSetting = System.Reflection.AssemblyMetadataAttribute;
+
+[assembly: XamlSetting("XamlSourceGen.Parser.GlobalXmlnsPrefixes.authored",
+    "http://schemas.microsoft.com/winfx/2006/xaml/presentation")]
 
 [assembly: System.Windows.Markup.XmlnsDefinition("urn:peer-smoke", "NativeReactiveUiPeerSmoke")]
 

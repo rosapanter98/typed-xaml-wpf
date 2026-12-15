@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Security.Cryptography;
 using System.Xml.Linq;
@@ -25,7 +24,7 @@ internal static class Program
     private const string HostErrorCode = "TX0306";
 
     private static int Main(string[] args) =>
-        args is ["--worker"] ? RunWorker() : Run(args, worker: false);
+        args is ["--worker"] ? RunWorker() : Run(args, worker: null);
 
     // The owning build node supplies one preparation at a time over inherited handles.
     // Each request gets its own manifest, cancellation registration and peer loader.
@@ -34,6 +33,7 @@ internal static class Program
         var utf8 = new UTF8Encoding(false, true);
         Console.InputEncoding = Console.OutputEncoding = utf8;
         var requests = Console.In;
+        var sourceCache = new NativeCSharpSourceParser.WorkerCache();
         Console.SetIn(TextReader.Null);
         var stdout = Console.Out;
         var stderr = Console.Error;
@@ -48,7 +48,7 @@ internal static class Program
                 var manifest = Decode(input);
                 if (!Path.IsPathFullyQualified(manifest)) return 1;
                 var status = Run([manifest, "--candidate", Decode(output), "--reuse-pages", "--cancel-event", Decode(signal)],
-                    worker: true);
+                    worker: sourceCache);
 
                 // Collectible peer contexts do not isolate process-wide changes.
                 // Restore the inherited state before acknowledging this request.
@@ -86,7 +86,7 @@ internal static class Program
         string Decode(string value) => utf8.GetString(Convert.FromBase64String(value));
     }
 
-    private static int Run(string[] args, bool worker)
+    private static int Run(string[] args, NativeCSharpSourceParser.WorkerCache? worker)
     {
         var manifestPath = "WXSG native compiler";
         NativePreparationTimings? timings = null;
@@ -266,7 +266,7 @@ internal static class Program
     {
         try
         {
-            if (!Prepare(manifest, manifestPath, cancellationToken, timings, publication.CandidateDirectory, useBatchedValidation, worker: false)) return false;
+            if (!Prepare(manifest, manifestPath, cancellationToken, timings, publication.CandidateDirectory, useBatchedValidation, worker: null)) return false;
             timings?.BeginPhase("commit-publication");
             publication.Publish(cancellationToken, publicationGate);
             return true;
@@ -282,36 +282,13 @@ internal static class Program
     private static ImmutableArray<XamlDocumentModel> ParseContext(XamlFileInput[] inputs,
         SimpleXamlDocumentParser parser, CancellationToken cancellationToken)
     {
-        // Only parse captured text in parallel. Replay results and failures in manifest order
-        // so augmentation and peer-generated namespace retries see the same documents.
-        var maxWorkers = NativeFileBatch.WorkerLimit(inputs.Length);
-        var results = maxWorkers > 1 && inputs.Length >= 3
-            ? new (XamlDocumentModel? Document, ExceptionDispatchInfo? Error)[inputs.Length]
-            : null;
-        if (results is not null)
-        {
-            Parallel.For(0, inputs.Length, new ParallelOptions
-            {
-                CancellationToken = cancellationToken,
-                MaxDegreeOfParallelism = maxWorkers
-            }, index =>
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                try { results[index].Document = parser.Parse(inputs[index]).Document; }
-                catch (Exception exception)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    results[index].Error = ExceptionDispatchInfo.Capture(exception);
-                }
-            });
-        }
-
+        var results = new NativePageBatch<XamlDocumentModel?>(inputs.Length,
+            index => parser.Parse(inputs[index]).Document, cancellationToken);
         var parsed = ImmutableArray.CreateBuilder<XamlDocumentModel>(inputs.Length);
         for (var index = 0; index < inputs.Length; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (results is not null) results[index].Error?.Throw();
-            var document = results is null ? parser.Parse(inputs[index]).Document : results[index].Document;
+            var document = results.GetResult(index);
             if (document is null) continue;
             parsed.Add(document);
         }
@@ -319,7 +296,7 @@ internal static class Program
     }
 
     private static bool Prepare(CompilationManifest manifest, string manifestPath, CancellationToken cancellationToken,
-        NativePreparationTimings? timings, string candidateOutputDirectory, bool useBatchedValidation, bool worker)
+        NativePreparationTimings? timings, string candidateOutputDirectory, bool useBatchedValidation, NativeCSharpSourceParser.WorkerCache? worker)
     {
         var failed = false;
         var stagingRoot = Path.GetFullPath(Path.Combine(manifest.IntermediateDirectory, "wxsg", "native-staging"))
@@ -345,7 +322,7 @@ internal static class Program
         // manifest snapshots and owns its source map. Keep configuration diagnostics first.
         using var inputCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var csharp = Environment.ProcessorCount > 1
-            ? Task.Run(() => ReadCSharpInputs(manifest, inputCancellation.Token), inputCancellation.Token)
+            ? Task.Run(() => ReadCSharpInputs(manifest, worker, inputCancellation.Token), inputCancellation.Token)
             : null;
         ProjectAnalyzerConfigOptionsProvider optionsProvider;
         ImmutableArray<AdditionalText> additionalFiles;
@@ -377,16 +354,33 @@ internal static class Program
         }
 
         var (trees, references) = csharp is null
-            ? ReadCSharpInputs(manifest, cancellationToken)
+            ? ReadCSharpInputs(manifest, worker, cancellationToken)
             : csharp.GetAwaiter().GetResult();
         timings?.BeginPhase("create-compilation");
         Compilation compilation = CSharpCompilation.Create(manifest.AssemblyName, trees, references, manifest.Arguments.CompilationOptions.WithSyntaxTreeOptionsProvider(optionsProvider.SyntaxTreeOptions));
         timings?.BeginPhase("read-pre-generation-options");
         var reportedConfigurationIssues = new HashSet<XamlSourceGenConfigurationIssue>();
         var profile = WpfFrameworkProfile.Instance;
-        var generatorOptions = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, optionsProvider, additionalFiles,
-            profile, out var configurationIssues, cancellationToken);
-        if (ReportConfigurationIssues(configurationIssues, reportedConfigurationIssues, manifestPath)) return false;
+        // Roslyn binds references lazily. Populate the profile's per-compilation prefix
+        // cache while configuration reads assembly metadata from the same snapshot.
+        var initialCompilation = compilation;
+        Task? prefixes = Environment.ProcessorCount > 1
+            ? Task.Run(() => WpfFrameworkProfile.GetAssemblyPrefixes(initialCompilation), cancellationToken)
+            : null;
+        GeneratorOptions generatorOptions;
+        ImmutableArray<XamlSourceGenConfigurationIssue> configurationIssues;
+        try
+        {
+            generatorOptions = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, optionsProvider, additionalFiles,
+                profile, out configurationIssues, cancellationToken);
+            if (ReportConfigurationIssues(configurationIssues, reportedConfigurationIssues, manifestPath)) return false;
+        }
+        finally
+        {
+            // Preserve configuration errors. BuildParserSettings observes any cached
+            // prefix failure at the same point as the serial path.
+            prefixes?.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
+        }
         timings?.BeginPhase("read-xaml-inputs");
         // The context and selected items can carry different metadata for the same file.
         // Parse each item in its own role against the same snapshot of the authored text.
@@ -431,15 +425,14 @@ internal static class Program
         // need generated model members.
         var peerCandidates = inputs.Length != 0 && skippedPeers?.Contains("*") != true
             ? manifest.Analyzers : ImmutableArray<ManifestItem>.Empty;
-        using var loader = new PeerAnalyzerAssemblyLoader(collectible: worker);
+        using var loader = new PeerAnalyzerAssemblyLoader(collectible: worker is not null);
         var generators = ImmutableArray.CreateBuilder<ISourceGenerator>();
 
         (XamlFrameworkParserSettings Settings, SimpleXamlDocumentParser Parser,
             ImmutableArray<XamlDocumentModel> Documents, Compilation Compilation) PrepareContext()
         {
             var settings = profile.BuildParserSettings(compilation, generatorOptions);
-            var reader = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
-                settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers(compilation, generatorOptions));
+            var reader = profile.CreateNativeParser(compilation, generatorOptions, settings);
             var parsed = ParseContext(contextInputs, reader, cancellationToken);
             return (settings, reader, parsed, profile.PrepareCompilation(compilation, parsed, cancellationToken));
         }
@@ -511,8 +504,7 @@ internal static class Program
             if (!SameNamespaces(parserSettings, finalSettings))
             {
                 parserSettings = finalSettings;
-                parser = new SimpleXamlDocumentParser(finalSettings.GlobalXmlnsPrefixes, finalSettings.AllowImplicitDefaultXmlns,
-                    finalSettings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers(compilation, generatorOptions));
+                parser = profile.CreateNativeParser(compilation, generatorOptions, finalSettings);
                 documents = ParseContext(contextInputs, parser, cancellationToken);
                 var updatedKeys = ReadSelectedKeys();
                 // A peer may supply the XML prefix that makes a dictionary readable.
@@ -548,7 +540,6 @@ internal static class Program
             break;
         }
         timings?.BeginPhase("prepare-and-validate-bindings");
-        var preparations = new List<(ManifestItem Page, WpfNativeBindingCompilation Result, bool NamespaceOnly)>();
         var referencedResources = ImmutableArray.CreateBuilder<WpfNativeReferencedResourceDictionary>();
         foreach (var page in manifest.ReferencedResourcePages)
         {
@@ -607,19 +598,20 @@ internal static class Program
             inputs = inputs.Where(input => !reused.ContainsKey(input.Page.Path)).ToArray();
         }
 
-        var maxWorkers = NativeFileBatch.WorkerLimit(inputs.Length);
-        var preparedPages = maxWorkers > 1 && inputs.Length >= 3
-            ? new (WpfNativeBindingCompilation? Result, bool NamespaceOnly, ExceptionDispatchInfo? Error)[inputs.Length]
-            : null;
-        if (preparedPages is not null)
+        (WpfNativeBindingCompilation Result, bool NamespaceOnly) PreparePage(int index)
         {
-            Parallel.For(0, inputs.Length, new ParallelOptions
-            {
-                CancellationToken = cancellationToken,
-                MaxDegreeOfParallelism = maxWorkers
-            }, index => preparedPages[index] = PreparePage(inputs[index]));
+            var input = inputs[index];
+            var namespaceOnly = ParseBoolean(input.Page.Get("NamespaceOnly"), "NamespaceOnly");
+            using var measurement = timings?.MeasureBindingStep("native-preparation");
+            var result = namespaceOnly
+                ? compiler.PrepareResourceDictionary(input.Input, compilation, generatorOptions, cancellationToken)
+                : compiler.Prepare(input.Input, compilation, generatorOptions, cancellationToken);
+            return (result, namespaceOnly);
         }
 
+        var preparedPages = new NativePageBatch<(WpfNativeBindingCompilation Result, bool NamespaceOnly)>(
+            inputs.Length, PreparePage, cancellationToken);
+        var preparations = new (WpfNativeBindingCompilation Result, bool NamespaceOnly)[inputs.Length];
         var repairReport = BindingRepairCollector.Create(optionsProvider);
         // A skipped generator can supply the missing member during the final C# build.
         // Keep the page snapshots for target agreement, but offer no edits on partial symbols.
@@ -631,9 +623,7 @@ internal static class Program
         {
             cancellationToken.ThrowIfCancellationRequested();
             var input = inputs[index];
-            var (prepared, namespaceOnly, preparationError) = preparedPages is null ? PreparePage(input) : preparedPages[index];
-            preparationError?.Throw();
-            var result = prepared!;
+            var (result, namespaceOnly) = preparedPages.GetResult(index);
             repairReport?.BeginPage(input.Input);
             SourceText? authoredText = null;
             foreach (var diagnostic in result.Diagnostics)
@@ -679,67 +669,27 @@ internal static class Program
                 }
             }
             failed |= !result.Success;
-            preparations.Add((input.Page, result, namespaceOnly));
+            preparations[index] = (result, namespaceOnly);
         }
         repairReport?.Write();
         if (failed) return false;
 
-        (WpfNativeBindingCompilation? Result, bool NamespaceOnly, ExceptionDispatchInfo? Error)
-            PreparePage((ManifestItem Page, XamlFileInput Input) input)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                var namespaceOnly = ParseBoolean(input.Page.Get("NamespaceOnly"), "NamespaceOnly");
-                using var measurement = timings?.MeasureBindingStep("native-preparation");
-                var result = namespaceOnly
-                    ? compiler.PrepareResourceDictionary(input.Input, compilation, generatorOptions, cancellationToken)
-                    : compiler.Prepare(input.Input, compilation, generatorOptions, cancellationToken);
-                return (result, namespaceOnly, null);
-            }
-            catch (Exception exception)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                return (null, false, ExceptionDispatchInfo.Capture(exception));
-            }
-        }
-
         timings?.BeginPhase("prove-event-mappings");
         var rootNamespace = optionsProvider.GlobalOptions.TryGetValue("build_property.RootNamespace", out var configuredRoot)
             ? configuredRoot : manifest.AssemblyName;
-        var eventProofs = new (string Proof, ExceptionDispatchInfo? Error)[preparations.Count];
-        void ProveEvents(int index)
+        string ProveEvents(int index)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var (_, result, namespaceOnly) = preparations[index];
-            if (namespaceOnly || !result.RequiresEventProof)
-            {
-                eventProofs[index] = (string.Empty, null);
-                return;
-            }
-
-            try
-            {
-                eventProofs[index] = (NativeCSharpEventProof.Create(compilation, result.PreparedClassName, rootNamespace,
-                    cancellationToken, result.EventReceivers), null);
-            }
-            catch (Exception exception)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                eventProofs[index] = (string.Empty, ExceptionDispatchInfo.Capture(exception));
-            }
+            var (result, namespaceOnly) = preparations[index];
+            return namespaceOnly || !result.RequiresEventProof
+                ? string.Empty
+                : NativeCSharpEventProof.Create(compilation, result.PreparedClassName,
+                    result.EventProofImports.Contains(rootNamespace) ? rootNamespace : string.Empty,
+                    cancellationToken, result.EventReceivers);
         }
 
-        // Each proof uses an independent fork of the same immutable compilation.
-        // Replay failures and write the candidate in manifest order on the caller.
-        if (maxWorkers > 1 && preparations.Count >= 3)
-            Parallel.For(0, preparations.Count, new ParallelOptions
-            {
-                CancellationToken = cancellationToken,
-                MaxDegreeOfParallelism = maxWorkers
-            }, ProveEvents);
-        else
-            for (var index = 0; index < preparations.Count; index++) ProveEvents(index);
+        // Finish every proof before publication. Replay failures alongside output path checks.
+        var eventProofs = new NativePageBatch<string>(preparations.Length, ProveEvents, cancellationToken,
+            bufferSequential: true);
 
         timings?.BeginPhase("publish-outputs");
         // Write only private candidate outputs after all pages passed. Peer-generated
@@ -762,7 +712,7 @@ internal static class Program
             }
 
             var index = preparedIndex++;
-            var (_, result, namespaceOnly) = preparations[index];
+            var (result, namespaceOnly) = preparations[index];
             var physicalTarget = page.Get("PhysicalTargetPath");
             if (physicalTarget.Length == 0) physicalTarget = page.Get("TargetPath");
             // WPF flattens out-of-project generated filenames. A distinct storage
@@ -772,13 +722,13 @@ internal static class Program
                 page.Get("TargetPath") + "|" + result.HintName))).Substring(0, 24);
             var preparedPath = Confined(outputRoot, Path.Combine("prepared", "view_" + storageId + ".xaml"));
             if (!files.TryAdd(preparedPath, result.PreparedXaml)) throw new InvalidDataException("Duplicate native page output: " + physicalTarget);
-            eventProofs[index].Error?.Throw();
+            var eventProof = eventProofs.GetResult(index);
             var entry = new XElement("Page", new XAttribute("OriginalPath", page.Path), new XAttribute("Path", preparedPath),
                 new XAttribute("TargetPath", page.Get("TargetPath")), new XAttribute("PhysicalTargetPath", physicalTarget),
                 new XAttribute("SourceItemGroup", page.Get("SourceItemGroup")),
                 new XAttribute("NamespaceOnly", namespaceOnly ? "true" : "false"),
                 new XAttribute("SourceMap", result.SourceMap),
-                new XAttribute("CSharpEventProof", eventProofs[index].Proof));
+                new XAttribute("CSharpEventProof", eventProof));
             output.Add(entry);
             if (bindingContext is not null)
             {
@@ -870,13 +820,16 @@ internal static class Program
     }
 
     private static (ImmutableArray<SyntaxTree> Trees, ImmutableArray<PortableExecutableReference> References)
-        ReadCSharpInputs(CompilationManifest manifest, CancellationToken cancellationToken)
+        ReadCSharpInputs(CompilationManifest manifest, NativeCSharpSourceParser.WorkerCache? worker, CancellationToken cancellationToken)
     {
         var sourceItems = new Dictionary<string, ManifestItem>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in manifest.Sources) sourceItems.TryAdd(item.Path, item);
-        var trees = NativeCSharpSourceParser.Parse(manifest.Sources.Select(item => item.Path),
-            path => ReadSource(sourceItems[path], manifest), manifest.Arguments.ParseOptions,
-            Math.Min(4, Environment.ProcessorCount), cancellationToken);
+        var paths = manifest.Sources.Select(item => item.Path);
+        var trees = worker is null
+            ? NativeCSharpSourceParser.Parse(paths, path => ReadSource(sourceItems[path], manifest),
+                manifest.Arguments.ParseOptions, cancellationToken)
+            : worker.Parse(paths, path => sourceItems[path].OpenInput(), path => sourceItems[path].SnapshotHash,
+                manifest.Arguments.Encoding, manifest.Arguments.ChecksumAlgorithm, manifest.Arguments.ParseOptions, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         var references = manifest.References.Select(item => MetadataReference.CreateFromFile(item.Path,
             MetadataReferenceProperties.Assembly.WithAliases(item.Get("Aliases").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToImmutableArray())

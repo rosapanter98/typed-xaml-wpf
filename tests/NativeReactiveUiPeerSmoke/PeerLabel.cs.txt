@@ -1,4 +1,6 @@
 [assembly: System.Windows.Markup.XmlnsPrefix("http://schemas.microsoft.com/winfx/2006/xaml/presentation", "peerwpf")]
+[assembly: System.Reflection.AssemblyMetadata("XamlSourceGen.Parser.GlobalXmlnsPrefixes.peerconfig",
+    "http://schemas.microsoft.com/winfx/2006/xaml/presentation")]
 
 namespace NativeReactiveUiPeerSmoke;
 

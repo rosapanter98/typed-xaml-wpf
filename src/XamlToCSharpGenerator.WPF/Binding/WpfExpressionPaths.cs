@@ -241,13 +241,14 @@ internal static class WpfExpressionPaths
             _ => false
         };
 
-    private static readonly SwitchExpressionArmSyntax SwitchFallback = SyntaxFactory.SwitchExpressionArm(
+    private static SwitchExpressionArmSyntax SwitchFallback(string prefix) => SyntaxFactory.SwitchExpressionArm(
         SyntaxFactory.VarPattern(SyntaxFactory.DiscardDesignation()),
         SyntaxFactory.ThrowExpression(SyntaxFactory.ObjectCreationExpression(
-            SyntaxFactory.IdentifierName(ExpressionBindingEmitter.UnmatchedSwitchExceptionName))
+            SyntaxFactory.ParseTypeName(prefix + ExpressionBindingEmitter.UnmatchedSwitchExceptionName))
             .WithArgumentList(SyntaxFactory.ArgumentList()))).NormalizeWhitespace();
 
-    public static ExpressionSyntax RewriteReads(ExpressionSyntax expression, SemanticModel model, bool useSwitchFallback) =>
+    public static ExpressionSyntax RewriteReads(ExpressionSyntax expression, SemanticModel model, bool useSwitchFallback,
+        string helperPrefix) =>
         expression.ReplaceNodes(expression.DescendantNodesAndSelf().Where(node => node switch
         {
             SwitchExpressionSyntax selection => useSwitchFallback &&
@@ -260,14 +261,14 @@ internal static class WpfExpressionPaths
             _ => false
         }), (_, rewritten) => rewritten switch
         {
-            SwitchExpressionSyntax selection => selection.WithArms(selection.Arms.Add(SwitchFallback)),
+            SwitchExpressionSyntax selection => selection.WithArms(selection.Arms.Add(SwitchFallback(helperPrefix))),
             // Keep argument syntax and order, including reordered named arguments.
             InvocationExpressionSyntax invocation => invocation.WithExpression(SyntaxFactory.ParseExpression(
-                "__WXSG_ExpressionConverter.FormatArray").WithTriviaFrom(invocation.Expression)),
+                helperPrefix + "__WXSG_ExpressionConverter.FormatArray").WithTriviaFrom(invocation.Expression)),
             ArgumentSyntax argument => argument.WithExpression(SyntaxFactory.ParseExpression(
-                "__WXSG_ExpressionConverter.RequireFormat(" + argument.Expression + ")").WithTriviaFrom(argument.Expression)),
+                helperPrefix + "__WXSG_ExpressionConverter.RequireFormat(" + argument.Expression + ")").WithTriviaFrom(argument.Expression)),
             MemberAccessExpressionSyntax member => SyntaxFactory.ParseExpression(
-                "__WXSG_RequireValue(" + member.Expression + ")").WithTriviaFrom(member),
+                helperPrefix + "__WXSG_RequireValue(" + member.Expression + ")").WithTriviaFrom(member),
             _ => rewritten
         });
 

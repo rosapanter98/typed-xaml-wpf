@@ -73,7 +73,7 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
             }
             var compact = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlAnalyzeCompact")
                 ? new CompactPreview(context.Compilation, context.CancellationToken) : null;
-            var parser = WpfBindingMigrationService.CreateParser(context.Compilation, options, compact);
+            var parser = WpfFrameworkProfile.Instance.CreateNativeParser(context.Compilation, options, observer: compact);
             var scanned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var counts = new Dictionary<WpfBindingMigrationKind, int>();
             var resources = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlAnalyzeResources")

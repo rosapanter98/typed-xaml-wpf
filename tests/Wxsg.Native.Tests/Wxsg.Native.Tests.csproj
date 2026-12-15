@@ -17,6 +17,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\..\src\XamlToCSharpGenerator.Native.WPF.Compiler\NativeCSharpSourceParser.cs" Link="NativeCSharpSourceParser.cs" />
+    <Compile Include="..\..\src\XamlToCSharpGenerator.Build.Tasks\NativeFileBatch.cs" Link="NativeFileBatch.cs" />
     <Compile Include="..\..\src\XamlToCSharpGenerator.Build.Tasks\NativeCompilerLaunch.cs" Link="NativeCompilerLaunch.cs" />
     <Compile Include="..\..\src\XamlToCSharpGenerator.Build.Tasks\NativeCompilerLaunch.Worker.cs" Link="NativeCompilerLaunch.Worker.cs" />
     <Compile Include="..\..\src\XamlToCSharpGenerator.Build.Tasks\NativeCSharpLineEdits.cs" Link="NativeCSharpLineEdits.cs" />

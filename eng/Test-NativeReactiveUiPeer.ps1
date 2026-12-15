@@ -228,7 +228,9 @@ try {
     } else {
         @('--verbosity', 'normal')
     }
-    $buildArguments = @('build', $project, '-c', 'Release', '--artifacts-path', $artifacts,
+    # The explicit MSBuild prefix list takes precedence over assembly metadata.
+    # Let the authored and peer-generated attributes supply the two TextBlock prefixes.
+    $buildArguments = @('build', $project, '-p:TypedXamlGlobalXmlnsPrefixes=', '-c', 'Release', '--artifacts-path', $artifacts,
         '--no-restore', '--disable-build-servers') + $buildOptions + $common
     Run-Step 'build' 'dotnet' $buildArguments
     if (Select-String -LiteralPath (Join-Path $OutputRoot 'build.log') -Pattern "TX0228: Resource key 'Accent'" -Quiet) {
@@ -327,9 +329,9 @@ try {
 
     Test-ResourceAuditAnalyzerReuse
 
-    # Move the prefix into ordinary C# so generation no longer changes the parser's
+    # Move both prefix declarations into ordinary C# so generation no longer changes the parser's
     # XML namespaces. Only the peer can resolve this compact view's short type.
-    $prefix, $declarations = [IO.File]::ReadAllText($peerInput) -split '\r?\n', 2
+    $prefix, $declarations = [IO.File]::ReadAllText($peerInput) -split '\r?\n(?=namespace )', 2
     [IO.File]::WriteAllText((Join-Path $source 'Prefix.cs'), $prefix)
     $generated = $declarations + "`npublic sealed class GeneratedModel { public string Caption => `"Ready`"; }"
     [IO.File]::WriteAllText($peerInput, $generated)

@@ -74,10 +74,7 @@ internal static class WpfNativeDesignTimeSupport
         // The companion analyzer reports unreadable inputs once, alongside its XAML diagnostics.
         var selected = GetInputs(files, provider, production.CancellationToken, (_, diagnostic) => production.ReportDiagnostic(diagnostic),
             reportReadFailures: false).ToImmutableArray();
-        var profile = WpfFrameworkProfile.Instance;
-        var settings = profile.BuildParserSettings(compilation, options);
-        var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
-            settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers(compilation, options));
+        var parser = WpfFrameworkProfile.Instance.CreateNativeParser(compilation, options);
         var documents = ImmutableArray.CreateBuilder<XamlDocumentModel>();
         var failedDocuments = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var input in selected)

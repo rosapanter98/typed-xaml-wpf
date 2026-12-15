@@ -1,7 +1,9 @@
 using System;
 using System.Linq;
 using System.Xml.Linq;
+using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.WPF.Binding;
+using XamlToCSharpGenerator.WPF.Native;
 using Xunit;
 
 namespace Wxsg.Native.Tests;
@@ -563,6 +565,44 @@ public class NativeBindingPreparationTests
         Assert.Equal(NativeTestSchema.Presentation, root.GetDefaultNamespace().NamespaceName);
         Assert.Equal(Xaml, root.GetNamespaceOfPrefix("x"));
         Assert.Equal("clr-namespace:NativePrepareFixture", (string?)root.Attribute(XNamespace.Xmlns + "local"));
+    }
+
+    [Theory]
+    [InlineData("<TextBlock Text=\"{Binding Name}\" />", false)]
+    [InlineData("<TextBlock Tag=\"{x:Type local:Model}\" />", true)]
+    [InlineData("<TextBlock Tag=\"{x:Type loc&#97;l:Model}\" />", true)]
+    [InlineData("<local:View />", true)]
+    [InlineData("<x:Code><![CDATA[public Model Item { get; set; }]]></x:Code>", true)]
+    public void OmittedHeaders_EmitLocalOnlyWhenNeededByWpf(string body, bool needed)
+    {
+        var fixture = NativeTestSchema.Prepare(body, omittedHeaders: true);
+        fixture.AssertSuccess(0);
+        var root = XDocument.Parse(fixture.Result.PreparedXaml).Root!;
+        Assert.Equal(needed, root.GetNamespaceOfPrefix("local") is not null);
+    }
+
+    [Theory]
+    [InlineData("Button", false)]
+    [InlineData("local:View", true)]
+    public void Dictionary_ResolvesImplicitLocalPrefixInStyleTarget(string target, bool needed)
+    {
+        var fixture = NativeTestSchema.Prepare("<Border />");
+        var input = new XamlFileInput("Theme.xaml", "Theme.xaml", "Page",
+            "<ResourceDictionary><Style TargetType=\"{x:Type " + target + "}\" /></ResourceDictionary>");
+        var result = new WpfNativeBindingCompiler().PrepareResourceDictionary(input, fixture.Compilation, fixture.Options,
+            TestContext.Current.CancellationToken);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        var root = XDocument.Parse(result.PreparedXaml).Root!;
+        Assert.Equal(needed, root.GetNamespaceOfPrefix("local") is not null);
+    }
+
+    [Fact]
+    public void AuthoredLocalPrefix_SurvivesEvenWhenUnused()
+    {
+        var fixture = NativeTestSchema.Prepare("<TextBlock />");
+        fixture.AssertSuccess(0);
+        var root = XDocument.Parse(fixture.Result.PreparedXaml).Root!;
+        Assert.Equal("clr-namespace:NativePrepareFixture", root.GetNamespaceOfPrefix("local")?.NamespaceName);
     }
 
     [Fact]

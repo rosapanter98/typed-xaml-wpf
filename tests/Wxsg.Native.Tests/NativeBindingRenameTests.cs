@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -134,6 +135,21 @@ public sealed class NativeBindingRenameTests
         var compilation = fixture.Compilation.ReplaceSyntaxTree(tree, renamedTree);
         var result = new WpfNativeBindingCompiler().Prepare(input with { Text = repaired }, compilation, fixture.Options, token);
         (fixture with { Compilation = compilation, Result = result }).AssertSuccess(3);
+    }
+
+    [Fact]
+    public void Cancelling_on_the_last_reference_cancels_the_editor_query()
+    {
+        var fixture = NativeTestSchema.Prepare("""<TextBlock Text="{wx:Bind Name}" />""");
+        fixture.AssertSuccess(1);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var query = new WpfNativePathQuery { RecordPathProperty = (_, _, _, _) => cancellation.Cancel() };
+
+        var error = Assert.ThrowsAny<OperationCanceledException>(() =>
+            WpfNativeBindingCompiler.CollectPathMembers(fixture.Input, fixture.Compilation, fixture.Options,
+                namespaceOnly: false, query, cancellation.Token));
+
+        Assert.Equal(cancellation.Token, error.CancellationToken);
     }
 
     [Fact]

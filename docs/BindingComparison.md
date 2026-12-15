@@ -48,6 +48,277 @@ Typed XAML also checks resource keys and value types, infers supported template 
 
 ## Performance measurements
 
+### Compiler and editor in 2.1 development
+
+This pass centralizes WPF parser setup, recursion state and page scheduling.
+Editor path queries stop after the binding walk. The build and Designer
+still prepare a complete view.
+
+The [build benchmark](../eng/Measure-WpfBuild.ps1) ran three repetitions per
+package on 500 views with two bindings each. Both builds used the same package
+version in isolated feeds, Windows x64, .NET SDK 10.0.405, Release and
+`net10.0-windows`. The table shows median milliseconds with build servers
+disabled and restore excluded.
+
+| Build | 2.0 tag | 2.1 development | Stock WPF in each batch |
+| --- | ---: | ---: | ---: |
+| Clean | 10,440 | 9,468 | 6,261 / 4,643 |
+| One XAML edit | 8,335 | 7,094 | 4,687 / 4,418 |
+| Unchanged | 940 | 827 | 638 / 615 |
+| Unrelated C# edit | 8,366 | 7,479 | 4,774 / 4,608 |
+
+The batches ran separately. Stock WPF varied too, so the wall times alone
+cannot establish a speedup. To isolate the compiler, both packages processed
+the same input manifest five times each in alternating order. The median
+preparation time changed from 1,710 to 1,719 ms, including 668 to 686 ms
+for binding preparation and validation. All 1,001 generated files matched byte for byte.
+The output manifests matched after normalizing the destination directories.
+
+The [headless editor probe](NativeDevelopment.md#verify-diagnostics-in-the-live-visual-studio-editor) ran twice per version in
+reverse order on the second pair. The median scan of 200 references took 78.9 ms
+on 2.0 and 73.5 ms on the development build (40 timed scans per version).
+The scan reused the Roslyn project snapshot. Median time to the first completion
+list went from 2.04 to 1.96 ms across ten sessions per version. Both tests
+exclude Visual Studio UI work.
+
+#### Final 2.1 comparison
+
+We built the 2.0 tag and the local candidate in isolated feeds with the
+same package version. Each project had one warm-up rebuild, then four
+single-view edits, each followed by an unchanged build. We reversed project
+order on alternate rounds, kept the Roslyn server warm and used separate
+Release builds without restore or MSBuild node reuse.
+
+| Full build, median ms | Stock WPF | 2.0 | 2.1 candidate |
+| --- | ---: | ---: | ---: |
+| 500 views, one edit | 2,542 | 4,787 | 4,286 |
+| 500 views, unchanged | 717 | 889 | 848 |
+| Checkout, one edit | — | 3,882 | 3,747 |
+| Checkout, unchanged | — | 694 | 648 |
+
+The 500-view fixture used SDK 10.0.405 and two bindings per view. All
+three versions referenced a local control and needed WPF's temporary
+assembly. Both SDK 11.0.101 Checkout builds included the same verification
+views. Checkout uses both stock and typed views, so there is no separate
+stock-only app. Each edit changed the assembly and reached the prepared
+XAML in both packages. Unchanged builds preserved the assembly hash.
+
+The candidate finished first in three of four edit rounds on each project.
+The ranges overlap. Treat the differences as local observations, especially
+the 135 ms difference on Checkout.
+
+In eight alternating pairs on the same 500-view input, the warm compiler
+worker took 340 ms on 2.0 and 322 ms on the candidate. Median private
+memory sampled after each request rose from 94.6 to 99.5 MiB. Each worker
+reused 499 views. Generated file hashes matched and output manifests
+matched after normalizing staging directories.
+
+##### SDK generator experiment
+
+A separate worker prototype checked five SDK generator binaries
+and their interop dependency byte for byte. It retained one pack at a
+time. Six requests alternated JSON source models and switched generator
+packs from 10.0.16 to 10.0.15 and back. A project generator with the
+same filename as the JSON generator checked for leaked static state.
+Outputs matched the isolated worker on all six requests.
+
+| Eight warm pairs | Candidate | Prototype | Median private memory |
+| --- | ---: | ---: | ---: |
+| 500 views | 336 ms | 108 ms | 101 → 104 MiB |
+| Checkout | 458 ms | 292 ms | 120 → 141 MiB |
+
+We also measured four single-node MSBuild sessions with explicit compiler
+reuse and warm Roslyn. We ran the candidate first and last, with two
+prototype sessions in between. Each session alternated two XAML edits,
+discarding the initial pair. Across eight measured builds per worker,
+median Native preparation fell from 693 to 377 ms. Median full build time
+fell from 3,585 to 3,399 ms on 500 views. The assembly SHA-256 matched
+across workers for each version of the view. The full build ranges overlap.
+
+These experimental results apply only to repeated requests in one process.
+Automatic reuse excludes projects running peer generators. The package
+keeps fresh generator assemblies per request. SDK updates, dependency
+resolution and retained memory need further evaluation before offering a
+switch.
+
+#### Editing a view in a large C# project
+
+The next pass changed how Native reads C# inputs. On multicore machines
+with at least 128 distinct source files, each worker reads a file, checks its
+content hash and parses it. Native hands Roslyn the trees in project order and
+reports the earliest failure in that order.
+
+We compared the first 2.1 pass with this change using 500 views and 2,500
+extra model files (3,004 compiler inputs in C#). Use
+[`-ViewCounts 500 -ExtraSourceFiles 2500`](NativeDevelopment.md#benchmark-wpf-builds)
+to reproduce the project size. The SDK and build settings match the table above.
+
+| Median, ms | First pass | Parallel C# inputs |
+| --- | ---: | ---: |
+| Read configuration and C# inputs | 271 | 144 |
+| Compiler preparation including that step | 1,818 | 1,669 |
+| Full WPF edit build | 9,351 | 9,254 |
+
+The first two rows come from six fresh compiler launches per package,
+alternating which ran first. All twelve processed the same single-view
+edit, reused 499 pages and produced byte-identical generated files. The
+output manifests matched after normalizing staging paths.
+
+The last row covers four pairs of separate `dotnet build` calls, alternating
+the order and checking the edited tag in prepared XAML after each build.
+The new build finished first in three pairs. Both versions were slower in
+the first pair. The 97 ms median difference is small relative to that variation.
+WPF called the C# compiler twice per edit, taking about 5.6 seconds combined
+at the median. These figures apply to fresh processes with build servers
+disabled. They do not predict the time inside a running IDE.
+
+#### Warm worker experiments
+
+We replayed one changed XAML page in two already running Native compiler
+processes. Each row shows medians in milliseconds over 12 pairs after a
+warm-up pair, alternating which worker ran first. These timings exclude
+MSBuild, WPF markup compilation and the final C# build.
+
+| Project | Original | Reuse verified C# trees | Pairs faster with reuse |
+| --- | ---: | ---: | ---: |
+| 500 views | 322 | 318 | 8/12 |
+| 500 views and 2,500 extra C# files | 422 | 398 | 10/12 |
+| EquipmentCheckout, 54 views | 474 | 455 | 10/12 |
+
+Generated files matched byte for byte. Manifests matched after normalizing
+staging paths. Both workers reused all but the edited view. The tree cache
+cost about 6–8 MiB of additional median private memory in these runs.
+
+A separate fixed-input prototype retained five .NET reference-pack generator
+assemblies as well as the trees. Worker time fell from 319 to 94 ms on 500
+views and from 478 to 276 ms on Checkout. This experiment did not cover
+replacing SDK files or switching SDKs. It is not a package setting.
+
+Two counterexamples constrain further work. A generator with a static counter
+detected a second invocation when we shared all generator assemblies. Another
+generator read XAML as an additional file. A one-character margin edit changed
+a generated property used by a different view, even with the same file size
+and timestamp. That view must still report the binding error.
+
+#### Preparing a single-view edit
+
+A warm Roslyn C# server still leaves Native with a separate compiler
+launch on this workload. On a 500-view project the generator driver and
+configuration discovery accounted for most of that compiler time. We kept
+all peer generators enabled and retained the portable compiler.
+
+Native now encodes each publication record into one UTF-8 buffer. It hashes
+the payload in place and appends the existing ASCII checksum trailer.
+Two runs of 14 paired publications each reused 500 expression views and
+compared every output byte, including non-ASCII text. Median managed
+allocation during publication fell from about 23.3 MB to 19.4 MB per publication.
+This measures the publication step alone. Its elapsed time varied between runs.
+
+| Median after one edit, ms | Native before | Native after | Full build before | Full build after |
+| --- | ---: | ---: | ---: | ---: |
+| 500 ordinary bindings | 1,037 | 1,050 | 2,128 | 2,135 |
+| 500 expressions | 1,239 | 1,251 | 4,202 | 4,288 |
+| Equipment Checkout | 1,445 | 1,428 | 3,745 | 3,749 |
+
+We ran ten pairs for each 500-view workload and four for Checkout, varying
+which package ran first. The settings match the [C# pass comparison](#wpf-temporary-and-final-compilation).
+Native time is included in full build time. The updated package finished
+first in six of ten ordinary builds and five of ten expression builds.
+All three full-build medians were slightly slower. The repeatable gain
+was lower allocation during publication.
+
+#### WPF temporary and final compilation
+
+A same-assembly CLR namespace can make WPF compile a temporary assembly
+before compiling the application. Removing the unused implicit `local`
+declaration let a project of plain views skip that first C# pass. Projects
+using local types or generated binding factories still need both passes.
+
+| Median full build after one edit, ms | Before | After | C# passes |
+| --- | ---: | ---: | --- |
+| 500 plain views, stock WPF reference | 941 | — | 1 |
+| 500 compact views, ordinary `{Binding Name}` | 3,247 | 2,114 | 2 → 1 |
+| 500 views with `{tx:Expression Count + 1}` | 4,514 | 4,120 | 2 |
+| Equipment Checkout with verification views | 3,484 | 3,542 | 2 |
+
+Each row uses four timed Release builds per package after warm-up, with
+the order reversed for two pairs. Stock WPF was measured once per round
+with explicit headers. The 500-view projects used .NET 10 and Checkout
+used .NET 11. Each build changed one view's `Tag`, skipped restore,
+disabled MSBuild node reuse and kept Roslyn's shared compiler warm.
+Binary logs supplied the C# task counts. The driver checked the edited
+tag in Typed XAML's published output after each build.
+
+On the expression fixture, sharing the converter implementation reduced
+generated C# from 3,920,164 to 1,213,466 characters. The two C# tasks
+fell from 647 and 624 ms to 443 and 425 ms at the median. Checkout
+went from 16 converter implementations to one, reducing generated C#
+from 699,713 to 617,994 characters. Its median build took 58 ms longer
+and the ranges overlapped, so we saw no clear build speedup there.
+
+These are local command-line timings. The 500-view fixtures deliberately
+repeat the same markup and amplify its effect.
+
+#### Configuration discovery and source generators
+
+We overlapped XAML namespace discovery with reading assembly settings and
+cached per-file analyzer options for the lifetime of one compilation request.
+Both packages ran the same generators. The pre-generation phase includes
+Roslyn loading references and binding assembly attributes. Some of the
+namespace work moved into this phase.
+
+| Median, ms | 500 views before | After | Checkout before | After |
+| --- | ---: | ---: | ---: | ---: |
+| Pre-generation options | 285 | 235 | 325 | 292 |
+| Roslyn generator driver | 369 | 373 | 470 | 487 |
+| Total Native preparation | 1,956 | 1,877 | 1,977 | 1,914 |
+| Full build after one XAML edit | 7,285 | 7,397 | 6,081 | 6,068 |
+
+The first three rows use seven fresh compiler processes per package and
+project, alternating order on the same inputs. The phases are part of the
+total. All 1,001 generated files for the .NET 10 fixture and 107 for the
+.NET 11 Checkout app matched byte for byte. Manifests matched after
+normalizing staging paths. Generator execution showed no speedup.
+
+The last row times four `dotnet build` calls per package after a warm-up
+edit, excluding restore and disabling build servers. Each build changed a
+view's tag and checked it in the published XAML. The 500-view
+median was slightly slower and Checkout was nearly unchanged. The ranges
+overlapped, so these samples do not establish an end-to-end improvement.
+
+In a separate experiment, we excluded the three SDK interop generators
+from Native preparation on these fixtures. Median generator driver time
+over three runs per case fell from 345 to 93 ms for 500 views and from
+483 to 376 ms for Checkout. Those figures cover the generator driver
+alone. A project can [skip specific generators](NativeDevelopment.md#skip-peer-generators-in-native-preparation)
+after verifying the generated types and diagnostics it needs. The package
+continues to run them by default.
+
+#### Reusing parsed XAML during validation
+
+We tried sharing a parsed document across binding validation passes for
+one page. The prototype discarded the document on the first XML change.
+A simple binding went from two parses to one and an expression from three
+to one. A `tx:If` rewrite still needed two fresh parses.
+
+In a warmed .NET 10 probe with 20 bindings, 20 visibility checks and 20
+expressions on one page, a single parse took 0.19 ms compared with 83 ms
+for the whole preparation. Reuse cut allocations on the calling thread
+from 7.06 to 6.83 MB per preparation. All seven probe cases produced the
+same results, including the invalid binding.
+
+| Median Native preparation, ms | Existing compiler | With reuse |
+| --- | ---: | ---: |
+| 500 views | 1,796 | 1,823 |
+| Equipment Checkout | 1,875 | 1,895 |
+
+We alternated 11 fresh compiler processes per version per project using
+the same inputs without instrumentation or page reuse. These timings
+exclude the rest of the WPF build. All 1,001 generated files for the
+fixture and 107 for Checkout matched byte for byte. Manifests matched
+after normalizing staging paths. The timing ranges overlapped and neither
+median improved, so we dropped the cache.
+
 ### Build costs in the 2.0 candidate
 
 #### Rebuilding after an identical save

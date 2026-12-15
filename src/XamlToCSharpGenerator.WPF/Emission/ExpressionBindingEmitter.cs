@@ -4,11 +4,12 @@ internal static class ExpressionBindingEmitter
 {
     internal const string UnmatchedSwitchExceptionName = "__WXSG_UnmatchedSwitchException";
 
-    public static void EmitHelpers(System.Text.StringBuilder builder, string indent)
+    public static void EmitHelpers(System.Text.StringBuilder builder, string indent, bool shared = false)
     {
+        var visibility = shared ? "internal " : "private ";
         foreach (var line in new[]
         {
-            "private sealed class __WXSG_ExpressionConverter : global::System.Windows.Data.IMultiValueConverter",
+            visibility + "sealed class __WXSG_ExpressionConverter : global::System.Windows.Data.IMultiValueConverter",
             "{",
             "    private readonly global::System.Func<object[], object> evaluate;",
             "    private readonly string location;",
@@ -67,9 +68,9 @@ internal static class ExpressionBindingEmitter
             "    public object[] ConvertBack(object value, global::System.Type[] targetTypes, object parameter, global::System.Globalization.CultureInfo culture)",
             "        => throw new global::System.NotSupportedException(\"Reactive expressions are one-way.\");",
             "}",
-            "private sealed class " + UnmatchedSwitchExceptionName + " : global::System.Exception { }",
+            visibility + "sealed class " + UnmatchedSwitchExceptionName + " : global::System.Exception { }",
             "private sealed class __WXSG_UnavailableValueException : global::System.Exception { }",
-            "private static T __WXSG_RequireValue<T>(T? value) where T : struct",
+            visibility + "static T __WXSG_RequireValue<T>(T? value) where T : struct",
             "    => value.HasValue ? value.GetValueOrDefault() : throw new __WXSG_UnavailableValueException();",
         }) builder.AppendLine(indent + line);
     }

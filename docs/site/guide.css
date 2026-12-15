@@ -10,21 +10,50 @@
 
 .sidebar {
   position: sticky;
-  inset-block-start: 5rem;
+  inset-block-start: 4.75rem;
+  max-block-size: calc(100vh - 5.75rem);
+  overflow-y: auto;
   padding-inline-end: 1rem;
   border-inline-end: 1px solid var(--line);
 }
 
-.sidebar-group + .sidebar-group { margin-block-start: 1.35rem; }
+.sidebar-group + .sidebar-group { margin-block-start: 1.15rem; }
+details.sidebar-group { margin-block-start: 1.15rem; }
 
-.sidebar-group h2 {
-  margin: 0 0 .45rem;
+.sidebar-group h2,
+details.sidebar-group > summary {
+  margin: 0 0 .4rem;
   padding-inline-start: .6rem;
   font-size: .74rem;
   font-weight: 700;
   letter-spacing: .06em;
   text-transform: uppercase;
   color: var(--muted);
+}
+
+details.sidebar-group > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-block-size: 1.75rem;
+  margin-block-end: 0;
+  padding-inline-end: .4rem;
+  border-radius: .3rem;
+  list-style: none;
+  cursor: pointer;
+}
+details.sidebar-group > summary::-webkit-details-marker { display: none; }
+details.sidebar-group > summary::after {
+  content: "▸";
+  font-size: .85rem;
+  color: var(--muted);
+  transition: transform .15s ease;
+}
+details.sidebar-group[open] > summary { margin-block-end: .35rem; }
+details.sidebar-group[open] > summary::after { transform: rotate(90deg); }
+details.sidebar-group > summary:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
 }
 
 .sidebar-group ul { margin: 0; padding: 0; list-style: none; }
@@ -144,6 +173,8 @@
 
   .sidebar {
     position: static;
+    max-block-size: none;
+    overflow-y: visible;
     padding-inline-end: 0;
     padding-block-end: 1rem;
     border-inline-end: 0;

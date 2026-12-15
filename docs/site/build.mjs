@@ -14,7 +14,7 @@ const output = resolve(outputArgument)
 const repository = 'https://github.com/rosapanter98/typed-xaml-wpf'
 const blob = repository + '/blob/main/'
 const site = 'https://rosapanter98.github.io/typed-xaml-wpf/'
-const gallery = ['index.html', 'gallery.css', 'gallery.js', 'compile-error.png', 'social-preview.png', 'favicon.png', 'guide.css']
+const gallery = ['gallery.css', 'gallery.js', 'compile-error.png', 'social-preview.png', 'favicon.png', 'guide.css']
 const tutorials = [
   { source: 'docs/Upgrade2.md', file: 'upgrade-2.html', label: 'Upgrade to 2.0',
     description: 'Preview compact XAML conflicts, keep 1.x defaults or opt out of individual shortcuts in a WPF project.' },
@@ -130,17 +130,39 @@ markdown.renderer.rules.th_open = (tokens, index, options, page, renderer) => {
 }
 
 const sidebarGroups = [
-  { heading: 'Getting Started', files: ['getting-started.html', 'checkout.html', 'syntax.html', 'migration.html'] },
-  { heading: 'Guides', files: tutorials.map(item => item.file) },
-  { heading: 'Reference', files: ['xaml.html', 'compatibility.html', 'diagnostics.html', 'comparison.html', 'setup.html', 'sourcegen.html'] },
+  { heading: 'Overview', files: ['index.html', 'getting-started.html', 'checkout.html', 'migration.html'] },
+  { heading: 'Reference', files: ['syntax.html', 'xaml.html', 'diagnostics.html', 'compatibility.html', 'comparison.html'] },
+  { heading: '2.0 & Components', collapsible: true, files: ['upgrade-2.html', 'compact-settings.html', 'components.html', 'control-flow.html'] },
+  {
+    heading: 'Guides',
+    collapsible: true,
+    files: [
+      'strongly-typed-bindings-wpf.html',
+      'x-datatype-wpf.html',
+      'wpf-compiled-bindings.html',
+      'wpf-inline-converters.html',
+      'simplify-wpf-xaml.html',
+      'avalonia-style-wpf.html',
+    ],
+  },
+  { heading: 'More', collapsible: true, files: ['setup.html', 'sourcegen.html'] },
 ]
-const pageLabels = new Map([...guides, ...tutorials].map(item => [item.file, item.label]))
+const pageLabels = new Map([['index.html', 'Home'], ...guides.map(item => [item.file, item.label]), ...tutorials.map(item => [item.file, item.label])])
 
-function document(page) {
-  const sidebar = sidebarGroups.map(group => {
+function renderSidebar(currentFile) {
+  return sidebarGroups.map(group => {
     const items = group.files.map(file =>
-      `<li><a href="${file}"${file === page.file ? ' aria-current="page"' : ''}>${escape(pageLabels.get(file))}</a></li>`
+      `<li><a href="${file}"${file === currentFile ? ' aria-current="page"' : ''}>${escape(pageLabels.get(file))}</a></li>`
     ).join('\n          ')
+    if (group.collapsible) {
+      const open = group.files.includes(currentFile) ? ' open' : ''
+      return `<details class="sidebar-group"${open}>
+        <summary>${escape(group.heading)}</summary>
+        <ul>
+          ${items}
+        </ul>
+      </details>`
+    }
     return `<section class="sidebar-group">
         <h2>${escape(group.heading)}</h2>
         <ul>
@@ -148,6 +170,10 @@ function document(page) {
         </ul>
       </section>`
   }).join('\n      ')
+}
+
+function document(page) {
+  const sidebar = renderSidebar(page.file)
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -176,9 +202,6 @@ function document(page) {
       <nav class="top-nav" aria-label="Project">
         <a class="brand" href="index.html"><img src="favicon.png" width="24" height="24" alt="">TypedXaml.Wpf</a>
         <div class="top-links">
-          <a href="index.html">Examples</a>
-          <a href="getting-started.html"${page.file !== 'syntax.html' ? ' aria-current="page"' : ''}>Docs</a>
-          <a href="syntax.html"${page.file === 'syntax.html' ? ' aria-current="page"' : ''}>Syntax</a>
           <a href="https://www.nuget.org/packages/TypedXaml.Wpf">NuGet</a>
           <a href="${repository}">GitHub</a>
           <button type="button" class="theme-toggle" id="theme-toggle" hidden>Dark</button>
@@ -199,8 +222,7 @@ ${markdown.renderer.render(page.tokens, markdown.options, page)}      </article>
     <div class="wrap footer-inner">
       <span>TypedXaml.Wpf · MIT License</span>
       <div class="footer-links">
-        <a href="index.html">Examples</a>
-        <a href="getting-started.html">Docs</a>
+        <a href="llms.txt">llms.txt</a>
         <a href="https://www.nuget.org/packages/TypedXaml.Wpf">NuGet</a>
         <a href="${repository}">GitHub</a>
       </div>
@@ -230,8 +252,12 @@ function inspectHtml(html, name) {
 
 const pages = new Map(rendered.map(page => [page.file, document(page)]))
 const galleryRoot = join(source, 'docs/site')
+const indexTemplate = readFileSync(join(galleryRoot, 'index.html'), 'utf8')
+if (!indexTemplate.includes('<!-- SIDEBAR -->')) {
+  throw new Error('Missing <!-- SIDEBAR --> placeholder in docs/site/index.html')
+}
+pages.set('index.html', indexTemplate.replace('<!-- SIDEBAR -->', renderSidebar('index.html')))
 const html = new Map(pages)
-html.set('index.html', readFileSync(join(galleryRoot, 'index.html'), 'utf8'))
 const inspected = new Map([...html].map(([name, body]) => [name, inspectHtml(body, name)]))
 const assets = new Set([...gallery, ...pages.keys(), 'llms.txt', 'robots.txt', 'sitemap.xml'])
 const sitePath = new URL(site).pathname

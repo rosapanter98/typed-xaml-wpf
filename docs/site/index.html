@@ -30,6 +30,7 @@
   </script>
   <script>try{var t=localStorage.getItem('tx-theme');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t;}catch{}</script>
   <link rel="stylesheet" href="gallery.css">
+  <link rel="stylesheet" href="guide.css">
   <script src="gallery.js" defer></script>
 </head>
 <body id="top">
@@ -37,11 +38,8 @@
   <header class="site-header">
     <div class="wrap">
       <nav class="top-nav" aria-label="Project">
-        <a class="brand" href="#top"><img src="favicon.png" width="24" height="24" alt="">TypedXaml.Wpf</a>
+        <a class="brand" href="index.html"><img src="favicon.png" width="24" height="24" alt="">TypedXaml.Wpf</a>
         <div class="top-links">
-          <a href="#top" aria-current="page">Examples</a>
-          <a href="getting-started.html">Docs</a>
-          <a href="syntax.html">Syntax</a>
           <a href="https://www.nuget.org/packages/TypedXaml.Wpf">NuGet</a>
           <a href="https://github.com/rosapanter98/typed-xaml-wpf">GitHub</a>
           <button type="button" class="theme-toggle" id="theme-toggle" hidden>Dark</button>
@@ -49,28 +47,20 @@
       </nav>
     </div>
   </header>
-  <section class="hero">
-    <div class="wrap">
-      <div class="intro">
+
+  <div class="wrap guide-shell">
+    <aside class="sidebar" aria-label="Documentation">
+      <!-- SIDEBAR -->
+    </aside>
+    <main class="guide-main" id="examples" tabindex="-1">
+      <section class="home-hero">
         <h1>Typed XAML for WPF</h1>
         <p>Catch binding errors at build time and write less XAML. Compare stock WPF with compiled bindings, inline expressions and simpler layouts.</p>
         <div class="hero-actions">
           <code class="install-cmd">dotnet add package TypedXaml.Wpf</code>
           <a class="hero-cta" href="getting-started.html">Get started</a>
         </div>
-      </div>
-      <nav class="section-nav" aria-label="Examples">
-        <a href="#grid">Grid</a>
-        <a href="#expressions">Expressions</a>
-        <a href="#rows">DataGrid rows</a>
-        <a href="#resources">Resources</a>
-        <a href="#visibility">Visibility</a>
-        <a href="#compile-error">Compiler error</a>
-      </nav>
-    </div>
-  </section>
-
-  <main class="wrap" id="examples" tabindex="-1">
+      </section>
     <section class="example" id="grid">
       <h2>Set up a Grid</h2>
       <p>Declare rows and columns in the opening tag. Give each child its row, column, and optional spans in one attribute.</p>
@@ -340,26 +330,16 @@ public sealed partial class CheckoutRow : ObservableObject
       </figure>
       <p class="capture-link"><a href="compile-error.png">View build error capture</a></p>
     </section>
-    <section class="example" id="guides">
-      <h2>WPF how-to guides</h2>
-      <ul class="tutorials">
-        <li><a href="strongly-typed-bindings-wpf.html">Strongly typed bindings in WPF</a></li>
-        <li><a href="x-datatype-wpf.html">Using x:DataType in WPF</a></li>
-        <li><a href="wpf-compiled-bindings.html">Compiled vs. ordinary bindings</a></li>
-        <li><a href="wpf-inline-converters.html">Inline expressions and converters</a></li>
-        <li><a href="simplify-wpf-xaml.html">Simpler WPF layouts</a></li>
-        <li><a href="avalonia-style-wpf.html">Avalonia-style features in WPF</a></li>
-      </ul>
-    </section>
-  </main>
+    </main>
+  </div>
 
   <footer class="site-footer">
     <div class="wrap footer-inner">
       <span>TypedXaml.Wpf · MIT License</span>
       <div class="footer-links">
-        <a href="xaml.html">More XAML examples</a>
-        <a href="llms.txt">Plain text for coding agents</a>
-        <a href="#top">Back to top</a>
+        <a href="llms.txt">llms.txt</a>
+        <a href="https://www.nuget.org/packages/TypedXaml.Wpf">NuGet</a>
+        <a href="https://github.com/rosapanter98/typed-xaml-wpf">GitHub</a>
       </div>
     </div>
   </footer>

@@ -84,7 +84,7 @@ jobs:
           }
           git merge-base --is-ancestor $sha $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { throw 'The release must be an ancestor of this workflow commit.' }
-          git diff --exit-code --quiet $sha $env:GITHUB_SHA -- . ':!.github/workflows/publish-nuget.yml' ':!eng/Assert-TypedXamlReleaseTag.ps1' ':!tests/VisualStudioLiveSmoke/Host/Program.cs' ':!tests/VisualStudioLiveSmoke/Observer/DiagnosticsObserver.cs'
+          git diff --exit-code --quiet $sha $env:GITHUB_SHA -- . ':!.github/workflows/publish-nuget.yml' ':!eng/Assert-TypedXamlReleaseTag.ps1' ':!tests/VisualStudioLiveSmoke/Host/Program.cs' ':!tests/VisualStudioLiveSmoke/Host/DesignerScenario.cs' ':!tests/VisualStudioLiveSmoke/Observer/DiagnosticsObserver.cs'
           if ($LASTEXITCODE -ne 0) { throw 'Only release infrastructure changes are allowed for a tag retry.' }
           $version = ([xml](Get-Content -Raw Directory.Build.props)).Project.PropertyGroup.WxsgReleaseVersion
           if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a stable version.' }

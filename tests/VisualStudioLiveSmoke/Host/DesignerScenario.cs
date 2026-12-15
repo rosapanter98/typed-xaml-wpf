@@ -68,19 +68,23 @@ internal static partial class Program
                         Native.HandleName(Native.GetThreadDesktop((uint)thread.Id)) == inputs.Suffix))
                         throw new InvalidOperationException("The rendering process did not use the owned private desktop.");
 
-                    var firstSample = new { StartedUtc = DateTime.UtcNow, ScopedErrors = ReadDesignerErrors(dte, inputs) };
-                    Thread.Sleep(1000);
-                    var secondSample = new { StartedUtc = DateTime.UtcNow, ScopedErrors = ReadDesignerErrors(dte, inputs) };
-                    var errors = firstSample.ScopedErrors.Concat(secondSample.ScopedErrors).Distinct().ToArray();
-                    var unexpectedErrors = errors.Where(error => error.Level == vsBuildErrorLevel.vsBuildErrorLevelHigh &&
-                        !IsExpectedLegacyTypeError(error, legacyTypeLine)).ToArray();
+                    var samples = new List<DesignerSample>();
+                    do
+                    {
+                        if (samples.Count != 0) Thread.Sleep(1000);
+                        samples.Add(new DesignerSample(DateTime.UtcNow, ReadDesignerErrors(dte, inputs)));
+                    } while (NeedsDesignerSample(samples, legacyTypeLine));
+
+                    var errors = samples.SelectMany(sample => sample.ScopedErrors).Distinct().ToArray();
+                    var unexpectedErrors = samples.TakeLast(2).SelectMany(sample => sample.ScopedErrors)
+                        .Where(error => IsUnexpected(error, legacyTypeLine)).Distinct().ToArray();
                     var (previewHash, unavailableReason) = KeepVerifiedPreview(data, inputs.Run, preview);
                     WriteReceipt(inputs.Run, "designer-observation.json", new
                     {
                         Case = testCase, Event = data, InitialPreview = initialPreview, ProcessExecutable = surface.MainModule?.FileName,
                         HostOwnedByJob = true, HostDesktop = inputs.Suffix,
-                        ObservationPassed = unexpectedErrors.Length == 0, ErrorListSamples = 2,
-                        ScopedErrorSamples = new[] { firstSample, secondSample },
+                        ObservationPassed = unexpectedErrors.Length == 0, ErrorListSamples = samples.Count,
+                        ScopedErrorSamples = samples,
                         ScopedErrors = errors, UnexpectedErrors = unexpectedErrors,
                         Preview = previewHash is null ? null : preview, PreviewSHA256 = previewHash,
                         PreviewUnavailableReason = unavailableReason
@@ -154,6 +158,31 @@ internal static partial class Program
             "Legacy" => designModel && data.Text == "Legacy design label",
             _ => false
         };
+    }
+
+    private sealed record DesignerSample(DateTime StartedUtc, DesignerError[] ScopedErrors);
+
+    private static bool IsUnexpected(DesignerError error, int legacyTypeLine) =>
+        error.Level == vsBuildErrorLevel.vsBuildErrorLevelHigh && !IsExpectedLegacyTypeError(error, legacyTypeLine);
+
+    // The renderer can load before VS resolves the root assembly in its Error List.
+    // Allow up to three extra samples only for that startup failure. A different
+    // error, a new error after a clean sample, or an uncleared error still fails.
+    private static bool NeedsDesignerSample(List<DesignerSample> samples, int legacyTypeLine)
+    {
+        if (samples.Count < 2) return true;
+        if (samples.Count >= 5) return false;
+        var clean = 0;
+        foreach (var sample in samples)
+        {
+            var errors = sample.ScopedErrors.Where(error => IsUnexpected(error, legacyTypeLine)).ToArray();
+            if (errors.Length == 0)
+                clean++;
+            else if (clean != 0 || errors.Any(error => error.Line != 1 || error.Column != 2 ||
+                error.Description != "The type 'System.Object' was not found. Verify that you are not missing an assembly reference and that all referenced assemblies have been built."))
+                return false;
+        }
+        return clean < 2;
     }
 
     private static bool IsExpectedLegacyTypeError(DesignerError error, int legacyTypeLine)

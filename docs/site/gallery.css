@@ -20,7 +20,7 @@ code { font-family: var(--mono); }
 p { overflow-wrap: anywhere; }
 
 .wrap {
-  inline-size: min(100% - 2.5rem, 72rem);
+  inline-size: min(100% - 2.5rem, 84rem);
   margin-inline: auto;
 }
 

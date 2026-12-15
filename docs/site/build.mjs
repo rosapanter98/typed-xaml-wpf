@@ -14,7 +14,7 @@ const output = resolve(outputArgument)
 const repository = 'https://github.com/rosapanter98/typed-xaml-wpf'
 const blob = repository + '/blob/main/'
 const site = 'https://rosapanter98.github.io/typed-xaml-wpf/'
-const gallery = ['index.html', 'gallery.css', 'gallery.js', 'compile-error.png', 'social-preview.png', 'guide.css']
+const gallery = ['index.html', 'gallery.css', 'gallery.js', 'compile-error.png', 'social-preview.png', 'favicon.png', 'guide.css']
 const tutorials = [
   { source: 'docs/Upgrade2.md', file: 'upgrade-2.html', label: 'Upgrade to 2.0',
     description: 'Preview compact XAML conflicts, keep 1.x defaults or opt out of individual shortcuts in a WPF project.' },
@@ -140,6 +140,7 @@ function document(page) {
   <title>${escape(page.title.label)} | TypedXaml.Wpf</title>
   <meta name="description" content="${escape(page.description)}">
   <link rel="canonical" href="${site}${page.file}">
+  <link rel="icon" type="image/png" href="favicon.png">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="TypedXaml.Wpf">
   <meta property="og:title" content="${escape(page.title.label)} | TypedXaml.Wpf">

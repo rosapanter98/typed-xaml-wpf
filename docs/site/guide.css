@@ -1,29 +1,81 @@
-/* Share the gallery palette and navigation while making room for longer examples. */
-.guide-nav ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 1.45rem;
+/* Desktop-first documentation layout with a slim top bar and grouped left sidebar. */
+.guide-header .top-nav {
+  border-block-end: 0;
+}
+
+.guide-shell {
+  display: grid;
+  grid-template-columns: 15.5rem minmax(0, 1fr);
+  gap: 2.5rem;
+  align-items: start;
+  padding-block: 2rem 4rem;
+}
+
+.sidebar {
+  position: sticky;
+  inset-block-start: 1.5rem;
+  padding-inline-end: 1rem;
+  border-inline-end: 1px solid var(--line);
+}
+
+.sidebar-group + .sidebar-group {
+  margin-block-start: 1.35rem;
+}
+
+.sidebar-group h2 {
+  margin: 0 0 .45rem;
+  padding-inline-start: .6rem;
+  font-size: .74rem;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.sidebar-group ul {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.guide-nav [aria-current="page"] {
-  color: white;
-  text-decoration-thickness: 3px;
+.sidebar-group a {
+  display: block;
+  padding: .34rem .6rem;
+  border-inline-start: 2px solid transparent;
+  border-radius: 0 .35rem .35rem 0;
+  color: var(--ink);
+  font-size: .9rem;
+  line-height: 1.35;
+  text-decoration: none;
+}
+
+.sidebar-group a:hover {
+  background: #e9eef4;
+  color: var(--teal);
+}
+
+.sidebar-group a[aria-current="page"] {
+  border-inline-start-color: var(--teal);
+  background: #e3f3ef;
+  color: #0b4a44;
+  font-weight: 650;
+}
+
+.guide-main {
+  min-inline-size: 0;
+  padding-block: 0;
 }
 
 .guide article {
-  inline-size: min(100%, 70ch);
-  margin-inline: auto;
-  padding-block-start: clamp(1.9rem, 5vw, 3.2rem);
+  max-inline-size: 76ch;
   overflow-wrap: anywhere;
 }
 
 .guide article h1 {
-  font-size: clamp(2rem, 5vw, 3.3rem);
-  line-height: 1.13;
-  letter-spacing: -.04em;
+  margin-block-start: 0;
+  font-size: 2.15rem;
+  line-height: 1.15;
+  letter-spacing: -.03em;
 }
 
 .guide article h2, .guide article h3 {
@@ -51,3 +103,19 @@
 
 .guide-table th { background: #e9edf2; }
 .guide-table tr:last-child td { border-block-end: 0; }
+
+@media (max-width: 56rem) {
+  .guide-shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.5rem;
+    padding-block-start: 1.25rem;
+  }
+
+  .sidebar {
+    position: static;
+    padding-inline-end: 0;
+    padding-block-end: 1rem;
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--line);
+  }
+}

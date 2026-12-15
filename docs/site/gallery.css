@@ -53,37 +53,72 @@ p { overflow-wrap: anywhere; }
 }
 
 .top-nav {
-  min-block-size: 4rem;
+  min-block-size: 3.5rem;
   justify-content: space-between;
-  border-block-end: 1px solid #38475d;
+  border-block-end: 1px solid #2b3a4f;
 }
 
 .top-nav a, .section-nav a, .footer-inner a {
   display: inline-flex;
   align-items: center;
-  min-block-size: 2.75rem;
+  min-block-size: 2.5rem;
+  text-decoration: none;
 }
 
-.top-nav .brand { font-weight: 700; color: #fff; text-decoration: none; }
-.intro { padding-block: clamp(2.35rem, 6vw, 4.65rem) 1.45rem; }
+.top-nav a:hover, .section-nav a:hover { color: #fff; text-decoration: underline; }
+.top-nav .brand { gap: .55rem; font-weight: 700; font-size: 1.02rem; color: #fff; text-decoration: none; }
+.top-nav .brand:hover { text-decoration: none; }
+.top-nav .brand img { border-radius: 5px; display: block; }
+.intro { padding-block: 2.75rem 1.75rem; }
 
 h1 {
   margin: 0;
-  font-size: clamp(2.45rem, 6.5vw, 5.15rem);
-  line-height: 1.01;
-  letter-spacing: -.055em;
-  font-weight: 740;
+  font-size: 2.75rem;
+  line-height: 1.1;
+  letter-spacing: -.03em;
+  font-weight: 700;
 }
 
 .intro p {
-  margin: 1.15rem 0 0;
-  max-inline-size: 48ch;
+  margin: .9rem 0 0;
+  max-inline-size: 54ch;
   color: #c9d7ea;
-  font-size: clamp(1rem, 2vw, 1.2rem);
+  font-size: 1.08rem;
 }
 
-.section-nav { gap: 0 1.45rem; padding-block: .25rem .7rem; }
-.section-nav a { color: #b9eadf; font-size: .94rem; font-weight: 650; }
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .75rem;
+  margin-block-start: 1.35rem;
+}
+
+.install-cmd {
+  padding: .55rem .9rem;
+  background: #0d1624;
+  border: 1px solid #314259;
+  border-radius: .45rem;
+  color: #a3f5de;
+  font-size: .92rem;
+}
+
+.hero-cta {
+  display: inline-flex;
+  align-items: center;
+  padding: .55rem 1.05rem;
+  border-radius: .45rem;
+  background: #42bca7;
+  color: #0d1624 !important;
+  font-weight: 700;
+  font-size: .94rem;
+  text-decoration: none;
+}
+
+.hero-cta:hover { background: #5cd0bc; text-decoration: none; }
+
+.section-nav { gap: 0 1.4rem; padding-block: .2rem .65rem; border-block-start: 1px solid #243347; }
+.section-nav a { color: #b9eadf; font-size: .9rem; font-weight: 600; }
 
 main { padding-block: .25rem 4rem; }
 .example {
@@ -225,5 +260,6 @@ footer { border-block-start: 1px solid var(--line); background: #e9edf2; }
 .footer-inner { justify-content: space-between; padding-block: .7rem; }
 
 @media (max-width: 48rem) {
+  h1 { font-size: 2rem; }
   .comparison { grid-template-columns: minmax(0, 1fr); }
 }

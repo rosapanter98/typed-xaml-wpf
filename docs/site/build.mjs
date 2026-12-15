@@ -129,9 +129,25 @@ markdown.renderer.rules.th_open = (tokens, index, options, page, renderer) => {
   return renderer.renderToken(tokens, index, options)
 }
 
+const sidebarGroups = [
+  { heading: 'Getting Started', files: ['getting-started.html', 'checkout.html', 'syntax.html', 'migration.html'] },
+  { heading: 'Guides', files: tutorials.map(item => item.file) },
+  { heading: 'Reference', files: ['xaml.html', 'compatibility.html', 'diagnostics.html', 'comparison.html', 'setup.html', 'sourcegen.html'] },
+]
+const pageLabels = new Map([...guides, ...tutorials].map(item => [item.file, item.label]))
+
 function document(page) {
-  const nav = guides.map(guide => `<li><a href="${guide.file}"${guide.file === page.file ?
-    ' aria-current="page"' : ''}>${escape(guide.label)}</a></li>`).join('\n        ')
+  const sidebar = sidebarGroups.map(group => {
+    const items = group.files.map(file =>
+      `<li><a href="${file}"${file === page.file ? ' aria-current="page"' : ''}>${escape(pageLabels.get(file))}</a></li>`
+    ).join('\n          ')
+    return `<section class="sidebar-group">
+        <h2>${escape(group.heading)}</h2>
+        <ul>
+          ${items}
+        </ul>
+      </section>`
+  }).join('\n      ')
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -153,28 +169,28 @@ function document(page) {
 </head>
 <body class="guide">
   <a class="skip-link" href="#${escape(page.title.id)}">Skip to guide</a>
-  <header class="hero">
+  <header class="hero guide-header">
     <div class="wrap">
       <nav class="top-nav" aria-label="Project">
-        <a class="brand" href="index.html">Typed XAML for WPF</a>
+        <a class="brand" href="index.html"><img src="favicon.png" width="24" height="24" alt="">TypedXaml.Wpf</a>
         <div class="top-links">
-          <a href="index.html">Examples gallery</a>
-          <a href="index.html#guides">How-to guides</a>
+          <a href="index.html">Examples</a>
+          <a href="getting-started.html">Docs</a>
           <a href="https://www.nuget.org/packages/TypedXaml.Wpf">NuGet</a>
           <a href="${repository}">GitHub</a>
         </div>
       </nav>
-      <nav class="section-nav guide-nav" aria-label="Documentation">
-        <ul>
-        ${nav}
-        </ul>
-      </nav>
     </div>
   </header>
-  <main class="wrap">
-    <article>
-${markdown.renderer.render(page.tokens, markdown.options, page)}    </article>
-  </main>
+  <div class="wrap guide-shell">
+    <aside class="sidebar" aria-label="Documentation">
+      ${sidebar}
+    </aside>
+    <main class="guide-main">
+      <article>
+${markdown.renderer.render(page.tokens, markdown.options, page)}      </article>
+    </main>
+  </div>
 </body>
 </html>
 `

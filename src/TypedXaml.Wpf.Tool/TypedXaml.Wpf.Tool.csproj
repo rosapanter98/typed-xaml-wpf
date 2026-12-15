@@ -42,6 +42,7 @@
           Pack="true" PackagePath="notices/Microsoft.Bcl.AsyncInterfaces/" />
     <!-- The SDK hosts our build logger. Do not ship MSBuild with the tool. -->
     <PackageReference Include="Microsoft.Build.Framework" Version="17.8.43" PrivateAssets="all" ExcludeAssets="runtime" />
+    <Compile Include="..\Shared\CompactProjectEdit.cs" Link="CompactProjectEdit.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Native.WPF.Compiler\BindingRepairReport.cs" Link="BindingRepairReport.cs" />
     <None Update="Analyze.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativePublicationStore.cs" Link="NativePublicationStore.cs" />

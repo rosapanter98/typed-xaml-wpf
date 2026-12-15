@@ -37,6 +37,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\XamlToCSharpGenerator.WPF\XamlToCSharpGenerator.WPF.csproj" />
+    <ProjectReference Include="..\XamlToCSharpGenerator.WPF.Components\XamlToCSharpGenerator.WPF.Components.csproj" />
     <ProjectReference Include="..\..\external\XamlToCSharpGenerator\src\XamlToCSharpGenerator.Compiler\XamlToCSharpGenerator.Compiler.csproj" />
     <ProjectReference Include="..\..\external\XamlToCSharpGenerator\src\XamlToCSharpGenerator.Core\XamlToCSharpGenerator.Core.csproj" />
     <ProjectReference Include="..\..\external\XamlToCSharpGenerator\src\XamlToCSharpGenerator.ExpressionSemantics\XamlToCSharpGenerator.ExpressionSemantics.csproj" />
@@ -77,6 +78,7 @@
   <ItemGroup>
     <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
     <None Include="$(OutputPath)XamlToCSharpGenerator.WPF.dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
+    <None Include="$(OutputPath)XamlToCSharpGenerator.WPF.Components.dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
     <None Include="$(OutputPath)XamlToCSharpGenerator.Compiler.dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
     <None Include="$(OutputPath)XamlToCSharpGenerator.Core.dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />
     <None Include="$(OutputPath)XamlToCSharpGenerator.ExpressionSemantics.dll" Pack="true" PackagePath="tools/$(TargetFramework)" Visible="false" />

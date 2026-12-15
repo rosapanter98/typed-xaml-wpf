@@ -71,6 +71,12 @@ internal static class AppSmoke
 #if CHECKOUT_VERIFY_COMPACT_18
         CheckoutInventorySmoke.Run(output);
 #endif
+#if CHECKOUT_VERIFY_EDITING_19
+        await CheckoutLoanEditorSmoke.RunAsync(output);
+#endif
+#if CHECKOUT_VERIFY_COMPACT_20
+        CompactSelectionProbe.Verify();
+#endif
         Console.WriteLine($"Checkout workflow: {checks} assertions passed.");
     }
 

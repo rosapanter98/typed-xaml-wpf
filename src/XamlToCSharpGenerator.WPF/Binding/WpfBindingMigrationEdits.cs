@@ -172,6 +172,9 @@ internal sealed class WpfBindingMigrationEdits
         return new EditPlan(TextSpan.FromBounds(attributeStart, valueEnd + 1), edits.ToImmutable());
     }
 
+    private static bool IsColumnPath(XAttribute attribute) =>
+        attribute.Name == "Bind" && attribute.Parent?.Name.LocalName == "Column";
+
     internal bool HasSelectedBind(TextSpan selection, bool ordinaryBinding = false, bool implicitExtensions = false)
     {
         foreach (var entry in attributes)
@@ -179,14 +182,15 @@ internal sealed class WpfBindingMigrationEdits
             var (line, column) = entry.Key;
             var attributeStart = lineStarts[line - 1] + column - 1;
             var attribute = entry.Value;
-            if (attributeStart > selection.Start ||
-                attribute.Value.IndexOf(ordinaryBinding ? "Binding" : implicitExtensions ? "Bind" : ":Bind", StringComparison.Ordinal) < 0 ||
+            if (attributeStart > selection.Start) continue;
+            var columnPath = !ordinaryBinding && IsColumnPath(attribute);
+            if ((!columnPath && attribute.Value.IndexOf(ordinaryBinding ? "Binding" : implicitExtensions ? "Bind" : ":Bind", StringComparison.Ordinal) < 0) ||
                 !TryGetValueSpan(attribute, out _, out var valueEnd))
                 continue;
 
             var span = TextSpan.FromBounds(attributeStart, valueEnd + 1);
             if ((selection.IsEmpty ? span.Contains(selection.Start) : span.Contains(selection)) &&
-                TryReadBindingHead(attribute.Value, out _, out _, ordinaryBinding))
+                (columnPath || TryReadBindingHead(attribute.Value, out _, out _, ordinaryBinding)))
                 return true;
         }
 
@@ -256,7 +260,8 @@ internal sealed class WpfBindingMigrationEdits
         if (!attributes.TryGetValue((line, column), out var attribute) || !string.Equals(attribute.Value, originalValue, StringComparison.Ordinal) ||
             !TryGetValueSpan(attribute, out var valueStart, out var valueEnd) || attribute.Parent is not { } target ||
             target.AncestorsAndSelf().Any(element => element.Name.Namespace == Compatibility) ||
-            !TryGetPathMember(originalValue, segmentIndex, ordinaryBinding, attribute.Name == "Path", out var valueMember) ||
+            !TryGetPathMember(originalValue, segmentIndex, ordinaryBinding,
+                ordinaryBinding ? attribute.Name == "Path" : IsColumnPath(attribute), out var valueMember) ||
             !TryMapXmlValueSpan(valueStart, valueEnd, originalValue, valueMember, out authoredMember))
             return false;
 
@@ -274,7 +279,7 @@ internal sealed class WpfBindingMigrationEdits
         member = default;
         if (segmentIndex < 0) return false;
         if (!TryReadBindingHead(decodedValue, out var arguments, out var argumentsStart, ordinaryBinding))
-            return ordinaryBinding && pathAttribute && TryGetSegmentSpan(decodedValue, 0, segmentIndex, out member);
+            return pathAttribute && TryGetSegmentSpan(decodedValue, 0, segmentIndex, out member);
 
         var foundPath = false;
         foreach (var argument in MarkupExtensionTextParser.SplitTopLevelSegments(arguments, ',', trimTokens: true, removeEmpty: true))

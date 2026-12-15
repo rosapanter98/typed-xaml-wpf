@@ -16,6 +16,7 @@ using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Framework;
 using XamlToCSharpGenerator.WPF.Diagnostics;
 using XamlToCSharpGenerator.WPF.Native;
+using XamlToCSharpGenerator.WPF.Parsing;
 
 namespace XamlToCSharpGenerator.Generator.WPF;
 
@@ -36,6 +37,17 @@ internal static class WpfNativeDesignTimeSupport
     {
         if (compilation.Language != LanguageNames.CSharp || !WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlEnabled")) return;
         var designTime = WpfNativeDesignTimeOptions.IsEnabled(provider.GlobalOptions);
+        // Native validates configuration before and after peer generation and replays
+        // warnings on cache hits. Selection alone is insufficient: CoreCompile can
+        // run without the markup pass. Only a successful publication contributes
+        // its context source, and a publication without selected pages can be empty.
+        if (!designTime &&
+            compilation.SyntaxTrees.Any(static tree => tree.FilePath.EndsWith(@"\wxsg\native.context.g.cs", StringComparison.OrdinalIgnoreCase) ||
+                tree.FilePath.EndsWith("/wxsg/native.context.g.cs", StringComparison.OrdinalIgnoreCase)) &&
+            files.Any(file => file.Path.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase) &&
+                WpfNativeDesignTimeItem.Read(provider.GetOptions(file), includeMigration: false)?.Selected == true))
+            return;
+
         var options = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, provider, files,
             WpfFrameworkProfile.Instance, out var issues, production.CancellationToken);
         foreach (var issue in issues)
@@ -116,8 +128,10 @@ internal static class WpfNativeDesignTimeSupport
     internal static IEnumerable<DesignTimeInput> GetInputs(
         ImmutableArray<AdditionalText> files, AnalyzerConfigOptionsProvider provider, CancellationToken cancellationToken,
         Action<AdditionalText, Diagnostic> reportFailure, bool reportReadFailures = true, bool includeResourceContext = false,
-        WpfNativeXamlDiscovery? discovery = null)
+        WpfNativeXamlDiscovery? discovery = null, Compilation? compilation = null)
     {
+        // Query the editor's current C# snapshot lazily, only for an inferable root.
+        Func<string, bool>? hasCompanion = compilation is null ? null : path => WpfCompactViewClass.HasCompanion(compilation, path);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files.OrderBy(file => file.Path, StringComparer.Ordinal))
         {
@@ -155,7 +169,8 @@ internal static class WpfNativeDesignTimeSupport
                 // Recheck only diagnostics against the live buffer so the first or last marker takes effect immediately.
                 if (automatic)
                 {
-                    if (discovery!.IsAutomaticCandidate(source, application, out var isResourceDictionary, out var hasClass))
+                    if (discovery!.IsAutomaticCandidate(source, application, out var isResourceDictionary, out var hasClass,
+                            path, hasCompanion))
                     {
                         dictionary = isResourceDictionary && !hasClass;
                     }

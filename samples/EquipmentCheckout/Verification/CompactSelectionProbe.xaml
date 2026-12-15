@@ -1,0 +1,19 @@
+<UserControl DataType="LoanSelectionModel">
+    <Grid Rows="*,*,Auto" RowSpacing="8">
+        <ListBox x:Name="Loans" SelectionMode="Multiple"
+                 ItemsSource="{Bind Rows}" DisplayMemberPath="Equipment"
+                 SelectedItems="{Bind Selection}" />
+        <DataGrid x:Name="Details" Row="1" CanUserAddRows="False"
+                  ItemsSource="{Bind Rows}" SelectedItems="{Bind Selection}">
+            <Column Bind="Equipment" />
+            <Column Bind="Returned" IsReadOnly="False" />
+        </DataGrid>
+        <StackPanel Row="2" x:Name="Summary">
+            <tx:If When="{Bind ShowSummary}">
+                <tx:For Each="{Bind Selection}">
+                    <TextBlock Text="{Bind Equipment}" />
+                </tx:For>
+            </tx:If>
+        </StackPanel>
+    </Grid>
+</UserControl>

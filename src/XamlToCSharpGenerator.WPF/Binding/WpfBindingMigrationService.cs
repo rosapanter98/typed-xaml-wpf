@@ -5,6 +5,7 @@ using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
+using XamlToCSharpGenerator.Core.Abstractions;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
 using XamlToCSharpGenerator.WPF.Diagnostics;
@@ -17,12 +18,17 @@ namespace XamlToCSharpGenerator.WPF.Binding;
 public static class WpfBindingMigrationService
 {
     /// <summary>Creates the parser used to analyze authored Native WPF XAML for migration.</summary>
-    public static SimpleXamlDocumentParser CreateParser(Compilation compilation, GeneratorOptions options)
+    public static SimpleXamlDocumentParser CreateParser(Compilation compilation, GeneratorOptions options) =>
+        CreateParser(compilation, options, null);
+
+    internal static SimpleXamlDocumentParser CreateParser(Compilation compilation, GeneratorOptions options,
+        IXamlDocumentEnricher? observer)
     {
         var profile = WpfFrameworkProfile.Instance;
         var settings = profile.BuildParserSettings(compilation, options);
+        var enrichers = profile.CreateNativeDocumentEnrichers(compilation, options);
         return new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
-            settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers(compilation, options));
+            settings.ImplicitDefaultXmlns, observer is null ? enrichers : enrichers.Add(observer));
     }
 
     /// <summary>Adds the canonical tx namespace for an unbound typed attribute at the caret.</summary>
@@ -79,7 +85,12 @@ public static class WpfBindingMigrationService
 
     /// <summary>Checks and revalidates a path repair using the project's markup extension setting.</summary>
     public static WpfBindingMigrationQuickFix? FindTypoFix(XamlFileInput input, Compilation compilation,
-        TextSpan selection, GeneratorOptions? options, bool namespaceOnly, bool implicitExtensions, CancellationToken cancellationToken)
+        TextSpan selection, GeneratorOptions? options, bool namespaceOnly, bool implicitExtensions, CancellationToken cancellationToken) =>
+        FindTypoFix(input, compilation, selection, options, namespaceOnly, implicitExtensions, implicitProperties: false, cancellationToken);
+
+    internal static WpfBindingMigrationQuickFix? FindTypoFix(XamlFileInput input, Compilation compilation,
+        TextSpan selection, GeneratorOptions? options, bool namespaceOnly, bool implicitExtensions, bool implicitProperties,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!CanFindFix(input, compilation, selection)) return null;
@@ -90,7 +101,7 @@ public static class WpfBindingMigrationService
             return null;
         WpfBindingMigrationQuickFix? fix = null;
         foreach (var candidate in WpfNativeBindingCompiler.FindPathCorrections(input, compilation, options,
-                     namespaceOnly, cancellationToken, implicitExtensions))
+                     namespaceOnly, cancellationToken, implicitExtensions, implicitProperties))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (authored.PlanTypo(candidate.Line, candidate.Column, candidate.OriginalValue,
@@ -114,7 +125,7 @@ public static class WpfBindingMigrationService
         var edit = fix.Edits.Single();
         var updatedAttribute = new TextSpan(fix.AttributeSpan.Start,
             fix.AttributeSpan.Length + edit.NewText.Length - edit.OldText.Length);
-        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: true, implicitProperties: false,
+        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: true, implicitProperties: implicitProperties,
             implicitExtensions: implicitExtensions);
         var updatedInput = input with { Text = updated };
         var repaired = namespaceOnly

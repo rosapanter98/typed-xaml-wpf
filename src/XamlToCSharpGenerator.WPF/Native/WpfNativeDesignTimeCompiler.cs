@@ -15,6 +15,7 @@ using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Diagnostics;
 using XamlToCSharpGenerator.WPF.Emission;
 using XamlToCSharpGenerator.WPF.Framework;
+using XamlToCSharpGenerator.WPF.Parsing;
 
 namespace XamlToCSharpGenerator.WPF.Native;
 
@@ -41,11 +42,18 @@ public sealed class WpfNativeDesignTimeCompiler
         var parser = new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes,
             settings.AllowImplicitDefaultXmlns, settings.ImplicitDefaultXmlns, profile.CreateNativeDocumentEnrichers(compilation, options));
         var parsed = parser.Parse(input);
-        diagnostics.AddRange(parsed.Diagnostics);
+        if (options.ImplicitProjectNamespacesEnabled)
+            WpfCompactViewClass.AddParserDiagnostics(diagnostics, parsed.Diagnostics, parsed.Document);
+        else
+            diagnostics.AddRange(parsed.Diagnostics);
         if (parsed.Document is not { IsValid: true, IsClassBacked: true } document ||
             compilation.Language != LanguageNames.CSharp)
         {
-            Report(1, 1, "Native design-time declarations require valid class-backed C# XAML.");
+            if (options.ImplicitProjectNamespacesEnabled && parsed.Document is { IsValid: true, IsClassBacked: false } unbound &&
+                WpfCompactViewClass.Supports(unbound.RootObject))
+                diagnostics.Add(WpfCompactViewClass.MissingClass(unbound));
+            else
+                Report(1, 1, "Native design-time declarations require valid class-backed C# XAML.");
             return Failure();
         }
 

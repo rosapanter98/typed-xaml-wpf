@@ -7,6 +7,54 @@ namespace Wxsg.Tests;
 
 public sealed class NativePageSelectionTests
 {
+    [Theory]
+    [InlineData("true")]
+    [InlineData("auto")]
+    public async Task KeepsClasslessWpfPagesNativeButChecksCompactViewsWithoutCompanions(string mode)
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml classless ");
+        try
+        {
+            const string ns = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+            File.WriteAllText(Path.Combine(directory.FullName, "Stock.xaml"),
+                $"<Page xmlns='{ns}' xmlns:local='clr-namespace:Example'><Grid><local:Cell Row='1'/></Grid></Page>");
+            const string x = "http://schemas.microsoft.com/winfx/2006/xaml";
+            foreach (var name in new[] { "MainWindow", "OptOut" })
+            {
+                File.WriteAllText(Path.Combine(directory.FullName, name + ".xaml"),
+                    $"<Window xmlns='{ns}' xmlns:x='{x}'><Grid/></Window>");
+                File.WriteAllText(Path.Combine(directory.FullName, name + ".xaml.cs"),
+                    $"public partial class {name} : System.Windows.Window {{ }}");
+            }
+            File.WriteAllText(Path.Combine(directory.FullName, "Compact.xaml"), "<UserControl/>");
+            File.WriteAllText(Path.Combine(directory.FullName, "Typed.xaml"),
+                $"<Page xmlns='{ns}'><TextBlock Text='{{tx:Bind Title}}'/></Page>");
+            var project = Path.Combine(directory.FullName, "Select.proj");
+            var assembly = Path.Combine(AppContext.BaseDirectory, "XamlToCSharpGenerator.Build.Tasks.dll");
+            new XElement("Project",
+                new XElement("UsingTask", new XAttribute("TaskName", "WxsgSelectXaml"), new XAttribute("AssemblyFile", assembly)),
+                new XElement("ItemGroup",
+                    new XElement("Page", new XAttribute("Include", "Stock.xaml;Compact.xaml;Typed.xaml;MainWindow.xaml")),
+                    new XElement("Page", new XAttribute("Include", "OptOut.xaml"), new XElement("TypedXamlCompile", false))),
+                new XElement("Target", new XAttribute("Name", "Select"),
+                    new XElement("WxsgSelectXaml", new XAttribute("Pages", "@(Page)"),
+                        new XAttribute("DefaultCompile", mode), new XAttribute("ProjectDirectory", directory.FullName),
+                        new XAttribute("Compact", true), new XAttribute("ImplicitProperties", true),
+                        new XElement("Output", new XAttribute("TaskParameter", "SelectedPages"), new XAttribute("ItemName", "Selected")),
+                        new XElement("Output", new XAttribute("TaskParameter", "ClasslessPages"), new XAttribute("ItemName", "Native"))),
+                    new XElement("Message", new XAttribute("Importance", "high"),
+                        new XAttribute("Text", "Native=[@(Native)] Selected=[@(Selected)]")))).Save(project);
+
+            var result = await BuildTaskTestHost.Run(project, "Select");
+            Assert.True(result.ExitCode == 0, result.Text);
+            Assert.Contains("Native=[Stock.xaml] Selected=[Compact.xaml;Typed.xaml;MainWindow.xaml]", result.Text);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task SelectsEditorHeldPageAndReusesUnchangedManifest()
     {

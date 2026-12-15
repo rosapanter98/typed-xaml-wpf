@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Immutable;
-using System.Linq;
 using System.Threading;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -18,7 +17,7 @@ internal static class XamlCompactAction
     // to navigation and typo fixes. Avoid preparing a view on ordinary caret movement.
     internal static WpfBindingMigrationQuickFix? Find(XamlFileInput input, Compilation compilation,
         GeneratorOptions options, bool dictionary, TextSpan selection, bool properties, bool extensions,
-        CancellationToken token)
+        bool supportsSelectionShorthand, CancellationToken token)
     {
         var text = input.Text;
         if ((!properties && !extensions) || selection.End > text.Length) return null;
@@ -33,9 +32,10 @@ internal static class XamlCompactAction
         var localName = qualified.Substring(separator + 1);
         var extension = start > 0 && text[start - 1] == '{';
         var alias = extension
-            ? extensions && localName is "Bind" or "Call" or "Visible" ? localName : null
-            : properties ? WpfImplicitPropertyAliases.Names.FirstOrDefault(n =>
-                WpfImplicitPropertyAliases.GetCanonicalName(n) == localName) : null;
+            ? extensions && WpfNativeXamlDiscovery.IsImplicitExtensionName(localName) ? localName : null
+            : !properties ? null
+            : supportsSelectionShorthand && localName is "ListBox.SelectedItems" or "DataGrid.SelectedItems" ? "SelectedItems"
+            : WpfImplicitPropertyAliases.GetAlias(localName);
         if (alias is null) return null;
 
         var prefixes = WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options).GlobalXmlnsPrefixes;

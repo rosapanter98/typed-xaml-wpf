@@ -4,7 +4,7 @@ If you like [Avalonia StackPanel spacing](https://docs.avaloniaui.net/controls/l
 you can use the same layout idea with WPF controls. Typed XAML adds a
 build step and requires no Avalonia runtime.
 
-In a C# WPF project, run `dotnet add package TypedXaml.Wpf --version 1.8.0`
+In a C# WPF project, run `dotnet add package TypedXaml.Wpf`
 and add `xmlns:tx="urn:typed-xaml"` to the window.
 
 ## Before · margins on each child
@@ -44,7 +44,7 @@ so the field still has a name when the hint disappears.
 Run `dotnet run`. Type an asset number, tab to the button, then press
 Shift+Tab to return. The text should be selected for replacement.
 
-Prefer `Spacing="8"`? Typed XAML 1.1 supports
-[opt-in prefix-free properties](NativeDevelopment.md#control-properties-without-the-tx-prefix).
+Prefer `Spacing="8"`? [Prefix-free properties](NativeDevelopment.md#control-properties-without-the-tx-prefix)
+are enabled by default in 2.0 and available by opt-in from 1.1.
 The attached form above is easier for the stock Visual Studio XAML
 editor to recognize. See also [compact Grid layouts](SimplerXaml.md).

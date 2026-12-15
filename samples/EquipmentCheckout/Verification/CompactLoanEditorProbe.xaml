@@ -1,0 +1,8 @@
+<UserControl x:Class="EquipmentCheckout.Verification.CompactLoanEditorProbe"
+             DataType="LoanEditorModel">
+    <DataGrid x:Name="LoansGrid" ItemsSource="{Bind Loans}" Virtualize="True" CanUserAddRows="False">
+        <Column Bind="Equipment" />
+        <Column Bind="Borrower" IsReadOnly="False" />
+        <Column Bind="Returned" IsReadOnly="False" />
+    </DataGrid>
+</UserControl>

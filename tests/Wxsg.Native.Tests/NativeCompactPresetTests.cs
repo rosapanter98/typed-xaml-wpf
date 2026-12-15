@@ -4,6 +4,7 @@ using System.Xml.Linq;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Framework;
 using XamlToCSharpGenerator.WPF.Native;
+using XamlToCSharpGenerator.WPF.Parsing;
 using Xunit;
 
 namespace Wxsg.Native.Tests;
@@ -29,6 +30,83 @@ public sealed class NativeCompactPresetTests
         var design = new WpfNativeDesignTimeCompiler { ImplicitProperties = true }
             .Prepare(compact.Input, compact.Compilation, compact.Options, TestContext.Current.CancellationToken);
         Assert.True(design.Success, string.Join(Environment.NewLine, design.Diagnostics));
+    }
+
+    [Theory]
+    [InlineData("public", null)]
+    [InlineData("internal", "internal")]
+    public void Companion_view_supplies_class_to_both_WPF_and_the_editor(string visibility, string? modifier)
+    {
+        var fixture = Prepare(Bind);
+        var input = fixture.Input with { Text = "<UserControl DataType='Model'>" + Bind + "</UserControl>" };
+        var compilation = fixture.Compilation.AddSyntaxTrees(Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(
+            "namespace Different.Namespace { " + visibility + " partial class CustomerView : System.Windows.Controls.UserControl {} }",
+            path: input.FilePath + ".cs"));
+        var result = new WpfNativeBindingCompiler(true, true, true)
+            .Prepare(input, compilation, fixture.Options, TestContext.Current.CancellationToken);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.DoesNotContain(result.Diagnostics, d => d.Id is "AXSG0002" or "TX0802");
+        var root = XDocument.Parse(result.PreparedXaml).Root!;
+        XNamespace x = NativeTestSchema.Xaml;
+        Assert.Equal("Different.Namespace.CustomerView", (string?)root.Attribute(x + "Class"));
+        Assert.Equal(modifier, (string?)root.Attribute(x + "ClassModifier"));
+        var design = new WpfNativeDesignTimeCompiler { ImplicitProperties = true }
+            .Prepare(input, compilation, fixture.Options, TestContext.Current.CancellationToken);
+        Assert.True(design.Success, string.Join(Environment.NewLine, design.Diagnostics));
+    }
+
+    [Fact]
+    public void Automatic_selection_can_omit_only_the_class_with_a_matching_companion()
+    {
+        var fixture = Prepare(Bind);
+        var input = fixture.Input with { Text = "<Window " + Headers + "><Grid/></Window>" };
+        var compilation = fixture.Compilation.AddSyntaxTrees(Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(
+            "namespace Demo { public partial class MainWindow : System.Windows.Window {} }",
+            path: input.FilePath + ".cs"));
+        bool HasCompanion(string path) => WpfCompactViewClass.HasCompanion(compilation, path);
+        var compact = new WpfNativeXamlDiscovery(null, compact: true);
+        Assert.True(compact.IsAutomaticCandidate(input.Text, false, out _, out _, input.FilePath, HasCompanion));
+        Assert.False(compact.IsAutomaticCandidate(input.Text, false, out _, out _, "Other.xaml", HasCompanion));
+        Assert.False(new WpfNativeXamlDiscovery(null).IsAutomaticCandidate(
+            input.Text, false, out _, out _, input.FilePath, HasCompanion));
+
+        var result = new WpfNativeBindingCompiler(true, true, true)
+            .Prepare(input, compilation, fixture.Options, TestContext.Current.CancellationToken);
+        Assert.True(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+        var root = XDocument.Parse(result.PreparedXaml).Root!;
+        Assert.Equal("Demo.MainWindow", (string?)root.Attribute(XName.Get("Class", NativeTestSchema.Xaml)));
+    }
+
+    [Fact]
+    public void Inferred_internal_class_does_not_displace_authored_diagnostic_spans()
+    {
+        var fixture = Prepare(Bind);
+        var input = fixture.Input with
+        {
+            Text = "<UserControl xmlns:local='clr-namespace:NativePrepareFixture' DataType='Model'><DataGrid tx:DataGrid.RowType='local:Model'><Column Bind='Nmae'/></DataGrid></UserControl>"
+        };
+        var compilation = fixture.Compilation.AddSyntaxTrees(Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(
+            "namespace Example { internal partial class Editor : System.Windows.Controls.UserControl {} }",
+            path: input.FilePath + ".cs"));
+        var result = new WpfNativeBindingCompiler(true, true, true)
+            .Prepare(input, compilation, fixture.Options, TestContext.Current.CancellationToken);
+        var diagnostic = Assert.Single(result.Diagnostics, d => d.Id == "TX0215");
+        var span = result.DiagnosticSpans[diagnostic];
+        Assert.Equal("Nmae", input.Text.Substring(span.Start, span.Length));
+    }
+
+    [Theory]
+    [InlineData("partial class First : System.Windows.Window {}")]
+    [InlineData("partial class One : System.Windows.Controls.UserControl {} partial class Two : System.Windows.Controls.UserControl {}")]
+    public void Missing_or_ambiguous_companion_requires_an_explicit_class(string classes)
+    {
+        var fixture = Prepare(Bind);
+        var input = fixture.Input with { Text = "<UserControl DataType='Model'>" + Bind + "</UserControl>" };
+        var compilation = fixture.Compilation.AddSyntaxTrees(Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(
+            "namespace Example { " + classes + " }", path: input.FilePath + ".cs"));
+        var result = new WpfNativeBindingCompiler(true, true, true)
+            .Prepare(input, compilation, fixture.Options, TestContext.Current.CancellationToken);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Id == "TX0236");
     }
 
     [Fact]
@@ -115,6 +193,7 @@ public sealed class NativeCompactPresetTests
             """);
         view.AssertSuccess(0);
         var child = XDocument.Parse(view.Result.PreparedXaml).Descendants().Last();
+        Assert.Contains(view.Result.Diagnostics, d => d.Id == "TX0235" && !d.IsError && d.Message.Contains("Grid.Row"));
         Assert.Equal("label", child.Attribute("Row")?.Value);
         Assert.Equal("1", child.Attribute("Grid.Column")?.Value);
     }

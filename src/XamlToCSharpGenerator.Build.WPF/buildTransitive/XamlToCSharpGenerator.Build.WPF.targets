@@ -13,6 +13,7 @@
     <TypedXamlDefaultCompile Condition="'$(TypedXamlDefaultCompile)' == ''">auto</TypedXamlDefaultCompile>
 
     <!-- The compact preset supplies defaults. Explicit choices for either shorthand win. -->
+    <TypedXamlCompact Condition="'$(TypedXamlCompact)' == '' and '$(TypedXamlEnabled)' == 'true'">true</TypedXamlCompact>
     <TypedXamlCompact Condition="'$(TypedXamlCompact)' == ''">false</TypedXamlCompact>
     <TypedXamlImplicitProperties Condition="'$(TypedXamlImplicitProperties)' == '' and '$(TypedXamlCompact)' == 'true'">true</TypedXamlImplicitProperties>
     <TypedXamlImplicitExtensions Condition="'$(TypedXamlImplicitExtensions)' == '' and '$(TypedXamlCompact)' == 'true'">true</TypedXamlImplicitExtensions>

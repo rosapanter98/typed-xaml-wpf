@@ -7,9 +7,12 @@ namespace TypedXaml.Wpf.Tool;
 
 internal static partial class Program
 {
+    private enum ScanMode { Bindings, Resources, CompactPreview, DisableProperties, DisableExtensions }
+
     private const string Usage = """
-        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources]
+        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources|--compact-preview]
         dotnet typed-xaml analyze <project.csproj> --rename-preview <Namespace.Type.Property> <NewName> [--json] [--scratch <directory>]
+        dotnet typed-xaml opt-out <project.csproj> [--properties|--extensions] [--scratch <directory>] [--apply]
         dotnet typed-xaml expand <view.xaml> [--project <project.csproj>] [--json] [--scratch <directory>]
         dotnet typed-xaml fix <project.csproj> [--json] [--apply] [--scratch <directory>]
         dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--apply]
@@ -18,13 +21,13 @@ internal static partial class Program
 
     private static async Task<int> Main(string[] args)
     {
-        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject" or "fix" or "expand", "--help" or "-h"])
+        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out", "--help" or "-h"])
         {
             Console.WriteLine(Usage);
             return 0;
         }
 
-        if (!TryReadOptions(args, out var apply, out var resources, out var scratchOption, out var renamePreview, out var json, out var projectOption))
+        if (!TryReadOptions(args, out var apply, out var mode, out var scratchOption, out var renamePreview, out var json, out var projectOption))
         {
             Console.Error.WriteLine(Usage);
             return 2;
@@ -72,6 +75,17 @@ internal static partial class Program
                 return 2;
             }
 
+            if (args[0] == "opt-out")
+            {
+                if (!Path.GetExtension(input).Equals(".csproj", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.Error.WriteLine("Pass one C# WPF project to opt out.");
+                    return 2;
+                }
+                await OptOutAsync(input, scratch, mode, apply, cancellation.Token);
+                return 0;
+            }
+
             if (args[0] == "fix")
             {
                 if (!Path.GetExtension(input).Equals(".csproj", StringComparison.OrdinalIgnoreCase))
@@ -96,7 +110,7 @@ internal static partial class Program
 
             MigrationAnalysis analysis;
             using (var run = new ToolRun(scratch))
-                analysis = await run.BuildAndReadAsync(input, cancellation.Token, resources, renamePreview);
+                analysis = await run.BuildAndReadAsync(input, cancellation.Token, mode, renamePreview);
             if (renamePreview is not null)
             {
                 PrintRenamePreview(analysis.Reports, renamePreview);
@@ -104,8 +118,10 @@ internal static partial class Program
             }
 
             PrintReport(analysis.Reports);
-            if (resources)
+            if (mode == ScanMode.Resources)
                 PrintResourceInventory(analysis);
+            if (mode == ScanMode.CompactPreview)
+                PrintCompactPreview(analysis);
             if (args[0] == "migrate")
                 await MigrateAsync(input, analysis, apply, scratch, cancellation.Token);
             return 0;
@@ -127,16 +143,16 @@ internal static partial class Program
         }
     }
 
-    private static bool TryReadOptions(string[] args, out bool apply, out bool resources, out string? scratch,
+    private static bool TryReadOptions(string[] args, out bool apply, out ScanMode mode, out string? scratch,
         out RenamePreviewRequest? renamePreview, out bool json, out string? projectOption)
     {
         projectOption = null;
         apply = false;
-        resources = false;
+        mode = ScanMode.Bindings;
         scratch = null;
         renamePreview = null;
         json = false;
-        if (args.Length < 2 || args[0] is not ("analyze" or "migrate" or "eject" or "fix" or "expand") || args[1].StartsWith("-", StringComparison.Ordinal))
+        if (args.Length < 2 || args[0] is not ("analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out") || args[1].StartsWith("-", StringComparison.Ordinal))
             return false;
 
         for (var index = 2; index < args.Length; index++)
@@ -147,13 +163,15 @@ internal static partial class Program
             else if (args[index] == "--project" && args[0] == "expand" && projectOption is null &&
                 index + 1 < args.Length && !args[index + 1].StartsWith("-", StringComparison.Ordinal))
                 projectOption = args[++index];
-            else if (args[index] == "--apply" && args[0] is ("fix" or "migrate" or "eject") && !apply)
+            else if (args[index] is ("--properties" or "--extensions") && args[0] == "opt-out" && mode == ScanMode.Bindings)
+                mode = args[index] == "--properties" ? ScanMode.DisableProperties : ScanMode.DisableExtensions;
+            else if (args[index] == "--apply" && args[0] is ("fix" or "migrate" or "eject" or "opt-out") && !apply)
                 apply = true;
-            else if (args[index] == "--resources" && args[0] == "analyze" && !resources && renamePreview is null)
-                resources = true;
+            else if (args[index] is ("--resources" or "--compact-preview") && args[0] == "analyze" && mode == ScanMode.Bindings && renamePreview is null)
+                mode = args[index] == "--resources" ? ScanMode.Resources : ScanMode.CompactPreview;
             else if (args[index] == "--json" && !json)
                 json = true;
-            else if (args[index] == "--rename-preview" && args[0] == "analyze" && !resources && renamePreview is null &&
+            else if (args[index] == "--rename-preview" && args[0] == "analyze" && mode == ScanMode.Bindings && renamePreview is null &&
                 index + 2 < args.Length && TryReadRenamePreview(args[index + 1], args[index + 2], out renamePreview))
                 index += 2;
             else
@@ -216,7 +234,7 @@ internal static partial class Program
         EditPlan? Plan);
     private sealed record ProjectScan(string Project, string Framework, IReadOnlySet<string> Files,
         IReadOnlyList<BindingFinding> Findings, IReadOnlySet<string>? NativePages, ResourceInventory? Resources,
-        RenamePreviewReport? RenamePreview)
+        RenamePreviewReport? RenamePreview, CompactFinding[]? Compact)
     {
         public int XamlFiles => Files.Count;
     }
@@ -238,8 +256,8 @@ internal static partial class Program
             Directory.CreateDirectory(workspace);
         }
 
-        public async Task<MigrationAnalysis> BuildAndReadAsync(string project, CancellationToken token, bool resources = false,
-            RenamePreviewRequest? renamePreview = null)
+        public async Task<MigrationAnalysis> BuildAndReadAsync(string project, CancellationToken token, ScanMode mode = ScanMode.Bindings,
+            RenamePreviewRequest? renamePreview = null, string? verifyOptOut = null)
         {
             token.ThrowIfCancellationRequested();
             if (workspace.Contains(',') || workspace.Contains(';'))
@@ -269,7 +287,13 @@ internal static partial class Program
                 $"-p:CustomAfterMicrosoftCommonTargets={targets}"
             })
                 start.ArgumentList.Add(argument);
-            if (resources) start.ArgumentList.Add("-p:_TypedXamlRequestResourceInventory=true");
+            if (verifyOptOut is not null)
+            {
+                start.Environment["_TypedXamlVerifyOptOutProject"] = project;
+                start.Environment["_TypedXamlVerifyOptOut"] = verifyOptOut;
+            }
+            if (mode == ScanMode.CompactPreview) start.ArgumentList.Add("-p:_TypedXamlRequestCompactPreview=true");
+            if (mode == ScanMode.Resources) start.ArgumentList.Add("-p:_TypedXamlRequestResourceInventory=true");
             if (renamePreview is not null)
             {
                 start.ArgumentList.Add($"-p:_TypedXamlRenamePreviewProperty={renamePreview.Property}");
@@ -290,7 +314,7 @@ internal static partial class Program
                     ? "The build failed. A complete Typed XAML migration report is unavailable."
                     : "The build failed. The XAML rename preview is unavailable.");
 
-            var reports = ReadReports(Path.Combine(workspace, "reports"), resources, renamePreview, project);
+            var reports = ReadReports(Path.Combine(workspace, "reports"), mode, renamePreview, project);
             await hookChecks.CheckReportedProjectsAsync(reports, token);
             return new MigrationAnalysis(reports, hookChecks.KnownSources);
         }
@@ -340,7 +364,7 @@ internal static partial class Program
         }
     }
 
-    private static IReadOnlyList<ProjectScan> ReadReports(string directory, bool resources,
+    private static IReadOnlyList<ProjectScan> ReadReports(string directory, ScanMode mode,
         RenamePreviewRequest? renamePreview, string project)
     {
         var receipts = Directory.GetFiles(directory, "*.scan");
@@ -349,7 +373,7 @@ internal static partial class Program
         var reports = new List<ProjectScan>(receipts.Length);
         foreach (var receipt in receipts)
         {
-            try { reports.Add(ReadReport(receipt, resources, renamePreview, project)); }
+            try { reports.Add(ReadReport(receipt, mode, renamePreview, project)); }
             catch (Exception error) when (error is KeyNotFoundException or FormatException or
                                          OverflowException or IndexOutOfRangeException)
             {
@@ -359,7 +383,7 @@ internal static partial class Program
         return reports;
     }
 
-    private static ProjectScan ReadReport(string receipt, bool resources, RenamePreviewRequest? renamePreview, string project)
+    private static ProjectScan ReadReport(string receipt, ScanMode mode, RenamePreviewRequest? renamePreview, string project)
     {
         var context = File.ReadAllLines(receipt);
         if (context.Length != 4 || !Path.IsPathFullyQualified(context[0]) || string.IsNullOrWhiteSpace(context[1]) ||
@@ -374,7 +398,7 @@ internal static partial class Program
         using var report = JsonDocument.Parse(stream);
         Match? coverage = null;
         IReadOnlySet<string>? xamlFiles = null;
-        string? resourcesJson = null;
+        string? inventoryJson = null;
         string? renamePreviewJson = null;
         var hasStableEditProof = false;
         var findings = new List<BindingFinding>();
@@ -398,7 +422,8 @@ internal static partial class Program
                     xamlFiles = files.Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
                     if (xamlFiles.Count != files.Length) throw IncompleteReport(context);
                     hasStableEditProof = ReadCustomProperty(result, "TypedXamlMigrationEditProof") == "StableClrPropertyV1";
-                    if (resources) resourcesJson = ReadCustomProperty(result, "TypedXamlResourceInventory");
+                    if (mode == ScanMode.Resources) inventoryJson = ReadCustomProperty(result, "TypedXamlResourceInventory");
+                    if (mode == ScanMode.CompactPreview) inventoryJson = ReadCustomProperty(result, "TypedXamlCompactPreview");
                     if (renamePreview is not null) renamePreviewJson = ReadCustomProperty(result, "TypedXamlRenamePreview");
                     continue;
                 }
@@ -450,10 +475,11 @@ internal static partial class Program
             throw new InvalidDataException($"Native XAML page coverage is unavailable for {context[0]} [{context[1]}].");
 
         var nativePages = context[3] == "Native" ? ReadNativeMigrationPages(receipt, context, xamlFiles!) : null;
-        var inventory = resources ? ReadResourceInventory(resourcesJson, xamlFiles!, context[0], context[1]) : null;
+        var inventory = mode == ScanMode.Resources ? ReadResourceInventory(inventoryJson, xamlFiles!, context[0], context[1]) : null;
         var preview = previewRequested ?
             ReadRenamePreviewReport(renamePreviewJson, context, xamlFiles!, nativePages, renamePreview!) : null;
-        return new ProjectScan(context[0], context[1], xamlFiles!, findings, nativePages, inventory, preview);
+        return new ProjectScan(context[0], context[1], xamlFiles!, findings, nativePages, inventory, preview,
+            mode == ScanMode.CompactPreview ? ReadCompactPreview(inventoryJson, xamlFiles!, context[0]) : null);
     }
 
     private static bool StartsWithMarkupBrace(string authoredValue)

@@ -86,16 +86,26 @@ internal static class WpfCompiledBinding
             requiresDependencyPropertyTarget: true, allowTwoWay: true, out expression, out _, out bindingKind,
             templateParentType: templateParentType);
 
-    internal static bool TryReadColumn(XamlPropertyAssignment list, string name, TextSpan span,
-        BindingContext context, out ITypeSymbol type, out string expression)
+    private static bool IsEditableColumnType(ITypeSymbol type) =>
+        type.SpecialType is SpecialType.System_String or SpecialType.System_Boolean;
+
+    internal static bool TryBindColumn(XamlPropertyAssignment list, string name, TextSpan span,
+        BindingContext context, bool editable, out ITypeSymbol type, out string expression)
     {
         // A notifying row stays live. A plain row (for example an immutable record)
         // is read again when WPF recycles the cell for a different data item.
         var live = IsReadSource(context.DataType!, requiresNotifications: true, explicitSource: false);
-        var mode = live ? "OneWay" : "OneTime";
+        var mode = editable ? "TwoWay" : live ? "OneWay" : "OneTime";
         var parts = name.Split('.');
-        if (!TryResolvePath(parts, null, context, live, false, false, mode, false,
-                out var steps, out _, out var error, out _, out _, out var compilation, context.NativePathQuery))
+        var resolved = TryResolvePath(parts, null, context, live, false, false, mode, false,
+            out var steps, out _, out var error, out var suggestion, out var missingMember, out _, context.NativePathQuery, editableColumn: editable);
+        if (resolved && editable)
+        {
+            error = !IsEditableColumnType(steps[0].ValueType)
+                ? "Editable columns require a string or bool property. Use a native WPF column for other types."
+                : GetWriteFailure(context, steps[0], name, mode, null, explicitSource: false, ambientDependencyPath: false);
+        }
+        if (!resolved || error is not null)
         {
             if (context.NativePathQuery is { ProbeMember: { } marker } query && parts[parts.Length - 1] == marker)
             {
@@ -103,6 +113,21 @@ internal static class WpfCompiledBinding
                 query.Members.ExceptWith(query.Members.Where(member => member.StartsWith("@", StringComparison.Ordinal)).ToArray());
             }
             var diagnostic = Report(context, list.Line, list.Column, "Column '" + name + "': " + error);
+            // Only a compact column has its own Bind attribute. The comma-separated
+            // Columns shorthand cannot be edited as a single binding path.
+            if (list.PropertyName == "Bind" && missingMember is { } missing)
+            {
+                var start = span.Start;
+                for (var i = 0; i < missing.SegmentIndex; i++) start += parts[i].Length + 1;
+                span = new TextSpan(start, parts[missing.SegmentIndex].Length);
+                if (context.NativePathQuery?.Corrections is { } corrections && suggestion is { } fix &&
+                    !fix.NewMember.StartsWith("@", StringComparison.Ordinal))
+                {
+                    // FindTypoFix prepares the edited page again, including setter and type checks.
+                    corrections.Add(new WpfNativePathCorrection(list.Line, list.Column, list.Value,
+                        fix.SegmentIndex, fix.OldMember, fix.NewMember, fix.IsPrefixCompletion));
+                }
+            }
             context.RecordAttributeValueSpan?.Invoke(diagnostic, list, span);
             type = null!;
             expression = string.Empty;
@@ -118,7 +143,7 @@ internal static class WpfCompiledBinding
             var property = step.Property!;
             context.NativePathQuery?.RecordExpressionProperty?.Invoke(list, new TextSpan(position, parts[i].Length), property);
             position += parts[i].Length + 1;
-            accessors[i] = EmitObservedProperty((INamedTypeSymbol)step.Receiver, property, false, location, context);
+            accessors[i] = EmitObservedProperty((INamedTypeSymbol)step.Receiver, property, editable, location, context);
         }
         type = steps[steps.Count - 1].Property!.Type;
         var format = string.Join(".", Enumerable.Range(0, steps.Count).Select(i => "(" + i.ToString(CultureInfo.InvariantCulture) + ")"));
@@ -295,7 +320,10 @@ internal static class WpfCompiledBinding
         sortPath = string.Empty;
         bindingKind = BindingKind;
         expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode.OneWay }";
-        var defaultMode = context.NativeBindingDefaults.Mode ?? (allowTwoWay ? "Default" : "OneWay");
+        // BindBack itself requests a write, including on targets where WPF defaults
+        // to OneWay. An authored mode or scope default remains authoritative.
+        var hasBindBack = markup.NamedArguments.TryGetValue("BindBack", out var bindBack);
+        var defaultMode = context.NativeBindingDefaults.Mode ?? (hasBindBack ? "TwoWay" : allowTwoWay ? "Default" : "OneWay");
         var mode = markup.NamedArguments.TryGetValue("Mode", out var modeText)
             ? XamlQuotedValueSemantics.TrimAndUnquote(modeText).Trim() : defaultMode;
         // Tree selection replaces a scalar. Multiple selection only mutates the existing collection.
@@ -354,7 +382,6 @@ internal static class WpfCompiledBinding
         var path = markup.PositionalArguments.Length == 1 ? markup.PositionalArguments[0] :
             markup.NamedArguments.TryGetValue("Path", out var namedPath) ? namedPath : "";
         path = XamlQuotedValueSemantics.TrimAndUnquote(path).Trim();
-        var hasBindBack = markup.NamedArguments.TryGetValue("BindBack", out var bindBack);
         if (hasBindBack)
         {
             if (!allowTwoWay || !requiresDependencyPropertyTarget || !context.Document.IsClassBacked ||
@@ -1032,7 +1059,7 @@ internal static class WpfCompiledBinding
         out List<PathStep> steps,
         out WpfDependencyPropertyRegistration? sourceRegistration, out string? error, out MissingPropertySuggestion? suggestion,
         out (int SegmentIndex, string Name)? missingMember, out Compilation pathCompilation,
-        WpfNativePathQuery? memberQuery = null, bool requireCompletionSetter = false)
+        WpfNativePathQuery? memberQuery = null, bool requireCompletionSetter = false, bool editableColumn = false)
     {
         pathCompilation = context.Compilation;
         steps = new List<PathStep>();
@@ -1072,7 +1099,7 @@ internal static class WpfCompiledBinding
                     missingMember = (segmentIndex, missing.Name.Identifier.ValueText);
                 suggestion = SuggestMissingProperty(validation, missing.Name, missing.Access, segmentIndex, mode,
                     requiresNotifications, nativeSourcePath, allowReadOnlyValues, context.NativePathQuery?.Corrections is not null,
-                    memberQuery, requireCompletionSetter);
+                    memberQuery, requireCompletionSetter, editableColumn);
                 if (suggestion is { IsPrefixCompletion: false } fix) error += " Did you mean '" + fix.NewMember + "'?";
             }
             return false;
@@ -1159,7 +1186,7 @@ internal static class WpfCompiledBinding
     private static MissingPropertySuggestion? SuggestMissingProperty(WpfBindingValidationContext.Snapshot validation,
         IdentifierNameSyntax name, MemberAccessExpressionSyntax member, int segmentIndex, string mode,
         bool requiresNotifications, bool explicitSource, bool allowReadOnlyValues, bool allowPrefixCompletion,
-        WpfNativePathQuery? pathQuery, bool requireCompletionSetter)
+        WpfNativePathQuery? pathQuery, bool requireCompletionSetter, bool editableColumn)
     {
         if (validation.Model.GetTypeInfo(member.Expression).Type is not INamedTypeSymbol receiver ||
             !IsReadSource(receiver, requiresNotifications, explicitSource, allowReadOnlyValues)) return null;
@@ -1174,6 +1201,7 @@ internal static class WpfCompiledBinding
         foreach (var property in validation.Model.LookupSymbols(name.SpanStart, receiver).OfType<IPropertySymbol>())
         {
             if (!property.CanBeReferencedByName || !IsSupportedPathProperty(property, allowSetterOnly) ||
+                editableColumn && !IsEditableColumnType(property.Type) ||
                 requiresSetter && property.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
                 continue;
 

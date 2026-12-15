@@ -71,7 +71,9 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
                 context.ReportDiagnostic(Diagnostic.Create(Incomplete, Location.None, configurationError.Message));
                 return;
             }
-            var parser = WpfBindingMigrationService.CreateParser(context.Compilation, options);
+            var compact = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlAnalyzeCompact")
+                ? new CompactPreview(context.Compilation, context.CancellationToken) : null;
+            var parser = WpfBindingMigrationService.CreateParser(context.Compilation, options, compact);
             var scanned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var counts = new Dictionary<WpfBindingMigrationKind, int>();
             var resources = WpfNativeDesignTimeOptions.IsTrue(provider.GlobalOptions, "TypedXamlAnalyzeResources")
@@ -167,6 +169,8 @@ public sealed class WpfMigrationAnalyzer : DiagnosticAnalyzer
             var coverageProperties = ImmutableDictionary<string, string?>.Empty
                 .Add("TypedXamlFiles", JsonSerializer.Serialize(scanned.OrderBy(file => file, StringComparer.Ordinal).ToArray()))
                 .Add("TypedXamlMigrationEditProof", "StableClrPropertyV1");
+            if (compact is not null)
+                coverageProperties = coverageProperties.Add("TypedXamlCompactPreview", JsonSerializer.Serialize(compact.Findings));
             if (resources is not null)
                 coverageProperties = coverageProperties.Add("TypedXamlResourceInventory", JsonSerializer.Serialize(resources));
             if (preview is not null)

@@ -28,12 +28,18 @@ Escape uses the same command as Cancel.
 
 ## Try compact inventory columns
 
-With verification enabled on 1.8.0,
+With verification enabled on 1.8.0 or later,
 [CompactInventoryProbe.xaml](Verification/CompactInventoryProbe.xaml) uses a short
 model name, a nested borrower path and an inferred checkbox. The
 [verification code](Verification/CheckoutInventorySmoke.cs) compares the grid with
 stock WPF, scrolls to distant rows, then counts realized containers in two
 grouped lists of 2,000 items. The default demo excludes this probe.
+
+With a [local 2.0 build](#try-a-local-library-build), the [loan editor](Verification/CompactLoanEditorProbe.xaml)
+also opts two columns into editing. Its [offscreen check](Verification/CheckoutLoanEditorSmoke.cs)
+compares native and compact edits, then reopens a dedicated SQLite database
+to confirm the other records are unchanged. The [selection example](Verification/CompactSelectionProbe.xaml)
+shares selected loans between a ListBox and a DataGrid, then shows a conditional summary.
 
 ## Run the demo
 
@@ -98,7 +104,7 @@ Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The reposi
 
 ~~~powershell
 git submodule update --init
-$version = '1.8.0-local'
+$version = '2.0.0-local'
 $feed = Join-Path (Get-Location).Path 'artifacts/local-packages'
 dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o $feed -p:Version=$version -p:PackageVersion=$version
 $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'
@@ -109,7 +115,7 @@ dotnet build --no-restore -p:CheckoutPackageVersion=$version -p:CheckoutIncludeV
 dotnet run --no-build -- --verify-grid
 ~~~
 
-With either the published 1.5 package or a local build, add
+To include the prefix-free verification views, add
 `-p:TypedXamlImplicitProperties=true` to the build command. Then run
 `dotnet run --no-build -- --verify-workflow <folder>` to compare the
 [prefix-free editor](Verification/ImplicitPropertiesProbe.xaml) and the

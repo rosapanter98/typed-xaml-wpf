@@ -106,7 +106,8 @@ public sealed class WpfNativeDesignTimeAnalyzer : DiagnosticAnalyzer
         var documents = new Dictionary<string, XamlDocumentModel>(StringComparer.OrdinalIgnoreCase);
         foreach (var input in WpfNativeDesignTimeSupport.GetInputs(analyzerOptions.AdditionalFiles, provider,
                      cancellationToken, (file, diagnostic) => files.GetValue(file, _ => new FileSnapshot(null, diagnostic)),
-                     includeResourceContext: true, discovery: new WpfNativeXamlDiscovery(projectAliases, implicitProperties, implicitExtensions, options.ImplicitProjectNamespacesEnabled)))
+                     includeResourceContext: true, discovery: new WpfNativeXamlDiscovery(projectAliases, implicitProperties,
+                         implicitExtensions, options.ImplicitProjectNamespacesEnabled), compilation: compilation))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!input.ContextOnly)

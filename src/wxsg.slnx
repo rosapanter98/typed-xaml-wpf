@@ -8,5 +8,6 @@
   <Project Path="XamlToCSharpGenerator.Build.Tasks/XamlToCSharpGenerator.Build.Tasks.csproj" />
   <Project Path="XamlToCSharpGenerator.Build.WPF/XamlToCSharpGenerator.Build.WPF.csproj" />
   <Project Path="XamlToCSharpGenerator.WPF/XamlToCSharpGenerator.WPF.csproj" />
+  <Project Path="XamlToCSharpGenerator.WPF.Components/XamlToCSharpGenerator.WPF.Components.csproj" />
   <Project Path="../tests/Wxsg.Tests/Wxsg.Tests.csproj" />
 </Solution>

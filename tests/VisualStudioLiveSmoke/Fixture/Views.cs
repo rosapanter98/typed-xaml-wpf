@@ -22,6 +22,7 @@ public sealed class EditorModel : INotifyPropertyChanged
     public string StockName => "Stock binding diagnostics";
     public string EditableName { get; set; } = "Handheld radio";
     public ObservableCollection<EditorRow> Rows { get; } = new() { new EditorRow() };
+    public ObservableCollection<EditorRow> Chosen { get; } = new();
 }
 
 public sealed class EditorRow : INotifyPropertyChanged
@@ -29,5 +30,6 @@ public sealed class EditorRow : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
     public string Equipment => "Handheld radio";
     public string Location => "Workshop";
+    public string Borrower { get; set; } = "Sam";
     public bool CanReturn => true;
 }

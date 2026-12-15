@@ -34,12 +34,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             return;
         }
 
-        // The preset must never replace an existing binding, local option or custom panel.
-        static bool Conflicts(string name) => name.Substring(name.LastIndexOf('.') + 1) is
-            "IsVirtualizing" or "IsVirtualizingWhenGrouping" or "VirtualizationMode" or "CanContentScroll"
-            or "EnableRowVirtualization" or "EnableColumnVirtualization" or "ItemsPanel";
-        if (enabled && (element.Attributes().Any(a => !a.IsNamespaceDeclaration && Conflicts(a.Name.LocalName)) ||
-                element.Elements().Any(e => Conflicts(e.Name.LocalName))) ||
+        if (enabled && HasVirtualizationConflict(element) ||
             virtualization?.Any(entry => entry.Attribute.Parent == element) == true)
         {
             Report(context, assignment.Line, assignment.Column,
@@ -47,6 +42,16 @@ internal sealed partial class WpfNativeMarkupRewriter
             return;
         }
         (virtualization ??= new()).Add((matches[0], grid, enabled));
+    }
+
+    // The preset must never replace an existing binding, local option or custom panel.
+    internal static bool HasVirtualizationConflict(XElement element)
+    {
+        static bool Conflicts(string name) => name.Substring(name.LastIndexOf('.') + 1) is
+            "IsVirtualizing" or "IsVirtualizingWhenGrouping" or "VirtualizationMode" or "CanContentScroll"
+            or "EnableRowVirtualization" or "EnableColumnVirtualization" or "ItemsPanel";
+        return element.Attributes().Any(a => !a.IsNamespaceDeclaration && Conflicts(a.Name.LocalName)) ||
+            element.Elements().Any(e => Conflicts(e.Name.LocalName));
     }
 
     internal void ApplyVirtualization()

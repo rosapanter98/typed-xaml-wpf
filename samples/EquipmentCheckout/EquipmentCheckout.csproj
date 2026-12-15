@@ -55,6 +55,22 @@
     <CheckoutVerifyCompact18 Condition="'$(TypedXamlCompact)' == 'true' and '$(TypedXamlImplicitProperties)' != 'false' and '$(TypedXamlImplicitExtensions)' != 'false'">true</CheckoutVerifyCompact18>
     <DefineConstants Condition="'$(CheckoutVerifyCompact18)' == 'true'">$(DefineConstants);CHECKOUT_VERIFY_COMPACT_18</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutVerifyCompact18)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '1.9.0'))">
+    <CheckoutVerifyEditing19>true</CheckoutVerifyEditing19>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_EDITING_19</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutVerifyEditing19)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '2.0.0'))">
+    <CheckoutVerifyCompact20>true</CheckoutVerifyCompact20>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_COMPACT_20</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyCompact20)' != 'true'">
+    <Page Remove="Verification\CompactSelectionProbe.xaml" />
+    <Compile Remove="Verification\CompactSelectionProbe.xaml.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyEditing19)' != 'true'">
+    <Page Remove="Verification\CompactLoanEditorProbe.xaml" />
+    <Compile Remove="Verification\CheckoutLoanEditorSmoke.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifyCompact18)' != 'true'">
     <Page Remove="Verification\CompactInventoryProbe.xaml" />
     <Compile Remove="Verification\CheckoutInventorySmoke.cs" />

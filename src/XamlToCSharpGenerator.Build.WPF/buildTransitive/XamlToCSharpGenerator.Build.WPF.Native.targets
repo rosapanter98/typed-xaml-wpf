@@ -239,11 +239,13 @@
       <Output TaskParameter="DesignTimeMigrationContext" ItemName="_TypedXamlMigrationContext" />
     </XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml>
     <PropertyGroup>
+      <!-- 1.x also supports implicit properties but requires attached selection syntax. -->
+      <_TypedXamlSupportsSelectionShorthand>true</_TypedXamlSupportsSelectionShorthand>
       <TypedXamlDesignTimeTargetFramework>$(TargetFramework)</TypedXamlDesignTimeTargetFramework>
       <TypedXamlDesignTimeTargetFrameworks>$([System.String]::Copy('$(TargetFrameworks)').Replace(';', ','))</TypedXamlDesignTimeTargetFrameworks>
     </PropertyGroup>
     <ItemGroup>
-      <CompilerVisibleProperty Include="TypedXamlDesignTimeTargetFramework;TypedXamlDesignTimeTargetFrameworks" />
+      <CompilerVisibleProperty Include="TypedXamlDesignTimeTargetFramework;TypedXamlDesignTimeTargetFrameworks;_TypedXamlSupportsSelectionShorthand" />
       <_WxsgNativeDesignTimeOriginal Include="@(_WxsgNativeDesignTimePage);@(_WxsgNativeDesignTimeApplication);@(_WxsgNativeDesignTimeResourceDictionary)" />
       <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlAutomaticSelection" Condition="'@(_WxsgNativeDesignTimeOriginal)' != ''" />
       <CompilerVisibleItemMetadata Include="_TypedXamlResourceContext" MetadataName="TargetPath" Condition="'@(_TypedXamlResourceContext)' != ''" />

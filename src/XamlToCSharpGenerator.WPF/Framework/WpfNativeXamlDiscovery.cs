@@ -32,7 +32,8 @@ internal sealed class WpfNativeXamlDiscovery
     }
 
     /// <summary>Checks a complete editor snapshot without changing the project's saved page membership.</summary>
-    internal bool IsAutomaticCandidate(string source, bool isApplication, out bool isResourceDictionary, out bool hasClass)
+    internal bool IsAutomaticCandidate(string source, bool isApplication, out bool isResourceDictionary, out bool hasClass,
+        string? path = null, Func<string, bool>? hasCompanion = null)
     {
         isResourceDictionary = false;
         hasClass = false;
@@ -44,14 +45,24 @@ internal sealed class WpfNativeXamlDiscovery
             var attributes = ReadAttributes(reader);
             isResourceDictionary = !isApplication && IsPresentationResourceDictionary(reader.Name, attributes);
             hasClass = attributes.Keys.Any(name => IsClassAttribute(name, attributes));
-            return (hasClass || isResourceDictionary) &&
-                HasTypedXamlSignal(reader);
+            var infer = !hasClass && !isApplication && CanInferClass(reader.Name, attributes);
+            if (infer && path is not null && hasCompanion?.Invoke(path) == true) return true;
+            return (hasClass || isResourceDictionary || infer) &&
+                HasTypedXamlSignal(reader, allowCustomGridPlacement: !infer);
         }
         catch (XmlException)
         {
             // Without a readable root, leave ordinary XAML syntax diagnostics to its editor.
             return false;
         }
+    }
+
+    internal bool CanInferClass(string name, Dictionary<string, string> attributes)
+    {
+        if (!compact) return false;
+        var colon = name.IndexOf(':');
+        return name.Substring(colon + 1) is "Window" or "UserControl" or "Page" &&
+            ResolveRootNamespace(colon < 0 ? "" : name.Substring(0, colon), attributes) == PresentationNamespace;
     }
 
     internal bool IsClassAttribute(string name, Dictionary<string, string> attributes)
@@ -93,7 +104,7 @@ internal sealed class WpfNativeXamlDiscovery
     private static bool IsDataTypeNamespace(string? uri) =>
         uri is XamlNamespace or "urn:typed-xaml:scope" or "urn:wxsg:scope";
 
-    internal bool HasTypedXamlSignal(XmlReader reader)
+    internal bool HasTypedXamlSignal(XmlReader reader, bool allowCustomGridPlacement = true)
     {
         var authoredNamespaces = new XmlNamespaceManager(reader.NameTable);
         authoredNamespaces.AddNamespace("x", XamlNamespace);
@@ -205,7 +216,10 @@ internal sealed class WpfNativeXamlDiscovery
                     // Discovery is lexical. Only the compiler can prove actual control and member identity.
                     if (style && colon < 0 && WpfImplicitPropertyAliases.IsStyleSetter(name)) return true;
                     if (canUseImplicit && colon < 0 && WpfImplicitPropertyAliases.GetOwner(name) is { } owner &&
-                        (WpfImplicitPropertyAliases.IsGridPlacement(name) ? gridChild : WpfImplicitPropertyAliases.MatchesOwner(owner, control)))
+                        (WpfImplicitPropertyAliases.IsGridPlacement(name)
+                            // A custom control can own a real Row or Column property in stock XAML.
+                            ? gridChild && (control is not null || allowCustomGridPlacement)
+                            : WpfImplicitPropertyAliases.MatchesOwner(name, owner, control)))
                         return true;
                     var prefix = colon > 0 ? name.Substring(0, colon) : null;
                     var uri = prefix is null ? null : namespaces.LookupNamespace(prefix);

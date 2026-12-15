@@ -9,9 +9,13 @@ For a new C# WPF project on Windows, use .NET SDK 10 or 11 and Visual Studio
 ```powershell
 dotnet new wpf -n CheckoutDemo
 Set-Location CheckoutDemo
-dotnet add package TypedXaml.Wpf --version 1.8.0
+dotnet add package TypedXaml.Wpf
 dotnet add package CommunityToolkit.Mvvm --version 8.4.2
 ```
+
+This installs the latest stable library. The example uses explicit syntax
+that works on 1.8 and 2.0. [Review the 2.0 defaults](Upgrade2.md) before
+upgrading an existing app.
 
 Typed XAML discovers views that declare `xmlns:tx="urn:typed-xaml"`.
 No project file edits are required. The MVVM Toolkit supplies the observable

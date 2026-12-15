@@ -742,6 +742,11 @@ internal sealed partial class WpfNativeMarkupRewriter
         // The source-symbol check below will replace it with a local CLR alias.
 
         var selected = WpfMarkupExtensionSemantics.ResolveCustom(markup.Name, context);
+        if (context.ImplicitExtensions && prefix.Length == 0 && xmlNamespace == WpfXmlNamespaces.Presentation &&
+            WpfNativeXamlDiscovery.IsImplicitExtensionName(localName) && selected.Type is not null)
+            context.Diagnostics.Add(new DiagnosticInfo("TX0235",
+                $"'{localName}' resolves to a custom markup extension. Use 'tx:{localName}' for Typed XAML.",
+                context.Document.FilePath, line, column, false));
         var visible = WpfMarkupExtensionSemantics.ResolveCustomInMap(markup.Name, context,
             XmlnsDefinitionCache.GetOrBuildNativeReferenceMap(context.Compilation));
         if (selected.Error is not null)

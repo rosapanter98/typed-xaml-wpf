@@ -151,10 +151,10 @@ public sealed class WpfNativeBindingCompiler
     }
 
     internal static ImmutableArray<WpfNativePathCorrection> FindPathCorrections(XamlFileInput input, Compilation compilation,
-        GeneratorOptions options, bool namespaceOnly, CancellationToken cancellationToken, bool implicitExtensions = false)
+        GeneratorOptions options, bool namespaceOnly, CancellationToken cancellationToken, bool implicitExtensions, bool implicitProperties)
     {
         var corrections = ImmutableArray.CreateBuilder<WpfNativePathCorrection>();
-        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false, implicitProperties: false, implicitExtensions: implicitExtensions);
+        var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false, implicitProperties: implicitProperties, implicitExtensions: implicitExtensions);
         compiler.PrepareOnce(input, compilation, options, cancellationToken, namespaceOnly,
             validationSession: null, pathQuery: new WpfNativePathQuery { Corrections = corrections });
         return corrections.ToImmutable();
@@ -220,19 +220,27 @@ public sealed class WpfNativeBindingCompiler
             settings.AllowImplicitDefaultXmlns, settings.ImplicitDefaultXmlns,
             profile.CreateNativeDocumentEnrichers(compilation, options).Add(capture));
         var parsed = parser.Parse(input);
-        diagnostics.AddRange(parsed.Diagnostics);
+        if (options.ImplicitProjectNamespacesEnabled)
+            WpfCompactViewClass.AddParserDiagnostics(diagnostics, parsed.Diagnostics, parsed.Document);
+        else
+            diagnostics.AddRange(parsed.Diagnostics);
         if (parsed.Document is not { IsValid: true } document ||
             capture.Document?.Root is null || compilation.Language != LanguageNames.CSharp ||
             (!namespaceOnly && !document.IsClassBacked))
         {
-            Report(diagnostics, input, 1, 1, namespaceOnly
-                ? "Namespace-only native preparation requires a valid C# classless ResourceDictionary document."
-                : "Native binding preparation requires a valid C# class-backed XAML document.");
+            if (!namespaceOnly && options.ImplicitProjectNamespacesEnabled &&
+                parsed.Document is { IsValid: true, IsClassBacked: false } unbound && WpfCompactViewClass.Supports(unbound.RootObject))
+                diagnostics.Add(WpfCompactViewClass.MissingClass(unbound));
+            else
+                Report(diagnostics, input, 1, 1, namespaceOnly
+                    ? "Namespace-only native preparation requires a valid C# classless ResourceDictionary document."
+                    : "Native binding preparation requires a valid C# class-backed XAML document.");
             return Failure(diagnostics);
         }
 
         if (HasErrors(diagnostics)) return Failure(diagnostics);
 
+        var controlFlow = false;
         if (!namespaceOnly)
         {
             var propertyElementLocations = new HashSet<(int Line, int Column)>();
@@ -250,6 +258,7 @@ public sealed class WpfNativeBindingCompiler
 
             void CollectPropertyElementLocations(XamlObjectNode node)
             {
+                controlFlow = controlFlow || WpfNativeControlFlow.IsDeclaration(node);
                 foreach (var property in node.PropertyElements)
                 {
                     propertyElementLocations.Add((property.Line, property.Column));
@@ -279,10 +288,18 @@ public sealed class WpfNativeBindingCompiler
         if (HasErrors(diagnostics)) return Failure(diagnostics);
         var declarativeTriggers = new WpfNativeDeclarativeTriggers(capture.Document.Root, capture.IgnoredNamespaces, cancellationToken);
         var compactStyles = new WpfNativeCompactStyles(capture.Document.Root, capture.IgnoredNamespaces, implicitProperties, cancellationToken);
-        if (CompactPreviewLine is { } line && !compactStyles.HasDeclarationAt(line)) return Failure(diagnostics);
         document = declarativeTriggers.Normalize(document, compactStyles);
         var stateMatches = new WpfNativeMatch(capture.Document.Root, capture.IgnoredNamespaces, cancellationToken);
         document = stateMatches.Normalize(document, cancellationToken);
+        WpfNativeControlFlow? flow = null;
+        if (controlFlow || namespaceOnly && capture.Document.Root.Descendants().Any(e =>
+                e.Name.NamespaceName == WpfXmlNamespaces.TypedXaml && e.Name.LocalName is "If" or "For"))
+        {
+            flow = new WpfNativeControlFlow();
+            document = flow.Normalize(document, capture.Document.Root, capture.IgnoredNamespaces,
+                compilation, implicitProperties, diagnostics, cancellationToken);
+            if (HasErrors(diagnostics)) return Failure(diagnostics);
+        }
 
         cancellationToken.ThrowIfCancellationRequested();
         compilation = validationSession is null
@@ -322,8 +339,14 @@ public sealed class WpfNativeBindingCompiler
         var resourceKeySource = WpfNativeResourceKeyClass.Emit(document, diagnostics, cancellationToken);
         var rowTypeDeclarations = ValidateRowTypeDeclarations(document, capture.Document.Root, context, namespaceOnly, cancellationToken);
         var gridShorthand = new WpfNativeGridShorthand(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken, aliases);
+        if (CompactPreviewLine is { } line && !compactStyles.HasDeclarationAt(line) &&
+            (namespaceOnly || !gridShorthand.HasDeclarationAt(line))) return Failure(diagnostics);
         var spacing = new WpfNativeStackPanelSpacing(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken, aliases);
-        var deferredLoad = new WpfNativeDeferredLoad(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken);
+        // Every authored form contains the case-sensitive XML name Load, including
+        // invalid property elements. tx:If can synthesize a host without that token.
+        var deferredLoad = flow is not null || input.Text.IndexOf("Load", StringComparison.Ordinal) >= 0
+            ? new WpfNativeDeferredLoad(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken, flow)
+            : null;
         var focus = new WpfNativeFocus(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken);
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
         if (namespaceOnly)
@@ -371,7 +394,7 @@ public sealed class WpfNativeBindingCompiler
             eventReceivers, eventCalls, deferredLoad, focus, owningViewBindings, declarativeTriggers, stateMatches, boundItemsSourceTypes, recordMarkupArgument);
         if (validationSession?.HasPending == true)
             throw new WpfPendingBindingValidationException(validationSession);
-        deferredLoad.ReportUnbound();
+        deferredLoad?.ReportUnbound();
         focus.ReportUnbound();
         declarativeTriggers.ReportUnvisited(context);
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
@@ -487,6 +510,38 @@ public sealed class WpfNativeBindingCompiler
                 !ContainsNamespace(compilation.GlobalNamespace, clrNamespace)) continue;
             xml.Root.SetAttributeValue(name, mapping.Value);
         }
+        // Synthetic attributes have no authored line and column. Emit them only after
+        // binding validation and indexing the original XML for editor spans.
+        if (options.ImplicitProjectNamespacesEnabled && document.IsClassBacked && xml.Root.Attribute(XamlNamespace + "Class") is null)
+        {
+            EnsureRootNamespacePrefix(xml.Root, XamlNamespace, "x");
+            xml.Root.SetAttributeValue(XamlNamespace + "Class", document.ClassFullName);
+            if (document.ClassModifier is not null)
+                xml.Root.SetAttributeValue(XamlNamespace + "ClassModifier", document.ClassModifier);
+        }
+
+        // The Designer loads a regular WPF document. Give implicit extensions their schema
+        // prefix, but only for bindings we resolved. Never rewrite arbitrary markup or literals.
+        if (CompactPreviewLine is not null && implicitExtensions)
+        {
+            var previewParser = new MarkupExpressionParser();
+            foreach (var binding in bindings)
+            {
+                if (!attributes.TryGetValue((binding.Line, binding.Column), out var matches) || matches.Length != 1 ||
+                    matches[0] is not { Parent: { } owner } attribute ||
+                    !previewParser.TryParseMarkupExtension(attribute.Value, out var markup) ||
+                    !WpfMarkupExtensionSemantics.IsImplicitExtension(markup.Name, owner.GetDefaultNamespace().NamespaceName, compilation))
+                    continue;
+                var qualifier = owner.GetPrefixOfNamespace(WpfXmlNamespaces.TypedXaml);
+                if (string.IsNullOrEmpty(qualifier))
+                {
+                    qualifier = prefix;
+                    xml.Root.SetAttributeValue(XNamespace.Xmlns + qualifier, WpfXmlNamespaces.TypedXaml);
+                }
+                attribute.Value = attribute.Value.Insert(attribute.Value.IndexOf(markup.Name, StringComparison.Ordinal), qualifier + ":");
+            }
+        }
+
         foreach (var rewrite in nativeValues)
         {
             if (!attributes.TryGetValue(rewrite.Key, out var matches) || matches.Length != 1)
@@ -552,7 +607,8 @@ public sealed class WpfNativeBindingCompiler
         nativeMarkup.ApplyVirtualization();
         gridShorthand.Apply();
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
-        deferredLoad.Apply();
+        flow?.Apply();
+        deferredLoad?.Apply();
         focus.Apply();
         declarativeTriggers.Apply();
         stateMatches.Apply();
@@ -888,7 +944,7 @@ public sealed class WpfNativeBindingCompiler
     private static void Visit(XamlObjectNode node, BindingContext inherited,
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, WpfNativeMarkupRewriter nativeMarkup,
         Dictionary<(int Line, int Column), string> nativeValues, CancellationToken cancellationToken, bool namespaceOnly,
-        WpfNativeEventReceiverCollector? eventReceivers, WpfNativeEventCalls eventCalls, WpfNativeDeferredLoad deferredLoad,
+        WpfNativeEventReceiverCollector? eventReceivers, WpfNativeEventCalls eventCalls, WpfNativeDeferredLoad? deferredLoad,
         WpfNativeFocus focus,
         WpfNativeOwningViewBindings owningViewBindings, WpfNativeDeclarativeTriggers declarativeTriggers, WpfNativeMatch stateMatches,
         ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>.Builder boundItemsSourceTypes,
@@ -972,6 +1028,8 @@ public sealed class WpfNativeBindingCompiler
         var scope = WpfSemanticBinder.ResolveObjectScope(node, inherited, inferNativeDataTemplate: true,
             nativeItemsSourceType: itemTemplateSource);
         var context = scope.Context;
+        if (isControlTemplate && deferredLoad?.InheritsSource(node) == true)
+            context = context.WithDataType(inherited.DataType, inherited.MissingTypeReason);
         // Resource bindings declare their own source contract. Depending on the
         // resource, WPF resolves it from the consumer or the dictionary owner.
         var typedResource = resourcePlacement != ResourcePlacement.None &&
@@ -1020,7 +1078,7 @@ public sealed class WpfNativeBindingCompiler
         var attributesEvaluated = stateMatches.Bind(node, context, bindings);
         try
         {
-            if (deferredLoad.Bind(node, scope.Type, context) is { } guard)
+            if (deferredLoad?.Bind(node, scope.Type, context) is { } guard)
                 bindings.Add(guard);
             if (focus.Bind(node, scope.Type, context, eager: !namespaceOnly && !deferredCalls) is { } focusGuard)
                 bindings.Add(focusGuard);
@@ -1068,7 +1126,7 @@ public sealed class WpfNativeBindingCompiler
         foreach (var authored in node.PropertyAssignments)
         {
             if (isDeclarativeTrigger) continue;
-            var assignment = nativeMarkup.ImplicitProperties?.Resolve(authored) ?? authored;
+            var assignment = nativeMarkup.ImplicitProperties?.Resolve(authored, node, scope.Type, context) ?? authored;
             if (WpfNativeMarkupRewriter.IsColumnList(assignment.XmlNamespace, assignment.PropertyName))
             {
                 selectedColumns = assignment;

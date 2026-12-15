@@ -1,7 +1,8 @@
 # Typed XAML and standard WPF
 
 Native prepares selected XAML before the standard WPF markup build.
-Typed XAML 1.0 uses Native exclusively.
+Typed XAML has used Native exclusively since 1.0. For [2.0](Upgrade2.md),
+review the new shorthand defaults and opt-out settings before upgrading.
 
 ## What stays compatible in 1.x
 
@@ -28,8 +29,9 @@ the only compiler. No backend or language setting is needed.
 | `TypedXamlDefaultCompile` | Choose `auto` (default), `true` or `false` for page selection. |
 | `TypedXamlCompile` | Override selection on a `Page` or `ApplicationDefinition` item. |
 | `TypedXamlGlobalXmlnsPrefixes` | Supply shared XAML prefixes. |
-| `TypedXamlImplicitExtensions` | New in 1.2. [Omit the prefix on Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible). Defaults to `false`. |
-| `TypedXamlImplicitProperties` | Since 1.1. [Enable prefix-free control properties, styles and templates](NativeDevelopment.md#control-properties-without-the-tx-prefix). Defaults to `false`. |
+| `TypedXamlCompact` | [Use compact views](NativeDevelopment.md#compact-project-preset) with short root model names, shared namespaces and shorthand. Enabled by default in [2.0](Upgrade2.md), off in 1.x. |
+| `TypedXamlImplicitExtensions` | New in 1.2. [Omit the prefix on Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible). Defaults to the compact preset. |
+| `TypedXamlImplicitProperties` | Since 1.1. [Enable prefix-free control properties, styles and templates](NativeDevelopment.md#control-properties-without-the-tx-prefix). Defaults to the compact preset. |
 | `TypedXamlValidateBindings`, `TypedXamlValidateResourceKeys` | Enable extra checks for ordinary bindings or resource keys. |
 | `TypedXamlEmitGeneratedFiles`, `TypedXamlMapDiagnostics` | Inspect generated output or control source mapping. |
 | `TypedXamlCompilerTimeoutSeconds`, `TypedXamlMappingTimeoutSeconds` | Set positive timeouts for preparation and generated C# mapping. |

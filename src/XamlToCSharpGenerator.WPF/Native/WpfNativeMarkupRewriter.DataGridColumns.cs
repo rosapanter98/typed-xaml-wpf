@@ -26,12 +26,12 @@ internal sealed partial class WpfNativeMarkupRewriter
         columnTargets is not null && columnTargets.TryGetValue(binding, out var target) ? target : original;
 
     private void RegisterColumn(XamlPropertyAssignment list, string expression, XAttribute target,
-        ImmutableArray<ResolvedPropertyAssignment>.Builder bindings)
+        ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, bool editable = false)
     {
         var binding = new ResolvedPropertyAssignment("Binding", expression, null, null, list.Line, list.Column,
             ValueKind: ResolvedValueKind.Binding, PreserveBindingValue: true,
             FrameworkPayload: new ResolvedFrameworkPropertyPayload(FrameworkId: "WPF", PropertyOwnerTypeName: null,
-                PropertyFieldName: null, BindingKind: WpfCompiledBinding.BindingKind));
+                PropertyFieldName: null, BindingKind: editable ? WpfCompiledBinding.TwoWayBindingKind : WpfCompiledBinding.BindingKind));
         (columnTargets ??= new()).Add(binding, target);
         bindings.Add(binding);
     }
@@ -106,7 +106,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             string expression;
             try
             {
-                if (!WpfCompiledBinding.TryReadColumn(list, name, span, row, out type, out expression)) continue;
+                if (!WpfCompiledBinding.TryBindColumn(list, name, span, row, editable: false, out type, out expression)) continue;
             }
             catch (WpfPendingBindingValidationException pending) when (
                 ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)

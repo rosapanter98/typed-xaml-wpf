@@ -385,9 +385,24 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         var taskAssembly = GetType().Assembly.Location;
         var paths = new SortedSet<string>(StringComparer.OrdinalIgnoreCase)
         { CompilerAssembly, launch.CompilerAssembly, taskAssembly };
+        var snapshotPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var projectText = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (XmlElement item in manifest.SelectNodes(SnapshotItems)!)
+        {
+            var path = item.GetAttribute("Path");
+            snapshotPaths.Add(path);
+            if (item.ParentNode?.Name is "Sources" or "Pages" or "ContextPages" or "AnalyzerConfigs")
+                projectText.Add(path);
+        }
+        // A tool or reference also declared as project text still needs its file stamp.
+        projectText.ExceptWith(paths);
         foreach (XmlElement item in manifest.SelectNodes("/NativeCompilation/*[not(self::ReferencedResourcePages)]/Item")!)
-            if (preparePeers || item.ParentNode?.Name != "Analyzers")
-                paths.Add(item.GetAttribute("Path"));
+        {
+            var path = item.GetAttribute("Path");
+            var group = item.ParentNode?.Name;
+            if (preparePeers || group != "Analyzers") paths.Add(path);
+            if (group is "References" or "Analyzers") projectText.Remove(path);
+        }
 
         // Keep both compiler directories and preserve any existing coverage of the
         // task's own directory when it also contains a declared analyzer.
@@ -400,13 +415,15 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         {
             if (!Directory.Exists(folder)) continue;
             foreach (var file in Directory.EnumerateFiles(folder))
-                if (Path.GetExtension(file) is ".dll" or ".json" or ".exe") paths.Add(file);
+                if (Path.GetExtension(file) is ".dll" or ".json" or ".exe")
+                {
+                    paths.Add(file);
+                    projectText.Remove(file);
+                }
         }
         var projectConfig = Path.Combine(ProjectDirectory, "xaml-sourcegen.config.json");
         paths.Add(projectConfig);
         // Project text inputs and reference assemblies can change without changing file length or timestamp.
-        var snapshotPaths = new HashSet<string>(manifest.SelectNodes(SnapshotItems)!.Cast<XmlElement>()
-            .Select(item => item.GetAttribute("Path")), StringComparer.OrdinalIgnoreCase);
         var contentPaths = new HashSet<string>(snapshotPaths, StringComparer.OrdinalIgnoreCase) { projectConfig };
         if (!string.IsNullOrWhiteSpace(RuleSet))
         {
@@ -426,7 +443,9 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         (string Path, string Metadata, string? Digest) ReadSignature(string path)
         {
             ThrowIfCancelled();
-            var metadata = FileSignature(path);
+            // A save can change only the timestamp. The manifest retains paths and item
+            // metadata, and the digest identifies even an empty file distinctly from a missing one.
+            var metadata = FileSignature(path, projectText.Contains(path));
             if (!contentPaths.Contains(path) || metadata == NativeInputFile.MissingSnapshot)
                 return (path, metadata, null);
             if (snapshotHashes.TryGetValue(path, out var cached)) return (path, metadata, cached);
@@ -448,11 +467,13 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     private static string HashText(SHA256 hash, string text) =>
         BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", string.Empty);
 
-    private static string FileSignature(string path)
+    private static string FileSignature(string path, bool contentOnly)
     {
         var info = new FileInfo(path);
-        return info.Exists ? info.Length.ToString(CultureInfo.InvariantCulture) + "|" +
-            info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture) : NativeInputFile.MissingSnapshot;
+        if (!info.Exists) return NativeInputFile.MissingSnapshot;
+        if (contentOnly) return "sha256";
+        return info.Length.ToString(CultureInfo.InvariantCulture) + "|" +
+            info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture);
     }
 
     private void ValidateSelection(XmlDocument candidate)

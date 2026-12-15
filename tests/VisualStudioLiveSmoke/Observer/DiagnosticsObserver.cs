@@ -375,12 +375,18 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 element: "<DataGrid ItemsSource=\"{tx:Bind Rows}\" tx:DataGrid.Columns=\"Equipment, Lo\"/>");
             passed &= await CheckCompletionAsync("CompactColumn", "", "Location", commitPrefix: "Lo",
                 element: "<DataGrid ItemsSource=\"{Bind Rows}\"><Column Header=\"Where\" Bind=\"Lo\" /></DataGrid>");
+            passed &= await CheckCompletionAsync("EditableColumn", "", "Borrower", commitPrefix: "Bo",
+                element: "<DataGrid ItemsSource=\"{Bind Rows}\"><Column Bind=\"Bo\" IsReadOnly=\"False\" /></DataGrid>");
             passed &= await CheckCompletionAsync("RowArgument", "", "Item", commitPrefix: "It",
                 element: "<DataGrid RowDoubleClick=\"{Call Return(It)}\" ItemsSource=\"{Bind Rows}\" />");
             passed &= await CheckCompletionAsync("ClearButton", "", "ClearButton", commitPrefix: "Clea",
                 element: "<TextBox Clea=\"True\" />");
             passed &= await CheckCompletionAsync("ImplicitProperty", "", "Spacing", commitPrefix: "Spa",
                 element: "<StackPanel Spa=\"8\" />");
+            if (Version.TryParse(Environment.GetEnvironmentVariable("TYPED_XAML_RELEASE_VSIX_VERSION"), out var vsix) &&
+                vsix.Major >= 2)
+                passed &= await CheckCompletionAsync("SelectionShorthand", "", "SelectedItems", commitPrefix: "SelectedIte",
+                    element: "<DataGrid ItemsSource=\"{Bind Rows}\" SelectedIte=\"{Bind Chosen}\" />");
             passed &= await CheckCompletionAsync("CompactStyle", "", "Padding", commitPrefix: "Pad",
                 element: "<Button><Button.Style><tx:Style TargetType=\"Button\" Pad=\"4\" /></Button.Style></Button>");
             passed &= await CheckCompletionAsync("ImplicitStyle", "", "Padding", commitPrefix: "Pad",
@@ -699,15 +705,22 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 AssertBuffer(initial, "Navigation cleanup");
             }
             if (Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_COMPACT") == "1")
-                await ObserveDesignerActionAsync();
+            {
+                await ObserveDesignerActionAsync(standalone: false);
+                await ObserveDesignerActionAsync(standalone: true);
+                if (Version.TryParse(Environment.GetEnvironmentVariable("TYPED_XAML_RELEASE_VSIX_VERSION"), out var version) &&
+                    version.Major >= 2)
+                    await ObserveProjectOptOutAsync();
+            }
             Write(run, "Navigation.Passed=True");
 
-            async Task ObserveDesignerActionAsync()
+            async Task ObserveDesignerActionAsync(bool standalone)
             {
-                const string page = "<UserControl x:Class=\"LiveDiagnosticsFixture.Live\">\r\n" +
+                string page = "<UserControl x:Class=\"LiveDiagnosticsFixture.Live\">\r\n" +
+                    (standalone ? "" :
                     "    <UserControl.Resources>\r\n" +
                     "        <tx:Style TargetType=\"Button\" Padding=\"12,6\" />\r\n" +
-                    "    </UserControl.Resources>\r\n" +
+                    "    </UserControl.Resources>\r\n") +
                     "    <Grid Rows=\"Auto,*\" Columns=\"120,*\">\r\n" +
                     "        <Button Row=\"1\" Column=\"1\" Content=\"Check out\" />\r\n" +
                     "    </Grid>\r\n</UserControl>";
@@ -717,7 +730,7 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 Replace(buffer, 0, initial, page);
                 try
                 {
-                    using var preview = await FindActionAsync(view, buffer, page.IndexOf("Style", StringComparison.Ordinal),
+                    using var preview = await FindActionAsync(view, buffer, page.IndexOf(standalone ? "Grid" : "Style", StringComparison.Ordinal),
                         "Preview compact styles");
                     await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
                     preview.Invoke(token);
@@ -728,13 +741,14 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     xml.Load(previewPath);
                     var ns = new System.Xml.XmlNamespaceManager(xml.NameTable);
                     ns.AddNamespace("w", "http://schemas.microsoft.com/winfx/2006/xaml/presentation");
-                    if (xml.SelectSingleNode("//w:Style/w:Setter[@Property='Padding' and @Value='12,6']", ns) is null ||
+                    if ((xml.SelectSingleNode("//w:Style/w:Setter[@Property='Padding' and @Value='12,6']", ns) is null) != standalone ||
                         xml.SelectSingleNode("//w:Grid/w:Grid.RowDefinitions/w:RowDefinition[2]", ns) is null ||
                         xml.SelectSingleNode("//w:Grid/w:Grid.ColumnDefinitions/w:ColumnDefinition[@Width='120']", ns) is null ||
                         xml.SelectSingleNode("//w:Grid/w:Button[@Grid.Row='1' and @Grid.Column='1']", ns) is null ||
                         buffer.CurrentSnapshot.GetText() != page || originalHash != HashFile(fixture))
                         throw new InvalidOperationException("The Designer snapshot lost the compact style or layout, or changed the original view.");
-                    Write(run, "Navigation.DesignerAction=True; GridExpanded=True; StyleExpanded=True; DiskIntact=True");
+                    Write(run, standalone ? "Navigation.StandaloneGrid=True; DiskIntact=True" :
+                        "Navigation.DesignerAction=True; GridExpanded=True; StyleExpanded=True; DiskIntact=True");
                 }
                 finally
                 {
@@ -742,6 +756,38 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                     Replace(buffer, 0, page, initial);
                     AssertBuffer(initial, "Designer preview cleanup");
                 }
+            }
+
+            async Task ObserveProjectOptOutAsync()
+            {
+                var path = Path.Combine(Path.GetDirectoryName(fixture)!, "DesignerProbe.csproj");
+                var saved = HashFile(path);
+                var original = File.ReadAllText(path);
+                const string setting = "<TypedXamlCompact>true</TypedXamlCompact>";
+                if (!original.Contains(setting)) throw new InvalidOperationException("Expected an enabled compact preset.");
+                using var menu = await FindActionAsync(view, buffer, initial.IndexOf("UserControl", StringComparison.Ordinal) + 1,
+                    "Open DesignerProbe.csproj for compact settings");
+                var sets = await menu.GetActionSetsAsync(token);
+                using var action = sets?.SelectMany(set => set.Actions).Single(a => a.DisplayText == "Disable the compact preset")
+                    ?? throw new InvalidOperationException("The project action has no opt-out.");
+                var preview = await action.GetPreviewAsync(token);
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+                var disabled = setting.Replace("true", "false");
+                if (preview is not string text || !text.Contains(disabled) || HashFile(path) != saved)
+                    throw new InvalidOperationException("The project preview must show the setting and leave the file untouched.");
+                action.Invoke(token);
+                if (!VsShellUtilities.IsDocumentOpen(ServiceProvider.GlobalProvider, path, VSConstants.LOGVIEWID_Code,
+                        out _, out _, out var frame) ||
+                    editorAdapters?.GetWpfTextView(VsShellUtilities.GetTextView(frame)) is not { } project ||
+                    FindDocument(project) is not { } doc || !PathsEqual(doc.FilePath, path) ||
+                    doc.TextBuffer.CurrentSnapshot.GetText() != original.Replace(setting, disabled) || saved != HashFile(path))
+                    throw new InvalidOperationException("Expected one unsaved project change matching the preview.");
+                undoManagers.GetTextBufferUndoManager(doc.TextBuffer).TextBufferUndoHistory.Undo(1);
+                if (doc.TextBuffer.CurrentSnapshot.GetText() != original || saved != HashFile(path) || HashFile(fixture) != initialHash)
+                    throw new InvalidOperationException("One undo must restore the project and leave both files untouched.");
+                VsShellUtilities.OpenDocument(ServiceProvider.GlobalProvider, fixture, VSConstants.LOGVIEWID_Code,
+                    out _, out _, out _, out _);
+                Write(run, "Navigation.ProjectOptOut=True; Preview=True; OneUndo=True; DiskIntact=True");
             }
 
             async Task<ISuggestedAction> FindActionAsync(IWpfTextView editor, ITextBuffer subject, int position, string label)

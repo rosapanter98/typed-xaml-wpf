@@ -150,6 +150,11 @@ literal or a typed Boolean value. Use distinct, direct row properties for
 [`tx:DataGrid.Columns`](SimpleXaml.md#infer-a-row-type-from-itemssource).
 Remove explicit columns or keep the explicit markup and omit the shorthand.
 
+In 2.0, [editable compact columns](SimpleXaml.md#edit-compact-columns)
+require a literal `IsReadOnly="False"` and a direct writable string or Boolean
+property. Omit `IsReadOnly` to display a nested path. Use a native column
+for a custom editor.
+
 Use exactly one Boolean dependency property per
 [`tx:When`](SimpleXaml.md#write-a-compact-style-or-control-template).
 For example, `<tx:When IsEnabled="False" Opacity="0.5" />` is valid.
@@ -299,6 +304,24 @@ through a subtype, a converter, a custom control, a container style that
 redirects the displayed content or a runtime-selected resource. In uncertain cases WPF makes the choice at runtime. A typo in a
 compiled template binding is reported separately as [TX0215](#tx0215) in
 the dictionary.
+
+### TX0235
+
+A control member or markup extension already owns a shorthand name.
+Check which behavior you intended. Qualify the Typed XAML form or use
+[the project settings](EditorCompatibility.md) to disable that shorthand.
+
+### TX0236
+
+The compact view has no unique matching class in its companion file.
+Declare `x:Class` or check that the corresponding `.xaml.cs` file is included
+in the project and contains one matching partial class.
+See the [2.0 example](Upgrade2.md#try-a-compact-view).
+
+### TX2500 through TX2504
+
+See [component diagnostics](Components.md#diagnostics) for unsupported property
+declarations and conflicts in the view registry.
 
 ## Build configuration and Native preparation
 

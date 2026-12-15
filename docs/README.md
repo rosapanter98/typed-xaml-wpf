@@ -1,35 +1,23 @@
 # Typed XAML for WPF syntax index
 
-> Use this guide with the C# Native compiler in TypedXaml.Wpf 1.8.
-> Follow a task link for a complete example, restrictions and WPF behavior.
+Find examples by task below. For release history, see the [changelog](../CHANGELOG.md).
 
-Version 1.1 adds [prefix-free control properties](NativeDevelopment.md#control-properties-without-the-tx-prefix)
-and [compact styles and templates](SimpleXaml.md#write-a-compact-style-or-control-template).
+## Compact syntax in 2.0
 
-Version 1.2 adds [shorter Bind, Call and Visible syntax](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible),
-[Enter to submit](SimpleXaml.md#submit-a-search-on-enter),
-[shared ListBox and DataGrid selections](SimpleXaml.md#share-a-selection-between-a-list-and-a-grid),
-[clear buttons and automatic tooltips](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text),
-and [row actions and scrolling](SimpleXaml.md#reveal-and-open-rows).
+The 2.0 candidate enables compact syntax by default. Check the installed
+version before using shorthand. The explicit forms below also work in 2.0.
 
-Version 1.3 adds [tree selection and log following](SimpleXaml.md#select-a-tree-item-and-follow-a-log)
-and [rename previews for ordinary WPF bindings](Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property).
-
-Version 1.5 adds [shared typed templates](SimpleXaml.md#share-a-typed-template-across-views),
-[verified binding repairs](Migration.md#preview-and-verify-binding-repairs)
-and [ComboBox search, selectable text and window placement](SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window).
-
-[Version 1.8](Roadmap.md) includes [empty list messages](SimpleXaml.md#show-a-placeholder-and-an-empty-list),
-[async button progress](SimpleXaml.md#call-a-view-model-method-from-a-command) and
-[context menu data binding](SimpleXaml.md#keep-a-context-menu-bound-to-its-current-row).
-
-It also adds the [compact preset](NativeDevelopment.md#compact-project-preset),
-[typed DataGrid columns](SimpleXaml.md#write-a-compact-datagrid) and
-[grouped list virtualization](SimpleXaml.md#virtualize-grouped-lists).
+| Task | Guide |
+| --- | --- |
+| Upgrade an existing app | [Preview conflicts and keep 1.x defaults](Upgrade2.md#upgrade-an-existing-project) · [Visual Studio settings](EditorCompatibility.md) |
+| Shorten a view | [Infer the class and model](Upgrade2.md#try-a-compact-view) · [Omit control prefixes](NativeDevelopment.md#control-properties-without-the-tx-prefix) · [Shorten Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible) |
+| Work with data | [Edit compact columns](SimpleXaml.md#edit-compact-columns) · [Synchronize selection](Upgrade2.md#try-a-compact-view) · [Write back using a method](ControlFlow.md#two-way-function-bindings) |
+| Build a reusable control | [Generate WPF properties](Components.md) · [Register a view by model type](Components.md#register-a-view-by-model-type) |
+| Defer or repeat content | [Experimental tx:Load, tx:If and tx:For](ControlFlow.md) |
 
 ## Start a view
 
-1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf --version 1.8.0`.
+1. [Install the package](Quickstart.md) with `dotnet add package TypedXaml.Wpf`.
 2. Keep the normal WPF and `x:` declarations. Add `xmlns:tx="urn:typed-xaml"`,
    `xmlns:vm="clr-namespace:CheckoutDemo"` and `tx:Scope.DataType="vm:CheckoutViewModel"`
    to the root. Substitute your actual namespace and type.
@@ -106,6 +94,16 @@ More examples cover [shared namespaces](SimpleXaml.md#share-namespace-declaratio
 [template selection with tx:Match.Cases](SimpleXaml.md#show-a-different-template-for-each-state)
 and [resource key constants in C#](SimpleXaml.md#use-resource-keys-from-c).
 
+## Controls and tools
+
+| Task | Examples |
+| --- | --- |
+| Edit text | [Enter to submit](SimpleXaml.md#submit-a-search-on-enter) · [Clear buttons and tooltips](SimpleXaml.md#clear-a-field-and-reveal-trimmed-text) · [Search, selection and window placement](SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window) |
+| Work with lists | [Shared selection](SimpleXaml.md#share-a-selection-between-a-list-and-a-grid) · [Row actions and scrolling](SimpleXaml.md#reveal-and-open-rows) · [Context menus](SimpleXaml.md#keep-a-context-menu-bound-to-its-current-row) · [Tree selection and log following](SimpleXaml.md#select-a-tree-item-and-follow-a-log) |
+| Display a grid | [Compact columns](SimpleXaml.md#write-a-compact-datagrid) · [Group virtualization](SimpleXaml.md#virtualize-grouped-lists) |
+| Reuse markup | [Compact styles](SimpleXaml.md#write-a-compact-style-or-control-template) · [Shared templates](SimpleXaml.md#share-a-typed-template-across-views) |
+| Update an app | [Compact preset](NativeDevelopment.md#compact-project-preset) · [Conflict preview](Migration.md#preview-compact-syntax-conflicts) · [Rename references](Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property) · [Binding repairs](Migration.md#preview-and-verify-binding-repairs) |
+
 ## Working in an existing app
 
 - Check the installed version and actual view model first. Preserve
@@ -114,12 +112,12 @@ and [resource key constants in C#](SimpleXaml.md#use-resource-keys-from-c).
   Changing a text field from lost-focus updates to live editing changes behavior.
 - Prefer the Visual Studio forms above for new code. [Shorthand](SimpleXaml.md#wpf-before-and-after)
   such as `x:DataType`, `tx:Spacing` and `{= ItemCount > 0}` also builds.
-  Keep `xmlns:tx="urn:typed-xaml"` for discovery or select the page explicitly
-  with `TypedXamlCompile="true"`.
+  For explicit discovery, declare `xmlns:tx="urn:typed-xaml"` or select
+  the page with `TypedXamlCompile="true"`.
 - Compare the [stock editor](../samples/EquipmentCheckout/Views/StockEditor.xaml)
   and [typed editor](../samples/EquipmentCheckout/Views/CompiledEditor.xaml).
   The [optional CLI](Migration.md) can preview changes before applying them.
-- Check the [1.x contract](WpfCompatibility.md#what-stays-compatible-in-1x)
+- Check [WPF compatibility](WpfCompatibility.md), [2.0 defaults](Upgrade2.md)
   and [diagnostics](Diagnostics.md) for supported behavior. The
   [roadmap](Roadmap.md) includes proposals. For compiler work, start with
   [local builds](NativeDevelopment.md) and [generated bindings](NativePublication.md#read-a-generated-binding).

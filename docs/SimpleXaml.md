@@ -4,9 +4,8 @@ The [NuGet quickstart](Quickstart.md) shows how to install the package
 and build your first typed view. These examples use `xmlns:tx="urn:typed-xaml"`
 and the forms that Visual Studio's XAML schema can resolve.
 
-Typed XAML 1.0 supports both columns. In 0.9.0 use the shorthand
-for the three compact Grid properties and `tx:Grid.RowType` or `tx:RowType`
-for DataGrid rows. Both older row type spellings remain supported.
+Both columns work in 1.x and 2.0. With [2.0 defaults](Upgrade2.md), you can
+also write `Spacing="8"`, `Rows="Auto,*"` and `Text="{Bind Name}"`.
 
 | Use in Visual Studio | Native build shorthand |
 | --- | --- |
@@ -31,13 +30,13 @@ on the view for automatic discovery. If the only signal is a bare
 </ItemGroup>
 ```
 
-Starting in 1.1, you can [opt in to `Spacing="8"` and six
-other properties without a prefix](NativeDevelopment.md#control-properties-without-the-tx-prefix).
+See [which properties can omit the prefix](NativeDevelopment.md#control-properties-without-the-tx-prefix)
+and how to enable them on 1.x.
 
 ## Omit the prefix on Bind, Call and Visible
 
-**New in 1.2.** Keep `{tx:Bind}`, `{tx:Call}` and `{tx:Visible}` or enable the
-shorter forms in the WPF project file.
+[2.0](Upgrade2.md) enables the shorter forms by default. Keep `{tx:Bind}`,
+`{tx:Call}` and `{tx:Visible}` or enable shorthand explicitly in 1.2 and later.
 
 ~~~xml
 <PropertyGroup>
@@ -60,7 +59,7 @@ call the same method as the Save command.
 [Open the complete Checkout view](../samples/EquipmentCheckout/Verification/ImplicitButtonCallProbe.xaml)
 to see the data type and a call to the parent model from an item template.
 
-- The switch defaults to `false`. It works independently of
+- The switch follows the compact preset. It works independently of
   [`TypedXamlImplicitProperties`](NativeDevelopment.md#control-properties-without-the-tx-prefix).
 - Use a direct attribute value in the default WPF presentation namespace.
   Only the exact names `Bind`, `Call` and `Visible` qualify. The compiler can
@@ -558,7 +557,7 @@ enters the field. Each option works independently.
 data context. Reference a `DataTemplate` with `StaticResource` or
 `DynamicResource`. The existing list, selection and item template stay in place.
 
-**New in 1.8.** For a single message, replace `tx:Items.EmptyTemplate`
+For a single message, replace `tx:Items.EmptyTemplate`
 with `tx:Items.EmptyText`. Supply literal text or a string resource
 (`StaticResource` or `DynamicResource`). Choose one empty state per control.
 
@@ -626,8 +625,10 @@ public ObservableCollection<Loan> SelectedLoans { get; } = new();
 - Use a separate collection of the actual rows on the UI thread. Keep
   `ListBox` in `Multiple` or `Extended` mode and `DataGrid` in `Extended`
   mode with `FullRow`. Switching into single or cell selection at runtime
-  is unsupported. WPF owns `SelectedItems`, so keep the attached names
-  even when shorthand is enabled.
+  is unsupported.
+- In [2.0](Upgrade2.md), with implicit properties enabled, use
+  `SelectedItems="{Bind SelectedLoans}"` on a stock ListBox or DataGrid.
+  Use the attached form in 1.x, on derived controls or with ordinary WPF bindings.
 - Use a direct `tx:Bind` path for compile-time checks. If the selected
   collection cannot hold the rows from `ItemsSource` or `tx:DataGrid.RowType`,
   the compiler reports `TX0218`. With ordinary `{Binding}`, WPF resolves
@@ -1000,10 +1001,16 @@ Use a style for shared property values on an existing control. Use a
 code-behind. This row only displays a model, so the template needs no C# class.
 [See the runnable Checkout comparison](../samples/EquipmentCheckout/README.md#reuse-the-checkout-row).
 
+### Generate properties and defer content
+
+For 2.0 see [dependency properties, attached properties and view registration](Components.md)
+and [deferred content, If, For and inferred BindBack mode](ControlFlow.md).
+
 ### Write a compact DataGrid
 
-**New in 1.8.** Enable the [compact preset](NativeDevelopment.md#compact-project-preset)
-to use a project model name and omit WPF namespace declarations. This
+The [compact preset](NativeDevelopment.md#compact-project-preset) lets you use
+a short project model name and omit WPF namespace declarations. It is enabled
+by default in 2.0 and optional in 1.8. This
 [Checkout view](../samples/EquipmentCheckout/Verification/CompactInventoryProbe.xaml)
 uses typed, read-only columns.
 
@@ -1021,15 +1028,42 @@ uses typed, read-only columns.
 The compiler checks each path against the row type, emits a native text or
 checkbox column and sets its sort path. A missing header defaults to the
 last member name. Set `Width`, `MinWidth` or `MaxWidth` on individual columns.
-Omit `AutoGenerateColumns` or set it to `False`. To include editable columns or
-custom templates, put all columns inside `DataGrid.Columns`. Use a native
-column for editing and `tx:Column` for a compact read-only column without
-enabling shorthand. A plain record uses `OneTime`. On a notifying row,
-use notifying receivers throughout a nested path.
+Omit `AutoGenerateColumns` or set it to `False`. For custom templates or
+a mix of native and compact columns, put all columns inside `DataGrid.Columns`.
+Use `tx:Column` without enabling shorthand. For display, a plain record uses
+`OneTime`. On a notifying row, use notifying receivers throughout a nested path.
+
+### Edit compact columns
+
+**In 2.0.** Set `IsReadOnly="False"` on the columns that users can
+edit. In this [Checkout view](../samples/EquipmentCheckout/Verification/CompactLoanEditorProbe.xaml)
+the equipment name stays read-only.
+
+~~~xml
+<DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False">
+    <Column Bind="Equipment" />
+    <Column Bind="Borrower" IsReadOnly="False" />
+    <Column Bind="Returned" IsReadOnly="False" />
+</DataGrid>
+~~~
+
+The compiler emits a native text column for a `string` and a checkbox column
+for a `bool`, each with a two-way binding. Use a direct property with a
+public getter and a public setter that can run after initialization.
+The grid's own `IsReadOnly="True"` still prevents editing.
+
+If you type `Bind="Borower"`, press `Ctrl+.` in Visual Studio to preview
+`Borrower`. The same [verified repairs](Migration.md#preview-and-verify-binding-repairs)
+work with `tx:Column` and `Column`. An editable column needs a writable
+property of a supported type before the repair is offered.
+
+For nested edits, nullable checkboxes, conversions, or a custom editor,
+use a WPF column inside `DataGrid.Columns`. On 1.8 use a native column for
+all edits.
 
 ### Virtualize grouped lists
 
-**New in 1.8.** Use `tx:Items.Virtualize="True"` on a standard WPF
+Use `tx:Items.Virtualize="True"` on a standard WPF
 `ListBox`, `ListView` or `DataGrid`, or `Virtualize="True"` with implicit properties.
 This enables WPF container recycling, logical scrolling and virtualization
 when grouping. The grid also virtualizes rows and columns. The compiler
@@ -1399,7 +1433,9 @@ return `void` and update the model itself. The compiler checks both calls
 and the setter for a returned value.
 
 This works on writable dependency properties in typed, class-backed Native
-views. Use a TwoWay mode. WPF controls when to send edits to the source via
+views. In [2.0](ControlFlow.md#two-way-function-bindings), `BindBack` implies
+`TwoWay` if neither the view nor the binding sets a mode. Keep `Mode=TwoWay`
+for 1.x or to override a view default. WPF sends edits to the source according to
 `UpdateSourceTrigger`, and `ValidatesOnExceptions=True` turns thrown parse
 errors into WPF validation errors. The reverse method runs at the source
 update stage. A binding that needs custom converter options can use WPF's
@@ -1464,7 +1500,7 @@ WPF still honors an independent `IsEnabled` rule. The command reads arguments
 at execution and prevents a second invocation on that control until an async
 call finishes.
 
-**New in 1.8.** Add `tx:Button.ShowBusy="True"` on a WPF `Button` to
+Add `tx:Button.ShowBusy="True"` on a WPF `Button` to
 show an indeterminate progress bar along its bottom edge during an async call.
 The button keeps its content, template and command. With
 `TypedXamlImplicitProperties`, write `ShowBusy="True"`.
@@ -1845,9 +1881,12 @@ including setters with object values, can follow the attribute setters.
 opening line of a compact style or template, press `Ctrl+.` and choose
 **Preview compact styles and templates in Designer**. The action opens a
 generated WPF snapshot. If the view also uses compact Grid layout, the snapshot
-contains ordinary WPF row and column definitions and child placements. The
-raw Designer does not apply the layout shorthand. A Grid alone does not
-activate this style and template action.
+contains ordinary WPF row and column definitions and child placements.
+
+**Visual Studio extension 2.0.** Place the caret on the opening line of a compact
+`Grid` and choose **Preview compact styles, templates and grids in Designer**.
+A standalone grid works without adding a style or template. The stock
+Designer still needs the expanded snapshot for layout shorthand.
 
 For a resource dictionary the action creates sample controls for supported targets. Compare checked and disabled buttons,
 selected list and combo box items, or a read-only text box side by side
@@ -1987,7 +2026,7 @@ control template. The shorthand accepts regular binding options such as
 
 ### Keep a context menu bound to its current row
 
-**New in 1.8.** In a row template, bind menu items to the row under
+In a row template, bind menu items to the row under
 the pointer. A WPF popup has its own visual tree. The following menu tracks
 both changes to its placement target and replacement of that target's data
 context when WPF recycles a row.

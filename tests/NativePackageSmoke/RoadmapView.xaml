@@ -43,6 +43,17 @@
         </ControlTemplate>
       </ContentControl.Template>
     </ContentControl>
+    <tx:If x:Name="Conditional" When="{tx:Bind CanRun}">
+      <TextBlock Text="{tx:Bind Name, Mode=OneWay}" />
+    </tx:If>
+    <Grid x:Name="MountPoint">
+      <Border Grid.Row="1" tx:Load="{tx:Bind CanRun}">
+        <TextBlock Text="{tx:Bind Name, Mode=OneWay}" />
+      </Border>
+    </Grid>
+    <tx:For x:Name="Repeated" Each="{tx:Bind Entries, Mode=OneWay}">
+      <TextBlock Text="{tx:Bind Name, Mode=OneWay}" />
+    </tx:For>
     <local:RoadmapTemplateHost x:Name="InlineTemplateOwner">
       <local:RoadmapTemplateHost.Template>
         <ControlTemplate TargetType="{x:Type local:RoadmapTemplateHost}">

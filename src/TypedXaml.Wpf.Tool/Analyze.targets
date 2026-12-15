@@ -12,6 +12,11 @@
           Condition="'$(_TypedXamlRequestRepairs)' != 'true' and '$(MSBuildProjectExtension)' == '.csproj' and '$(UseWPF)' == 'true' and
                      '$(IsCrossTargetingBuild)' != 'true' and '$(DesignTimeBuild)' != 'true' and
                      '$(_TargetAssemblyProjectName)' == ''">
+    <Error Condition="'$(_TypedXamlVerifyOptOutProject)' == '$(MSBuildProjectFullPath)' and
+                      (('$(_TypedXamlVerifyOptOut)' == 'TypedXamlCompact' and '$(TypedXamlCompact)' != 'false') or
+                       ('$(_TypedXamlVerifyOptOut)' == 'TypedXamlImplicitProperties' and '$(TypedXamlImplicitProperties)' != 'false') or
+                       ('$(_TypedXamlVerifyOptOut)' == 'TypedXamlImplicitExtensions' and '$(TypedXamlImplicitExtensions)' != 'false'))"
+           Text="The evaluated project overrides $(_TypedXamlVerifyOptOut). Edit the owning MSBuild settings instead." />
     <Error Condition="'$(ErrorLog)' != ''" Text="Typed XAML migration analysis needs its own C# ErrorLog. Remove the project's ErrorLog override before scanning." />
     <ItemGroup>
       <_TypedXamlMigrationExistingAnalyzer Include="@(Analyzer->WithMetadataValue('Filename', 'XamlToCSharpGenerator.Generator.WPF'))" />
@@ -32,6 +37,7 @@
     <PropertyGroup>
       <RunAnalyzers>true</RunAnalyzers>
       <TypedXamlAnalyzeMigration>true</TypedXamlAnalyzeMigration>
+      <TypedXamlAnalyzeCompact Condition="'$(_TypedXamlRequestCompactPreview)' == 'true'">true</TypedXamlAnalyzeCompact>
       <TypedXamlAnalyzeResources Condition="'$(_TypedXamlRequestResourceInventory)' == 'true'">true</TypedXamlAnalyzeResources>
       <TypedXamlRenamePreviewProperty>$(_TypedXamlRenamePreviewProperty)</TypedXamlRenamePreviewProperty>
       <TypedXamlRenamePreviewNewName>$(_TypedXamlRenamePreviewNewName)</TypedXamlRenamePreviewNewName>
@@ -44,6 +50,7 @@
       <Analyzer Include="$(_TypedXamlMigrationRoot)analyzers\*.dll" Condition="'@(_TypedXamlMigrationExistingAnalyzer)' == ''" />
       <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlMigrationItem" />
       <CompilerVisibleProperty Include="TypedXamlAnalyzeMigration;TypedXamlMigrationProject;TargetFramework" />
+      <CompilerVisibleProperty Include="TypedXamlAnalyzeCompact" Condition="'$(_TypedXamlRequestCompactPreview)' == 'true'" />
       <CompilerVisibleProperty Include="TypedXamlAnalyzeResources" Condition="'$(_TypedXamlRequestResourceInventory)' == 'true'" />
       <CompilerVisibleProperty Include="TypedXamlRenamePreviewProperty;TypedXamlRenamePreviewNewName;TypedXamlRenamePreviewProjectHash"
                                Condition="'$(TypedXamlRenamePreviewProperty)' != ''" />

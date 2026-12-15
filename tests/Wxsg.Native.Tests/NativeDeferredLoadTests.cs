@@ -75,6 +75,25 @@ public sealed class NativeDeferredLoadTests
     }
 
     [Fact]
+    public void Renamed_prefix_keeps_the_long_form_and_rejects_property_elements()
+    {
+        const string alias = "xmlns:defer=\"urn:typed-xaml\"";
+        NativeTestSchema.Prepare($$"""
+            <ContentControl defer:ContentControl.Load="{defer:Bind Flag}">
+              {{Template}}
+            </ContentControl>
+            """, declarations: alias).AssertSuccess(1);
+
+        var invalid = NativeTestSchema.Prepare("""
+            <ContentControl>
+              <defer:ContentControl.Load>True</defer:ContentControl.Load>
+            </ContentControl>
+            """, declarations: alias);
+        invalid.AssertFailure("TX0218");
+        Assert.Contains(invalid.Result.Diagnostics, d => d.Line == 3 && d.Message.Contains("as an attribute"));
+    }
+
+    [Fact]
     public void Requires_a_Boolean_guard()
     {
         var fixture = NativeTestSchema.Prepare($$"""

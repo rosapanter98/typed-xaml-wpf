@@ -277,6 +277,18 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
     {
         if (attribute.Parent is not { } owner || context.NativePathQuery is not { Members: { } members } query) return;
         XNamespace tx = WpfXmlNamespaces.TypedXaml;
+        // SelectedItems has two different owners and is only shorthand for a typed binding.
+        // Keep native read-only members on other selectors and custom controls untouched.
+        var control = owner.Name.LocalName;
+        if (control is "ListBox" or "DataGrid" && context.Document.IsClassBacked &&
+            "SelectedItems".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) &&
+            owner.Attribute("SelectedItems") is null && owner.Attribute(tx + (control + ".SelectedItems")) is null &&
+            owner.Attribute("SelectionMode")?.Value.Trim() != "Single" &&
+            !(control == "DataGrid" && owner.Attribute("SelectionUnit")?.Value.Trim() is "Cell" or "CellOrRowHeader") &&
+            WpfNativeImplicitProperties.IsSelectionHost(control,
+                TypeResolver.ResolveTypeSymbol(owner.Name.NamespaceName, control, ImmutableArray<string>.Empty, context), context))
+            members.Add("SelectedItems");
+
         foreach (var name in WpfImplicitPropertyAliases.Names)
         {
             if (!name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) ||
@@ -287,6 +299,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
 
             var available = name switch
             {
+                "Virtualize" => !WpfNativeMarkupRewriter.HasVirtualizationConflict(owner),
                 "Spacing" => owner.Attribute(tx + "Spacing") is null,
                 "Rows" => owner.Attribute("RowDefinitions") is null && !owner.Elements().Any(e => e.Name.LocalName == "Grid.RowDefinitions"),
                 "Columns" => owner.Attribute("ColumnDefinitions") is null && !owner.Elements().Any(e => e.Name.LocalName == "Grid.ColumnDefinitions"),

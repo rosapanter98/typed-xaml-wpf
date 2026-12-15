@@ -104,6 +104,7 @@ internal static partial class Program
                 RoadmapDetailsText.Constructions == initialDetailsCount + 2,
             "Reloading must create a fresh subtree with the replacement data context.");
 
+        VerifyControlFlow(view, replacement);
         VerifyOwningControl();
         RunTypedTemplateBindings(view);
         RunDeclarativeTriggers(view);
@@ -112,6 +113,53 @@ internal static partial class Program
         RunTypedCommandSources(view);
         RunTypedFocus(view);
         RunGuardedEventCalls(view);
+
+        static void VerifyControlFlow(RoadmapView view, RoadmapSmokeModel model)
+        {
+            var host = (ContentControl)view.MountPoint.Children[0];
+            var first = Realize();
+            Require(first.Text == model.Name && Grid.GetRow(host) == 1,
+                "The implicit mount must keep the parent's row and data context.");
+            model.CanRun = false;
+            Pump();
+            Require(host.Template is null && view.Conditional.Template is null &&
+                    VisualTreeHelper.GetChildrenCount(host) == 0 && VisualTreeHelper.GetChildrenCount(view.Conditional) == 0,
+                "Both conditional forms must detach their visual trees.");
+            model.CanRun = true;
+            Pump();
+            Require(!ReferenceEquals(first, Realize()), "Mounting must create a new visual tree.");
+
+            var row = new RoadmapSmokeModel { Name = "repeated" };
+            model.Entries.Add(row);
+            Pump();
+            Require(view.Repeated.Items.Count == 1 && ReferenceEquals(view.Repeated.Items[0], row),
+                "A repeated view must observe collection inserts.");
+            view.Repeated.Measure(new Size(300, 200));
+            view.Repeated.Arrange(new Rect(0, 0, 300, 200));
+            view.Repeated.UpdateLayout();
+            Pump();
+            var presenter = (ContentPresenter)view.Repeated.ItemContainerGenerator.ContainerFromIndex(0);
+            var label = (TextBlock)VisualTreeHelper.GetChild(presenter, 0);
+            Require(label.Text == "repeated", "An item template reads its own row.");
+            row.Name = "changed";
+            Pump();
+            Require(label.Text == "changed", "An item template must observe its row.");
+            model.Entries.Clear();
+            Pump();
+            Require(view.Repeated.Items.Count == 0, "A repeated view must observe collection removal.");
+
+            TextBlock Realize()
+            {
+                host.ApplyTemplate();
+                view.Conditional.ApplyTemplate();
+                Pump();
+                var label = (TextBlock)VisualTreeHelper.GetChild(view.Conditional, 0);
+                var nested = (TextBlock)((Border)VisualTreeHelper.GetChild(host, 0)).Child;
+                Require(label.Text == model.Name && nested.Text == model.Name,
+                    "Conditional templates must share the containing scope.");
+                return label;
+            }
+        }
 
         void VerifyOwningControl()
         {
@@ -246,6 +294,8 @@ public sealed class RoadmapSmokeModel : INotifyPropertyChanged
             Changed();
         }
     }
+
+    public System.Collections.ObjectModel.ObservableCollection<RoadmapSmokeModel> Entries { get; } = new();
 
     public string? LastRecordedName { get; private set; }
 

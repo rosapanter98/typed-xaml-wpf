@@ -16,7 +16,6 @@ using Microsoft.VisualStudio.LanguageServices;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
-using XamlToCSharpGenerator.Generator.WPF;
 using XamlToCSharpGenerator.WPF.Native;
 
 namespace TypedXaml.Wpf.VisualStudio;
@@ -30,7 +29,8 @@ internal sealed class XamlDesignerAction(VisualStudioWorkspace workspace, Soluti
     {
         var line = selection.Start.GetContainingLine().GetText();
         return line.IndexOf('<') >= 0 &&
-            (line.Contains("Style") || line.Contains("Template") || line.Contains("When") || line.Contains("Set"));
+            (line.Contains("<Grid") || line.Contains(":Grid") ||
+             line.Contains("Style") || line.Contains("Template") || line.Contains("When") || line.Contains("Set"));
     }
 
     internal static async Task<XamlDesignerAction?> CreateAsync(VisualStudioWorkspace workspace,
@@ -73,9 +73,8 @@ internal sealed class XamlDesignerAction(VisualStudioWorkspace workspace, Soluti
     {
         var selected = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, source, text, token).ConfigureAwait(false);
         if (selected is not { } scope || scope.Input.SourceItemGroup != "Page") return null;
-        var global = project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions;
         var compiler = new WpfNativeBindingCompiler(useBatchedValidation: false,
-            implicitProperties: WpfNativeDesignTimeOptions.IsTrue(global, "TypedXamlImplicitProperties"),
+            implicitProperties: XamlBindingQuickFixProvider.UsesImplicitProperties(project),
             implicitExtensions: XamlBindingQuickFixProvider.UsesImplicitExtensions(project)) { CompactPreviewLine = line };
         var result = compiler.PrepareForEditor(scope.Input, scope.Compilation, scope.Options, scope.Dictionary, token);
         if (!result.Success || result.GeneratedSource.Length != 0) return null;
@@ -220,7 +219,7 @@ internal sealed class XamlDesignerAction(VisualStudioWorkspace workspace, Soluti
         return true;
     }
 
-    public string DisplayText => "Preview compact styles and templates in Designer";
+    public string DisplayText => "Preview compact styles, templates and grids in Designer";
     public string? InputGestureText => null;
     public string? IconAutomationText => null;
     public ImageMoniker IconMoniker => default;

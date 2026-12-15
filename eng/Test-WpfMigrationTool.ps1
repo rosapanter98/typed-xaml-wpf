@@ -55,6 +55,39 @@ function Run-DotNet([string]$Step, [string[]]$Arguments, [int]$ExpectedExit = 0)
     return (Get-Content -LiteralPath $log -Raw)
 }
 
+function Test-CompactProjectSettings([string]$Version, [string]$ConfigFile) {
+    $app = Join-Path $OutputRoot 'compact opt-out'
+    $null = New-Item -ItemType Directory -Path $app
+    Copy-Item -LiteralPath $ConfigFile -Destination (Join-Path $app 'NuGet.Config')
+    $project = Join-Path $app 'Settings.csproj'
+    $view = Join-Path $app 'Editor.xaml'
+    @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF></PropertyGroup>
+  <ItemGroup><PackageReference Include="TypedXaml.Wpf" Version="$Version" /></ItemGroup>
+</Project>
+"@ | Set-Content -LiteralPath $project
+    'namespace Settings { public partial class Editor : System.Windows.Controls.UserControl {} }' |
+        Set-Content -LiteralPath (Join-Path $app 'Editor.xaml.cs')
+    $markup = '<UserControl x:Class="Settings.Editor" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><Grid Rows="Auto,*" /></UserControl>'
+    $markup | Set-Content -LiteralPath $view
+    $before = (Get-FileHash -LiteralPath $project).Hash
+    $command = @('typed-xaml','opt-out',$project,'--scratch',$scratch)
+    $preview = Run-DotNet 'preview-opt-out' ($command + '--properties')
+    if (!$preview.Contains('<TypedXamlImplicitProperties>false</TypedXamlImplicitProperties>') -or
+        (Get-FileHash -LiteralPath $project).Hash -ne $before) { throw 'Unexpected project preview or source edit.' }
+    $failed = Run-DotNet 'rollback-opt-out' ($command + @('--properties','--apply')) 1
+    if (!$failed.Contains('Rows') -or (Get-FileHash -LiteralPath $project).Hash -ne $before) {
+        throw 'A failed opt-out must report the invalid view and restore the original project.'
+    }
+    $markup.Replace(' Rows="Auto,*"', '') | Set-Content -LiteralPath $view
+    $verified = Run-DotNet 'verify-opt-out' ($command + '--apply')
+    if (!$verified.Contains('Verified TypedXamlCompact=false.') -or
+        ![IO.File]::ReadAllText($project).Contains('<TypedXamlCompact>false</TypedXamlCompact>')) {
+        throw 'Missing verified opt-out.'
+    }
+}
+
 function Read-SourceSnapshot {
     @(Get-ChildItem -LiteralPath $workspace -Recurse -File | Sort-Object FullName | ForEach-Object {
         [pscustomobject]@{ Path = $_.FullName; SHA256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
@@ -934,8 +967,15 @@ internal static class Program
             $runtimeDll = Join-Path $runtimeArtifacts 'bin/WpfMigrationSmoke/release/WpfMigrationSmoke.dll'
             $runtime = Run-DotNet 'run-migrated' @($runtimeDll)
             if ($runtime -notmatch 'WPF binding, visibility, and expression updated through MVVM Toolkit') { throw $runtime }
+            if ([version]($libraryVersion.Split('-')[0]) -ge [version]'2.0.0') {
+                Test-CompactProjectSettings $libraryVersion $runtimeConfig
+            }
             $beforeEjection = Read-SourceSnapshot
-            $nativeReport = Run-DotNet 'analyze-migrated-native' @('typed-xaml','analyze',$primaryProject,'--scratch',$scratch)
+            $nativeReport = Run-DotNet 'analyze-migrated-native' @('typed-xaml','analyze',$primaryProject,'--compact-preview','--scratch',$scratch)
+            if ($nativeReport -notmatch 'Compact syntax preview \(read-only\)' -or $nativeReport -notmatch 'potential conflicts') {
+                throw "Missing mixed Native and stock compact preview. $nativeReport"
+            }
+            $null = Run-DotNet 'reject-compact-apply' @('typed-xaml','analyze',$primaryProject,'--compact-preview','--apply') 2
             foreach ($name in 'RemainingStock','EditableName') {
                 $site = Select-String -LiteralPath $primaryXaml -SimpleMatch ('x:Name="' + $name + '"')
                 $finding = '(?m)^' + [regex]::Escape($primaryXaml) + '\(' + $site.LineNumber + ',\d+\).*Convertible . Name:'
@@ -1014,18 +1054,20 @@ internal static class Program
             }
 
             $nativeRollbackTargets = Join-Path $primary 'Directory.Build.targets'
-            @'
+            $nativeBind = if ([version]($libraryVersion.Split('-')[0]) -ge [version]'2.0.0') { 'Bind' } else { 'tx:Bind' }
+            $rollbackGuard = @'
 <Project>
   <Target Name="RefuseMigratedNativeView" BeforeTargets="PrepareForBuild">
     <XmlPeek XmlInputPath="$(MSBuildProjectDirectory)/Editor.xaml"
              Query="//*[@*[local-name()='Name' and namespace-uri()='http://schemas.microsoft.com/winfx/2006/xaml']='RemainingStock']/@Text">
       <Output TaskParameter="Result" ItemName="_RemainingStockBinding" />
     </XmlPeek>
-    <Error Condition="'@(_RemainingStockBinding)' == '{tx:Bind Name, Mode=OneWay}'"
+    <Error Condition="'@(_RemainingStockBinding)' == '{__BIND__ Name, Mode=OneWay}'"
            Text="Intentional Native migration verification failure." />
   </Target>
 </Project>
-'@ | Set-Content -LiteralPath $nativeRollbackTargets
+'@
+            $rollbackGuard.Replace('__BIND__', $nativeBind) | Set-Content -LiteralPath $nativeRollbackTargets
             $rollbackSnapshot = Read-SourceSnapshot
             $rollback = Run-DotNet 'migrate-native-rollback' ($nativeArgs + '--apply') 1
             if ($rollback -notmatch 'Intentional Native migration verification failure' -or
@@ -1036,9 +1078,9 @@ internal static class Program
 
             $expectedNativeXaml = [IO.File]::ReadAllText($primaryXaml).Replace(
                 'x:Name="RemainingStock" Text="{Binding Name, Mode=OneWay}"',
-                'x:Name="RemainingStock" Text="{tx:Bind Name, Mode=OneWay}"').Replace(
+                ('x:Name="RemainingStock" Text="{' + $nativeBind + ' Name, Mode=OneWay}"')).Replace(
                 'x:Name="EditableName" Text="{Binding Name, Mode=TwoWay}"',
-                'x:Name="EditableName" Text="{tx:Bind Name, Mode=TwoWay}"')
+                ('x:Name="EditableName" Text="{' + $nativeBind + ' Name, Mode=TwoWay}"'))
             $unchanged = @(Get-ChildItem -LiteralPath $workspace -Recurse -File |
                 Where-Object FullName -ne $primaryXaml | Get-FileHash | Sort-Object Path)
             $nativeApply = Run-DotNet 'migrate-native-apply' ($nativeArgs + '--apply')

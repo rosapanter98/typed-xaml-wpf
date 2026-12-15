@@ -1,0 +1,138 @@
+using System.Linq;
+using System.Xml.Linq;
+using Xunit;
+
+namespace Wxsg.Native.Tests;
+
+public sealed class NativeControlFlowTests
+{
+    private static readonly XNamespace Wpf = NativeTestSchema.Presentation;
+    private static readonly XNamespace Tx = "urn:typed-xaml";
+    private const string Model = """
+        namespace NativePrepareFixture;
+        public class ViewModel : Model
+        {
+            public Line[] Lines { get; } = [];
+        }
+        public class Line : Model
+        {
+            public string ItemText => "Item";
+        }
+        """;
+
+    [Theory]
+    [InlineData("""<wx:If When="{wx:Bind Flag}"><Border><TextBlock Text="{wx:Bind Name}"/></Border></wx:If>""")]
+    [InlineData("""<Border wx:Load="{wx:Bind Flag}"><TextBlock Text="{wx:Bind Name}"/></Border>""")]
+    [InlineData("""<wx:If When="{Bind Flag}"><Border><TextBlock Text="{Bind Name}"/></Border></wx:If>""")]
+    public void Mounts_a_typed_subtree_only_when_the_guard_is_true(string body)
+    {
+        var fixture = NativeTestSchema.Prepare(body, implicitExtensions: true);
+        fixture.AssertSuccess(2);
+        var view = XDocument.Parse(fixture.Result.PreparedXaml);
+        var host = Assert.Single(view.Descendants(Wpf + "ContentControl"));
+        var trigger = Assert.Single(host.Descendants(Wpf + "DataTrigger"));
+        Assert.Equal("True", (string?)trigger.Attribute("Value"));
+        Assert.Single(trigger.Descendants(Wpf + "ControlTemplate"));
+        Assert.Single(trigger.Descendants(Wpf + "Border"));
+        Assert.DoesNotContain(view.Descendants(), e => e.Name.Namespace == Tx);
+        Assert.DoesNotContain(view.Descendants().Attributes(), a => a.Name.Namespace == Tx);
+    }
+
+    [Theory]
+    [InlineData("Grid.Row", false)]
+    [InlineData("Row", true)]
+    public void The_conditional_host_keeps_its_panels_layout(string placement, bool implicitProperties)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <Grid>
+              <Border {{placement}}="1" Grid.ColumnSpan="2" wx:Load="{wx:Bind Flag}"/>
+            </Grid>
+            """, implicitProperties: implicitProperties);
+        fixture.AssertSuccess(1);
+        var host = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "ContentControl"));
+        Assert.Equal("1", (string?)host.Attribute("Grid.Row"));
+        Assert.Equal("2", (string?)host.Attribute("Grid.ColumnSpan"));
+        Assert.Null(Assert.Single(host.Descendants(Wpf + "Border")).Attribute("Grid.Row"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Mounting_preserves_an_application_owned_Row_member(bool aliases)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <Grid>
+              <local:Editor Row="custom" wx:Load="{wx:Bind Flag}" />
+            </Grid>
+            """, implicitProperties: aliases, extraSource: """
+            namespace NativePrepareFixture;
+            public sealed class Editor : System.Windows.Controls.TextBox { public string Row { get; set; } = ""; }
+            """);
+        fixture.AssertSuccess(1);
+        var host = Assert.Single(XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "ContentControl"));
+        Assert.Null(host.Attribute("Grid.Row"));
+        Assert.Equal("custom", (string?)host.Descendants().Single(e => e.Name.LocalName == "Editor").Attribute("Row"));
+    }
+
+    [Fact]
+    public void A_conditional_mount_can_defer_an_entire_items_control()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:If When="{Bind Flag}">
+                <wx:For Each="{Bind Lines}">
+                    <TextBlock Text="{Bind ItemText}"/>
+                </wx:For>
+            </wx:If>
+            """, dataType: "local:ViewModel", extraSource: Model, implicitExtensions: true);
+        fixture.AssertSuccess(3);
+        var xml = XDocument.Parse(fixture.Result.PreparedXaml);
+        var template = Assert.Single(xml.Descendants(Wpf + "ControlTemplate"));
+        var items = Assert.Single(template.Descendants(Wpf + "ItemsControl"));
+        Assert.NotNull(items.Attribute("ItemsSource"));
+        Assert.Single(items.Descendants(Wpf + "DataTemplate"));
+    }
+
+    [Fact]
+    public void Repeated_views_infer_their_source_and_keep_conditional_scope()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:For Each="{Bind Lines}">
+                <wx:If When="{Bind Flag}">
+                    <TextBlock Text="{Bind ItemText}"/>
+                </wx:If>
+            </wx:For>
+            """, dataType: "local:ViewModel", extraSource: Model, implicitExtensions: true);
+        fixture.AssertSuccess(3);
+        var xml = XDocument.Parse(fixture.Result.PreparedXaml);
+        var items = Assert.Single(xml.Descendants(Wpf + "ItemsControl"));
+        Assert.NotNull(items.Attribute("ItemsSource"));
+        Assert.Null(items.Attribute("Each"));
+        var template = Assert.Single(items.Descendants(Wpf + "DataTemplate"));
+        Assert.Single(template.Descendants(Wpf + "DataTrigger"));
+        Assert.Single(template.Descendants(Wpf + "TextBlock"));
+    }
+
+    [Theory]
+    [InlineData("""<wx:If When="{wx:Bind Count}"><TextBlock/></wx:If>""")]
+    [InlineData("""<wx:If When="{wx:Bind Flag}"><Button/><Button/></wx:If>""")]
+    [InlineData("""<wx:For><Button/></wx:For>""")]
+    [InlineData("""<wx:For Each="{wx:Bind Lines}" ItemsSource="{Binding Other}"><Button/></wx:For>""")]
+    public void Invalid_declarations_fail_in_authored_xaml(string body)
+    {
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:ViewModel", extraSource: Model);
+        fixture.AssertFailure("TX0218");
+        Assert.Contains(fixture.Result.Diagnostics, d => d.Id == "TX0218" && d.Line == 2);
+    }
+
+    [Fact]
+    public void Invalid_row_members_point_to_the_authored_child()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:For Each="{wx:Bind Lines}">
+                <TextBlock Text="{wx:Bind Lines}"/>
+            </wx:For>
+            """, dataType: "local:ViewModel", extraSource: Model);
+        fixture.AssertFailure("TX0215");
+        Assert.Contains(fixture.Result.Diagnostics, d => d.Id == "TX0215" && d.Line == 3);
+    }
+}

@@ -2,7 +2,14 @@
 
 [![NuGet version](https://img.shields.io/nuget/v/TypedXaml.Wpf)](https://www.nuget.org/packages/TypedXaml.Wpf)
 
-**TypedXaml.Wpf** lets you write less XAML and catch WPF binding errors at build time.
+**TypedXaml.Wpf** checks bindings at build time and lets you write less XAML.
+Keep your WPF controls, styles and ordinary bindings. The package adds no runtime DLLs.
+
+## Try it in a C# WPF app
+
+```powershell
+dotnet add package TypedXaml.Wpf
+```
 
 ```xml
 <StackPanel tx:Spacing="8">
@@ -12,32 +19,28 @@
 </StackPanel>
 ```
 
-Use it one view at a time in a C# WPF app. Keep your existing controls,
-styles and bindings. No extra runtime DLLs.
+Declare `xmlns:tx="urn:typed-xaml"` and the model type on the view.
+The [quickstart](docs/Quickstart.md) includes a complete window and view model.
 
-```powershell
-dotnet add package TypedXaml.Wpf
+[Annotated window](docs/CheckoutView.md) · [Syntax by task](docs/README.md) · [Visual Studio and CLI](docs/Migration.md#install-the-cli-and-visual-studio-extension)
+
+## What changes in 2.0
+
+Compact syntax is on by default in the **2.0 candidate**. Here’s the grid from
+[Equipment Checkout](samples/EquipmentCheckout/Verification/CompactSelectionProbe.xaml).
+The compiler checks the column names against the row type. Only the checkbox is editable.
+
+```xml
+<DataGrid x:Name="Details" Row="1" CanUserAddRows="False"
+          ItemsSource="{Bind Rows}" SelectedItems="{Bind Selection}">
+    <Column Bind="Equipment" />
+    <Column Bind="Returned" IsReadOnly="False" />
+</DataGrid>
 ```
 
-[Quickstart](docs/Quickstart.md) · [One annotated view](docs/CheckoutView.md) · [Syntax index](docs/README.md)
-
-## WPF shortcuts
-
-| Stock WPF | Typed XAML |
-| --- | --- |
-| `Grid.Row="1" Grid.Column="2"` | `tx:Grid.Cell="1,2"` |
-| Boolean visibility converter | `Visibility="{tx:Visible IsEmpty}"` |
-| `UpdateSourceTrigger=PropertyChanged, Delay=250` | `Debounce=250` |
-
-The opening example uses [shorthand](docs/SimpleXaml.md#wpf-before-and-after).
-The quickstart shows the forms Visual Studio recognizes. You can
-[use `{Bind}`, `{Call}` and `{Visible}`](docs/SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible),
-[drop `tx:` on control properties](docs/NativeDevelopment.md#control-properties-without-the-tx-prefix)
-and [write compact styles and templates](docs/SimpleXaml.md#write-a-compact-style-or-control-template).
-
-New in 1.8 — [shorten a view](docs/NativeDevelopment.md#compact-project-preset),
-[define DataGrid columns by property path](docs/SimpleXaml.md#write-a-compact-datagrid)
-and [rename properties across C# and XAML](docs/Migration.md#preview-xaml-references-before-renaming-a-viewmodel-property).
+Existing `tx:` markup still works. [Check for name conflicts or keep 1.x defaults](docs/Upgrade2.md#upgrade-an-existing-project)
+before upgrading. See [generated WPF properties and view templates](docs/Components.md)
+and [experimental conditional views](docs/ControlFlow.md).
 
 [More comparisons](https://rosapanter98.github.io/typed-xaml-wpf/) · [Checkout demo](samples/EquipmentCheckout) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
 

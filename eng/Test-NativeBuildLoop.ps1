@@ -279,6 +279,22 @@ try {
     $model = Join-Path $source 'SmokeModel.cs'
     $modelBytes = [IO.File]::ReadAllBytes($model)
     $modelTime = (Get-Item -LiteralPath $model).LastWriteTimeUtc
+    try {
+        [IO.File]::SetLastWriteTimeUtc($selected, $sourceTime.AddSeconds(2))
+        [IO.File]::SetLastWriteTimeUtc($model, $modelTime.AddSeconds(2))
+        if ([IO.File]::GetLastWriteTimeUtc($selected) -eq $sourceTime -or [IO.File]::GetLastWriteTimeUtc($model) -eq $modelTime) {
+            throw 'Expected both XAML and C# timestamps to change.'
+        }
+        $resaved = Build-Phase '02-identical-save' -Diagnostic $true
+        Assert-Same $baseline.Native $resaved.Native 'Saving identical XAML and C# changed native outputs/state.'
+        if (-not ([IO.File]::ReadAllText($resaved.Log)).Contains('WXSG native preparation is unchanged; reused 2 prepared pages.')) {
+            throw 'Saving identical XAML and C# did not reuse native preparation.'
+        }
+        $resaved | Add-Member NoteProperty PreparationReused $true
+    } finally {
+        [IO.File]::SetLastWriteTimeUtc($selected, $sourceTime)
+        [IO.File]::SetLastWriteTimeUtc($model, $modelTime)
+    }
     $modelText = [Text.Encoding]::UTF8.GetString($modelBytes)
     $member = 'public string Name {'
     if ([regex]::Matches($modelText, [regex]::Escape($member)).Count -ne 1) {

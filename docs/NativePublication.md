@@ -64,6 +64,12 @@ settings or deselecting the last typed page updates the publication.
 
 ### Reuse after editing a view
 
+Saving identical XAML, C# or analyzer configuration text can reuse the
+last verified preparation. The build task compares paths, item metadata
+and SHA-256 hashes. A timestamp change alone does not invalidate these
+inputs. A same-length edit with the original timestamp still counts as a
+change. Tools and assembly references keep their file stamp checks.
+
 For a project with several selected pages, a local edit to a standard WPF
 `Window`, `Page` or `UserControl` can reuse the prepared markup, binding
 factory, source map and event checks for untouched pages. The compiler still

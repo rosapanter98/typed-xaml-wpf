@@ -135,18 +135,22 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         if (!dictionary && XamlTemplateEditor.Fix(project, input, compilation, generatorOptions, selection, token) is { } template)
             return template;
         if (XamlCompactAction.Find(input, compilation, generatorOptions, dictionary, selection,
-            UsesImplicitProperties(project), UsesImplicitExtensions(project), token) is { } compact)
+            UsesImplicitProperties(project), UsesImplicitExtensions(project), SupportsSelectionShorthand(project), token) is { } compact)
             return compact;
         var conversion = dictionary ? null :
             WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, UsesImplicitExtensions(project), token);
         var fix = conversion ?? WpfBindingMigrationService.FindTypoFix(input, compilation, selection, generatorOptions,
-            namespaceOnly: dictionary, implicitExtensions: UsesImplicitExtensions(project), token);
+            namespaceOnly: dictionary, implicitExtensions: UsesImplicitExtensions(project), implicitProperties: UsesImplicitProperties(project), token);
         if (fix is not null || dictionary ||
             !WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions, "TypedXamlValidateBindings"))
             return fix;
 
         return WpfBindingMigrationService.FindOrdinaryTypoFix(input, compilation, selection, generatorOptions, token);
     }
+
+    internal static bool SupportsSelectionShorthand(Project project) =>
+        WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
+            "_TypedXamlSupportsSelectionShorthand");
 
     internal static bool UsesImplicitProperties(Project project) =>
         WpfNativeDesignTimeOptions.IsTrue(project.AnalyzerOptions.AnalyzerConfigOptionsProvider.GlobalOptions,
@@ -314,14 +318,19 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         private async Task<SuggestedActionSet?> GetActionSetAsync(SnapshotSpan range, CancellationToken token)
         {
             if (!IsCurrent(range.Snapshot)) return null;
-            if (!buffer.ContentType.IsOfType("CSharp") &&
-                await GetProposalAsync(range, token).ConfigureAwait(false) is { } proposal)
-                return new SuggestedActionSet(Category, new[] { new MigrationAction(this, proposal) }, title: null,
-                    priority: SuggestedActionSetPriority.Medium,
-                    applicableToSpan: new Span(proposal.Fix.AttributeSpan.Start, proposal.Fix.AttributeSpan.Length));
-
             try
             {
+                if (!buffer.ContentType.IsOfType("CSharp") &&
+                    await GetProposalAsync(range, token).ConfigureAwait(false) is { } proposal)
+                {
+                    var fixes = new List<ISuggestedAction> { new MigrationAction(this, proposal) };
+                    if (await GetProjectActionAsync(proposal.Selection, token).ConfigureAwait(false) is { } settings)
+                        fixes.Add(settings);
+                    return !IsCurrent(range.Snapshot) ? null : new SuggestedActionSet(Category, fixes, title: null,
+                        priority: SuggestedActionSetPriority.Medium,
+                        applicableToSpan: new Span(proposal.Fix.AttributeSpan.Start, proposal.Fix.AttributeSpan.Length));
+                }
+
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
                 if (!IsCurrent(range.Snapshot) || view.IsClosed || GetRequestedSelection(range) is not { } selection ||
                     !provider.documents.TryGetTextDocument(buffer, out var document)) return null;
@@ -337,6 +346,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                             ownership.Owners, selection, token).ConfigureAwait(false) is { } preview)
                         actions = new[] { preview };
                 }
+                if (await GetProjectActionAsync(selection, token).ConfigureAwait(false) is { } project)
+                    actions = (actions ?? Enumerable.Empty<ISuggestedAction>()).Append(project);
                 return actions is null || !IsCurrent(range.Snapshot) ? null :
                     new SuggestedActionSet(Category, actions, title: null,
                         priority: SuggestedActionSetPriority.Low,
@@ -348,6 +359,22 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                 Trace.TraceWarning("Typed XAML navigation could not analyze the active view: {0}", error.Message);
                 return null;
             }
+        }
+
+        private async Task<XamlProjectAction?> GetProjectActionAsync(SnapshotSpan selection, CancellationToken token)
+        {
+            if (buffer.ContentType.IsOfType("CSharp")) return null;
+            var line = selection.Start.GetContainingLine();
+            if (!XamlProjectAction.IsCandidate(line.GetText(), selection.Start.Position - line.Start.Position)) return null;
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(token);
+            if (GetOwnership(selection.Snapshot) is not { } owner || owner.Owners.Count != 1) return null;
+            var solution = provider.workspace.CurrentSolution;
+            bool IsCurrentOwner() => provider.workspace.CurrentSolution == solution &&
+                GetOwnership(selection.Snapshot) is { } current && current.Owners.Count == 1 &&
+                XamlEditorDiagnostics.PathsEqual(current.Path, owner.Path) &&
+                XamlEditorDiagnostics.PathsEqual(current.Owners.Single(), owner.Owners.Single());
+            return await XamlProjectAction.CreateAsync(solution, owner.Owners, owner.Path, IsCurrentOwner,
+                provider.services, provider.adapters, provider.documents, provider.undoManagers, token).ConfigureAwait(false);
         }
 
         private (string Path, IReadOnlyCollection<string> Owners)? GetOwnership(ITextSnapshot snapshot)

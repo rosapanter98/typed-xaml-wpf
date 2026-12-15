@@ -33,6 +33,18 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
     internal WpfNativeTypeScopeEnricher(Compilation? compactCompilation = null) =>
         this.compactCompilation = compactCompilation;
 
+    internal static bool HasDataTypeMember(XamlDocumentModel document, Compilation compilation) =>
+        document.ClassFullName is { } rootName &&
+        compilation.GetTypeByMetadataName(rootName) is { } rootClass &&
+        (TypeMemberFinder.FindProperty(rootClass, DataTypeName) is not null ||
+         TypeMemberFinder.FindEvent(rootClass, DataTypeName) is not null);
+
+    internal static INamedTypeSymbol[] FindCompactTypes(Compilation compilation, string token) =>
+        compilation.GetSymbolsWithName(token, SymbolFilter.Type).OfType<INamedTypeSymbol>()
+            .Where(symbol => symbol.ContainingType is null && symbol.Arity == 0 &&
+                SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, compilation.Assembly))
+            .Take(2).ToArray();
+
     internal static bool IsDataType(XName name) => IsDataType(name.NamespaceName, name.LocalName);
 
     internal static bool IsPreviewBindings(XName name) => IsPreviewBindings(name.NamespaceName, name.LocalName);
@@ -51,14 +63,20 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
         XamlDocumentModel document, XamlDocumentParseContext parseContext)
     {
         var rootElement = parseContext.RootElement;
+        if (compactCompilation is not null && !document.IsClassBacked &&
+            WpfCompactViewClass.Supports(document.RootObject) &&
+            rootElement.Attribute(XName.Get("Class", WpfXmlNamespaces.Xaml)) is null &&
+            WpfCompactViewClass.Find(compactCompilation, document) is { } inferred)
+        {
+            var fullName = inferred.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+            var modifier = document.ClassModifier ?? (inferred.DeclaredAccessibility == Accessibility.Internal ? "internal" : null);
+            document = document with { ClassFullName = fullName, ClassModifier = modifier };
+        }
         var compactType = compactCompilation is not null && document.IsClassBacked &&
             rootElement.Name.NamespaceName == WpfXmlNamespaces.Presentation &&
             rootElement.Name.LocalName is "Window" or "Page" or "UserControl"
             ? rootElement.Attribute(DataTypeName) : null;
-        if (compactType is not null && document.ClassFullName is { } rootName &&
-            compactCompilation!.GetTypeByMetadataName(rootName) is { } rootClass &&
-            (TypeMemberFinder.FindProperty(rootClass, DataTypeName) is not null ||
-             TypeMemberFinder.FindEvent(rootClass, DataTypeName) is not null))
+        if (compactType is not null && HasDataTypeMember(document, compactCompilation!))
             compactType = null;
 
         var declarations = rootElement.DescendantsAndSelf().Attributes()
@@ -130,10 +148,7 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
             // Qualified CLR names and XML prefixes follow the ordinary resolver.
             if (token.IndexOf(':') >= 0 || token.IndexOf('.') >= 0) return token;
             var compilation = compactCompilation!;
-            var matches = compilation.GetSymbolsWithName(token, SymbolFilter.Type).OfType<INamedTypeSymbol>()
-                .Where(symbol => symbol.ContainingType is null && symbol.Arity == 0 &&
-                    SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, compilation.Assembly))
-                .Take(2).ToArray();
+            var matches = FindCompactTypes(compilation, token);
             if (matches.Length != 1)
             {
                 Report(attribute, matches.Length == 0

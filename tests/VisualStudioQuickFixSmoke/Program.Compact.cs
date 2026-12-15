@@ -5,9 +5,22 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 using TypedXaml.Wpf.VisualStudio;
 
+// A real Toolkit generator supplies the setters the editor must discover across assemblies.
+public sealed partial class ToolkitColumnRow : CommunityToolkit.Mvvm.ComponentModel.ObservableObject
+{
+    [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty]
+    private string borrower = "";
+
+    [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty]
+    private bool returned;
+
+    public string Status => Returned ? "Available" : "On loan";
+    public int Quantity { get; set; }
+}
+
 internal static partial class Program
 {
-    private static async Task VerifyCompactSyntaxAsync(Project properties, Project extensions, Project canonical,
+    private static async Task VerifyCompactSyntaxAsync(Project properties, Project olderProperties, Project extensions, Project canonical,
         string path, string page, CancellationToken token)
     {
         const string original = """<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""";
@@ -31,6 +44,17 @@ internal static partial class Program
         const string bind = """<TextBlock Text="{tx:Bind Path=Owner.Name, Mode=OneWay}" />""";
         const string spacing = """<StackPanel tx:StackPanel.Spacing="8"><TextBlock Text="tx:Bind" /></StackPanel>""";
         await Check(properties, spacing, "tx:StackPanel.Spacing", "Spacing");
+        await Check(olderProperties, spacing, "tx:StackPanel.Spacing", "Spacing");
+        await Check(olderProperties, """<ListBox SelectionMode="Multiple" tx:ListBox.SelectedItems="{tx:Bind Chosen}"/>""",
+            "tx:ListBox.SelectedItems", null);
+        await Check(olderProperties, """<DataGrid tx:DataGrid.SelectedItems="{tx:Bind Chosen}"/>""",
+            "tx:DataGrid.SelectedItems", null);
+        await Check(properties, """<ListBox SelectionMode="Multiple" tx:ListBox.SelectedItems="{tx:Bind Chosen}"/>""",
+            "tx:ListBox.SelectedItems", "SelectedItems");
+        await Check(properties, """<DataGrid tx:DataGrid.SelectedItems="{tx:Bind Chosen}"/>""",
+            "tx:DataGrid.SelectedItems", "SelectedItems");
+        await Check(properties, """<DataGrid tx:DataGrid.SelectedItems="{Binding Chosen}"/>""",
+            "tx:DataGrid.SelectedItems", null);
         await Check(properties, """<Grid tx:Grid.Rows="Auto,*"><TextBlock Grid.Row="1" /></Grid>""", "Grid.Row=\"1\"", "Row=\"1\"");
         await Check(properties, """<Grid tx:Grid.Rows="Auto,*"><TextBlock Grid.Row="1" /></Grid>""", "tx:Grid.Rows", "Rows");
         await Check(extensions, bind, "tx:Bind", "Bind");

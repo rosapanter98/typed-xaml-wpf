@@ -81,6 +81,19 @@ internal sealed class WpfNativeGridShorthand
         }
     }
 
+    // A placement also makes its owning Grid compact even if the tracks use stock XAML.
+    internal bool HasDeclarationAt(int line)
+    {
+        bool AtLine(XElement? grid) => grid is IXmlLineInfo info && info.LineNumber == line;
+        return definitions.Any(item => AtLine(item.Attribute.Parent)) ||
+            spacing.Any(item => AtLine(item.Attribute.Parent)) ||
+            placements.Any(item =>
+            {
+                var parent = item.Attribute.Parent!.Parent!;
+                return AtLine(IsGrid(parent) ? parent : parent.Parent);
+            });
+    }
+
     internal void Apply()
     {
         foreach (var grid in definitions.GroupBy(item => item.Attribute.Parent!))

@@ -192,7 +192,7 @@ WPF app with zero additional runtime DLLs.
 
 ### Compact project preset
 
-In 1.8, turn on compact syntax once in the WPF project.
+[2.0](Upgrade2.md) enables compact syntax by default. In 1.8, turn it on in the WPF project.
 
 ~~~xml
 <PropertyGroup>
@@ -226,13 +226,13 @@ observable class in the same project.
   `TypedXamlImplicitExtensions` by default. Explicit `false` on either
   setting disables that family of aliases. The root type declaration
   and namespace shortcuts are part of the preset itself.
-- Leave `TypedXamlCompact` off to keep the existing defaults. For individual
+- Set `TypedXamlCompact` to `false` to keep the 1.x defaults. For individual
   stock pages, set `TypedXamlCompile="false"` and keep standard WPF syntax.
 
 ### Control properties without the tx prefix
 
-With TypedXaml.Wpf 1.1 or later, enable the shorthand in your WPF project file.
-It defaults to off.
+In 2.0 the compact preset enables shorthand automatically. On 1.1 through
+1.8, use this setting to enable just the property shortcuts.
 
 ~~~xml
 <PropertyGroup>
@@ -740,10 +740,10 @@ still pending. For a pixel check, use a connected Windows desktop and
 verify that the stock WPF control renders first. A successful window capture can
 still return an entirely black image.
 
-Stable 1.x releases require the live Visual Studio 2026 editor and Designer
-checks to pass before publishing to NuGet. Select `qualify-visual-studio` to
-run these checks on a prerelease or dry run. The job uses the package and VSIX
-built in that run. Visual Studio 2022 testing is optional.
+For 2.0, select `qualify-visual-studio` to check the package and VSIX in the
+live Visual Studio 2026 editor and Designer. The workflow selects this check
+automatically only for stable 1.x publications. The [release commands](#release-a-version)
+below request it explicitly. Visual Studio 2022 testing is optional.
 
 ## Verify JetBrains XAML inspections
 
@@ -1230,11 +1230,12 @@ publish option enabled. Set `$releaseTag` to the tag for the version in
 `Directory.Build.props`.
 
 ```powershell
-gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $releaseTag -f publish=true
+gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $releaseTag -f publish=true -f qualify-visual-studio=true
 ```
 
 If a hosted Visual Studio check needs a harness fix after tagging, keep the
-tag in place. From `main`, supply the full tagged commit in `retry-tag-commit`.
+tag in place. From `main`, supply the full tagged commit in `retry-tag-commit`
+and select `qualify-visual-studio` again.
 The workflow permits only the release workflow, tag check, live host entry
 point and diagnostics observer to differ. It builds and reproduces the
 original tagged source, then checks the resulting package and VSIX with

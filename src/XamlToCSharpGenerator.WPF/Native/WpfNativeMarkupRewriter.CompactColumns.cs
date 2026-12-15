@@ -18,9 +18,7 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     internal bool IsCompactColumn(XamlObjectNode node, BindingContext context) =>
         node.XmlTypeName == "Column" && (WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) ||
-            ImplicitProperties is not null && node.XmlNamespace == WpfXmlNamespaces.Presentation &&
-            TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments,
-                context.WithXmlNamespaces(node.XmlNamespaces)) is null);
+            ImplicitProperties is not null && WpfNativeImplicitProperties.CanUseColumn(node, node.XmlNamespace, context));
 
     internal void QueueCompactColumn(XamlObjectNode grid, INamedTypeSymbol? gridType, XamlObjectNode column,
         XamlPropertyElement? container, INamedTypeSymbol? rowType, BindingContext context,
@@ -60,26 +58,46 @@ internal sealed partial class WpfNativeMarkupRewriter
             matches[0].Parent is not { } element || PreservesXmlSpace(element) ||
             element.Elements().Any() || !string.IsNullOrWhiteSpace(element.Value) ||
             element.Attributes().Any(a => !a.IsNamespaceDeclaration &&
-                (a.Name.NamespaceName.Length != 0 || a.Name.LocalName is not ("Bind" or "Header" or "Width" or "MinWidth" or "MaxWidth"))))
+                (a.Name.NamespaceName.Length != 0 || a.Name.LocalName is not ("Bind" or "Header" or "Width" or "MinWidth" or "MaxWidth" or "IsReadOnly"))))
         {
-            Fail("needs Bind and only accepts Header, Width, MinWidth and MaxWidth as optional attributes. Use a native WPF column for editing or templates.");
+            Fail("needs Bind and only accepts Header, Width, MinWidth, MaxWidth and IsReadOnly as optional attributes. Use a native WPF column for custom editors or templates.");
+            return;
+        }
+        var readOnly = column.PropertyAssignments.FirstOrDefault(p => p.PropertyName == "IsReadOnly" && p.XmlNamespace.Length == 0);
+        var isReadOnly = true;
+        if (readOnly is not null && (readOnly.Condition is not null || !bool.TryParse(readOnly.Value, out isReadOnly)))
+        {
+            var diagnostic = new DiagnosticInfo("TX0218", "Column IsReadOnly requires a literal True or False.",
+                context.Document.FilePath, readOnly.Line, readOnly.Column, true);
+            context.Diagnostics.Add(diagnostic);
+            context.RecordAttributeValueSpan?.Invoke(diagnostic, readOnly, new TextSpan(0, readOnly.Value.Length));
             return;
         }
         var path = bind.Value.Trim();
-        if (path.Split('.').Any(part => !SyntaxFacts.IsValidIdentifier(part) || part.StartsWith("@", StringComparison.Ordinal)))
+        var span = new TextSpan(bind.Value.Length - bind.Value.TrimStart().Length, path.Length);
+        static bool IsMember(string member) =>
+            SyntaxFacts.IsValidIdentifier(member) && !member.StartsWith("@", StringComparison.Ordinal);
+        if (isReadOnly && !path.Split('.').All(IsMember))
         {
             Fail("requires a simple or dotted property path in Bind.");
             return;
         }
-        var span = new TextSpan(bind.Value.Length - bind.Value.TrimStart().Length, path.Length);
+        if (!isReadOnly && !IsMember(path))
+        {
+            var diagnostic = WpfCompiledBinding.Report(context, bind.Line, bind.Column,
+                "Editable columns require a direct row property. Use a native WPF column for other paths.");
+            context.RecordAttributeValueSpan?.Invoke(diagnostic, bind, span);
+            return;
+        }
         try
         {
-            if (!WpfCompiledBinding.TryReadColumn(bind, path, span, context.WithDataType(rowType), out var type, out var expression))
+            if (!WpfCompiledBinding.TryBindColumn(bind, path, span, context.WithDataType(rowType),
+                    editable: !isReadOnly, out var type, out var expression))
                 return;
             var nullable = type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } t &&
                 t.TypeArguments[0].SpecialType == SpecialType.System_Boolean;
-            var target = new XAttribute("Binding", "{Binding " + path + ", Mode=OneWay}");
-            RegisterColumn(bind, expression, target, bindings);
+            var target = new XAttribute("Binding", "{Binding " + path + ", Mode=" + (isReadOnly ? "OneWay" : "TwoWay") + "}");
+            RegisterColumn(bind, expression, target, bindings, editable: !isReadOnly);
             (compactColumns ??= new()).Add((element, matches[0], target,
                 nullable || type.SpecialType == SpecialType.System_Boolean, nullable, container is null, auto is null));
         }
@@ -106,7 +124,9 @@ internal sealed partial class WpfNativeMarkupRewriter
             source.Remove();
             column.Name = wpf + (check ? "DataGridCheckBoxColumn" : "DataGridTextColumn");
             if (column.Attribute("Header") is null) column.SetAttributeValue("Header", path.Substring(path.LastIndexOf('.') + 1));
-            column.Add(new XAttribute("SortMemberPath", path), new XAttribute("IsReadOnly", "True"), target);
+            column.Add(new XAttribute("SortMemberPath", path));
+            if (column.Attribute("IsReadOnly") is null) column.SetAttributeValue("IsReadOnly", "True");
+            column.Add(target);
             if (nullable) column.SetAttributeValue("IsThreeState", "True");
             if (!direct) continue;
             if (!groups.TryGetValue(grid, out var group))

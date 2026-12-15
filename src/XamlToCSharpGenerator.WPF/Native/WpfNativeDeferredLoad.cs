@@ -26,12 +26,22 @@ internal sealed class WpfNativeDeferredLoad
     private readonly List<Load> admitted = new();
     private readonly BindingContext context;
 
+    private readonly WpfNativeControlFlow? flow;
+    internal bool InheritsSource(XamlObjectNode node) => flow?.InheritsSource(node) == true;
+
     internal WpfNativeDeferredLoad(XElement root, ImmutableHashSet<string> ignoredNamespaces, BindingContext context,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, WpfNativeControlFlow? flow)
     {
         this.context = context;
+        this.flow = flow;
         foreach (var element in root.DescendantsAndSelf())
         {
+            if (flow is not null && element.Annotation<WpfNativeControlFlow.Conditional>() is { } conditional)
+            {
+                pending.Add((conditional.Line, conditional.Column), new Load(conditional.Guard,
+                    element.Element(Wpf + "ContentControl.Template")!));
+                continue;
+            }
             if (IsDeclaration(element.Name.NamespaceName, element.Name.LocalName))
             {
                 cancellationToken.ThrowIfCancellationRequested();

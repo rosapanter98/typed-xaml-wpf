@@ -41,11 +41,23 @@ internal static class WpfImplicitPropertyAliases
 
     internal static bool IsGridPlacement(string name) => name is "Cell" or "Row" or "Column";
 
-    internal static bool MatchesOwner(string owner, string? element) => owner == "Items"
-        ? element is "ItemsControl" or "ListBox" or "ListView" or "DataGrid" or "TreeView"
-        : owner == element;
+    internal static bool MatchesOwner(string name, string owner, string? element) => owner switch
+    {
+        "Items" when name == "Virtualize" => element is "ListBox" or "ListView" or "DataGrid",
+        "Items" => element is "ItemsControl" or "ListBox" or "ListView" or "DataGrid" or "TreeView",
+        _ => owner == element
+    };
 
     internal static IEnumerable<string> Names => Aliases.Keys;
+
+    // The editor and the migration preview must offer the same spelling.
+    internal static string? GetAlias(string canonicalName)
+    {
+        foreach (var alias in Aliases)
+            if (alias.Value == canonicalName) return alias.Key;
+        return null;
+    }
+
     internal static string? GetCanonicalName(string name) => Aliases.TryGetValue(name, out var property) ? property : null;
     internal static string? GetOwner(string name) => GetCanonicalName(name) is { } property
         ? property.Substring(0, property.IndexOf('.')) : null;

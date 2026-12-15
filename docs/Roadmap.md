@@ -1,8 +1,51 @@
 # Typed XAML for WPF roadmap
 
-1.8 combines the work since 1.5.0. See [what still has limits](#what-still-has-limits-in-18)
-before adopting the new syntax. The [syntax index](README.md) lists examples
+The 2.0 candidate includes the 1.9 work. Read the [upgrade guide](Upgrade2.md)
+before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
+
+## 2.0 — Compact views by default (release candidate)
+
+- [Upgrade an existing project](Upgrade2.md). Keep explicit syntax, preview
+  potential conflicts and disable just the shorthand that clashes. Use the
+  CLI for a verified edit or [Visual Studio](EditorCompatibility.md) for
+  an unsaved, undoable project change.
+- Infer a unique view class from the matching code-behind file. Shorten
+  synchronized selection on stock ListBox and DataGrid with a typed binding.
+  [Checkout](../samples/EquipmentCheckout/Verification/CompactSelectionProbe.xaml)
+  exercises both controls and a conditional summary.
+- [Generate dependency and attached properties and register views](Components.md)
+  without shipping another application assembly. Existing application
+  templates take precedence.
+- [Use BindBack without repeating TwoWay](ControlFlow.md#two-way-function-bindings)
+  when the view has no default mode. Try experimental direct `tx:Load`,
+  `tx:If` and `tx:For` with WPF template name scopes.
+- [Compare the package with 1.9 and stock WPF](BindingComparison.md#build-costs-in-the-20-candidate) on 500 views. Keep measuring
+  cold builds, single edits, unrelated C# edits and unchanged builds.
+
+## 1.9 — Edit data in compact views (included in the 2.0 candidate)
+
+- [Edit a compact column](SimpleXaml.md#edit-compact-columns) with
+  `IsReadOnly="False"`. A direct, writable `string` or `bool` uses a native
+  two-way WPF binding. Existing columns stay read-only.
+- [Compare edits in Checkout](../samples/EquipmentCheckout/Verification/CheckoutLoanEditorSmoke.cs).
+  The offscreen test compares stock and compact grids during cancellation,
+  validation, keyboard input, sorting and recycling. It reopens a SQLite
+  database to verify that only the intended loan changed.
+- [Complete editable members](Migration.md#navigate-between-xaml-and-c) in
+  Visual Studio 2026. The extension filters out unsupported properties and
+  supports navigation, rename and verified spelling repairs for both
+  `Column` and `tx:Column`.
+  The [Designer preview](SimpleXaml.md#write-a-compact-style-or-control-template)
+  also works from a standalone compact Grid.
+- [Measure build costs](BindingComparison.md#build-costs-in-19-development).
+  After Native publishes the selected pages, the final C# build skips
+  duplicate configuration processing. Projects with generators retain
+  their existing compiler reuse policy.
+- [Preview compact syntax conflicts](Migration.md#preview-compact-syntax-conflicts)
+  before removing prefixes. The read-only preview checks model names,
+  view-owned `DataType`, markup extensions, WPF selection properties,
+  conflicting property aliases and custom `Column` controls.
 
 ## 1.8 — Compact views and large lists
 
@@ -111,52 +154,14 @@ phases to the features and checks that replaced them.
   Visible popups, keyboard shortcuts and [interactive Rider preview](NativeDevelopment.md#check-the-xaml-editor-in-rider)
   still need hands-on confirmation.
 
-## 1.x — Longer-term improvements
+## Guidelines for future features
 
-Profile both C# compilation passes in projects with active generators.
-Preserve the [method-body invalidation check](NativeDevelopment.md#when-a-c-edit-rebuilds-typed-xaml).
-
-Keep the [1.x compatibility contract](WpfCompatibility.md#what-stays-compatible-in-1x).
+Preserve explicit syntax and document changes to defaults in the [upgrade guide](Upgrade2.md).
 Prefer native WPF controls and build-time expansion. Keep one app package,
 no extra runtime DLLs and no unused helpers. Compare each change with stock
 WPF in Checkout or a focused sample. Check keyboard use, accessibility,
 templates, control lifetime and [build costs](NativeDevelopment.md#benchmark-wpf-builds)
 for projects with and without the feature.
-
-## 2.0 — What would justify a major release?
-
-The 1.8 preset makes compact syntax optional. Changing the defaults for
-existing projects would need a major release, evidence that it helps real
-apps, and a migration preview that detects name collisions.
-
-**Design sketch only.** The 1.8 compiler still requires a class declaration
-and an explicit Typed XAML prefix for synchronized multi-selection.
-
-~~~xml
-<Window DataType="CheckoutViewModel" Title="Equipment checkout"
-        RememberPlacement="True">
-    <Grid Rows="Auto,*,Auto" RowSpacing="12" Margin="20">
-        <TextBox Text="{Bind Search}" Placeholder="Search equipment"
-                 ClearButton="True" Submit="{Call SearchAsync()}" />
-        <DataGrid Row="1" ItemsSource="{Bind Equipment}"
-                  SelectedItems="{Bind Selection}"
-                  RowDoubleClick="{Call Edit(Item)}" EmptyText="No equipment found">
-            <Column Header="Equipment" Bind="Name" />
-            <Column Header="Borrower" Bind="Borrower.Name" />
-        </DataGrid>
-        <StackPanel Row="2" Orientation="Horizontal" Spacing="8">
-            <Button Content="Save" Command="{Call SaveAsync()}" />
-            <Button Content="Cancel" Command="{Call Cancel()}" />
-        </StackPanel>
-    </Grid>
-</Window>
-~~~
-
-Before changing defaults, show how `SelectedItems` coexists with WPF's own
-property, how custom markup extensions keep their meaning, and how to opt
-out. Keep explicit `tx:` syntax available. Verify the same view in the
-Designer, the compiler and the running app. Improvements that preserve the
-contract can ship in 1.x.
 
 ## Research — Prototypes and open questions
 
@@ -173,8 +178,7 @@ contract can ship in 1.x.
 - **Developer tools.** Evaluate Hot Reload for changes to compiled expressions,
   a Rider plugin and Visual Studio Marketplace distribution. The current
   [VSIX comes from GitHub Releases](Migration.md#install-the-cli-and-visual-studio-extension).
-- **Component authoring.** Explore generating dependency properties and view
-  registrations, checking template parts and simplifying transitions. Keep
-  optional controls, dialogs and project templates separate from the build package.
-- **Longer-term experiments.** Single-file components, declarative control flow,
-  signals and design tokens are ideas without a release target.
+- **Component authoring.** Explore checking template parts and simplifying
+  transitions. Keep optional controls, dialogs and project templates separate
+  from the build package.
+- **Longer-term experiments.** Single-file components, signals and design tokens are ideas without a release target.

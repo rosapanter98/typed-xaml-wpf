@@ -135,6 +135,12 @@ function Invoke-CheckoutRuntime([string]$Name, [string]$Directory, [string]$Prov
         $sqliteExists -ne ($Provider -ceq 'SQLite')) {
         throw "The detached checkout smoke did not prove its $Provider workflow. See $log."
     }
+    if ($releaseVersion -ge [version]'2.0.0' -and !($lines -clike 'PASS  Inferred view, synchronized selection and deferred summary.*')) {
+        throw "Missing Checkout verification for compact selection. See $log."
+    }
+    if ($releaseVersion -ge [version]'1.9.0' -and !($lines -clike 'PASS  Editable compact columns match WPF*')) {
+        throw "Missing Checkout verification for editable columns. See $log."
+    }
     if ($releaseVersion -ge [version]'1.8.0' -and !($lines -clike 'PASS  Compact inventory columns and grouped scrolling.*')) {
         throw "Missing Checkout verification for the compact inventory grid. See $log."
     }

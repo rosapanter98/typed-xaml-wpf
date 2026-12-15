@@ -34,8 +34,19 @@ internal sealed class WpfNativeImplicitProperties
                 WpfBindingMemberCompletion.CollectImplicitProperties(attribute, context);
                 continue;
             }
-            if (canonical is null || !AppliesTo(attribute.Parent!, name, context)) continue;
+            if (canonical is null) continue;
             var info = (IXmlLineInfo)attribute;
+            if (!AppliesTo(attribute.Parent!, name, context, out var shadowed))
+            {
+                if (shadowed)
+                {
+                    var qualified = name is "Row" or "Column" ? canonical : "tx:" + canonical;
+                    context.Diagnostics.Add(new DiagnosticInfo("TX0235",
+                        $"'{name}' resolves to the control's own member. Use '{qualified}' for the attached property.",
+                        context.Document.FilePath, info.LineNumber, info.LinePosition, false));
+                }
+                continue;
+            }
             resolved[(info.LineNumber, info.LinePosition)] = XName.Get(canonical,
                 name is "Row" or "Column" ? string.Empty : WpfXmlNamespaces.TypedXaml);
             if (name == "For") HasLabelTarget = true;
@@ -48,13 +59,47 @@ internal sealed class WpfNativeImplicitProperties
         return resolved.TryGetValue((info.LineNumber, info.LinePosition), out var name) ? name : attribute.Name;
     }
 
-    internal XamlPropertyAssignment Resolve(XamlPropertyAssignment assignment) =>
-        resolved.TryGetValue((assignment.Line, assignment.Column), out var name)
-            ? assignment with { XmlNamespace = name.NamespaceName, PropertyName = name.LocalName, IsAttached = true }
-            : assignment;
-
-    internal static bool AppliesTo(XElement element, string name, BindingContext context)
+    internal XamlPropertyAssignment Resolve(XamlPropertyAssignment assignment, XamlObjectNode node,
+        INamedTypeSymbol? host, BindingContext context)
     {
+        if (resolved.TryGetValue((assignment.Line, assignment.Column), out var name))
+            return assignment with { XmlNamespace = name.NamespaceName, PropertyName = name.LocalName, IsAttached = true };
+
+        // WPF's SelectedItems is read-only. Only an explicit typed binding on the
+        // exact stock control requests synchronization. Ordinary WPF keeps ownership.
+        if (assignment is not { XmlNamespace.Length: 0, PropertyName: "SelectedItems" } ||
+            !IsSelectionHost(node.XmlTypeName, WpfSemanticBinder.ResolveMemberReceiverType(node, host, context), context) ||
+            !WpfCompiledBinding.IsDirectMarker(assignment.Value, context)) return assignment;
+
+        var property = node.XmlTypeName + ".SelectedItems";
+        foreach (var other in node.PropertyAssignments)
+            if (WpfXmlNamespaces.IsTypedXaml(other.XmlNamespace) && other.PropertyName == property)
+            {
+                context.Diagnostics.Add(new DiagnosticInfo("TX0218", "Declare synchronized SelectedItems only once.",
+                    context.Document.FilePath, assignment.Line, assignment.Column, true));
+                return assignment;
+            }
+        resolved[(assignment.Line, assignment.Column)] = XName.Get(property, WpfXmlNamespaces.TypedXaml);
+        return assignment with { XmlNamespace = WpfXmlNamespaces.TypedXaml, PropertyName = property, IsAttached = true };
+    }
+
+    internal static bool IsSelectionHost(string name, INamedTypeSymbol? host, BindingContext context) =>
+        host is not null && (name == "DataGrid" ? WpfDataGridRowType.IsStockGrid(host, context) :
+            name == "ListBox" && WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "ListBox",
+                context.Compilation, out var stock) && SymbolEqualityComparer.Default.Equals(stock, host));
+
+    // A real control mapped to the presentation namespace takes precedence over Column.
+    internal static bool CanUseColumn(XamlObjectNode node, string? xmlNamespace, BindingContext context) =>
+        xmlNamespace == WpfXmlNamespaces.Presentation &&
+        TypeResolver.ResolveTypeSymbol(xmlNamespace, "Column", node.TypeArguments,
+            context.WithXmlNamespaces(node.XmlNamespaces)) is null;
+
+    internal static bool AppliesTo(XElement element, string name, BindingContext context) =>
+        AppliesTo(element, name, context, out _);
+
+    private static bool AppliesTo(XElement element, string name, BindingContext context, out bool shadowed)
+    {
+        shadowed = false;
         var owner = WpfImplicitPropertyAliases.GetOwner(name);
         if (owner is null || element.Name.LocalName.Contains(".")) return false;
         var target = element;
@@ -67,8 +112,7 @@ internal sealed class WpfNativeImplicitProperties
             if (parent is null) return false;
             target = parent;
         }
-        if (!WpfImplicitPropertyAliases.MatchesOwner(owner, target.Name.LocalName)) return false;
-        if (name == "Virtualize" && target.Name.LocalName is not ("ListBox" or "ListView" or "DataGrid")) return false;
+        if (!WpfImplicitPropertyAliases.MatchesOwner(name, owner, target.Name.LocalName)) return false;
         if (owner == "Items") owner = target.Name.LocalName;
         var stock = ResolveType(target);
         if (stock is null) return false;
@@ -85,8 +129,10 @@ internal sealed class WpfNativeImplicitProperties
         var receiver = element.Parent is null && context.Document.ClassFullName is { } rootClass
             ? context.Compilation.GetTypeByMetadataName(rootClass) ?? stock
             : placement ? ResolveType(element) : stock;
-        return receiver is not null && TypeMemberFinder.FindProperty(receiver, name) is null &&
-            TypeMemberFinder.FindEvent(receiver, name) is null;
+        if (receiver is null) return false;
+        shadowed = TypeMemberFinder.FindProperty(receiver, name) is not null ||
+            TypeMemberFinder.FindEvent(receiver, name) is not null;
+        return !shadowed;
 
         INamedTypeSymbol? ResolveType(XElement node) =>
             TypeResolver.ResolveTypeSymbol(node.Name.NamespaceName, node.Name.LocalName, ImmutableArray<string>.Empty, context);

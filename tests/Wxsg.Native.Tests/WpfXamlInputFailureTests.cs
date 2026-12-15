@@ -74,6 +74,110 @@ public sealed class WpfXamlInputFailureTests
             root.GetProperty("References").EnumerateArray().Select(key => key.GetString()));
     }
 
+    [Theory]
+    [InlineData(false, "local:Model", null)]
+    [InlineData(true, "local:Model", "Multiple project types")]
+    [InlineData(true, "system:String", "different project type")]
+    [InlineData(true, "local:View", null)]
+    public async Task Compact_preview_flags_name_collisions_without_treating_text_as_markup(
+        bool requested, string model, string? modelWarning)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <DataGrid wx:DataGrid.SelectedItems="{wx:Bind Selected}" />
+              <TextBlock Text="{wx:Bind Name}" />
+              <TextBlock Text="{}{wx:Bind Name}" />
+              <TextBlock Text="{Binding Name}" />
+              <TextBlock Text="{wx:Visible Available}" />
+              <TextBlock Text="{Bind Name}" />
+              <DataGrid wx:DataGrid.SelectedItems="{Binding Selected}" />
+            </StackPanel>
+            """, dataType: model, declarations: "xmlns:system=\"clr-namespace:System;assembly=System.Private.CoreLib\"", extraSource: """
+            [assembly: System.Windows.Markup.XmlnsDefinition("http://schemas.microsoft.com/winfx/2006/xaml/presentation", "Shadow")]
+            namespace NativePrepareFixture { public partial class View { public string DataType => ""; } }
+            namespace Shadow
+            {
+                public sealed class Model { }
+                public sealed class String { }
+                public sealed class BindExtension : System.Windows.Markup.MarkupExtension
+                {
+                    public override object ProvideValue(System.IServiceProvider services) => "";
+                }
+            }
+            """);
+        var coverage = await AnalyzeCompact(fixture, requested);
+        Assert.Equal(requested, coverage.Properties.TryGetValue("TypedXamlCompactPreview", out var serialized));
+        if (!requested) return;
+        using var json = System.Text.Json.JsonDocument.Parse(serialized!);
+        var findings = json.RootElement.EnumerateArray().ToArray();
+        Assert.Equal(modelWarning is null ? 5 : 6, findings.Length);
+        Assert.Contains(findings, item => item.GetProperty("Message").GetString()!.Contains("view declares DataType"));
+        Assert.Contains(findings, item => item.GetProperty("Message").GetString()!.Contains("may be a custom extension"));
+        if (modelWarning is not null)
+            Assert.Contains(findings, item => item.GetProperty("Message").GetString()!.Contains(modelWarning));
+        Assert.Equal(9, Assert.Single(findings, item => item.GetProperty("Message").GetString()!
+            .Contains("WPF owns SelectedItems")).GetProperty("Line").GetInt32());
+        Assert.Equal([3, 4, 8], findings.Where(item => item.GetProperty("Message").GetString()!.Contains("'Bind'"))
+            .Select(item => item.GetProperty("Line").GetInt32()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Compact_preview_uses_the_compiler_rules_for_column_and_property_names(bool conflicts)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <Grid>
+              <local:Editor Grid.Row="1"/>
+              <StackPanel wx:StackPanel.Spacing="8"/>
+              <DataGrid wx:DataGrid.RowType="local:Model">
+                <wx:Column Bind="Name"/>
+              </DataGrid>
+            </Grid>
+            """, extraSource: conflicts ? """
+            [assembly: System.Windows.Markup.XmlnsDefinition("http://schemas.microsoft.com/winfx/2006/xaml/presentation", "Shadow")]
+            namespace NativePrepareFixture { public class Editor : System.Windows.Controls.TextBox { public int Row { get; set; } } }
+            namespace Shadow { public class Column : System.Windows.Controls.DataGridTextColumn { } }
+            """ : """
+            namespace NativePrepareFixture { public class Editor : System.Windows.Controls.TextBox { } }
+            """);
+        fixture.AssertSuccess(1);
+        var coverage = await AnalyzeCompact(fixture, requested: true);
+        using var json = System.Text.Json.JsonDocument.Parse(coverage.Properties["TypedXamlCompactPreview"]!);
+        var findings = json.RootElement.EnumerateArray().ToArray();
+        if (!conflicts)
+        {
+            Assert.Empty(findings);
+            return;
+        }
+
+        Assert.Equal(2, findings.Length);
+        Assert.Contains(findings, item => item.GetProperty("Line").GetInt32() == 3 &&
+            item.GetProperty("Message").GetString()!.Contains("Grid.Row"));
+        Assert.Contains(findings, item => item.GetProperty("Line").GetInt32() == 6 &&
+            item.GetProperty("Message").GetString()!.Contains("Column"));
+    }
+
+    private static async Task<Diagnostic> AnalyzeCompact(NativeFixture fixture, bool requested)
+    {
+        var file = new XamlText(fixture.Input.FilePath, _ => SourceText.From(fixture.Input.Text));
+        var settings = new Dictionary<string, string>
+        {
+            ["build_property.TypedXamlAnalyzeMigration"] = "true",
+            ["build_property.TypedXamlAnalyzeCompact"] = requested ? "true" : "false",
+            ["build_property.TypedXamlMigrationProject"] = "Demo.csproj",
+            ["build_property.TargetFramework"] = "net8.0-windows"
+        };
+        var options = new OptionsProvider(native: true, globalOverrides: settings,
+            itemMetadata: new Dictionary<string, IReadOnlyDictionary<string, string>>
+            {
+                [file.Path] = new Dictionary<string, string> { ["build_metadata.AdditionalFiles.TypedXamlMigrationItem"] = "Page" }
+            });
+        var analysis = fixture.Compilation.WithAnalyzers([new WpfMigrationAnalyzer()], new AnalyzerOptions([file], options));
+        var diagnostics = await analysis.GetAnalyzerDiagnosticsAsync(TestContext.Current.CancellationToken);
+        return Assert.Single(diagnostics, d => d.Id == "TX0700");
+    }
+
     private const string UnreadablePath = "Views/AUnreadable.xaml";
 
     [Fact]
@@ -606,6 +710,41 @@ public sealed class WpfXamlInputFailureTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             await fixture.Compilation.WithAnalyzers([analyzer], options)
                 .GetAnalyzerDiagnosticsAsync(cancellation.Token));
+    }
+
+    [Theory]
+    [InlineData(true, true, false, false)]
+    [InlineData(false, true, false, true)]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, true, true, true)]
+    public void Configuration_is_rechecked_unless_native_preparation_owned_it(
+        bool published, bool selected, bool designTime, bool shouldRead)
+    {
+        var compilation = NativeTestSchema.Prepare("<TextBlock />").Compilation;
+        if (published)
+            compilation = compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText("// <auto-generated/>",
+                (CSharpParseOptions)compilation.SyntaxTrees.First().Options, "obj/wxsg/native.context.g.cs"));
+
+        var reads = 0;
+        var config = new XamlText("xaml-sourcegen.config.json", _ =>
+        {
+            reads++;
+            throw new IOException("Configuration must be read only by its owner.");
+        });
+        var view = new XamlText("View.xaml", _ => SourceText.From("<TextBlock />"));
+        var options = new OptionsProvider(native: true,
+            groups: new Dictionary<string, string> { [view.Path] = selected ? "WxsgNativePage" : "Page" },
+            globalOverrides: new Dictionary<string, string>
+            {
+                ["build_property.DesignTimeBuild"] = designTime.ToString(),
+                ["build_property.SkipCompilerExecution"] = designTime.ToString()
+            });
+        var result = CreateDriver(compilation, [config, view], options)
+            .RunGenerators(compilation, TestContext.Current.CancellationToken).GetRunResult();
+
+        Assert.All(result.Results, generator => Assert.Null(generator.Exception));
+        Assert.Equal(shouldRead ? 1 : 0, reads);
+        Assert.Equal(shouldRead, result.Diagnostics.Any(diagnostic => diagnostic.Id == "TX0841"));
     }
 
     [Theory]

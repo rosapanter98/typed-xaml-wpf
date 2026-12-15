@@ -34,6 +34,145 @@ public sealed class NativeDataGridColumnsTests
         Assert.All(columns, c => Assert.Contains("__WXSG_Binding_", (string?)c.Attribute("Binding")));
     }
 
+    private const string LoanSource = """
+        namespace NativePrepareFixture;
+        public sealed class Loan
+        {
+            public string Equipment => "Camera";
+            public string? Borrower { get; set; }
+            public bool Returned { get; set; }
+            public string Serial { get; init; } = "";
+            public bool Locked { get; private set; }
+            public int Quantity { get; set; }
+            public bool? Inspected { get; set; }
+            public Loan Child => this;
+        }
+        """;
+
+    [Fact]
+    public void Compact_editing_is_per_column_and_preserves_grid_read_only_state()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid tx:DataGrid.RowType="local:Loan" IsReadOnly="True">
+                <Column Bind="Equipment"/>
+                <Column Bind="Borrower" IsReadOnly="False"/>
+                <Column Bind="Returned" IsReadOnly="False"/>
+                <Column Bind="Inspected" IsReadOnly="True"/>
+            </DataGrid>
+            """, declarations: Tx, implicitProperties: true, extraSource: LoanSource);
+        fixture.AssertSuccess(4);
+        var grid = XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "DataGrid").Single();
+        Assert.Equal("True", (string?)grid.Attribute("IsReadOnly"));
+        var columns = grid.Element(Wpf + "DataGrid.Columns")!.Elements().ToArray();
+        Assert.Equal(["True", "False", "False", "True"], columns.Select(c => (string?)c.Attribute("IsReadOnly")));
+        Assert.Equal(Wpf + "DataGridTextColumn", columns[1].Name);
+        Assert.Equal(Wpf + "DataGridCheckBoxColumn", columns[2].Name);
+        Assert.Equal("True", (string?)columns[3].Attribute("IsThreeState"));
+        Assert.Contains("BindingMode.TwoWay", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("__source.@Borrower = __value", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("__source.@Returned = __value", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("__source.@Inspected = __value", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Equipment", "public, non-init setter")]
+    [InlineData("Serial", "public, non-init setter")]
+    [InlineData("Lo&#99;ked", "public, non-init setter")]
+    [InlineData("Quantity", "string or bool")]
+    [InlineData("Inspected", "string or bool")]
+    [InlineData("Child.Borrower", "direct row property")]
+    [InlineData("Borrower[0]", "direct row property")]
+    public void Unsupported_edit_points_at_the_authored_binding(string path, string message)
+    {
+        var fixture = NativeTestSchema.Prepare($"""
+            <DataGrid tx:DataGrid.RowType="local:Loan">
+                <tx:Column IsReadOnly="False" Bind=" {path} "/>
+            </DataGrid>
+            """, declarations: Tx, extraSource: LoanSource);
+        fixture.AssertFailure("TX0215");
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, error => error.Id == "TX0215");
+        Assert.Contains(message, diagnostic.Message, StringComparison.Ordinal);
+        var span = fixture.Result.DiagnosticSpans[diagnostic];
+        Assert.Equal(path, fixture.Input.Text.Substring(span.Start, span.Length));
+    }
+
+    [Fact]
+    public void Editability_must_be_known_when_generating_the_binding()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid tx:DataGrid.RowType="local:Loan">
+                <tx:Column Bind="Borrower" IsReadOnly="{Binding Locked}"/>
+            </DataGrid>
+            """, declarations: Tx, extraSource: LoanSource);
+        fixture.AssertFailure("TX0218");
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, error => error.Id == "TX0218");
+        var span = fixture.Result.DiagnosticSpans[diagnostic];
+        Assert.Equal("{Binding Locked}", fixture.Input.Text.Substring(span.Start, span.Length));
+    }
+
+    [Theory]
+    [InlineData("tx:Column", false)]
+    [InlineData("Column", true)]
+    public void Editable_columns_offer_only_supported_writable_members(string column, bool shorthand)
+    {
+        var fixture = NativeTestSchema.Prepare($"""
+            <DataGrid tx:DataGrid.RowType="local:Loan">
+                <DataGrid.Columns>
+                    <{column} Bind="Borrower" IsReadOnly="false"/>
+                </DataGrid.Columns>
+            </DataGrid>
+            """, declarations: Tx, implicitProperties: shorthand, extraSource: LoanSource);
+        fixture.AssertSuccess(1);
+        var caret = fixture.Input.Text.IndexOf("Borrower", StringComparison.Ordinal);
+        var completion = WpfBindingMemberCompletion.Find(fixture.Input, fixture.Compilation, fixture.Options,
+            false, caret, TestContext.Current.CancellationToken, shorthand, attributeName: false);
+        Assert.NotNull(completion);
+        Assert.Equal(["Borrower", "Returned"], completion.Members.ToArray());
+        var references = WpfBindingReferenceService.FindPropertyReferences(fixture.Input, fixture.Compilation,
+            fixture.Options, TestContext.Current.CancellationToken, directOnly: false, implicitProperties: shorthand);
+        Assert.Equal("Borrower", Assert.Single(references).Property.Name);
+    }
+
+    [Theory]
+    [InlineData("tx:Column", false, "Bor&#111;wer", "Borrower", false)]
+    [InlineData("tx:Column", false, "Chlid.Borrower", "Child.Borrower", true)]
+    [InlineData("Column", true, "Returnd", "Returned", false)]
+    [InlineData("Column", true, "Child.Borower", "Child.Borrower", true)]
+    public void Repair_targets_only_the_column_member(string column, bool shorthand, string path, string corrected, bool readOnly)
+    {
+        var fixture = NativeTestSchema.Prepare($"""
+            <DataGrid tx:DataGrid.RowType="local:Loan">
+                <{column} Header="{path}" Bind=" {path} " IsReadOnly="{readOnly}"/>
+            </DataGrid>
+            """, declarations: Tx, implicitProperties: shorthand, extraSource: LoanSource);
+        var error = Assert.Single(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "TX0215");
+        var span = fixture.Result.DiagnosticSpans[error];
+        var index = path.StartsWith("Child.", StringComparison.Ordinal) ? 1 : 0;
+        Assert.Equal(path.Split('.')[index], fixture.Input.Text.Substring(span.Start, span.Length));
+        var fix = WpfBindingMigrationService.FindTypoFix(fixture.Input, fixture.Compilation, span, fixture.Options,
+            namespaceOnly: false, implicitExtensions: false, implicitProperties: shorthand, TestContext.Current.CancellationToken);
+        Assert.NotNull(fix);
+        Assert.True(fix.TryApply(fixture.Input.Text, out var updated));
+        Assert.Equal(fixture.Input.Text.Replace($"Bind=\" {path} \"", $"Bind=\" {corrected} \""), updated);
+    }
+
+    [Theory]
+    [InlineData("Equipmnt", false)]
+    [InlineData("Quantty", false)]
+    [InlineData("Lockd", false)]
+    [InlineData("Chlid.Unknown", true)]
+    public void No_column_repair_when_the_corrected_path_would_still_fail(string path, bool readOnly)
+    {
+        var fixture = NativeTestSchema.Prepare($"""
+            <DataGrid tx:DataGrid.RowType="local:Loan">
+                <tx:Column Bind="{path}" IsReadOnly="{readOnly}"/>
+            </DataGrid>
+            """, declarations: Tx, extraSource: LoanSource);
+        var error = Assert.Single(fixture.Result.Diagnostics, diagnostic => diagnostic.Id == "TX0215");
+        Assert.Null(WpfBindingMigrationService.FindTypoFix(fixture.Input, fixture.Compilation,
+            fixture.Result.DiagnosticSpans[error], fixture.Options, TestContext.Current.CancellationToken));
+    }
+
     [Fact]
     public void A_real_presentation_column_wins_over_the_short_name()
     {
@@ -75,7 +214,6 @@ public sealed class NativeDataGridColumnsTests
     [InlineData("<StackPanel><Column Bind='Name'/></StackPanel>")]
     [InlineData("<DataGrid><Column Bind='Name'/></DataGrid>")]
     [InlineData("<DataGrid tx:DataGrid.RowType='local:Model'><Column Bind='Child.Typo'/></DataGrid>")]
-    [InlineData("<DataGrid tx:DataGrid.RowType='local:Model'><Column Bind='Name' IsReadOnly='False'/></DataGrid>")]
     [InlineData("<DataGrid tx:DataGrid.RowType='local:Model' AutoGenerateColumns='True'><Column Bind='Name'/></DataGrid>")]
     [InlineData("<DataGrid tx:DataGrid.RowType='local:Model' tx:DataGrid.Columns='Flag'><Column Bind='Name'/></DataGrid>")]
     public void Invalid_compact_columns_fail_at_the_view(string body)

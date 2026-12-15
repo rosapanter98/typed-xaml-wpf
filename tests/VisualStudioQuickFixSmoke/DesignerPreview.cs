@@ -17,7 +17,7 @@ using TypedXaml.Wpf.VisualStudio;
 
 internal static partial class Program
 {
-    private static async Task VerifyDesignerAsync(Project project, string owner, string path, CancellationToken token)
+    private static async Task VerifyDesignerAsync(Project project, Project compact, string owner, string path, CancellationToken token)
     {
         await VerifyConditionalCompletionAsync(project, owner, path, token).ConfigureAwait(false);
 
@@ -41,6 +41,44 @@ internal static partial class Program
             "A broken compact declaration produced a preview.");
         Require(await XamlDesignerAction.PrepareAsync(project, path, source, 1, token) is null,
             "An unrelated line offered a compact preview.");
+
+        const string grid = """
+            <UserControl x:Class="QuickFixFixture.View" DataType="ViewModel">
+                <Grid Rows="Auto,*" RowSpacing="12">
+                    <TextBlock Text="Loans"/>
+                    <DataGrid Row="1" ItemsSource="{Bind Rows}">
+                        <Column Header="Equipment" Bind="LabelText" IsReadOnly="False"/>
+                        <Column Bind="CanReturn"/>
+                    </DataGrid>
+                </Grid>
+            </UserControl>
+            """;
+        var companion = compact.AddDocument("Editor.xaml.cs",
+            "namespace QuickFixFixture { public partial class Editor : System.Windows.Controls.UserControl { } }",
+            filePath: path + ".cs").Project;
+        var inferred = grid.Replace(" x:Class=\"QuickFixFixture.View\"", "");
+        var inferredPreview = await XamlDesignerAction.PrepareAsync(companion, path, inferred, 2, token);
+        Require(inferredPreview is not null && !inferredPreview.Contains("x:Class=") &&
+            inferredPreview.Contains("ItemsSource=\"{tx:Bind Rows}\""), "Preview the inferred view without emitting a code-behind reference.");
+        var incomplete = inferred.Replace("LabelText", "Lab");
+        var completion = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { companion }, new[] { owner },
+            path, incomplete, incomplete.IndexOf("Lab\"", StringComparison.Ordinal) + 3, token);
+        Require(completion is not null && completion.Members.Contains("LabelText"), "Use the inferred view class in compact member completion.");
+
+        var gridPreview = await XamlDesignerAction.PrepareAsync(compact, path, grid, 2, token);
+        Require(gridPreview is not null && gridPreview.Contains("ItemsSource=\"{tx:Bind Rows}\"") &&
+            !gridPreview.Contains("x:Class="), "Compact Grid preview needs an explicit Designer extension, without code-behind.");
+        Require(await XamlDesignerAction.PrepareAsync(compact, path, grid, 3, token) is null &&
+            await XamlDesignerAction.PrepareAsync(compact, path, grid.Replace("Auto,*", "Auto,?"), 2, token) is null &&
+            await XamlDesignerAction.PrepareAsync(compact, path, grid.Replace("Rows=\"Auto,*\" RowSpacing=\"12\"", "")
+                .Replace("Row=\"1\"", ""), 2, token) is null, "Only a valid compact Grid declaration should offer a preview.");
+
+        // This variant can load in a real WPF parser without installing the Designer schema assembly.
+        var explicitRow = grid.Replace("<UserControl ", "<UserControl xmlns:local=\"clr-namespace:QuickFixFixture\" ")
+            .Replace("ItemsSource=\"{Bind Rows}\"", "tx:DataGrid.RowType=\"local:CheckoutRow\"");
+        var stockGrid = await XamlDesignerAction.PrepareAsync(compact, path, explicitRow, 2, token);
+        var changedGrid = await XamlDesignerAction.PrepareAsync(compact, path, explicitRow.Replace("Equipment", "Asset"), 2, token);
+        Require(stockGrid is not null && changedGrid is not null, "A standalone compact Grid should expand without a style.");
 
         var previews = new Dictionary<string, string>
         {
@@ -67,6 +105,10 @@ internal static partial class Program
                 !XamlDesignerAction.WriteSnapshot(target, previews["Compiled"]) &&
                 File.ReadAllText(target).EndsWith(previews["Compiled"], StringComparison.Ordinal),
                 "A clean snapshot should request a Designer reload only when markup changes.");
+            Require(XamlDesignerAction.WriteSnapshot(target, stockGrid!) &&
+                XamlDesignerAction.WriteSnapshot(target, changedGrid!) &&
+                File.ReadAllText(target).EndsWith(changedGrid!, StringComparison.Ordinal),
+                "A changed column header should refresh the Designer snapshot.");
             File.AppendAllText(target, "<!-- Edited -->");
             var changed = File.ReadAllText(target);
             try { XamlDesignerAction.WriteSnapshot(target, previews["Stock"]); }
@@ -82,6 +124,13 @@ internal static partial class Program
         {
             try
             {
+                var layout = (Grid)((UserControl)XamlReader.Parse(changedGrid!)).Content;
+                var table = layout.Children.OfType<DataGrid>().Single();
+                Require(layout.RowDefinitions.Count == 3 && layout.RowDefinitions[1].Height == new GridLength(12) &&
+                    Grid.GetRow(table) == 2 && table.Columns.Count == 2 &&
+                    table.Columns[0] is DataGridTextColumn { Header: "Asset", IsReadOnly: false } &&
+                    table.Columns[1] is DataGridCheckBoxColumn { Header: "CanReturn", IsReadOnly: true },
+                    "The refreshed Grid preview lost layout, column headers or editability.");
                 VerifyPreviewStates();
                 var reference = RenderTheme("Stock", previews["Stock"]);
                 foreach (var variant in new[] { "Compiled", "Implicit" })

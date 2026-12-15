@@ -4,6 +4,12 @@ Add compile-time checked bindings, inline C# expressions, and shorter XAML to
 a WPF app. The Native backend uses WPF to compile and load the views and adds
 no app runtime DLLs.
 
+**Upgrading from 1.x?** Version 2.0 enables compact XAML by default.
+Existing `tx:` markup still works. To keep the previous defaults, set
+`<TypedXamlCompact>false</TypedXamlCompact>` in a project property group.
+The [upgrade guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade2.md)
+covers name conflicts and narrower settings.
+
 ## Start with one typed view
 
 Create a C# WPF project on Windows using .NET SDK 10 or 11.

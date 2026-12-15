@@ -654,7 +654,8 @@ internal static class Program
                         var selection = range is { } location ? authoredText.Lines.GetTextSpan(location)
                             : new TextSpan(authoredText.Lines[diagnostic.Line - 1].Start + diagnostic.Column - 1, 0);
                         range = repairs.Record(diagnostic.Id, authoredText, selection, WpfBindingMigrationService.FindTypoFix(
-                            input.Input, compilation, selection, generatorOptions, namespaceOnly, manifest.ImplicitExtensions, cancellationToken)) ?? range;
+                            input.Input, compilation, selection, generatorOptions, namespaceOnly, manifest.ImplicitExtensions,
+                            manifest.ImplicitProperties, cancellationToken)) ?? range;
                     }
                 }
                 Write(diagnostic.FilePath, diagnostic.Line, diagnostic.Column, error ? "error" : "warning",

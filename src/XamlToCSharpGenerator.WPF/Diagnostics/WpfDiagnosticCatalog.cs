@@ -142,7 +142,9 @@ public static class WpfDiagnosticCatalog
             Create("TX0231", "Resource key appears in merged WPF dictionaries", DiagnosticSeverity.Warning),
             Create("TX0232", "Duplicate WPF resource key"),
             Create("TX0233", "Invalid typed WPF event or command call"),
-            Create("TX0234", "Incompatible WPF data template model")
+            Create("TX0234", "Incompatible WPF data template model"),
+            Create("TX0235", "Compact XAML name conflict", DiagnosticSeverity.Warning),
+            Create("TX0236", "Cannot infer WPF view class")
         };
         return descriptors.ToImmutableDictionary(descriptor => descriptor.Id, StringComparer.Ordinal);
     }

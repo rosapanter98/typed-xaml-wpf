@@ -23,6 +23,7 @@ using Microsoft.VisualStudio.TextManager.Interop;
 using Microsoft.VisualStudio.Utilities;
 using XamlToCSharpGenerator.Generator.WPF;
 using XamlToCSharpGenerator.WPF.Binding;
+using XamlToCSharpGenerator.WPF.Framework;
 
 namespace TypedXaml.Wpf.VisualStudio;
 
@@ -65,6 +66,14 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             var current = attributeName ? null : XamlTemplateEditor.Complete(project, s.Input, s.Compilation, s.Options, caret, token);
             current ??= WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
                 caret, token, implicitProperties, attributeName, XamlBindingQuickFixProvider.UsesImplicitExtensions(project));
+            // An older package can compile Spacing but still needs attached SelectedItems.
+            // Leave model member and style completions untouched.
+            if (attributeName && current is not null && current.Members.Contains("SelectedItems") &&
+                !XamlBindingQuickFixProvider.SupportsSelectionShorthand(project) && !IsStyleTag(text, caret))
+            {
+                current = current with { Members = current.Members.Remove("SelectedItems") };
+                if (current.Members.IsEmpty) return null;
+            }
             if (current is null || common is not null &&
                     (common.Span != current.Span || common.Import?.Edits[0] != current.Import?.Edits[0]))
                 return null;
@@ -86,7 +95,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         if (colon == 0) return false;
         var kind = head.Substring(colon + 1, end - colon - 1);
         // The compiler checks project opt-in, in-scope namespaces and custom extensions.
-        if (colon < 0 && kind is not ("Bind" or "Call" or "Visible" or "=" or "StaticResource")) return false;
+        if (colon < 0 && kind is not ("=" or "StaticResource") && !WpfNativeXamlDiscovery.IsImplicitExtensionName(kind)) return false;
         if (kind is "Resource" or "StaticResource")
         {
             if (attribute is not null)

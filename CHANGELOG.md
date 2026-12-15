@@ -1,5 +1,26 @@
 # Changelog
 
+## [2.0.0]
+
+**Breaking change.** Compact XAML is enabled by default. Existing `tx:` markup
+and ordinary WPF bindings still work. If a shorthand name conflicts with a
+custom control or markup extension, [preview conflicts and choose an opt-out](docs/Upgrade2.md#upgrade-an-existing-project).
+Set `<TypedXamlCompact>false</TypedXamlCompact>` to keep the 1.x preset.
+
+### Views and bindings
+
+- [Infer the view class](docs/Upgrade2.md#try-a-compact-view) from a unique matching code-behind class. Bind `SelectedItems` directly on a stock ListBox or DataGrid.
+- [Edit compact DataGrid columns](docs/SimpleXaml.md#edit-compact-columns) with `IsReadOnly="False"` for writable string and Boolean properties. Other columns stay read-only by default.
+- [Generate dependency properties, attached properties and view templates](docs/Components.md) in the app assembly.
+- [Use BindBack](docs/ControlFlow.md#two-way-function-bindings) without repeating `Mode=TwoWay` when neither the view nor the binding specifies a mode.
+- Try [experimental deferred and repeated content](docs/ControlFlow.md) with direct `tx:Load`, `tx:If` and `tx:For`.
+
+### Editor and builds
+
+- Preview conflicts with `dotnet typed-xaml analyze App.csproj --compact-preview`. Review [Visual Studio project settings](docs/EditorCompatibility.md) with `Ctrl+.` or preview a CLI change with `dotnet typed-xaml opt-out App.csproj`.
+- Complete and repair editable column paths in Visual Studio 2026. Open a Designer preview from a standalone compact Grid.
+- [Reuse verified preparation](docs/NativePublication.md#reuse-after-editing-a-view) after identical saves and skip duplicate configuration work in the final C# pass.
+
 ## [1.8.0]
 
 - [Opt into compact views](docs/NativeDevelopment.md#compact-project-preset) with `TypedXamlCompact`. Omit common namespace declarations, refer to a unique project model and shorten Grid layout.

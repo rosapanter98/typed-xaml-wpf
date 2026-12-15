@@ -15,6 +15,12 @@ dotnet typed-xaml fix .\MyApp.csproj --json
 ~~~
 
 `analyze` reports valid, broken, convertible and unverified bindings.
+Use `analyze MyApp.csproj --compact-preview` to check for naming conflicts
+before adopting 2.0 defaults. Preview a project change with
+`dotnet typed-xaml opt-out MyApp.csproj`. Add `--properties` or `--extensions`
+for a narrower edit. Only `--apply` writes the change and rebuilds the project.
+If verification fails, the CLI restores the project file.
+
 `migrate` previews the changes. Review the preview before running
 `dotnet typed-xaml migrate .\MyApp.csproj --apply` to edit files.
 

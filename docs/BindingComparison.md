@@ -48,6 +48,112 @@ Typed XAML also checks resource keys and value types, infers supported template 
 
 ## Performance measurements
 
+### Build costs in the 2.0 candidate
+
+#### Rebuilding after an identical save
+
+The 2.0 build task now reuses verified preparation when only a view's
+timestamp changes. A save can still trigger work in the WPF build.
+
+On the same 500-view fixture, four pairs of Release builds alternated
+which package ran first. Each pair changed an eight-character `Tag` in
+`View0250.xaml`, built, touched the file without changing its bytes and
+built again. Each build had to produce the expected tag in prepared XAML.
+Times are medians in milliseconds with build servers disabled.
+
+| Change | Before | After |
+| --- | ---: | ---: |
+| Change the tag | 6,503 | 6,518 |
+| Touch the same view | 3,351 | 2,368 |
+
+All eight edits generated fresh output. All four identical saves reused
+the previous preparation with the new package. None did before the change.
+Identical saves took 29% less time. Real edit times were effectively flat.
+
+Three separate rounds of `eng/Measure-WpfBuild.ps1` showed the following
+medians on .NET SDK 10.0.405. Stock WPF also ran faster in the second
+batch, so the table alone cannot establish a general compiler speedup.
+
+| Operation (ms) | Before | After | Stock before | Stock after |
+| --- | ---: | ---: | ---: | ---: |
+| Clean build | 12,973 | 8,803 | 5,094 | 4,224 |
+| Edit one view | 8,372 | 6,855 | 5,018 | 4,437 |
+| No changes | 975 | 824 | 772 | 574 |
+| Edit unrelated C# | 9,548 | 7,154 | 5,355 | 4,140 |
+
+#### Earlier 1.9 comparison
+
+Three rounds of `eng/Measure-WpfBuild.ps1` on the same Windows x64 machine,
+.NET SDK 10.0.405, 500 views, Release, build servers disabled. Each column
+shows median wall time in milliseconds. Restore and the clean step are excluded.
+The 1.9 baseline includes the pending editor and editable column work.
+Stock WPF was measured alongside each candidate.
+
+| Operation | 1.9 | 2.0 | Stock alongside 1.9 | Stock alongside 2.0 |
+| --- | ---: | ---: | ---: | ---: |
+| Clean build | 9,726 | 9,426 | 4,048 | 4,398 |
+| Edit one XAML view | 6,690 | 6,633 | 4,123 | 4,150 |
+| No changes | 780 | 873 | 590 | 591 |
+| Edit unrelated C# | 7,008 | 7,429 | 4,165 | 4,452 |
+
+The small changes in clean and single-view timings were within the observed
+variation. The 2.0 unrelated C# runs ranged from 7.10 to 11.38 seconds.
+The unchanged-build difference did not repeat in a follow-up with one
+warm-up and nine alternating pairs on the same projects. The medians were
+778 ms for 1.9 and 775 ms for 2.0.
+
+The compiler skips the deferred visual traversal on ordinary pages. In
+a separate warmed compiler probe with 80 text blocks, this removed 12,736
+bytes of allocation from that pass per preparation. Whole-page time changed
+by less than 0.4%. These measurements show an allocation saving without
+establishing a whole-build speedup.
+
+### Build costs in 1.9 development
+
+The final C# pass skips repeated configuration checks when Native has
+selected pages and supplied its compilation context. The temporary WPF
+pass, design-time builds and projects without a prepared page keep their
+checks. Compiler reuse eligibility is unchanged.
+
+On the same Checkout snapshot, one profiled final C# pass spent 144 ms
+in the Typed XAML generator on 1.8 and 19 ms on 1.9. Total generator time
+in that pass was 533 and 520 ms. Whole builds showed no consistent speedup.
+
+The tables give medians with the observed range in milliseconds. All runs
+used Windows x64, Release builds and disabled build servers. Restore was
+outside the timed steps.
+
+| Checkout on SDK 11.0.101 | 1.8 | 1.9 development |
+| --- | ---: | ---: |
+| Edit one XAML margin | 5,981 (5,935–6,124) | 6,108 (5,917–6,141) |
+| No changes | 798 (779–822) | 813 (808–815) |
+| Edit an unrelated C# method | 6,519 (6,450–6,782) | 6,479 (6,422–6,971) |
+
+Three paired rounds used MVVM Toolkit and the same 1.8 app sources.
+All 52 prepared pages and 51 generated sources matched after normalizing
+paths. A separate [ReactiveUI check](../eng/Test-NativeReactiveUiPeer.ps1)
+caught the invalid binding after a method-body edit.
+
+The [500-view benchmark](../eng/Measure-WpfBuild.ps1) used SDK 10.0.405.
+Each version ran three rounds alongside stock WPF, alternating which
+project built first. The two stock columns show how the machine varied
+between runs. Clean timings exclude the clean command.
+
+| 500 views | Stock with 1.8 | 1.8 | Stock with 1.9 | 1.9 development |
+| --- | ---: | ---: | ---: | ---: |
+| Clean | 4,095 (4,027–7,023) | 7,832 (7,795–8,412) | 4,149 (4,125–6,090) | 8,808 (8,009–10,134) |
+| Edit one XAML tag | 4,047 (4,015–4,365) | 6,674 (6,664–6,717) | 4,166 (4,115–4,184) | 7,014 (6,482–9,637) |
+| No changes | 569 (568–578) | 790 (789–805) | 587 (583–593) | 865 (770–1,293) |
+| Edit unrelated C# | 4,153 (4,113–4,183) | 6,994 (6,933–7,001) | 4,429 (4,203–5,990) | 7,910 (6,942–7,953) |
+
+All four 1.9 medians were slower in these separate runs. The stock WPF
+medians also rose. To check the C# result, we repeated the method-body
+edit four times per version on the restored projects, alternating which
+version went first. The median was 7,361 ms (7,199–7,535) for 1.8 and
+7,135 ms (6,917–7,341) for 1.9. The 1.9 build finished first in all four
+pairs. The size of the difference varied by workload, so plan around
+measurements from your own project.
+
 ### Editor responsiveness in 1.6 development builds
 
 A headless Visual Studio workspace replayed completion on a page with 100

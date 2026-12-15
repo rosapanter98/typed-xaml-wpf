@@ -22,6 +22,7 @@
     <Reference Include="PresentationCore" />
     <Reference Include="WindowsBase" />
     <InternalsVisibleTo Include="VisualStudioQuickFixSmoke" />
+    <Compile Include="..\Shared\CompactProjectEdit.cs" Link="CompactProjectEdit.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Generator.WPF\WpfCompilerCallback.cs" Link="WpfCompilerCallback.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Generator.WPF\WpfNativeDesignTimeSupport.cs" Link="WpfNativeDesignTimeSupport.cs" />
     <Compile Include="..\XamlToCSharpGenerator.Generator.WPF\WpfNativeDesignTimeItem.cs" Link="WpfNativeDesignTimeItem.cs" />

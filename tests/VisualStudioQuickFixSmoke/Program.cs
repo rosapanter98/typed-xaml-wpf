@@ -473,6 +473,8 @@ internal static partial class Program
 
         var implicitContext = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
             CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true))).GetProject(projectId)!;
+        var olderProperties = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, selectionShorthand: false))).GetProject(projectId)!;
         var resourceProject = selectedDictionary.GetProject(projectId)!;
         var compact = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
             CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, implicitExtensions: true)
@@ -485,6 +487,30 @@ internal static partial class Program
         await CheckAttribute(typedContext, """<DataGrid ItemsSource="{tx:Bind Rows}"><Column Bind="La|" /></DataGrid>""");
         await CheckAttribute(implicitContext, """<DataGrid ItemsSource="{tx:Bind Rows}"><local:Column Bind="La|" /></DataGrid>""");
         await CheckAttribute(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Header="Owner" Bind="Draft.Na|" /></DataGrid>""", "Name");
+        await CheckAttribute(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="|" IsReadOnly="False"/></DataGrid>""", "LabelCode", "LabelText");
+        await CheckAttribute(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Draft.Na|" IsReadOnly="False"/></DataGrid>""");
+        await CheckAttribute(compact, """<tx:If When="{Bind CanEdit}"><TextBlock Text="{Bind Disp|}"/></tx:If>""", "DisplayText", "DisplayTitle");
+        await CheckAttribute(compact, """<tx:For Each="{Bind Rows}"><TextBlock Text="{Bind Lab|}"/></tx:For>""", "LabelCode", "LabelText");
+        await CheckAttribute(compact, """<Border tx:Load="{Bind CanEdit}"><TextBlock Text="{Bind Disp|}"/></Border>""", "DisplayText", "DisplayTitle");
+        var toolkit = compact.Solution.WithDocumentText(sourceId, SourceText.From(ModelSource.Replace("CheckoutRow[]", "ToolkitColumnRow[]")
+                .Replace("new CheckoutRow[0]", "new ToolkitColumnRow[0]"))).GetProject(projectId)!
+            .AddMetadataReferences(new[]
+            {
+                MetadataReference.CreateFromFile(typeof(ToolkitColumnRow).Assembly.Location),
+                MetadataReference.CreateFromFile(typeof(CommunityToolkit.Mvvm.ComponentModel.ObservableObject).Assembly.Location),
+                MetadataReference.CreateFromFile(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "netstandard.dll"))
+            });
+        await CheckAttribute(toolkit, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="|" IsReadOnly="False"/></DataGrid>""", "Borrower", "Returned");
+        await CheckAttribute(toolkit, """<DataGrid ItemsSource="{tx:Bind Rows}"><DataGrid.Columns><tx:Column IsReadOnly="False" Bind="|"/></DataGrid.Columns></DataGrid>""", "Borrower", "Returned");
+        await CheckAttribute(toolkit, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Sta|"/></DataGrid>""", "Status");
+
+        const string typoPage = """<UserControl x:Class="QuickFixFixture.View" DataType="ViewModel"><DataGrid ItemsSource="{Bind Rows}"><Column Bind="Borower" IsReadOnly="False"/></DataGrid></UserControl>""";
+        var columnFix = await XamlBindingQuickFixProvider.FindProjectFixAsync(toolkit, path, typoPage,
+            new TextSpan(typoPage.IndexOf("Borower", StringComparison.Ordinal), 0), token);
+        Require(columnFix is not null && columnFix.TryApply(typoPage, out var correctedColumn) &&
+            correctedColumn == typoPage.Replace("Borower", "Borrower"),
+            "Repair a compact column against a generated Toolkit setter without changing the grid.");
+
         var shortPage = """<UserControl x:Class="QuickFixFixture.View" DataType="ViewModel"><DataGrid ItemsSource="{Bind Rows}"><Column Bind="La" /></DataGrid></UserControl>""";
         var shortCaret = shortPage.IndexOf("La\"", StringComparison.Ordinal) + 2;
         var shortResult = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { compact },
@@ -502,6 +528,19 @@ internal static partial class Program
             new System.Collections.Generic.Dictionary<string, SourceText?> { [path] = SourceText.From(complete) }, "EquipmentTitle", token);
         Require(plan.CanApply && plan.Files.Single(f => f.Path == path).After.ToString() == complete.Replace("LabelText", "EquipmentTitle"),
             "Compact column paths should follow a row-property rename. " + plan.Preview);
+        var editPage = complete.Replace("""<Column Bind="LabelText" />""",
+            """<DataGrid.Columns><tx:Column Bind="LabelText" IsReadOnly="False"/><Column IsReadOnly="False" Bind="LabelText"/></DataGrid.Columns>""");
+        foreach (var offset in new[] { editPage.IndexOf("LabelText", StringComparison.Ordinal), editPage.LastIndexOf("LabelText", StringComparison.Ordinal) })
+        {
+            var destination = await XamlBindingNavigation.FindDefinitionAsync(new[] { compact }, new[] { projectPath },
+                path, editPage, new TextSpan(offset + 1, 0), token);
+            Require(destination?.SameDeclaration(hit!) == true, "Both editable column spellings must navigate to the same declaration.");
+        }
+        var editablePlan = await XamlRenamePlan.CreateAsync(columnDeclaration, await XamlBindingNavigation.FindConsumersAsync(columnDeclaration, token),
+            new Dictionary<string, SourceText?> { [path] = SourceText.From(editPage) }, "EquipmentTitle", token);
+        Require(editablePlan.CanApply && editablePlan.Files.Single(f => f.Path == path).After.ToString() == editPage.Replace("LabelText", "EquipmentTitle"),
+            "Rename must preserve both editable column declarations. " + editablePlan.Preview);
+
         async Task CheckAttribute(Project project, string body, params string[] expected)
         {
             var markup = project == resourceProject
@@ -521,7 +560,8 @@ internal static partial class Program
         }
         var extensionContext = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
             CreateConfig(path, itemGroup: "WxsgNativePage", implicitExtensions: true))).GetProject(projectId)!;
-        await VerifyCompactSyntaxAsync(implicitContext, extensionContext, typedContext, path, typedXaml, token);
+        VerifyProjectOptOut(compact, implicitContext, extensionContext, typedContext, path);
+        await VerifyCompactSyntaxAsync(implicitContext, olderProperties, extensionContext, typedContext, path, typedXaml, token);
         var patternPage = SourceText.From("""
             <StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:tx="urn:typed-xaml">
               <TextBlock Text="{= Owner switch { { Name.Length: > 0 } => Name, _ => &quot;—&quot; }}" />
@@ -588,10 +628,26 @@ internal static partial class Program
         await CheckAttribute(implicitContext, "<TextBlock Sel| />", "Selectable");
         await CheckAttribute(implicitContext, "<ComboBox Sear| />", "Searchable");
         await CheckAttribute(implicitContext, "<Window Rem| />", "RememberPlacement");
-        await CheckAttribute(implicitContext, "<ListBox | />", "DoubleClick", "EmptyText", "ScrollToSelection", "Virtualize");
+        await CheckAttribute(implicitContext, "<ListBox | />", "DoubleClick", "EmptyText", "ScrollToSelection", "SelectedItems", "Virtualize");
+        await CheckAttribute(compact, "<DataGrid Sel| />", "SelectedItems");
+        await CheckAttribute(olderProperties, "<DataGrid Sel| />");
+        await CheckAttribute(olderProperties, "<ListBox | />", "DoubleClick", "EmptyText", "ScrollToSelection", "Virtualize");
+        await CheckAttribute(typedContext, "<DataGrid Sel| />");
+        await CheckAttribute(compact, """<ListBox SelectionMode="Single" Sel| />""");
+        await CheckAttribute(compact, """<DataGrid SelectionUnit="Cell" Sel| />""");
+        await CheckAttribute(compact, """<DataGrid tx:DataGrid.SelectedItems="{Bind Chosen}" Sel| />""");
+        await CheckAttribute(compact, """<ListBox tx:ListBox.SelectedItems="{Bind Chosen}" Sel| />""");
+        await CheckAttribute(compact, """<ListBox SelectionMode="Multiple" SelectedItems="{Bind Chos|}" />""", "Chosen");
+        await CheckAttribute(compact, """<DataGrid SelectedItems="{Bind Chos|}" />""", "Chosen");
+        var customGrid = compact.Solution.WithDocumentText(sourceId, SourceText.From(ModelSource +
+            "\nnamespace QuickFixFixture { public class DataGrid : System.Windows.Controls.DataGrid { } }")).GetProject(projectId)!;
+        await CheckAttribute(customGrid, "<local:DataGrid Sel| />");
         await CheckAttribute(implicitContext, "<ListView Vir| />", "Virtualize");
         await CheckAttribute(implicitContext, "<DataGrid Vir| />", "Virtualize");
         await CheckAttribute(implicitContext, "<ItemsControl Vir| />");
+        await CheckAttribute(implicitContext, """<DataGrid EnableRowVirtualization="False" Vir| />""");
+        await CheckAttribute(implicitContext, """<ListBox ScrollViewer.CanContentScroll="True" Vir| />""");
+        await CheckAttribute(implicitContext, "<ListView Vir|><ListView.ItemsPanel><ItemsPanelTemplate><StackPanel/></ItemsPanelTemplate></ListView.ItemsPanel></ListView>");
         await CheckAttribute(implicitContext, "<DataGrid Emp| />", "EmptyText");
         await CheckAttribute(implicitContext, "<Button Sho| />", "ShowBusy");
         await CheckAttribute(implicitContext, "<ContextMenu Inh| />", "InheritDataContext");
@@ -741,7 +797,7 @@ internal static partial class Program
         Require(staleSuggestion is null, "An unchanged typed view retained a correction after a model rename.");
 
         await VerifyResourcesAsync(typedContext.AddAnalyzerReference(reference), projectPath, path, token).ConfigureAwait(false);
-        await VerifyDesignerAsync(typedContext, projectPath, path, token).ConfigureAwait(false);
+        await VerifyDesignerAsync(typedContext, compact, projectPath, path, token).ConfigureAwait(false);
         await VerifyNavigationAsync(extensionContext, projectPath, path, token).ConfigureAwait(false);
         await VerifyAutomaticSelectionAsync(solution, projectId, configId, projectPath, path, typedXaml, reference)
             .ConfigureAwait(false);
@@ -1332,12 +1388,14 @@ internal static partial class Program
     private static string CreateConfig(string path, bool enabled = true, string? backend = null,
         string itemGroup = "TypedXamlMigrationPage", bool designTime = true, string targetFramework = "net48",
         string targetFrameworks = "", bool automaticSelection = false, bool validateBindings = false, string projectAliases = "",
-        string migrationSidecar = "", bool implicitProperties = false, bool implicitExtensions = false) =>
+        string migrationSidecar = "", bool implicitProperties = false, bool implicitExtensions = false,
+        bool selectionShorthand = true) =>
         $"""
         is_global = true
         build_property.TypedXamlEnabled = {enabled}
         build_property.DesignTimeBuild = {designTime}
         build_property.TypedXamlValidateBindings = {validateBindings}
+        {(selectionShorthand ? "build_property._TypedXamlSupportsSelectionShorthand = true" : "")}
         build_property.TypedXamlImplicitProperties = {implicitProperties}
         build_property.TypedXamlImplicitExtensions = {implicitExtensions}
         build_property._TypedXamlCompilerXmlnsPrefixes = {projectAliases}

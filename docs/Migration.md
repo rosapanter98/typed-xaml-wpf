@@ -15,11 +15,15 @@ its temporary build and report files.
 <a id="check-sourcegen-dependencies-before-switching-to-native"></a>
 <a id="switch-one-project-to-native"></a>
 
-The 1.x CLI works with stock WPF bindings and Native projects. For commands
+The CLI works with stock WPF bindings and Native projects. For commands
 specific to the retired SourceGen backend, see the
 [0.9.0 CLI reference](https://github.com/rosapanter98/typed-xaml-wpf/blob/v0.9.0/docs/Migration.md).
 
 ## Upgrading project settings
+
+[2.0 enables compact syntax by default](Upgrade2.md). Set `TypedXamlCompact`
+to `false` before upgrading to keep 1.x defaults. Preview a change with
+`dotnet typed-xaml opt-out MyApp.csproj` or [Visual Studio](EditorCompatibility.md).
 
 Upgrading from 1.0 to 1.1 requires no project changes. To write `Spacing="8"`
 or `<Style TargetType="Button" Padding="8" />` without a prefix, enable
@@ -59,7 +63,7 @@ and cancellation returns 130.
 
 ## Inspect the WPF behind a view
 
-With the 1.8 tool, run this from a trusted Native project.
+Run this from a trusted Native project.
 
 ~~~powershell
 dotnet typed-xaml expand .\Views\CompiledEditor.xaml
@@ -84,7 +88,7 @@ from a project, use [eject](#eject-a-native-project).
 
 ## Preview and verify binding repairs
 
-With the 1.8 CLI, run `fix` on a single C# WPF project. Preview is the
+Run `fix` on a single C# WPF project. Preview is the
 default. For example, a typo in `{tx:Bind Draft.Borower}` can produce a
 `TX0215` error and a proposed replacement of `Borower` with `Borrower`.
 
@@ -96,7 +100,7 @@ $report.edits | Select-Object file, line, column, oldText, newText
 dotnet typed-xaml fix .\MyApp.csproj --apply --json
 ~~~
 
-Use the matching 1.8 library for repairs. The CLI builds in a fresh scratch
+Use matching CLI and library versions for repairs. The CLI builds in a fresh scratch
 directory and captures MSBuild warnings and errors, including build failures
 before the C# compiler runs. Only run it on trusted projects. A stock WPF
 project or older package can report diagnostics without offering edits.
@@ -180,7 +184,7 @@ put the caret on a public instance property in C# and open Quick Actions
 (`Ctrl+.`). Choose **Preview XAML rename**, enter the new name and click
 **Preview**. This leaves the files untouched.
 
-The **1.8 extension** follows project references from a shared
+The Visual Studio extension follows project references from a shared
 model to loaded Native WPF consumers. For example, renaming `Draft.Borrower`
 in a class library can update C# reads and bindings in two WPF apps in one
 operation. Review all files, then choose **Apply rename**. The edits remain
@@ -258,8 +262,9 @@ runtime lookups can still use a resource listed here.
 
 ## Install the CLI and Visual Studio extension
 
-Install the CLI for TypedXaml.Wpf 1.8.0 from NuGet.org with
-`dotnet tool install --global TypedXaml.Wpf.Tool --version 1.8.0`.
+Install the latest stable CLI from NuGet.org with
+`dotnet tool install --global TypedXaml.Wpf.Tool`.
+Use `--version` to match an older package. For an unreleased version, use the workflow build below.
 
 For Visual Studio 2026, download and open
 `TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
@@ -316,7 +321,7 @@ pwsh ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $run -LibraryPackage $archive -
 
 ## Convert verified bindings
 
-In 1.8, the CLI and Visual Studio conversion action
+The CLI and Visual Studio conversion action
 respect [short bindings](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible).
 With `TypedXamlImplicitExtensions` enabled, an eligible
 `Text="{Binding Name}"` becomes `Text="{Bind Name, Mode=OneWay}"`.
@@ -413,10 +418,42 @@ that supplies the cell. For example, if the grid's rows expose `Equipment`,
 it can correct `Binding="{tx:Bind Equipemnt, Mode=OneWay}"` to `Equipment`
 and preserve the binding mode.
 
+### Preview compact syntax conflicts
+
+Run the matching CLI and library on a trusted project or solution.
+[2.0](Upgrade2.md) enables the compact preset by default. To preview a project
+setting, run `dotnet typed-xaml opt-out OrdersApp.csproj`. Add `--properties`
+or `--extensions` to disable only one family. Add `--apply` to edit and
+verify the project. See also [Visual Studio project actions](EditorCompatibility.md).
+
+~~~powershell
+dotnet typed-xaml analyze .\OrdersApp.csproj --compact-preview
+~~~
+
+This builds in a scratch directory and lists potential conflicts per target
+framework. The command accepts mixed stock and Native pages. It leaves
+source files unchanged and rejects `--apply`.
+
+- Keep a qualified root model name when several project types have that
+  name or a short name could resolve to another type. Keep `tx:Scope.DataType`
+  when the view declares its own `DataType` member.
+- Keep the Typed XAML prefix when a custom markup extension could take
+  precedence over `Bind`, `Call` or `Visible`.
+- Keep `tx:DataGrid.SelectedItems` and `tx:ListBox.SelectedItems` explicit
+  unless using a direct typed binding on the exact stock control in 2.0.
+- Keep `Grid.Row` on a control that declares its own `Row` property. The
+  preview checks the same property names and parent controls as the compiler.
+- Keep `tx:Column` when the default namespace maps `Column` to a different
+  control.
+
+The preview flags conflicts in the current project. It does not rewrite
+the view or prove every possible edit. Use the editor's equivalence check
+for individual changes.
+
 ### Shorten an existing view
 
-In the 1.8 VSIX, enable the [compact project preset](NativeDevelopment.md#compact-project-preset)
-or turn on the individual shorthand options. Put the caret on the qualified
+The [compact preset](NativeDevelopment.md#compact-project-preset) is enabled by default
+in 2.0. On 1.8, enable it or select individual options. Put the caret on the qualified
 name, press `Ctrl+.` and choose **Use compact spelling 'Bind'** or the
 corresponding property name. Each edit is one Undo step.
 
@@ -436,7 +473,7 @@ for every loaded target, keep the original spelling.
 
 ### Navigate between XAML and C#
 
-With the 1.8.0 VSIX, open Quick Actions (`Ctrl+.`) on a property to navigate
+Open Quick Actions (`Ctrl+.`) on a property to navigate
 between XAML and C#.
 
 - In `{tx:Bind Owner.Name}` or `{= Owner.Name + ' ready'}`, choose **Go to
@@ -451,7 +488,7 @@ These actions cover compiler-resolved instance properties declared in the same
 project, including supported typed paths and reactive expressions. They skip
 ordinary WPF bindings, string literals and metadata-only declarations.
 
-The **1.8 VSIX** also handles two commands in the XAML editor
+The extension also handles two commands in the XAML editor
 when Visual Studio routes them to the extension. On a verified property,
 `F12` opens its C# declaration. `Shift+F12` lists verified XAML reads in
 **Output → Typed XAML references**. The C# editor keeps its own commands.
@@ -483,7 +520,7 @@ Use `Ctrl+.` for a diagnostic repair.
 
 ### Typed XAML editor tools
 
-The 1.8.0 VSIX also offers property names inside `tx:Expression`,
+The extension also offers property names inside `tx:Expression`,
 `tx:Format`, `tx:Visible` and `tx:Not`. In this example, put the caret after
 `Owner.` and press `Ctrl+Space` to see the owner's properties.
 
@@ -495,14 +532,14 @@ In these examples, press `Ctrl+Space` where `¦` marks the caret.
 
 | While editing | Suggestions |
 | --- | --- |
-| `Text='{tx:Expression Owner is { Address.Ci¦: "London" }}'` | Observable properties of Address in a supported property pattern (1.8 VSIX). |
-| `Text="{tx:Expression 'Owner?.Na¦ ?? Name'}"` | Properties such as `Name` on a possibly null owner (1.8 VSIX). |
-| `ItemTemplate="{StaticResource Check¦}"` | In-scope data templates compatible with the supplied item (1.8 VSIX). |
+| `Text='{tx:Expression Owner is { Address.Ci¦: "London" }}'` | Observable properties of Address in a supported property pattern. |
+| `Text="{tx:Expression 'Owner?.Na¦ ?? Name'}"` | Properties such as `Name` on a possibly null owner. |
+| `ItemTemplate="{StaticResource Check¦}"` | In-scope data templates compatible with the supplied item. |
 | `Click="{tx:Call Sa¦}"` | Callable methods such as `SaveAsync` on the current view model. |
 | `Click="{tx:Call SearchOnEnterAsync(sender, ¦)}"` | Compatible arguments, including `args` when the event type matches. |
 | `Command="{tx:Call Parent.Re¦()}"` | Parent methods in a supported inline item template. |
 | `tx:Label.For="Ed¦"` | Named UI elements in the same page scope, including a later `Editor`. |
-| `<Column Bind="Draft.Na¦" />` | Properties of the row's `Draft` object. The 1.8 VSIX also supports `tx:Column` and explicit `DataGrid.Columns` groups. |
+| `<Column Bind="Draft.Na¦" />` | Properties of the row's `Draft` object. The extension also supports `tx:Column` and explicit `DataGrid.Columns` groups. In the 2.0 extension, `IsReadOnly="False"` filters suggestions to editable string and Boolean properties. |
 | `tx:DataGrid.Columns="LabelText, La¦"` | Readable properties such as `LabelCode` on the inferred or declared row type. A column already listed is omitted. |
 
 Hover a bound source property in a path, expression or column list for its
@@ -523,9 +560,9 @@ strings, numbers and three levels of paired braces independently. They
 inherit the editor theme until you override them. Coloring follows the
 namespace, including aliases. Ordinary WPF bindings, C# files and Viasfora
 settings are unchanged. Other extensions can affect the displayed result.
-The 1.8 VSIX also colors property patterns and supported
+The extension also colors property patterns and supported
 shorthand expressions. Pattern completion follows simple named properties
-in `is` and `switch` expressions. The 1.8 VSIX also follows
+in `is` and `switch` expressions. The extension also follows
 null-conditional property reads such as `Owner?.Name?.Length` in expressions.
 Method calls and indexers are outside that completion scope. Keep using
 ordinary property paths in `tx:Bind`.

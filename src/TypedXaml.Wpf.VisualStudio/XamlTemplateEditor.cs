@@ -103,7 +103,7 @@ internal static class XamlTemplateEditor
         var analyzer = project.AnalyzerOptions;
         var provider = analyzer.AnalyzerConfigOptionsProvider;
         var globals = provider.GlobalOptions;
-        var implicitProperties = WpfNativeDesignTimeOptions.IsTrue(globals, "TypedXamlImplicitProperties");
+        var implicitProperties = XamlBindingQuickFixProvider.UsesImplicitProperties(project);
         var implicitExtensions = XamlBindingQuickFixProvider.UsesImplicitExtensions(project);
         new WpfAnalyzerConfigOptions(globals).TryGetValue("build_property.AvaloniaSourceGenGlobalXmlnsPrefixes", out var aliases);
         var discovery = new WpfNativeXamlDiscovery(aliases, implicitProperties, implicitExtensions, options.ImplicitProjectNamespacesEnabled);
@@ -116,7 +116,7 @@ internal static class XamlTemplateEditor
         var sources = new Dictionary<string, SourceText>(StringComparer.OrdinalIgnoreCase)
             { [input.FilePath] = SourceText.From(input.Text) };
         foreach (var page in WpfNativeDesignTimeSupport.GetInputs(analyzer.AdditionalFiles, provider, token,
-            (_, _) => { }, includeResourceContext: true, discovery: discovery))
+            (_, _) => { }, includeResourceContext: true, discovery: discovery, compilation: compilation))
         {
             if (XamlEditorDiagnostics.PathsEqual(page.Input.FilePath, input.FilePath)) continue;
             if (parser.Parse(page.Input).Document is not { IsValid: true } document) continue;

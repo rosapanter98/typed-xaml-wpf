@@ -75,6 +75,7 @@ public sealed class NativeImplicitExtensionTests
         var view = NativeTestSchema.Prepare(body, extraSource: source, implicitExtensions: true);
         view.AssertSuccess(0);
         Assert.Equal(original.Result.PreparedXaml, view.Result.PreparedXaml);
+        Assert.Contains(view.Result.Diagnostics, d => d.Id == "TX0235" && !d.IsError && d.Message.Contains("tx:" + name));
         Assert.Contains(name, view.Result.PreparedXaml, StringComparison.Ordinal);
     }
 

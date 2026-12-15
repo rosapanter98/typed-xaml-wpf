@@ -57,6 +57,22 @@ public sealed class NativeBindBackTests
         Assert.Equal("6.75 km", accessor.GetValue(model));
     }
 
+    [Fact]
+    public void BindBack_infers_TwoWay_for_a_non_editor_target_and_respects_explicit_modes()
+    {
+        const string body = """<TextBlock Text="{wx:Bind Format(Distance), BindBack=Parse}" />""";
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:DistanceModel", extraSource: Model);
+        fixture.AssertSuccess(1);
+        var (binding, model) = CreateBinding(fixture);
+        Assert.Equal(BindingMode.TwoWay, binding.Mode);
+        var descriptor = Assert.IsAssignableFrom<PropertyDescriptor>(Assert.Single(binding.Path.PathParameters));
+        descriptor.SetValue(model, "7.25");
+        Assert.Equal("7.25 km", descriptor.GetValue(model));
+        Prepare("Format(Distance), BindBack=Parse", pageMode: "OneWay").AssertFailure("TX0215");
+        NativeTestSchema.Prepare(body.Replace("Parse}", "Parse, Mode=Default}"),
+            dataType: "local:DistanceModel", extraSource: Model).AssertFailure("TX0215");
+    }
+
     [Theory]
     [InlineData("FormatWrongArgument(Distance), BindBack=Parse, Mode=TwoWay")]
     [InlineData("FormatWrongResult(Distance), BindBack=Parse, Mode=TwoWay")]

@@ -1,7 +1,11 @@
 <Project>
   <Import Project="XamlToCSharpGenerator.Build.WPF.targets" />
   <ItemGroup Condition="'$(UseWPF)' == 'true' and '$(MSBuildProjectExtension)' == '.csproj'">
-    <Analyzer Include="$(MSBuildThisFileDirectory)..\tools\netstandard2.0\*.dll" />
+    <Analyzer Include="$(MSBuildThisFileDirectory)..\tools\netstandard2.0\*.dll"
+              Exclude="$(MSBuildThisFileDirectory)..\tools\netstandard2.0\XamlToCSharpGenerator.WPF.Components.dll" />
+    <Analyzer Include="$(MSBuildThisFileDirectory)..\tools\netstandard2.0\XamlToCSharpGenerator.WPF.Components.dll"
+              Condition="'$(TypedXamlEnabled)' == 'true'" />
+    <CompilerVisibleProperty Include="TypedXamlAutoRegisterViews" />
   </ItemGroup>
 
   <!-- WPF copies the parent's Analyzer items into the temporary assembly project.
@@ -10,7 +14,10 @@
           Condition="'$(_TargetAssemblyProjectName)' != '' and '$(UseWPF)' == 'true' and
             '$(MSBuildProjectExtension)' == '.csproj' and '$(DesignTimeBuild)' != 'true'">
     <ItemGroup>
-      <Analyzer Remove="$(MSBuildThisFileDirectory)..\tools\netstandard2.0\*.dll" />
+      <!-- The temporary assembly must expose generated members to MarkupCompilePass2. -->
+      <_TypedXamlTemporaryAnalyzers Include="$(MSBuildThisFileDirectory)..\tools\netstandard2.0\*.dll"
+          Exclude="$(MSBuildThisFileDirectory)..\tools\netstandard2.0\XamlToCSharpGenerator.WPF.Components.dll" />
+      <Analyzer Remove="@(_TypedXamlTemporaryAnalyzers)" />
     </ItemGroup>
   </Target>
 

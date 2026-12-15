@@ -197,6 +197,9 @@ try {
     $vendorSections = [regex]::Matches($config, '(?ms)^' + [regex]::Escape($vendorHeader) + '\r?\n(?<body>.*?)(?=^\[|\z)')
     if ($vendorSections.Count -ne 1) { throw "Expected one editorconfig section for $vendorHeader." }
     $vendorLines = $vendorSections[0].Groups['body'].Value -split '\r?\n'
+    if ($config -notmatch '(?m)^build_property\._TypedXamlSupportsSelectionShorthand = true\s*$') {
+        throw 'The design-time project must advertise support for SelectedItems shorthand to the VSIX.'
+    }
     if ($config -notmatch '(?m)^build_property\.TypedXamlDesignTimeTargetFramework = net8\.0-windows\s*$' -or
         $config -notmatch '(?m)^build_property\.TypedXamlDesignTimeTargetFrameworks = net8\.0-windows,net10\.0-windows\s*$' -or
         $vendorLines -cnotcontains 'build_metadata.AdditionalFiles.TargetPath = Vendor/AnalyzerInput.data' -or

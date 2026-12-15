@@ -57,6 +57,29 @@ public sealed class NativeControlInputTests
     }
 
     [Theory]
+    [InlineData("ListBox", "SelectionMode='Extended'", "{Bind Selection}")]
+    [InlineData("DataGrid", "SelectionUnit='FullRow'", "{wx:Bind Selection}")]
+    public void Compact_selection_reuses_the_synchronization_behavior(string owner, string options, string value)
+    {
+        var fixture = Prepare($"<{owner} {options} ItemsSource='{{Bind Rows}}' SelectedItems='{value}' />", true);
+        fixture.AssertSuccess(2);
+        AssertGenerated(fixture, "SelectedItems");
+    }
+
+    [Fact]
+    public void Compact_selection_preserves_stock_binding_and_checks_conflicts()
+    {
+        var stock = Prepare("<DataGrid SelectedItems='{Binding Selection}'/>", true);
+        stock.AssertSuccess(0);
+        Assert.Equal("{Binding Selection}", (string?)XDocument.Parse(stock.Result.PreparedXaml)
+            .Descendants().Single(e => e.Name.LocalName == "DataGrid").Attribute("SelectedItems"));
+        Prepare("<DataGrid SelectedItems='{Bind Selection}' wx:DataGrid.SelectedItems='{Bind Selection}'/>", true)
+            .AssertFailure("TX0218");
+        Prepare("<ListBox SelectionMode='Single' SelectedItems='{Bind Selection}'/>", true).AssertFailure("TX0218");
+        Prepare("<DataGrid ItemsSource='{Bind Rows}' SelectedItems='{Bind Names}'/>", true).AssertFailure("TX0218");
+    }
+
+    [Theory]
     [InlineData("{wx:Bind Current}")]
     [InlineData("{wx:Bind Current, Mode=TwoWay}")]
     public void Tree_selection_and_scroll_following_can_share_a_helper(string value)

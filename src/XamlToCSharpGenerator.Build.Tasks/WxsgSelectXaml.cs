@@ -253,9 +253,19 @@ public sealed class WxsgSelectXaml : Microsoft.Build.Utilities.Task
                     { Namespaces = false, DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
                 reader.MoveToContent();
                 var root = WpfNativeXamlDiscovery.ReadAttributes(reader);
-                HasClass = root.Keys.Any(name => discovery.IsClassAttribute(name, root));
+                var declared = root.Keys.Any(name => discovery.IsClassAttribute(name, root));
+                var infer = !declared && !IsApplication && discovery.CanInferClass(reader.Name, root);
+                var companion = infer && File.Exists(FullPath + ".cs");
                 IsDictionary = !IsApplication && inspectDictionaries && discovery.IsPresentationResourceDictionary(reader.Name, root);
-                Automatic = automatic && !Explicit && (HasClass || IsDictionary) && discovery.HasTypedXamlSignal(reader);
+                // A stock classless Page remains native even with DefaultCompile=true. A compact
+                // signal still routes missing companions to Roslyn for TX0236.
+                var probe = automatic && !Explicit;
+                // Omitting only x:Class is enough when the companion exists. Roslyn
+                // checks the matching partial class before WPF compiles the markup.
+                var signal = companion || (probe && (declared || IsDictionary || infer) || infer && Requested && !Explicit) &&
+                    discovery.HasTypedXamlSignal(reader, allowCustomGridPlacement: !infer);
+                HasClass = declared || infer && (signal || Explicit && Requested);
+                Automatic = probe && signal;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
             { Failure = "Cannot classify XAML: " + error.Message; }

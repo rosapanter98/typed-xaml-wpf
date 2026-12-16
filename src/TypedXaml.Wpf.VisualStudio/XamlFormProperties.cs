@@ -16,10 +16,14 @@ internal static class XamlFormProperties
 {
     // A newer VSIX may serve projects that use different versions of the compiler.
     // The owner matters: TextBox.Label predates ComboBox.Label and DatePicker.Label.
+    internal static bool IsColumnOption(string name) =>
+        name is "AutoHeader" or "Format" or "Lookup" or "Editor" or "DisplayMemberPath" or "SelectedValuePath";
+
     internal static bool Supports(Project project, string? property)
     {
         var capability = property switch
         {
+            "Column.Lookup" or "Column.Editor" or "Column.DisplayMemberPath" or "Column.SelectedValuePath" => "_TypedXamlSupportsColumnEditors",
             "Grid.AutoRows" or "Grid.StackBelow" or "Grid.Spacing" or "TextBox.Label" or
                 "TextBox.ShowValidation" or "Button.Shortcut" => "_TypedXamlSupportsForms",
             "Input.Icon" or "Input.Hint" or "Input.Prefix" or "Input.Suffix" or "Layout.HideBelow" or
@@ -55,6 +59,10 @@ internal static class XamlFormProperties
         "Items.LiveSorting" => "Reorder rows when sort keys change, if the view supports live sorting. Requires SortBy.",
         "Items.LiveGrouping" => "Regroup rows when group keys change, if the view supports live grouping. Requires GroupBy.",
         "Items.LiveFiltering" => "Recheck rows when filter or search properties change, if the view supports live filtering. Requires Filter or Search.",
+        "Column.Lookup" => "Use a collection from {StaticResource ...} as choices for a WPF combo box column. Editing is enabled by default.",
+        "Column.Editor" => "Use a DataTemplate from {StaticResource ...} to edit the row. Bind the editing control to the row property.",
+        "Column.DisplayMemberPath" => "Show this property path on each Lookup item.",
+        "Column.SelectedValuePath" => "Store this property of the selected Lookup item in the row. Omit to bind the whole item.",
         "Column.Format" => "Apply a .NET format such as N2 or yyyy-MM-dd to a read-only text column.",
         "Items.Filter" => "Show rows whose Boolean property is true and which also match the search.",
         "Items.Loading" => "Display the loading state while this Boolean value is true.",
@@ -92,7 +100,7 @@ internal static class XamlFormProperties
         var name = text.Substring(start, end - start);
         var colon = name.IndexOf(':');
         var canonical = colon < 0 ? WpfImplicitPropertyAliases.GetCanonicalName(name) : name.Substring(colon + 1);
-        return name is "Spacing" or "EmptyText" or "AutoHeader" or "Format" || WpfImplicitPropertyAliases.OptionalNames.Contains(name) || Description(canonical) is not null ? TextSpan.FromBounds(start, end) : null;
+        return name is "Spacing" or "EmptyText" || IsColumnOption(name) || WpfImplicitPropertyAliases.OptionalNames.Contains(name) || Description(canonical) is not null ? TextSpan.FromBounds(start, end) : null;
     }
 
     internal static (TextSpan Span, string Content)? Hover(Project project, XamlFileInput input,
@@ -108,7 +116,7 @@ internal static class XamlFormProperties
         var name = attribute.Name;
         var optionalNamespace = name.NamespaceName == WpfNativeImplicitProperties.ControlsNamespace;
         var qualified = name.NamespaceName == WpfXmlNamespaces.TypedXaml || optionalNamespace;
-        var columnOption = (name == "AutoHeader" || name == "Format") && element.Name.LocalName == "Column";
+        var columnOption = name.Namespace == XNamespace.None && IsColumnOption(name.LocalName) && element.Name.LocalName == "Column";
         if (!qualified && !columnOption && (name.Namespace != XNamespace.None || !XamlBindingQuickFixProvider.UsesImplicitProperties(project)))
             return null;
         var alias = optionalNamespace ? name.LocalName.Substring(name.LocalName.LastIndexOf('.') + 1) : qualified ? WpfImplicitPropertyAliases.GetAlias(name.LocalName) : name.LocalName;

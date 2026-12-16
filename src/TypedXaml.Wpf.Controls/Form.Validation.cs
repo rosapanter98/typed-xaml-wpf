@@ -1,0 +1,195 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace TypedXaml.Wpf.Controls;
+
+/// <summary>MemberName is the Field.Bind path. Omit it for an error affecting the entire form.</summary>
+public sealed record FormError(string Message, string? MemberName = null);
+
+public sealed partial class Form
+{
+    [DependencyProperty] public partial bool HasErrors { get; private set; }
+    [DependencyProperty] public partial bool IsValidating { get; private set; }
+    [DependencyProperty]
+    public partial Func<object, CancellationToken, Task<IEnumerable<FormError>>>? Validator { get; set; }
+
+    public ReadOnlyObservableCollection<FormError> Errors { get; private set; } = null!;
+
+    private readonly ObservableCollection<FormError> errors = [];
+    private FormError[] validatorErrors = [];
+    private CancellationTokenSource? validation;
+    private bool refreshQueued;
+
+    private void InitializeValidation()
+    {
+        Errors = new(errors);
+        Validation.AddErrorHandler(this, (_, _) => QueueErrorRefresh());
+        Loaded += (_, _) => RefreshErrors();
+        Unloaded += (_, _) => CancelValidation();
+    }
+
+    private void ResetValidation(object? previous, object? current)
+    {
+        if (previous is INotifyDataErrorInfo oldModel)
+            ErrorsChangedEventManager.RemoveHandler(oldModel, ErrorsChanged);
+        if (current is INotifyDataErrorInfo model)
+            ErrorsChangedEventManager.AddHandler(model, ErrorsChanged);
+        InvalidateValidation();
+    }
+
+    partial void OnIsValidatingChanged(bool value) => RefreshActions();
+
+    partial void OnValidatorChanged(Func<object, CancellationToken, Task<IEnumerable<FormError>>>? value)
+        => InvalidateValidation();
+
+    private void ErrorsChanged(object? sender, DataErrorsChangedEventArgs args)
+    {
+        if (Dispatcher.CheckAccess()) QueueErrorRefresh();
+        else Dispatcher.InvokeAsync(QueueErrorRefresh, DispatcherPriority.DataBind);
+    }
+
+    private void QueueErrorRefresh()
+    {
+        // Errors can be removed and added in one transfer. Read the settled editor bindings.
+        if (refreshQueued) return;
+        refreshQueued = true;
+        Dispatcher.InvokeAsync(() =>
+        {
+            refreshQueued = false;
+            RefreshErrors();
+        }, DispatcherPriority.DataBind);
+    }
+
+    private void CancelValidation()
+    {
+        var pending = validation;
+        validation = null;
+        pending?.Cancel();
+        IsValidating = false;
+    }
+
+    private void InvalidateValidation()
+    {
+        CancelValidation();
+        validatorErrors = [];
+        QueueErrorRefresh();
+    }
+
+    /// <summary>Check editor and model errors, then run the optional validator. Superseded checks return false.</summary>
+    public async Task<bool> ValidateAsync(CancellationToken cancellationToken = default)
+    {
+        VerifyAccess();
+        cancellationToken.ThrowIfCancellationRequested();
+        CancelValidation();
+        validatorErrors = [];
+        RefreshErrors();
+        if (Edit is not { } model || HasErrors) return false;
+        if (Validator is not { } validate) return true;
+
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        validation = request;
+        IsValidating = true;
+        try
+        {
+            // WaitAsync also releases the caller when a provider ignores its cancellation token.
+            var result = await validate(model, request.Token).WaitAsync(request.Token);
+            var snapshot = result.ToArray();
+            request.Token.ThrowIfCancellationRequested();
+            if (validation != request) return false;
+            validatorErrors = snapshot;
+            RefreshErrors();
+            return validation == request && !HasErrors;
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return false;
+        }
+        catch (Exception error)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (validation == request)
+            {
+                validatorErrors = [new FormError(error.GetBaseException().Message)];
+                RefreshErrors();
+            }
+            return false;
+        }
+        finally
+        {
+            if (validation == request)
+            {
+                validation = null;
+                IsValidating = false;
+            }
+        }
+    }
+
+    private void RefreshErrors()
+    {
+        var current = new List<FormError>();
+        if (Edit != null)
+        {
+            foreach (var field in Fields)
+            {
+                if (field.Editor is { } editor)
+                {
+                    if (editor is NumberBox { InvalidInput: true } number)
+                        current.Add(new($"{field.Caption} needs a {(number.IsInteger ? "whole number" : "number")}.", field.Bind));
+                    foreach (var error in Validation.GetErrors(editor))
+                    {
+                        var message = error.ErrorContent?.ToString();
+                        current.Add(new(string.IsNullOrWhiteSpace(message) ? $"Check {field.Caption}." : message, field.Bind));
+                    }
+                }
+                else if (field.ErrorMessage != null) current.Add(new(field.ErrorMessage, field.Bind));
+            }
+
+            // WPF already reports field errors through the editor. Some models also
+            // return every property error when asked for errors on the entire object.
+            if (Edit is INotifyDataErrorInfo { HasErrors: true } model)
+            {
+                if (model.GetErrors(null) is { } all)
+                    foreach (var item in all)
+                        if (item?.ToString() is { Length: > 0 } message && !current.Any(e => e.Message == message))
+                            current.Add(new(message));
+                if (current.Count == 0) current.Add(new("Correct the errors on this record."));
+            }
+            current.AddRange(validatorErrors);
+        }
+
+        if (errors.SequenceEqual(current)) return;
+        errors.Clear();
+        foreach (var error in current) errors.Add(error);
+        HasErrors = errors.Count > 0;
+        RefreshActions();
+    }
+
+    /// <summary>Focus the first enabled editor with an error, in form order.</summary>
+    public bool FocusFirstError() => Fields.Any(field =>
+        errors.Any(error => error.MemberName == field.Bind) && FocusEditor(field));
+
+    internal bool FocusError(FormError error) => Fields.Any(field =>
+        field.Bind == error.MemberName && FocusEditor(field));
+
+    private static bool FocusEditor(Field field)
+    {
+        if (field.Editor is not { IsVisible: true, IsEnabled: true } editor) return false;
+        editor.BringIntoView();
+        return editor.IsKeyboardFocusWithin || FocusWithin(editor);
+
+        static bool FocusWithin(DependencyObject parent)
+        {
+            if (parent is UIElement { IsVisible: true, IsEnabled: true, Focusable: true } element &&
+                KeyboardNavigation.GetIsTabStop(element) && element.Focus()) return true;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+                if (FocusWithin(VisualTreeHelper.GetChild(parent, i))) return true;
+            return false;
+        }
+    }
+}

@@ -203,11 +203,19 @@ internal static partial class WpfBindingPathValidator
             // template would lose the hint needed to justify migration edits.
             var itemsSourceType = ownDesignHint is null && (resourceDictionary || nativeRowTypes)
                 ? WpfNativeItemsSourceType.Infer(node, type, current) : null;
+            var editForm = node.XmlTypeName == "Form" && node.XmlNamespace == WpfNativeImplicitProperties.ControlsNamespace &&
+                type?.ContainingAssembly.Name == "TypedXaml.Wpf.Controls";
+            INamedTypeSymbol? preparedType = null;
             if (itemsSourceType is null && ownDesignHint is null &&
-                preparation?.BoundItemsSourceTypes is { } boundScopes &&
-                boundScopes.Types.TryGetValue((node.Line, node.Column), out var boundItemType) &&
-                WpfValidationTargetTypes.TryMap(boundItemType, boundScopes.Compilation, compilation, out var mapped))
-                itemsSourceType = mapped as INamedTypeSymbol;
+                preparation?.BoundScopeTypes is { } boundScopes &&
+                boundScopes.Types.TryGetValue((node.Line, node.Column), out var boundType) &&
+                WpfValidationTargetTypes.TryMap(boundType, boundScopes.Compilation, compilation, out var mapped))
+                preparedType = mapped as INamedTypeSymbol;
+            // Form attributes bind to the parent. Only its children inherit the draft.
+            // Without a proven draft, migration and rename must not target the parent.
+            var formContent = editForm ? current.WithDataType(preparedType,
+                preparedType is null ? MissingDataTypeReason.ScopeBoundary : MissingDataTypeReason.None) : null;
+            if (!editForm) itemsSourceType ??= preparedType;
             var effectiveRowType = resourceDictionary || nativeRowTypes
                 ? WpfDataGridRowType.ResolveEffectiveType(node, type, current, itemsSourceType) : null;
             // A column annotation is authoritative, including an explicit empty
@@ -275,6 +283,8 @@ internal static partial class WpfBindingPathValidator
                 var inheritedValueContext = scope.InheritedContext.WithXmlNamespaces(property.XmlNamespaces);
                 var valueContext = WpfSemanticBinder.ResolvePropertyValueContext(property.PropertyName, property.XmlNamespace,
                     node.XmlNamespace, type, current.WithXmlNamespaces(property.XmlNamespaces), inheritedValueContext);
+                if (formContent is not null && property.PropertyName is "Children" or "Form.Children")
+                    valueContext = formContent;
                 var usesInheritedValue = ReferenceEquals(valueContext, inheritedValueContext);
                 var nestedStyleScope = styleScope;
                 if (WpfNativeStyleScope.IsSetterProperty(property.PropertyName, property.XmlNamespace,
@@ -323,10 +333,10 @@ internal static partial class WpfBindingPathValidator
                         EffectiveDesignHint(valueContext, usesInheritedValue), directGridViewRowType);
             }
             foreach (var child in node.ConstructorArguments) Walk(child, current, inheritedDesignHint: ownDesignHint);
-            var childContext = isClasslessControlTemplate ? current.WithCompiledBindings() : current;
+            var childContext = formContent ?? (isClasslessControlTemplate ? current.WithCompiledBindings() : current);
             // The authored detail has a direct child. Native preparation places
             // that child in a DataTemplate at the source attribute's coordinates.
-            if (node.XmlTypeName == "ContentControl" && preparation?.BoundItemsSourceTypes is { } details &&
+            if (node.XmlTypeName == "ContentControl" && preparation?.BoundScopeTypes is { } details &&
                 node.PropertyAssignments.FirstOrDefault(a => a.PropertyName is "DetailOf" or "ContentControl.DetailOf") is { } source &&
                 details.Types.TryGetValue((source.Line, source.Column), out var selected) &&
                 WpfValidationTargetTypes.TryMap(selected, details.Compilation, compilation, out var detailType))
@@ -334,7 +344,7 @@ internal static partial class WpfBindingPathValidator
             var directGridViewChildRow = gridViewRowType is not null && WpfNativeGridViewRowType.HasDirectColumns(node, type, current)
                 ? gridViewRowType : null;
             foreach (var child in node.ChildObjects)
-                Walk(child, childContext, styleScope: styleScope, inheritedDesignHint: ownDesignHint,
+                Walk(child, childContext, styleScope: styleScope, inheritedDesignHint: editForm ? null : ownDesignHint,
                     gridViewRowType: directGridViewChildRow);
 
             DesignTypeHint? EffectiveDesignHint(BindingContext valueContext, bool inheritsParent)

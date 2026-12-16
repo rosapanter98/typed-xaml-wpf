@@ -50,6 +50,66 @@ public sealed class NativeDataGridColumnsTests
         """;
 
     [Fact]
+    public void Lookup_columns_use_native_item_or_key_bindings_and_custom_editors_receive_the_row()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid tx:DataGrid.RowType="local:Loan">
+                <Column Bind="Borrower" Lookup="{StaticResource People}"/>
+                <tx:Column Bind="Quantity" Lookup="{StaticResource Counts}" DisplayMemberPath="Caption" SelectedValuePath="Id"/>
+                <Column Bind="Returned" Editor="{StaticResource FlagEditor}"/>
+                <Column Bind="Equipment" IsReadOnly="True" Lookup="{StaticResource Equipment}"/>
+            </DataGrid>
+            """, declarations: Tx, implicitProperties: true, extraSource: LoanSource);
+        fixture.AssertSuccess(4);
+        var columns = XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "DataGrid.Columns").Single().Elements().ToArray();
+        Assert.Equal(["DataGridComboBoxColumn", "DataGridComboBoxColumn", "DataGridTemplateColumn", "DataGridComboBoxColumn"],
+            columns.Select(c => c.Name.LocalName));
+        Assert.Equal(["False", "False", "False", "True"], columns.Select(c => (string?)c.Attribute("IsReadOnly")));
+        Assert.Equal("{StaticResource People}", (string?)columns[0].Attribute("ItemsSource"));
+        Assert.Contains("__WXSG_Binding_", (string?)columns[0].Attribute("SelectedItemBinding"));
+        Assert.Equal("Id", (string?)columns[1].Attribute("SelectedValuePath"));
+        Assert.Equal("Caption", (string?)columns[1].Attribute("DisplayMemberPath"));
+        Assert.Contains("__WXSG_Binding_", (string?)columns[1].Attribute("SelectedValueBinding"));
+        Assert.Contains("__source.@Quantity = __value", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Equal("{StaticResource FlagEditor}", (string?)columns[2].Attribute("CellEditingTemplate"));
+        Assert.Equal("Returned", (string?)columns[2].Attribute("SortMemberPath"));
+        Assert.Contains("__WXSG_Binding_", (string?)columns[2].Descendants(Wpf + "TextBlock").Single().Attribute("Text"));
+        Assert.DoesNotContain("__source.@Returned = __value", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.All(columns, c => Assert.Null(c.Attribute("Binding")));
+    }
+
+    [Theory]
+    [InlineData("Lookup='{Binding Choices}'")]
+    [InlineData("Lookup='{StaticResource Items}' Editor='{StaticResource Template}'")]
+    [InlineData("Lookup='{StaticResource Items}' SelectedValuePath='Broken..Id'")]
+    [InlineData("IsReadOnly='True' Lookup='{StaticResource Items}' Format='D'")]
+    [InlineData("Editor='Template'")]
+    [InlineData("Editor='{StaticResource Template}' IsReadOnly='True'")]
+    [InlineData("DisplayMemberPath='Name'")]
+    [InlineData("SelectedValuePath='Id'")]
+    public void Invalid_lookup_and_editor_combinations_are_diagnosed(string attributes) =>
+        NativeTestSchema.Prepare($"<DataGrid wx:DataGrid.RowType='local:Loan'><Column Bind='Quantity' {attributes}/></DataGrid>",
+            implicitProperties: true, extraSource: LoanSource).AssertFailure("TX0218");
+
+    [Theory]
+    [InlineData("Lookup")]
+    [InlineData("Editor")]
+    public void Special_editors_require_writable_members_but_allow_nontext_types(string option)
+    {
+        var body = $"<DataGrid tx:DataGrid.RowType='local:Loan'><tx:Column Bind='Quantity' {option}='{{StaticResource Value}}'/></DataGrid>";
+        var fixture = NativeTestSchema.Prepare(body, declarations: Tx, extraSource: LoanSource);
+        fixture.AssertSuccess(1);
+        var caret = fixture.Input.Text.IndexOf("Quantity", StringComparison.Ordinal);
+        var completion = WpfBindingMemberCompletion.Find(fixture.Input, fixture.Compilation, fixture.Options,
+            false, caret, TestContext.Current.CancellationToken, implicitProperties: false, attributeName: false);
+        Assert.NotNull(completion);
+        Assert.Contains("Quantity", completion.Members);
+        Assert.DoesNotContain("Equipment", completion.Members);
+        NativeTestSchema.Prepare(body.Replace("Quantity", "Equipment"), declarations: Tx, extraSource: LoanSource)
+            .AssertFailure("TX0215");
+    }
+
+    [Fact]
     public void Formats_preserve_the_native_sort_path_and_are_local_to_their_column()
     {
         var fixture = NativeTestSchema.Prepare("""

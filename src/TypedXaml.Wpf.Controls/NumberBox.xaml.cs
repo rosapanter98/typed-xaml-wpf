@@ -52,6 +52,11 @@ public partial class NumberBox : Control
     internal static bool ValidPrecision(int? value) => value is null or >= 0 and <= 28;
 
     private string? pending;
+    internal bool HasPendingInput => pending != null;
+    internal event EventHandler? PendingChanged;
+    internal bool InvalidInput { get; private set; }
+    internal void CommitInput() { if (pending != null) Commit(); }
+    internal void DiscardInput() => ShowValue();
     private bool updating, constraining;
 
     partial void OnPartsApplied()
@@ -95,7 +100,10 @@ public partial class NumberBox : Control
 
     private void ShowValue()
     {
+        InvalidInput = false;
+        bool changed = pending != null;
         pending = null;
+        if (changed) PendingChanged?.Invoke(this, EventArgs.Empty);
         if (Input == null) return;
         string? format = Format ?? (Precision is int places ? "F" + places : null);
         updating = true;
@@ -108,7 +116,13 @@ public partial class NumberBox : Control
         finally { updating = false; }
     }
 
-    private void OnEdit(object sender, TextChangedEventArgs args) { if (!updating) pending = ((TextBox)sender).Text; }
+    private void OnEdit(object sender, TextChangedEventArgs args)
+    {
+        if (updating) return;
+        InvalidInput = false;
+        pending = ((TextBox)sender).Text;
+        PendingChanged?.Invoke(this, EventArgs.Empty);
+    }
     private void OnInputFocus(object sender, KeyboardFocusChangedEventArgs args) { if (pending == null) ShowValue(); }
     private void OnInputBlur(object sender, KeyboardFocusChangedEventArgs args) => Commit();
     private void OnIncrease(object sender, RoutedEventArgs args) => Commit(Increment);
@@ -121,10 +135,18 @@ public partial class NumberBox : Control
             case Key.Up: Commit(Increment); break;
             case Key.Down: Commit(-Increment); break;
             case Key.Enter: Commit(); break;
-            case Key.Escape: ShowValue(); break;
+            case Key.Escape when pending != null || Form.Owner(this) == null: ShowValue(); break;
             default: return;
         }
         args.Handled = true;
+    }
+
+    private void RejectInput()
+    {
+        if (Form.Owner(this) == null) { ShowValue(); return; }
+        // Keep rejected text across focus loss. Save must never submit the previous number.
+        InvalidInput = true;
+        PendingChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void Commit(decimal delta = 0)
@@ -135,7 +157,7 @@ public partial class NumberBox : Control
             if (string.IsNullOrWhiteSpace(pending)) value = null;
             else if (decimal.TryParse(pending, NumberStyles.Float, CultureInfo.CurrentCulture, out var parsed) &&
                      (!IsInteger || parsed == decimal.Truncate(parsed))) value = parsed;
-            else { ShowValue(); return; }
+            else { RejectInput(); return; }
         }
 
         if (value.HasValue || delta != 0)
@@ -145,7 +167,7 @@ public partial class NumberBox : Control
             try { value = (value ?? 0) + delta; }
             catch (OverflowException) { value = delta < 0 ? decimal.MinValue : decimal.MaxValue; }
             value = Normalize(value.Value);
-            if (value is null) { ShowValue(); return; }
+            if (value is null) { RejectInput(); return; }
         }
         SetCurrentValue(ValueProperty, value);
         ShowValue();

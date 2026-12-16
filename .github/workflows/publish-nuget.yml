@@ -254,7 +254,11 @@ jobs:
         run: |
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-checkout-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-EquipmentCheckoutPackage.ps1 -VerificationRoot $verified -OutputRoot $output
+          $options = @{}
+          if ('${{ inputs.include-controls }}' -eq 'true') {
+              $options.ControlsRoot = Join-Path $env:RUNNER_TEMP "typed-xaml-controls-$env:GITHUB_RUN_ATTEMPT"
+          }
+          & ./eng/Test-EquipmentCheckoutPackage.ps1 -VerificationRoot $verified -OutputRoot $output @options
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           if ($result.Passed -ne $true) { throw "Equipment Checkout package smoke failed. See $output." }
 

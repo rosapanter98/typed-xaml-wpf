@@ -83,9 +83,26 @@ public sealed partial class Field : Control
         }
     }
 
+    internal object? EditOwner => GetValue(OwnerProperty);
+    internal PropertyInfo? EditProperty { get; private set; }
+    internal BindingExpression? EditBinding { get; private set; }
+
     private void Build()
     {
-        if (Editor is { } previous) Validation.RemoveErrorHandler(previous, OnError);
+        EditBinding = null;
+        EditProperty = null;
+        BuildEditor();
+        Form.Owner(this)?.Track(this);
+    }
+
+    private void BuildEditor()
+    {
+        if (Editor is { } previous)
+        {
+            Validation.RemoveErrorHandler(previous, OnError);
+            Binding.RemoveSourceUpdatedHandler(previous, OnEdited);
+            if (previous is NumberBox oldNumber) oldNumber.PendingChanged -= OnEdited;
+        }
         source = null;
         annotations = null;
         ClearValue(EditorPropertyKey);
@@ -116,6 +133,12 @@ public sealed partial class Field : Control
             property.GetCustomAttribute<ReadOnlyAttribute>()?.IsReadOnly != true &&
             property.GetCustomAttribute<EditableAttribute>()?.AllowEdit != false;
         if (!editable) editor.IsEnabled = false;
+        else
+        {
+            EditProperty = property;
+            Binding.AddSourceUpdatedHandler(editor, OnEdited);
+            if (editor is NumberBox number) number.PendingChanged += OnEdited;
+        }
         if (target == null) return;
 
         var binding = new Binding(name)
@@ -123,18 +146,21 @@ public sealed partial class Field : Control
             Source = owner,
             Mode = editable ? BindingMode.TwoWay : BindingMode.OneWay,
             UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged,
-            ValidatesOnDataErrors = true, ValidatesOnNotifyDataErrors = true,
+            NotifyOnSourceUpdated = true, ValidatesOnDataErrors = true, ValidatesOnNotifyDataErrors = true,
             ValidatesOnExceptions = true, NotifyOnValidationError = true
         };
         if (annotations != null) binding.ValidationRules.Add(annotations);
         Validation.AddErrorHandler(editor, OnError);
-        editor.SetBinding(target, binding);
+        EditBinding = (BindingExpression)editor.SetBinding(target, binding);
     }
+
+    private void OnEdited(object? sender, EventArgs args) => Form.Owner(this)?.Edited();
 
     private void OnError(object? sender, ValidationErrorEventArgs args)
     {
         if (Editor is { } editor)
             ErrorMessage = Validation.GetErrors(editor).FirstOrDefault()?.ErrorContent?.ToString();
+        if (EditBinding?.IsDirty == true) Form.Owner(this)?.Edited();
     }
 
     private static Type Underlying(PropertyInfo property) =>

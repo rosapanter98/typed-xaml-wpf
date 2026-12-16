@@ -1267,7 +1267,7 @@ Set the GitHub Actions repository variable `NUGET_USER` to that account's
 NuGet.org profile name. The workflow exchanges its GitHub identity for a
 short-lived publishing key.
 
-The optional [controls package](Controls.md) is excluded by default. To include it in a future release, add the exact package ID `TypedXaml.Wpf.Controls` on its own line in the publisher policy before using `include-controls=true`. With publishing disabled this option only verifies and uploads the archive to the run. Verification consumes the same core package, checks the controls dependency, builds a package-only app and runs the gallery on a private desktop. The publish job checks the downloaded archive hash before signing in.
+The optional [controls package](Controls.md) is excluded by default. To include it in a future release, add the exact package ID `TypedXaml.Wpf.Controls` on its own line in the publisher policy before using `include-controls=true`. With publishing disabled this option only verifies and uploads the archive to the run. Verification checks the controls dependency and runs the gallery on a private desktop. Equipment Checkout then restores both verified archives and exercises the optional forms workspace. The default build must still contain zero Typed XAML runtime assemblies. To run the same check locally, pass the output of `Test-Controls.ps1` as `-ControlsRoot` to `Test-EquipmentCheckoutPackage.ps1`. The publish job checks the downloaded archive hash before signing in.
 
 For a hosted dry run, set `$candidateBranch` to a pushed branch or tag.
 Run the release workflow with publishing disabled and the Visual Studio 2026 check enabled.

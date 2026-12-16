@@ -2,6 +2,7 @@
 [CmdletBinding(DefaultParameterSetName = 'Candidate')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'Candidate')][string]$VerificationRoot,
+    [Parameter(ParameterSetName = 'Candidate')][string]$ControlsRoot,
     [Parameter(Mandatory, ParameterSetName = 'Published')][switch]$Published,
     [Parameter(Mandatory)][string]$OutputRoot,
     [string]$MySqlHome
@@ -45,6 +46,17 @@ if ($Published) {
     $config = Join-Path $OutputRoot 'NuGet.Config'
     New-Item -ItemType Directory -Path $feed | Out-Null
     Copy-Item -LiteralPath $archive -Destination $feed
+    $controlsMapping = ''
+    if ($ControlsRoot) {
+        $controls = Get-Content -LiteralPath (Join-Path $ControlsRoot 'result.json') -Raw | ConvertFrom-Json
+        if ($controls.Passed -ne $true -or $controls.PackageId -cne 'TypedXaml.Wpf.Controls' -or
+            $controls.PackageVersion -cne $version -or $controls.CoreSHA256 -cne $hash -or
+            (Get-FileHash -LiteralPath $controls.PackagePath).Hash -cne $controls.PackageSHA256) {
+            throw 'ControlsRoot must contain a verified controls package for this core build.'
+        }
+        Copy-Item -LiteralPath $controls.PackagePath -Destination $feed
+        $controlsMapping = '<package pattern="TypedXaml.Wpf.Controls" />'
+    }
     $escapedFeed = [Security.SecurityElement]::Escape($feed)
     @"
 <configuration>
@@ -56,7 +68,7 @@ if ($Published) {
   <fallbackPackageFolders><clear /></fallbackPackageFolders>
   <packageSourceMapping>
     <clear />
-    <packageSource key="candidate"><package pattern="$packageId" /></packageSource>
+    <packageSource key="candidate"><package pattern="$packageId" />$controlsMapping</packageSource>
     <packageSource key="nuget.org"><package pattern="*" /></packageSource>
   </packageSourceMapping>
 </configuration>
@@ -68,6 +80,7 @@ New-Item -ItemType Directory -Path $runtime | Out-Null
 $settings = @{
     CHECKOUT_MYSQL = ''
     CheckoutIncludeVerification = ''
+    CheckoutIncludeControls = ''
     TEMP = (Join-Path $OutputRoot 'tmp')
     TMP = (Join-Path $OutputRoot 'tmp')
     DOTNET_CLI_HOME = (Join-Path $OutputRoot 'cli-home')
@@ -134,6 +147,9 @@ function Invoke-CheckoutRuntime([string]$Name, [string]$Directory, [string]$Prov
     if ($database.Count -ne 1 -or $database[0] -cnotmatch "^Database: $Provider \S+" -or $workflow.Count -ne 1 -or
         $sqliteExists -ne ($Provider -ceq 'SQLite')) {
         throw "The detached checkout smoke did not prove its $Provider workflow. See $log."
+    }
+    if ($ControlsRoot -and $lines -cnotcontains 'Controls workspace smoke passed.') {
+        throw "The optional Checkout workspace was not verified. See $log."
     }
     if ($releaseVersion -ge [version]'2.0.0' -and !($lines -clike 'PASS  Inferred view, synchronized selection and deferred summary.*')) {
         throw "Missing Checkout verification for compact selection. See $log."
@@ -294,6 +310,7 @@ try {
     $checkTreeNavigation = $releaseVersion -ge [version]'1.3.0'
     $checkControls14 = $releaseVersion -ge [version]'1.4.0'
     $checkSharedRow = $releaseVersion -ge [version]'1.5.0'
+    if ($ControlsRoot) { $common += '-p:CheckoutIncludeControls=true' }
     if ($checkCompactSyntax) { $common += '-p:TypedXamlImplicitProperties=true' }
     if ($checkControls12) { $common += '-p:TypedXamlImplicitExtensions=true' }
     Invoke-CheckoutStep 'restore' (@('restore', $project, '--configfile', $config) + $common)
@@ -317,20 +334,34 @@ try {
         throw 'The checkout sample did not restore the verified package bytes.'
     }
 
+    if ($ControlsRoot) {
+        $cachedControls = Join-Path $packages "typedxaml.wpf.controls/$cacheVersion/typedxaml.wpf.controls.$cacheVersion.nupkg"
+        if ((Get-FileHash -LiteralPath $cachedControls).Hash -cne $controls.PackageSHA256) {
+            throw 'Checkout did not restore the verified controls package bytes.'
+        }
+    }
+
     Invoke-CheckoutStep 'build' (@('build', $project, '-c', 'Release', '--no-restore') + $common)
     $objectFolder = Join-Path $artifacts 'obj/EquipmentCheckout'
     $factory = Get-ChildItem -LiteralPath $objectFolder -Recurse -File -Filter 'EquipmentCheckout_Views_CompiledEditor.native-bindings.g.cs' |
         Select-Object -First 1
     if (-not $factory) { throw 'The checkout sample did not compile the Typed XAML editor.' }
     $binary = Join-Path $artifacts 'bin/EquipmentCheckout/release/EquipmentCheckout.dll'
-    $toolAssemblies = @(Get-ChildItem -LiteralPath (Split-Path -Parent $binary) -Recurse -File |
-        Where-Object Name -Match '^(TypedXaml|XamlToCSharpGenerator)\..+\.dll$')
-    if ($toolAssemblies.Count) { throw 'Typed XAML tooling leaked into the checkout application output.' }
-    $depsPath = [IO.Path]::ChangeExtension($binary, '.deps.json')
-    $deps = Get-Content -LiteralPath $depsPath -Raw | ConvertFrom-Json -AsHashtable
-    $toolDependencies = @($deps.libraries.Keys | Where-Object { $_ -match '^(?:TypedXaml|XamlToCSharpGenerator)(?:\.[^/]+)?/' })
-    if ($toolDependencies.Count) {
-        throw "Typed XAML tooling dependencies in $($depsPath): $($toolDependencies -join ', ')"
+    # The lean app stays tooling-only even when the verification app exercises the optional controls.
+    foreach ($root in $leanArtifacts, $artifacts) {
+        $output = Join-Path $root 'bin/EquipmentCheckout/release'
+        $deps = Get-Content -LiteralPath "$output/EquipmentCheckout.deps.json" -Raw | ConvertFrom-Json -AsHashtable
+        $assemblies = @(Get-ChildItem -LiteralPath $output -Recurse -File |
+            Where-Object Name -Match '^(TypedXaml|XamlToCSharpGenerator)\..+\.dll$')
+        $dependencies = @($deps.libraries.Keys | Where-Object { $_ -match '^(?:TypedXaml|XamlToCSharpGenerator)(?:\.[^/]+)?/' })
+        if ($ControlsRoot -and $root -eq $artifacts) {
+            if ($assemblies.Count -ne 1 -or $assemblies[0].Name -cne 'TypedXaml.Wpf.Controls.dll' -or
+                $dependencies.Count -ne 1 -or $dependencies[0] -cne "TypedXaml.Wpf.Controls/$version") {
+                throw "Only the verified controls runtime should be present in $output."
+            }
+        } elseif ($assemblies.Count -or $dependencies.Count) {
+            throw "Typed XAML tooling leaked into $output."
+        }
     }
 
     # Both providers use the same package-built assembly and detached WPF probes.
@@ -376,8 +407,9 @@ try {
         Database = $sqlite.Database
         CheckoutWorkflow = $sqlite.CheckoutWorkflow
         ExtendedBindingProbes = $sqlite.ExtendedBindingProbes
-        AddedToolAssemblies = $toolAssemblies.Count
-        ToolingRuntimeDependencies = $toolDependencies.Count
+        AddedToolAssemblies = 0
+        ToolingRuntimeDependencies = 0
+        ControlsWorkspace = [bool]$ControlsRoot
     }
     $result.LeanDefaultBuild = $true
     if ($MySqlHome) { $result.MySql = $mySql }

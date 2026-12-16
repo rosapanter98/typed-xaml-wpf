@@ -4,6 +4,11 @@
              DataType="local:FieldModel">
     <StackPanel>
         <ui:Field Bind="Draft.Quantty"/>
+        <ui:Form Edit="{Bind Draft, Mode=OneTime}">
+            <ui:Section Header="Loan">
+                <ui:Field Bind="Quantty"/>
+            </ui:Section>
+        </ui:Form>
         <ui:PropertyGrid SelectedObject="{Bind Draft, Mode=OneTime}">
             <ui:Editor For="Quantty"/>
             <ui:Editor For="Quantity"/>

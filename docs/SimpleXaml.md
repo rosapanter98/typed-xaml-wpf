@@ -1233,7 +1233,8 @@ If you type `Bind="Borower"`, press `Ctrl+.` in Visual Studio to preview
 work with `tx:Column` and `Column`. An editable column needs a writable
 property of a supported type before the repair is offered.
 
-For nested edits, nullable checkboxes, conversions, or a custom editor,
+The 2.6 preview adds [lookup lists and custom editing templates](Forms.md#edit-grid-cells)
+to compact columns. For nested edits, nullable checkboxes, or conversions,
 use a WPF column inside `DataGrid.Columns`. On 1.8 use a native column for
 all edits.
 

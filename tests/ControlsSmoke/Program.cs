@@ -29,6 +29,9 @@ internal static class Program
                 await StateChecks.Run();
                 await DetailChecks.Run();
                 await InputChecks.Run();
+                await FormChecks.Run();
+                await FormValidationChecks.Run();
+                await FormNavigationChecks.Run();
                 await AuthoringChecks.Run();
                 await FeedbackChecks.Run();
                 await SpecializedChecks.Run();

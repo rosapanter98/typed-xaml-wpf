@@ -4,6 +4,13 @@ The 2.0 tag includes the 1.9 work. Read the [upgrade guide](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
 
+## 2.6 — Forms and editing (in development)
+
+- [Protect unsaved drafts](Forms.md) with field tracking, discard prompts, rollback and keyboard navigation.
+- Group or generate fields, await validation, jump from the error summary to an editor and confirm commands.
+- [Edit grid cells](Forms.md#edit-grid-cells) with a resource-backed lookup or a row template using standard WPF columns.
+- Exercise draft switching, stale saves and reloads in [Equipment Checkout](../samples/EquipmentCheckout/Views/LoanWorkspace.xaml). The [column probe](../samples/EquipmentCheckout/Verification/LoanColumns26.xaml) covers commit and cancellation.
+
 ## 2.5 — Editing and navigation
 
 - [Author controls](Components.md#control-authoring-in-25) with dependency property metadata, read-only state, template parts, handler cleanup and routed events.

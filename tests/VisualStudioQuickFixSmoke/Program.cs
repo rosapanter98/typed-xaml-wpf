@@ -740,6 +740,16 @@ internal static partial class Program
         await CheckAttribute(compact, """<ListBox ItemsSource="{Bind Rows}" GroupBy="LabelCode" Filter="CanReturn" Liv| />""",
             "LiveFiltering", "LiveGrouping");
         await CheckAttribute(compact, """<ListBox ItemsSource="{Bind Rows}" Liv| />""");
+        var collections25 = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true)
+                .Replace("build_property._TypedXamlSupportsColumnEditors = true", ""))).GetProject(projectId)!;
+        const string lookupProbe = """<DataGrid ItemsSource="{tx:Bind Rows}"><Column Bind="LabelCode" Loo| /></DataGrid>""";
+        await CheckAttribute(implicitContext, lookupProbe, "Lookup");
+        await CheckAttribute(collections25, lookupProbe);
+        await CheckAttribute(implicitContext, lookupProbe.Replace("Loo|", "Edi|"), "Editor");
+        await CheckAttribute(implicitContext, lookupProbe.Replace("Loo|", "Lookup='{StaticResource Choices}' Sel|"), "SelectedValuePath");
+        await CheckFormHover(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Lookup="{StaticResource Choices}"/></DataGrid>""",
+            "Lookup", "Column.Lookup");
         const string columnFormat = """<DataGrid ItemsSource="{tx:Bind Rows}"><Column Bind="LabelCode" For| /></DataGrid>""";
         await CheckAttribute(implicitContext, columnFormat, "Format");
         await CheckAttribute(collections24, columnFormat);
@@ -1560,6 +1570,7 @@ internal static partial class Program
         {(forms && advancedForms ? "build_property._TypedXamlSupportsAdvancedForms = true" : "")}
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsCollectionViews = true" : "")}
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsCollections25 = true" : "")}
+        {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsColumnEditors = true" : "")}
         {(selectionShorthand ? "build_property._TypedXamlSupportsSelectionShorthand = true" : "")}
         build_property.TypedXamlImplicitProperties = {implicitProperties}
         build_property.TypedXamlImplicitExtensions = {implicitExtensions}

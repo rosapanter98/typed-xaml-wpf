@@ -106,7 +106,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             string expression;
             try
             {
-                if (!WpfCompiledBinding.TryBindColumn(list, name, span, row, editable: false, out type, out expression)) continue;
+                if (!WpfCompiledBinding.TryBindColumn(list, name, span, row, WpfCompiledBinding.ColumnEdit.None, out type, out expression)) continue;
             }
             catch (WpfPendingBindingValidationException pending) when (
                 ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)

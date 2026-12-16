@@ -25,6 +25,8 @@ The optional `TypedXaml.Wpf.Controls` package adds one WPF assembly and brings i
 
 | Control | Use it for |
 | --- | --- |
+| [`Form`, `Section`, `FormActions`](Forms.md) | Edit a draft, track changes and save or revert fields (2.6 preview) |
+| [`ValidationSummary`, `ConfirmButton`](Forms.md) | Navigate errors or confirm a command (2.6 preview) |
 | `Field` | One labeled editor inferred from a property and its annotations |
 | `PropertyGrid` | A vertical set of editors for an object's supported public properties |
 | `NumberBox` | Nullable numeric editing, bounds, increment and display format |

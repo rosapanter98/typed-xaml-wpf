@@ -35,16 +35,18 @@
     </UserControl.Resources>
     <AdornerDecorator>
         <Grid Margin="28" Rows="Auto,*,Auto,Auto" Spacing="18" Loading="{Bind IsBusy}"
-              LoadingText="Saving changes…">
+              LoadingText="{Bind Status}">
             <Grid Columns="Auto,*,Auto" Spacing="14">
                 <TextBlock FontWeight="SemiBold" FontSize="24" Text="Equipment checkout" VerticalAlignment="Center"/>
                 <TextBox x:Name="Query" Column="1" HorizontalAlignment="Right" Width="290"
                          AutomationProperties.Name="Find a loan" Icon="Search" Placeholder="Search equipment or borrower"
-                         IsEnabled="{tx:Not IsDirty}" Text="{Bind LoanSearch, UpdateSourceTrigger=PropertyChanged}"/>
-                <Button Column="2" Style="{DynamicResource Tx.Button}" Command="{Bind NewCheckoutCommand}" Padding="16,6" Content="New checkout"/>
+                         IsEnabled="{tx:Not Element.IsDirty, ElementName=LoanForm}" Text="{Bind LoanSearch, UpdateSourceTrigger=PropertyChanged}"/>
+                <ui:ConfirmButton Column="2" Title="Discard changes?" Message="Start a new checkout and discard this draft?"
+                                  ConfirmText="Discard" ConfirmWhen="{Binding IsDirty, ElementName=LoanForm}"
+                                  Style="{DynamicResource Tx.Button}" Command="{Bind NewCheckoutCommand}" Padding="16,6" Content="New checkout"/>
             </Grid>
             <Grid Row="1" Columns="2*,*" Spacing="24">
-                <DataGrid x:Name="Loans" ItemsSource="{Bind Checkouts}" SelectedItem="{Bind Selection, Mode=TwoWay}"
+                <DataGrid x:Name="Loans" ItemsSource="{Bind Checkouts}" SelectedItem="{Binding Selection, Mode=OneWay}"
                           Search="{Bind LoanSearch}" SearchMembers="Equipment, Borrower" EmptyText="No matching loans"
                           Background="{DynamicResource Tx.Surface}" Foreground="{DynamicResource Tx.Text}"
                           RowBackground="{DynamicResource Tx.Surface}" AlternatingRowBackground="{DynamicResource Tx.Background}"
@@ -68,24 +70,36 @@
                     </StackPanel>
                 </Border>
             </Grid>
-            <ui:ResponsiveWrapPanel Row="2" ItemMinWidth="192" Spacing="14">
-                <ui:Field Bind="Draft.Equipment"/>
-                <ui:Field x:Name="Borrower" Bind="Draft.Borrower"/>
-                <ui:Field x:Name="Quantity" Bind="Draft.Quantity" Min="1" Max="99" Unit="pcs"/>
-                <ui:Field Bind="Draft.Returned"/>
-            </ui:ResponsiveWrapPanel>
+            <ui:Form x:Name="LoanForm" Row="2" Edit="{Bind Draft}" SaveCommand="{Bind SaveCommand}"
+                     IsEnabled="{Bind CanEdit}" ConfirmDiscard="True" EnterMovesNext="True">
+                <ui:Section Header="Loan details">
+                    <ui:ResponsiveWrapPanel ItemMinWidth="192" Spacing="14">
+                        <ui:Field Bind="Equipment"/>
+                        <ui:Field x:Name="Borrower" Bind="Borrower"/>
+                        <ui:Field x:Name="Quantity" Bind="Quantity" Min="1" Max="99" Unit="pcs"/>
+                        <ui:Field Bind="Returned"/>
+                    </ui:ResponsiveWrapPanel>
+                </ui:Section>
+                <ui:ValidationSummary/>
+            </ui:Form>
             <Grid Row="3" Columns="*,Auto" Spacing="16">
-                <TextBlock x:Name="Hint" Text="{Bind EditorHint}" VerticalAlignment="Center" HideBelow="440">
-                    <When Condition="IsDirty" FontWeight="SemiBold" Foreground="#885000"/>
-                </TextBlock>
-                <ui:SplitButton x:Name="Save" Column="1" Text="Save checkout" Command="{Bind SaveCommand}">
-                    <ui:SplitButton.Menu>
-                        <ContextMenu>
-                            <MenuItem Header="Discard changes" Command="{Binding CancelCommand}"/>
-                            <MenuItem Header="New checkout" Command="{Binding NewCheckoutCommand}"/>
-                        </ContextMenu>
-                    </ui:SplitButton.Menu>
-                </ui:SplitButton>
+                <Grid VerticalAlignment="Center" HideBelow="440">
+                    <TextBlock x:Name="Hint" Text="{Bind EditorHint}"
+                               Visibility="{Visible !Element.IsDirty, ElementName=LoanForm}"/>
+                    <TextBlock x:Name="Unsaved" Text="Unsaved changes" FontWeight="SemiBold" Foreground="#885000"
+                               Visibility="{Visible Element.IsDirty, ElementName=LoanForm}"/>
+                </Grid>
+                <StackPanel Column="1" Orientation="Horizontal" Spacing="10">
+                    <ui:ConfirmButton x:Name="Reload" Content="Reload" Style="{DynamicResource Tx.Button}"
+                                      Visibility="{Visible LoanChanged}"
+                                      ConfirmWhen="{Binding IsDirty, ElementName=LoanForm}"
+                                      Title="Reload loans?" Message="Discard this draft and read the latest loans?"
+                                      ConfirmText="Reload" Command="{Bind ReloadLoanCommand}"/>
+                    <Button Content="Cancel" Style="{DynamicResource Tx.Button}"
+                            Command="{Binding DiscardCommand, ElementName=LoanForm}"/>
+                    <Button x:Name="Save" Content="Save checkout" Style="{DynamicResource Tx.PrimaryButton}"
+                            Command="{Binding SubmitCommand, ElementName=LoanForm}"/>
+                </StackPanel>
             </Grid>
         </Grid>
     </AdornerDecorator>

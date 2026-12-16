@@ -138,19 +138,24 @@ internal static class WpfCompiledBinding
     private static bool IsEditableColumnType(ITypeSymbol type) =>
         type.SpecialType is SpecialType.System_String or SpecialType.System_Boolean;
 
+    internal enum ColumnEdit { None, Standard, Lookup, Template }
+
     internal static bool TryBindColumn(XamlPropertyAssignment list, string name, TextSpan span,
-        BindingContext context, bool editable, out ITypeSymbol type, out string expression, string? columnFormat = null)
+        BindingContext context, ColumnEdit edit, out ITypeSymbol type, out string expression, string? columnFormat = null)
     {
         // A notifying row stays live. A plain row (for example an immutable record)
         // is read again when WPF recycles the cell for a different data item.
         var live = IsReadSource(context.DataType!, requiresNotifications: true, explicitSource: false);
+        // A custom template edits the row itself. Check that the row can be edited,
+        // but never write through the generated display TextBlock.
+        var editable = edit != ColumnEdit.None;
         var mode = editable ? "TwoWay" : live ? "OneWay" : "OneTime";
         var parts = name.Split('.');
         var resolved = TryResolvePath(parts, null, context, live, false, false, mode, false,
-            out var steps, out _, out var error, out var suggestion, out var missingMember, out _, context.NativePathQuery, editableColumn: editable);
+            out var steps, out _, out var error, out var suggestion, out var missingMember, out _, context.NativePathQuery, editableColumn: edit == ColumnEdit.Standard);
         if (resolved && editable)
         {
-            error = !IsEditableColumnType(steps[0].ValueType)
+            error = edit == ColumnEdit.Standard && !IsEditableColumnType(steps[0].ValueType)
                 ? "Editable columns require a string or bool property. Use a native WPF column for other types."
                 : GetWriteFailure(context, steps[0], name, mode, null, explicitSource: false, ambientDependencyPath: false);
         }
@@ -184,6 +189,11 @@ internal static class WpfCompiledBinding
         }
 
         var location = new WpfAuthoredLocation(context.Document.FilePath, list.Line, list.Column);
+        if (edit == ColumnEdit.Template)
+        {
+            editable = false;
+            mode = live ? "OneWay" : "OneTime";
+        }
         var accessors = new string[steps.Count];
         var position = span.Start;
         for (var i = 0; i < steps.Count; i++)

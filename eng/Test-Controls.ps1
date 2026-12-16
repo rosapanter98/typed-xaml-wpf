@@ -53,6 +53,7 @@ try {
     $project = 'tests/ControlsSmoke/ControlsSmoke.csproj'
     dotnet build $project @common --artifacts-path "$OutputRoot/bad" -p:CheckInvalidField=true *> "$OutputRoot/invalid.log"
     if (!$LASTEXITCODE -or !(Select-String -LiteralPath "$OutputRoot/invalid.log" -Pattern "InvalidField.xaml.*error TX0215:.*Field.Bind.*Quantty.*Quantity" -Quiet) -or
+        !(Select-String -LiteralPath "$OutputRoot/invalid.log" -Pattern "InvalidField.xaml.*error TX0215:.*Field.Bind 'Quantty'.*DraftModel.*Quantity" -Quiet) -or
         !(Select-String -LiteralPath "$OutputRoot/invalid.log" -Pattern "InvalidField.xaml.*error TX0215:.*Editor.For.*Quantty.*Quantity" -Quiet) -or
         !(Select-String -LiteralPath "$OutputRoot/invalid.log" -Pattern "InvalidField.xaml.*error TX0215:.*Duplicate Editor.For.*Quantity" -Quiet) -or
         !(Select-String -LiteralPath "$OutputRoot/invalid.log" -Pattern "InvalidField.xaml.*error TX0215:.*Duplicate Editor.For.*Unverified" -Quiet) -or

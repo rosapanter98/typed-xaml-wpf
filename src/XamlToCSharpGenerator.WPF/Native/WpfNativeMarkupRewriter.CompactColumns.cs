@@ -7,6 +7,8 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.Core.Parsing;
+using ColumnEdit = XamlToCSharpGenerator.WPF.Binding.WpfCompiledBinding.ColumnEdit;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Framework;
 
@@ -57,6 +59,9 @@ internal sealed partial class WpfNativeMarkupRewriter
             Fail("requires AutoGenerateColumns to be omitted or False.");
             return;
         }
+        bool Has(string name) => column.PropertyAssignments.Any(p => p.XmlNamespace.Length == 0 && p.PropertyName == name);
+        var lookup = Has("Lookup");
+        var editor = Has("Editor");
         string? formatProbe = null;
         if (context.NativePathQuery is { ProbeMember: { } marker, Members: { } members } query &&
             column.PropertyAssignments.Any(p => p.PropertyName == marker && p.XmlNamespace.Length == 0))
@@ -64,8 +69,21 @@ internal sealed partial class WpfNativeMarkupRewriter
             if ("AutoHeader".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) &&
                 !column.PropertyAssignments.Any(p => p.PropertyName is "Header" or "AutoHeader"))
                 members.Add("AutoHeader");
-            if (!"Format".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) ||
-                column.PropertyAssignments.Any(p => p.PropertyName == "Format")) return;
+            void Offer(string name)
+            {
+                if (!Has(name) && name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
+                    members.Add(name);
+            }
+            if (lookup)
+            {
+                Offer("DisplayMemberPath");
+                Offer("SelectedValuePath");
+            }
+            if (lookup || editor || Has("Format")) return;
+            Offer("Lookup");
+            if (!column.PropertyAssignments.Any(p => p.PropertyName == "IsReadOnly" && bool.TryParse(p.Value, out var ro) && ro))
+                Offer("Editor");
+            if (!"Format".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase)) return;
             formatProbe = marker;
         }
         var bind = column.PropertyAssignments.FirstOrDefault(p => p.PropertyName == "Bind" && p.XmlNamespace.Length == 0);
@@ -75,9 +93,10 @@ internal sealed partial class WpfNativeMarkupRewriter
             element.Elements().Any() || !string.IsNullOrWhiteSpace(element.Value) ||
             element.Attributes().Any(a => !a.IsNamespaceDeclaration &&
                 (a.Name.NamespaceName.Length != 0 || a.Name.LocalName != formatProbe &&
-                 a.Name.LocalName is not ("Bind" or "Header" or "AutoHeader" or "Format" or "Width" or "MinWidth" or "MaxWidth" or "IsReadOnly"))))
+                 a.Name.LocalName is not ("Bind" or "Header" or "AutoHeader" or "Format" or "Width" or "MinWidth" or "MaxWidth" or "IsReadOnly" or
+                    "Lookup" or "DisplayMemberPath" or "SelectedValuePath" or "Editor"))))
         {
-            Fail("needs Bind and only accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth and IsReadOnly as optional attributes. Use a native WPF column for custom editors or templates.");
+            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath and Editor.");
             return;
         }
         if (element.Attribute("AutoHeader") is { } autoHeader &&
@@ -87,7 +106,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             return;
         }
         var readOnly = column.PropertyAssignments.FirstOrDefault(p => p.PropertyName == "IsReadOnly" && p.XmlNamespace.Length == 0);
-        var isReadOnly = true;
+        var isReadOnly = !lookup && !editor;
         if (readOnly is not null && (readOnly.Condition is not null || !bool.TryParse(readOnly.Value, out isReadOnly)))
         {
             var diagnostic = new DiagnosticInfo("TX0218", "Column IsReadOnly requires a literal True or False.",
@@ -96,6 +115,38 @@ internal sealed partial class WpfNativeMarkupRewriter
             context.RecordAttributeValueSpan?.Invoke(diagnostic, readOnly, new TextSpan(0, readOnly.Value.Length));
             return;
         }
+        if (editor && (lookup || isReadOnly))
+        {
+            Fail("Editor requires an editable column without Lookup.");
+            return;
+        }
+        if (lookup || editor)
+        {
+            var option = lookup ? "Lookup" : "Editor";
+            var value = element.Attribute(option)!.Value.Trim();
+            if (!parser.TryParseMarkupExtension(value, out var markup) ||
+                WpfMarkupExtensionSemantics.Classify(markup.Name, context) != XamlMarkupExtensionKind.StaticResource ||
+                markup.Arguments.Length != 1 || markup.Arguments[0] is { IsNamed: true, Name: not "ResourceKey" } ||
+                string.IsNullOrWhiteSpace(markup.Arguments[0].Value))
+            {
+                Fail(option + " requires a StaticResource referencing " +
+                    (lookup ? "a collection of choices." : "a DataTemplate for the edited row."));
+                return;
+            }
+            if (element.Attribute("Format") is not null)
+            {
+                Fail("Format cannot be combined with Lookup or Editor.");
+                return;
+            }
+        }
+        if (element.Attribute("DisplayMemberPath") is { } display && !ValidLookupPath(display) ||
+            element.Attribute("SelectedValuePath") is { } key && !ValidLookupPath(key))
+        {
+            Fail("DisplayMemberPath and SelectedValuePath require Lookup and literal property paths on its items.");
+            return;
+        }
+        bool ValidLookupPath(XAttribute attribute) => lookup && attribute.Value.Split('.').All(IsMember);
+
         var format = element.Attribute("Format")?.Value;
         if (format is not null && (!isReadOnly || string.IsNullOrWhiteSpace(format) || format.IndexOfAny(['{', '}']) >= 0))
         {
@@ -120,8 +171,10 @@ internal sealed partial class WpfNativeMarkupRewriter
         }
         try
         {
+            var edit = isReadOnly ? ColumnEdit.None : lookup ? ColumnEdit.Lookup :
+                editor ? ColumnEdit.Template : ColumnEdit.Standard;
             if (!WpfCompiledBinding.TryBindColumn(bind, path, span, context.WithDataType(rowType),
-                    editable: !isReadOnly, out var type, out var expression, format))
+                    edit, out var type, out var expression, format))
                 return;
             var nullable = type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } t &&
                 t.TypeArguments[0].SpecialType == SpecialType.System_Boolean;
@@ -136,10 +189,13 @@ internal sealed partial class WpfNativeMarkupRewriter
                 Fail("Format cannot be used with a Boolean checkbox column.");
                 return;
             }
-            var target = new XAttribute("Binding", "{Binding " + path + ", Mode=" + (isReadOnly ? "OneWay" : "TwoWay") + "}");
-            RegisterColumn(bind, expression, target, bindings, editable: !isReadOnly);
+            var targetName = editor ? "Text" : !lookup ? "Binding" :
+                Has("SelectedValuePath") ? "SelectedValueBinding" : "SelectedItemBinding";
+            var writes = edit is ColumnEdit.Lookup or ColumnEdit.Standard;
+            var target = new XAttribute(targetName, "{Binding " + path + ", Mode=" + (writes ? "TwoWay" : "OneWay") + "}");
+            RegisterColumn(bind, expression, target, bindings, editable: writes);
             (compactColumns ??= new()).Add((element, matches[0], target,
-                check, nullable, container is null, auto is null));
+                check && !lookup && !editor, nullable && !lookup && !editor, container is null, auto is null));
         }
         catch (WpfPendingBindingValidationException pending) when (
             ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
@@ -177,7 +233,10 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (setAutoGenerate) grid.SetAttributeValue("AutoGenerateColumns", "False");
             var path = source.Value.Trim();
             source.Remove();
-            column.Name = wpf + (check ? "DataGridCheckBoxColumn" : "DataGridTextColumn");
+            var lookup = column.Attribute("Lookup");
+            var editor = column.Attribute("Editor");
+            column.Name = wpf + (lookup is not null ? "DataGridComboBoxColumn" : editor is not null ? "DataGridTemplateColumn" :
+                check ? "DataGridCheckBoxColumn" : "DataGridTextColumn");
             var autoHeader = column.Attribute("AutoHeader");
             autoHeader?.Remove();
             if (column.Attribute("Header") is null)
@@ -187,10 +246,24 @@ internal sealed partial class WpfNativeMarkupRewriter
                     ? SplitHeader(member) : member);
             }
             column.Add(new XAttribute("SortMemberPath", path));
-            if (column.Attribute("IsReadOnly") is null) column.SetAttributeValue("IsReadOnly", "True");
+            if (column.Attribute("IsReadOnly") is null)
+                column.SetAttributeValue("IsReadOnly", lookup is null && editor is null ? "True" : "False");
             var format = column.Attribute("Format");
             format?.Remove();
-            if (IsDesignerPreview && format is not null)
+            if (lookup is not null)
+            {
+                lookup.Remove();
+                column.SetAttributeValue("ItemsSource", lookup.Value);
+                column.Add(target);
+            }
+            else if (editor is not null)
+            {
+                editor.Remove();
+                column.SetAttributeValue("CellEditingTemplate", editor.Value);
+                column.Add(new XElement(wpf + "DataGridTemplateColumn.CellTemplate",
+                    new XElement(wpf + "DataTemplate", new XElement(wpf + "TextBlock", target))));
+            }
+            else if (IsDesignerPreview && format is not null)
             {
                 // Keep custom literals (including commas and quotes) out of markup extension syntax.
                 column.Add(new XElement(wpf + "DataGridTextColumn.Binding",

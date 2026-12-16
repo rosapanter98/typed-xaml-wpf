@@ -92,7 +92,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 var start = caret > 0 ? text.LastIndexOf('<', caret - 1) : -1;
                 var control = start >= 0 ? TagName(text, start + 1, caret) : null;
                 available = available.RemoveAll(name => !XamlFormProperties.Supports(project,
-                    control == "Column" && name is "AutoHeader" or "Format" ? "Column." + name :
+                    control == "Column" && XamlFormProperties.IsColumnOption(name) ? "Column." + name :
                         WpfImplicitPropertyAliases.OptionalControlProperty(name, control) ??
                         WpfImplicitPropertyAliases.GetCanonicalName(name, control)));
                 current = current with { Members = available };
@@ -248,7 +248,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 name.EndsWith("For", StringComparison.Ordinal) && name.Length > 3 && char.IsWhiteSpace(name[name.Length - 4]))
                 return !typedCharacter || start == tag.Length - 1;
             if (name.EndsWith("Bind", StringComparison.Ordinal) && name.Length > 4 &&
-                char.IsWhiteSpace(name[name.Length - 5]) && TagName(name, 0, name.Length) == "Column")
+                char.IsWhiteSpace(name[name.Length - 5]) && TagName(name, 0, name.Length) is "Column" or "Field")
                 return !typedCharacter || start == tag.Length - 1 || tag.EndsWith(".", StringComparison.Ordinal);
             if (CollectionProperty(attribute) is "SearchMembers" or "SortBy" or "GroupBy" or "Filter")
                 return !typedCharacter || start == tag.Length - 1 || tag.TrimEnd().EndsWith(",", StringComparison.Ordinal);

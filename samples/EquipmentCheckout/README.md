@@ -49,7 +49,17 @@ Run this command from the sample directory to use both 2.5 packages from NuGet.
 dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=2.5.0 -- --controls
 ```
 
-Try searching for `tripod`, then clear the search. Select a row and change its quantity. Search stays disabled until you save or discard the draft. [LoanWorkspace](Views/LoanWorkspace.xaml) keeps the saved loan visible while you edit a separate draft. The arrow next to Save offers discard and new actions. The default sample and stock comparison do not reference the optional package.
+Try searching for `tripod`, then clear the search. Select a row and change its quantity. Search stays disabled until you save or discard the draft. [The 2.5 workspace](Compatibility/LoanWorkspace25.xaml) keeps the saved loan visible while you edit a separate draft. The arrow next to Save offers discard and new actions. The default sample and stock comparison do not reference the optional package.
+
+### Try the 2.6 forms preview
+
+Point `$feed` at a folder containing both local 2.6 packages.
+
+```powershell
+dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=2.6.0-local "-p:CheckoutLocalFeed=$feed" -- --controls
+```
+
+In the [new workspace](Views/LoanWorkspace.xaml), edit the borrower and select another row. Choose **Keep editing**, then press Escape to discard. Ctrl+S validates the draft before saving. If someone changed the saved loan, **Reload** offers to replace your draft. The [grid probe](Verification/LoanColumns26.xaml) exercises supplier and quantity editors during verification.
 
 ## Try compact inventory columns
 

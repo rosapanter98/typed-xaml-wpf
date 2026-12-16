@@ -1,0 +1,16 @@
+<DataGrid x:Class="EquipmentCheckout.Verification.LoanColumns26"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:verify="clr-namespace:EquipmentCheckout.Verification"
+          tx:RowType="verify:SupplierCheckoutRow" CanUserAddRows="False" ColumnWidth="*">
+  <DataGrid.Resources>
+    <verify:SupplierOptions x:Key="Suppliers" />
+    <DataTemplate x:Key="QuantityEditor" x:DataType="verify:SupplierCheckoutRow">
+      <TextBox Text="{Bind Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+    </DataTemplate>
+  </DataGrid.Resources>
+  <Column Header="Supplier" Bind="SupplierId" Lookup="{StaticResource Suppliers}" DisplayMemberPath="Name" SelectedValuePath="Id" />
+  <Column Header="Dispatch" Bind="DispatchSupplier" Lookup="{StaticResource Suppliers}" DisplayMemberPath="Name" />
+  <Column Bind="Quantity" Editor="{StaticResource QuantityEditor}" />
+  <Column Header="Confirmed" Bind="SupplierId" Lookup="{StaticResource Suppliers}" DisplayMemberPath="Name" SelectedValuePath="Id" IsReadOnly="True" />
+</DataGrid>

@@ -51,6 +51,38 @@ public sealed partial class CheckoutViewModel : ObservableObject
 #if CHECKOUT_CONTROLS_25
     [ObservableProperty]
     private string loanSearch = "";
+
+#if CHECKOUT_FORMS_26
+    [ObservableProperty]
+    private bool loanChanged;
+
+    [RelayCommand(CanExecute = nameof(CanEdit))]
+    private async Task ReloadLoanAsync()
+    {
+        IsBusy = true;
+        try
+        {
+            Status = "Reloading loans…";
+            await LoadAsync(Selection?.Id);
+            Status = "Loans reloaded";
+        }
+        catch (Exception error)
+        {
+            Status = "Reload failed. " + error.GetBaseException().Message;
+        }
+        finally { IsBusy = false; }
+    }
+
+    internal async Task<IEnumerable<TypedXaml.Wpf.Controls.FormError>> ValidateLoanAsync(object draft, CancellationToken token)
+    {
+        // Catch stale edits before dispatching Save. The database still owns write concurrency.
+        if (Selection is not { } original) return [];
+        var current = await repository.FindAsync(original.Id, token);
+        token.ThrowIfCancellationRequested();
+        LoanChanged = current != original;
+        return !LoanChanged ? [] : [new("This loan changed since it was opened. Reload before saving.")];
+    }
+#endif
 #endif
 
     public ObservableCollection<Checkout> Checkouts { get; } = [];
@@ -100,6 +132,9 @@ public sealed partial class CheckoutViewModel : ObservableObject
 
     private void ResetDraft()
     {
+#if CHECKOUT_FORMS_26
+        LoanChanged = false;
+#endif
         draft.PropertyChanged -= OnDraftChanged;
         draft = CheckoutDraft.From(Selection);
         draft.PropertyChanged += OnDraftChanged;
@@ -123,6 +158,9 @@ public sealed partial class CheckoutViewModel : ObservableObject
         SaveCommand.NotifyCanExecuteChanged();
         RemoveCommand.NotifyCanExecuteChanged();
         NewCheckoutCommand.NotifyCanExecuteChanged();
+#if CHECKOUT_FORMS_26
+        ReloadLoanCommand.NotifyCanExecuteChanged();
+#endif
         CancelCommand.NotifyCanExecuteChanged();
     }
 
@@ -133,7 +171,11 @@ public sealed partial class CheckoutViewModel : ObservableObject
         foreach (var row in rows)
             Checkouts.Add(row);
 
-        Selection = rows.FirstOrDefault(row => row.Id == selectedId) ?? rows.FirstOrDefault();
+        // Clearing the list clears the grid selection. Republish even an equal record
+        // so the grid and details point at the freshly loaded row.
+        selection = rows.FirstOrDefault(row => row.Id == selectedId) ?? rows.FirstOrDefault();
+        OnPropertyChanged(nameof(Selection));
+        ResetDraft();
         OnPropertyChanged(nameof(OnLoanCount));
         OnPropertyChanged(nameof(ReturnedCount));
     }

@@ -399,14 +399,14 @@ public sealed class WpfNativeBindingCompiler
                 RequiresNonNullValue = stateMatches.RequiresNonNullResource
             }
         };
-        var boundItemsSourceTypes = ImmutableDictionary.CreateBuilder<(int Line, int Column), INamedTypeSymbol>();
+        var boundScopeTypes = ImmutableDictionary.CreateBuilder<(int Line, int Column), INamedTypeSymbol>();
         var visitor = new BindingVisitor(bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
             eventReceivers, eventCalls, deferredLoad, focus, owningViewBindings, declarativeTriggers, stateMatches,
-            boundItemsSourceTypes, recordMarkupArgument, details, compactStyles);
+            boundScopeTypes, recordMarkupArgument, details, compactStyles);
         visitor.Visit(document.RootObject, context);
         details?.Bind((template, scope, row) =>
         {
-            boundItemsSourceTypes[(template.Line, template.Column)] = row;
+            boundScopeTypes[(template.Line, template.Column)] = row;
             visitor.Visit(template, scope, itemTemplateScope: new ItemTemplateScope(row, null), deferredCallScope: true);
         });
         if (previewNeedsColumns && !nativeMarkup.HasPreviewColumnsAt(CompactPreviewLine.GetValueOrDefault()))
@@ -648,8 +648,8 @@ public sealed class WpfNativeBindingCompiler
         details?.Apply(context);
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
 
-        (ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>, Compilation)? preparedItemTypes =
-            boundItemsSourceTypes.Count == 0 ? null : (boundItemsSourceTypes.ToImmutable(), compilation);
+        (ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>, Compilation)? preparedScopeTypes =
+            boundScopeTypes.Count == 0 ? null : (boundScopeTypes.ToImmutable(), compilation);
         var sharedSupport = sharedDescriptors is null ? WpfNativeBindingSupport.None : support | sharedDescriptors.Usage;
         if (namespaceOnly)
         {
@@ -667,7 +667,7 @@ public sealed class WpfNativeBindingCompiler
                 SourceMap = sourceMap,
                 BindingSupport = sharedSupport,
                 ValidationDocument = CaptureValidationDocument ? parsed.Document : null,
-                BoundItemsSourceTypes = preparedItemTypes
+                BoundScopeTypes = preparedScopeTypes
             });
         }
 
@@ -709,7 +709,7 @@ public sealed class WpfNativeBindingCompiler
             EventProofImports = requiresEventProof ? GetEventProofImports(xml.Root) : ImmutableArray<string>.Empty,
             BindingSupport = sharedSupport,
             ValidationDocument = CaptureValidationDocument ? parsed.Document : null,
-            BoundItemsSourceTypes = preparedItemTypes
+            BoundScopeTypes = preparedScopeTypes
         });
     }
 
@@ -1068,7 +1068,7 @@ public sealed class WpfNativeBindingCompiler
         WpfNativeEventReceiverCollector? eventReceivers, WpfNativeEventCalls eventCalls, WpfNativeDeferredLoad? deferredLoad,
         WpfNativeFocus focus,
         WpfNativeOwningViewBindings owningViewBindings, WpfNativeDeclarativeTriggers declarativeTriggers, WpfNativeMatch stateMatches,
-        ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>.Builder boundItemsSourceTypes,
+        ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>.Builder boundScopeTypes,
         Action<DiagnosticInfo, XamlPropertyAssignment, string>? recordMarkupArgument,
         WpfNativeDetails? details, WpfNativeCompactStyles compactStyles)
     {
@@ -1243,16 +1243,17 @@ public sealed class WpfNativeBindingCompiler
             XamlPropertyAssignment? selectedColumns = null;
             XamlPropertyAssignment? itemTemplate = null, contentTemplate = null;
             WpfCompiledBinding.BoundValueType? boundContent = null, inspectedObject = null;
-            var propertyGrid = node.XmlTypeName == "PropertyGrid" && node.XmlNamespace == WpfNativeImplicitProperties.ControlsNamespace &&
+            var optionalControl = node.XmlNamespace == WpfNativeImplicitProperties.ControlsNamespace &&
                 scope.Type?.ContainingAssembly.Name == "TypedXaml.Wpf.Controls";
+            var propertyGrid = optionalControl && node.XmlTypeName == "PropertyGrid";
+            var editForm = optionalControl && node.XmlTypeName == "Form";
             List<XamlPropertyAssignment>? rowBehaviors = null, collectionQuery = null;
             foreach (var authored in node.PropertyAssignments)
             {
                 if (isDeclarativeTrigger) continue;
                 var assignment = nativeMarkup.ImplicitProperties?.Resolve(authored, node, scope.Type, context) ?? authored;
                 if (assignment is { PropertyName: "Bind", XmlNamespace.Length: 0 } &&
-                    node.XmlTypeName == "Field" && node.XmlNamespace == WpfNativeImplicitProperties.ControlsNamespace &&
-                    scope.Type?.ContainingAssembly.Name == "TypedXaml.Wpf.Controls")
+                    optionalControl && node.XmlTypeName == "Field")
                     WpfCompiledBinding.ValidateFieldPath(assignment, context);
                 if (WpfNativeMarkupRewriter.IsColumnList(assignment.XmlNamespace, assignment.PropertyName))
                 {
@@ -1407,7 +1408,8 @@ public sealed class WpfNativeBindingCompiler
                 if (assignment is { PropertyName: "Content", XmlNamespace.Length: 0, Condition: null, IsAttached: false } &&
                     node.PropertyAssignments.Any(a => a.PropertyName == "ContentTemplate"))
                     captureValueType = value => boundContent = value;
-                if (propertyGrid && assignment is { PropertyName: "SelectedObject", XmlNamespace.Length: 0, Condition: null, IsAttached: false })
+                if (assignment is { XmlNamespace.Length: 0, Condition: null, IsAttached: false } &&
+                    ((propertyGrid && assignment.PropertyName == "SelectedObject") || (editForm && assignment.PropertyName == "Edit")))
                     captureValueType = value => inspectedObject = value;
                 // List Members needs the probe and any bindings supplying a downstream type
                 // (notably ItemsSource). Unrelated values need no Roslyn validation for this query.
@@ -1433,7 +1435,7 @@ public sealed class WpfNativeBindingCompiler
             if (itemsSourceCapture?.ItemType is { } boundItemType)
             {
                 itemsSourceType = boundItemType;
-                boundItemsSourceTypes[(node.Line, node.Column)] = boundItemType;
+                boundScopeTypes[(node.Line, node.Column)] = boundItemType;
             }
             details?.RecordMaster(node, scope.Type, context, itemsSourceType);
             if (attributesEvaluated && propertyGrid)
@@ -1479,6 +1481,19 @@ public sealed class WpfNativeBindingCompiler
             // Its bindings still need a source contract at the template or inside it.
             var childContext = isControlTemplate
                 ? context.WithCompiledBindings() : context;
+            // Form.Edit supplies the data context of the content only. An ordinary
+            // Binding has no statically known model, so never guess the parent VM.
+            if (editForm)
+            {
+                childContext = context.WithDataType(null, MissingDataTypeReason.ScopeBoundary);
+                if (inspectedObject is { } draft &&
+                    WpfValidationTargetTypes.TryMap(draft.Type, draft.Compilation, context.Compilation, out var mappedDraft) &&
+                    mappedDraft is INamedTypeSymbol { SpecialType: not SpecialType.System_Object } model)
+                {
+                    boundScopeTypes[(node.Line, node.Column)] = model;
+                    childContext = context.WithDataType(model);
+                }
+            }
             var visualBodyParent = isControlTemplate
                 ? WpfNativeTemplateBindings.ResolveParent(node, scope.Type, context) : activeTemplateParent;
             var directGridViewChildRow = gridViewRowType is not null && WpfNativeGridViewRowType.HasDirectColumns(node, scope.Type, context)
@@ -1512,6 +1527,8 @@ public sealed class WpfNativeBindingCompiler
                 var valueContext = WpfSemanticBinder.ResolvePropertyValueContext(property.PropertyName, property.XmlNamespace,
                     node.XmlNamespace, scope.Type, context.WithXmlNamespaces(property.XmlNamespaces),
                     scope.InheritedContext.WithXmlNamespaces(property.XmlNamespaces));
+                if (editForm && property.PropertyName is "Children" or "Form.Children")
+                    valueContext = childContext.WithXmlNamespaces(property.XmlNamespaces);
                 var nestedStyleScope = styleScope;
                 if (WpfNativeStyleScope.IsSetterProperty(property.PropertyName, property.XmlNamespace,
                         node, scope.Type, valueContext, "Value"))
@@ -2107,8 +2124,8 @@ public sealed record WpfNativeBindingCompilation(bool Success, string PreparedXa
     // Preserve the original model, before style and trigger normalization, only for ordinary path validation.
     internal XamlDocumentModel? ValidationDocument { get; init; }
 
-    // Advisory validation consumes the row types proved by the compiled ItemsSource bindings.
-    internal (ImmutableDictionary<(int Line, int Column), INamedTypeSymbol> Types, Compilation Compilation)? BoundItemsSourceTypes { get; init; }
+    // Advisory validation shares the row and draft scopes proved by native preparation.
+    internal (ImmutableDictionary<(int Line, int Column), INamedTypeSymbol> Types, Compilation Compilation)? BoundScopeTypes { get; init; }
 
     /// <summary>Exact authored UTF-16 spans for editor diagnostics whose original token was verified.</summary>
     public ImmutableDictionary<DiagnosticInfo, TextSpan> DiagnosticSpans { get; init; } =

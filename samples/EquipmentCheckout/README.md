@@ -5,26 +5,32 @@ A .NET 11 WPF app that tracks equipment loans with EF Core and SQLite. MySQL is 
 | Stock WPF | Typed XAML |
 | --- | --- |
 | [Stock editor](Views/StockEditor.xaml) | [Compiled editor](Views/CompiledEditor.xaml) |
-| `Text="{Binding EditorTitle}"` | `Text="{tx:Bind EditorTitle}"` |
+| `Text="{Binding EditorTitle}"` | `Text="{Bind EditorTitle}"` |
 
 The app opens the Typed XAML editor by default. Use `--stock` to open the stock editor. Both use the same commands and checkout records.
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
 The sample uses [TypedXaml.Wpf 1.8.0](https://www.nuget.org/packages/TypedXaml.Wpf/1.8.0)
-from NuGet. The stock editor builds with ordinary WPF. When testing 0.9.0,
-the project selects the [compatibility view](Compatibility/CompiledEditor.xaml).
+from NuGet by default with the [previous editor](Compatibility/CompiledEditor21.xaml).
+Versions before 0.10 use the [original view](Compatibility/CompiledEditor.xaml).
+The stock editor builds with ordinary WPF.
 
-The [project](EquipmentCheckout.csproj) declares `tx` and `local` once for
-automatic discovery. The editor sets
-`tx:Scope.DefaultUpdateSourceTrigger="PropertyChanged"` once, checks all
-three label targets and uses `HasError(EditorForm)` to guard Save.
-Escape uses the same command as Cancel.
+Run `dotnet run -p:CheckoutPackageVersion=2.3.0` from this directory to try the new form.
+With the 2.3 package and compact syntax enabled, the
+[project](EquipmentCheckout.csproj) selects the new editor. It declares
+`LiveEditing="True"` once, checks label targets and uses `HasError(EditorForm)`
+to guard Save. Escape cancels the draft and Ctrl+S saves it. The ViewModel
+compares the draft with the saved values to show “Unsaved changes”.
 
 ~~~xml
-<Label Content="_Equipment" tx:Label.For="EquipmentField" />
-<TextBox x:Name="EquipmentField" MaxLength="100" Text="{tx:Bind Draft.Equipment}" />
+<TextBox x:Name="EquipmentField" Label="_Equipment" MaxLength="100" Text="{Bind Draft.Equipment}" />
 ~~~
+
+The [adaptive form check](Verification/CheckoutProductivityProbe.xaml) resizes
+the editor while a field is invalid and exercises both summary navigation and
+the first-error button. The [fixed breakpoint check](Verification/CheckoutFormProbe.xaml)
+compares the positions of the inputs with explicit WPF.
 
 ## Try compact inventory columns
 
@@ -104,7 +110,7 @@ Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The reposi
 
 ~~~powershell
 git submodule update --init
-$version = '2.1.0-local'
+$version = '2.3.0-local'
 $feed = Join-Path (Get-Location).Path 'artifacts/local-packages'
 dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o $feed -p:Version=$version -p:PackageVersion=$version
 $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'
@@ -241,7 +247,9 @@ while MySQL holds a row lock, and stops the server when the run ends.
 To run popup, keyboard-focus, or text-composition probes on a private Windows
 desktop, build the sample with `-p:CheckoutIncludeVerification=true` and use
 [Test-CheckoutPopups.ps1](eng/Test-CheckoutPopups.ps1). These probes use their
-own test data.
+own test data. With 2.3 and compact syntax, the keyboard probe also checks
+that focus survives resizing and that Tab reaches error links and skips a
+cleared summary.
 
 ~~~powershell
 $appDll = (Resolve-Path bin/Debug/net11.0-windows/EquipmentCheckout.dll).Path

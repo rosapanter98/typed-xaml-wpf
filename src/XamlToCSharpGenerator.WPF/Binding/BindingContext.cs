@@ -109,6 +109,13 @@ internal sealed class BindingContext
         Document, Compilation, XmlnsMap, Diagnostics, StrictMode, CSharpExpressionsEnabled,
         ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces, false, NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings, NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan, NativeBindingDefaults, ImplicitExtensions);
 
+    public BindingContext WithLiveEditing(bool enabled) => new(
+        Document, Compilation, XmlnsMap, Diagnostics, StrictMode, CSharpExpressionsEnabled,
+        ImplicitCSharpExpressionsEnabled, DataType, MissingTypeReason, XmlNamespaces, CompiledBindingsAllowed,
+        NativeTemplateFactoryOwner, ValidationSession, NativeElementNames, NativeBindingArguments, NativeStockBindings,
+        NativePathQuery, RecordMissingBindingMember, SharedDescriptors, RecordAttributeValueSpan,
+        (NativeBindingDefaults.Mode, enabled ? "PropertyChanged" : null), ImplicitExtensions);
+
     // Reopen only a scope with an explicit context contract: a typed template
     // body or one proven direct Native Style setter value.
     public BindingContext WithCompiledBindings() => CompiledBindingsAllowed ? this : new(

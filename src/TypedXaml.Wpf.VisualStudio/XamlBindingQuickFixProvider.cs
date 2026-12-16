@@ -135,7 +135,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         if (!dictionary && XamlTemplateEditor.Fix(project, input, compilation, generatorOptions, selection, token) is { } template)
             return template;
         if (XamlCompactAction.Find(input, compilation, generatorOptions, dictionary, selection,
-            UsesImplicitProperties(project), UsesImplicitExtensions(project), SupportsSelectionShorthand(project), token) is { } compact)
+            UsesImplicitProperties(project), UsesImplicitExtensions(project), SupportsSelectionShorthand(project),
+            project, token) is { } compact)
             return compact;
         var conversion = dictionary ? null :
             WpfBindingMigrationService.FindQuickFix(input, compilation, selection, generatorOptions, UsesImplicitExtensions(project), token);

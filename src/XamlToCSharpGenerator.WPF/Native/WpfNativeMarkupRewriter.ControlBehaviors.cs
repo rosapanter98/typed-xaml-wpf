@@ -79,7 +79,11 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     internal static bool IsControlBehavior(string xmlNamespace, string name) =>
         WpfXmlNamespaces.IsTypedXaml(xmlNamespace) &&
-        name is "TextBox.Placeholder" or "TextBox.SelectAllOnFocus" or "Items.EmptyTemplate" or FormTextReadOnly or FormerFormReadOnly
+        name is "TextBox.Label" or "TextBox.ShowValidation" or "TextBox.Required"
+            or "ComboBox.Label" or "ComboBox.ShowValidation" or "ComboBox.Required"
+            or "DatePicker.Label" or "DatePicker.ShowValidation" or "DatePicker.Required"
+            or "Button.Shortcut" or "Button.ShowShortcut" or "Button.FocusFirstError" or "Form.ValidationSummary"
+            or "TextBox.Placeholder" or "TextBox.SelectAllOnFocus" or "Items.EmptyTemplate" or FormTextReadOnly or FormerFormReadOnly
             or Virtualize or InheritContext or "Items.EmptyText" or "Button.ShowBusy"
             or "TreeView.SelectedItem" or "ScrollViewer.AutoScroll"
             or "TextBlock.Selectable" or "ComboBox.Searchable" or "Window.RememberPlacement"
@@ -93,19 +97,20 @@ internal sealed partial class WpfNativeMarkupRewriter
     {
         var name = assignment.PropertyName;
         bool Is(string ns, string type) =>
-            WpfKnownTypeResolver.TryResolve(ns, type, context.Compilation, out var expected) &&
+            WpfKnownTypeResolver.TryResolveControl(ns, type, context.Compilation, out var expected) &&
             expected is not null && host is not null && TypeMemberFinder.IsSameOrDerivedFrom(host, expected);
 
         var control = name switch
         {
-            "Items.EmptyTemplate" or "Items.EmptyText" => "ItemsControl",
-            "Button.ShowBusy" => "Button",
+            "Items.EmptyTemplate" or "Items.EmptyText" or "Form.ValidationSummary" => "ItemsControl",
+            "Button.ShowBusy" or "Button.Shortcut" or "Button.ShowShortcut" or "Button.FocusFirstError" => "Button",
             "TreeView.SelectedItem" => "TreeView",
             "ScrollViewer.AutoScroll" => "ScrollViewer",
             "ListBox.SelectedItems" or "ListBox.ScrollToSelection" or "ListBox.DoubleClick" => "ListBox",
             "DataGrid.SelectedItems" or "DataGrid.RowDoubleClick" => "DataGrid",
             "TextBlock.AutoToolTip" or "TextBlock.Selectable" => "TextBlock",
-            "ComboBox.Searchable" => "ComboBox",
+            "ComboBox.Searchable" or "ComboBox.Label" or "ComboBox.Required" or "ComboBox.ShowValidation" => "ComboBox",
+            "DatePicker.Label" or "DatePicker.Required" or "DatePicker.ShowValidation" => "DatePicker",
             "Window.RememberPlacement" => "Window",
             _ => "TextBox"
         };
@@ -125,8 +130,31 @@ internal sealed partial class WpfNativeMarkupRewriter
             return;
         }
 
-        behaviorOwner ??= "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document);
         var value = assignment.Value.Trim();
+        if (name is "Form.ValidationSummary" or "Button.FocusFirstError")
+        {
+            RewriteFormNavigation(node, assignment, context, bindings);
+            return;
+        }
+        if (name == "Button.ShowShortcut")
+        {
+            ShowShortcut(assignment, context);
+            return;
+        }
+        if (name is "TextBox.Label" or "TextBox.ShowValidation" or "TextBox.Required"
+            or "ComboBox.Label" or "ComboBox.ShowValidation" or "ComboBox.Required"
+            or "DatePicker.Label" or "DatePicker.ShowValidation" or "DatePicker.Required")
+        {
+            var label = name.EndsWith(".Label", System.StringComparison.Ordinal);
+            if (label && (value.Length == 0 || WpfMarkupExtensionSemantics.IsMarkupAttribute(value) && !Resource()))
+                Fail("requires label text or a WPF resource.");
+            else if (!label && !bool.TryParse(value, out _))
+                Fail("requires True or False.");
+            else QueueField(assignment, context);
+            return;
+        }
+
+        behaviorOwner ??= "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document);
         switch (name)
         {
             case "ListBox.DoubleClick":
@@ -145,6 +173,21 @@ internal sealed partial class WpfNativeMarkupRewriter
                     "DataGrid.RowDoubleClick" => WpfControlBehavior.RowDoubleClick,
                     _ => WpfControlBehavior.SelectedItems
                 };
+                break;
+            case "Button.Shortcut":
+                if (!IsShortcut(value, context))
+                {
+                    Fail("requires a literal key gesture such as Ctrl+S, F5 or Escape.");
+                    return;
+                }
+                if (!node.PropertyAssignments.Any(a => a.PropertyName == "Command") &&
+                    !node.PropertyElements.Any(p => p.PropertyName.EndsWith(".Command", System.StringComparison.Ordinal)))
+                {
+                    Fail("requires an explicit Button.Command.");
+                    return;
+                }
+                CheckShortcut(assignment, value, context);
+                behaviors |= WpfControlBehavior.Shortcut;
                 break;
             case "Items.EmptyText":
             case "TextBox.Placeholder":

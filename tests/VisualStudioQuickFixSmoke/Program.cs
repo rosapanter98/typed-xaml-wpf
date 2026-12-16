@@ -490,7 +490,9 @@ internal static partial class Program
         var implicitContext = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
             CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true))).GetProject(projectId)!;
         var olderProperties = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
-            CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, selectionShorthand: false))).GetProject(projectId)!;
+            CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, selectionShorthand: false, forms: false))).GetProject(projectId)!;
+        var forms22 = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, advancedForms: false))).GetProject(projectId)!;
         var resourceProject = selectedDictionary.GetProject(projectId)!;
         var compact = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
             CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, implicitExtensions: true)
@@ -577,7 +579,7 @@ internal static partial class Program
         var extensionContext = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
             CreateConfig(path, itemGroup: "WxsgNativePage", implicitExtensions: true))).GetProject(projectId)!;
         VerifyProjectOptOut(compact, implicitContext, extensionContext, typedContext, path);
-        await VerifyCompactSyntaxAsync(implicitContext, olderProperties, extensionContext, typedContext, path, typedXaml, token);
+        await VerifyCompactSyntaxAsync(implicitContext, olderProperties, forms22, extensionContext, typedContext, path, typedXaml, token);
         var patternPage = SourceText.From("""
             <StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:tx="urn:typed-xaml">
               <TextBlock Text="{= Owner switch { { Name.Length: > 0 } => Name, _ => &quot;—&quot; }}" />
@@ -638,8 +640,53 @@ internal static partial class Program
             bareRepaired == bareBinding, "A bare binding repair must preserve the spelling and omit xmlns:tx.");
 
         await CheckAttribute(implicitContext, "<StackPanel Spa| />", "Spacing");
-        await CheckAttribute(implicitContext, "<Grid | />", "ColumnSpacing", "Columns", "RowSpacing", "Rows");
-        await CheckAttribute(implicitContext, "<Grid><TextBox | /></Grid>", "Cell", "ClearButton", "Column", "Placeholder", "Row", "SelectAllOnFocus", "Submit");
+        await CheckAttribute(implicitContext, "<Grid | />", "AutoRows", "ColumnSpacing", "Columns", "LabelPosition", "LiveEditing",
+            "MinColumnWidth", "RowSpacing", "Rows", "Spacing", "StackBelow");
+        await CheckAttribute(forms22, "<Grid | />", "AutoRows", "ColumnSpacing", "Columns", "RowSpacing", "Rows", "Spacing", "StackBelow");
+        await CheckAttribute(forms22, "<TextBox Lab| />", "Label");
+        await CheckAttribute(forms22, "<ComboBox Lab| />");
+        await CheckAttribute(forms22, "<Button Sho| />", "Shortcut", "ShowBusy");
+        await CheckAttribute(implicitContext, """<Grid Columns="*,*" Min| />""");
+        await CheckAttribute(implicitContext, """<Grid MinColumnWidth="220" Sta| />""");
+        await CheckAttribute(implicitContext, """<Grid MinColumnWidth="220"><Button Ce| /></Grid>""");
+        await CheckAttribute(implicitContext, """<Grid MinColumnWidth="220" Col| />""", "ColumnSpacing");
+        await CheckAttribute(implicitContext, "<ComboBox Lab| />", "Label");
+        await CheckAttribute(implicitContext, "<DatePicker Sho| />", "ShowValidation");
+        await CheckAttribute(implicitContext, """<ComboBox tx:ComboBox.Label="_Type" Lab| />""");
+        await CheckAttribute(implicitContext, """<Button ToolTip="Save" ShowS| />""");
+        await CheckAttribute(implicitContext, "<ItemsControl Val| />", "ValidationSummary");
+        await CheckAttribute(implicitContext, """<ItemsControl ItemsSource="{Binding Items}" Val| />""");
+        await CheckAttribute(implicitContext, """<StackPanel><Grid x:Name="Editor"/><TextBox x:Name="EditorField"/><ItemsControl ValidationSummary="Ed|"/></StackPanel>""", "Editor");
+        await CheckAttribute(typedContext, """<StackPanel><Grid x:Name="Editor"/><Button tx:Button.FocusFirstError="Ed|"/></StackPanel>""", "Editor");
+        await CheckAttribute(forms22, """<StackPanel><Grid x:Name="Editor"/><Button FocusFirstError="Ed|"/></StackPanel>""");
+
+        async Task CheckFormHover(Project project, string body, string name, string? expected)
+        {
+            var markup = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", body);
+            var offset = markup.LastIndexOf(name, StringComparison.Ordinal);
+            var result = await XamlPropertyQuickInfoProvider.FindAsync(new[] { project }, new[] { projectPath },
+                path, markup, offset + 1, token);
+            Require(expected is null ? result is null :
+                result is { } tip && tip.Span == new TextSpan(offset, name.Length) && tip.Content.Contains(expected),
+                "Unexpected form Quick Info for " + body);
+        }
+        const string labeledCombo = """<ComboBox Label="_Type" />""";
+        await CheckFormHover(implicitContext, labeledCombo, "Label", "tx:ComboBox.Label");
+        await CheckFormHover(forms22, labeledCombo, "Label", null);
+        await CheckFormHover(typedContext, labeledCombo, "Label", null);
+        await CheckFormHover(forms22, """<TextBox Label="_Type" />""", "Label", "tx:TextBox.Label");
+        await CheckFormHover(typedContext, """<Grid xmlns:f="urn:typed-xaml" f:Grid.MinColumnWidth="220" />""",
+            "f:Grid.MinColumnWidth", "tx:Grid.MinColumnWidth");
+        await CheckFormHover(implicitContext, """<Grid xmlns:f="urn:other" f:Grid.MinColumnWidth="220" />""",
+            "f:Grid.MinColumnWidth", null);
+        await CheckAttribute(implicitContext, """<Grid RowSpacing="4" Spa| />""");
+        await CheckAttribute(implicitContext, """<Grid Rows="Auto" Stack| />""");
+        await CheckAttribute(implicitContext, "<Button Shor| />", "Shortcut");
+        await CheckAttribute(implicitContext, """<Grid AutoRows="Auto"><TextBox | /></Grid>""",
+            "ClearButton", "Label", "Placeholder", "Required", "SelectAllOnFocus", "ShowValidation", "Submit");
+        await CheckAttribute(implicitContext, """<Grid Columns="*,*" tx:Grid.StackBelow="420"><Grid.Children><Button C| /></Grid.Children></Grid>""");
+        await CheckAttribute(implicitContext, """<Grid><Grid.Resources><TextBox x:Key="Input" Lab| /></Grid.Resources></Grid>""");
+        await CheckAttribute(implicitContext, "<Grid><TextBox | /></Grid>", "Cell", "ClearButton", "Column", "Label", "Placeholder", "Required", "Row", "SelectAllOnFocus", "ShowValidation", "Submit");
         await CheckAttribute(implicitContext, "<ScrollViewer | />", "AutoScroll");
         await CheckAttribute(implicitContext, "<TextBlock Sel| />", "Selectable");
         await CheckAttribute(implicitContext, "<ComboBox Sear| />", "Searchable");
@@ -647,6 +694,10 @@ internal static partial class Program
         await CheckAttribute(implicitContext, "<ListBox | />", "DoubleClick", "EmptyText", "ScrollToSelection", "SelectedItems", "Virtualize");
         await CheckAttribute(compact, "<DataGrid Sel| />", "SelectedItems");
         await CheckAttribute(olderProperties, "<DataGrid Sel| />");
+        await CheckAttribute(olderProperties, "<Grid | />", "ColumnSpacing", "Columns", "RowSpacing", "Rows");
+        await CheckAttribute(olderProperties, "<StackPanel Spa| />", "Spacing");
+        await CheckAttribute(olderProperties, "<Button Sho| />", "ShowBusy");
+        await CheckAttribute(olderProperties, "<TextBox Lab| />");
         await CheckAttribute(olderProperties, "<ListBox | />", "DoubleClick", "EmptyText", "ScrollToSelection", "Virtualize");
         await CheckAttribute(typedContext, "<DataGrid Sel| />");
         await CheckAttribute(compact, """<ListBox SelectionMode="Single" Sel| />""");
@@ -665,7 +716,7 @@ internal static partial class Program
         await CheckAttribute(implicitContext, """<ListBox ScrollViewer.CanContentScroll="True" Vir| />""");
         await CheckAttribute(implicitContext, "<ListView Vir|><ListView.ItemsPanel><ItemsPanelTemplate><StackPanel/></ItemsPanelTemplate></ListView.ItemsPanel></ListView>");
         await CheckAttribute(implicitContext, "<DataGrid Emp| />", "EmptyText");
-        await CheckAttribute(implicitContext, "<Button Sho| />", "ShowBusy");
+        await CheckAttribute(implicitContext, "<Button Sho| />", "Shortcut", "ShowBusy", "ShowShortcut");
         await CheckAttribute(implicitContext, "<ContextMenu Inh| />", "InheritDataContext");
         await CheckAttribute(implicitContext, """<ContextMenu DataContext="{Binding}" Inh| />""");
         await CheckAttribute(implicitContext, "<TextBlock Auto| />", "AutoToolTip");
@@ -894,6 +945,20 @@ internal static partial class Program
         var goodGap = SourceText.From(badGap.ToString().Replace("-1", "8"));
         Require((await AnalyzeAsync(implicitPage, goodGap).ConfigureAwait(false)).IsEmpty,
             "Repairing an unsaved bare Spacing should clear its diagnostic.");
+
+        var shortcuts = EditorXaml.Replace("""<TextBlock Text="{Binding Name}" />""", """
+            <StackPanel>
+              <Button Command="{Binding Save}" Shortcut="Ctrl+S"/>
+              <Button Command="{Binding Send}" Shortcut="Control+S"/>
+            </StackPanel>
+            """);
+        var conflicts = await AnalyzeAsync(implicitPage, SourceText.From(shortcuts)).ConfigureAwait(false);
+        Require(conflicts.Length == 1 && conflicts[0].Diagnostic.Id == "TX0237" &&
+            conflicts[0].Diagnostic.Severity == DiagnosticSeverity.Warning &&
+            conflicts[0].Diagnostic.Location.SourceSpan.Start == shortcuts.LastIndexOf("Shortcut=", StringComparison.Ordinal),
+            "An unsaved duplicate gesture should warn at the second Shortcut.");
+        Require((await AnalyzeAsync(implicitPage, SourceText.From(shortcuts.Replace("Control+S", "Ctrl+Enter")))
+            .ConfigureAwait(false)).IsEmpty, "The shortcut warning should clear after an unsaved repair.");
 
         var aliasOnly = SourceText.From(brokenText.ToString().Replace("xmlns:tx=\"urn:typed-xaml\" ", ""));
         var configuredAlias = opened.WithAnalyzerConfigDocumentText(configId,
@@ -1405,12 +1470,14 @@ internal static partial class Program
         string itemGroup = "TypedXamlMigrationPage", bool designTime = true, string targetFramework = "net48",
         string targetFrameworks = "", bool automaticSelection = false, bool validateBindings = false, string projectAliases = "",
         string migrationSidecar = "", bool implicitProperties = false, bool implicitExtensions = false,
-        bool selectionShorthand = true) =>
+        bool selectionShorthand = true, bool forms = true, bool advancedForms = true) =>
         $"""
         is_global = true
         build_property.TypedXamlEnabled = {enabled}
         build_property.DesignTimeBuild = {designTime}
         build_property.TypedXamlValidateBindings = {validateBindings}
+        {(forms ? "build_property._TypedXamlSupportsForms = true" : "")}
+        {(forms && advancedForms ? "build_property._TypedXamlSupportsAdvancedForms = true" : "")}
         {(selectionShorthand ? "build_property._TypedXamlSupportsSelectionShorthand = true" : "")}
         build_property.TypedXamlImplicitProperties = {implicitProperties}
         build_property.TypedXamlImplicitExtensions = {implicitExtensions}

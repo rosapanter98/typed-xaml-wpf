@@ -387,6 +387,22 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 vsix.Major >= 2)
                 passed &= await CheckCompletionAsync("SelectionShorthand", "", "SelectedItems", commitPrefix: "SelectedIte",
                     element: "<DataGrid ItemsSource=\"{Bind Rows}\" SelectedIte=\"{Bind Chosen}\" />");
+            if (vsix >= new Version(2, 2))
+            {
+                passed &= await CheckCompletionAsync("FieldLabel", "", "Label", commitPrefix: "Lab",
+                    element: "<TextBox Lab=\"Equipment\" />");
+                passed &= await CheckCompletionAsync("ResponsiveGrid", "", "StackBelow", commitPrefix: "StackB",
+                    element: "<Grid Columns=\"*,*\" StackB=\"480\" />");
+                passed &= await CheckCompletionAsync("ButtonShortcut", "", "Shortcut", commitPrefix: "Shor",
+                    element: "<Button Command=\"{Binding Save}\" Shor=\"Ctrl+S\" />");
+            }
+            if (vsix >= new Version(2, 3))
+            {
+                passed &= await CheckCompletionAsync("AutoFitGrid", "", "MinColumnWidth", commitPrefix: "MinC",
+                    element: "<Grid MinC=\"220\" />");
+                passed &= await CheckCompletionAsync("DateLabel", "", "Label", commitPrefix: "Lab",
+                    element: "<DatePicker Lab=\"Due date\" />");
+            }
             passed &= await CheckCompletionAsync("CompactStyle", "", "Padding", commitPrefix: "Pad",
                 element: "<Button><Button.Style><tx:Style TargetType=\"Button\" Pad=\"4\" /></Button.Style></Button>");
             passed &= await CheckCompletionAsync("ImplicitStyle", "", "Padding", commitPrefix: "Pad",

@@ -10,6 +10,23 @@ internal static class WpfKnownTypeResolver
 {
     private static readonly ConditionalWeakTable<Compilation, KnownTypes> Types = new();
 
+    // DatePicker is a PresentationFramework control outside the BAML known-type
+    // table. Verify its identity without changing ordinary XML namespace lookup.
+    internal static bool TryResolveControl(string clrNamespace, string name, Compilation compilation,
+        out INamedTypeSymbol? symbol)
+    {
+        if (name != "DatePicker" || clrNamespace != "System.Windows.Controls")
+            return TryResolve(clrNamespace, name, compilation, out symbol);
+
+        symbol = null;
+        if (!TryResolve("System.Windows", "FrameworkElement", compilation, out var element) || element is null)
+            return false;
+        const string metadataName = "System.Windows.Controls.DatePicker";
+        var assembly = element.ContainingAssembly;
+        symbol = assembly.GetTypeByMetadataName(metadataName) ?? assembly.ResolveForwardedType(metadataName);
+        return symbol is not null;
+    }
+
     internal static bool TryResolve(
         string clrNamespace, string metadataTypeName, Compilation compilation, out INamedTypeSymbol? symbol)
     {

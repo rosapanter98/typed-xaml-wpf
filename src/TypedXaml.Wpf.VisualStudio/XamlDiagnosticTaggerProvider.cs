@@ -11,6 +11,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 using Microsoft.VisualStudio.LanguageServices;
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Threading;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Adornments;
@@ -170,7 +171,7 @@ internal sealed class XamlDiagnosticTaggerProvider : IViewTaggerProvider
         private void QueueRefresh()
         {
             var requested = Interlocked.Increment(ref generation);
-            _ = ThreadHelper.JoinableTaskFactory.RunAsync(() => RefreshAsync(requested));
+            RefreshAsync(requested).Forget();
         }
 
         private bool IsCurrentRequest(long requested)

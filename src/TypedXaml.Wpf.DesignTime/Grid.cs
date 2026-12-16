@@ -8,6 +8,72 @@ namespace TypedXaml.Wpf.DesignTime;
 /// <remarks>Native expands layout literals during compilation. The editor stores them without changing layout.</remarks>
 public static class Grid
 {
+    /// <summary>Identifies the minimum column width used to fit fields across the available space.</summary>
+    public static readonly DependencyProperty MinColumnWidthProperty =
+        DependencyProperty.RegisterAttached("MinColumnWidth", typeof(double), typeof(Grid));
+
+    /// <summary>Gets the minimum column width used to fit fields across the available space.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfGrid))]
+    public static double GetMinColumnWidth(WpfGrid target) => (double)target.GetValue(MinColumnWidthProperty);
+
+    /// <summary>Sets the minimum column width used to fit fields across the available space.</summary>
+    public static void SetMinColumnWidth(WpfGrid target, double value) => target.SetValue(MinColumnWidthProperty, value);
+
+    /// <summary>Identifies the label position, Top or Left.</summary>
+    public static readonly DependencyProperty LabelPositionProperty =
+        DependencyProperty.RegisterAttached("LabelPosition", typeof(string), typeof(Grid));
+
+    /// <summary>Gets the label position, Top or Left.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfGrid))]
+    public static string? GetLabelPosition(WpfGrid target) => (string?)target.GetValue(LabelPositionProperty);
+
+    /// <summary>Sets the label position, Top or Left.</summary>
+    public static void SetLabelPosition(WpfGrid target, string? value) => target.SetValue(LabelPositionProperty, value);
+
+    /// <summary>Identifies whether editable bindings update the source as the field changes.</summary>
+    public static readonly DependencyProperty LiveEditingProperty =
+        DependencyProperty.RegisterAttached("LiveEditing", typeof(bool), typeof(Grid));
+
+    /// <summary>Gets whether editable bindings update the source as the field changes.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfGrid))]
+    public static bool GetLiveEditing(WpfGrid target) => (bool)target.GetValue(LiveEditingProperty);
+
+    /// <summary>Sets whether editable bindings update the source as the field changes.</summary>
+    public static void SetLiveEditing(WpfGrid target, bool value) => target.SetValue(LiveEditingProperty, value);
+
+    /// <summary>Identifies the gap between rows and columns.</summary>
+    public static readonly DependencyProperty SpacingProperty =
+        DependencyProperty.RegisterAttached("Spacing", typeof(string), typeof(Grid));
+
+    /// <summary>Gets the gap between rows and columns.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfGrid))]
+    public static string? GetSpacing(WpfGrid target) => (string?)target.GetValue(SpacingProperty);
+
+    /// <summary>Sets the gap between rows and columns.</summary>
+    public static void SetSpacing(WpfGrid target, string? value) => target.SetValue(SpacingProperty, value);
+
+    /// <summary>Identifies the width below which children stack vertically.</summary>
+    public static readonly DependencyProperty StackBelowProperty =
+        DependencyProperty.RegisterAttached("StackBelow", typeof(double), typeof(Grid));
+
+    /// <summary>Gets the width below which children stack vertically.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfGrid))]
+    public static double GetStackBelow(WpfGrid target) => (double)target.GetValue(StackBelowProperty);
+
+    /// <summary>Sets the width below which children stack vertically.</summary>
+    public static void SetStackBelow(WpfGrid target, double value) => target.SetValue(StackBelowProperty, value);
+
+    /// <summary>Identifies automatic row-major placement using Auto heights.</summary>
+    public static readonly DependencyProperty AutoRowsProperty =
+        DependencyProperty.RegisterAttached("AutoRows", typeof(string), typeof(Grid));
+
+    /// <summary>Gets automatic row-major placement using Auto heights.</summary>
+    [AttachedPropertyBrowsableForType(typeof(WpfGrid))]
+    public static string? GetAutoRows(WpfGrid target) => (string?)target.GetValue(AutoRowsProperty);
+
+    /// <summary>Sets automatic row-major placement using Auto heights.</summary>
+    public static void SetAutoRows(WpfGrid target, string? value) => target.SetValue(AutoRowsProperty, value);
+
     /// <summary>Identifies the compact row heights.</summary>
     public static readonly DependencyProperty RowsProperty =
         DependencyProperty.RegisterAttached("Rows", typeof(string), typeof(Grid));

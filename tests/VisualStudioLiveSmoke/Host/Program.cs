@@ -27,7 +27,9 @@ internal static partial class Program
     private const int HostedVisualStudio2022StartupSeconds = 180;
     private const int HostedVisualStudio2026StartupSeconds = 240;
     private static int ObserverSeconds =>
-        Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_MEMBER_COMPLETION") == "1" ? 420 : 150;
+        // The full editor matrix includes per-item Tab commits and buffer restores.
+        // WaitForObserver still stops stalled extended runs after 45 seconds of silence.
+        Environment.GetEnvironmentVariable("TYPED_XAML_LIVE_MEMBER_COMPLETION") == "1" ? 900 : 150;
     private static readonly JsonSerializerOptions JsonSettings = new() { WriteIndented = true };
 
     [STAThread]

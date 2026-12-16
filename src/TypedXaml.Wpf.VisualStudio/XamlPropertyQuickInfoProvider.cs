@@ -49,6 +49,13 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
             token.ThrowIfCancellationRequested();
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
             if (scope is not { } page) return null;
+            if (!page.Dictionary && XamlFormProperties.Hover(project, page.Input, page.Compilation, page.Options,
+                    position, token) is { } form)
+            {
+                if (common is { } prior && prior != form) return null;
+                common = form;
+                continue;
+            }
             var hits = XamlBindingNavigation.PropertyReferences(page.Input, page.Compilation, page.Options,
                     project, token)
                 .Where(hit => hit.Span.Contains(position)).Take(2).ToArray();
@@ -111,7 +118,9 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
                 var start = point.Position;
                 while (start > 0 && point.Position - start < 4096 && snapshot[start - 1] != '<') start--;
                 if (!XamlBindingMemberCompletionProvider.InTypedAttribute(
-                        snapshot.GetText(start, point.Position - start), typedCharacter: false)) return null;
+                        snapshot.GetText(start, point.Position - start), typedCharacter: false) &&
+                    XamlFormProperties.PropertySpan(snapshot.GetText(start, Math.Min(snapshot.Length - start,
+                        point.Position - start + 128)), point.Position - start) is null) return null;
 
                 var path = Path.GetFullPath(document.FilePath);
                 if (provider.Services.GetService(typeof(SVsSolution)) is not IVsSolution vs ||

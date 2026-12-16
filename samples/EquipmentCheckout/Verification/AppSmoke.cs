@@ -77,6 +77,12 @@ internal static class AppSmoke
 #if CHECKOUT_VERIFY_COMPACT_20
         CompactSelectionProbe.Verify();
 #endif
+#if CHECKOUT_VERIFY_FORMS_22
+        CheckoutFormProbe.Verify(output);
+#if CHECKOUT_FORMS_23
+        CheckoutProductivityProbe.Verify(output);
+#endif
+#endif
         Console.WriteLine($"Checkout workflow: {checks} assertions passed.");
     }
 
@@ -102,7 +108,7 @@ internal static class AppSmoke
 
         var retiredDraft = model.Draft;
         SetText(equipment, "Unaccepted change");
-        Require(retiredDraft.Equipment == "Unaccepted change", $"{variant}: typing updates the draft immediately");
+        Require(model.IsDirty && retiredDraft.Equipment == "Unaccepted change", $"{variant}: typing updates the draft immediately");
         Require((await repository.ListAsync()).SequenceEqual(baseline), $"{variant}: typing creates no database write");
 #if CHECKOUT_VERIFY_VALIDATION
         if (!useStock)
@@ -111,7 +117,7 @@ internal static class AppSmoke
 #endif
             model.CancelCommand.Execute(null);
         HeadlessWindow.Pump();
-        Require(equipment.Text == baseline[0].Equipment && !ReferenceEquals(retiredDraft, model.Draft),
+        Require(!model.IsDirty && equipment.Text == baseline[0].Equipment && !ReferenceEquals(retiredDraft, model.Draft),
             $"{variant}: Cancel restores the saved values");
         model.Selection = baseline[1];
         HeadlessWindow.Pump();
@@ -198,16 +204,33 @@ internal static class AppSmoke
         Console.WriteLine("PASS  Form editing, interpolation, typed styling and selected DataGrid columns.");
     }
 
+    internal static IEnumerable<Label> LogicalLabels(DependencyObject root)
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            if (child is Label label) yield return label;
+            else foreach (var nested in LogicalLabels(child)) yield return nested;
+    }
+
     private static void CheckEditorCommands(UserControl form, CheckoutViewModel model)
     {
-        var fields = Named<StackPanel>(form, "EditorForm").Children.OfType<Label>().ToArray();
+        var fields = LogicalLabels(Named<StackPanel>(form, "EditorForm")).ToArray();
         var names = new[] { "EquipmentField", "BorrowerField", "QuantityField" };
         Require(fields.Length == names.Length && fields.Select(l => l.Target).SequenceEqual(names.Select(form.FindName)),
             "Every label should resolve the correct following text field");
+#if CHECKOUT_FORMS_23
+        var save = Named<Button>(form, "SaveButton");
+        Require(Equals(save.ToolTip, "Ctrl+S"), "Show the active Save shortcut.");
+        var input = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
+            PresentationSource.FromVisual(form), 0, System.Windows.Input.Key.Escape)
+            { RoutedEvent = System.Windows.Input.Keyboard.KeyDownEvent };
+        form.RaiseEvent(input);
+        Require(input.Handled && !model.IsDirty, "Escape should use Cancel before the editor loses focus.");
+#else
         var cancel = form.InputBindings.OfType<System.Windows.Input.KeyBinding>().Single(k => k.Key == System.Windows.Input.Key.Escape);
         Require(ReferenceEquals(cancel.Command, model.CancelCommand) && cancel.Command.CanExecute(null),
             "The editor's Escape key should use the same available command as Cancel");
         cancel.Command.Execute(null);
+#endif
         Console.WriteLine("PASS  Labels target the right fields and Escape uses the actual Cancel command.");
     }
 
@@ -391,7 +414,8 @@ internal static class AppSmoke
         var equipment = Named<TextBox>(form, "EquipmentField");
         var borrower = Named<TextBox>(form, "BorrowerField");
         var quantity = Named<TextBox>(form, "QuantityField");
-        var hint = Named<TextBlock>(form, "QuantityHint");
+        var hint = form.FindName("QuantityHint") as TextBlock ??
+            ((StackPanel)quantity.Parent).Children.OfType<TextBlock>().Single();
         var save = Named<Button>(form, "SaveButton");
 
         void CheckState(string step, int expectedQuantity, bool hasError, bool canSave)

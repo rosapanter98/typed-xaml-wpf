@@ -26,7 +26,7 @@ internal sealed class WpfNativeImplicitProperties
             if (attribute.Name.Namespace != XNamespace.None || attribute.IsNamespaceDeclaration) continue;
             var name = attribute.Name.LocalName;
             var marker = context.NativePathQuery?.ProbeMember == name;
-            var canonical = WpfImplicitPropertyAliases.GetCanonicalName(name);
+            var canonical = WpfImplicitPropertyAliases.GetCanonicalName(name, attribute.Parent!.Name.LocalName);
             if ((!marker && canonical is null) || WpfNativeTypeScopeEnricher.IsInIgnoredElement(attribute, ignoredNamespaces)) continue;
             cancellationToken.ThrowIfCancellationRequested();
             if (marker)
@@ -49,7 +49,7 @@ internal sealed class WpfNativeImplicitProperties
             }
             resolved[(info.LineNumber, info.LinePosition)] = XName.Get(canonical,
                 name is "Row" or "Column" ? string.Empty : WpfXmlNamespaces.TypedXaml);
-            if (name == "For") HasLabelTarget = true;
+            if (name is "For" or "ValidationSummary" or "FocusFirstError") HasLabelTarget = true;
         }
     }
 
@@ -100,7 +100,7 @@ internal sealed class WpfNativeImplicitProperties
     private static bool AppliesTo(XElement element, string name, BindingContext context, out bool shadowed)
     {
         shadowed = false;
-        var owner = WpfImplicitPropertyAliases.GetOwner(name);
+        var owner = WpfImplicitPropertyAliases.GetOwner(name, element.Name.LocalName);
         if (owner is null || element.Name.LocalName.Contains(".")) return false;
         var target = element;
         var placement = WpfImplicitPropertyAliases.IsGridPlacement(name);
@@ -113,14 +113,15 @@ internal sealed class WpfNativeImplicitProperties
             target = parent;
         }
         if (!WpfImplicitPropertyAliases.MatchesOwner(name, owner, target.Name.LocalName)) return false;
-        if (owner == "Items") owner = target.Name.LocalName;
+        if (owner == "Scope" && target.Parent is not null) return false;
+        if (owner is "Items" or "Form" or "Scope") owner = target.Name.LocalName;
         var stock = ResolveType(target);
         if (stock is null) return false;
         if (owner == "DataGrid")
         {
             if (!WpfDataGridRowType.IsStockGrid(stock, context)) return false;
         }
-        else if (!WpfKnownTypeResolver.TryResolve(owner == "Window" ? "System.Windows" : "System.Windows.Controls",
+        else if (!WpfKnownTypeResolver.TryResolveControl(owner == "Window" ? "System.Windows" : "System.Windows.Controls",
                      owner, context.Compilation, out var expected) ||
                  !SymbolEqualityComparer.Default.Equals(expected, stock)) return false;
 

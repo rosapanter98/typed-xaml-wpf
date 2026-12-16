@@ -18,6 +18,7 @@ internal static class WpfElementSource
     {
         context = context.WithXmlNamespaces(node.XmlNamespaces);
         if (node.PropertyAssignments.Any(property => IsLabelTarget(property.XmlNamespace, property.PropertyName) ||
+            WpfXmlNamespaces.IsTypedXaml(property.XmlNamespace) && property.PropertyName is "Form.ValidationSummary" or "Button.FocusFirstError" ||
             NeedsElementScope(property.Value, context))) return true;
         return node.ChildObjects.Any(child => IsUsed(child, context)) ||
             node.PropertyElements.Any(p => p.ObjectValues.Any(child => IsUsed(child, context.WithXmlNamespaces(p.XmlNamespaces))));

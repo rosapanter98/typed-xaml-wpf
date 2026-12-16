@@ -69,7 +69,13 @@ public sealed partial class CheckoutViewModel : ObservableObject
     public CheckoutDraft Draft => draft;
     public bool HasSelection => Selection is not null;
     public string EditorTitle => HasSelection ? "Edit checkout" : "New checkout";
-    public string EditorHint => HasSelection ? $"Checkout #{Selection!.Id:D3}" : "Add a record to the equipment log";
+    public bool IsDirty => Draft.Equipment != (Selection?.Equipment ?? "") ||
+        Draft.Borrower != (Selection?.Borrower ?? "") ||
+        Draft.Quantity != (Selection?.Quantity ?? 1) ||
+        Draft.Returned != (Selection?.Returned ?? false);
+
+    public string EditorHint => IsDirty ? "Unsaved changes" :
+        HasSelection ? $"Checkout #{Selection!.Id:D3}" : "Add a record to the equipment log";
     public int OnLoanCount => Checkouts.Count(row => !row.Returned);
     public int ReturnedCount => Checkouts.Count(row => row.Returned);
     public bool CanEdit => !IsBusy;
@@ -96,11 +102,16 @@ public sealed partial class CheckoutViewModel : ObservableObject
         OnPropertyChanged(nameof(HasSelection));
         OnPropertyChanged(nameof(EditorTitle));
         OnPropertyChanged(nameof(EditorHint));
+        OnPropertyChanged(nameof(IsDirty));
         RefreshCommands();
     }
 
     private void OnDraftChanged(object? sender, PropertyChangedEventArgs args)
-        => SaveCommand.NotifyCanExecuteChanged();
+    {
+        OnPropertyChanged(nameof(IsDirty));
+        OnPropertyChanged(nameof(EditorHint));
+        SaveCommand.NotifyCanExecuteChanged();
+    }
 
     private void RefreshCommands()
     {

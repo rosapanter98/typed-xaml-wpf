@@ -453,6 +453,110 @@ Code, styles, triggers and `Grid.GetRow` see these physical indices.
 For dynamic placement, style-set positions or a `GridSplitter` resizing
 that axis, use explicit WPF definitions instead. See [TX0218](Diagnostics.md#tx0218).
 
+### Build a responsive form
+
+In 2.3, set a minimum column width to let the Grid fit as many
+equal columns as the space allows. This [Checkout example](../samples/EquipmentCheckout/Verification/CheckoutProductivityProbe.xaml)
+uses two columns at 532 units (260 + 12 + 260) and one below that width.
+
+~~~xml
+<StackPanel>
+    <Grid x:Name="Editor" MinColumnWidth="260" Spacing="12"
+          LiveEditing="True" LabelPosition="Left">
+        <ComboBox Label="_Equipment" Required="True" ItemsSource="{Bind Equipment}" />
+        <DatePicker Label="_Return date" SelectedDate="{Bind ReturnDate}" />
+        <TextBox Label="_Quantity" ShowValidation="True"
+                 Text="{Bind Quantity, ValidatesOnExceptions=True}" />
+    </Grid>
+    <ItemsControl ValidationSummary="Editor" />
+    <Button Content="Review first error" FocusFirstError="Editor" />
+</StackPanel>
+~~~
+
+Use `MinColumnWidth` with a fixed set of children in declaration order. The
+Grid owns its tracks and cell positions. Omit explicit dimensions for the
+tracks, spans, splitters and `StackBelow`. If only one column fits, it can
+shrink below the minimum. To specify proportions instead, this
+compact form uses a two-column Grid until
+its own width falls below 440 device-independent pixels. Try the
+[Checkout verification view](../samples/EquipmentCheckout/Verification/CheckoutFormProbe.xaml).
+
+~~~xml
+<StackPanel>
+    <Grid x:Name="Editor" Columns="2*,*" Spacing="12" StackBelow="440" LiveEditing="True">
+        <TextBox Label="_Equipment" Text="{Bind Equipment}" />
+        <TextBox Label="_Quantity" ShowValidation="True"
+                 Text="{Bind Quantity, ValidatesOnExceptions=True}" />
+    </Grid>
+    <Button Content="Save" Command="{Bind SaveCommand}" Shortcut="Ctrl+S" ShowShortcut="True"
+            IsEnabled="{tx:Not HasError(Editor)}" />
+</StackPanel>
+~~~
+
+In a view with explicit namespaces, use these attached properties with
+`xmlns:tx="urn:typed-xaml"` and write `{tx:Bind ...}` for typed bindings.
+
+| Compact | Explicit | Effect |
+| --- | --- | --- |
+| `Columns="2*,*"` | `tx:Grid.Columns="2*,*"` | Give the first column twice the available width of the second. |
+| `AutoRows="Auto"` | `tx:Grid.AutoRows="Auto"` | Fill each row from left to right, creating Auto rows as needed. One column is the default. |
+| `Spacing="12"` | `tx:Grid.Spacing="12"` | Insert a 12-unit gap between tracks on both axes. Use separate row and column spacing for different gaps. |
+| `StackBelow="440"` | `tx:Grid.StackBelow="440"` | Enable automatic placement and switch to one column below this width. Requires at least two declared columns. |
+| `Label="_Quantity"` | `tx:TextBox.Label="_Quantity"` | Create a WPF Label targeting the original TextBox. A literal or a WPF resource supplies the content. |
+| `ShowValidation="True"` | `tx:TextBox.ShowValidation="True"` | Display the first WPF validation error while the field is invalid. |
+| `Shortcut="Ctrl+S"` | `tx:Button.Shortcut="Ctrl+S"` | Invoke the enabled, visible button's command with its current parameter and routed target. |
+| `MinColumnWidth="260"` | `tx:Grid.MinColumnWidth="260"` | Fit columns to available width, including gaps. |
+| `LabelPosition="Left"` | `tx:Grid.LabelPosition="Left"` | Share a caption width across directly labeled children. The default is `Top`. |
+| `Required="True"` | `tx:TextBox.Required="True"` | Add a visible asterisk and set `AutomationProperties.IsRequiredForForm` unless explicitly set. Requires a label. |
+| `LiveEditing="True"` | `tx:Grid.LiveEditing="True"` | Default typed edits to `PropertyChanged` within the Grid. Use `tx:Scope.LiveEditing` at the view root. |
+| `ValidationSummary="Editor"` | `tx:Form.ValidationSummary="Editor"` | Populate an empty ItemsControl with a button for each field in error. |
+| `FocusFirstError="Editor"` | `tx:Button.FocusFirstError="Editor"` | On click, bring the first available invalid input into view and request focus. |
+| `ShowShortcut="True"` | `tx:Button.ShowShortcut="True"` | Use the gesture as a tooltip. Omit a local ToolTip. |
+
+Use a class-backed view. Both an explicit `x:Class` and an inferred view class work.
+For `Label`, `Required` and `ShowValidation`, match the qualified owner to
+the input, for example `tx:DatePicker.Label` or `tx:ComboBox.ShowValidation`.
+The model supplies validation rules. `Required` alone allows empty input.
+
+Use an explicit `UpdateSourceTrigger` on individual bindings to override
+`LiveEditing`. A nested Grid with `LiveEditing="False"` restores the WPF
+default. Choose one root default, either `LiveEditing` or
+`tx:Scope.DefaultUpdateSourceTrigger`.
+
+For both error navigation options, name a Panel, Border or GroupBox in the
+same namescope. The summary owns its items and displays the first message
+per invalid field in visual order. Tab goes directly to error links and skips
+the empty list by default. Selecting an entry requests focus on
+that field. Keep the summary outside the input area and omit item templates
+and `ItemsSource`. Use `HasError(Editor)` to guard Save independently.
+
+Use a fixed set of direct children for automatic placement. Omit explicit
+rows, cell positions, spans and splitters. During resizing the same controls
+keep their bindings and input. The original track definitions return at the
+threshold. Give the Grid a constrained width so it can cross the threshold.
+
+A label or validation message wraps the field in a vertical StackPanel.
+Left labels use a Grid with a separate caption column.
+Its literal margin and Grid placement move to the panel. A bound margin stays
+on the input so its binding keeps the original context. The name still identifies
+the original input. Account for the extra parents when using ancestor bindings.
+Use a binding that reports validation errors. The message follows the
+binding's update trigger and does not add validation rules.
+
+Set a literal key gesture such as `Ctrl+S` or `F5` on a button with an explicit
+`Command`. Choose a unique gesture within the window. Handled keys and key
+repeats are ignored. This executes the command directly and does not raise
+`Click`. The shortcut detaches on unload. A shortcut does not move keyboard
+focus. Use `UpdateSourceTrigger=PropertyChanged` on fields the command needs
+to read immediately, and notify when a bound command parameter changes.
+Use a non-modifier key as the final key in a gesture.
+
+[TX0237](Diagnostics.md#tx0237) warns when two buttons in one view share a
+gesture. Static placement, labels, inline messages and shortcut tooltips
+expand to WPF markup. Responsive sizing, shortcuts and error navigation add
+behavior code only to the views that use them. No additional runtime
+assembly is required.
+
 ### Add spacing between StackPanel children
 
 ~~~xml

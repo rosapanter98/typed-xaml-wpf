@@ -6,6 +6,17 @@ namespace TypedXaml.Wpf.DesignTime;
 /// <summary>Stores the text editing policy for a form without applying it in the designer.</summary>
 public static class Form
 {
+    /// <summary>Identifies the name of the form whose validation errors are listed.</summary>
+    public static readonly DependencyProperty ValidationSummaryProperty =
+        DependencyProperty.RegisterAttached("ValidationSummary", typeof(string), typeof(Form));
+
+    /// <summary>Gets the name of the form whose validation errors are listed.</summary>
+    [AttachedPropertyBrowsableForType(typeof(ItemsControl))]
+    public static string? GetValidationSummary(ItemsControl target) => (string?)target.GetValue(ValidationSummaryProperty);
+
+    /// <summary>Sets the name of the form whose validation errors are listed.</summary>
+    public static void SetValidationSummary(ItemsControl target, string? value) => target.SetValue(ValidationSummaryProperty, value);
+
     /// <summary>Identifies the inherited text editing option.</summary>
     public static readonly DependencyProperty IsTextReadOnlyProperty =
         DependencyProperty.RegisterAttached("IsTextReadOnly", typeof(bool), typeof(Form));

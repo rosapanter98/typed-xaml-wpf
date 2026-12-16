@@ -11,6 +11,8 @@
         </StackPanel>
         <TextBlock x:Name="Summary" Visibility="{tx:Visible HasError(EditorForm)}" />
         <Button x:Name="FormSave" IsEnabled="{tx:Not HasError(EditorForm)}" />
+        <ItemsControl x:Name="ErrorList" tx:Form.ValidationSummary="EditorForm" />
+        <Button x:Name="FirstError" tx:Button.FocusFirstError="EditorForm" />
         <Button x:Name="NestedSave" IsEnabled="{tx:Not HasError(NestedForm)}" />
     </StackPanel>
 </UserControl>

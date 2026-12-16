@@ -144,6 +144,12 @@ function Invoke-CheckoutRuntime([string]$Name, [string]$Directory, [string]$Prov
     if ($releaseVersion -ge [version]'1.8.0' -and !($lines -clike 'PASS  Compact inventory columns and grouped scrolling.*')) {
         throw "Missing Checkout verification for the compact inventory grid. See $log."
     }
+    if ($releaseVersion -ge [version]'2.3.0' -and !($lines -clike 'PASS  Adaptive editor*')) {
+        throw "Missing 2.3 editor and validation navigation checks. See $log."
+    }
+    if ($releaseVersion -ge [version]'2.2.0' -and !($lines -clike 'PASS  Responsive checkout form*')) {
+        throw "Missing Checkout form and shortcut verification. See $log."
+    }
     if ($checkCompactSyntax) {
         foreach ($proof in 'Prefix-free layout,', 'Stock theme:', 'Compiled theme:', 'Implicit theme:') {
             if (!($lines -clike "PASS  $proof*")) { throw "Missing Checkout verification for $proof See $log." }

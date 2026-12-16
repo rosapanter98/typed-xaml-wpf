@@ -9,7 +9,8 @@ internal enum WpfControlBehavior
     Submit = 16, SelectedItems = 32, ClearButton = 64, ScrollToSelection = 128, AutoToolTip = 256,
     DoubleClick = 512, RowDoubleClick = 1024, TreeSelection = 2048, AutoScroll = 4096,
     Searchable = 8192, Selectable = 16384, RememberPlacement = 32768,
-    EmptyText = 65536, ShowBusy = 131072
+    EmptyText = 65536, ShowBusy = 131072, StackBelow = 262144, Shortcut = 524288,
+    MinColumnWidth = 1048576, ValidationSummary = 2097152, FocusFirstError = 4194304
 }
 
 internal static partial class WpfNativeControlBehaviorEmitter
@@ -47,6 +48,10 @@ internal static partial class WpfNativeControlBehaviorEmitter
         var source = $$"""
             public static class {{attachedOwner}}
             {
+            {{EmitFormNavigation(features, attachedOwner)}}
+            {{((features & WpfControlBehavior.MinColumnWidth) != 0 ? Property("MinColumnWidth", "Grid", "string", "null", "OnMinColumnWidthChanged") + AutoFitGrid : "")}}
+            {{((features & WpfControlBehavior.StackBelow) != 0 ? Property("StackBelow", "Grid", "string", "null", "OnStackBelowChanged") + ResponsiveGrid : "")}}
+            {{((features & WpfControlBehavior.Shortcut) != 0 ? Property("Shortcut", "Button", "string", "null", "OnShortcutChanged") + Shortcut : "")}}
             {{(placeholder ? Property("Placeholder", "TextBox", "string", "null", "OnOverlayChanged") : "")}}
             {{(emptyText ? Property("EmptyText", "ItemsControl", "string", "null", "OnOverlayChanged") : "")}}
             {{(showBusy ? Property("ShowBusy", "Button", "bool", "false", "OnOverlayChanged") : "")}}

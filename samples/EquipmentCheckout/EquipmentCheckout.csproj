@@ -63,6 +63,14 @@
     <CheckoutVerifyCompact20>true</CheckoutVerifyCompact20>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_COMPACT_20</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutVerifyCompact20)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '2.2.0'))">
+    <CheckoutVerifyForms22>true</CheckoutVerifyForms22>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_FORMS_22</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyForms22)' != 'true'">
+    <Page Remove="Verification\CheckoutFormProbe.xaml" />
+    <Compile Remove="Verification\CheckoutFormProbe.xaml.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifyCompact20)' != 'true'">
     <Page Remove="Verification\CompactSelectionProbe.xaml" />
     <Compile Remove="Verification\CompactSelectionProbe.xaml.cs" />
@@ -91,12 +99,20 @@
     <CheckoutVerifyImplicitExtensions>true</CheckoutVerifyImplicitExtensions>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_IMPLICIT_EXTENSIONS</DefineConstants>
   </PropertyGroup>
-  <!-- Select the compatible editor when testing older packages. -->
+  <!-- Keep the published sample usable until consumers select the 2.3 compiler. -->
+  <PropertyGroup Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '2.3.0')) and '$(TypedXamlCompact)' != 'false' and '$(TypedXamlImplicitProperties)' != 'false' and '$(TypedXamlImplicitExtensions)' != 'false'">
+    <CheckoutUsesForms23>true</CheckoutUsesForms23>
+    <DefineConstants>$(DefineConstants);CHECKOUT_FORMS_23</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutUsesForms23)' != 'true'">
+    <Page Remove="Views\CompiledEditor.xaml;Verification\CheckoutProductivityProbe.xaml" />
+    <Compile Remove="Verification\CheckoutProductivityProbe.xaml.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutUsesForms23)' == 'true' or '$(CheckoutUsesDevelopmentEditor)' != 'true'">
+    <Page Remove="Compatibility\CompiledEditor21.xaml" />
+  </ItemGroup>
   <ItemGroup Condition="'$(CheckoutUsesDevelopmentEditor)' == 'true'">
     <Page Remove="Compatibility\CompiledEditor.xaml" />
-  </ItemGroup>
-  <ItemGroup Condition="'$(CheckoutUsesDevelopmentEditor)' != 'true'">
-    <Page Remove="Views\CompiledEditor.xaml" />
   </ItemGroup>
   <!-- The shared sample still runs with the published 0.1.0 package. -->
   <PropertyGroup Condition="'$(CheckoutUsesPublishedSettings)' == 'true'">

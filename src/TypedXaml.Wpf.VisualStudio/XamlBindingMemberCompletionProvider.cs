@@ -15,6 +15,7 @@ using Microsoft.VisualStudio.Language.Intellisense;
 using Microsoft.VisualStudio.LanguageServices;
 using Microsoft.VisualStudio.OLE.Interop;
 using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Threading;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Editor;
@@ -63,15 +64,27 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             if (attributeName && !implicitProperties && !IsStyleTag(text, caret)) return null;
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
             if (scope is not { } s) return null;
+            if (!attributeName && !XamlFormProperties.Supports(project, "Form.ValidationSummary") &&
+                caret > 0 && caret <= text.Length)
+            {
+                var start = text.LastIndexOf('<', caret - 1);
+                if (start >= 0 && FormTarget(text.Substring(start + 1, caret - start - 1))) return null;
+            }
             var current = attributeName ? null : XamlTemplateEditor.Complete(project, s.Input, s.Compilation, s.Options, caret, token);
             current ??= WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
                 caret, token, implicitProperties, attributeName, XamlBindingQuickFixProvider.UsesImplicitExtensions(project));
-            // An older package can compile Spacing but still needs attached SelectedItems.
-            // Leave model member and style completions untouched.
-            if (attributeName && current is not null && current.Members.Contains("SelectedItems") &&
-                !XamlBindingQuickFixProvider.SupportsSelectionShorthand(project) && !IsStyleTag(text, caret))
+            // The VSIX can be newer than the project's compiler. Keep older
+            // StackPanel spacing, style setters and model members available.
+            if (attributeName && current is not null && !IsStyleTag(text, caret))
             {
-                current = current with { Members = current.Members.Remove("SelectedItems") };
+                var available = current.Members;
+                if (!XamlBindingQuickFixProvider.SupportsSelectionShorthand(project))
+                    available = available.Remove("SelectedItems");
+                var start = caret > 0 ? text.LastIndexOf('<', caret - 1) : -1;
+                var control = start >= 0 ? TagName(text, start + 1, caret) : null;
+                available = available.RemoveAll(name => !XamlFormProperties.Supports(project,
+                    WpfImplicitPropertyAliases.GetCanonicalName(name, control)));
+                current = current with { Members = available };
                 if (current.Members.IsEmpty) return null;
             }
             if (current is null || common is not null &&
@@ -142,6 +155,17 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         return text.Substring(start, end - start);
     }
 
+    private static bool FormTarget(string tag)
+    {
+        var equals = tag.LastIndexOf('=');
+        if (equals < 0) return false;
+        var name = tag.Substring(0, equals).TrimEnd();
+        return name.EndsWith(":Form.ValidationSummary", StringComparison.Ordinal) ||
+            name.EndsWith(":Button.FocusFirstError", StringComparison.Ordinal) ||
+            name.EndsWith("ValidationSummary", StringComparison.Ordinal) && name.Length > 17 && char.IsWhiteSpace(name[name.Length - 18]) ||
+            name.EndsWith("FocusFirstError", StringComparison.Ordinal) && name.Length > 15 && char.IsWhiteSpace(name[name.Length - 16]);
+    }
+
     internal static bool InTypedAttribute(string tag, bool typedCharacter) =>
         TryGetTrigger(tag, typedCharacter, out var attributeName) && !attributeName;
 
@@ -177,7 +201,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             if (name.EndsWith("TargetName", StringComparison.Ordinal) &&
                 name.Length > 10 && char.IsWhiteSpace(name[name.Length - 11]) && TagName(name, 0, name.Length) == "Set")
                 return !typedCharacter || start == tag.Length - 1;
-            if (name.EndsWith(":Label.For", StringComparison.Ordinal) ||
+            if (FormTarget(attribute) || name.EndsWith(":Label.For", StringComparison.Ordinal) ||
                 name.EndsWith("For", StringComparison.Ordinal) && name.Length > 3 && char.IsWhiteSpace(name[name.Length - 4]))
                 return !typedCharacter || start == tag.Length - 1;
             if (name.EndsWith("Bind", StringComparison.Ordinal) && name.Length > 4 &&
@@ -301,7 +325,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             var path = Path.GetFullPath(doc.FilePath);
             var request = new CancellationTokenSource();
             pending = request;
-            _ = ThreadHelper.JoinableTaskFactory.RunAsync(() => ShowAsync(path, caret, request, attributeName));
+            ShowAsync(path, caret, request, attributeName).Forget();
             return hr;
         }
 

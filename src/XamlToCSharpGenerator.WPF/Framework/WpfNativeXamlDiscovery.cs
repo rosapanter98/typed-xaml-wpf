@@ -215,11 +215,11 @@ internal sealed class WpfNativeXamlDiscovery
                     var colon = name.IndexOf(':');
                     // Discovery is lexical. Only the compiler can prove actual control and member identity.
                     if (style && colon < 0 && WpfImplicitPropertyAliases.IsStyleSetter(name)) return true;
-                    if (canUseImplicit && colon < 0 && WpfImplicitPropertyAliases.GetOwner(name) is { } owner &&
+                    if (canUseImplicit && colon < 0 && WpfImplicitPropertyAliases.GetOwner(name, control) is { } owner &&
                         (WpfImplicitPropertyAliases.IsGridPlacement(name)
                             // A custom control can own a real Row or Column property in stock XAML.
                             ? gridChild && (control is not null || allowCustomGridPlacement)
-                            : WpfImplicitPropertyAliases.MatchesOwner(name, owner, control)))
+                            : (owner != "Scope" || reader.Depth == 0) && WpfImplicitPropertyAliases.MatchesOwner(name, owner, control)))
                         return true;
                     var prefix = colon > 0 ? name.Substring(0, colon) : null;
                     var uri = prefix is null ? null : namespaces.LookupNamespace(prefix);

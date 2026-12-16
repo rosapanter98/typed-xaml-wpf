@@ -1,0 +1,49 @@
+<UserControl DataType="CheckoutFormModel" FontSize="15" Background="White">
+    <UserControl.Resources>
+        <TextBlock x:Key="ItemCaption" Text="Item" />
+        <Style TargetType="TextBox">
+            <Setter Property="Padding" Value="6" />
+        </Style>
+    </UserControl.Resources>
+    <StackPanel Margin="16">
+        <TextBlock Text="Equipment checkout" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,8" />
+        <Grid x:Name="Editor" Columns="2*,*" Spacing="12" StackBelow="440">
+            <TextBox x:Name="Asset" Label="_Equipment" Text="{Bind Equipment, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBox x:Name="CountBox" Label="_Quantity" ShowValidation="True"
+                     Text="{Bind Quantity, ValidatesOnExceptions=True, UpdateSourceTrigger=PropertyChanged}" />
+        </Grid>
+        <Button x:Name="Save" Shortcut="F5" Command="{Bind SaveCommand}" IsEnabled="{tx:Not HasError(Editor)}" CommandParameter="{Bind Equipment}"
+                HorizontalAlignment="Right" Padding="14,5" Margin="0,16,0,0" Content="Save (F5)" />
+
+        <!-- Native WPF reference for the same two fields in wide mode. -->
+        <Grid x:Name="Reference" Visibility="Hidden">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <Label Content="_Equipment" Target="{Binding ElementName=StockAsset}" />
+                <TextBox x:Name="StockAsset" Text="{Binding Equipment, UpdateSourceTrigger=PropertyChanged}" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+                <Label Content="_Quantity" Target="{Binding ElementName=StockCount}" />
+                <TextBox x:Name="StockCount"
+                         Text="{Binding Quantity, ValidatesOnExceptions=True, UpdateSourceTrigger=PropertyChanged}" />
+            </StackPanel>
+        </Grid>
+        <!-- Property elements, bindings and locally declared prefixes survive field wrapping. -->
+        <Grid Visibility="Collapsed" Rows="Auto,Auto" Columns="*,*" Spacing="4">
+            <TextBox x:Name="Positioned" Label="_Location" Placeholder="Location">
+                <Grid.Row>1</Grid.Row>
+                <Grid.Column>1</Grid.Column>
+                <TextBox.Margin>3</TextBox.Margin>
+            </TextBox>
+        </Grid>
+        <Grid Visibility="Collapsed" Rows="Auto,Auto">
+            <TextBox x:Name="BoundPosition" DataContext="{Binding Placement}" Grid.Row="{Binding Row}"
+                     Label="{StaticResource {x:Static keys:CheckoutFormModel.Caption}}"
+                     xmlns:keys="clr-namespace:EquipmentCheckout.Verification" />
+        </Grid>
+    </StackPanel>
+</UserControl>

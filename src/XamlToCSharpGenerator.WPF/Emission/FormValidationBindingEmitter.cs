@@ -118,6 +118,10 @@ internal static class FormValidationBindingEmitter
                             form.SetValue(ActiveProperty, true);
                             form.CoerceValue(ScopeProperty);
                         }
+                        // A summary needs a fresh notification for every change of membership,
+                        // including transitions between two non-empty sets of invalid fields.
+                        if (targetType == typeof(global::System.WeakReference<global::System.Windows.FrameworkElement>))
+                            return new global::System.WeakReference<global::System.Windows.FrameworkElement>(form);
                         var invalid = (int)form.GetValue(CountProperty) != 0;
                         if (negate) return !invalid;
                         return invalid ? global::System.Windows.Visibility.Visible : empty;

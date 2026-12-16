@@ -131,6 +131,11 @@ Native preparation rejected the XAML construct or could not preserve its ownersh
 For [search, text selection and window placement](SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window),
 use a literal `True` or `False` on the matching control in a class-backed view.
 
+For [automatic forms](SimpleXaml.md#build-a-responsive-form), remove explicit
+row definitions, positions, spans and splitters when using automatic placement.
+Give `StackBelow` a positive width and declare at least two columns.
+Use a literal gesture and an explicit `Command` on a shortcut button.
+
 For [compact Grid layout](SimpleXaml.md#shorten-grid-layout), specify each
 property once. For example, `tx:Grid.Cell="1,0"` already sets both
 `Grid.Row` and `Grid.Column`. Put it on a child of the grid. Use finite,
@@ -317,6 +322,15 @@ The compact view has no unique matching class in its companion file.
 Declare `x:Class` or check that the corresponding `.xaml.cs` file is included
 in the project and contains one matching partial class.
 See the [2.0 example](Upgrade2.md#try-a-compact-view).
+
+### TX0237
+
+Two buttons in the same view declare the same shortcut. The warning points to
+the second button and names the first line. Use distinct gestures if both
+buttons can run at once. `Ctrl+Shift+S` and `Shift+Control+S` count as the same
+gesture. The check skips templates, resources, popups and context menus.
+It cannot detect conflicts across separate views in a window.
+See [form shortcuts](SimpleXaml.md#build-a-responsive-form).
 
 ### TX2500 through TX2504
 

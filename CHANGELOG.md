@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.3.0]
+
+Build responsive WPF forms with fewer controls and keep your existing styles. This release includes the work originally planned for 2.2.
+
+- Set `MinColumnWidth` and `Spacing` on a Grid to fit fields to its available width. Use `StackBelow` for a fixed breakpoint.
+- Add `Label`, `Required` and `ShowValidation` to text boxes, combo boxes and date pickers. `Required` adds the marker and accessibility metadata. Your model supplies the rules.
+- Use `LiveEditing` for immediate updates. Link a validation summary to a named form or focus the first invalid field from a button.
+- Give a button a `Shortcut` and show it in a tooltip with `ShowShortcut`. TX0237 warns about duplicate gestures in the same view.
+- Get Visual Studio completion and hover help for the form properties supported by your package version.
+
+See the [responsive form examples](docs/SimpleXaml.md#build-a-responsive-form) and [500-view measurements](docs/BindingComparison.md#adaptive-forms-in-23).
+
 ## [2.1.0]
 
 This release keeps the 2.0 XAML syntax and package settings. No migration is required from 2.0.
@@ -560,6 +572,7 @@ covers both the Visual Studio syntax and the shorthand. See the
 - First preview of `TypedXaml.Wpf` with Native compiled bindings, inline C#
   expressions, visibility helpers, and the SourceGen backend.
 
+[2.3.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v2.3.0
 [2.1.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v2.1.0
 [2.0.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v2.0.0
 [1.8.0]: https://github.com/rosapanter98/typed-xaml-wpf/releases/tag/v1.8.0

@@ -48,6 +48,23 @@ Typed XAML also checks resource keys and value types, infers supported template 
 
 ## Performance measurements
 
+### Adaptive forms in 2.3
+
+The [build benchmark](../eng/Measure-WpfBuild.ps1) edited one XAML file in
+a 500-view project on Windows with SDK 10.0.405. Each value is the median
+of three runs in milliseconds. We measured the unreleased 2.2 work first
+and the combined 2.3 package second, pairing fresh and reused compiler
+processes within each run.
+
+| Compiler | 2.2 preparation | 2.3 preparation | 2.2 build | 2.3 build |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh | 801 | 761 | 5,105 | 5,058 |
+| Reused | 237 | 197 | 4,679 | 4,429 |
+
+The edit times overlap between builds. This small sample shows no obvious
+regression on ordinary views. It does not establish a speedup or measure
+layout while resizing a running app.
+
 ### Compiler and editor in 2.1 development
 
 This pass centralizes WPF parser setup, recursion state and page scheduling.

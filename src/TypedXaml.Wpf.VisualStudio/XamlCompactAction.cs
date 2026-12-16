@@ -17,7 +17,7 @@ internal static class XamlCompactAction
     // to navigation and typo fixes. Avoid preparing a view on ordinary caret movement.
     internal static WpfBindingMigrationQuickFix? Find(XamlFileInput input, Compilation compilation,
         GeneratorOptions options, bool dictionary, TextSpan selection, bool properties, bool extensions,
-        bool supportsSelectionShorthand, CancellationToken token)
+        bool supportsSelectionShorthand, Project project, CancellationToken token)
     {
         var text = input.Text;
         if ((!properties && !extensions) || selection.End > text.Length) return null;
@@ -31,6 +31,7 @@ internal static class XamlCompactAction
         if (!attached && separator <= 0) return null;
         var localName = qualified.Substring(separator + 1);
         var extension = start > 0 && text[start - 1] == '{';
+        if (!XamlFormProperties.Supports(project, localName)) return null;
         var alias = extension
             ? extensions && WpfNativeXamlDiscovery.IsImplicitExtensionName(localName) ? localName : null
             : !properties ? null

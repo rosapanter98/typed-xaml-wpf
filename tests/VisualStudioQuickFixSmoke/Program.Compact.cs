@@ -20,7 +20,7 @@ public sealed partial class ToolkitColumnRow : CommunityToolkit.Mvvm.ComponentMo
 
 internal static partial class Program
 {
-    private static async Task VerifyCompactSyntaxAsync(Project properties, Project olderProperties, Project extensions, Project canonical,
+    private static async Task VerifyCompactSyntaxAsync(Project properties, Project olderProperties, Project forms22, Project extensions, Project canonical,
         string path, string page, CancellationToken token)
     {
         const string original = """<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""";
@@ -43,6 +43,9 @@ internal static partial class Program
 
         const string bind = """<TextBlock Text="{tx:Bind Path=Owner.Name, Mode=OneWay}" />""";
         const string spacing = """<StackPanel tx:StackPanel.Spacing="8"><TextBlock Text="tx:Bind" /></StackPanel>""";
+        const string label = """<ComboBox tx:ComboBox.Label="_Type" />""";
+        await Check(properties, label, "tx:ComboBox.Label", "Label");
+        await Check(forms22, label, "tx:ComboBox.Label", null);
         await Check(properties, spacing, "tx:StackPanel.Spacing", "Spacing");
         await Check(olderProperties, spacing, "tx:StackPanel.Spacing", "Spacing");
         await Check(olderProperties, """<ListBox SelectionMode="Multiple" tx:ListBox.SelectedItems="{tx:Bind Chosen}"/>""",

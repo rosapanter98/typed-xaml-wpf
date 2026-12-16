@@ -22,6 +22,8 @@ internal sealed class WpfNativeGridShorthand
     private readonly List<(XAttribute Attribute, XElement Property)> definitions = new();
     private readonly List<(XAttribute Attribute, int Offset, int[] Indices)> placements = new();
     private readonly List<(XAttribute Attribute, bool Rows, double Gap)> spacing = new();
+    private readonly List<(XElement Grid, XAttribute Attribute, double Threshold, bool Fit)> automatic = new();
+    private readonly List<(XAttribute Attribute, bool Left)> labelPositions = new();
     private readonly ImmutableHashSet<string> ignoredNamespaces;
     private readonly BindingContext context;
     private readonly INamedTypeSymbol? gridType;
@@ -69,6 +71,34 @@ internal sealed class WpfNativeGridShorthand
                         Report(attribute, "Cell and " + property + " assign the same property. Specify it only once.");
                     else QueuePlacement(attribute, property);
                 }
+                else if (property == "LabelPosition")
+                {
+                    var value = attribute.Value.Trim();
+                    var left = value.Equals("Left", StringComparison.OrdinalIgnoreCase);
+                    if (!left && !value.Equals("Top", StringComparison.OrdinalIgnoreCase))
+                        Report(attribute, "Grid.LabelPosition requires Top or Left.");
+                    else labelPositions.Add((attribute, left));
+                }
+                else if (property is "AutoRows" or "StackBelow" or "MinColumnWidth")
+                {
+                    var threshold = 0d;
+                    if (property == "AutoRows" && !attribute.Value.Trim().Equals("Auto", StringComparison.OrdinalIgnoreCase))
+                        Report(attribute, "Grid.AutoRows requires Auto.");
+                    else if (property == "MinColumnWidth" && element.Attributes().Any(other => PropertyOf(other) == "StackBelow"))
+                        Report(attribute, "Choose Grid.MinColumnWidth or Grid.StackBelow.");
+                    else if (property != "AutoRows" && (!context.Document.IsClassBacked ||
+                        !WpfLayoutLength.TryParse(attribute.Value, out threshold) || threshold <= 0))
+                        Report(attribute, "Grid." + property + " requires a positive width in a class-backed view.");
+                    else automatic.Add((element, attribute, threshold, property == "MinColumnWidth"));
+                }
+                else if (property == "Spacing")
+                {
+                    if (element.Attributes().Any(other => PropertyOf(other) is "RowSpacing" or "ColumnSpacing"))
+                        Report(attribute, "Choose Grid.Spacing or separate RowSpacing and ColumnSpacing.");
+                    else if (WpfLayoutLength.TryParse(attribute.Value, out var gap) && gap >= 0)
+                        spacing.Add((attribute, true, gap));
+                    else Report(attribute, "Grid.Spacing requires a finite nonnegative length.");
+                }
                 else if (property is "RowSpacing" or "ColumnSpacing")
                 {
                     if (WpfLayoutLength.TryParse(attribute.Value, out var gap) && gap >= 0)
@@ -87,6 +117,8 @@ internal sealed class WpfNativeGridShorthand
         bool AtLine(XElement? grid) => grid is IXmlLineInfo info && info.LineNumber == line;
         return definitions.Any(item => AtLine(item.Attribute.Parent)) ||
             spacing.Any(item => AtLine(item.Attribute.Parent)) ||
+            automatic.Any(item => AtLine(item.Grid)) ||
+            labelPositions.Any(item => AtLine(item.Attribute.Parent)) ||
             placements.Any(item =>
             {
                 var parent = item.Attribute.Parent!.Parent!;
@@ -94,7 +126,7 @@ internal sealed class WpfNativeGridShorthand
             });
     }
 
-    internal void Apply()
+    internal void Apply(WpfNativeMarkupRewriter markup)
     {
         foreach (var grid in definitions.GroupBy(item => item.Attribute.Parent!))
         {
@@ -114,10 +146,87 @@ internal sealed class WpfNativeGridShorthand
             attribute.Remove();
         }
 
+        foreach (var (attribute, left) in labelPositions)
+        {
+            var grid = attribute.Parent!;
+            if (left && markup.AlignFieldLabels(Children(grid)))
+            {
+                var scope = grid.Attributes().FirstOrDefault(a => IsGridProperty(a.Name, "IsSharedSizeScope"));
+                var property = grid.Elements().FirstOrDefault(e => IsGridProperty(e.Name, "IsSharedSizeScope"));
+                if (scope is null && property is null)
+                    grid.SetAttributeValue((grid.GetDefaultNamespace() == Wpf ? XNamespace.None : Wpf) + "Grid.IsSharedSizeScope", true);
+                else if (!bool.TryParse(scope?.Value ?? property!.Value, out var enabled) || !enabled)
+                    Report(attribute, "Grid.LabelPosition Left requires Grid.IsSharedSizeScope to be True.");
+            }
+            attribute.Remove();
+        }
+
+        foreach (var group in automatic.GroupBy(item => item.Grid))
+        {
+            var directive = group.OrderByDescending(item => item.Threshold).First();
+            PlaceChildren(group.Key, directive.Attribute, directive.Threshold, directive.Fit, markup);
+            foreach (var item in group) item.Attribute.Remove();
+        }
+
         foreach (var (attribute, rows, gap) in spacing)
         {
-            if (gap > 0) ApplySpacing(attribute, rows, gap);
+            if (gap > 0)
+            {
+                ApplySpacing(attribute, rows, gap);
+                if (attribute.Name.LocalName is "Spacing" or "Grid.Spacing") ApplySpacing(attribute, false, gap);
+            }
             attribute.Remove();
+        }
+    }
+
+    private bool Track(XElement e) => !ignoredNamespaces.Contains(e.Name.NamespaceName) &&
+        e.Name.NamespaceName is not (WpfXmlNamespaces.BlendDesign or WpfXmlNamespaces.Xaml);
+
+    private IEnumerable<XElement> Children(XElement grid) => grid.Elements().Where(Track).SelectMany(e =>
+        IsGridProperty(e.Name, "Children") ? e.Elements().Where(Track) :
+        e.Name.LocalName.Contains(".") ? Enumerable.Empty<XElement>() : new[] { e });
+
+    private void PlaceChildren(XElement grid, XAttribute directive, double threshold, bool fit, WpfNativeMarkupRewriter markup)
+    {
+        var definitions = grid.Elements().FirstOrDefault(e => IsGridProperty(e.Name, "ColumnDefinitions"));
+        if (fit && definitions is not null)
+        {
+            Report(directive, "Grid.MinColumnWidth determines the columns. Omit explicit column definitions.");
+            return;
+        }
+        var columns = definitions?.Elements().Count(Track) ?? 1;
+        if (columns == 0 || threshold > 0 && !fit && columns < 2 ||
+            grid.Elements().Any(e => IsGridProperty(e.Name, "RowDefinitions")) ||
+            WpfNativeMarkupRewriter.PreservesXmlSpace(grid))
+        {
+            Report(directive, "Automatic Grid placement requires implicit rows and normal whitespace. StackBelow needs at least two columns.");
+            return;
+        }
+        var children = Children(grid).ToArray();
+        var rows = new XElement(Wpf + "Grid.RowDefinitions");
+        for (var i = 0; i < children.Length; i++)
+        {
+            var item = children[i];
+            if (item.Name.LocalName == "GridSplitter" ||
+                PlacementProperties.Any(p => item.Attributes().Any(a => IsGridProperty(a.Name, p)) ||
+                                              item.Elements().Any(e => IsGridProperty(e.Name, p))))
+            {
+                Report(item, "Automatic Grid placement cannot be combined with explicit positions, spans or GridSplitter.");
+                return;
+            }
+            if (i % columns == 0)
+                rows.Add(new XElement(Wpf + "RowDefinition", new XAttribute("Height", "Auto")));
+            var ns = item.GetDefaultNamespace() == Wpf ? XNamespace.None : Wpf;
+            item.SetAttributeValue(ns + "Grid.Row", i / columns);
+            item.SetAttributeValue(ns + "Grid.Column", i % columns);
+        }
+        if (children.Length > 0) grid.AddFirst(rows);
+        if (threshold > 0)
+        {
+            var rowGap = spacing.FirstOrDefault(s => s.Attribute.Parent == grid && s.Rows).Gap;
+            var columnGap = spacing.FirstOrDefault(s => s.Attribute.Parent == grid &&
+                (!s.Rows || s.Attribute.Name.LocalName is "Spacing" or "Grid.Spacing")).Gap;
+            markup.AttachResponsiveGrid(grid, context, threshold, rowGap, fit ? columnGap : null);
         }
     }
 
@@ -300,6 +409,11 @@ internal sealed class WpfNativeGridShorthand
         ("", "RowDefinitions") or (WpfXmlNamespaces.TypedXaml, "Grid.Rows") => "RowDefinitions",
         ("", "ColumnDefinitions") or (WpfXmlNamespaces.TypedXaml, "Grid.Columns") => "ColumnDefinitions",
         (WpfXmlNamespaces.TypedXaml, "Grid" or "Grid.Cell") => "Cell",
+        (WpfXmlNamespaces.TypedXaml, "Grid.AutoRows") => "AutoRows",
+        (WpfXmlNamespaces.TypedXaml, "Grid.StackBelow") => "StackBelow",
+        (WpfXmlNamespaces.TypedXaml, "Grid.MinColumnWidth") => "MinColumnWidth",
+        (WpfXmlNamespaces.TypedXaml, "Grid.LabelPosition") => "LabelPosition",
+        (WpfXmlNamespaces.TypedXaml, "Grid.Spacing") => "Spacing",
         (WpfXmlNamespaces.TypedXaml, "Grid.RowSpacing") => "RowSpacing",
         (WpfXmlNamespaces.TypedXaml, "Grid.ColumnSpacing") => "ColumnSpacing",
         _ => null

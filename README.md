@@ -38,6 +38,8 @@ The compiler checks the column names against the row type. Only the checkbox is 
 </DataGrid>
 ```
 
+For [responsive forms in 2.3](docs/SimpleXaml.md#build-a-responsive-form), set `MinColumnWidth` on a Grid and `Label` on each input.
+
 Existing `tx:` markup still works. [Check for name conflicts or keep 1.x defaults](docs/Upgrade2.md#upgrade-an-existing-project)
 before upgrading. See [generated WPF properties and view templates](docs/Components.md)
 and [experimental conditional views](docs/ControlFlow.md).

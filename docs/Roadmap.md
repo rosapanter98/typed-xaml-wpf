@@ -4,6 +4,19 @@ The 2.0 tag includes the 1.9 work. Read the [upgrade guide](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
 
+## 2.3 — Adaptive forms and validation
+
+2.3 includes the work originally planned for 2.2.
+
+- [Lay out a form](SimpleXaml.md#build-a-responsive-form) with automatic rows and spacing. Choose a single breakpoint or let the Grid fit columns to its available width.
+- Align labels on text boxes, combo boxes and date pickers. Mark required fields for assistive technology and use the model's validation rules.
+- Update a draft as the user types, link validation messages to their fields, and navigate to the first error on request.
+- Share commands between shortcuts and buttons. Show a shortcut in a tooltip and warn on duplicate gestures.
+- Keep unsaved state in the [Checkout model](../samples/EquipmentCheckout/CheckoutViewModel.cs). Compare the [simplified editor](../samples/EquipmentCheckout/Views/CompiledEditor.xaml) with [stock WPF](../samples/EquipmentCheckout/Views/StockEditor.xaml).
+- Check completion and hover in Visual Studio 2026, [measure 500-view builds](BindingComparison.md#adaptive-forms-in-23) and check for unused generated behaviors and extra runtime assemblies.
+
+A control theme remains separate from this work. Applications keep their existing WPF styles.
+
 ## 2.1 — Compiler simplification
 
 2.1 keeps the 2.0 syntax and package contract. See the

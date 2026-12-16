@@ -15,6 +15,7 @@
   <ItemGroup>
     <EmbeddedResource Include="..\..\samples\EquipmentCheckout\Verification\*CompactTheme.xaml" LogicalName="%(Filename)%(Extension)" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" PrivateAssets="all" />
+    <PackageReference Include="System.Text.Json" Version="$(XamlToCSharpGeneratorJsonVersion)" PrivateAssets="all" />
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.8.37222" />
     <PackageReference Include="Microsoft.VisualStudio.LanguageServices" Version="$(MicrosoftCodeAnalysisVersion)" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="$(MicrosoftCodeAnalysisVersion)" />

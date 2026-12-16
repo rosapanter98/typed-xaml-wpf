@@ -10,10 +10,19 @@ namespace TypedXaml.Wpf.DesignTime;
 /// </remarks>
 public static class Scope
 {
+    private static readonly AttachableMemberIdentifier LiveEditingMember = new(typeof(Scope), "LiveEditing");
     private static readonly AttachableMemberIdentifier DataTypeMember = new(typeof(Scope), "DataType");
     private static readonly AttachableMemberIdentifier DefaultBindModeMember = new(typeof(Scope), "DefaultBindMode");
     private static readonly AttachableMemberIdentifier DefaultUpdateSourceTriggerMember = new(typeof(Scope), "DefaultUpdateSourceTrigger");
     private static readonly AttachableMemberIdentifier PreviewBindingsMember = new(typeof(Scope), "PreviewBindings");
+
+    /// <summary>Gets whether editable bindings update the source as the field changes.</summary>
+    public static bool GetLiveEditing(object target)
+        => AttachablePropertyServices.TryGetProperty<bool>(target, LiveEditingMember, out var value) && value;
+
+    /// <summary>Stores the live editing default without enabling writes in Designer previews.</summary>
+    public static void SetLiveEditing(object target, bool value)
+        => AttachablePropertyServices.SetProperty(target, LiveEditingMember, value);
 
     /// <summary>Gets the authored source type token for the current scope.</summary>
     /// <param name="target">The XAML object that declares the type.</param>

@@ -60,6 +60,10 @@ internal static class KeyboardFocusSmoke
                 }
             }
 
+#if CHECKOUT_FORMS_23 && CHECKOUT_VERIFY_FORMS_22
+            try { ExerciseAdaptiveEditor(); }
+            catch (Exception error) { failures.Add($"adaptive: {error}"); }
+#endif
             foreach (string failure in failures)
                 Console.Error.WriteLine(failure);
             app.Shutdown(failures.Count == 0 ? 0 : 1);
@@ -174,6 +178,45 @@ internal static class KeyboardFocusSmoke
             window.Close();
         }
     }
+
+#if CHECKOUT_FORMS_23 && CHECKOUT_VERIFY_FORMS_22
+    private static void ExerciseAdaptiveEditor()
+    {
+        var model = new CheckoutFormModel();
+        var view = new CheckoutProductivityProbe { DataContext = model };
+        var window = new Window { Content = view, Width = 610, Height = 420, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            HeadlessWindow.Pump();
+            GiveFocus(view.Amount);
+            ReplaceText(view.Amount, "0");
+            Require(view.Amount.IsKeyboardFocused && view.Errors.Items.Count == 1,
+                "Live validation must leave focus in the invalid field.");
+            window.Width = 340;
+            HeadlessWindow.Pump();
+            Require(view.Amount.IsKeyboardFocused && view.Amount.Text == "0",
+                "Changing columns should retain keyboard focus and the invalid draft.");
+            var item = (Button)view.Errors.Items[0];
+            Traverse(view.Amount, FocusNavigationDirection.Next, item);
+            item.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            HeadlessWindow.Pump();
+            Require(view.Amount.IsKeyboardFocused, "The summary entry should return focus to its input.");
+            GiveFocus(view.First);
+            view.First.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            HeadlessWindow.Pump();
+            Require(view.Amount.IsKeyboardFocused, "First error should focus the invalid field.");
+            ReplaceText(view.Amount, "2");
+            Require(view.Errors.Items.Count == 0 && model.Quantity == 2, "Correcting the input clears the summary.");
+            Traverse(view.Amount, FocusNavigationDirection.Next, view.First);
+            Console.WriteLine("adaptive: keyboard focus survives reflow, both error links and correction.");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+#endif
 
     private static void ReplaceText(TextBox editor, string value)
     {

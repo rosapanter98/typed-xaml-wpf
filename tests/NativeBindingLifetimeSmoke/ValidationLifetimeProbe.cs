@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Interop;
 using System.Windows.Threading;
 
 namespace Wxsg.NativeBindingLifetimeSmoke;
@@ -101,6 +102,15 @@ internal static class ValidationLifetimeProbe
     private static void VerifyFormValidation()
     {
         var view = new TypedFormValidationView();
+        // Exercise real Loaded/Unloaded transitions without showing or activating a window.
+        using var host = new HwndSource(new HwndSourceParameters("Validation summary")
+        {
+            Width = 400, Height = 320, WindowStyle = unchecked((int)0x80000000), ExtendedWindowStyle = 0x08000080
+        }) { RootVisual = view };
+        view.Measure(new Size(400, 320));
+        view.Arrange(new Rect(0, 0, 400, 320));
+        view.UpdateLayout();
+        var list = (ItemsControl)view.FindName("ErrorList");
         var form = (StackPanel)view.FindName("EditorForm");
         var nested = (Border)view.FindName("NestedForm");
         var first = (TextBox)form.Children[0];
@@ -112,10 +122,26 @@ internal static class ValidationLifetimeProbe
         var secondBinding = second.GetBindingExpression(TextBox.TextProperty)!;
 
         ExpectForm(false, false, "initially valid");
-        MarkInvalid(firstBinding);
+        Require(!System.Windows.Input.KeyboardNavigation.GetIsTabStop(list),
+            "An empty validation summary must not intercept Tab.");
+        MarkInvalid(firstBinding, "Original");
         ExpectForm(true, false, "direct child invalid");
-        MarkInvalid(secondBinding);
+        MarkInvalid(firstBinding, "Updated");
+        Pump();
+        Require(list.Items.Count == 1 && list.Items[0] is Button { Content: "Updated" },
+            "A replacement error on the same invalid field must update its button.");
+        MarkInvalid(secondBinding, "Nested");
         ExpectForm(true, true, "both anonymous fields invalid");
+        Require(list.Items.Count == 2 && list.Items[0] is Button { Content: "Updated" } &&
+            list.Items[1] is Button { Content: "Nested" }, "The summary must follow form order.");
+        host.RootVisual = null;
+        Pump();
+        Require(list.Items.Count == 0, "Unloading must release the error buttons.");
+        System.Windows.Input.KeyboardNavigation.SetIsTabStop(list, true);
+        host.RootVisual = view;
+        ExpectForm(true, true, "already invalid view reloaded");
+        Require(System.Windows.Input.KeyboardNavigation.GetIsTabStop(list),
+            "An explicit Tab stop on the summary must survive reload.");
         Validation.ClearInvalid(firstBinding);
         ExpectForm(true, true, "only nested field still invalid");
 
@@ -134,18 +160,32 @@ internal static class ValidationLifetimeProbe
         ExpectForm(false, false, "unrelated invalid field");
         form.Children.Add(extra);
         ExpectForm(true, false, "already invalid field inserted");
-        MarkInvalid(firstBinding);
+        MarkInvalid(firstBinding, "First field");
+        Pump();
+        Require(list.Items.Count == 2 && list.Items[0] is Button { Content: "First field" } &&
+            list.Items[1] is Button { Content: "Invalid" }, "Error order must not depend on arrival order.");
+        form.Children.Remove(extra);
+        form.Children.Add(extra);
         form.Children.Remove(extra);
         ExpectForm(true, false, "another invalid field remains");
+        Require(list.Items.Count == 1 && list.Items[0] is Button { Content: "First field" },
+            "Rapid detach and reattach left a stale entry.");
+        form.Children.Add(extra);
         Validation.ClearInvalid(firstBinding);
+        ExpectForm(true, false, "same-count invalid field replacement");
+        Require(list.Items.Count == 1 && list.Items[0] is Button { Content: "Invalid" },
+            "A same-count replacement must show the newly invalid control.");
+        form.Children.Remove(extra);
         ExpectForm(false, false, "removed field no longer contributes");
 
-        static void MarkInvalid(BindingExpressionBase binding) =>
-            Validation.MarkInvalid(binding, new ValidationError(new ExceptionValidationRule(), binding));
+        static void MarkInvalid(BindingExpressionBase binding, string message = "Invalid") =>
+            Validation.MarkInvalid(binding, new ValidationError(new ExceptionValidationRule(), binding, message, null));
 
         void ExpectForm(bool hasError, bool nestedHasError, string step)
         {
             Pump();
+            Require((list.Items.Count != 0) == hasError && !view.IsKeyboardFocusWithin,
+                $"Unexpected summary or focus ({step}). Buttons={list.Items.Count}.");
             Require(save.IsEnabled == !hasError && nestedSave.IsEnabled == !nestedHasError &&
                     summary.Visibility == (hasError ? Visibility.Visible : Visibility.Collapsed),
                 $"Form validation failed ({step}). Save={save.IsEnabled}, nested={nestedSave.IsEnabled}, summary={summary.Visibility}.");

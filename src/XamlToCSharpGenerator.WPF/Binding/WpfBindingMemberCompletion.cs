@@ -294,15 +294,41 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
             if (!name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) ||
                 !WpfNativeImplicitProperties.AppliesTo(owner, name, context) ||
                 owner.Attribute(name) is not null ||
-                owner.Attribute(tx + WpfImplicitPropertyAliases.GetCanonicalName(name)!) is not null)
+                owner.Attribute(tx + WpfImplicitPropertyAliases.GetCanonicalName(name, control)!) is not null)
                 continue;
 
+            static bool HasGridProperty(XElement? grid, string key) => grid?.Attribute(key) is not null ||
+                grid?.Attribute(XName.Get("Grid." + key, WpfXmlNamespaces.TypedXaml)) is not null;
+            bool HasGrid(string key) => HasGridProperty(owner, key);
+            if (WpfImplicitPropertyAliases.IsGridPlacement(name))
+            {
+                var grid = owner.Parent?.Name.LocalName == "Grid.Children" ? owner.Parent.Parent : owner.Parent;
+                if (HasGridProperty(grid, "AutoRows") || HasGridProperty(grid, "StackBelow") ||
+                    HasGridProperty(grid, "MinColumnWidth")) continue;
+            }
+            bool RowsDeclared() => HasGrid("Rows") || owner.Attribute("RowDefinitions") is not null ||
+                owner.Elements().Any(e => e.Name.LocalName == "Grid.RowDefinitions");
+            bool ColumnsDeclared() => HasGrid("Columns") || owner.Attribute("ColumnDefinitions") is not null ||
+                owner.Elements().Any(e => e.Name.LocalName == "Grid.ColumnDefinitions");
             var available = name switch
             {
                 "Virtualize" => !WpfNativeMarkupRewriter.HasVirtualizationConflict(owner),
+                "Spacing" when control == "Grid" => !HasGrid("RowSpacing") && !HasGrid("ColumnSpacing"),
                 "Spacing" => owner.Attribute(tx + "Spacing") is null,
-                "Rows" => owner.Attribute("RowDefinitions") is null && !owner.Elements().Any(e => e.Name.LocalName == "Grid.RowDefinitions"),
-                "Columns" => owner.Attribute("ColumnDefinitions") is null && !owner.Elements().Any(e => e.Name.LocalName == "Grid.ColumnDefinitions"),
+                "RowSpacing" or "ColumnSpacing" => !HasGrid("Spacing"),
+                "AutoRows" => !RowsDeclared(),
+                "StackBelow" => context.Document.IsClassBacked && !RowsDeclared() && !HasGrid("MinColumnWidth"),
+                "MinColumnWidth" => context.Document.IsClassBacked && !RowsDeclared() && !ColumnsDeclared() && !HasGrid("StackBelow"),
+                "Rows" => !RowsDeclared() && !HasGrid("AutoRows") && !HasGrid("StackBelow") && !HasGrid("MinColumnWidth"),
+                "Columns" => !ColumnsDeclared() && !HasGrid("MinColumnWidth"),
+                "LiveEditing" => context.Document.IsClassBacked && owner.Attribute(tx + "Scope.DefaultUpdateSourceTrigger") is null,
+                "ShowShortcut" => context.Document.IsClassBacked && owner.Attribute("ToolTip") is null &&
+                    owner.Attribute("ToolTipService.ToolTip") is null &&
+                    !owner.Elements().Any(e => e.Name.LocalName.EndsWith(".ToolTip", StringComparison.Ordinal)),
+                "ValidationSummary" => context.Document.IsClassBacked &&
+                    !owner.Attributes().Any(a => WpfNativeMarkupRewriter.OwnsSummaryItems(a.Name.LocalName)) &&
+                    !owner.Elements().Any(e => !e.Name.LocalName.Contains(".") ||
+                        WpfNativeMarkupRewriter.OwnsSummaryItems(e.Name.LocalName)),
                 "Row" or "Column" => owner.Attribute(tx + "Grid") is null && owner.Attribute(tx + "Grid.Cell") is null &&
                     owner.Attribute("Cell") is null && owner.Attribute("Grid." + name) is null,
                 "Cell" => owner.Attribute(tx + "Grid") is null &&
@@ -315,7 +341,9 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                 "EmptyText" => context.Document.IsClassBacked && owner.Attribute(tx + "Items.EmptyTemplate") is null,
                 "InheritDataContext" => owner.Attribute("DataContext") is null &&
                     !owner.Elements().Any(child => child.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal)),
-                "ShowBusy" or "Placeholder" or "SelectAllOnFocus" or "Submit" or "ClearButton" or "AutoToolTip" or
+                "Label" or "Required" or "ShowValidation" => owner.Parent is not null && context.Document.IsClassBacked &&
+                    owner.Attribute(XName.Get("Key", WpfXmlNamespaces.Xaml)) is null,
+                "FocusFirstError" or "LabelPosition" or "Shortcut" or "ShowBusy" or "Placeholder" or "SelectAllOnFocus" or "Submit" or "ClearButton" or "AutoToolTip" or
                     "Searchable" or "Selectable" or "RememberPlacement" or
                     "AutoScroll" or "ScrollToSelection" or "DoubleClick" or "RowDoubleClick" => context.Document.IsClassBacked,
                 _ => true

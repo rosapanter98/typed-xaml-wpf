@@ -619,7 +619,8 @@ public sealed class WpfNativeBindingCompiler
         nativeMarkup.ApplyColumnSortPaths();
         nativeMarkup.ApplyColumnLists();
         nativeMarkup.ApplyVirtualization();
-        gridShorthand.Apply();
+        gridShorthand.Apply(nativeMarkup);
+        nativeMarkup.ApplyFormFields(context);
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
         flow?.Apply();
         deferredLoad?.Apply();
@@ -1126,7 +1127,7 @@ public sealed class WpfNativeBindingCompiler
                 inherited = inherited.WithoutCompiledBindings();
             var scope = WpfSemanticBinder.ResolveObjectScope(node, inherited, inferNativeDataTemplate: true,
                 nativeItemsSourceType: itemTemplateScope.ItemType);
-            var context = scope.Context;
+            var context = nativeMarkup.ApplyLiveEditing(node, scope.Context);
             if (isControlTemplate && deferredLoad?.InheritsSource(node) == true)
                 context = context.WithDataType(inherited.DataType, inherited.MissingTypeReason);
             // Resource bindings declare their own source contract. Depending on the
@@ -1250,7 +1251,7 @@ public sealed class WpfNativeBindingCompiler
                     WpfNativeStackPanelSpacing.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
                     WpfNativeDeferredLoad.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
                     WpfNativeFocus.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
-                    assignment.PropertyName is (WpfNativeTypeScopeEnricher.DefaultBindModeName or WpfNativeTypeScopeEnricher.DefaultUpdateSourceTriggerName) &&
+                    assignment.PropertyName is (WpfNativeTypeScopeEnricher.DefaultBindModeName or WpfNativeTypeScopeEnricher.DefaultUpdateSourceTriggerName or "Scope.LiveEditing" or "Grid.LiveEditing") &&
                     WpfXmlNamespaces.IsTypedXaml(assignment.XmlNamespace)) continue;
                 if (WpfElementSource.IsLabelTarget(assignment.XmlNamespace, assignment.PropertyName))
                 {

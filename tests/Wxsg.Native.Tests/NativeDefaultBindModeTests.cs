@@ -137,6 +137,20 @@ public sealed class NativeDefaultBindModeTests
         fixture.AssertFailure("TX0218");
     }
 
+    [Theory]
+    [InlineData("LiveEditing='True'", "", "", UpdateSourceTrigger.PropertyChanged)]
+    [InlineData("", "LiveEditing='True'", "", UpdateSourceTrigger.PropertyChanged)]
+    [InlineData("wx:Scope.LiveEditing='True'", "wx:Grid.LiveEditing='False'", "", UpdateSourceTrigger.Default)]
+    [InlineData("", "wx:Grid.LiveEditing='True'", ", UpdateSourceTrigger=LostFocus", UpdateSourceTrigger.LostFocus)]
+    public void Live_editing_scopes_reuse_the_native_trigger(string view, string grid, string options, UpdateSourceTrigger expected)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <Grid {{grid}}><TextBox Text="{wx:Bind Editable{{options}}}" /></Grid>
+            """, dataType: "local:EditableModel", declarations: view, implicitProperties: true, extraSource: Model);
+        Assert.Equal(expected, ReadBinding(fixture).UpdateSourceTrigger);
+        Assert.DoesNotContain("LiveEditing", fixture.Result.PreparedXaml);
+    }
+
     private static NativeFixture Prepare(string? pageMode, string body)
     {
         var declarations = pageMode is null

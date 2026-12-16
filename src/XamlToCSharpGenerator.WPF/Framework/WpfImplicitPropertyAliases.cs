@@ -12,6 +12,18 @@ internal static class WpfImplicitPropertyAliases
         ["ShowBusy"] = "Button.ShowBusy",
         ["InheritDataContext"] = "ContextMenu.InheritDataContext",
         ["Spacing"] = "StackPanel.Spacing",
+        ["AutoRows"] = "Grid.AutoRows",
+        ["StackBelow"] = "Grid.StackBelow",
+        ["MinColumnWidth"] = "Grid.MinColumnWidth",
+        ["LabelPosition"] = "Grid.LabelPosition",
+        ["LiveEditing"] = "Grid.LiveEditing",
+        ["Required"] = "TextBox.Required",
+        ["ValidationSummary"] = "Form.ValidationSummary",
+        ["FocusFirstError"] = "Button.FocusFirstError",
+        ["ShowShortcut"] = "Button.ShowShortcut",
+        ["Label"] = "TextBox.Label",
+        ["ShowValidation"] = "TextBox.ShowValidation",
+        ["Shortcut"] = "Button.Shortcut",
         ["RowSpacing"] = "Grid.RowSpacing",
         ["ColumnSpacing"] = "Grid.ColumnSpacing",
         ["Rows"] = "Grid.Rows",
@@ -45,6 +57,8 @@ internal static class WpfImplicitPropertyAliases
     {
         "Items" when name == "Virtualize" => element is "ListBox" or "ListView" or "DataGrid",
         "Items" => element is "ItemsControl" or "ListBox" or "ListView" or "DataGrid" or "TreeView",
+        "Scope" => element is "Window" or "UserControl",
+        "Form" => element == "ItemsControl",
         _ => owner == element
     };
 
@@ -53,12 +67,26 @@ internal static class WpfImplicitPropertyAliases
     // The editor and the migration preview must offer the same spelling.
     internal static string? GetAlias(string canonicalName)
     {
-        foreach (var alias in Aliases)
-            if (alias.Value == canonicalName) return alias.Key;
+        var dot = canonicalName.IndexOf('.');
+        if (dot > 0)
+        {
+            var name = canonicalName.Substring(dot + 1);
+            if (canonicalName == "Scope.LiveEditing" || GetCanonicalName(name, canonicalName.Substring(0, dot)) == canonicalName)
+                return name;
+        }
         return null;
     }
 
     internal static string? GetCanonicalName(string name) => Aliases.TryGetValue(name, out var property) ? property : null;
-    internal static string? GetOwner(string name) => GetCanonicalName(name) is { } property
+    internal static string? GetCanonicalName(string name, string? element) =>
+        name switch
+        {
+            "Spacing" when element == "Grid" => "Grid.Spacing",
+            "LiveEditing" when element is "Window" or "UserControl" => "Scope.LiveEditing",
+            "Label" or "ShowValidation" or "Required" when element is "ComboBox" or "DatePicker" => element + "." + name,
+            _ => GetCanonicalName(name)
+        };
+
+    internal static string? GetOwner(string name, string? element = null) => GetCanonicalName(name, element) is { } property
         ? property.Substring(0, property.IndexOf('.')) : null;
 }

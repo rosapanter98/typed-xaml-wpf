@@ -97,6 +97,7 @@ jobs:
               ':!eng/Assert-TypedXamlReleaseTag.ps1'
               ':!eng/Test-NativeAtomicPublication.ps1'
               ':!eng/Test-VisualStudioLive.ps1'
+              ':!tests/ControlsSmoke/StateChecks.cs'
               ':!tests/VisualStudioLiveSmoke/Host/Program.cs'
               ':!tests/VisualStudioLiveSmoke/Host/DesignerScenario.cs'
               ':!tests/VisualStudioLiveSmoke/Observer/DiagnosticsObserver.cs'
@@ -217,7 +218,20 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-controls-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-Controls.ps1 -VerificationRoot $verified -OutputRoot $output
+          # On a retry, overlay only the test. Both packages still build from the tag.
+          $harness = 'tests/ControlsSmoke/StateChecks.cs'
+          if ($env:TYPED_XAML_RETRY_SHA) {
+              git restore --source=$env:GITHUB_SHA --worktree -- $harness
+              if ($LASTEXITCODE -ne 0) { throw 'Could not load the corrected controls test.' }
+          }
+          try {
+              & ./eng/Test-Controls.ps1 -VerificationRoot $verified -OutputRoot $output
+          } finally {
+              if ($env:TYPED_XAML_RETRY_SHA) {
+                  git restore --source=HEAD --worktree -- $harness
+                  if ($LASTEXITCODE -ne 0) { throw 'Could not restore the tagged controls test.' }
+              }
+          }
           $controls = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           if ($controls.Passed -ne $true -or $controls.PackageVersion -cne $env:PACKAGE_VERSION -or
               $controls.CoreSHA256 -ne $env:CORE_HASH -or

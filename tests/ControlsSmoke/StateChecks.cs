@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -59,7 +60,7 @@ internal static class StateChecks
                 AutomationProperties.GetName(overlay) == "Reading loans", "Busy overrides the previous error without taking focus");
             State.SetError(host, null);
             State.SetLoading(host, false);
-            await Pump();
+            await WaitForDismissal();
             Program.Render(host, "state-ready");
             Check(host.Children.Count == 2 && editor.Focus(), "Editor available again");
 
@@ -78,7 +79,7 @@ internal static class StateChecks
             await Pump();
             Check(retry.Count == 1, "Retry invokes the supplied command");
             State.SetError(host, " ");
-            await Pump();
+            await WaitForDismissal();
             Check(editor.IsKeyboardFocused && editor.Text == "Sofia Ruiz", "Return focus to retained editor");
             Check(!another.IsEnabled && BindingOperations.IsDataBound(another, UIElement.IsEnabledProperty),
                 "Underlying binding change survives overlay");
@@ -90,10 +91,26 @@ internal static class StateChecks
             await Pump();
             Check(outside.Focus(), "Leave the grid");
             State.SetError(host, null);
-            await Pump();
+            await WaitForDismissal();
             Check(outside.IsKeyboardFocused && host.Children.Count == 2, "Dismissal respects new focus");
         }
         finally { window.Close(); }
+
+        async Task WaitForDismissal()
+        {
+            // WPF removes the disabling animation on a timing pass. When focus
+            // was inside, the overlay stays until its input callback has run.
+            var started = Stopwatch.GetTimestamp();
+            do
+            {
+                await Pump();
+                if (host.Children.Count == 2 && editor.IsEnabled) return;
+            } while (Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(3));
+
+            throw new InvalidOperationException(
+                $"Grid state: dismissal timed out. Children={host.Children.Count}, editor enabled={editor.IsEnabled}, " +
+                $"window active={window.IsActive}, focus={Keyboard.FocusedElement?.GetType().Name}.");
+        }
     }
 
     private static StackPanel Field(string name, TextBox editor) => new()

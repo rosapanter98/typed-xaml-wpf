@@ -18,6 +18,8 @@ const gallery = ['gallery.css', 'gallery.js', 'compile-error.png', 'social-previ
 const tutorials = [
   { source: 'docs/Upgrade2.md', file: 'upgrade-2.html', label: 'Upgrade to 2.0',
     description: 'Preview compact XAML conflicts, keep 1.x defaults or opt out of individual shortcuts in a WPF project.' },
+  { source: 'docs/ResponsiveForms.md', file: 'forms.html', label: 'Responsive forms',
+    description: 'Build adaptive WPF forms with MinColumnWidth, StackBelow, inline labels, validation summaries and button shortcuts.' },
   { source: 'docs/EditorCompatibility.md', file: 'compact-settings.html', label: 'Visual Studio settings',
     description: 'Use Quick Actions in Visual Studio 2026 to review and undo compact XAML settings.' },
   { source: 'docs/Components.md', file: 'components.html', label: 'WPF components',
@@ -255,7 +257,7 @@ markdown.renderer.rules.th_open = (tokens, index, options, page, renderer) => {
 const sidebarGroups = [
   { heading: 'Overview', files: ['index.html', 'getting-started.html', 'checkout.html', 'migration.html'] },
   { heading: 'Reference', files: ['syntax.html', 'xaml.html', 'diagnostics.html', 'compatibility.html', 'comparison.html'] },
-  { heading: '2.0 & Components', collapsible: true, files: ['upgrade-2.html', 'compact-settings.html', 'components.html', 'control-flow.html'] },
+  { heading: '2.x & Components', collapsible: true, files: ['forms.html', 'upgrade-2.html', 'components.html', 'control-flow.html'] },
   {
     heading: 'Guides',
     collapsible: true,
@@ -268,9 +270,14 @@ const sidebarGroups = [
       'avalonia-style-wpf.html',
     ],
   },
-  { heading: 'More', collapsible: true, files: ['setup.html', 'sourcegen.html'] },
 ]
-const pageLabels = new Map([['index.html', 'Home'], ...guides.map(item => [item.file, item.label]), ...tutorials.map(item => [item.file, item.label])])
+const pageLabels = new Map([
+  ['index.html', 'Home'],
+  ...guides.map(item => [item.file, item.label]),
+  ...tutorials.map(item => [item.file, item.label]),
+  ['getting-started.html', 'Quickstart'],
+  ['comparison.html', 'Binding comparison'],
+])
 
 function renderSidebar(currentFile) {
   return sidebarGroups.map(group => {

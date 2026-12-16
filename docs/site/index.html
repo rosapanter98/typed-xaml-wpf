@@ -104,6 +104,29 @@
       </div>
     </section>
 
+    <section class="example" id="forms">
+      <h2>Build a responsive form with shortcuts</h2>
+      <p>Fit fields to the available width with <code>MinColumnWidth</code>, attach inline labels and validation messages, and wire keyboard shortcuts right on the button. <a href="forms.html">See all form attributes</a>.</p>
+      <figure class="panel panel-typed">
+        <figcaption class="panel-header" id="forms-typed-label">
+          <span>Typed XAML 2.3 <small>9 lines</small></span>
+          <span class="copy-control">
+            <button type="button" command="--copy" commandfor="forms-typed" aria-describedby="forms-typed-label" hidden>Copy</button>
+            <span class="copy-status" role="status"></span>
+          </span>
+        </figcaption>
+        <pre tabindex="0" aria-labelledby="forms-typed-label"><code id="forms-typed"><span class="tag">&lt;StackPanel</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;Grid</span> x:Name=<span class="value">&quot;Editor&quot;</span> MinColumnWidth=<span class="value">&quot;260&quot;</span> Spacing=<span class="value">&quot;12&quot;</span> LiveEditing=<span class="value">&quot;True&quot;</span><span class="tag">&gt;</span>
+    <span class="tag">&lt;ComboBox</span> Label=<span class="value">&quot;_Equipment&quot;</span> Required=<span class="value">&quot;True&quot;</span> ItemsSource=<span class="value">&quot;{Bind Equipment}&quot;</span> <span class="tag">/&gt;</span>
+    <span class="tag">&lt;DatePicker</span> Label=<span class="value">&quot;_Return date&quot;</span> SelectedDate=<span class="value">&quot;{Bind ReturnDate}&quot;</span> <span class="tag">/&gt;</span>
+    <span class="tag">&lt;TextBox</span> Label=<span class="value">&quot;_Quantity&quot;</span> ShowValidation=<span class="value">&quot;True&quot;</span> Text=<span class="value">&quot;{Bind Quantity, ValidatesOnExceptions=True}&quot;</span> <span class="tag">/&gt;</span>
+  <span class="tag">&lt;/Grid</span><span class="tag">&gt;</span>
+  <span class="tag">&lt;Button</span> Content=<span class="value">&quot;Save&quot;</span> Command=<span class="value">&quot;{Bind SaveCommand}&quot;</span> Shortcut=<span class="value">&quot;Ctrl+S&quot;</span> ShowShortcut=<span class="value">&quot;True&quot;</span>
+          IsEnabled=<span class="value">&quot;{tx:Not HasError(Editor)}&quot;</span> <span class="tag">/&gt;</span>
+<span class="tag">&lt;/StackPanel</span><span class="tag">&gt;</span></code></pre>
+      </figure>
+    </section>
+
     <section class="example" id="expressions">
       <h2>Keep a display expression in XAML</h2>
       <p>A small C# expression can format the label where it’s used. The binding updates when the view model raises a change for ItemCount. This example uses <a href="xaml.html#put-small-display-expressions-in-xaml">build-time shorthand</a>.</p>
@@ -120,14 +143,13 @@
         </figure>
         <figure class="panel panel-typed">
           <figcaption class="panel-header" id="expressions-typed-label">
-            <span>Typed XAML <small>2 lines</small></span>
+            <span>Typed XAML <small>1 line</small></span>
             <span class="copy-control">
               <button type="button" command="--copy" commandfor="expressions-typed" aria-describedby="expressions-typed-label" hidden>Copy</button>
               <span class="copy-status" role="status"></span>
             </span>
           </figcaption>
-          <pre tabindex="0" aria-labelledby="expressions-typed-label"><code id="expressions-typed"><span class="tag">&lt;TextBlock</span> Text=<span class="value">&#39;{= ItemCount is &gt; 0
-    ? &quot;Items ready&quot; : &quot;No items&quot;}&#39;</span> <span class="tag">/&gt;</span></code></pre>
+          <pre tabindex="0" aria-labelledby="expressions-typed-label"><code id="expressions-typed"><span class="tag">&lt;TextBlock</span> Text=<span class="value">&#39;{= ItemCount &gt; 0 ? &quot;Items ready&quot; : &quot;No items&quot;}&#39;</span> <span class="tag">/&gt;</span></code></pre>
         </figure>
       </div>
       <details>
@@ -165,7 +187,7 @@ private int itemCount;</code></pre>
 
     <section class="example" id="rows">
       <h2>Infer a DataGrid’s row type</h2>
-      <p>Start with the <a href="getting-started.html">NuGet quickstart</a>. Add the model file below and replace the window’s <code>StackPanel</code> with either grid. The typed grid infers <code>CheckoutRow</code> from <code>Rows</code> and checks the <code>Equipment</code> binding.</p>
+      <p>The typed grid infers <code>CheckoutRow</code> from <code>Rows</code> and checks every column binding at build time.</p>
       <div class="comparison">
         <figure class="panel">
           <figcaption class="panel-header" id="rows-stock-label">

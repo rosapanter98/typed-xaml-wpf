@@ -7,6 +7,14 @@
         <Setter Property="SnapsToDevicePixels" Value="True"/>
         <Setter Property="FontFamily" Value="{DynamicResource {local:ThemeKey Font}}"/>
         <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey Text}}"/>
+        <Setter Property="RailItemStyle" Value="{DynamicResource {local:ThemeKey CompactRailItem}}"/>
+        <Setter Property="CompactItemTemplate">
+            <Setter.Value>
+                <DataTemplate>
+                    <TextBlock Text="{Binding}" TextAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                </DataTemplate>
+            </Setter.Value>
+        </Setter>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="{x:Type local:NavigationView}">
@@ -18,15 +26,33 @@
                                 <ColumnDefinition/>
                             </Grid.ColumnDefinitions>
                             <ListBox x:Name="PART_Rail" Width="{TemplateBinding PaneWidth}" Padding="4" BorderThickness="0"
-                                     Style="{DynamicResource {local:ThemeKey ListBox}}" ItemContainerStyle="{DynamicResource {local:ThemeKey ListBoxItem}}"
-                                     ItemsSource="{TemplateBinding ItemsSource}" ItemTemplate="{TemplateBinding NavigationItemTemplate}"
+                                     Style="{DynamicResource {local:ThemeKey ListBox}}" ItemContainerStyle="{TemplateBinding RailItemStyle}"
+                                     ItemsSource="{TemplateBinding ItemsSource}"
                                      SelectedItem="{Binding SelectedItem, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                                      IsSynchronizedWithCurrentItem="False" AutomationProperties.Name="Navigation"
-                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <ContentPresenter x:Name="Item" Content="{Binding}"
+                                                          ContentTemplate="{Binding NavigationItemTemplate, RelativeSource={RelativeSource AncestorType={x:Type local:NavigationView}}}"/>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType={x:Type local:NavigationView}}}" Value="True">
+                                                <Setter TargetName="Item" Property="ContentTemplate"
+                                                        Value="{Binding CompactItemTemplate, RelativeSource={RelativeSource AncestorType={x:Type local:NavigationView}}}"/>
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
                             <ContentPresenter Grid.Column="1" Margin="20,0,0,0" Content="{TemplateBinding SelectedItem}"
                                               ContentTemplate="{TemplateBinding PageTemplate}"/>
                         </Grid>
                     </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsCompact" Value="True">
+                            <Setter TargetName="PART_Rail" Property="Width" Value="{Binding CompactPaneWidth, RelativeSource={RelativeSource TemplatedParent}}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>

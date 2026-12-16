@@ -1,13 +1,43 @@
+using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 
 namespace EquipmentCheckout.Views;
 
 public partial class LoanWorkspace : UserControl
 {
-    public LoanWorkspace(CheckoutViewModel model)
+#if CHECKOUT_CONTROLS_27
+    internal static async Task<LoanWorkspace> OpenAsync(Data.CheckoutRepository repository)
     {
-        InitializeComponent();
+        // SQLite performs synchronous work even through its async API. Build the
+        // visual tree on the dispatcher while the worker returns plain rows.
+        var loading = Task.Run(async () =>
+        {
+            await repository.InitializeAsync();
+            return await repository.ListAsync();
+        });
+        LoanWorkspace view;
+        List<Data.Checkout> rows;
+        try { view = new LoanWorkspace(); }
+        finally { rows = await loading; }
+
+        var model = new CheckoutViewModel(repository);
+        model.ApplyRows(rows);
+        view.Attach(model);
+        return view;
+    }
+#endif
+
+    private LoanWorkspace() => InitializeComponent();
+
+    public LoanWorkspace(CheckoutViewModel model) : this() => Attach(model);
+
+    private void Attach(CheckoutViewModel model)
+    {
         DataContext = model;
+#if CHECKOUT_CONTROLS_27
+        InputBindings.Add(new KeyBinding(model.CopyLoanIdCommand, Key.C, ModifierKeys.Control | ModifierKeys.Shift));
+#endif
 #if CHECKOUT_FORMS_26
         LoanForm.Validator = model.ValidateLoanAsync;
         Loans.SelectionChanged += (_, e) =>
@@ -23,4 +53,21 @@ public partial class LoanWorkspace : UserControl
         };
 #endif
     }
+
+#if CHECKOUT_CONTROLS_27
+    private void OpenCommands(object sender, RoutedEventArgs e) => Palette.Open();
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        base.OnPreviewKeyDown(e);
+        if (e.Handled || Palette.IsOpen || Keyboard.Modifiers != ModifierKeys.Control) return;
+        if (e.Key == Key.K) { Palette.Open(); e.Handled = true; }
+        if (e.Key == Key.F && Query.IsEnabled)
+        {
+            Query.Focus();
+            Query.SelectAll();
+            e.Handled = true;
+        }
+    }
+#endif
 }

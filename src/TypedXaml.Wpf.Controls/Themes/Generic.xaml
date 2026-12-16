@@ -3,6 +3,10 @@
                     xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls">
     <ResourceDictionary.MergedDictionaries>
         <ui:Theme Mode="Light"/>
+        <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/Themes/Breadcrumbs.xaml"/>
+        <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/Themes/Search.xaml"/>
+        <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/Themes/CommandPalette.xaml"/>
+        <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/Themes/Surfaces.xaml"/>
         <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/Themes/Editors.xaml"/>
         <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/Themes/Feedback.xaml"/>
         <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/Themes/Specialized.xaml"/>

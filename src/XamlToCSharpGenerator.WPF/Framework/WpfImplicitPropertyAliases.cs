@@ -64,11 +64,12 @@ internal static class WpfImplicitPropertyAliases
         name.IndexOf('.') < 0;
 
     internal static readonly string[] OptionalNames =
-        { "HideBelow", "Loading", "LoadingText", "Error", "RetryCommand", "Prefix", "Suffix", "Icon", "Hint" };
+        { "HideBelow", "Loading", "LoadingText", "Error", "RetryCommand", "Prefix", "Suffix", "Icon", "Hint", "Variant", "Size" };
 
     internal static string? OptionalControlProperty(string name, string? control) => name switch
     {
         "Prefix" or "Suffix" or "Icon" or "Hint" when control == "TextBox" => "Input." + name,
+        "Variant" or "Size" or "Icon" when control == "Button" => "ButtonStyle." + name,
         "HideBelow" => "Layout.HideBelow",
         "Loading" or "LoadingText" or "Error" or "RetryCommand" when control == "Grid" => "State." + name,
         _ => null

@@ -51,6 +51,16 @@ dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=2.5.0 -- --
 
 Try searching for `tripod`, then clear the search. Select a row and change its quantity. Search stays disabled until you save or discard the draft. [The 2.5 workspace](Compatibility/LoanWorkspace25.xaml) keeps the saved loan visible while you edit a separate draft. The arrow next to Save offers discard and new actions. The default sample and stock comparison do not reference the optional package.
 
+### Try the 2.7 controls preview
+
+Point `$feed` at the matching local packages.
+
+~~~powershell
+dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=2.7.0-local "-p:CheckoutLocalFeed=$feed" -- --controls
+~~~
+
+In [LoanWorkspace](Views/LoanWorkspace.xaml), press Ctrl+F to find a loan. Escape clears the search. Ctrl+K opens Commands. Type `copy` and press Enter, or use Ctrl+Shift+C to copy the saved loan ID. A message beside Copy ID confirms success or asks you to retry if the clipboard is busy. New drafts have no ID. Save and Discard use the same validation and confirmation as the form buttons.
+
 ### Try the 2.6 forms preview
 
 Point `$feed` at a folder containing both local 2.6 packages.
@@ -59,7 +69,7 @@ Point `$feed` at a folder containing both local 2.6 packages.
 dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=2.6.0-local "-p:CheckoutLocalFeed=$feed" -- --controls
 ```
 
-In the [new workspace](Views/LoanWorkspace.xaml), edit the borrower and select another row. Choose **Keep editing**, then press Escape to discard. Ctrl+S validates the draft before saving. If someone changed the saved loan, **Reload** offers to replace your draft. The [grid probe](Verification/LoanColumns26.xaml) exercises supplier and quantity editors during verification.
+In the [2.6 workspace](Compatibility/LoanWorkspace26.xaml), edit the borrower and select another row. Choose **Keep editing**, then press Escape to discard. Ctrl+S validates the draft before saving. If someone changed the saved loan, **Reload** offers to replace your draft. The [grid probe](Verification/LoanColumns26.xaml) exercises supplier and quantity editors during verification.
 
 ## Try compact inventory columns
 

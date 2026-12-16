@@ -35,7 +35,7 @@ public static class Input
     private static void Changed(DependencyObject target, DependencyPropertyChangedEventArgs args)
     {
         if (target is not TextBox box) return;
-        if (box.ReadLocalValue(FrameworkElement.StyleProperty) == DependencyProperty.UnsetValue)
+        if (box is not SearchBox && box.ReadLocalValue(FrameworkElement.StyleProperty) == DependencyProperty.UnsetValue)
             box.SetResourceReference(FrameworkElement.StyleProperty, Theme.Key("TextBox"));
         if (args.Property == HintProperty &&
             box.ReadLocalValue(AutomationProperties.HelpTextProperty) == DependencyProperty.UnsetValue)

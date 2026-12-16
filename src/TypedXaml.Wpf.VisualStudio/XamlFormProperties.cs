@@ -23,6 +23,7 @@ internal static class XamlFormProperties
     {
         var capability = property switch
         {
+            "ButtonStyle.Variant" or "ButtonStyle.Size" or "ButtonStyle.Icon" => "_TypedXamlSupportsButtonStyles",
             "Column.Lookup" or "Column.Editor" or "Column.DisplayMemberPath" or "Column.SelectedValuePath" => "_TypedXamlSupportsColumnEditors",
             "Grid.AutoRows" or "Grid.StackBelow" or "Grid.Spacing" or "TextBox.Label" or
                 "TextBox.ShowValidation" or "Button.Shortcut" => "_TypedXamlSupportsForms",
@@ -41,6 +42,9 @@ internal static class XamlFormProperties
 
     private static string? Description(string? property) => property switch
     {
+        "ButtonStyle.Variant" => "Choose Secondary, Primary, Danger, Success or Ghost. An explicit button style takes precedence.",
+        "ButtonStyle.Size" => "Choose Small, Normal or Large. Each size follows the current theme density.",
+        "ButtonStyle.Icon" => "Show a leading Save, Delete, Add, Edit, Search or Check glyph next to the button content.",
         "Input.Icon" => "Show a leading glyph without changing the editable text. Choose Search, Person, Mail, Location, Calendar, Clock or None.",
         "Input.Hint" => "Show help below the input and provide the default automation help text.",
         "Input.Prefix" => "Show text before the editable value, such as a currency code.",

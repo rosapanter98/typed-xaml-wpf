@@ -25,7 +25,8 @@ internal static partial class Program
     private const uint CleanupExit = 125;
     private const int DefaultSolutionStartupSeconds = 85;
     private const int HostedVisualStudio2022StartupSeconds = 180;
-    private const int HostedVisualStudio2026StartupSeconds = 240;
+    // Cold hosted installs can still be loading bundled designers after four minutes.
+    private const int HostedVisualStudio2026StartupSeconds = 360;
     private static int ObserverSeconds =>
         // The full editor matrix includes per-item Tab commits and buffer restores.
         // WaitForObserver still stops stalled extended runs after 45 seconds of silence.

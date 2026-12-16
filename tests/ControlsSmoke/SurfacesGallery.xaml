@@ -1,0 +1,36 @@
+<UserControl x:Class="ControlsSmoke.SurfacesGallery"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+             Background="{DynamicResource Tx.Background}" Foreground="{DynamicResource Tx.Text}"
+             FontFamily="Segoe UI" FontSize="15" Width="740">
+    <StackPanel Spacing="20" Margin="28">
+        <Grid Columns="*,Auto" VerticalAlignment="Center">
+            <TextBlock FontSize="24" FontWeight="SemiBold" Text="Equipment" VerticalAlignment="Center"/>
+            <Button Column="1" Icon="Add" Variant="Primary" Content="New item"/>
+        </Grid>
+        <ui:Card x:Name="Details" Header="Thermal camera">
+            <StackPanel Spacing="16">
+                <Grid Columns="*,Auto">
+                    <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource Tx.Muted}" Text="FLIR E8   ·   TC-0834"/>
+                    <ui:StatusBadge Column="1" Severity="Success" Text="Available"/>
+                </Grid>
+                <ui:Divider/>
+                <ui:ToggleSwitch x:Name="Remind" Content="Send a reminder before the loan expires" IsChecked="True"/>
+                <ui:ExpandableSection x:Name="Options" Header="Checkout options" IsExpanded="True">
+                    <Grid Columns="*,Auto" Spacing="12">
+                        <TextBlock VerticalAlignment="Center" Foreground="{DynamicResource Tx.Muted}" Text="Default loan period"/>
+                        <StackPanel Column="1" Orientation="Horizontal" Spacing="10">
+                            <TextBlock VerticalAlignment="Center" Text="14 days"/>
+                            <Button x:Name="Edit" Variant="Secondary" Size="Small" Icon="Edit" Content="Edit"/>
+                        </StackPanel>
+                    </Grid>
+                </ui:ExpandableSection>
+                <ui:Divider/>
+                <Grid Columns="Auto,*,Auto,Auto" Spacing="10">
+                    <Button x:Name="Delete" Variant="Danger" Icon="Delete" Content="Delete"/>
+                    <Button Column="2" Variant="Ghost" Content="Cancel"/>
+                    <Button x:Name="Save" Column="3" Variant="Primary" Icon="Save" Content="Save changes"/>
+                </Grid>
+            </StackPanel>
+        </ui:Card>
+    </StackPanel>
+</UserControl>

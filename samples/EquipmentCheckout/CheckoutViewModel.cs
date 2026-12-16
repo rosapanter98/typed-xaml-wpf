@@ -132,6 +132,9 @@ public sealed partial class CheckoutViewModel : ObservableObject
 
     private void ResetDraft()
     {
+#if CHECKOUT_CONTROLS_27
+        CopyMessage = "";
+#endif
 #if CHECKOUT_FORMS_26
         LoanChanged = false;
 #endif
@@ -157,6 +160,9 @@ public sealed partial class CheckoutViewModel : ObservableObject
     {
         SaveCommand.NotifyCanExecuteChanged();
         RemoveCommand.NotifyCanExecuteChanged();
+#if CHECKOUT_CONTROLS_27
+        CopyLoanIdCommand.NotifyCanExecuteChanged();
+#endif
         NewCheckoutCommand.NotifyCanExecuteChanged();
 #if CHECKOUT_FORMS_26
         ReloadLoanCommand.NotifyCanExecuteChanged();
@@ -166,7 +172,11 @@ public sealed partial class CheckoutViewModel : ObservableObject
 
     internal async Task LoadAsync(int? selectedId = null)
     {
-        var rows = await repository.ListAsync();
+        ApplyRows(await repository.ListAsync(), selectedId);
+    }
+
+    internal void ApplyRows(List<Checkout> rows, int? selectedId = null)
+    {
         Checkouts.Clear();
         foreach (var row in rows)
             Checkouts.Add(row);
@@ -180,7 +190,29 @@ public sealed partial class CheckoutViewModel : ObservableObject
         OnPropertyChanged(nameof(ReturnedCount));
     }
 
-    private bool CanRemove() => CanEdit && HasSelection;
+    private bool CanUseSavedLoan() => CanEdit && HasSelection;
+
+#if CHECKOUT_CONTROLS_27
+    [ObservableProperty]
+    private string copyMessage = "";
+
+    internal Action<string> CopyText { get; set; } = System.Windows.Clipboard.SetText;
+
+    [RelayCommand(CanExecute = nameof(CanUseSavedLoan))]
+    private void CopyLoanId()
+    {
+        if (Selection is not { } loan || IsBusy) return;
+        try
+        {
+            CopyText(loan.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            CopyMessage = "ID copied";
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            CopyMessage = "Clipboard busy. Try again.";
+        }
+    }
+#endif
     private bool CanSave() => CanEdit &&
         Draft.Equipment.Trim().Length is > 0 and <= 100 &&
         Draft.Borrower.Trim().Length is > 0 and <= 100;
@@ -226,7 +258,7 @@ public sealed partial class CheckoutViewModel : ObservableObject
         }
     }
 
-    [RelayCommand(CanExecute = nameof(CanRemove))]
+    [RelayCommand(CanExecute = nameof(CanUseSavedLoan))]
     private async Task RemoveAsync()
     {
         int id = Selection!.Id;

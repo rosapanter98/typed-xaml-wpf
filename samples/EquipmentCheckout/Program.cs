@@ -155,6 +155,13 @@ internal static class Program
                 var repository = string.IsNullOrWhiteSpace(mySql)
                     ? CheckoutRepository.ForSqlite(Path.Combine(verificationOutput ?? LocalDataDirectory(), "checkout.sqlite"))
                     : CheckoutRepository.ForMySql(mySql);
+#if CHECKOUT_CONTROLS_27
+                if (args is ["--controls"])
+                {
+                    ShowWindow(await LoanWorkspace.OpenAsync(repository));
+                    return;
+                }
+#endif
                 await repository.InitializeAsync();
 #if CHECKOUT_INCLUDE_VERIFICATION
                 if (verificationOutput is not null)
@@ -218,26 +225,14 @@ internal static class Program
 
                 var model = new CheckoutViewModel(repository);
                 await model.LoadAsync();
-                var window = new Window
-                {
-                    Title = "Equipment checkout",
-                    Width = 1180,
-                    Height = 750,
-                    MinWidth = 900,
-                    MinHeight = 610,
-                    WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                    Content =
-#if CHECKOUT_CONTROLS_25
-                        args is ["--controls"] ? new LoanWorkspace(model) :
+                ShowWindow(
+#if CHECKOUT_CONTROLS_25 && !CHECKOUT_CONTROLS_27
+                    args is ["--controls"] ? new LoanWorkspace(model) :
 #endif
 #if CHECKOUT_COLLECTIONS_24
-                        args is ["--collections"] ? new LoanBrowser(model.Checkouts) :
+                    args is ["--collections"] ? new LoanBrowser(model.Checkouts) :
 #endif
-                        new Dashboard(args is ["--stock"]) { DataContext = model }
-                };
-                app.MainWindow = window;
-                app.ShutdownMode = ShutdownMode.OnMainWindowClose;
-                window.Show();
+                    new Dashboard(args is ["--stock"]) { DataContext = model });
             }
             catch (Exception error)
             {
@@ -246,6 +241,23 @@ internal static class Program
             }
         });
         return app.Run();
+
+        void ShowWindow(FrameworkElement content)
+        {
+            var window = new Window
+            {
+                Title = "Equipment checkout",
+                Width = 1180,
+                Height = 750,
+                MinWidth = 900,
+                MinHeight = 610,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                Content = content
+            };
+            app.MainWindow = window;
+            app.ShutdownMode = ShutdownMode.OnMainWindowClose;
+            window.Show();
+        }
     }
 
     internal static Application CreateApplication()

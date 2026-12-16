@@ -710,13 +710,17 @@ internal static partial class Program
         const string iconProbe = "<TextBox " + importControls + " Ic| />";
         await CheckAttribute(implicitContext, iconProbe);
         var controlsAssembly = CSharpCompilation.Create("TypedXaml.Wpf.Controls",
-            new[] { CSharpSyntaxTree.ParseText("namespace TypedXaml.Wpf.Controls { public static class Input {} }") },
+            new[] { CSharpSyntaxTree.ParseText("namespace TypedXaml.Wpf.Controls { public static class Input {} public static class ButtonStyle {} }") },
             implicitContext.MetadataReferences, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         using var controlsImage = new MemoryStream();
         var controlsEmit = controlsAssembly.Emit(controlsImage, cancellationToken: token);
         Require(controlsEmit.Success, string.Join(Environment.NewLine, controlsEmit.Diagnostics));
         var withControls = implicitContext.AddMetadataReference(MetadataReference.CreateFromImage(controlsImage.ToArray()));
         await CheckAttribute(withControls, iconProbe, "Icon");
+        await CheckAttribute(withControls, "<Button " + importControls + " Var| />", "Variant");
+        await CheckAttribute(withControls, "<Button " + importControls + " Si| />", "Size");
+        await CheckAttribute(withControls, "<Button Var| />");
+        await CheckFormHover(withControls, "<Button " + importControls + " Icon='Save' />", "Icon", "ui:ButtonStyle.Icon");
         await CheckAttribute(withControls, "<TextBox Ic| />");
         await CheckAttribute(withControls, "<TextBox " + importControls + " Icon='Search' Ic| />");
         await CheckFormHover(withControls, "<TextBox " + importControls + " Icon='Search' />", "Icon", "ui:Input.Icon");
@@ -1571,6 +1575,7 @@ internal static partial class Program
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsCollectionViews = true" : "")}
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsCollections25 = true" : "")}
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsColumnEditors = true" : "")}
+        {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsButtonStyles = true" : "")}
         {(selectionShorthand ? "build_property._TypedXamlSupportsSelectionShorthand = true" : "")}
         build_property.TypedXamlImplicitProperties = {implicitProperties}
         build_property.TypedXamlImplicitExtensions = {implicitExtensions}

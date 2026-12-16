@@ -5,7 +5,7 @@
     <UserControl.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
-                <ui:Theme Mode="Light"/>
+                <ui:Theme Mode="Light" FontSize="15" Spacing="10"/>
             </ResourceDictionary.MergedDictionaries>
             <Style TargetType="DataGridColumnHeader">
                 <Setter Property="Background" Value="{DynamicResource Tx.Background}"/>
@@ -34,73 +34,85 @@
         </ResourceDictionary>
     </UserControl.Resources>
     <AdornerDecorator>
-        <Grid Margin="28" Rows="Auto,*,Auto,Auto" Spacing="18" Loading="{Bind IsBusy}"
-              LoadingText="{Bind Status}">
-            <Grid Columns="Auto,*,Auto" Spacing="14">
-                <TextBlock FontWeight="SemiBold" FontSize="24" Text="Equipment checkout" VerticalAlignment="Center"/>
-                <TextBox x:Name="Query" Column="1" HorizontalAlignment="Right" Width="290"
-                         AutomationProperties.Name="Find a loan" Icon="Search" Placeholder="Search equipment or borrower"
-                         IsEnabled="{tx:Not Element.IsDirty, ElementName=LoanForm}" Text="{Bind LoanSearch, UpdateSourceTrigger=PropertyChanged}"/>
-                <ui:ConfirmButton Column="2" Title="Discard changes?" Message="Start a new checkout and discard this draft?"
-                                  ConfirmText="Discard" ConfirmWhen="{Binding IsDirty, ElementName=LoanForm}"
-                                  Style="{DynamicResource Tx.Button}" Command="{Bind NewCheckoutCommand}" Padding="16,6" Content="New checkout"/>
-            </Grid>
-            <Grid Row="1" Columns="2*,*" Spacing="24">
-                <DataGrid x:Name="Loans" ItemsSource="{Bind Checkouts}" SelectedItem="{Binding Selection, Mode=OneWay}"
-                          Search="{Bind LoanSearch}" SearchMembers="Equipment, Borrower" EmptyText="No matching loans"
-                          Background="{DynamicResource Tx.Surface}" Foreground="{DynamicResource Tx.Text}"
-                          RowBackground="{DynamicResource Tx.Surface}" AlternatingRowBackground="{DynamicResource Tx.Background}"
-                          SortBy="Equipment, Borrower" IsReadOnly="True" SelectionMode="Single"
-                          HeadersVisibility="Column" CanUserAddRows="False" RowHeight="44" ColumnHeaderHeight="40"
-                          AutomationProperties.Name="Loans" GridLinesVisibility="None" BorderThickness="0">
-                    <Column Bind="Equipment" Width="2*"/>
-                    <Column Bind="Borrower" Width="*"/>
-                    <Column Bind="Quantity" Width="108" Format="N0"/>
-                </DataGrid>
-                <Border Column="1" Background="{DynamicResource Tx.Background}" Padding="20" CornerRadius="8">
-                    <StackPanel Spacing="12">
-                        <TextBlock FontSize="18" FontWeight="SemiBold" Text="Saved loan"/>
-                        <ContentControl x:Name="Details" DetailOf="Loans" EmptyText="Choose a loan">
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="{Bind Equipment, Mode=OneTime}" FontWeight="SemiBold"/>
-                                <TextBlock Text="{Bind Borrower, Mode=OneTime}"/>
-                                <ui:StatusBadge Text="{Bind Status, Mode=OneTime}"/>
-                            </StackPanel>
-                        </ContentControl>
-                    </StackPanel>
-                </Border>
-            </Grid>
-            <ui:Form x:Name="LoanForm" Row="2" Edit="{Bind Draft}" SaveCommand="{Bind SaveCommand}"
-                     IsEnabled="{Bind CanEdit}" ConfirmDiscard="True" EnterMovesNext="True">
-                <ui:Section Header="Loan details">
-                    <ui:ResponsiveWrapPanel ItemMinWidth="192" Spacing="14">
-                        <ui:Field Bind="Equipment"/>
-                        <ui:Field x:Name="Borrower" Bind="Borrower"/>
-                        <ui:Field x:Name="Quantity" Bind="Quantity" Min="1" Max="99" Unit="pcs"/>
-                        <ui:Field Bind="Returned"/>
-                    </ui:ResponsiveWrapPanel>
-                </ui:Section>
-                <ui:ValidationSummary/>
-            </ui:Form>
-            <Grid Row="3" Columns="*,Auto" Spacing="16">
-                <Grid VerticalAlignment="Center" HideBelow="440">
-                    <TextBlock x:Name="Hint" Text="{Bind EditorHint}"
-                               Visibility="{Visible !Element.IsDirty, ElementName=LoanForm}"/>
-                    <TextBlock x:Name="Unsaved" Text="Unsaved changes" FontWeight="SemiBold" Foreground="#885000"
-                               Visibility="{Visible Element.IsDirty, ElementName=LoanForm}"/>
+        <Grid>
+            <Grid Margin="28" Rows="Auto,*,Auto,Auto" Spacing="18" Loading="{Bind IsBusy}"
+                  LoadingText="{Bind Status}">
+                <Grid Columns="Auto,*,Auto,Auto" Spacing="14">
+                    <TextBlock FontWeight="SemiBold" FontSize="24" Text="Equipment checkout" VerticalAlignment="Center"/>
+                    <ui:SearchBox x:Name="Query" Column="1" HorizontalAlignment="Right" Width="290"
+                             AutomationProperties.Name="Find a loan" ToolTip="Find a loan (Ctrl+F)" tx:TextBox.Placeholder="Search equipment or borrower"
+                             IsEnabled="{tx:Not Element.IsDirty, ElementName=LoanForm}" Text="{Bind LoanSearch, UpdateSourceTrigger=PropertyChanged}"/>
+                    <Button x:Name="Commands" Column="2" Variant="Secondary" Content="Commands" ToolTip="Commands (Ctrl+K)" Click="OpenCommands"/>
+                    <ui:ConfirmButton Column="3" Title="Discard changes?" Message="Start a new checkout and discard this draft?"
+                                      ConfirmText="Discard" ConfirmWhen="{Binding IsDirty, ElementName=LoanForm}"
+                                      ui:ButtonStyle.Icon="Add" Command="{Bind NewCheckoutCommand}" Padding="16,6" Content="New checkout"/>
                 </Grid>
-                <StackPanel Column="1" Orientation="Horizontal" Spacing="10">
-                    <ui:ConfirmButton x:Name="Reload" Content="Reload" Style="{DynamicResource Tx.Button}"
-                                      Visibility="{Visible LoanChanged}"
-                                      ConfirmWhen="{Binding IsDirty, ElementName=LoanForm}"
-                                      Title="Reload loans?" Message="Discard this draft and read the latest loans?"
-                                      ConfirmText="Reload" Command="{Bind ReloadLoanCommand}"/>
-                    <Button Content="Cancel" Style="{DynamicResource Tx.Button}"
-                            Command="{Binding DiscardCommand, ElementName=LoanForm}"/>
-                    <Button x:Name="Save" Content="Save checkout" Style="{DynamicResource Tx.PrimaryButton}"
-                            Command="{Binding SubmitCommand, ElementName=LoanForm}"/>
-                </StackPanel>
+                <Grid Row="1" Columns="2*,*" Spacing="24">
+                    <DataGrid x:Name="Loans" ItemsSource="{Bind Checkouts}" SelectedItem="{Binding Selection, Mode=OneWay}"
+                              Search="{Bind LoanSearch}" SearchMembers="Equipment, Borrower" EmptyText="No matching loans"
+                              Background="{DynamicResource Tx.Surface}" Foreground="{DynamicResource Tx.Text}"
+                              RowBackground="{DynamicResource Tx.Surface}" AlternatingRowBackground="{DynamicResource Tx.Background}"
+                              SortBy="Equipment, Borrower" IsReadOnly="True" SelectionMode="Single"
+                              HeadersVisibility="Column" CanUserAddRows="False" RowHeight="44" ColumnHeaderHeight="40"
+                              AutomationProperties.Name="Loans" GridLinesVisibility="None" BorderThickness="0">
+                        <Column Bind="Equipment" Width="2*"/>
+                        <Column Bind="Borrower" Width="*"/>
+                        <Column Bind="Quantity" Width="108" Format="N0"/>
+                    </DataGrid>
+                    <ui:Card Column="1" Header="Saved loan" Background="{DynamicResource Tx.Background}" Padding="20">
+                        <StackPanel Spacing="14">
+                            <ui:Divider/>
+                            <ContentControl x:Name="Details" DetailOf="Loans" EmptyText="Choose a loan">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="{Bind Equipment, Mode=OneTime}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Bind Borrower, Mode=OneTime}"/>
+                                    <ui:StatusBadge Text="{Bind Status, Mode=OneTime}"/>
+                                </StackPanel>
+                            </ContentControl>
+                        </StackPanel>
+                    </ui:Card>
+                </Grid>
+                <ui:Form x:Name="LoanForm" Row="2" Edit="{Bind Draft}" SaveCommand="{Bind SaveCommand}"
+                         IsEnabled="{Bind CanEdit}" ConfirmDiscard="True" EnterMovesNext="True">
+                    <ui:Section Header="Loan details">
+                        <ui:ResponsiveWrapPanel ItemMinWidth="192" Spacing="14">
+                            <ui:Field Bind="Equipment"/>
+                            <ui:Field x:Name="Borrower" Bind="Borrower"/>
+                            <ui:Field x:Name="Quantity" Bind="Quantity" Min="1" Max="99" Unit="pcs"/>
+                            <ui:Field Bind="Returned"/>
+                        </ui:ResponsiveWrapPanel>
+                    </ui:Section>
+                    <ui:ValidationSummary/>
+                </ui:Form>
+                <Grid Row="3" Columns="*,Auto" Spacing="16">
+                    <Grid VerticalAlignment="Center" HideBelow="440">
+                        <TextBlock x:Name="Hint" Text="{Bind EditorHint}"
+                                   Visibility="{Visible !Element.IsDirty, ElementName=LoanForm}"/>
+                        <TextBlock x:Name="Unsaved" Text="Unsaved changes" FontWeight="SemiBold" Foreground="#885000"
+                                   Visibility="{Visible Element.IsDirty, ElementName=LoanForm}"/>
+                    </Grid>
+                    <StackPanel Column="1" Orientation="Horizontal" Spacing="10">
+                        <TextBlock x:Name="CopyFeedback" Text="{Bind CopyMessage}" VerticalAlignment="Center"
+                                   AutomationProperties.LiveSetting="Polite"/>
+                        <Button x:Name="CopyId" Variant="Ghost" Content="Copy ID" ToolTip="Copy saved checkout ID (Ctrl+Shift+C)"
+                                Command="{Bind CopyLoanIdCommand}"/>
+                        <ui:ConfirmButton x:Name="Reload" Content="Reload" Style="{DynamicResource Tx.Button}"
+                                          Visibility="{Visible LoanChanged}"
+                                          ConfirmWhen="{Binding IsDirty, ElementName=LoanForm}"
+                                          Title="Reload loans?" Message="Discard this draft and read the latest loans?"
+                                          ConfirmText="Reload" Command="{Bind ReloadLoanCommand}"/>
+                        <Button Content="Cancel" Variant="Ghost"
+                                Command="{Binding DiscardCommand, ElementName=LoanForm}"/>
+                        <Button x:Name="Save" Content="Save checkout" Variant="Primary" Icon="Save"
+                                Command="{Binding SubmitCommand, ElementName=LoanForm}"/>
+                    </StackPanel>
+                </Grid>
             </Grid>
+            <ui:CommandPalette x:Name="Palette">
+                <ui:PaletteCommand Title="Save checkout" Command="{Binding SubmitCommand, ElementName=LoanForm}"/>
+                <ui:PaletteCommand Title="Discard changes" Command="{Binding DiscardCommand, ElementName=LoanForm}"/>
+                <ui:PaletteCommand Title="Copy checkout ID" Shortcut="Ctrl+Shift+C" Command="{Bind CopyLoanIdCommand}"/>
+            </ui:CommandPalette>
         </Grid>
     </AdornerDecorator>
 </UserControl>

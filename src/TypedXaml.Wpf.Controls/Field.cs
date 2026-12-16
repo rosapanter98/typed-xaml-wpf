@@ -139,6 +139,7 @@ public sealed partial class Field : Control
             Binding.AddSourceUpdatedHandler(editor, OnEdited);
             if (editor is NumberBox number) number.PendingChanged += OnEdited;
         }
+        Validation.AddErrorHandler(editor, OnError);
         if (target == null) return;
 
         var binding = new Binding(name)
@@ -150,7 +151,6 @@ public sealed partial class Field : Control
             ValidatesOnExceptions = true, NotifyOnValidationError = true
         };
         if (annotations != null) binding.ValidationRules.Add(annotations);
-        Validation.AddErrorHandler(editor, OnError);
         EditBinding = (BindingExpression)editor.SetBinding(target, binding);
     }
 
@@ -158,6 +158,14 @@ public sealed partial class Field : Control
 
     private void OnError(object? sender, ValidationErrorEventArgs args)
     {
+        if (EditorTemplate != null)
+        {
+            // A failed conversion leaves the model unchanged, so no source update is raised.
+            if (args.Action == ValidationErrorEventAction.Added &&
+                args.Error.BindingInError is BindingExpressionBase { IsDirty: true })
+                Form.Owner(this)?.Edited();
+            return;
+        }
         if (Editor is { } editor)
             ErrorMessage = Validation.GetErrors(editor).FirstOrDefault()?.ErrorContent?.ToString();
         if (EditBinding?.IsDirty == true) Form.Owner(this)?.Edited();

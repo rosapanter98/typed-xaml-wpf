@@ -62,6 +62,7 @@ public sealed partial class Form
         {
             refreshQueued = false;
             RefreshErrors();
+            if (Fields.Any(f => f.EditorTemplate != null)) RefreshDirty();
         }, DispatcherPriority.DataBind);
     }
 
@@ -130,6 +131,20 @@ public sealed partial class Form
         }
     }
 
+    // Template children own their WPF bindings. Read live errors so a replaced
+    // template cannot keep a rejected value or an obsolete binding alive.
+    private static IEnumerable<ValidationError> TemplateErrors(DependencyObject parent)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is Field or Form) continue;
+            if (Validation.GetHasError(child))
+                foreach (var error in Validation.GetErrors(child)) yield return error;
+            foreach (var error in TemplateErrors(child)) yield return error;
+        }
+    }
+
     private void RefreshErrors()
     {
         var current = new List<FormError>();
@@ -141,7 +156,9 @@ public sealed partial class Form
                 {
                     if (editor is NumberBox { InvalidInput: true } number)
                         current.Add(new($"{field.Caption} needs a {(number.IsInteger ? "whole number" : "number")}.", field.Bind));
-                    foreach (var error in Validation.GetErrors(editor))
+                    IEnumerable<ValidationError> bindingErrors = Validation.GetErrors(editor);
+                    if (field.EditorTemplate != null) bindingErrors = bindingErrors.Concat(TemplateErrors(editor));
+                    foreach (var error in bindingErrors)
                     {
                         var message = error.ErrorContent?.ToString();
                         current.Add(new(string.IsNullOrWhiteSpace(message) ? $"Check {field.Caption}." : message, field.Bind));

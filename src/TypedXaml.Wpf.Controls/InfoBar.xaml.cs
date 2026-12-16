@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 
 namespace TypedXaml.Wpf.Controls;
 
@@ -13,6 +14,9 @@ public partial class InfoBar : Control
     private partial ButtonBase? DismissButton { get; }
 
     [DependencyProperty] public partial string? Message { get; set; }
+    [DependencyProperty] public partial string? ActionText { get; set; }
+    [DependencyProperty] public partial ICommand? ActionCommand { get; set; }
+    [DependencyProperty] public partial object? ActionParameter { get; set; }
 
     [DependencyProperty(Default = true, TwoWay = true)]
     public partial bool IsOpen { get; set; }

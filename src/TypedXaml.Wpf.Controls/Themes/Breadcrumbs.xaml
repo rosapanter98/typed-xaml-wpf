@@ -1,0 +1,83 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls">
+    <Style TargetType="{x:Type ui:Breadcrumbs}">
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="IsTabStop" Value="False"/>
+        <Setter Property="AutomationProperties.Name" Value="Breadcrumbs"/>
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+        <Setter Property="ItemsPanel">
+            <Setter.Value>
+                <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+            </Setter.Value>
+        </Setter>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:Breadcrumbs}">
+                    <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                        <ItemsPresenter/>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Setter Property="ItemContainerStyle">
+            <Setter.Value>
+                <Style TargetType="ContentControl">
+                    <Setter Property="Focusable" Value="False"/>
+                    <Setter Property="IsTabStop" Value="False"/>
+                    <Setter Property="VerticalAlignment" Value="Center"/>
+                    <Setter Property="MinHeight" Value="{DynamicResource {ui:ThemeKey SmallHeight}}"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ContentControl">
+                                <DockPanel>
+                                    <Path DockPanel.Dock="Right" Data="M 0,0 L 4,4 0,8" Margin="4,0" VerticalAlignment="Center"
+                                          Stroke="{DynamicResource {ui:ThemeKey Muted}}" StrokeThickness="1.5"/>
+                                    <Button x:Name="Link" Style="{DynamicResource {ui:ThemeKey Button}}"
+                                            ui:ButtonStyle.Variant="Ghost" ui:ButtonStyle.Size="Small"
+                                            FontWeight="Normal" HorizontalContentAlignment="Left"
+                                            Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                            ContentTemplateSelector="{TemplateBinding ContentTemplateSelector}"
+                                            Command="{Binding NavigateCommand, RelativeSource={RelativeSource AncestorType={x:Type ui:Breadcrumbs}}}"
+                                            CommandParameter="{TemplateBinding Content}"/>
+                                </DockPanel>
+                                <ControlTemplate.Triggers>
+                                    <Trigger SourceName="Link" Property="Command" Value="{x:Null}">
+                                        <Setter TargetName="Link" Property="IsEnabled" Value="False"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                    <Style.Triggers>
+                        <Trigger Property="ui:Breadcrumbs.IsCurrent" Value="True">
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ContentControl">
+                                        <ContentPresenter VerticalAlignment="Center" TextElement.FontWeight="SemiBold"
+                                                          Margin="{DynamicResource {ui:ThemeKey SmallPadding}}"/>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="DisplayMemberPath" Value=""/>
+                    <Condition Property="ItemTemplateSelector" Value="{x:Null}"/>
+                </MultiTrigger.Conditions>
+                <Setter Property="ItemTemplate">
+                    <Setter.Value>
+                        <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate>
+                    </Setter.Value>
+                </Setter>
+            </MultiTrigger>
+        </Style.Triggers>
+    </Style>
+</ResourceDictionary>

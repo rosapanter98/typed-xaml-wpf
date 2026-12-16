@@ -73,12 +73,76 @@ Stock controls opt in individually. Use the keyed styles `Tx.Button`, `Tx.Primar
 
 The optional text box properties require the controls namespace import. In ordinary WPF use `ui:Input.Icon`, `ui:Input.Hint`, `ui:Input.Prefix` and `ui:Input.Suffix`. Adornments use the package text box style unless a local style is already set. Base a custom style on `Tx.TextBox` to keep the adornments. The prefix and suffix never enter the text value. A hint also supplies automation help unless the app sets it.
 
+## Buttons and cards
+
+The 2.7 preview adds these controls and stock Button options. Import the controls namespace as shown above.
+
+~~~xml
+<ui:Card Header="Equipment" Padding="16">
+    <StackPanel Spacing="12">
+        <ui:Field Bind="SerialNumber"/>
+        <ui:Divider/>
+        <ui:ExpandableSection Header="Reminders">
+            <ui:ToggleSwitch Content="Email before the due date" IsChecked="{Bind SendReminder, Mode=TwoWay}"/>
+        </ui:ExpandableSection>
+        <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Variant="Primary" Icon="Save" Content="Save" Command="{Bind SaveCommand}"/>
+            <Button Variant="Danger" Icon="Delete" Content="Delete" Command="{Bind DeleteCommand}"/>
+        </StackPanel>
+    </StackPanel>
+</ui:Card>
+~~~
+
+Use `Variant` for Secondary, Primary, Danger, Success or Ghost. `Size` accepts Small, Normal and Large. `Icon` accepts Add, Edit, Save, Delete, Search, Check or None. Use a text label or supply `AutomationProperties.Name` for icon-only buttons. These options keep WPF content, commands and access keys. An explicit style takes precedence. Base it on `Tx.Button` to retain the triggers.
+
+In ordinary WPF use `ui:ButtonStyle.Variant`, `ui:ButtonStyle.Size` and `ui:ButtonStyle.Icon`. A scoped theme updates button colors, density and the `CardPadding` and `CardRadius` resources. [Try the gallery](../tests/ControlsSmoke/SurfacesGallery.xaml) to see the states together.
+
+## Search and password hints
+
+In the 2.7 preview, use a searchable text field with a clear button and a localized label. WPF's optional `Delay` waits for a pause before updating the source.
+
+~~~xml
+<ui:SearchBox Text="{Binding Query, UpdateSourceTrigger=PropertyChanged, Delay=200}"
+              AutomationProperties.Name="Find a loan" ClearButtonText="Clear search"/>
+<PasswordBox ui:Password.Hint="Enter your account password"
+             ui:Password.CapsLockText="Caps Lock is on"/>
+~~~
+
+Escape clears an editable query. A second Escape reaches the surrounding dialog. The password hint enables a focused Caps Lock warning. The behavior reads keyboard state and leaves password handling to WPF. An explicit password template can bind to the read-only `ui:Password.IsCapsLockOn` property.
+
+## Navigation and commands
+
+~~~xml
+<Grid>
+    <ui:NavigationView ItemsSource="{Binding Pages}" SelectedItem="{Binding CurrentPage}"
+                       IsCompact="{Binding Compact}" CompactPaneWidth="64"
+                       CompactItemTemplate="{StaticResource PageIcon}"/>
+    <ui:CommandPalette x:Name="Palette">
+        <ui:PaletteCommand Title="Save checkout" Command="{Binding SaveCommand}"/>
+        <ui:PaletteCommand Title="Copy checkout ID" Command="{Binding CopyLoanIdCommand}"
+                           Shortcut="Ctrl+Shift+C"/>
+    </ui:CommandPalette>
+</Grid>
+~~~
+
+Place the palette last in a Grid and call `Palette.Open()` or bind `IsOpen`. Filter by title or shortcut, move with the arrows, press Enter to run an enabled command or Escape to close. `Shortcut` is a searchable hint. Register the gesture on the host, as in [Checkout](../samples/EquipmentCheckout/Views/LoanWorkspace.xaml.cs).
+
+Search keeps the host's collection filter intact. Hidden, collapsed and disabled commands are skipped by keyboard navigation. `HasMatches` indicates whether the query matches any visible command, including disabled commands.
+
+For string pages, the compact rail retains the full label as a tooltip and automation name. For object pages, set `RailItemStyle` to a style targeting `ListBoxItem` with `ToolTip` and `AutomationProperties.Name` bound to your label property. Use `PageTemplate` to wrap long page content in narrow windows.
+
+For a path above the page, use `<ui:Breadcrumbs ItemsSource="{Binding PathItems}" NavigateCommand="{Binding NavigateCommand}"/>`. Supply items from root to current page. Each ancestor passes its original item to the command. The current page is a label.
+
+## Local typography and spacing
+
+Merge `<ui:Theme FontFamily="Segoe UI" FontSize="15" Spacing="10"/>` in the nearest resource dictionary to change themed buttons, inputs and cards in that scope. Omit `FontSize` to inherit the host size. `Spacing` sets the card header gap in DIPs and card padding to 1.5 times that gap. Without an override the gap follows density (12 normal, 8 compact). Explicit control values take precedence.
+
 ## Run the interactive gallery
 
-From a source checkout, use two fresh absolute output paths on Windows. The gallery runs only on request. The verification script tests both pages on a private desktop first.
+From a source checkout, use two fresh absolute output paths on Windows. The gallery runs only on request. The verification script tests all pages on a private desktop first.
 
 ~~~powershell
-./eng/Test-Native.ps1 -PackageVersion 2.5.0-local -OutputRoot $verified
+./eng/Test-Native.ps1 -PackageVersion 2.7.0-local -OutputRoot $verified
 ./eng/Test-Controls.ps1 -VerificationRoot $verified -OutputRoot $controls
 $gallery = (Get-Content "$controls/result.json" -Raw | ConvertFrom-Json).Gallery
 dotnet $gallery --gallery

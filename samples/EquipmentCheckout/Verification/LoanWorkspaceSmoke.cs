@@ -14,10 +14,15 @@ internal static class LoanWorkspaceSmoke
         // Exercise the real save command against a private database, even in MySQL verification runs.
         string path = Path.Combine(output, "controls-" + Guid.NewGuid().ToString("N") + ".sqlite");
         var repository = CheckoutRepository.ForSqlite(path);
+#if CHECKOUT_CONTROLS_27
+        var view = await LoanWorkspace.OpenAsync(repository);
+        var model = (CheckoutViewModel)view.DataContext;
+#else
         await repository.InitializeAsync();
         var model = new CheckoutViewModel(repository);
         await model.LoadAsync();
         var view = new LoanWorkspace(model);
+#endif
         using var host = new HeadlessWindow(view, 1080, 540);
         var sorted = model.Checkouts.OrderBy(r => r.Equipment).ThenBy(r => r.Borrower);
         if (!view.Loans.Items.Cast<Checkout>().SequenceEqual(sorted))
@@ -39,17 +44,65 @@ internal static class LoanWorkspaceSmoke
         CheckPlaceholder();
         AppSmoke.SetText(view.Query, "tripod");
         HeadlessWindow.Pump();
-        if (Input.GetIcon(view.Query) != InputIcon.Search || model.LoanSearch != "tripod" ||
+#if CHECKOUT_CONTROLS_27
+        if (view.Query.Template.FindName("PART_ClearButton", view.Query) is not Button { IsVisible: true } clear)
+            throw new InvalidOperationException("Search must offer a clear button.");
+#else
+        if (Input.GetIcon(view.Query) != InputIcon.Search) throw new InvalidOperationException("Missing search icon.");
+#endif
+        if (model.LoanSearch != "tripod" ||
             view.Loans.Items.Count != 1 || model.Checkouts.Count != 4)
             throw new InvalidOperationException("Search must filter the view without modifying the source.");
+#if CHECKOUT_CONTROLS_27
+        clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+#else
         AppSmoke.SetText(view.Query, "");
+#endif
         HeadlessWindow.Pump();
         CheckPlaceholder();
+        if (view.Loans.Items.Count != 4 || model.LoanSearch.Length != 0)
+            throw new InvalidOperationException("Clear should restore every loan.");
         view.Loans.SelectedIndex = 0;
         HeadlessWindow.Pump();
         if (view.Details.Content != view.Loans.SelectedItem || !ReferenceEquals(model.Selection, view.Loans.SelectedItem))
             throw new InvalidOperationException("The detail and draft must follow the same selected loan.");
         AppSmoke.Capture(view, Path.Combine(output, "workspace.png"), 1080, 540);
+#if CHECKOUT_CONTROLS_27
+        view.Commands.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        HeadlessWindow.Pump();
+        var palette = view.Palette;
+        if (!palette.IsOpen || palette.Items.Count != 3 || palette.SelectedIndex != 0 ||
+            ((PaletteCommand)palette.Items[0]).Command != view.LoanForm.SubmitCommand ||
+            ((PaletteCommand)palette.Items[1]).Command != view.LoanForm.DiscardCommand)
+            throw new InvalidOperationException("Workspace commands must respect the form.");
+        AppSmoke.Capture(view, Path.Combine(output, "workspace-commands.png"), 1080, 540);
+        var filter = (TextBox)palette.Template.FindName("PART_Search", palette);
+        AppSmoke.SetText(filter, "copy");
+        HeadlessWindow.Pump();
+        if (!palette.HasMatches || palette.SelectedItem is not PaletteCommand copy ||
+            copy.Command != view.CopyId.Command || view.InputBindings[0].Command != copy.Command || !copy.IsEnabled)
+            throw new InvalidOperationException("Copy shortcut, button and palette must agree.");
+        model.CopyText = _ => throw new System.Runtime.InteropServices.ExternalException();
+        palette.Close();
+        copy.Command.Execute(null);
+        HeadlessWindow.Pump();
+        if (!view.CopyFeedback.IsVisible || view.CopyFeedback.Text != "Clipboard busy. Try again." || !view.CopyId.IsEnabled)
+            throw new InvalidOperationException("A failed copy should explain the failure and allow retry.");
+        AppSmoke.Capture(view, Path.Combine(output, "workspace-clipboard-busy.png"), 1080, 540);
+        string? copied = null;
+        model.CopyText = value => copied = value;
+        view.CopyId.Command.Execute(null);
+        HeadlessWindow.Pump();
+        if (copied != model.Selection!.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
+            !view.CopyFeedback.IsVisible || view.CopyFeedback.Text != "ID copied")
+            throw new InvalidOperationException("A successful retry must copy the saved ID and replace the error.");
+        view.Loans.SelectedIndex = 1;
+        HeadlessWindow.Pump();
+        if (view.CopyFeedback.Text.Length != 0)
+            throw new InvalidOperationException("Copy feedback belongs to the previously selected loan.");
+        view.Loans.SelectedIndex = 0;
+        HeadlessWindow.Pump();
+#endif
         if (view.Quantity.Editor is not NumberBox { Minimum: 1, Maximum: 99 } number ||
             view.Borrower.Editor is not TextBox text)
             throw new InvalidOperationException("Incorrect inferred editors.");
@@ -132,6 +185,9 @@ internal static class LoanWorkspaceSmoke
 #endif
         model.NewCheckoutCommand.Execute(null);
         HeadlessWindow.Pump();
+#if CHECKOUT_CONTROLS_27
+        if (view.CopyId.IsEnabled) throw new InvalidOperationException("New drafts have no saved ID.");
+#endif
         if (view.Details.Content != null || model.Selection != null || model.IsDirty ||
             ShowsUnsaved() || view.Borrower.Editor is not TextBox { Text.Length: 0 })
             throw new InvalidOperationException("New checkout must reset the detail, draft and condition.");

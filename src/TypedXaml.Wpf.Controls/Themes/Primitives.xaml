@@ -3,6 +3,7 @@
                     xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls">
     <Style x:Key="Tx.Frame" TargetType="Control">
         <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
         <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
         <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Border}}"/>
@@ -26,15 +27,42 @@
                         <Border x:Name="Frame" CornerRadius="{DynamicResource {ui:ThemeKey Radius}}"
                                 Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
                                 BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
-                            <ContentPresenter RecognizesAccessKey="True"
-                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                            <DockPanel HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                       VerticalAlignment="{TemplateBinding VerticalContentAlignment}">
+                                <TextBlock x:Name="ButtonGlyph" DockPanel.Dock="Left" VerticalAlignment="Center"
+                                           Margin="0,0,8,0" FontFamily="Segoe MDL2 Assets" FontSize="14"/>
+                                <ContentPresenter RecognizesAccessKey="True" VerticalAlignment="Center"/>
+                            </DockPanel>
                         </Border>
                         <Border IsHitTestVisible="False" x:Name="Hover" CornerRadius="{DynamicResource {ui:ThemeKey Radius}}"
                                 Opacity="0" Background="{TemplateBinding Foreground}"/>
                         <Border x:Name="Focus" IsHitTestVisible="False" Margin="2" CornerRadius="4" BorderThickness="1"/>
                     </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="ui:ButtonStyle.Icon" Value="None">
+                            <Setter TargetName="ButtonGlyph" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                        <Trigger Property="Content" Value="{x:Null}">
+                            <Setter TargetName="ButtonGlyph" Property="Margin" Value="0"/>
+                        </Trigger>
+                        <Trigger Property="ui:ButtonStyle.Icon" Value="Add">
+                            <Setter TargetName="ButtonGlyph" Property="Text" Value="&#xE710;"/>
+                        </Trigger>
+                        <Trigger Property="ui:ButtonStyle.Icon" Value="Edit">
+                            <Setter TargetName="ButtonGlyph" Property="Text" Value="&#xE70F;"/>
+                        </Trigger>
+                        <Trigger Property="ui:ButtonStyle.Icon" Value="Save">
+                            <Setter TargetName="ButtonGlyph" Property="Text" Value="&#xE74E;"/>
+                        </Trigger>
+                        <Trigger Property="ui:ButtonStyle.Icon" Value="Delete">
+                            <Setter TargetName="ButtonGlyph" Property="Text" Value="&#xE74D;"/>
+                        </Trigger>
+                        <Trigger Property="ui:ButtonStyle.Icon" Value="Search">
+                            <Setter TargetName="ButtonGlyph" Property="Text" Value="&#xE721;"/>
+                        </Trigger>
+                        <Trigger Property="ui:ButtonStyle.Icon" Value="Check">
+                            <Setter TargetName="ButtonGlyph" Property="Text" Value="&#xE73E;"/>
+                        </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="Hover" Property="Opacity" Value="0.07"/>
                         </Trigger>
@@ -49,7 +77,37 @@
             </Setter.Value>
         </Setter>
     </Style>
-    <Style x:Key="Tx.Button" TargetType="Button" BasedOn="{StaticResource Tx.Action}"/>
+    <Style x:Key="Tx.Button" TargetType="Button" BasedOn="{StaticResource Tx.Action}">
+        <Style.Triggers>
+            <Trigger Property="ui:ButtonStyle.Variant" Value="Primary">
+                <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+                <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey OnAccent}}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+            </Trigger>
+            <Trigger Property="ui:ButtonStyle.Variant" Value="Danger">
+                <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey ErrorSurface}}"/>
+                <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Error}}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Error}}"/>
+            </Trigger>
+            <Trigger Property="ui:ButtonStyle.Variant" Value="Success">
+                <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey SuccessSurface}}"/>
+                <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Success}}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Success}}"/>
+            </Trigger>
+            <Trigger Property="ui:ButtonStyle.Variant" Value="Ghost">
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderBrush" Value="Transparent"/>
+            </Trigger>
+            <Trigger Property="ui:ButtonStyle.Size" Value="Small">
+                <Setter Property="MinHeight" Value="{DynamicResource {ui:ThemeKey SmallHeight}}"/>
+                <Setter Property="Padding" Value="{DynamicResource {ui:ThemeKey SmallPadding}}"/>
+            </Trigger>
+            <Trigger Property="ui:ButtonStyle.Size" Value="Large">
+                <Setter Property="MinHeight" Value="{DynamicResource {ui:ThemeKey LargeHeight}}"/>
+                <Setter Property="Padding" Value="{DynamicResource {ui:ThemeKey LargePadding}}"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
     <Style x:Key="Tx.PrimaryButton" TargetType="Button" BasedOn="{StaticResource Tx.Button}">
         <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
@@ -167,6 +225,16 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+    </Style>
+    <Style x:Key="Tx.CompactRailItem" TargetType="ListBoxItem" BasedOn="{StaticResource Tx.ListBoxItem}">
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsCompact, RelativeSource={RelativeSource AncestorType={x:Type ui:NavigationView}}}" Value="True">
+                <Setter Property="ToolTip" Value="{Binding Path=.}"/>
+                <Setter Property="AutomationProperties.Name" Value="{Binding Path=.}"/>
+                <Setter Property="Padding" Value="4"/>
+                <Setter Property="MinHeight" Value="{DynamicResource {ui:ThemeKey Height}}"/>
+            </DataTrigger>
+        </Style.Triggers>
     </Style>
     <Style x:Key="Tx.ListBox" TargetType="ListBox" BasedOn="{StaticResource Tx.Frame}">
         <Setter Property="Padding" Value="3"/>

@@ -4,7 +4,40 @@ The 2.0 tag includes the 1.9 work. Read the [upgrade guide](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
 
-## 2.6 — Forms and editing (in development)
+## 2.7 — Controls and visual consistency (local milestone)
+
+All new styling is opt-in. Keep the core package free of runtime dependencies.
+
+Implemented locally
+
+- [Button variants, sizes and icons](Controls.md#buttons-and-cards) for stock WPF with completion and hover help.
+- Cards, dividers, expandable sections and switches. Test theme changes, compact density, keyboard focus, automation and high contrast in the [gallery](../tests/ControlsSmoke/SurfacesGallery.xaml).
+- [Notification actions](Feedback.md) with a separate command and parameter per message.
+- [Nested validation](Forms.md#validate-before-saving) for custom field templates.
+- [Search and password hints](Controls.md#search-and-password-hints) with Escape, optional WPF binding delay and Caps Lock feedback on the native PasswordBox.
+- [Breadcrumbs, compact navigation and command palette](Controls.md#navigation-and-commands) with keyboard selection, command availability and focus restoration.
+- [Local fonts and spacing](Controls.md#local-typography-and-spacing) with private desktop checks for long labels, theme changes and 192 DPI rendering.
+- [Equipment Checkout](../samples/EquipmentCheckout/Views/LoanWorkspace.xaml) uses the new controls. Ctrl+F searches, Ctrl+K opens commands and Ctrl+Shift+C copies the saved loan ID.
+
+### Local performance check
+
+Measured on the same machine with SDK 10.0.405. Three edits of one XAML file in a 500-view project gave the following medians.
+
+| Edit one view | 2.6 | 2.7 |
+| --- | ---: | ---: |
+| Fresh compiler | 7.64 s | 7.22 s |
+| Reused compiler | 6.90 s | 6.61 s |
+
+Checkout now loads the initial rows while WPF constructs the view. The dispatcher still owns the controls, model and bindings. After warmup, the .NET 11 sample ran in alternating order with four SQLite records.
+
+| Checkout startup median | Sequential | Overlapped |
+| --- | ---: | ---: |
+| First populated layout, 12 pairs, before and after review | 747 ms | 550 ms |
+| First ContentRendered, 8 pairs, same reviewed package | 736 ms | 546 ms |
+
+These separate probes start immediately before application creation. The first uses a hidden presentation source. The second opens a real 1180 × 750 WPF window on a private desktop and checks the grid, selected detail and populated editor. With overlapping startup in both runs, swapping the 2.7 packages alone measured 547 ms versus 546 ms over six pairs. The measured gain comes from Checkout scheduling. MySQL and physical monitor changes remain unmeasured.
+
+## 2.6 — Forms and editing (local milestone)
 
 - [Protect unsaved drafts](Forms.md) with field tracking, discard prompts, rollback and keyboard navigation.
 - Group or generate fields, await validation, jump from the error summary to an editor and confirm commands.

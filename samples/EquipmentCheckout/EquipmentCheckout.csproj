@@ -115,8 +115,16 @@
     <CheckoutForms26>true</CheckoutForms26>
     <DefineConstants>$(DefineConstants);CHECKOUT_FORMS_26</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutForms26)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '2.7.0'))">
+    <CheckoutControls27>true</CheckoutControls27>
+    <DefineConstants>$(DefineConstants);CHECKOUT_CONTROLS_27</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Page Remove="Views\LoanWorkspace.xaml" Condition="'$(CheckoutControls27)' != 'true'" />
+    <Page Remove="Compatibility\LoanWorkspace26.xaml" Condition="'$(CheckoutForms26)' != 'true' or '$(CheckoutControls27)' == 'true'" />
+  </ItemGroup>
   <ItemGroup Condition="'$(CheckoutForms26)' != 'true'">
-    <Page Remove="Views\LoanWorkspace.xaml;Verification\LoanColumns26.xaml" />
+    <Page Remove="Verification\LoanColumns26.xaml" />
     <Compile Remove="Verification\LoanColumns26.xaml.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutForms26)' == 'true' or '$(CheckoutIncludeControls)' != 'true'">

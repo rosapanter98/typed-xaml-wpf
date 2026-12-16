@@ -32,6 +32,9 @@ internal static class Program
                 await FormChecks.Run();
                 await FormValidationChecks.Run();
                 await FormNavigationChecks.Run();
+                await SearchChecks.Run();
+                await Navigation27Checks.Run();
+                await CommandPaletteChecks.Run();
                 await AuthoringChecks.Run();
                 await FeedbackChecks.Run();
                 await SpecializedChecks.Run();
@@ -79,6 +82,7 @@ internal static class Program
         window.Mode.SelectedItem = PaletteMode.HighContrast;
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         Require(((SolidColorBrush)more.Foreground).Color == SystemColors.WindowTextColor, "High contrast text");
+        await window.VerifySurfaces();
         window.Close();
     }
 
@@ -136,13 +140,13 @@ internal static class Program
         if (!valid) throw new InvalidOperationException(message);
     }
 
-    internal static void Render(UIElement visual, string name)
+    internal static void Render(UIElement visual, string name, int scale = 1)
     {
         if (Environment.GetEnvironmentVariable("TYPEDXAML_GALLERY") is not { Length: > 0 } directory) return;
         visual.UpdateLayout();
         var size = visual.RenderSize;
-        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(size.Width), (int)Math.Ceiling(size.Height),
-            96, 96, PixelFormats.Pbgra32);
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(size.Width * scale), (int)Math.Ceiling(size.Height * scale),
+            96 * scale, 96 * scale, PixelFormats.Pbgra32);
         bitmap.Render(visual);
         Directory.CreateDirectory(directory);
         var encoder = new PngBitmapEncoder();

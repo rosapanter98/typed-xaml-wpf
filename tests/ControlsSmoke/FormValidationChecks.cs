@@ -104,6 +104,58 @@ internal static class FormValidationChecks
             late.SetResult([new FormError("Old record")]);
             await Settle();
             Check(!await retired && !form.IsValidating && !form.HasErrors, "Old model and validator are detached");
+
+            form.Validator = null;
+            field.EditorTemplate = (DataTemplate)System.Windows.Markup.XamlReader.Parse("""
+                <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                    <Border><TextBox Text="{Binding Borrower, NotifyOnValidationError=True, UpdateSourceTrigger=PropertyChanged}"/></Border>
+                </DataTemplate>
+                """);
+            await Settle();
+            var custom = FindInput(field.Editor!);
+            var expression = custom.GetBindingExpression(TextBox.TextProperty)!;
+            Validation.MarkInvalid(expression, new ValidationError(new ExceptionValidationRule(), expression, "Unavailable", null));
+            await Settle();
+            Check(summary.Items.Count == 1 && form.Errors.Single() == new FormError("Unavailable", "Borrower") &&
+                !await form.ValidateAsync(), "Nested template errors must reach the summary and block save");
+            Validation.ClearInvalid(expression);
+            await Settle();
+            Check(!form.HasErrors && await form.ValidateAsync(), "Corrected template input must allow saving");
+            Validation.MarkInvalid(expression, new ValidationError(new ExceptionValidationRule(), expression));
+            field.EditorTemplate = null;
+            await Settle();
+            Check(!form.HasErrors, "Replacing a template must retire its errors");
+
+            field.Bind = nameof(Loan.Quantity);
+            field.EditorTemplate = (DataTemplate)System.Windows.Markup.XamlReader.Parse("""
+                <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                    <Grid><TextBox Text="{Binding Quantity, NotifyOnValidationError=True, UpdateSourceTrigger=PropertyChanged}"/></Grid>
+                </DataTemplate>
+                """);
+            await Settle();
+            var quantity = FindInput(field.Editor!);
+            var pendingEdit = new TaskCompletionSource<IEnumerable<FormError>>();
+            CancellationToken token = default;
+            form.Validator = (_, current) => { token = current; return pendingEdit.Task; };
+            var checking = form.ValidateAsync();
+            quantity.Text = "invalid";
+            await Settle();
+            Check(token.IsCancellationRequested && !form.IsValidating, "Rejecting nested input must cancel the previous validation");
+            pendingEdit.SetResult([new FormError("Stale quantity")]);
+            Check(!await checking && !form.Errors.Any(error => error.Message == "Stale quantity"),
+                "A retired check cannot add errors for the previous value");
+            form.Validator = null;
+            await Settle();
+            Check(form.IsDirty && form.HasErrors && !await form.ValidateAsync(), "Rejected numeric input must protect the draft");
+            form.Cancel();
+            await Settle();
+            Check(!form.IsDirty && !form.HasErrors && quantity.Text == "3", "Discard must reset nested binding errors");
+
+            static TextBox FindInput(DependencyObject node)
+            {
+                while (node is not TextBox) node = VisualTreeHelper.GetChild(node, 0);
+                return (TextBox)node;
+            }
         }
         finally { owner.Close(); }
     }
@@ -125,6 +177,7 @@ internal static class FormValidationChecks
 
     private sealed class Loan : INotifyDataErrorInfo, INotifyPropertyChanged
     {
+        public int Quantity { get; set; } = 3;
         private string borrower = "Ada";
         private string? message, member;
         [Required]

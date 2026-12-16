@@ -23,10 +23,19 @@
                                     Width="28" Height="28" MinHeight="0" Padding="0" Margin="12,0,0,0" ToolTip="Dismiss"
                                     Content="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="12"
                                     Foreground="{TemplateBinding Foreground}" AutomationProperties.Name="Dismiss"/>
+                            <Button DockPanel.Dock="Right" x:Name="PART_Action" Style="{DynamicResource {local:ThemeKey Button}}"
+                                    Content="{TemplateBinding ActionText}" Command="{TemplateBinding ActionCommand}"
+                                    CommandParameter="{TemplateBinding ActionParameter}" Margin="10,0,0,0"/>
                             <TextBlock Text="{TemplateBinding Message}" VerticalAlignment="Center" TextWrapping="Wrap"/>
                         </DockPanel>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="ActionCommand" Value="{x:Null}">
+                            <Setter TargetName="PART_Action" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                        <Trigger Property="ActionText" Value="{x:Null}">
+                            <Setter TargetName="PART_Action" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
                         <Trigger Property="Severity" Value="Success">
                             <Setter TargetName="Icon" Property="Text" Value="&#xE73E;"/>
                         </Trigger>

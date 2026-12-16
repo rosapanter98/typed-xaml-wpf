@@ -1,12 +1,16 @@
 using System.Windows;
 using System.Windows.Threading;
+using System.Windows.Input;
 
 namespace TypedXaml.Wpf.Controls;
 
 /// <summary>Shows one announcement at a time. Mouse hover and keyboard focus pause automatic dismissal.</summary>
 public sealed class NotificationHost : InfoBar
 {
-    private readonly Queue<(string Message, Severity Severity, TimeSpan Duration)> queue = new();
+    private sealed record Entry(string Message, Severity Severity, TimeSpan Duration,
+        string? ActionText, ICommand? Command, object? Parameter);
+
+    private readonly Queue<Entry> queue = new();
     private readonly DispatcherTimer timer;
     private TimeSpan duration;
 
@@ -25,13 +29,25 @@ public sealed class NotificationHost : InfoBar
     }
 
     public void Show(string message, Severity severity = Severity.Information, TimeSpan? duration = null)
+        => Enqueue(message, severity, duration, null, null, null);
+
+    public void ShowAction(string message, string actionText, ICommand command, object? parameter = null,
+        Severity severity = Severity.Information, TimeSpan? duration = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(actionText);
+        ArgumentNullException.ThrowIfNull(command);
+        Enqueue(message, severity, duration, actionText, command, parameter);
+    }
+
+    private void Enqueue(string message, Severity severity, TimeSpan? duration, string? actionText,
+        ICommand? command, object? parameter)
     {
         VerifyAccess();
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
         var delay = duration ?? TimeSpan.FromSeconds(5);
         if (delay < TimeSpan.Zero || delay.TotalMilliseconds > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(duration));
-        queue.Enqueue((message, severity, delay));
+        queue.Enqueue(new(message, severity, delay, actionText, command, parameter));
         if (!IsOpen) ShowNext();
     }
 
@@ -52,7 +68,12 @@ public sealed class NotificationHost : InfoBar
     private void ShowNext()
     {
         timer.Stop();
-        if (!queue.TryDequeue(out var entry)) return;
+        queue.TryDequeue(out var entry);
+        SetCurrentValue(ActionCommandProperty, null);
+        SetCurrentValue(ActionTextProperty, entry?.ActionText);
+        SetCurrentValue(ActionParameterProperty, entry?.Parameter);
+        if (entry == null) return;
+        SetCurrentValue(ActionCommandProperty, entry.Command);
         duration = entry.Duration;
         SetCurrentValue(SeverityProperty, entry.Severity);
         SetCurrentValue(MessageProperty, entry.Message);

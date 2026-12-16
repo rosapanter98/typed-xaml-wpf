@@ -3,6 +3,8 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Automation.Provider;
 using System.Windows.Threading;
 using TypedXaml.Wpf.Controls;
 
@@ -54,6 +56,23 @@ internal static class FeedbackChecks
             notices.Clear();
             Check(closedMessages.SequenceEqual([("First", false), ("Second", false)]), "Queue reports each closure once");
             Check(!notices.IsOpen, "Clear queue");
+            var command = new RoutedCommand();
+            object? invoked = null;
+            owner.CommandBindings.Add(new CommandBinding(command, (_, e) => invoked = e.Parameter));
+            notices.ShowAction("Loan removed", "Undo", command, 42, duration: TimeSpan.Zero);
+            notices.Show("Ready", duration: TimeSpan.Zero);
+            owner.UpdateLayout();
+            var undo = ButtonPart(notices, "PART_Action");
+            CommandManager.InvalidateRequerySuggested();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(undo.IsVisible && undo.IsEnabled && Equals(undo.Content, "Undo"), "Current message exposes action");
+            ((IInvokeProvider)new ButtonAutomationPeer(undo).GetPattern(PatternInterface.Invoke)).Invoke();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(Equals(invoked, 42), "Notification invokes the command with its original parameter");
+            notices.Dismiss();
+            Check(notices.Message == "Ready" && !undo.IsVisible && undo.Command == null && undo.CommandParameter == null,
+                "Next message cannot invoke the previous action");
+            notices.Clear();
             var more = ButtonPart(split, "PART_More");
             Click(more);
             var menu = split.Menu!;

@@ -28,26 +28,78 @@ public sealed class Theme : ResourceDictionary
         MergedDictionaries.Add(styles);
         foreach (string name in styles.Keys.OfType<string>().Where(name => name.StartsWith("Tx.", StringComparison.Ordinal)))
             this[Key(name[3..])] = styles[name];
-        Refresh();
+        Set("Font", fontFamily);
+        RefreshDensity();
+        RefreshColors();
         Preferences.Watch(this);
     }
 
     public PaletteMode Mode
     {
         get => mode;
-        set { if (mode != value) { mode = value; Refresh(); } }
+        set
+        {
+            if (mode == value) return;
+            mode = value;
+            if (ResolveMode() != EffectiveMode) RefreshColors();
+        }
     }
 
     public ThemeDensity Density
     {
         get => density;
-        set { if (density != value) { density = value; Refresh(); } }
+        set { if (density != value) { density = value; RefreshDensity(); } }
+    }
+
+    private FontFamily fontFamily = new("Segoe UI");
+    private double? fontSize;
+    private double? spacing;
+
+    public FontFamily FontFamily
+    {
+        get => fontFamily;
+        set { fontFamily = value ?? throw new ArgumentNullException(nameof(value)); Set("Font", value); }
+    }
+
+    /// <summary>Leave unset to inherit the host's text size.</summary>
+    public double? FontSize
+    {
+        get => fontSize;
+        set
+        {
+            if (value is double size && (!double.IsFinite(size) || size <= 0 || size > 35791))
+                throw new ArgumentOutOfRangeException(nameof(value));
+            fontSize = value;
+            if (value.HasValue) Set("FontSize", value.Value);
+            else { Remove(Key("FontSize")); Remove("Tx.FontSize"); }
+        }
+    }
+
+    /// <summary>Card header gap in DIPs. Null follows the density preset.</summary>
+    public double? Spacing
+    {
+        get => spacing;
+        set
+        {
+            if (value is double gap && (!double.IsFinite(gap) || gap < 0))
+                throw new ArgumentOutOfRangeException(nameof(value));
+            spacing = value;
+            RefreshSpacing();
+        }
+    }
+
+    private void RefreshSpacing()
+    {
+        double gap = spacing ?? (density == ThemeDensity.Compact ? 8 : 12);
+        Set("Spacing", gap);
+        Set("HeaderMargin", new Thickness(0, 0, 0, gap));
+        Set("CardPadding", new Thickness(1.5 * gap));
     }
 
     public Color Accent
     {
         get => accent;
-        set { if (accent != value) { accent = value; Refresh(); } }
+        set { if (accent != value) { accent = value; RefreshColors(); } }
     }
 
     public PaletteMode EffectiveMode { get; private set; }
@@ -60,13 +112,14 @@ public sealed class Theme : ResourceDictionary
         this["Tx." + name] = value;
     }
 
-    private void Refresh()
+    private PaletteMode ResolveMode() => SystemParameters.HighContrast ? PaletteMode.HighContrast :
+        mode != PaletteMode.System ? mode : SystemUsesLight() ? PaletteMode.Light : PaletteMode.Dark;
+
+    private void RefreshColors()
     {
-        EffectiveMode = SystemParameters.HighContrast ? PaletteMode.HighContrast :
-            mode != PaletteMode.System ? mode : SystemUsesLight() ? PaletteMode.Light : PaletteMode.Dark;
+        EffectiveMode = ResolveMode();
         bool contrast = EffectiveMode == PaletteMode.HighContrast;
         bool dark = EffectiveMode == PaletteMode.Dark;
-        bool compact = density == ThemeDensity.Compact;
         void Brush(string name, int light, int night, Color system)
         {
             var rgb = dark ? night : light;
@@ -96,10 +149,20 @@ public sealed class Theme : ResourceDictionary
         Set("Focus", Frozen(contrast ? SystemColors.HighlightColor : dark && Luminance(primary) < .33
             ? Color.FromRgb(146, 193, 255) : !dark && Luminance(primary) > .3 ? Color.FromRgb(31, 78, 152) : primary));
         Set("SelectionText", contrast ? SystemColors.HighlightTextBrush : this["Tx.Text"]);
+    }
+
+    private void RefreshDensity()
+    {
+        bool compact = density == ThemeDensity.Compact;
         Set("Radius", new CornerRadius(compact ? 4 : 6));
         Set("Padding", compact ? new Thickness(8, 3, 8, 3) : new Thickness(11, 6, 11, 6));
         Set("Height", compact ? 29d : 36d);
-        Set("Font", new FontFamily("Segoe UI"));
+        Set("SmallHeight", compact ? 24d : 30d);
+        Set("LargeHeight", compact ? 36d : 44d);
+        Set("SmallPadding", compact ? new Thickness(6, 2, 6, 2) : new Thickness(9, 3, 9, 3));
+        Set("LargePadding", compact ? new Thickness(12, 5, 12, 5) : new Thickness(16, 8, 16, 8));
+        RefreshSpacing();
+        Set("CardRadius", new CornerRadius(compact ? 6 : 10));
     }
 
     private static double Luminance(Color color) => .2126 * color.ScR + .7152 * color.ScG + .0722 * color.ScB;
@@ -146,7 +209,7 @@ public sealed class Theme : ResourceDictionary
             {
                 foreach (var item in Watchers)
                     if (item.TryGetTarget(out var theme) && !theme.dispatcher.HasShutdownStarted)
-                        theme.dispatcher.InvokeAsync(theme.Refresh, DispatcherPriority.Background);
+                        theme.dispatcher.InvokeAsync(theme.RefreshColors, DispatcherPriority.Background);
             }
         }
     }

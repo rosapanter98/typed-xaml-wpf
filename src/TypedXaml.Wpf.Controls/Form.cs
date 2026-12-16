@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
@@ -169,6 +170,8 @@ public sealed partial class Form : FrameworkElement
     {
         IsDirty = fields.Any(pair => pair.Value != null && (pair.Value.Changed ||
             pair.Key.EditBinding?.IsDirty == true ||
+            pair.Key is { EditorTemplate: not null, Editor: { } custom } &&
+                TemplateErrors(custom).Any(e => e.BindingInError is BindingExpressionBase { IsDirty: true }) ||
             pair.Key.Editor is NumberBox { HasPendingInput: true }));
         RefreshActions();
     }
@@ -190,6 +193,9 @@ public sealed partial class Form : FrameworkElement
             foreach (var field in Fields.ToArray())
             {
                 field.EditBinding?.UpdateTarget();
+                if (field is { EditorTemplate: not null, Editor: { } custom })
+                    foreach (var error in TemplateErrors(custom).ToArray())
+                        if (error.BindingInError is BindingExpressionBase binding) binding.UpdateTarget();
                 if (field.Editor is NumberBox number) number.DiscardInput();
             }
         }

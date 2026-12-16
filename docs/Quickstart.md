@@ -8,7 +8,7 @@
 dotnet new wpf -n CheckoutDemo
 Set-Location CheckoutDemo
 dotnet add package TypedXaml.Wpf
-dotnet add package CommunityToolkit.Mvvm
+dotnet add package CommunityToolkit.Mvvm --version 8.4.2
 ```
 
 Typed XAML automatically discovers views that declare `xmlns:tx="urn:typed-xaml"` (or use 2.0 compact syntax) — no `.csproj` edits required. `CommunityToolkit.Mvvm` is optional and only used here for observable properties.
@@ -27,7 +27,7 @@ In `MainWindow.xaml`, `tx:Scope.DataType` tells the compiler which view model to
         Title="Typed XAML quickstart" Width="340" Height="180">
     <StackPanel Margin="16" tx:StackPanel.Spacing="8">
         <TextBox Text="{tx:Bind EditorTitle, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-        <TextBlock Text="{tx:Format '{ItemCount} item(s) ready'}" />
+        <TextBlock Text='{= ItemCount > 0 ? "Items ready" : "No items"}' />
         <Button Content="Clear" Command="{tx:Call Clear(), When='ItemCount > 0'}" />
     </StackPanel>
 </Window>

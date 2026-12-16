@@ -11,6 +11,7 @@ forms below still work.
 | --- | --- |
 | Upgrade an existing app | [Preview conflicts and keep 1.x defaults](Upgrade2.md#upgrade-an-existing-project) · [Visual Studio settings](EditorCompatibility.md) |
 | Shorten a view | [Infer the class and model](Upgrade2.md#try-a-compact-view) · [Omit control prefixes](NativeDevelopment.md#control-properties-without-the-tx-prefix) · [Shorten Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible) |
+| Build a responsive form (2.3) | [Adaptive columns (`MinColumnWidth`, `StackBelow`), inline `Label`/`Required`/`ShowValidation`, `LiveEditing`, `ValidationSummary`, `FocusFirstError`, and button `Shortcut`/`ShowShortcut`](ResponsiveForms.md) |
 | Work with data | [Edit compact columns](SimpleXaml.md#edit-compact-columns) · [Synchronize selection](Upgrade2.md#try-a-compact-view) · [Write back using a method](ControlFlow.md#two-way-function-bindings) |
 | Build a reusable control | [Generate WPF properties](Components.md) · [Register a view by model type](Components.md#register-a-view-by-model-type) |
 | Defer or repeat content | [Experimental tx:Load, tx:If and tx:For](ControlFlow.md) |

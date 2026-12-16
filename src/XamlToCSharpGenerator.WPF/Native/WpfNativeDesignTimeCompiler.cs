@@ -218,7 +218,7 @@ public sealed class WpfNativeDesignTimeCompiler
 
             var type = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, current);
             if (!isRoot && type is null && ImplicitProperties && node.XmlNamespace == WpfXmlNamespaces.Presentation &&
-                node.XmlTypeName == "Column") return;
+                node.XmlTypeName is "Column" or "When") return;
             if (type is null || !IsClosedType(type))
             {
                 if (HasNameCandidate(node) || node.XmlNamespace != WpfXmlNamespaces.Xaml)
@@ -252,7 +252,12 @@ public sealed class WpfNativeDesignTimeCompiler
                 semanticCompilation.GetTypeByMetadataName("System.Windows.Style") is { } style &&
                 TypeMemberFinder.IsSameOrDerivedFrom(type, style)) return;
             foreach (var argument in named.ConstructorArguments) Walk(argument, current);
-            foreach (var child in named.ChildObjects) Walk(child, current);
+            var detail = node.XmlNamespace == WpfXmlNamespaces.Presentation && node.XmlTypeName == "ContentControl" &&
+                node.PropertyAssignments.Any(a =>
+                    a.PropertyName == "ContentControl.DetailOf" && WpfXmlNamespaces.IsTypedXaml(a.XmlNamespace) ||
+                    ImplicitProperties && a.PropertyName == "DetailOf" && a.XmlNamespace.Length == 0);
+            if (!detail)
+                foreach (var child in named.ChildObjects) Walk(child, current);
             foreach (var property in named.PropertyElements)
             {
                 if (property.Condition is not null)

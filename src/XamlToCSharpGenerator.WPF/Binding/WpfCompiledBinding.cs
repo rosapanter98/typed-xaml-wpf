@@ -86,11 +86,60 @@ internal static class WpfCompiledBinding
             requiresDependencyPropertyTarget: true, allowTwoWay: true, out expression, out _, out bindingKind,
             templateParentType: templateParentType);
 
+    // Field chooses its editor from runtime annotations. Validate only the literal
+    // model path here, using the same member lookup and completion as a read binding.
+    internal static void ValidateFieldPath(XamlPropertyAssignment assignment, BindingContext context)
+    {
+        if (context.DataType is null || !context.CompiledBindingsAllowed ||
+            assignment.Value.StartsWith("{", StringComparison.Ordinal)) return;
+        if (string.IsNullOrWhiteSpace(assignment.Value))
+        {
+            Report(context, assignment.Line, assignment.Column, "Field.Bind requires a property path.");
+            return;
+        }
+        var segments = assignment.Value.Split('.');
+        if (segments.Any(part => !SyntaxFacts.IsValidIdentifier(part)))
+        {
+            Report(context, assignment.Line, assignment.Column, "Field.Bind requires a dotted property path.");
+            return;
+        }
+        if (!TryResolvePath(segments, null, context, false, false, false, "OneTime", true,
+                out _, out _, out var error, out _, out _, out _, context.NativePathQuery))
+            Report(context, assignment.Line, assignment.Column, "Field.Bind '" + assignment.Value + "': " + error);
+    }
+
+    internal static void ValidateEditors(XamlObjectNode grid, BindingContext context, INamedTypeSymbol? model)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var editor in grid.ChildObjects.Concat(grid.PropertyElements
+                     .Where(p => p.PropertyName is "Editors" or "PropertyGrid.Editors").SelectMany(p => p.ObjectValues)))
+        {
+            if (editor.XmlTypeName != "Editor" || editor.XmlNamespace != WpfNativeImplicitProperties.ControlsNamespace)
+                continue;
+            var target = editor.PropertyAssignments.FirstOrDefault(p => p.PropertyName == "For" && p.XmlNamespace.Length == 0);
+            if (target == null || string.IsNullOrWhiteSpace(target.Value))
+            {
+                Report(context, editor.Line, editor.Column, "Editor.For requires a property name.");
+                continue;
+            }
+            var name = target.Value;
+            if (name.StartsWith("{", StringComparison.Ordinal)) continue;
+            if (!names.Add(name))
+                Report(context, target.Line, target.Column, $"Duplicate Editor.For '{name}'.");
+            else if (!SyntaxFacts.IsValidIdentifier(name))
+                Report(context, target.Line, target.Column, $"Editor.For '{name}' requires a single property name.");
+            else if (model != null && model.SpecialType != SpecialType.System_Object &&
+                     !TryResolvePath(new[] { name }, null, context.WithDataType(model), false, false, false, "OneTime", true,
+                         out _, out _, out var error, out _, out _, out _, context.NativePathQuery))
+                Report(context, target.Line, target.Column, $"Editor.For '{name}': {error}");
+        }
+    }
+
     private static bool IsEditableColumnType(ITypeSymbol type) =>
         type.SpecialType is SpecialType.System_String or SpecialType.System_Boolean;
 
     internal static bool TryBindColumn(XamlPropertyAssignment list, string name, TextSpan span,
-        BindingContext context, bool editable, out ITypeSymbol type, out string expression)
+        BindingContext context, bool editable, out ITypeSymbol type, out string expression, string? columnFormat = null)
     {
         // A notifying row stays live. A plain row (for example an immutable record)
         // is read again when WPF recycles the cell for a different data item.
@@ -148,6 +197,7 @@ internal static class WpfCompiledBinding
         type = steps[steps.Count - 1].Property!.Type;
         var format = string.Join(".", Enumerable.Range(0, steps.Count).Select(i => "(" + i.ToString(CultureInfo.InvariantCulture) + ")"));
         expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode." + mode +
+            (columnFormat is null ? "" : ", StringFormat = " + CodeGenUtilities.EscapeStringLiteral("{0:" + columnFormat + "}")) +
             ", Path = new global::System.Windows.PropertyPath(\"" + format + "\", " + string.Join(", ", accessors) + ") }";
         return true;
     }

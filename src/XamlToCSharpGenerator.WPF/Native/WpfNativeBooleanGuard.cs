@@ -20,6 +20,15 @@ internal static class WpfNativeBooleanGuard
 
         var argument = markup.Arguments[0];
         var path = XamlQuotedValueSemantics.TrimAndUnquote(argument.RawValue ?? argument.Value).Trim();
+        if (!IsBooleanPath(path, scope, model)) return false;
+
+        // The behavior observes the condition even on a TwoWay or OneTime page.
+        compiledMarkup = "{" + markup.Name + " " + path + ", Mode=OneWay}";
+        return true;
+    }
+
+    internal static bool IsBooleanPath(string path, BindingContext scope, INamedTypeSymbol model)
+    {
         bool Supported(string name) =>
             TypeMemberFinder.FindProperty(model, name) is { Type.SpecialType: SpecialType.System_Boolean } property &&
             WpfCompiledBinding.IsSupportedPathProperty(property, allowSetterOnly: false);
@@ -33,11 +42,6 @@ internal static class WpfNativeBooleanGuard
                     members.Add(candidate.Name);
             return false;
         }
-        if (!WpfCompiledBinding.TryParsePath(path, out var names) || names.Length != 1 || !Supported(names[0]))
-            return false;
-
-        // The behavior observes the condition even on a TwoWay or OneTime page.
-        compiledMarkup = "{" + markup.Name + " " + path + ", Mode=OneWay}";
-        return true;
+        return WpfCompiledBinding.TryParsePath(path, out var names) && names.Length == 1 && Supported(names[0]);
     }
 }

@@ -1,0 +1,34 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:TypedXaml.Wpf.Controls">
+    <Style TargetType="{x:Type local:NavigationView}">
+        <Setter Property="IsTabStop" Value="False"/>
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
+        <Setter Property="FontFamily" Value="{DynamicResource {local:ThemeKey Font}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey Text}}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type local:NavigationView}">
+                    <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+                            BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition/>
+                            </Grid.ColumnDefinitions>
+                            <ListBox x:Name="PART_Rail" Width="{TemplateBinding PaneWidth}" Padding="4" BorderThickness="0"
+                                     Style="{DynamicResource {local:ThemeKey ListBox}}" ItemContainerStyle="{DynamicResource {local:ThemeKey ListBoxItem}}"
+                                     ItemsSource="{TemplateBinding ItemsSource}" ItemTemplate="{TemplateBinding NavigationItemTemplate}"
+                                     SelectedItem="{Binding SelectedItem, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                     IsSynchronizedWithCurrentItem="False" AutomationProperties.Name="Navigation"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+                            <ContentPresenter Grid.Column="1" Margin="20,0,0,0" Content="{TemplateBinding SelectedItem}"
+                                              ContentTemplate="{TemplateBinding PageTemplate}"/>
+                        </Grid>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>

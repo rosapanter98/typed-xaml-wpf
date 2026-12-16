@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWPF>true</UseWPF>
+    <DefineConstants Condition="'$(CheckInvalidField)' == 'true'">$(DefineConstants);CHECK_INVALID_FIELD</DefineConstants>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <TypedXamlCompact>true</TypedXamlCompact>
+    <TypedXamlVersion Condition="'$(TypedXamlVersion)' == ''">$(WxsgReleaseVersion)</TypedXamlVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../samples/EquipmentCheckout/Verification/CheckoutProbeDesktop.cs" Link="CheckoutProbeDesktop.cs" />
+    <PackageReference Include="TypedXaml.Wpf.Controls" Version="$(TypedXamlVersion)" />
+    <Page Remove="InvalidField.xaml" Condition="'$(CheckInvalidField)' != 'true'" />
+  </ItemGroup>
+</Project>

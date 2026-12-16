@@ -8,6 +8,7 @@ using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Generator.WPF;
 using XamlToCSharpGenerator.WPF.Binding;
 using XamlToCSharpGenerator.WPF.Framework;
+using XamlToCSharpGenerator.WPF.Native;
 
 namespace TypedXaml.Wpf.VisualStudio;
 
@@ -21,6 +22,10 @@ internal static class XamlFormProperties
         {
             "Grid.AutoRows" or "Grid.StackBelow" or "Grid.Spacing" or "TextBox.Label" or
                 "TextBox.ShowValidation" or "Button.Shortcut" => "_TypedXamlSupportsForms",
+            "Input.Icon" or "Input.Hint" or "Input.Prefix" or "Input.Suffix" or "Layout.HideBelow" or
+                "State.Loading" or "State.LoadingText" or "State.Error" or "State.RetryCommand" => "_TypedXamlSupportsCollections25",
+            "ContentControl.DetailOf" or "ContentControl.EmptyText" => "_TypedXamlSupportsCollections25",
+            "Items.LiveSorting" or "Items.LiveGrouping" or "Items.LiveFiltering" or "Column.Format" => "_TypedXamlSupportsCollections25",
             "Items.Search" or "Items.SearchMembers" or "Items.Filter" or "Items.GroupBy" or "Items.SortBy" or
                 "Items.Loading" or "Items.LoadingText" or "Column.AutoHeader" or "Image.Phase" => "_TypedXamlSupportsCollectionViews",
             _ when Description(property) is not null => "_TypedXamlSupportsAdvancedForms",
@@ -32,10 +37,25 @@ internal static class XamlFormProperties
 
     private static string? Description(string? property) => property switch
     {
+        "Input.Icon" => "Show a leading glyph without changing the editable text. Choose Search, Person, Mail, Location, Calendar, Clock or None.",
+        "Input.Hint" => "Show help below the input and provide the default automation help text.",
+        "Input.Prefix" => "Show text before the editable value, such as a currency code.",
+        "Input.Suffix" => "Show text after the editable value, such as a unit of measure.",
+        "Layout.HideBelow" => "Collapse this panel child below the specified parent width.",
+        "State.Loading" => "Block the contents of this grid while work is in progress.",
+        "State.LoadingText" => "Describe the work in progress on this grid.",
+        "State.Error" => "Show an error on this grid without rebuilding its contents.",
+        "State.RetryCommand" => "Run a command when the user retries after an error.",
+        "ContentControl.DetailOf" => "Shows the selected item of a named list. The child binds to the row type.",
+        "ContentControl.EmptyText" => "Message shown when the named list has no selection.",
         "Items.Search" => "Filters this view using a string bound on the view model. Specify SearchMembers to choose row properties.",
         "Items.SearchMembers" => "Comma-separated string properties of the row. A match in any of them passes the search.",
         "Items.SortBy" => "Sort by a row property. Append desc for descending order or asc for ascending order.",
         "Items.GroupBy" => "Group this view by one row property.",
+        "Items.LiveSorting" => "Reorder rows when sort keys change, if the view supports live sorting. Requires SortBy.",
+        "Items.LiveGrouping" => "Regroup rows when group keys change, if the view supports live grouping. Requires GroupBy.",
+        "Items.LiveFiltering" => "Recheck rows when filter or search properties change, if the view supports live filtering. Requires Filter or Search.",
+        "Column.Format" => "Apply a .NET format such as N2 or yyyy-MM-dd to a read-only text column.",
         "Items.Filter" => "Show rows whose Boolean property is true and which also match the search.",
         "Items.Loading" => "Display the loading state while this Boolean value is true.",
         "Items.LoadingText" => "Customize the message shown while Loading is true.",
@@ -72,7 +92,7 @@ internal static class XamlFormProperties
         var name = text.Substring(start, end - start);
         var colon = name.IndexOf(':');
         var canonical = colon < 0 ? WpfImplicitPropertyAliases.GetCanonicalName(name) : name.Substring(colon + 1);
-        return name is "Spacing" or "AutoHeader" || Description(canonical) is not null ? TextSpan.FromBounds(start, end) : null;
+        return name is "Spacing" or "EmptyText" or "AutoHeader" or "Format" || WpfImplicitPropertyAliases.OptionalNames.Contains(name) || Description(canonical) is not null ? TextSpan.FromBounds(start, end) : null;
     }
 
     internal static (TextSpan Span, string Content)? Hover(Project project, XamlFileInput input,
@@ -86,21 +106,32 @@ internal static class XamlFormProperties
             WpfBindingMigrationEdits.Position(a) == (point.Line + 1, point.Character + 1));
         if (attribute?.Parent is not { } element) return null;
         var name = attribute.Name;
-        var qualified = name.NamespaceName == WpfXmlNamespaces.TypedXaml;
-        var columnHeader = name == "AutoHeader" && element.Name.LocalName == "Column";
-        if (!qualified && !columnHeader && (name.Namespace != XNamespace.None || !XamlBindingQuickFixProvider.UsesImplicitProperties(project)))
+        var optionalNamespace = name.NamespaceName == WpfNativeImplicitProperties.ControlsNamespace;
+        var qualified = name.NamespaceName == WpfXmlNamespaces.TypedXaml || optionalNamespace;
+        var columnOption = (name == "AutoHeader" || name == "Format") && element.Name.LocalName == "Column";
+        if (!qualified && !columnOption && (name.Namespace != XNamespace.None || !XamlBindingQuickFixProvider.UsesImplicitProperties(project)))
             return null;
-        var alias = qualified ? WpfImplicitPropertyAliases.GetAlias(name.LocalName) : name.LocalName;
+        var alias = optionalNamespace ? name.LocalName.Substring(name.LocalName.LastIndexOf('.') + 1) : qualified ? WpfImplicitPropertyAliases.GetAlias(name.LocalName) : name.LocalName;
         if (alias is null) return null;
-        var canonical = columnHeader ? "Column.AutoHeader" : WpfImplicitPropertyAliases.GetCanonicalName(alias, element.Name.LocalName);
+        var optional = optionalNamespace || (!qualified && element.GetPrefixOfNamespace(
+            WpfNativeImplicitProperties.ControlsNamespace) is { Length: > 0 })
+            ? WpfImplicitPropertyAliases.OptionalControlProperty(alias, element.Name.LocalName) : null;
+        var canonical = optional ?? (columnOption ? "Column." + alias : WpfImplicitPropertyAliases.GetCanonicalName(alias, element.Name.LocalName));
         if (qualified && canonical != name.LocalName || Description(canonical) is not { } description ||
             !Supports(project, canonical)) return null;
+
+        if (canonical is "Items.SortBy" or "Items.GroupBy" && Supports(project, "Items.LiveSorting"))
+            description = canonical == "Items.SortBy"
+                ? "Comma-separated row properties in priority order. Append asc or desc to each property as needed."
+                : "Comma-separated row properties, from outermost to innermost group.";
 
         // Probe the compact spelling to verify the receiver, scope and shadowing.
         var probe = qualified ? input with { Text = input.Text.Remove(span.Start, span.Length).Insert(span.Start, alias) } : input;
         var members = WpfBindingMemberCompletion.Find(probe, compilation, options, false, span.Start + alias.Length, token,
             implicitProperties: qualified || XamlBindingQuickFixProvider.UsesImplicitProperties(project), attributeName: true, implicitExtensions: XamlBindingQuickFixProvider.UsesImplicitExtensions(project));
+        var prefix = optional != null ? element.GetPrefixOfNamespace(
+            WpfNativeImplicitProperties.ControlsNamespace) : "tx";
         return members is not null && members.Members.Contains(alias)
-            ? (span, (columnHeader ? canonical : "tx:" + canonical) + Environment.NewLine + description) : null;
+            ? (span, (columnOption ? canonical : prefix + ":" + canonical) + Environment.NewLine + description) : null;
     }
 }

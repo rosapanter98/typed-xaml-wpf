@@ -27,12 +27,12 @@ internal static partial class WpfNativeControlBehaviorEmitter
         foreach (var plan in plans)
         {
             configure.AppendLine($"                case {plan.Id}:");
-            if (plan.SortBy is { } key)
+            foreach (var (key, descending) in plan.SortBy)
             {
-                var direction = plan.Descending ? "Descending" : "Ascending";
+                var direction = descending ? "Descending" : "Ascending";
                 configure.AppendLine($"                    if (view.CanSort) view.SortDescriptions.Add(new global::System.ComponentModel.SortDescription({CodeGenUtilities.EscapeStringLiteral(key)}, global::System.ComponentModel.ListSortDirection.{direction}));");
             }
-            if (plan.GroupBy is { } group)
+            foreach (var group in plan.GroupBy)
                 configure.AppendLine($"                    if (view.CanGroup) view.GroupDescriptions.Add(new global::System.Windows.Data.PropertyGroupDescription({CodeGenUtilities.EscapeStringLiteral(group)}));");
             if (plan.SearchMembers.Count != 0 || plan.Filter is not null)
             {
@@ -49,6 +49,30 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     configure.AppendLine("                    query.Update(GetSearch(list));");
                 }
                 else configure.AppendLine($"                    if (view.CanFilter) view.Filter = item => {predicate};");
+            }
+            if (plan.LiveSorting || plan.LiveGrouping || plan.LiveFiltering)
+            {
+                var live = "live" + plan.Id;
+                configure.AppendLine($"                    if (view is global::System.ComponentModel.ICollectionViewLiveShaping {live})");
+                configure.AppendLine("                    {");
+                // WPF tracks the active sort and group descriptions automatically. Only
+                // the predicate is opaque, so supply every property it reads explicitly.
+                if (plan.LiveSorting)
+                    configure.AppendLine($"                        if (view.CanSort && {live}.CanChangeLiveSorting) {live}.IsLiveSorting = true;");
+                if (plan.LiveGrouping)
+                    configure.AppendLine($"                        if (view.CanGroup && {live}.CanChangeLiveGrouping) {live}.IsLiveGrouping = true;");
+                if (plan.LiveFiltering)
+                {
+                    configure.AppendLine($"                        if (view.CanFilter && {live}.CanChangeLiveFiltering)");
+                    configure.AppendLine("                        {");
+                    foreach (var member in plan.SearchMembers)
+                        configure.AppendLine($"                            {live}.LiveFilteringProperties.Add({CodeGenUtilities.EscapeStringLiteral(member)});");
+                    if (plan.Filter is { } filterName)
+                        configure.AppendLine($"                            {live}.LiveFilteringProperties.Add({CodeGenUtilities.EscapeStringLiteral(filterName)});");
+                    configure.AppendLine($"                            {live}.IsLiveFiltering = true;");
+                    configure.AppendLine("                        }");
+                }
+                configure.AppendLine("                    }");
             }
             configure.AppendLine("                    break;");
         }

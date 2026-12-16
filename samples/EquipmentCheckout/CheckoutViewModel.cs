@@ -48,6 +48,11 @@ public sealed partial class CheckoutViewModel : ObservableObject
     [ObservableProperty]
     private string status = "Ready";
 
+#if CHECKOUT_CONTROLS_25
+    [ObservableProperty]
+    private string loanSearch = "";
+#endif
+
     public ObservableCollection<Checkout> Checkouts { get; } = [];
 
     internal CheckoutViewModel(CheckoutRepository repository)

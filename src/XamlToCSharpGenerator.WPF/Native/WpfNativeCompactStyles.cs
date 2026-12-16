@@ -14,7 +14,7 @@ namespace XamlToCSharpGenerator.WPF.Native;
 
 // Compact declarations are compile-time syntax. WPF owns the resulting
 // dependency property triggers, value conversion and setter precedence.
-internal sealed class WpfNativeCompactStyles
+internal sealed partial class WpfNativeCompactStyles
 {
     private static readonly XNamespace Wpf = WpfXmlNamespaces.Presentation;
     private static readonly XNamespace Tx = WpfXmlNamespaces.TypedXaml;
@@ -44,7 +44,10 @@ internal sealed class WpfNativeCompactStyles
             if (element.Name.Namespace != Tx ||
                 element.Name != Style && element.Name != Template && element.Name != When && element.Name != Set) continue;
             cancellationToken.ThrowIfCancellationRequested();
-            if (!element.AncestorsAndSelf().Any(Ignored)) declarations.Add(element);
+            if (element.AncestorsAndSelf().Any(Ignored)) continue;
+            declarations.Add(element);
+            if (element.Name == When && element.Parent is { } parent && parent.Name != Style && parent.Name != Template)
+                inlineOwners[WpfBindingMigrationEdits.Position(parent)] = parent;
         }
     }
 
@@ -53,7 +56,8 @@ internal sealed class WpfNativeCompactStyles
         "Style" => Properties(element).Any(a => WpfImplicitPropertyAliases.IsStyleSetter(a.Name.LocalName)) ||
             element.Elements().Any(child => child.Name == When || child.Name == Wpf + "When"),
         "Template" => true,
-        "When" => element.Parent?.Name == Style || element.Parent?.Name == Template,
+        "When" => element.Parent?.Name == Style || element.Parent?.Name == Template ||
+            element.Attribute("Condition") is not null || element.Parent?.Name.Namespace == Wpf && !element.Parent.Name.LocalName.Contains("."),
         "Set" => element.Parent?.Name == When && element.Parent.Parent?.Name == Template,
         _ => false
     };
@@ -120,7 +124,7 @@ internal sealed class WpfNativeCompactStyles
             return NamedTargets(template, context).FirstOrDefault(pair => pair.Name == name).Type;
         }
         var owner = element.Name == When ? element.Parent : element;
-        return owner is null ? null : ResolveTarget(owner, context);
+        return owner is null ? null : inlineTargets.TryGetValue(owner, out var inline) ? inline : ResolveTarget(owner, context);
     }
 
     internal static bool IsCondition(INamedTypeSymbol type, string name, BindingContext context) =>
@@ -142,11 +146,13 @@ internal sealed class WpfNativeCompactStyles
             if (element.Name == When || element.Name == Set)
                 foreach (var attribute in element.Attributes().Where(a => !a.IsNamespaceDeclaration && a.Name.Namespace != XNamespace.None))
                     Report(attribute, "Use unqualified property names in tx:" + element.Name.LocalName + ".", context);
-            if (element.Name == When && element.Parent?.Name != Style && element.Parent?.Name != Template)
-                Report(element, "tx:When must be a direct child of tx:Style or tx:Template.", context);
+            if (element.Name == When && element.Parent?.Name != Style && element.Parent?.Name != Template &&
+                (element.Parent is null || !inlineTargets.ContainsKey(element.Parent)))
+                Report(element, "tx:When must be directly inside a visual element, tx:Style or tx:Template.", context);
             if (element.Name == Set && (element.Parent?.Name != When || element.Parent.Parent?.Name != Template))
                 Report(element, "tx:Set requires a tx:When inside tx:Template.", context);
         }
+        foreach (var entry in inlineTargets) ExpandInline(entry.Key, entry.Value, context);
         foreach (var element in declarations.Where(e => e.Name == Style || e.Name == Template))
             Expand(element, context);
     }

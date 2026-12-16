@@ -1,0 +1,82 @@
+<UserControl x:Class="ControlsSmoke.Gallery" DataType="local:GalleryModel"
+             xmlns:local="clr-namespace:ControlsSmoke"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+             FontFamily="Segoe UI" FontSize="14" Background="{DynamicResource {ui:ThemeKey Surface}}" Foreground="{DynamicResource {ui:ThemeKey Text}}">
+    <UserControl.Resources>
+        <Style x:Key="Caption" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Muted}}"/>
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+    </UserControl.Resources>
+    <Grid Margin="32,26" Columns="314,416" ColumnSpacing="48">
+        <StackPanel Spacing="22">
+            <StackPanel>
+                <TextBlock Text="NumberBox" Style="{StaticResource Caption}"/>
+                <ui:NumberBox x:Name="Count" Value="3" Minimum="1" Maximum="10"/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="AutoCompleteBox" Style="{StaticResource Caption}"/>
+                <ui:AutoCompleteBox x:Name="Search" Text="Laser level"/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="MultiSelectComboBox" Style="{StaticResource Caption}"/>
+                <ui:MultiSelectComboBox x:Name="Tags"/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="Field" Style="{StaticResource Caption}"/>
+                <ui:Field Bind="Borrower"/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="PropertyGrid" Style="{StaticResource Caption}"/>
+                <ui:PropertyGrid x:Name="Inspector" SelectedObject="{Bind Item, Mode=OneTime}">
+                    <ui:Editor For="Quantity" Min="1" Max="12" Unit="pcs"/>
+                </ui:PropertyGrid>
+            </StackPanel>
+        </StackPanel>
+        <StackPanel Column="1" Spacing="22">
+            <StackPanel>
+                <TextBlock Text="StatusBadge" Style="{StaticResource Caption}"/>
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <ui:StatusBadge Severity="Success" Text="Available"/>
+                    <ui:StatusBadge Severity="Warning" Text="On loan"/>
+                    <ui:StatusBadge Severity="Error" Text="Overdue"/>
+                </StackPanel>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="InfoBar" Style="{StaticResource Caption}"/>
+                <ui:InfoBar x:Name="Notice" Severity="Information" Message="The return is due on Friday."/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="SplitButton" Style="{StaticResource Caption}"/>
+                <ui:SplitButton Text="Check out" x:Name="Action" HorizontalAlignment="Left">
+                    <ui:SplitButton.Menu>
+                        <ContextMenu>
+                            <MenuItem Header="Check out and print" Click="MenuAction"/>
+                            <MenuItem Header="Save as draft" Click="MenuAction"/>
+                        </ContextMenu>
+                    </ui:SplitButton.Menu>
+                </ui:SplitButton>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="NavigationView" Style="{StaticResource Caption}"/>
+                <ui:NavigationView x:Name="Pages" PaneWidth="145">
+                    <ui:NavigationView.PageTemplate>
+                        <DataTemplate>
+                            <StackPanel Margin="0,10,0,0">
+                                <TextBlock Text="{Binding}" FontWeight="SemiBold"/>
+                                <TextBlock Text="3 items due this week" Margin="0,6,0,0"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ui:NavigationView.PageTemplate>
+                </ui:NavigationView>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="ContentDialog" Style="{StaticResource Caption}"/>
+                <ui:ContentDialog x:Name="Return" Title="Return laser level?" PrimaryText="Return"
+                                  Body="This will make it available again."/>
+            </StackPanel>
+        </StackPanel>
+    </Grid>
+</UserControl>

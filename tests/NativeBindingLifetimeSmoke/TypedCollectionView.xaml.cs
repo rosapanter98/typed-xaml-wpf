@@ -13,8 +13,28 @@ namespace Wxsg.NativeBindingLifetimeSmoke;
 
 public sealed record CollectionItem(string Name, string? Alias, bool Active);
 
+public sealed class LiveItem(string region, string department, string name) : INotifyPropertyChanged
+{
+    private string regionValue = region, departmentValue = department, nameValue = name;
+    private bool active = true;
+
+    public string Region { get => regionValue; set => Set(ref regionValue, value); }
+    public string Department { get => departmentValue; set => Set(ref departmentValue, value); }
+    public string Name { get => nameValue; set => Set(ref nameValue, value); }
+    public bool Active { get => active; set => Set(ref active, value); }
+    public decimal Price => 1234.5m;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void Set<T>(ref T storage, T value, [CallerMemberName] string? property = null)
+    {
+        storage = value;
+        PropertyChanged?.Invoke(this, new(property));
+    }
+}
+
 public sealed class CollectionModel : INotifyPropertyChanged
 {
+    public ObservableCollection<LiveItem> LiveRows { get; } = new();
     public ObservableCollection<CollectionItem> Rows { get; } =
     [
         new("Camera", "Recorder", true),
@@ -127,6 +147,7 @@ public partial class TypedCollectionView : UserControl
             shared.SortDescriptions.Count == 0 && shared.GroupDescriptions.Count == 0,
             "Grouping, sorting and filtering must stay private to their own views.");
 
+        VerifyLiveQueries(view, model);
         var reference = new CollectionViewSource { Source = model.Rows };
         reference.View.SortDescriptions.Add(new(nameof(CollectionItem.Name), ListSortDirection.Descending));
         reference.View.Filter = item => item is CollectionItem { Active: true, Alias: "Recorder" };
@@ -177,6 +198,56 @@ public partial class TypedCollectionView : UserControl
         Pump();
         host.Content = null;
         return new WeakReference(view);
+    }
+
+    private static void VerifyLiveQueries(TypedCollectionView view, CollectionModel model)
+    {
+        var camera = new LiveItem("North", "Audio", "Camera");
+        var recorder = new LiveItem("North", "Audio", "Recorder");
+        var stand = new LiveItem("North", "Video", "Stand");
+        model.LiveRows.Add(stand);
+        model.LiveRows.Add(camera);
+        model.LiveRows.Add(recorder);
+        Pump();
+        Check(view.Sorted.Items.Cast<LiveItem>().SequenceEqual(new[] { recorder, camera, stand }),
+            "Sort by department first, then by descending name within each department.");
+        Check(view.Filtered.Items.Count == 1 && view.Filtered.Items.Contains(recorder),
+            "Only the matching active row should be visible initially.");
+        var column = (DataGridTextColumn)view.Sorted.Columns.Single();
+        var cell = new TextBlock { DataContext = camera, Language = System.Windows.Markup.XmlLanguage.GetLanguage("en-US") };
+        cell.SetBinding(TextBlock.TextProperty, column.Binding);
+        Pump();
+        Check(cell.Text == "1,234.50" && column.SortMemberPath == "Price",
+            "A formatted cell should use WPF culture and sort on the raw numeric property.");
+
+        CollectionViewGroup Group(string region) =>
+            view.Nested.Items.Groups!.OfType<CollectionViewGroup>().Single(g => Equals(g.Name, region));
+        Check(Group("North").Items.Count == 2, "The region should contain two departments.");
+        recorder.Name = "Adapter";
+        camera.Region = "South";
+        Pump();
+        Check(view.Sorted.Items[0] == camera && view.Filtered.Items.Count == 0,
+            "Edits to a secondary sort key and search member must update both views.");
+        Check(Group("South").ItemCount == 1 && Group("North").ItemCount == 2,
+            "Changing the outer key should move a row to a new region.");
+
+        stand.Department = "Audio";
+        Pump();
+        Check(Group("North").Items.Count == 1 && view.Sorted.Items[0] == stand,
+            "Changing a department must update both the nested group and primary sort order.");
+        stand.Department = "Recorder";
+        Pump();
+        Check(view.Filtered.Items.Contains(stand), "A hidden row must re-enter on a second search member change.");
+        stand.Active = false;
+        Pump();
+        Check(view.Filtered.Items.Count == 0, "The Boolean filter must also update when a row changes.");
+        stand.Active = true;
+        Pump();
+        Check(view.Filtered.Items.Contains(stand), "A row hidden by the filter must be observed until it matches again.");
+        var shared = CollectionViewSource.GetDefaultView(model.LiveRows);
+        Check(shared.Filter is null && shared.GroupDescriptions.Count == 0 && shared.SortDescriptions.Count == 0 &&
+            model.LiveRows.SequenceEqual(new[] { stand, camera, recorder }),
+            "Live queries must leave the source order and default view alone.");
     }
 
     private static void Check(bool result, string reason)

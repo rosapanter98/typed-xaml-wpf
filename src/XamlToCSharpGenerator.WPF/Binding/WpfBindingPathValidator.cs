@@ -324,6 +324,13 @@ internal static partial class WpfBindingPathValidator
             }
             foreach (var child in node.ConstructorArguments) Walk(child, current, inheritedDesignHint: ownDesignHint);
             var childContext = isClasslessControlTemplate ? current.WithCompiledBindings() : current;
+            // The authored detail has a direct child. Native preparation places
+            // that child in a DataTemplate at the source attribute's coordinates.
+            if (node.XmlTypeName == "ContentControl" && preparation?.BoundItemsSourceTypes is { } details &&
+                node.PropertyAssignments.FirstOrDefault(a => a.PropertyName is "DetailOf" or "ContentControl.DetailOf") is { } source &&
+                details.Types.TryGetValue((source.Line, source.Column), out var selected) &&
+                WpfValidationTargetTypes.TryMap(selected, details.Compilation, compilation, out var detailType))
+                childContext = childContext.WithDataType(detailType as INamedTypeSymbol).WithoutElementNames();
             var directGridViewChildRow = gridViewRowType is not null && WpfNativeGridViewRowType.HasDirectColumns(node, type, current)
                 ? gridViewRowType : null;
             foreach (var child in node.ChildObjects)

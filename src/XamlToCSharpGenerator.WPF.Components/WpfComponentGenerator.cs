@@ -16,7 +16,16 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         namespace TypedXaml.Wpf
         {
             [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
-            internal sealed class DependencyPropertyAttribute : global::System.Attribute { }
+            internal sealed class DependencyPropertyAttribute : global::System.Attribute
+            {
+                public object? Default { get; set; }
+                public string? DefaultMember { get; set; }
+                public bool TwoWay { get; set; }
+                public bool AffectsMeasure { get; set; }
+                public string? Changed { get; set; }
+                public string? Coerce { get; set; }
+                public string? Validate { get; set; }
+            }
 
             [global::System.AttributeUsage(global::System.AttributeTargets.Method)]
             internal sealed class AttachedPropertyAttribute : global::System.Attribute { }
@@ -29,11 +38,48 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         }
         """;
 
+    private const string TemplateAttributes = """
+
+        namespace TypedXaml.Wpf
+        {
+            [global::System.AttributeUsage(global::System.AttributeTargets.Class, Inherited = false)]
+            internal sealed class TemplatedControlAttribute : global::System.Attribute { }
+
+            [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
+            internal sealed class PartAttribute : global::System.Attribute
+            {
+                public PartAttribute(string? name = null) { }
+            }
+
+            [global::System.AttributeUsage(global::System.AttributeTargets.Property, AllowMultiple = true)]
+            internal sealed class PartEventAttribute : global::System.Attribute
+            {
+                public PartEventAttribute(string eventName, string handler) { }
+            }
+        }
+        """;
+
+    private const string EventAttributes = """
+
+        namespace TypedXaml.Wpf
+        {
+            [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
+            internal sealed class RoutedEventAttribute : global::System.Attribute
+            {
+                public RoutedEventAttribute(string name) { }
+                public global::System.Windows.RoutingStrategy Strategy { get; set; } = global::System.Windows.RoutingStrategy.Bubble;
+            }
+        }
+        """;
+
     private static readonly DiagnosticDescriptor Dependency = Rule("TX2500", "Invalid dependency property");
     private static readonly DiagnosticDescriptor Attached = Rule("TX2501", "Invalid attached property");
     private static readonly DiagnosticDescriptor View = Rule("TX2502", "Invalid typed view");
     private static readonly DiagnosticDescriptor Duplicate = Rule("TX2503", "Ambiguous typed view");
     private static readonly DiagnosticDescriptor Collision = Rule("TX2504", "Component member collision");
+
+    private static readonly DiagnosticDescriptor Template = Rule("TX2505", "Invalid template declaration");
+    private static readonly DiagnosticDescriptor EventRule = Rule("TX2506", "Invalid routed event");
 
     private static DiagnosticDescriptor Rule(string id, string title) =>
         new(id, title, "{0}", "Typed XAML Components", DiagnosticSeverity.Error, isEnabledByDefault: true,
@@ -44,7 +90,9 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         var markers = context.SyntaxProvider.CreateSyntaxProvider(
             static (node, _) => node is AttributeSyntax attribute &&
                 attribute.Name.GetLastToken().ValueText is "DependencyProperty" or "DependencyPropertyAttribute"
-                or "AttachedProperty" or "AttachedPropertyAttribute" or "TypedView" or "TypedViewAttribute",
+                or "AttachedProperty" or "AttachedPropertyAttribute" or "TypedView" or "TypedViewAttribute"
+                or "TemplatedControl" or "TemplatedControlAttribute" or "Part" or "PartAttribute"
+                or "PartEvent" or "PartEventAttribute" or "RoutedEvent" or "RoutedEventAttribute",
             static (syntax, _) => (AttributeSyntax)syntax.Node);
         var register = context.AnalyzerConfigOptionsProvider.Select(static (options, _) =>
             !options.GlobalOptions.TryGetValue("build_property.TypedXamlAutoRegisterViews", out var value) ||
@@ -60,12 +108,16 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         // Bind the attribute identities before emitting anything. A project using another
         // library's [DependencyProperty] must receive neither a duplicate type nor a wrapper.
         var token = output.CancellationToken;
-        var tree = CSharpSyntaxTree.ParseText(Attributes, (CSharpParseOptions)markers[0].SyntaxTree.Options,
+        var tree = CSharpSyntaxTree.ParseText(Attributes + TemplateAttributes + EventAttributes, (CSharpParseOptions)markers[0].SyntaxTree.Options,
             "TypedXaml.Attributes.g.cs", Encoding.UTF8, token);
         compilation = compilation.AddSyntaxTrees(tree);
         var views = new List<(INamedTypeSymbol Model, INamedTypeSymbol View, Location Location)>();
         var properties = new Dictionary<INamedTypeSymbol, Dictionary<string, string>>(SymbolEqualityComparer.Default);
+        var templates = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        var events = new Dictionary<INamedTypeSymbol, HashSet<string>>(SymbolEqualityComparer.Default);
         var emitAttributes = false;
+        var emitTemplates = false;
+        var emitEvents = false;
         foreach (var group in markers.GroupBy(attribute => attribute.SyntaxTree))
         {
             var semantic = compilation.GetSemanticModel(group.Key);
@@ -89,6 +141,39 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                             semantic.GetDeclaredSymbol(method, token) is { } methodSymbol)
                             AddAttached(output, compilation, properties, method, methodSymbol);
                         break;
+                    case "TemplatedControlAttribute":
+                        emitTemplates = true;
+                        if (declaration is ClassDeclarationSyntax control &&
+                            semantic.GetDeclaredSymbol(control, token) is { } controlType && templates.Add(controlType))
+                            AddTemplate(output, compilation, controlType, location);
+                        break;
+                    case "PartAttribute":
+                    case "PartEventAttribute":
+                        emitTemplates = true;
+                        if (declaration is PropertyDeclarationSyntax part &&
+                            semantic.GetDeclaredSymbol(part, token) is { } partSymbol &&
+                            !partSymbol.ContainingType.GetAttributes().Any(a =>
+                                a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.TemplatedControlAttribute"))
+                            output.ReportDiagnostic(Diagnostic.Create(Template, location,
+                                "Add [TemplatedControl] to the control that owns this template part."));
+                        break;
+                    case "RoutedEventAttribute":
+                        emitEvents = true;
+                        if (declaration is ClassDeclarationSyntax host &&
+                            semantic.GetDeclaredSymbol(host, token) is { } eventOwner)
+                        {
+                            if (!events.TryGetValue(eventOwner, out var names))
+                            {
+                                events.Add(eventOwner, names = new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                                foreach (var inherited in LocalRoutedEvents(compilation, eventOwner.BaseType))
+                                {
+                                    names.Add(inherited);
+                                    names.Add(inherited + "Event");
+                                }
+                            }
+                            AddRoutedEvent(output, compilation, eventOwner, attribute, names);
+                        }
+                        break;
                     case "TypedViewAttribute":
                         if (declaration is ClassDeclarationSyntax view &&
                             semantic.GetDeclaredSymbol(view, token) is { } viewSymbol &&
@@ -107,7 +192,9 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
             }
         }
         if (!emitAttributes) return;
-        output.AddSource("TypedXaml.Attributes.g.cs", SourceText.From(Attributes, Encoding.UTF8));
+        // Avoid introducing e.g. [Part] in existing consumers that import a different PartAttribute.
+        var declarations = Attributes + (emitTemplates ? TemplateAttributes : "") + (emitEvents ? EventAttributes : "");
+        output.AddSource("TypedXaml.Attributes.g.cs", SourceText.From(declarations, Encoding.UTF8));
         foreach (var owner in properties)
         {
             var members = string.Join("\n", owner.Value.OrderBy(item => item.Key, StringComparer.Ordinal).Select(item => item.Value));
@@ -116,12 +203,13 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         if (views.Count != 0) EmitViews(output, compilation, views, autoRegister);
     }
 
-    private static void EmitPartial(SourceProductionContext output, INamedTypeSymbol owner, string feature, string members)
+    private static void EmitPartial(SourceProductionContext output, INamedTypeSymbol owner, string feature, string members,
+        string classAttributes = "")
     {
         var name = owner.ContainingNamespace.IsGlobalNamespace ? "" : owner.ContainingNamespace.ToDisplayString();
         var source = new StringBuilder(Header);
         if (name.Length != 0) source.Append("namespace ").Append(name).Append("\n{\n");
-        source.Append("partial class @").Append(owner.Name).Append("\n{\n").Append(members).Append("\n}\n");
+        source.Append(classAttributes).Append("partial class @").Append(owner.Name).Append("\n{\n").Append(members).Append("\n}\n");
         if (name.Length != 0) source.Append("}\n");
         output.AddSource("TypedXaml." + feature + "." + owner.ToDisplayString() + ".g.cs", SourceText.From(source.ToString(), Encoding.UTF8));
     }

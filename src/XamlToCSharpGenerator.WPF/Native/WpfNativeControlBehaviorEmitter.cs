@@ -150,6 +150,22 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 }
         """;
 
+    // Respect icons, prefixes and suffixes in the active TextBox template. The
+    // existing hint margin already includes the text box border and padding.
+    private const string PlaceholderBounds = """
+                    if (AdornedElement is global::System.Windows.Controls.TextBox box &&
+                        box.Template?.FindName("PART_ContentHost", box) is global::System.Windows.FrameworkElement host &&
+                        host.RenderSize.Width > 0 && box.IsAncestorOf(host))
+                    {
+                        var origin = host.TranslatePoint(new global::System.Windows.Point(), box);
+                        var edge = box.BorderThickness;
+                        bounds = new global::System.Windows.Rect(origin.X - edge.Left, origin.Y - edge.Top,
+                            host.ActualWidth + edge.Left + edge.Right, host.ActualHeight + edge.Top + edge.Bottom);
+                        bounds.Intersect(new global::System.Windows.Rect(size));
+                        if (bounds.IsEmpty) bounds = new global::System.Windows.Rect(size);
+                    }
+        """;
+
     private const string EmptyText = """
                 if (target is global::System.Windows.Controls.ItemsControl emptyList && GetEmptyText(emptyList) is string message && message.Length != 0)
                 {
@@ -325,7 +341,9 @@ internal static partial class WpfNativeControlBehaviorEmitter
 
                 protected override global::System.Windows.Size ArrangeOverride(global::System.Windows.Size size)
                 {
-                    content.Arrange(new global::System.Windows.Rect(size));
+                    var bounds = new global::System.Windows.Rect(size);
+        {{(placeholder ? PlaceholderBounds : "")}}
+                    content.Arrange(bounds);
                     return size;
                 }
             }

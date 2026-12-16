@@ -22,5 +22,14 @@
         <DataGrid x:Name="Editable" CanUserAddRows="False" AutoGenerateColumns="False"
                   tx:Items.Search="{tx:Bind Query}" tx:Items.SearchMembers="Name"
                   ItemsSource="{tx:Bind Rows}" />
+        <DataGrid x:Name="Sorted" Visibility="Collapsed" CanUserAddRows="False" ItemsSource="{tx:Bind LiveRows}"
+                  tx:Items.SortBy="Department, Name desc" tx:Items.LiveSorting="True">
+            <tx:Column Bind="Price" Format="N2" />
+        </DataGrid>
+        <ListView x:Name="Nested" Visibility="Collapsed" ItemsSource="{tx:Bind LiveRows}"
+                  tx:Items.GroupBy="Region, Department" tx:Items.LiveGrouping="True" />
+        <ListBox x:Name="Filtered" Visibility="Collapsed" ItemsSource="{tx:Bind LiveRows}"
+                 tx:Items.Search="{tx:Bind Query}" tx:Items.SearchMembers="Name, Department"
+                 tx:Items.Filter="Active" tx:Items.LiveFiltering="True" />
     </StackPanel>
 </UserControl>

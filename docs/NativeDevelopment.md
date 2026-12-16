@@ -1252,7 +1252,7 @@ The WPF package has no dependency on that host, so the fork keeps its current
 pin. [Upstream previewer change](https://github.com/wieslawsoltes/XamlToCSharpGenerator/pull/44).
 
 Set up [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
-for the personal NuGet account that will own both packages.
+for the personal NuGet account that will own the packages.
 
 | Policy field | Value |
 | --- | --- |
@@ -1266,6 +1266,8 @@ for the personal NuGet account that will own both packages.
 Set the GitHub Actions repository variable `NUGET_USER` to that account's
 NuGet.org profile name. The workflow exchanges its GitHub identity for a
 short-lived publishing key.
+
+The optional [controls package](Controls.md) is excluded by default. To include it in a future release, add the exact package ID `TypedXaml.Wpf.Controls` on its own line in the publisher policy before using `include-controls=true`. With publishing disabled this option only verifies and uploads the archive to the run. Verification consumes the same core package, checks the controls dependency, builds a package-only app and runs the gallery on a private desktop. The publish job checks the downloaded archive hash before signing in.
 
 For a hosted dry run, set `$candidateBranch` to a pushed branch or tag.
 Run the release workflow with publishing disabled and the Visual Studio 2026 check enabled.

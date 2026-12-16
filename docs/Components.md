@@ -1,4 +1,4 @@
-# WPF components in 2.0
+# WPF components
 
 Use the same `TypedXaml.Wpf` package as the views in your project. Import
 `TypedXaml.Wpf` in C#. The generator runs during compilation, including
@@ -54,12 +54,87 @@ and `xmlns:tx="urn:typed-xaml"` on a typed view, write
 <local:SearchBox Placeholder="{tx:Bind SearchHint}" local:Hints.Rank="1" />
 ~~~
 
-Keep the owner a top-level, non-generic partial class. The generated
-registration uses WPF's default metadata. Keep manual registration for
-custom defaults, validation, coercion, change callbacks or read-only
-properties. Keep the component generator enabled during Native preparation
-when XAML depends on generated members. In particular,
+Keep the owner a top-level, non-generic partial class. Attached properties
+use WPF's default metadata. Keep the component generator enabled during
+Native preparation when XAML depends on generated members.
 `TypedXamlSkipGenerators=*` skips this generator during preparation.
+
+## Control authoring in 2.5
+
+Use C# 13 or newer for partial properties. The optional [controls](Controls.md)
+use the same generator. You can build your own control with the core package alone.
+
+### Set defaults and react to changes
+
+These members come from `NavigationView`.
+
+~~~csharp
+[DependencyProperty(TwoWay = true)]
+public partial object? SelectedItem { get; set; }
+
+[DependencyProperty(Default = 180d, Validate = nameof(ValidWidth))]
+public partial double PaneWidth { get; set; }
+
+private static bool ValidWidth(double width) => width >= 0 && double.IsFinite(width);
+~~~
+
+| Intent | Declaration |
+| --- | --- |
+| Set a shared WPF default | Use `Default` for a constant or `DefaultMember = nameof(DefaultIncrement)` for a static field, readable property or parameterless method. WPF shares this value across instances. |
+| Update the source by default | Set `TwoWay = true`. An explicit binding mode still wins. |
+| Recalculate layout | Set `AffectsMeasure = true`. |
+| Observe a change | Implement `partial void OnPaneWidthChanged(double value)` or set `Changed = nameof(Resize)` for an instance method taking the new value or both old and new values. |
+| Reject invalid values | Point `Validate` at a static method returning `bool` for the property type. The default must also pass. |
+| Constrain values per control | Point `Coerce` at an instance method taking and returning the property type. Call WPF's `CoerceValue` when another property changes the limits. |
+| Expose read-only state | Declare `[DependencyProperty] public partial bool IsBusy { get; private set; }`. The setter uses a private WPF key. Omit `TwoWay`. |
+
+`Changed` and `Coerce` also accept the standard static WPF callback signatures.
+Keep manual registration for shared properties using `AddOwner` or custom metadata
+outside these options.
+
+### Wire a template and raise a routed event
+
+This minimal control closes through a template button or a bound property.
+Supply an implicit style and control template in your theme dictionary.
+
+~~~csharp
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using TypedXaml.Wpf;
+
+[TemplatedControl]
+[RoutedEvent("Dismissed")]
+public partial class Notice : Control
+{
+    [DependencyProperty(Default = true, TwoWay = true)]
+    public partial bool IsOpen { get; set; }
+
+    [Part, PartEvent(nameof(ButtonBase.Click), nameof(Close))]
+    private partial ButtonBase? Dismiss { get; }
+
+    private void Close(object sender, System.Windows.RoutedEventArgs args) =>
+        SetCurrentValue(IsOpenProperty, false);
+
+    partial void OnIsOpenChanged(bool value)
+    {
+        if (!value) RaiseDismissed();
+    }
+}
+~~~
+
+- `[TemplatedControl]` sets the default style key. Move additional static setup to
+  `static partial void OnStyleInitialized()`.
+- `[Part]` looks up `PART_Dismiss` for the property above. Override the name with
+  `[Part("PART_Close")]`. A missing or incompatible element leaves the getter null.
+- Repeat `[PartEvent]` for each subscription. The generator detaches old handlers
+  on template replacement or reapplication. Use `partial void OnPartsDetaching()`
+  for extra cleanup while old parts are available and `partial void OnPartsApplied()`
+  after wiring the new parts.
+- `[RoutedEvent("Dismissed")]` generates a public `DismissedEvent` field, a
+  `Dismissed` event of type `RoutedEventHandler` and a private `RaiseDismissed()`.
+  It bubbles by default. Set `Strategy = System.Windows.RoutingStrategy.Tunnel`
+  or `Direct` for another route. A parent can subscribe using
+  `AddHandler(Notice.DismissedEvent, new RoutedEventHandler(OnDismissed))`.
 
 ## Register a view by model type
 
@@ -107,8 +182,10 @@ template lookup. Set the content to a `CustomerViewModel` instance.
 
 | Code | How to fix it |
 | --- | --- |
-| TX2500 | Declare a public partial instance property with a getter and setter on a partial `DependencyObject` subclass. |
+| TX2500 | Use a public partial property on a partial `DependencyObject` subclass. Check the setter, default and callback signatures. |
 | TX2501 | Use a public static partial `GetName(DependencyObject target)` method with a value return type. |
 | TX2502 | Choose a closed model type other than `object` and an embeddable view such as a `UserControl` with a public parameterless constructor. |
 | TX2503 | Map each model to one view per assembly. Use explicit data templates for other presentations. |
 | TX2504 | Remove the duplicate registration field or setter, or keep the manual implementation and remove the attribute. |
+| TX2505 | Use a partial WPF control with nullable private part getters. Check part names, event signatures and conflicts with generated template methods. |
+| TX2506 | Choose a unique routed event name and a valid routing strategy. Leave the event, field and raise method to the generator. |

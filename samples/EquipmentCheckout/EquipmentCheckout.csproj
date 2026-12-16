@@ -108,6 +108,16 @@
     <CheckoutCollections>true</CheckoutCollections>
     <DefineConstants>$(DefineConstants);CHECKOUT_COLLECTIONS_24</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutIncludeControls)' == 'true'">
+    <DefineConstants>$(DefineConstants);CHECKOUT_CONTROLS_25</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutIncludeControls)' == 'true'">
+    <PackageReference Include="TypedXaml.Wpf.Controls" Version="$(CheckoutPackageVersion)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(CheckoutIncludeControls)' != 'true'">
+    <Page Remove="Views\LoanWorkspace.xaml" />
+    <Compile Remove="Views\LoanWorkspace.xaml.cs;Verification\LoanWorkspaceSmoke.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(CheckoutCollections)' != 'true'">
     <Page Remove="Views\LoanBrowser.xaml" />
     <Compile Remove="Views\LoanBrowser.xaml.cs;Verification\LoanBrowserSmoke.cs" />

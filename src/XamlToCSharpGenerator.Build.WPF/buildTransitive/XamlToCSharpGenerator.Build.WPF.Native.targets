@@ -37,8 +37,10 @@
 
   <!-- A WPF build can still mutate these files when Typed XAML is disabled.
        The temporary WPF project is part of its parent's operation and reuses that lease. -->
+  <!-- Pack walks PrepareForBuild repeatedly to collect metadata with different global properties.
+       Reserve the directory on actual build and mutation paths only. -->
   <Target Name="_TypedXamlAcquireIntermediateLease"
-          BeforeTargets="PrepareForBuild;BeforeClean;CoreClean;GenerateMSBuildEditorConfigFileShouldRun;MarkupCompilePass1;CoreCompile;IncrementalClean"
+          BeforeTargets="BeforeBuild;BuildOnlySettings;BeforeClean;CoreClean;GenerateMSBuildEditorConfigFileShouldRun;MarkupCompilePass1;CoreCompile;IncrementalClean"
           Condition="('$(UseWPF)' == 'true' or '$(_PresentationBuildTasksAssembly)' != '') and '$(IsCrossTargetingBuild)' != 'true' and '$(DesignTimeBuild)' != 'true' and '$(_TargetAssemblyProjectName)' == '' and
                      (Exists('$(_WxsgPackagedTaskAssembly)') or Exists('$(_WxsgSourceTaskAssembly)'))">
     <XamlToCSharpGenerator.Build.Tasks.WxsgAcquireIntermediateLease
@@ -131,7 +133,7 @@
     </ItemGroup>
   </Target>
   <Target Name="_WxsgRetireDisabledNativePublication"
-          DependsOnTargets="_TypedXamlAcquireIntermediateLease" BeforeTargets="PrepareForBuild"
+          DependsOnTargets="_TypedXamlAcquireIntermediateLease" BeforeTargets="BeforeBuild;BuildOnlySettings;GenerateMSBuildEditorConfigFileShouldRun;MarkupCompilePass1;CoreCompile"
           Condition="'$(TypedXamlEnabled)' != 'true' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true' and '$(_TargetAssemblyProjectName)' == ''">
     <XamlToCSharpGenerator.Build.Tasks.WxsgRetireNativePublication
         ProjectDirectory="$(MSBuildProjectDirectory)" ProjectName="$(MSBuildProjectName)"
@@ -243,12 +245,13 @@
       <_TypedXamlSupportsForms>true</_TypedXamlSupportsForms>
       <_TypedXamlSupportsAdvancedForms>true</_TypedXamlSupportsAdvancedForms>
       <_TypedXamlSupportsCollectionViews>true</_TypedXamlSupportsCollectionViews>
+      <_TypedXamlSupportsCollections25>true</_TypedXamlSupportsCollections25>
       <_TypedXamlSupportsSelectionShorthand>true</_TypedXamlSupportsSelectionShorthand>
       <TypedXamlDesignTimeTargetFramework>$(TargetFramework)</TypedXamlDesignTimeTargetFramework>
       <TypedXamlDesignTimeTargetFrameworks>$([System.String]::Copy('$(TargetFrameworks)').Replace(';', ','))</TypedXamlDesignTimeTargetFrameworks>
     </PropertyGroup>
     <ItemGroup>
-      <CompilerVisibleProperty Include="TypedXamlDesignTimeTargetFramework;TypedXamlDesignTimeTargetFrameworks;_TypedXamlSupportsSelectionShorthand;_TypedXamlSupportsForms;_TypedXamlSupportsAdvancedForms;_TypedXamlSupportsCollectionViews" />
+      <CompilerVisibleProperty Include="TypedXamlDesignTimeTargetFramework;TypedXamlDesignTimeTargetFrameworks;_TypedXamlSupportsSelectionShorthand;_TypedXamlSupportsForms;_TypedXamlSupportsAdvancedForms;_TypedXamlSupportsCollectionViews;_TypedXamlSupportsCollections25" />
       <_WxsgNativeDesignTimeOriginal Include="@(_WxsgNativeDesignTimePage);@(_WxsgNativeDesignTimeApplication);@(_WxsgNativeDesignTimeResourceDictionary)" />
       <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlAutomaticSelection" Condition="'@(_WxsgNativeDesignTimeOriginal)' != ''" />
       <CompilerVisibleItemMetadata Include="_TypedXamlResourceContext" MetadataName="TargetPath" Condition="'@(_TypedXamlResourceContext)' != ''" />

@@ -65,14 +65,17 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 TagAt(text, caret) != "Column") return null;
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
             if (scope is not { } s) return null;
-            if (!attributeName && !XamlFormProperties.Supports(project, "Items.Search") &&
+            if (!attributeName && !XamlFormProperties.Supports(project, "Items.LiveSorting") &&
                 caret > 0 && caret <= text.Length)
             {
                 var start = text.LastIndexOf('<', caret - 1, Math.Min(4096, caret));
                 if (start >= 0)
                 {
                     var tag = text.Substring(start + 1, caret - start - 1);
-                    if (CollectionProperty(tag) is not null ||
+                    if (DetailTarget(tag)) return null;
+                    var property = CollectionProperty(tag);
+                    if (property is "SortBy" or "GroupBy" && tag.IndexOf(',', tag.LastIndexOf('=') + 1) >= 0 ||
+                        property is not null && !XamlFormProperties.Supports(project, "Items.Search") ||
                         !XamlFormProperties.Supports(project, "Form.ValidationSummary") && FormTarget(tag)) return null;
                 }
             }
@@ -89,7 +92,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 var start = caret > 0 ? text.LastIndexOf('<', caret - 1) : -1;
                 var control = start >= 0 ? TagName(text, start + 1, caret) : null;
                 available = available.RemoveAll(name => !XamlFormProperties.Supports(project,
-                    control == "Column" && name == "AutoHeader" ? "Column.AutoHeader" :
+                    control == "Column" && name is "AutoHeader" or "Format" ? "Column." + name :
+                        WpfImplicitPropertyAliases.OptionalControlProperty(name, control) ??
                         WpfImplicitPropertyAliases.GetCanonicalName(name, control)));
                 current = current with { Members = available };
                 if (current.Members.IsEmpty) return null;
@@ -180,6 +184,20 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         return name is "SearchMembers" or "SortBy" or "GroupBy" or "Filter" or "Search" or "Loading" ? name : null;
     }
 
+    private static bool DetailTarget(string tag)
+    {
+        var equals = tag.LastIndexOf('=');
+        if (equals < 0) return false;
+        var name = tag.Substring(0, equals).TrimEnd();
+        return TagName(tag, 0, tag.Length) switch
+        {
+            "ContentControl" => name.EndsWith(":ContentControl.DetailOf", StringComparison.Ordinal) ||
+                name.EndsWith("DetailOf", StringComparison.Ordinal) && name.Length > 8 && char.IsWhiteSpace(name[name.Length - 9]),
+            "When" => name.EndsWith("Condition", StringComparison.Ordinal) && name.Length > 9 && char.IsWhiteSpace(name[name.Length - 10]),
+            _ => false
+        };
+    }
+
     private static bool FormTarget(string tag)
     {
         var equals = tag.LastIndexOf('=');
@@ -226,7 +244,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             if (name.EndsWith("TargetName", StringComparison.Ordinal) &&
                 name.Length > 10 && char.IsWhiteSpace(name[name.Length - 11]) && TagName(name, 0, name.Length) == "Set")
                 return !typedCharacter || start == tag.Length - 1;
-            if (FormTarget(attribute) || name.EndsWith(":Label.For", StringComparison.Ordinal) ||
+            if (DetailTarget(attribute) || FormTarget(attribute) || name.EndsWith(":Label.For", StringComparison.Ordinal) ||
                 name.EndsWith("For", StringComparison.Ordinal) && name.Length > 3 && char.IsWhiteSpace(name[name.Length - 4]))
                 return !typedCharacter || start == tag.Length - 1;
             if (name.EndsWith("Bind", StringComparison.Ordinal) && name.Length > 4 &&

@@ -20,22 +20,32 @@ public sealed partial class WpfComponentGenerator
             syntax.AccessorList is not { } list || list.Accessors.Any(accessor => accessor.Body != null || accessor.ExpressionBody != null) ||
             symbol.IsStatic || symbol.IsVirtual || symbol.IsOverride || symbol.IsAbstract || symbol.IsRequired || symbol.ReturnsByRef ||
             symbol.DeclaredAccessibility != Accessibility.Public || symbol.GetMethod?.DeclaredAccessibility != Accessibility.Public ||
-            symbol.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } || !ValidType(symbol.Type))
+            symbol.SetMethod is not { DeclaredAccessibility: Accessibility.Public or Accessibility.Private, IsInitOnly: false } || !ValidType(symbol.Type))
         {
             output.ReportDiagnostic(Diagnostic.Create(Dependency, syntax.Identifier.GetLocation(),
-                "Declare a public partial instance property with get; set; on a top-level, non-generic partial DependencyObject class."));
+                "Declare a public partial instance property with get; set; or get; private set; on a top-level, non-generic partial DependencyObject class."));
+            return;
+        }
+
+        var readOnly = symbol.SetMethod.DeclaredAccessibility == Accessibility.Private;
+        if (MetadataError(compilation, symbol, readOnly, out var metadata, out var hook) is { } error)
+        {
+            output.ReportDiagnostic(Diagnostic.Create(Dependency, syntax.Identifier.GetLocation(), error));
             return;
         }
 
         var name = symbol.Name;
+        var setter = readOnly ? "private set" : "set";
+        var key = readOnly ? name + "PropertyKey" : name + "Property";
         var members = $$"""
                 public partial {{symbol.Type.ToDisplayString(Signature)}} @{{name}}
                 {
                     get => ({{symbol.Type.ToDisplayString(Signature)}})GetValue({{name}}Property);
-                    set => SetValue({{name}}Property, value);
+                    {{setter}} => SetValue({{key}}, value);
                 }
             """;
-        AddMembers(output, properties, owner, name, symbol.Type, syntax.Identifier.GetLocation(), members, attached: false);
+        AddMembers(output, properties, owner, name, symbol.Type, syntax.Identifier.GetLocation(), members + hook,
+            attached: false, readOnly: readOnly, metadata: metadata);
     }
 
     private static void AddAttached(SourceProductionContext output, Compilation compilation,
@@ -77,10 +87,12 @@ public sealed partial class WpfComponentGenerator
         type.TypeKind is not (TypeKind.Pointer or TypeKind.FunctionPointer or TypeKind.Dynamic or TypeKind.Error) && !type.IsRefLikeType;
 
     private static void AddMembers(SourceProductionContext output, Dictionary<INamedTypeSymbol, Dictionary<string, string>> properties,
-        INamedTypeSymbol owner, string name, ITypeSymbol type, Location location, string accessors, bool attached)
+        INamedTypeSymbol owner, string name, ITypeSymbol type, Location location, string accessors, bool attached,
+        bool readOnly = false, string metadata = "")
     {
         if (!properties.TryGetValue(owner, out var members)) properties.Add(owner, members = new Dictionary<string, string>());
         if (members.ContainsKey(name) || owner.GetMembers(name + "Property").Length != 0 ||
+            readOnly && owner.GetMembers(name + "PropertyKey").Length != 0 ||
             attached && owner.GetMembers("Set" + name).Length != 0)
         {
             output.ReportDiagnostic(Diagnostic.Create(Collision, location,
@@ -88,10 +100,18 @@ public sealed partial class WpfComponentGenerator
             return;
         }
 
-        var register = attached ? "RegisterAttached" : "Register";
-        members.Add(name, $$"""
+        var register = attached ? "RegisterAttached" : readOnly ? "RegisterReadOnly" : "Register";
+        var registration = $"global::System.Windows.DependencyProperty.{register}(\"{name}\", typeof({TypeName(type)}), typeof({TypeName(owner)}){metadata})";
+        var fields = readOnly ? $$"""
+                private static readonly global::System.Windows.DependencyPropertyKey {{name}}PropertyKey =
+                    {{registration}};
+                public static readonly global::System.Windows.DependencyProperty {{name}}Property = {{name}}PropertyKey.DependencyProperty;
+            """ : $$"""
                 public static readonly global::System.Windows.DependencyProperty {{name}}Property =
-                    global::System.Windows.DependencyProperty.{{register}}("{{name}}", typeof({{TypeName(type)}}), typeof({{TypeName(owner)}}));
+                    {{registration}};
+            """;
+        members.Add(name, $$"""
+            {{fields}}
 
             {{accessors}}
             """);

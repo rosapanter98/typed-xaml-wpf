@@ -1,0 +1,201 @@
+using System.ComponentModel;
+using System.ComponentModel.DataAnnotations;
+using System.Globalization;
+using System.Reflection;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Data;
+using ValidationResult = System.Windows.Controls.ValidationResult;
+
+namespace TypedXaml.Wpf.Controls;
+
+[TemplatedControl]
+public sealed partial class Field : Control
+{
+    [DependencyProperty(Default = "")]
+    public partial string Bind { get; set; }
+
+    [DependencyProperty(Changed = nameof(Refresh))] public partial string? Label { get; set; }
+    [DependencyProperty(Changed = nameof(Refresh))] public partial decimal? Min { get; set; }
+    [DependencyProperty(Changed = nameof(Refresh))] public partial decimal? Max { get; set; }
+    [DependencyProperty(Changed = nameof(Refresh))] public partial string? Unit { get; set; }
+
+    [DependencyProperty(Changed = nameof(Refresh), Validate = nameof(ValidPrecision))]
+    public partial int? Precision { get; set; }
+    private static bool ValidPrecision(int? value) => NumberBox.ValidPrecision(value);
+
+    [DependencyProperty]
+    public partial DataTemplate? EditorTemplate { get; set; }
+
+    [DependencyProperty] public partial FrameworkElement? Editor { get; private set; }
+    [DependencyProperty] public partial string? Caption { get; private set; }
+    [DependencyProperty] public partial string? HelpText { get; private set; }
+    [DependencyProperty] public partial string? ErrorMessage { get; private set; }
+
+    private static readonly DependencyProperty OwnerProperty = DependencyProperty.Register(
+        "Owner", typeof(object), typeof(Field), new PropertyMetadata(null, Rebuild));
+
+    private PropertyInfo? source;
+
+    private Annotations? annotations;
+
+    partial void OnEditorTemplateChanged(DataTemplate? value) => Build();
+
+    partial void OnBindChanged(string value)
+    {
+        var path = value ?? "";
+        var dot = path.LastIndexOf('.');
+        var oldOwner = GetValue(OwnerProperty);
+        SetBinding(OwnerProperty, new Binding(dot < 0 ? "." : path[..dot]) { Mode = BindingMode.OneWay });
+        if (ReferenceEquals(oldOwner, GetValue(OwnerProperty))) Build();
+    }
+
+    private static void Rebuild(DependencyObject sender, DependencyPropertyChangedEventArgs args) => ((Field)sender).Build();
+
+    private static void Refresh(DependencyObject sender, DependencyPropertyChangedEventArgs args) => ((Field)sender).UpdatePresentation();
+
+    internal static string DisplayName(PropertyInfo property) =>
+        property.GetCustomAttribute<DisplayAttribute>()?.GetName() ??
+        property.GetCustomAttribute<DisplayNameAttribute>()?.DisplayName ??
+        Regex.Replace(property.Name, "(?<=[a-z0-9])(?=[A-Z])", " ");
+
+    // Only changing the bound model, path or custom template should replace
+    // an editor. A caption or bounds change can occur in the middle of an edit.
+    private void UpdatePresentation()
+    {
+        if (Editor is not { } editor || source is not { } property) return;
+        string caption = Label ?? DisplayName(property);
+        if (annotations != null) annotations.Caption = caption;
+        bool required = property.IsDefined(typeof(RequiredAttribute));
+        Caption = required ? caption + " *" : caption;
+        AutomationProperties.SetName(editor, caption);
+        AutomationProperties.SetIsRequiredForForm(editor, required);
+        if (editor is NumberBox number)
+        {
+            var range = property.GetCustomAttribute<RangeAttribute>();
+            number.Minimum = Min ?? Limit(range?.Minimum);
+            number.Maximum = Max ?? Limit(range?.Maximum);
+            number.Unit = Unit;
+            number.Precision = Precision;
+        }
+    }
+
+    private void Build()
+    {
+        if (Editor is { } previous) Validation.RemoveErrorHandler(previous, OnError);
+        source = null;
+        annotations = null;
+        ClearValue(EditorPropertyKey);
+        ClearValue(CaptionPropertyKey);
+        ClearValue(HelpTextPropertyKey);
+        ClearValue(ErrorMessagePropertyKey);
+        if (GetValue(OwnerProperty) is not { } owner || string.IsNullOrWhiteSpace(Bind)) return;
+        string name = Bind[(Bind.LastIndexOf('.') + 1)..];
+        var property = owner.GetType().GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+        if (property == null || property.GetMethod?.IsPublic != true || property.GetIndexParameters().Length != 0 ||
+            EditorTemplate == null && !Supports(property))
+        {
+            ErrorMessage = $"Cannot edit {Bind}.";
+            return;
+        }
+
+        source = property;
+        var (editor, target) = EditorTemplate is { } template
+            ? ((FrameworkElement)new ContentControl { Content = owner, ContentTemplate = template, Focusable = false }, (DependencyProperty?)null)
+            : CreateEditor(property);
+        if (target != null && property.IsDefined(typeof(ValidationAttribute), inherit: true))
+            annotations = new Annotations(owner, property);
+        Editor = editor;
+        UpdatePresentation();
+        HelpText = property.GetCustomAttribute<DisplayAttribute>()?.GetDescription();
+        // Writing through a boxed struct would silently leave the original model unchanged.
+        bool editable = !owner.GetType().IsValueType && property.SetMethod?.IsPublic == true &&
+            property.GetCustomAttribute<ReadOnlyAttribute>()?.IsReadOnly != true &&
+            property.GetCustomAttribute<EditableAttribute>()?.AllowEdit != false;
+        if (!editable) editor.IsEnabled = false;
+        if (target == null) return;
+
+        var binding = new Binding(name)
+        {
+            Source = owner,
+            Mode = editable ? BindingMode.TwoWay : BindingMode.OneWay,
+            UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged,
+            ValidatesOnDataErrors = true, ValidatesOnNotifyDataErrors = true,
+            ValidatesOnExceptions = true, NotifyOnValidationError = true
+        };
+        if (annotations != null) binding.ValidationRules.Add(annotations);
+        Validation.AddErrorHandler(editor, OnError);
+        editor.SetBinding(target, binding);
+    }
+
+    private void OnError(object? sender, ValidationErrorEventArgs args)
+    {
+        if (Editor is { } editor)
+            ErrorMessage = Validation.GetErrors(editor).FirstOrDefault()?.ErrorContent?.ToString();
+    }
+
+    private static Type Underlying(PropertyInfo property) =>
+        Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+
+    internal static bool Supports(PropertyInfo property)
+    {
+        if (property.GetMethod?.IsPublic != true || property.GetIndexParameters().Length != 0) return false;
+        var type = Underlying(property);
+        return type.IsEnum || type == typeof(bool) || type == typeof(DateTime) || type == typeof(TimeSpan) || type == typeof(string)
+            || (Type.GetTypeCode(type) >= TypeCode.SByte && Type.GetTypeCode(type) <= TypeCode.Decimal);
+    }
+
+    private (FrameworkElement, DependencyProperty) CreateEditor(PropertyInfo property)
+    {
+        var type = Underlying(property);
+        var nullable = type != property.PropertyType;
+        if (type == typeof(bool))
+            return (new CheckBox { IsThreeState = nullable, MinHeight = 26, VerticalContentAlignment = VerticalAlignment.Center },
+                ToggleButton.IsCheckedProperty);
+        if (type.IsEnum)
+        {
+            var values = Enum.GetValues(type).Cast<object?>().ToList();
+            if (nullable) values.Insert(0, null);
+            var list = new ComboBox { ItemsSource = values };
+            list.SetResourceReference(StyleProperty, Theme.Key("ComboBox"));
+            return (list, Selector.SelectedItemProperty);
+        }
+        if (type == typeof(TimeSpan)) return (new TimeSpanBox(), TimeSpanBox.ValueProperty);
+        if (type == typeof(DateTime) && property.GetCustomAttribute<DataTypeAttribute>()?.DataType == DataType.DateTime)
+            return (new DateTimePicker(), DateTimePicker.ValueProperty);
+        if (type == typeof(DateTime))
+            return (new DatePicker { MinHeight = 30 }, DatePicker.SelectedDateProperty);
+        if (type == typeof(string))
+        {
+            int length = property.GetCustomAttribute<MaxLengthAttribute>()?.Length ??
+                property.GetCustomAttribute<StringLengthAttribute>()?.MaximumLength ?? 0;
+            var text = new TextBox { MaxLength = Math.Max(0, length) };
+            text.SetResourceReference(StyleProperty, Theme.Key("TextBox"));
+            return (text, TextBox.TextProperty);
+        }
+        return (new NumberBox { IsInteger = Type.GetTypeCode(type) <= TypeCode.UInt64 }, NumberBox.ValueProperty);
+    }
+
+    private static decimal? Limit(object? value) =>
+        decimal.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), NumberStyles.Float,
+            CultureInfo.InvariantCulture, out var limit) ? limit : null;
+
+    private sealed class Annotations(object owner, PropertyInfo property)
+        : ValidationRule(ValidationStep.ConvertedProposedValue, true)
+    {
+        public string Caption { get; set; } = "";
+
+        public override ValidationResult Validate(object value, CultureInfo cultureInfo)
+        {
+            if (value == null && property.PropertyType.IsValueType && Nullable.GetUnderlyingType(property.PropertyType) == null)
+                return new ValidationResult(false, $"{Caption} is required.");
+            var context = new ValidationContext(owner) { MemberName = property.Name, DisplayName = Caption };
+            var errors = new List<System.ComponentModel.DataAnnotations.ValidationResult>();
+            return Validator.TryValidateProperty(value, context, errors)
+                ? ValidationResult.ValidResult : new ValidationResult(false, errors[0].ErrorMessage);
+        }
+    }
+}

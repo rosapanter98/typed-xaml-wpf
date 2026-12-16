@@ -57,13 +57,16 @@ internal sealed partial class WpfNativeMarkupRewriter
             Fail("requires AutoGenerateColumns to be omitted or False.");
             return;
         }
+        string? formatProbe = null;
         if (context.NativePathQuery is { ProbeMember: { } marker, Members: { } members } query &&
             column.PropertyAssignments.Any(p => p.PropertyName == marker && p.XmlNamespace.Length == 0))
         {
             if ("AutoHeader".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) &&
                 !column.PropertyAssignments.Any(p => p.PropertyName is "Header" or "AutoHeader"))
                 members.Add("AutoHeader");
-            return;
+            if (!"Format".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) ||
+                column.PropertyAssignments.Any(p => p.PropertyName == "Format")) return;
+            formatProbe = marker;
         }
         var bind = column.PropertyAssignments.FirstOrDefault(p => p.PropertyName == "Bind" && p.XmlNamespace.Length == 0);
         if (bind is null || bind.Condition is not null ||
@@ -71,9 +74,10 @@ internal sealed partial class WpfNativeMarkupRewriter
             matches[0].Parent is not { } element || PreservesXmlSpace(element) ||
             element.Elements().Any() || !string.IsNullOrWhiteSpace(element.Value) ||
             element.Attributes().Any(a => !a.IsNamespaceDeclaration &&
-                (a.Name.NamespaceName.Length != 0 || a.Name.LocalName is not ("Bind" or "Header" or "AutoHeader" or "Width" or "MinWidth" or "MaxWidth" or "IsReadOnly"))))
+                (a.Name.NamespaceName.Length != 0 || a.Name.LocalName != formatProbe &&
+                 a.Name.LocalName is not ("Bind" or "Header" or "AutoHeader" or "Format" or "Width" or "MinWidth" or "MaxWidth" or "IsReadOnly"))))
         {
-            Fail("needs Bind and only accepts Header, AutoHeader, Width, MinWidth, MaxWidth and IsReadOnly as optional attributes. Use a native WPF column for custom editors or templates.");
+            Fail("needs Bind and only accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth and IsReadOnly as optional attributes. Use a native WPF column for custom editors or templates.");
             return;
         }
         if (element.Attribute("AutoHeader") is { } autoHeader &&
@@ -90,6 +94,12 @@ internal sealed partial class WpfNativeMarkupRewriter
                 context.Document.FilePath, readOnly.Line, readOnly.Column, true);
             context.Diagnostics.Add(diagnostic);
             context.RecordAttributeValueSpan?.Invoke(diagnostic, readOnly, new TextSpan(0, readOnly.Value.Length));
+            return;
+        }
+        var format = element.Attribute("Format")?.Value;
+        if (format is not null && (!isReadOnly || string.IsNullOrWhiteSpace(format) || format.IndexOfAny(['{', '}']) >= 0))
+        {
+            Fail("Format requires a read-only text column and a literal .NET format such as N2 or yyyy-MM-dd without braces.");
             return;
         }
         var path = bind.Value.Trim();
@@ -111,14 +121,25 @@ internal sealed partial class WpfNativeMarkupRewriter
         try
         {
             if (!WpfCompiledBinding.TryBindColumn(bind, path, span, context.WithDataType(rowType),
-                    editable: !isReadOnly, out var type, out var expression))
+                    editable: !isReadOnly, out var type, out var expression, format))
                 return;
             var nullable = type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } t &&
                 t.TypeArguments[0].SpecialType == SpecialType.System_Boolean;
+            var check = nullable || type.SpecialType == SpecialType.System_Boolean;
+            if (formatProbe is not null)
+            {
+                if (!check && isReadOnly) context.NativePathQuery!.Members!.Add("Format");
+                return;
+            }
+            if (check && format is not null)
+            {
+                Fail("Format cannot be used with a Boolean checkbox column.");
+                return;
+            }
             var target = new XAttribute("Binding", "{Binding " + path + ", Mode=" + (isReadOnly ? "OneWay" : "TwoWay") + "}");
             RegisterColumn(bind, expression, target, bindings, editable: !isReadOnly);
             (compactColumns ??= new()).Add((element, matches[0], target,
-                nullable || type.SpecialType == SpecialType.System_Boolean, nullable, container is null, auto is null));
+                check, nullable, container is null, auto is null));
         }
         catch (WpfPendingBindingValidationException pending) when (
             ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
@@ -167,7 +188,16 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
             column.Add(new XAttribute("SortMemberPath", path));
             if (column.Attribute("IsReadOnly") is null) column.SetAttributeValue("IsReadOnly", "True");
-            column.Add(target);
+            var format = column.Attribute("Format");
+            format?.Remove();
+            if (IsDesignerPreview && format is not null)
+            {
+                // Keep custom literals (including commas and quotes) out of markup extension syntax.
+                column.Add(new XElement(wpf + "DataGridTextColumn.Binding",
+                    new XElement(wpf + "Binding", new XAttribute("Path", path), new XAttribute("Mode", "OneWay"),
+                        new XAttribute("StringFormat", "{}{0:" + format.Value + "}"))));
+            }
+            else column.Add(target);
             if (nullable) column.SetAttributeValue("IsThreeState", "True");
             if (!direct) continue;
             if (!groups.TryGetValue(grid, out var group))

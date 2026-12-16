@@ -10,6 +10,8 @@ The report includes build diagnostics even when no safe edit is available.
 
 For `TX0700` through `TX0705`, see the [migration diagnostics](Migration.md#migration-diagnostics).
 
+For [optional controls](Controls.md), `TX0215` reports invalid `Field.Bind` paths and missing, repeated or misspelled `Editor.For` names. The compiler uses the selected model type when `PropertyGrid.SelectedObject` comes from a typed property binding. Use a single property name in `Editor.For` and a dotted property path in `Field.Bind`.
+
 ## Shared compiler diagnostics
 
 Typed XAML reports diagnostics from its shared compiler under the `TX` prefix.
@@ -134,10 +136,16 @@ use a literal `True` or `False` on the matching control in a class-backed view.
 For [collection queries](SimpleXaml.md#search-and-group-a-collection), bind
 `ItemsSource` directly with `tx:Bind`. Pair `Search` with `SearchMembers`.
 Use direct, readable string properties for search and a Boolean property
-for `Filter`. Supply one property for each sort or group key. Use
+for `Filter`. In 2.5, separate [sort or group keys](Collections25.md)
+with commas. Each list must have unique keys. Only sort keys accept `asc` or `desc`.
+Pair live sorting, grouping or filtering with the corresponding query. Use
 `LoadingText` with `Loading`, and choose either `Header` or `AutoHeader`.
 For [deferred images](SimpleXaml.md#defer-thumbnail-bindings), use phase
 `1` and a simple stock WPF source binding such as `{Binding Thumbnail}`.
+
+For [master-detail views](Details25.md), name a stock selector with a typed
+items source and give the detail a single visual child. For inline `When`,
+use a notifying model and a readable Boolean property.
 
 For [automatic forms](SimpleXaml.md#build-a-responsive-form), remove explicit
 row definitions, positions, spans and splitters when using automatic placement.
@@ -340,10 +348,10 @@ gesture. The check skips templates, resources, popups and context menus.
 It cannot detect conflicts across separate views in a window.
 See [form shortcuts](SimpleXaml.md#build-a-responsive-form).
 
-### TX2500 through TX2504
+### TX2500 through TX2506
 
-See [component diagnostics](Components.md#diagnostics) for unsupported property
-declarations and conflicts in the view registry.
+See [component diagnostics](Components.md#diagnostics) for property metadata, template parts,
+routed events and conflicts in the view registry.
 
 ## Build configuration and Native preparation
 

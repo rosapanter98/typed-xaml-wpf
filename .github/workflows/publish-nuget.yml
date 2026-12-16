@@ -7,6 +7,10 @@ on:
         description: Publish the library and CLI for the selected release tag and attach the verified release assets
         type: boolean
         default: false
+      include-controls:
+        description: Verify the optional controls package and include it when publishing (requires NuGet policy for TypedXaml.Wpf.Controls)
+        type: boolean
+        default: false
       retry-tag-commit:
         description: Full tagged commit to rebuild from main after a release harness fix
         type: string
@@ -48,6 +52,8 @@ jobs:
       tool-archive: ${{ steps.migration.outputs.tool-archive }}
       tool-sha256: ${{ steps.migration.outputs.tool-sha256 }}
       tooling-artifact-id: ${{ steps.tooling-artifact.outputs.artifact-id }}
+      controls-artifact-id: ${{ steps.controls-artifact.outputs.artifact-id }}
+      controls-sha256: ${{ steps.controls.outputs.sha256 }}
     steps:
       - name: Preserve Git source line endings
         shell: pwsh
@@ -199,6 +205,35 @@ jobs:
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-upgrade-$env:GITHUB_RUN_ATTEMPT"
           & ./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -OutputRoot $output
+
+      - name: Test the optional WPF controls against the verified core
+        if: inputs.include-controls
+        id: controls
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ steps.verify.outputs.package-version }}
+          CORE_HASH: ${{ steps.verify.outputs.sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-controls-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-Controls.ps1 -VerificationRoot $verified -OutputRoot $output
+          $controls = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($controls.Passed -ne $true -or $controls.PackageVersion -cne $env:PACKAGE_VERSION -or
+              $controls.CoreSHA256 -ne $env:CORE_HASH -or
+              (Get-FileHash -LiteralPath $controls.PackagePath).Hash -cne $controls.PackageSHA256) {
+              throw 'The controls did not pass against the release candidate.'
+          }
+          "archive=$($controls.PackagePath)" >> $env:GITHUB_OUTPUT
+          "sha256=$($controls.PackageSHA256)" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.include-controls
+        id: controls-artifact
+        with:
+          name: typed-xaml-wpf-controls-${{ github.run_attempt }}
+          path: ${{ steps.controls.outputs.archive }}
+          if-no-files-found: error
 
       - name: Test Equipment Checkout with the verified package
         shell: pwsh
@@ -708,22 +743,37 @@ jobs:
           artifact-ids: ${{ needs.verify.outputs.tooling-artifact-id }}
           path: tooling
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.include-controls
+        with:
+          artifact-ids: ${{ needs.verify.outputs.controls-artifact-id }}
+          path: controls
+
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.4xx'
 
-      - name: Check the CLI package before signing in
+      - name: Check the CLI and any requested controls package before signing in
         shell: pwsh
         env:
           PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
           TOOL_FILE: ${{ needs.verify.outputs.tool-archive }}
           TOOL_HASH: ${{ needs.verify.outputs.tool-sha256 }}
+          INCLUDE_CONTROLS: ${{ inputs.include-controls }}
+          CONTROLS_HASH: ${{ needs.verify.outputs.controls-sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           & ./eng/Assert-TypedXamlReleaseTag.ps1 -Version $env:PACKAGE_VERSION
           if ($env:TOOL_FILE -cne "TypedXaml.Wpf.Tool.$env:PACKAGE_VERSION.nupkg" -or
               (Get-FileHash -LiteralPath (Join-Path tooling $env:TOOL_FILE)).Hash -cne $env:TOOL_HASH) {
               throw 'The downloaded CLI package does not match the verified archive.'
+          }
+          if ($env:INCLUDE_CONTROLS -eq 'true') {
+              $file = "controls/TypedXaml.Wpf.Controls.$env:PACKAGE_VERSION.nupkg"
+              if ($env:CONTROLS_HASH -notmatch '^[0-9a-f]{64}$' -or
+                  (Get-FileHash -LiteralPath $file).Hash -cne $env:CONTROLS_HASH) {
+                  throw 'The downloaded controls package does not match the verified archive.'
+              }
           }
 
       - name: Sign in to NuGet with Trusted Publishing
@@ -739,6 +789,16 @@ jobs:
           NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
         run: |
           dotnet nuget push (Join-Path tooling $env:TOOL_FILE) --source https://api.nuget.org/v3/index.json --no-symbols
+          exit $LASTEXITCODE
+
+      - name: Publish the verified optional controls package
+        if: inputs.include-controls
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
+          NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet nuget push "controls/TypedXaml.Wpf.Controls.$env:PACKAGE_VERSION.nupkg" --source https://api.nuget.org/v3/index.json --no-symbols
           exit $LASTEXITCODE
 
   recover-symbols-source:

@@ -681,7 +681,7 @@ state, put the buttons in the view itself.
 
 ### Search and group a collection
 
-In 2.4 development, use two controls over the same typed collection in a
+In 2.5, use two controls over the same typed collection in a
 class-backed view. In [Equipment Checkout](../samples/EquipmentCheckout/Views/LoanBrowser.xaml),
 searching the grid leaves the list of returns alone.
 
@@ -713,16 +713,16 @@ compact equivalent to a typed collection such as `ObservableCollection<Checkout>
 | --- | --- |
 | `tx:Items.Search="{tx:Bind Search}"` and `tx:Items.SearchMembers="Equipment, Borrower"` | Trim the query and look for a substring in any listed string property, ignoring case in the current culture. A blank query matches all rows. |
 | `tx:Items.Filter="Returned"` | Include rows where the Boolean property is true. Search further narrows those rows. |
-| `tx:Items.SortBy="Quantity desc"` | Set one initial sort key. The default is ascending. |
-| `tx:Items.GroupBy="Borrower"` | Group on one property. Use WPF `GroupStyle` for headers. |
+| `tx:Items.SortBy="Equipment, Quantity desc"` | Order by one or more keys. Each defaults to ascending. |
+| `tx:Items.GroupBy="Borrower, Status"` | Group from outermost to innermost. Use WPF `GroupStyle` for headers. |
 | `tx:Items.Loading="{tx:Bind IsLoading}"` | Show “Loading…” in the adorner layer, ahead of the empty state. `tx:Items.LoadingText` accepts a message or string resource. |
 | `<tx:Column Bind="ItemURLPath" AutoHeader="True" />` | Display “Item URL Path”. Omit `AutoHeader` to keep “ItemURLPath”, or supply a custom `Header` instead. |
 
 The compiler checks direct readable row properties. Collection changes
 follow WPF notifications. A search during a grid edit waits for commit
 or cancellation. Changing a row property alone does not guarantee live
-filtering or regrouping. Use a WPF view directly for live shaping,
-multiple sort keys, binding lists or a custom predicate. The compiler
+filtering or regrouping. Starting in 2.5, opt into [live filtering, sorting and grouping](Collections25.md) on supported lists. See [selection details and conditional setters](Details25.md) to show the current row.
+Use a WPF view directly for binding lists or a custom predicate. The compiler
 rejects query options on known views, view factories and binding lists.
 If a general collection type hides one of these sources at runtime,
 WPF receives it unchanged and the query options are skipped. This keeps
@@ -739,7 +739,7 @@ if your host does not already supply an adorner layer.
 ### Defer thumbnail bindings
 
 In a class-backed view, a recycled row can defer its image until the dispatcher
-runs at background priority. This experimental 2.4 option is useful when a
+runs at background priority. This experimental option is useful when a
 thumbnail property is expensive to read during rapid scrolling.
 
 ~~~xml
@@ -2064,7 +2064,7 @@ contains ordinary WPF row and column definitions and child placements.
 A standalone grid works without adding a style or template. The stock
 Designer still needs the expanded snapshot for layout shorthand.
 
-The 2.4 extension also expands compact DataGrid columns. Preview a Grid
+The 2.5 extension also expands compact DataGrid columns. Preview a Grid
 with `MinColumnWidth` as a single column or a `StackBelow` grid at its
 declared widths. The snapshot shows structure and sample data. Run the
 view to exercise resize behavior, queries and loading messages.

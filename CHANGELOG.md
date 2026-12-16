@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.5.0]
+
+This release includes the collection features originally planned for 2.4.
+
+- Search, filter, sort and group [collection views](docs/Collections25.md) independently. Show [selection details](docs/Details25.md), loading states and empty messages.
+- Use compact column formats and conditional setters. The Visual Studio extension adds completion and preview support for collection views and compact columns.
+- Install [TypedXaml.Wpf.Controls](docs/Controls.md) for model-driven forms, number and date editors, multi-selection, dialogs and notifications. The optional package adds one runtime assembly.
+- [Author WPF controls](docs/Components.md) with generated property metadata, read-only state, template parts, event cleanup and routed events. The core package still adds no runtime DLLs.
+
 ## [2.3.0]
 
 Build responsive WPF forms with fewer controls and keep your existing styles. This release includes the work originally planned for 2.2.

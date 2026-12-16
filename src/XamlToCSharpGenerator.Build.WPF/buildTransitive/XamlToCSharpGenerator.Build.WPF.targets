@@ -172,6 +172,7 @@
   <!-- Native WPF resource generation tracks timestamps of current inputs. A removed
        resource leaves no newer input, so invalidate its cache when membership changes. -->
   <Target Name="_WxsgTrackResourceMembership"
+          DependsOnTargets="_TypedXamlAcquireIntermediateLease"
           BeforeTargets="MainResourcesGeneration;SatelliteResourceGeneration"
           Condition="'$(TypedXamlEnabled)' == 'true' and '$(WpfXsgCSharpMode)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
     <MakeDir Directories="$(IntermediateOutputPath)wxsg" />

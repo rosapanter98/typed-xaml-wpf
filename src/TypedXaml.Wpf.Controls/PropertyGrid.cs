@@ -1,0 +1,112 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.ComponentModel.DataAnnotations;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Markup;
+
+namespace TypedXaml.Wpf.Controls;
+
+public sealed class Editor
+{
+    public string For { get; set; } = "";
+    public string? Label { get; set; }
+    public string? Unit { get; set; }
+    public int? Precision { get; set; }
+    public decimal? Min { get; set; }
+    public decimal? Max { get; set; }
+    public DataTemplate? Template { get; set; }
+}
+
+[ContentProperty(nameof(Editors))]
+[TemplatedControl]
+public sealed partial class PropertyGrid : Control
+{
+    [DependencyProperty] public partial object? SelectedObject { get; set; }
+    [DependencyProperty] public partial bool ShowCategories { get; set; }
+    [DependencyProperty(Default = "")] public partial string Filter { get; set; }
+
+    partial void OnSelectedObjectChanged(object? value) => Build();
+    partial void OnShowCategoriesChanged(bool value) => Build();
+    partial void OnFilterChanged(string value) => ApplyFilter();
+
+    public ObservableCollection<Editor> Editors { get; } = [];
+    public ReadOnlyObservableCollection<FrameworkElement> Rows { get; }
+    public IEnumerable<Field> Fields => Rows.OfType<Field>();
+
+    private readonly ObservableCollection<FrameworkElement> rows = [];
+
+    public PropertyGrid()
+    {
+        Rows = new(rows);
+        Editors.CollectionChanged += (_, _) => Build();
+    }
+
+    private void Build()
+    {
+        rows.Clear();
+        if (SelectedObject == null) return;
+        // Non-compiled callers can change the collection at runtime. Later overrides win.
+        var overrides = new Dictionary<string, Editor>(StringComparer.Ordinal);
+        foreach (var editor in Editors)
+            if (!string.IsNullOrWhiteSpace(editor.For)) overrides[editor.For] = editor;
+        var properties = SelectedObject.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(property => property.GetMethod?.IsPublic == true && property.GetIndexParameters().Length == 0 &&
+                (Field.Supports(property) || overrides.GetValueOrDefault(property.Name)?.Template != null) &&
+                property.GetCustomAttribute<BrowsableAttribute>()?.Browsable != false)
+            .Select(property => (Property: property, Display: property.GetCustomAttribute<DisplayAttribute>()))
+            .Where(item => item.Display?.GetAutoGenerateField() != false)
+            .OrderBy(item => item.Display?.GetOrder() ?? 10000)
+            .GroupBy(item => ShowCategories ? item.Display?.GetGroupName() ??
+                item.Property.GetCustomAttribute<CategoryAttribute>()?.Category ?? "General" : "");
+        foreach (var category in properties)
+        {
+            if (ShowCategories)
+                rows.Add(new TextBlock
+                {
+                    Text = category.Key,
+                    FontWeight = FontWeights.Bold,
+                    Margin = new Thickness(0, rows.Count == 0 ? 0 : 16, 0, 0)
+                });
+            foreach (var (property, _) in category)
+            {
+                var settings = overrides.GetValueOrDefault(property.Name);
+                rows.Add(new Field
+                {
+                    Label = settings?.Label,
+                    Unit = settings?.Unit,
+                    Min = settings?.Min,
+                    Max = settings?.Max,
+                    Precision = settings?.Precision,
+                    EditorTemplate = settings?.Template,
+                    DataContext = SelectedObject,
+                    Bind = property.Name,
+                    Margin = new Thickness(0, rows.Count == 0 ? 0 : 10, 0, 0)
+                });
+            }
+        }
+        ApplyFilter();
+    }
+
+    private void ApplyFilter()
+    {
+        string filter = Filter?.Trim() ?? "";
+        bool Matches(string? value) => value?.Contains(filter, StringComparison.CurrentCultureIgnoreCase) == true;
+        TextBlock? category = null;
+        foreach (var row in rows)
+        {
+            if (row is TextBlock header)
+            {
+                category = header;
+                header.Visibility = Visibility.Collapsed;
+            }
+            else if (row is Field field)
+            {
+                bool show = Matches(field.Bind) || Matches(field.Caption) || Matches(category?.Text);
+                row.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                if (show && category != null) category.Visibility = Visibility.Visible;
+            }
+        }
+    }
+}

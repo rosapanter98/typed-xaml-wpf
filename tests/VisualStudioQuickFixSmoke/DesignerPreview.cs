@@ -49,6 +49,7 @@ internal static partial class Program
                     <DataGrid Row="1" ItemsSource="{Bind Rows}">
                         <Column Header="Equipment" Bind="LabelText" IsReadOnly="False"/>
                         <Column Bind="CanReturn"/>
+                        <Column Bind="LabelCode" Format="#,##0.00 'kg'"/>
                     </DataGrid>
                 </Grid>
             </UserControl>
@@ -76,7 +77,7 @@ internal static partial class Program
         const string collection = """
             <UserControl x:Class="QuickFixFixture.View" DataType="ViewModel">
                 <DataGrid ItemsSource="{Bind Rows}" Search="{Bind Name}" SearchMembers="LabelText"
-                          SortBy="LabelText desc" Loading="{Bind CanEdit}" EmptyText="No results">
+                          SortBy="LabelText desc, LabelCode" LiveSorting="True" Loading="{Bind CanEdit}" EmptyText="No results">
                     <Column Bind="LabelText" AutoHeader="True"/>
                 </DataGrid>
             </UserControl>
@@ -84,7 +85,7 @@ internal static partial class Program
         var listPreview = await XamlDesignerAction.PrepareAsync(compact, path, collection, 2, token);
         Require(listPreview is not null && listPreview.Contains("ItemsSource=\"{tx:Bind Rows}\"") &&
             listPreview.Contains("Header=\"Label Text\"") && !listPreview.Contains("SearchMembers=") &&
-            !listPreview.Contains("Loading=") && !listPreview.Contains("__WXSG_"),
+            !listPreview.Contains("Loading=") && !listPreview.Contains("LiveSorting=") && !listPreview.Contains("__WXSG_"),
             "Preview a compact DataGrid using its original design rows and native headers.");
         Require(await XamlDesignerAction.PrepareAsync(compact, path, collection.Replace("LabelText desc", "Unknown"), 2, token) is null &&
             await XamlDesignerAction.PrepareAsync(compact, path, collection, 4, token) is null,
@@ -150,9 +151,10 @@ internal static partial class Program
                 var layout = (Grid)((UserControl)XamlReader.Parse(changedGrid!)).Content;
                 var table = layout.Children.OfType<DataGrid>().Single();
                 Require(layout.RowDefinitions.Count == 3 && layout.RowDefinitions[1].Height == new GridLength(12) &&
-                    Grid.GetRow(table) == 2 && table.Columns.Count == 2 &&
+                    Grid.GetRow(table) == 2 && table.Columns.Count == 3 &&
                     table.Columns[0] is DataGridTextColumn { Header: "Asset", IsReadOnly: false } &&
-                    table.Columns[1] is DataGridCheckBoxColumn { Header: "CanReturn", IsReadOnly: true },
+                    table.Columns[1] is DataGridCheckBoxColumn { Header: "CanReturn", IsReadOnly: true } &&
+                    table.Columns[2] is DataGridTextColumn { Binding.StringFormat: "{0:#,##0.00 'kg'}" },
                     "The refreshed Grid preview lost layout, column headers or editability.");
                 VerifyPreviewStates();
                 var reference = RenderTheme("Stock", previews["Stock"]);

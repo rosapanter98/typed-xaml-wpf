@@ -128,6 +128,25 @@ public sealed class WpfComponentGeneratorTests
         Assert.Empty(result.Diagnostics);
     }
 
+    [Fact]
+    public void Existing_property_users_keep_their_third_party_part_attribute()
+    {
+        var (assembly, result) = Compile("""
+            using Other;
+            using TypedXaml.Wpf;
+            namespace Other { public sealed class PartAttribute : System.Attribute { } }
+            public partial class Widget : System.Windows.DependencyObject
+            {
+                [DependencyProperty] public partial bool Ready { get; set; }
+                [Part] public int Component { get; set; }
+            }
+            """);
+        Assert.Empty(result.Diagnostics);
+        Assert.Null(assembly.GetTypeByMetadataName("TypedXaml.Wpf.PartAttribute"));
+        Assert.Null(assembly.GetTypeByMetadataName("TypedXaml.Wpf.RoutedEventAttribute"));
+        Assert.DoesNotContain(assembly.GetDiagnostics(TestContext.Current.CancellationToken), d => d.Severity == DiagnosticSeverity.Error);
+    }
+
     [Theory]
     [InlineData("", true)]
     [InlineData("protected override void OnStartup(StartupEventArgs e) { base.OnStartup(e); }", false)]
@@ -145,7 +164,7 @@ public sealed class WpfComponentGeneratorTests
         ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToArray();
 
-    private static (Compilation Compilation, GeneratorDriverRunResult Result) Compile(string source,
+    internal static (Compilation Compilation, GeneratorDriverRunResult Result) Compile(string source,
         OutputKind outputKind = OutputKind.DynamicallyLinkedLibrary)
     {
         var token = TestContext.Current.CancellationToken;

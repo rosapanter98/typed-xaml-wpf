@@ -50,6 +50,35 @@ public sealed class NativeDataGridColumnsTests
         """;
 
     [Fact]
+    public void Formats_preserve_the_native_sort_path_and_are_local_to_their_column()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid tx:DataGrid.RowType="local:Loan">
+                <Column Bind="Child.Quantity" Format="N2" AutoHeader="True"/>
+                <tx:Column Bind="Quantity" Format="#,##0.00 'kg'"/>
+                <Column Bind="Equipment"/>
+            </DataGrid>
+            """, declarations: Tx, implicitProperties: true, extraSource: LoanSource);
+        fixture.AssertSuccess(3);
+        var columns = XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "DataGridTextColumn").ToArray();
+        Assert.Equal(["Child.Quantity", "Quantity", "Equipment"], columns.Select(c => (string?)c.Attribute("SortMemberPath")));
+        Assert.All(columns, c => Assert.Null(c.Attribute("Format")));
+        Assert.Contains("{0:N2}", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("{0:#,##0.00 'kg'}", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Bind='Quantity' Format=''")]
+    [InlineData("Bind='Quantity' Format='{Binding Name}'")]
+    [InlineData("Bind='Quantity' Format='{0:N2}'")]
+    [InlineData("Bind='Inspected' Format='G'")]
+    [InlineData("Bind='Returned' Format='G'")]
+    [InlineData("Bind='Borrower' IsReadOnly='False' Format='G'")]
+    public void Reject_invalid_compact_format_targets_or_values(string attributes) =>
+        NativeTestSchema.Prepare($"<DataGrid wx:DataGrid.RowType='local:Loan'><Column {attributes}/></DataGrid>",
+            implicitProperties: true, extraSource: LoanSource).AssertFailure("TX0218");
+
+    [Fact]
     public void Compact_editing_is_per_column_and_preserves_grid_read_only_state()
     {
         var fixture = NativeTestSchema.Prepare("""

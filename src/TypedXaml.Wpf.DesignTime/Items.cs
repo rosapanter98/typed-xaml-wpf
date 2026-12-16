@@ -42,7 +42,7 @@ public static class Items
     /// <summary>Sets the SearchMembers setting.</summary>
     public static void SetSearchMembers(Target target, string? value) => target.SetValue(SearchMembersProperty, value);
 
-    /// <summary>Row property to sort by, optionally followed by asc or desc.</summary>
+    /// <summary>Comma-separated row properties, each optionally followed by asc or desc.</summary>
     public static readonly DependencyProperty SortByProperty =
         DependencyProperty.RegisterAttached("SortBy", typeof(string), typeof(Items));
 
@@ -54,7 +54,7 @@ public static class Items
     /// <summary>Sets the SortBy setting.</summary>
     public static void SetSortBy(Target target, string? value) => target.SetValue(SortByProperty, value);
 
-    /// <summary>Row property used for grouping.</summary>
+    /// <summary>Comma-separated row properties, from outermost to innermost group.</summary>
     public static readonly DependencyProperty GroupByProperty =
         DependencyProperty.RegisterAttached("GroupBy", typeof(string), typeof(Items));
 
@@ -77,6 +77,42 @@ public static class Items
 
     /// <summary>Sets the Filter setting.</summary>
     public static void SetFilter(Target target, string? value) => target.SetValue(FilterProperty, value);
+
+    /// <summary>Ask WPF to update sorting when row properties change.</summary>
+    public static readonly DependencyProperty LiveSortingProperty =
+        DependencyProperty.RegisterAttached("LiveSorting", typeof(bool), typeof(Items));
+
+    /// <summary>Gets the LiveSorting setting.</summary>
+    [AttachedPropertyBrowsableForType(typeof(System.Windows.Controls.ListBox))]
+    [AttachedPropertyBrowsableForType(typeof(System.Windows.Controls.DataGrid))]
+    public static bool GetLiveSorting(Target target) => (bool)target.GetValue(LiveSortingProperty);
+
+    /// <summary>Sets the LiveSorting setting.</summary>
+    public static void SetLiveSorting(Target target, bool value) => target.SetValue(LiveSortingProperty, value);
+
+    /// <summary>Ask WPF to update grouping when row properties change.</summary>
+    public static readonly DependencyProperty LiveGroupingProperty =
+        DependencyProperty.RegisterAttached("LiveGrouping", typeof(bool), typeof(Items));
+
+    /// <summary>Gets the LiveGrouping setting.</summary>
+    [AttachedPropertyBrowsableForType(typeof(System.Windows.Controls.ListBox))]
+    [AttachedPropertyBrowsableForType(typeof(System.Windows.Controls.DataGrid))]
+    public static bool GetLiveGrouping(Target target) => (bool)target.GetValue(LiveGroupingProperty);
+
+    /// <summary>Sets the LiveGrouping setting.</summary>
+    public static void SetLiveGrouping(Target target, bool value) => target.SetValue(LiveGroupingProperty, value);
+
+    /// <summary>Ask WPF to update filtering when row properties change.</summary>
+    public static readonly DependencyProperty LiveFilteringProperty =
+        DependencyProperty.RegisterAttached("LiveFiltering", typeof(bool), typeof(Items));
+
+    /// <summary>Gets the LiveFiltering setting.</summary>
+    [AttachedPropertyBrowsableForType(typeof(System.Windows.Controls.ListBox))]
+    [AttachedPropertyBrowsableForType(typeof(System.Windows.Controls.DataGrid))]
+    public static bool GetLiveFiltering(Target target) => (bool)target.GetValue(LiveFilteringProperty);
+
+    /// <summary>Sets the LiveFiltering setting.</summary>
+    public static void SetLiveFiltering(Target target, bool value) => target.SetValue(LiveFilteringProperty, value);
 
     /// <summary>Whether the list is loading.</summary>
     public static readonly DependencyProperty LoadingProperty =

@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$AppDll,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateSet('Popups', 'KeyboardFocus', 'Composition', 'WindowLifetime')][string]$Probe = 'Popups'
+    [ValidateSet('Popups', 'KeyboardFocus', 'Composition', 'WindowLifetime', 'Controls')][string]$Probe = 'Popups'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -108,6 +108,7 @@ function Invoke-CheckoutDesktopProbe([string]$argument, [string]$logName) {
 }
 
 $cases = switch ($Probe) {
+    'Controls' { @{ Argument = '--verify-controls'; Log = 'controls-verify.log' } }
     'KeyboardFocus' { @{ Argument = '--verify-keyboard-focus'; Log = 'keyboard-focus-verify.log' } }
     'WindowLifetime' { @{ Argument = '--verify-window-lifetime'; Log = 'window-lifetime-verify.log' } }
     'Composition' {

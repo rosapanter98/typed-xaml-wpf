@@ -85,6 +85,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             or "Button.Shortcut" or "Button.ShowShortcut" or "Button.FocusFirstError" or "Form.ValidationSummary"
             or "TextBox.Placeholder" or "TextBox.SelectAllOnFocus" or "Items.EmptyTemplate" or FormTextReadOnly or FormerFormReadOnly
             or "Items.Search" or "Items.SearchMembers" or "Items.Filter" or "Items.SortBy" or "Items.GroupBy"
+            or "Items.LiveSorting" or "Items.LiveGrouping" or "Items.LiveFiltering"
             or "Items.Loading" or "Items.LoadingText" or "Image.Phase"
             or Virtualize or InheritContext or "Items.EmptyText" or "Button.ShowBusy"
             or "TreeView.SelectedItem" or "ScrollViewer.AutoScroll"

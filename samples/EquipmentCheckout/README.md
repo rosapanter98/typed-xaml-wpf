@@ -34,13 +34,22 @@ compares the positions of the inputs with explicit WPF.
 
 ## Search loans and group returns
 
-With a [local 2.4 build](#try-a-local-library-build), run
-`dotnet run --no-build -- --collections`. Search for a borrower or
+Run `dotnet run -p:CheckoutPackageVersion=2.5.0 -- --collections`. Search for a borrower or
 equipment, clear the query, then try a term with no matches. The grid
 changes while the grouped list of returned equipment stays intact.
 [LoanBrowser.xaml](Views/LoanBrowser.xaml) binds both to the same collection.
 The workflow check compares results with a separate WPF collection view
 and exercises loading and empty messages.
+
+## Try the optional controls workspace
+
+Run this command from the sample directory to use both 2.5 packages from NuGet.
+
+```powershell
+dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=2.5.0 -- --controls
+```
+
+Try searching for `tripod`, then clear the search. Select a row and change its quantity. Search stays disabled until you save or discard the draft. [LoanWorkspace](Views/LoanWorkspace.xaml) keeps the saved loan visible while you edit a separate draft. The arrow next to Save offers discard and new actions. The default sample and stock comparison do not reference the optional package.
 
 ## Try compact inventory columns
 
@@ -120,7 +129,7 @@ Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The reposi
 
 ~~~powershell
 git submodule update --init
-$version = '2.4.0-local'
+$version = '2.5.0-local'
 $feed = Join-Path (Get-Location).Path 'artifacts/local-packages'
 dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o $feed -p:Version=$version -p:PackageVersion=$version
 $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'

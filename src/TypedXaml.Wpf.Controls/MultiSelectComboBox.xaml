@@ -1,0 +1,74 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:TypedXaml.Wpf.Controls">
+    <Style TargetType="{x:Type local:MultiSelectComboBox}">
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="IsTabStop" Value="False"/>
+        <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey Text}}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type local:MultiSelectComboBox}">
+                    <Grid>
+                        <Border x:Name="Frame" Background="{DynamicResource {local:ThemeKey Surface}}" MinHeight="{DynamicResource {local:ThemeKey Height}}"
+                                BorderBrush="{DynamicResource {local:ThemeKey Border}}" BorderThickness="1" CornerRadius="{DynamicResource {local:ThemeKey Radius}}">
+                            <DockPanel>
+                                <ToggleButton x:Name="PART_Arrow" DockPanel.Dock="Right" Width="28" ToolTip="Choose items"
+                                              AutomationProperties.Name="Choose items"
+                                              IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                    <ToggleButton.Template>
+                                        <ControlTemplate TargetType="ToggleButton">
+                                            <Border Background="Transparent">
+                                                <Path HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Data="M0,0 L4,4 8,0" StrokeThickness="1.5" Stroke="{DynamicResource {local:ThemeKey Text}}"/>
+                                            </Border>
+                                        </ControlTemplate>
+                                    </ToggleButton.Template>
+                                </ToggleButton>
+                                <WrapPanel x:Name="PART_Chips" Margin="2" Background="Transparent"/>
+                            </DockPanel>
+                        </Border>
+                        <Popup x:Name="PART_DropDown" Placement="Bottom" PlacementTarget="{Binding ElementName=Frame}"
+                               IsOpen="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                               VerticalOffset="3" StaysOpen="False">
+                            <ListBox x:Name="PART_Options" MaxHeight="248" Width="{Binding ActualWidth, ElementName=Frame}"
+                                     Style="{DynamicResource {local:ThemeKey ListBox}}" SelectionMode="Multiple"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey Text}}"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border x:Name="Row" Padding="10,7" Background="Transparent">
+                                                        <CheckBox IsChecked="{TemplateBinding IsSelected}" Foreground="{TemplateBinding Foreground}"
+                                                                  VerticalContentAlignment="Center" IsHitTestVisible="False" Focusable="False">
+                                                            <ContentPresenter/>
+                                                        </CheckBox>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="Row" Property="Background" Value="{DynamicResource {local:ThemeKey Hover}}"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsKeyboardFocused" Value="True">
+                                                            <Setter TargetName="Row" Property="Background" Value="{DynamicResource {local:ThemeKey Accent}}"/>
+                                                            <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey OnAccent}}"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                            </ListBox>
+                        </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource {local:ThemeKey Focus}}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>

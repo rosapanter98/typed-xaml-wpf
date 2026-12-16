@@ -205,7 +205,7 @@ internal sealed class WpfNativeXamlDiscovery
                     control = null;
                 var style = elementNamespace == PresentationNamespace && control == "Style";
                 if (elementNamespace == PresentationNamespace &&
-                    (control is "Template" or "Column" || styleChild && control == "When")) return true;
+                    (control is "Template" or "Column" || control == "When" && (styleChild || reader.GetAttribute("Condition") is not null))) return true;
                 scopes.Push((ignored, control == "Grid" || gridChild && control == "Grid.Children", style));
 
                 while (reader.MoveToNextAttribute())
@@ -215,6 +215,8 @@ internal sealed class WpfNativeXamlDiscovery
                     var colon = name.IndexOf(':');
                     // Discovery is lexical. Only the compiler can prove actual control and member identity.
                     if (style && colon < 0 && WpfImplicitPropertyAliases.IsStyleSetter(name)) return true;
+                    if (canUseImplicit && colon < 0 && WpfImplicitPropertyAliases.OptionalControlProperty(name, control) is not null)
+                        return true;
                     if (canUseImplicit && colon < 0 && WpfImplicitPropertyAliases.GetOwner(name, control) is { } owner &&
                         (WpfImplicitPropertyAliases.IsGridPlacement(name)
                             // A custom control can own a real Row or Column property in stock XAML.

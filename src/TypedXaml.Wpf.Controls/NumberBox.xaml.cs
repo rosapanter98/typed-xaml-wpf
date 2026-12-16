@@ -1,0 +1,153 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+
+namespace TypedXaml.Wpf.Controls;
+
+[TemplatedControl]
+public partial class NumberBox : Control
+{
+    [DependencyProperty(TwoWay = true, Changed = nameof(Refresh), Coerce = nameof(CoerceNumber))]
+    public partial decimal? Value { get; set; }
+
+    [DependencyProperty(DefaultMember = nameof(DefaultIncrement), Validate = nameof(Positive))]
+    public partial decimal Increment { get; set; }
+
+    [DependencyProperty(Changed = nameof(Refresh))]
+    public partial string? Format { get; set; }
+
+    [DependencyProperty(Changed = nameof(ConstraintChanged))]
+    public partial decimal? Minimum { get; set; }
+
+    [DependencyProperty(Changed = nameof(ConstraintChanged))]
+    public partial decimal? Maximum { get; set; }
+
+    [DependencyProperty(Changed = nameof(ConstraintChanged))]
+    public partial bool IsInteger { get; set; }
+
+    [DependencyProperty(Changed = nameof(ConstraintChanged), Validate = nameof(ValidPrecision))]
+    public partial int? Precision { get; set; }
+
+    [DependencyProperty] public partial string? Unit { get; set; }
+    public decimal? Min { get => Minimum; set => Minimum = value; }
+    public decimal? Max { get => Maximum; set => Maximum = value; }
+
+    [Part]
+    [PartEvent(nameof(TextBox.TextChanged), nameof(OnEdit))]
+    [PartEvent(nameof(TextBox.GotKeyboardFocus), nameof(OnInputFocus))]
+    [PartEvent(nameof(TextBox.LostKeyboardFocus), nameof(OnInputBlur))]
+    [PartEvent(nameof(TextBox.PreviewKeyDown), nameof(OnInputKey))]
+    private partial TextBox? Input { get; }
+
+    [Part, PartEvent(nameof(RepeatButton.Click), nameof(OnIncrease))]
+    private partial RepeatButton? Increase { get; }
+
+    [Part, PartEvent(nameof(RepeatButton.Click), nameof(OnDecrease))]
+    private partial RepeatButton? Decrease { get; }
+
+    private const decimal DefaultIncrement = 1m;
+    private static bool Positive(decimal value) => value > 0;
+    internal static bool ValidPrecision(int? value) => value is null or >= 0 and <= 28;
+
+    private string? pending;
+    private bool updating, constraining;
+
+    partial void OnPartsApplied()
+    {
+        if (Input == null) return;
+        if (pending != null) Input.SetCurrentValue(TextBox.TextProperty, pending);
+        else ShowValue();
+    }
+
+    private decimal? CoerceNumber(decimal? value) => value.HasValue ? Normalize(value.Value) : null;
+
+    private decimal? Normalize(decimal value)
+    {
+        var min = Minimum ?? decimal.MinValue;
+        var max = Maximum ?? decimal.MaxValue;
+        if ((IsInteger ? 0 : Precision) is int places)
+        {
+            // Select a representable value inside both limits, even when
+            // a bound specifies more digits than this editor accepts.
+            min = decimal.Round(min, places, MidpointRounding.ToPositiveInfinity);
+            max = decimal.Round(max, places, MidpointRounding.ToNegativeInfinity);
+            value = decimal.Round(value, places, MidpointRounding.AwayFromZero);
+        }
+        return min > max ? null : Math.Clamp(value, min, max);
+    }
+
+    private static void ConstraintChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
+    {
+        var box = (NumberBox)sender;
+        box.constraining = true;
+        try { box.CoerceValue(ValueProperty); }
+        finally { box.constraining = false; }
+        if (box.pending == null) box.ShowValue();
+    }
+
+    private static void Refresh(DependencyObject sender, DependencyPropertyChangedEventArgs args)
+    {
+        var box = (NumberBox)sender;
+        if (box.pending == null || args.Property == ValueProperty && !box.constraining) box.ShowValue();
+    }
+
+    private void ShowValue()
+    {
+        pending = null;
+        if (Input == null) return;
+        string? format = Format ?? (Precision is int places ? "F" + places : null);
+        updating = true;
+        try
+        {
+            Input.SetCurrentValue(TextBox.TextProperty,
+                Value?.ToString(Input.IsKeyboardFocused ? null : format, CultureInfo.CurrentCulture) ?? "");
+            if (Input.IsKeyboardFocused) Input.SelectAll();
+        }
+        finally { updating = false; }
+    }
+
+    private void OnEdit(object sender, TextChangedEventArgs args) { if (!updating) pending = ((TextBox)sender).Text; }
+    private void OnInputFocus(object sender, KeyboardFocusChangedEventArgs args) { if (pending == null) ShowValue(); }
+    private void OnInputBlur(object sender, KeyboardFocusChangedEventArgs args) => Commit();
+    private void OnIncrease(object sender, RoutedEventArgs args) => Commit(Increment);
+    private void OnDecrease(object sender, RoutedEventArgs args) => Commit(-Increment);
+
+    private void OnInputKey(object sender, KeyEventArgs args)
+    {
+        switch (args.Key)
+        {
+            case Key.Up: Commit(Increment); break;
+            case Key.Down: Commit(-Increment); break;
+            case Key.Enter: Commit(); break;
+            case Key.Escape: ShowValue(); break;
+            default: return;
+        }
+        args.Handled = true;
+    }
+
+    private void Commit(decimal delta = 0)
+    {
+        decimal? value = Value;
+        if (pending != null)
+        {
+            if (string.IsNullOrWhiteSpace(pending)) value = null;
+            else if (decimal.TryParse(pending, NumberStyles.Float, CultureInfo.CurrentCulture, out var parsed) &&
+                     (!IsInteger || parsed == decimal.Truncate(parsed))) value = parsed;
+            else { ShowValue(); return; }
+        }
+
+        if (value.HasValue || delta != 0)
+        {
+            if ((IsInteger ? 0 : Precision) is int places)
+                delta = decimal.Round(delta, places, delta < 0 ? MidpointRounding.ToNegativeInfinity : MidpointRounding.ToPositiveInfinity);
+            try { value = (value ?? 0) + delta; }
+            catch (OverflowException) { value = delta < 0 ? decimal.MinValue : decimal.MaxValue; }
+            value = Normalize(value.Value);
+            if (value is null) { ShowValue(); return; }
+        }
+        SetCurrentValue(ValueProperty, value);
+        ShowValue();
+    }
+}

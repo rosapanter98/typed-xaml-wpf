@@ -16,6 +16,8 @@ namespace XamlToCSharpGenerator.WPF.Native;
 internal sealed class WpfNativeImplicitProperties
 {
     private readonly Dictionary<(int Line, int Column), XName> resolved = new();
+    internal const string ControlsNamespace = "clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls";
+
     internal bool HasLabelTarget { get; }
 
     internal WpfNativeImplicitProperties(XElement root, ImmutableHashSet<string> ignoredNamespaces,
@@ -26,6 +28,18 @@ internal sealed class WpfNativeImplicitProperties
             if (attribute.Name.Namespace != XNamespace.None || attribute.IsNamespaceDeclaration) continue;
             var name = attribute.Name.LocalName;
             var marker = context.NativePathQuery?.ProbeMember == name;
+            // Only views importing the optional controls can opt into their shorthands.
+            // Never reinterpret members on third-party controls or on derived roots.
+            if (!marker && WpfImplicitPropertyAliases.OptionalControlProperty(name, attribute.Parent!.Name.LocalName) is { } attached &&
+                attribute.Parent.Name.NamespaceName == WpfXmlNamespaces.Presentation &&
+                attribute.Parent.GetPrefixOfNamespace(ControlsNamespace) is { Length: > 0 } &&
+                !WpfNativeTypeScopeEnricher.IsInIgnoredElement(attribute, ignoredNamespaces) &&
+                SupportsOptionalMember(attribute.Parent, name, attached, context))
+            {
+                var origin = (IXmlLineInfo)attribute;
+                resolved[(origin.LineNumber, origin.LinePosition)] = XName.Get(attached, ControlsNamespace);
+                continue;
+            }
             var canonical = WpfImplicitPropertyAliases.GetCanonicalName(name, attribute.Parent!.Name.LocalName);
             if ((!marker && canonical is null) || WpfNativeTypeScopeEnricher.IsInIgnoredElement(attribute, ignoredNamespaces)) continue;
             cancellationToken.ThrowIfCancellationRequested();
@@ -51,6 +65,19 @@ internal sealed class WpfNativeImplicitProperties
                 name is "Row" or "Column" ? string.Empty : WpfXmlNamespaces.TypedXaml);
             if (name is "For" or "ValidationSummary" or "FocusFirstError") HasLabelTarget = true;
         }
+    }
+
+    internal static bool SupportsOptionalMember(XElement element, string name, string attached, BindingContext context)
+    {
+        var type = TypeResolver.ResolveTypeSymbol(element.Name.NamespaceName, element.Name.LocalName, ImmutableArray<string>.Empty, context);
+        if (type?.ContainingAssembly.Name != "PresentationFramework") return false;
+        if (name == "HideBelow" && (context.Compilation.GetTypeByMetadataName("System.Windows.FrameworkElement") is not { } elementType ||
+            !context.Compilation.ClassifyCommonConversion(type, elementType).IsImplicit)) return false;
+        var owner = element.Parent is null && context.Document.ClassFullName is { } rootClass
+            ? context.Compilation.GetTypeByMetadataName(rootClass) ?? type : type;
+        return TypeMemberFinder.FindProperty(owner, name) is null && TypeMemberFinder.FindEvent(owner, name) is null &&
+            context.Compilation.GetTypeByMetadataName("TypedXaml.Wpf.Controls." + attached.Substring(0, attached.IndexOf('.')))
+                ?.ContainingAssembly.Name == "TypedXaml.Wpf.Controls";
     }
 
     internal XName NameOf(XAttribute attribute)

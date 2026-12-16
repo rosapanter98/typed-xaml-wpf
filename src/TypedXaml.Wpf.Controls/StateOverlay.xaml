@@ -1,0 +1,15 @@
+<UserControl x:Class="TypedXaml.Wpf.Controls.StateOverlay" x:ClassModifier="internal"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls" Focusable="True" IsTabStop="False" Panel.ZIndex="2147483647"
+             Grid.RowSpan="2147483647" Grid.ColumnSpan="2147483647"
+             Background="{DynamicResource {ui:ThemeKey Surface}}"
+             Foreground="{DynamicResource {ui:ThemeKey Text}}"
+             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center">
+    <StackPanel HorizontalAlignment="Center" MaxWidth="440" Margin="14">
+        <TextBlock x:Name="Message" TextWrapping="Wrap" TextAlignment="Center"
+                   AutomationProperties.LiveSetting="Polite"/>
+        <ProgressBar x:Name="Progress" Height="4" MinWidth="120" Margin="0,10,0,0" IsIndeterminate="True"
+                     AutomationProperties.Name="Loading"/>
+        <Button x:Name="Retry" Style="{DynamicResource {ui:ThemeKey Button}}" HorizontalAlignment="Center" Padding="14,4"
+                Margin="0,10,0,0" Content="_Retry" AutomationProperties.Name="Retry"/>
+    </StackPanel>
+</UserControl>

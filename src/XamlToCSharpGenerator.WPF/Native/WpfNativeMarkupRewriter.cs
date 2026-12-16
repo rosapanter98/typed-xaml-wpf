@@ -163,6 +163,9 @@ internal sealed partial class WpfNativeMarkupRewriter
         QueuePropertyAttribute(assignment, context, name);
     }
 
+    internal void RewriteControlsAlias(XamlPropertyAssignment assignment, BindingContext context) =>
+        QueuePropertyAttribute(assignment, context, XName.Get(assignment.PropertyName, assignment.XmlNamespace));
+
     private void QueuePropertyAttribute(XamlPropertyAssignment assignment, BindingContext context, XName name)
     {
         if (!attributes.TryGetValue((assignment.Line, assignment.Column), out var matches) || matches.Length != 1 ||

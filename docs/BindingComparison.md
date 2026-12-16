@@ -48,6 +48,37 @@ Typed XAML also checks resource keys and value types, infers supported template 
 
 ## Performance measurements
 
+### Collections and compilation in the 2.5 preview
+
+The local comparison used 2.4 commit `dc9dbaa` and the 2.5 working tree,
+Windows x64, SDK 10.0.405 and .NET 10.0.16. The 500-view project edits one
+XAML file. Each cell is the median of three timed edits, in milliseconds.
+
+| Compiler | 2.4 prepare | 2.5 prepare | 2.4 whole build | 2.5 whole build |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh | 801 | 830 | 5,669 | 5,826 |
+| Reused | 240 | 259 | 5,259 | 5,234 |
+
+The fresh compiler took longer. Reused total build times overlapped.
+Do not infer an improvement from the 25 ms difference.
+
+The grid test compares the existing query workload with live shaping off.
+Each run alternates stock WPF and Typed XAML. We repeated the initial
+comparison in both package orders because the stock control varied between
+runs. Each cell shows median milliseconds for stock / typed over 15 measurements.
+
+| Version | Rows | Scroll | Update | Search |
+| --- | ---: | ---: | ---: | ---: |
+| 2.4 | 10,000 | 386 / 360 | 0.80 / 0.75 | 51 / 56 |
+| 2.5 | 10,000 | 397 / 374 | 0.95 / 0.74 | 51 / 48 |
+| 2.4 | 100,000 | 363 / 401 | 1.11 / 1.13 | 93 / 95 |
+| 2.5 | 100,000 | 413 / 404 | 1.15 / 1.09 | 102 / 88 |
+
+Both typed versions realized at most 24 rows and allocated about 73.6 MB
+during the 100,000-row scroll. The stock measurements also moved, so treat
+the differences as observations on one machine. The optional controls and
+the cost of live shaping on changing models are outside this benchmark.
+
 ### Collections in 2.4
 
 We tested the [collection options](SimpleXaml.md#search-and-group-a-collection)

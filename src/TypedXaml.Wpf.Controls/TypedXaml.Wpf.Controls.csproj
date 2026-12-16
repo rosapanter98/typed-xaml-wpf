@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>13</LangVersion>
+    <PackageId>TypedXaml.Wpf.Controls</PackageId>
+    <Version>$(WxsgReleaseVersion)</Version>
+    <Authors>rosapanter98</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/rosapanter98/typed-xaml-wpf</PackageProjectUrl>
+    <Description>Optional native WPF controls built with Typed XAML. Forms, selection, commands and feedback.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <TypedXamlVersion Condition="'$(TypedXamlVersion)' == ''">$(WxsgReleaseVersion)</TypedXamlVersion>
+    <TypedXamlCompact>true</TypedXamlCompact>
+    <TypedXamlGlobalXmlnsPrefixes>tx=urn:typed-xaml</TypedXamlGlobalXmlnsPrefixes>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TypedXaml.Wpf" Version="$(TypedXamlVersion)" PrivateAssets="none" />
+    <None Include="../../docs/Controls.md" Pack="true" PackagePath="README.md" />
+  </ItemGroup>
+</Project>

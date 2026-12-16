@@ -4,7 +4,20 @@ The 2.0 tag includes the 1.9 work. Read the [upgrade guide](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
 
-## 2.4 — Collections and scrolling (in development)
+## 2.5 — Editing and navigation
+
+- [Author controls](Components.md#control-authoring-in-25) with dependency property metadata, read-only state, template parts, handler cleanup and routed events.
+- [Query collections](Collections25.md) with multiple sort and group keys, optional live shaping and compact column formats.
+- [Show the selected row](Details25.md) with `DetailOf` and an empty message.
+- [Apply conditional setters](Details25.md#inline-setters) from a notifying Boolean property.
+- [Infer an editor](InputControls.md) from the model path and data annotations.
+- [Show progress or retry](AsyncState.md) while preserving the form and keyboard focus.
+- [Wrap a responsive form](Layout.md) and hide secondary items as the parent narrows.
+- Verify the compiler and editor. Compare [500-view builds and large lists against 2.4](BindingComparison.md#collections-and-compilation-in-the-25-preview).
+
+The [optional controls](Controls.md) ship in a separate assembly. They support replaceable WPF templates, scoped themes, [specialized editors](Specialized.md), [dialogs and announcements](Feedback.md), and typed property overrides. Compare the [interactive gallery](Controls.md#run-the-interactive-gallery) with the [Checkout workspace](../samples/EquipmentCheckout/Views/LoanWorkspace.xaml).
+
+## 2.4 — Collections and scrolling (included in 2.5)
 
 - [Search, filter, sort and group](SimpleXaml.md#search-and-group-a-collection) per control. Check row members at build time and keep the shared collection intact.
 - Use loading and empty states together. Generate readable compact column headings on request.

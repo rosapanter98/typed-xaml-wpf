@@ -230,7 +230,17 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
 
         INamedTypeSymbol? target;
         var when = owner.Name == tx + "When";
-        if (owner.Name == tx + "Set" && owner.Parent?.Name == tx + "When" &&
+        var inline = when && owner.Parent?.Name.NamespaceName == WpfXmlNamespaces.Presentation;
+        if (inline)
+        {
+            var host = owner.Parent!;
+            target = TypeResolver.ResolveTypeSymbol(host.Name.NamespaceName, host.Name.LocalName,
+                ImmutableArray<string>.Empty, context);
+            if (target is null || !WpfNativeTemplateBindings.IsVisualElement(target, context)) return;
+            if (Available("Condition")) members.Add("Condition");
+            when = false;
+        }
+        else if (owner.Name == tx + "Set" && owner.Parent?.Name == tx + "When" &&
             owner.Parent.Parent is { } template && template.Name == tx + "Template")
         {
             var targets = WpfNativeCompactStyles.NamedTargets(template, context)
@@ -267,6 +277,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         {
             if (property.IsStatic || !property.CanBeReferencedByName ||
                 property.GetMethod?.DeclaredAccessibility != Accessibility.Public || !Available(property.Name)) continue;
+            if (inline && property.Name == "DataContext") continue;
             if (when && WpfNativeCompactStyles.IsCondition(target, property.Name, context) != needsCondition) continue;
             if (needsCondition || WpfNativeCompactStyles.CanSet(target, property.Name, context))
                 members.Add(property.Name);
@@ -289,7 +300,17 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                 TypeResolver.ResolveTypeSymbol(owner.Name.NamespaceName, control, ImmutableArray<string>.Empty, context), context))
             members.Add("SelectedItems");
 
+        XNamespace ui = WpfNativeImplicitProperties.ControlsNamespace;
+        if (owner.Name.NamespaceName == WpfXmlNamespaces.Presentation && owner.GetPrefixOfNamespace(ui) is { Length: > 0 })
+            foreach (var optional in WpfImplicitPropertyAliases.OptionalNames)
+                if (optional.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) &&
+                    WpfImplicitPropertyAliases.OptionalControlProperty(optional, control) is { } attached &&
+                    owner.Attribute(optional) is null && owner.Attribute(ui + attached) is null &&
+                    WpfNativeImplicitProperties.SupportsOptionalMember(owner, optional, attached, context))
+                    members.Add(optional);
+
         bool? typedSource = null;
+        bool HasQueryOption(string key) => owner.Attribute(key) is not null || owner.Attribute(tx + ("Items." + key)) is not null;
         bool CanQuery()
         {
             if (!context.Document.IsClassBacked || owner.Attribute("ItemsSource") is not { } source) return false;
@@ -348,6 +369,9 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                     !owner.Ancestors().Any(node => node.Name.LocalName is "DataTemplate" or "ControlTemplate" or
                         "HierarchicalDataTemplate" or "ResourceDictionary" or "Style" || node.Name == tx + "Template" ||
                         node.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal)),
+                "LiveSorting" => HasQueryOption("SortBy") && (typedSource ??= CanQuery()),
+                "LiveGrouping" => HasQueryOption("GroupBy") && (typedSource ??= CanQuery()),
+                "LiveFiltering" => (HasQueryOption("Search") || HasQueryOption("Filter")) && (typedSource ??= CanQuery()),
                 "Search" or "SearchMembers" or "SortBy" or "GroupBy" or "Filter" =>
                     typedSource ??= CanQuery(),
                 "Phase" => context.Document.IsClassBacked && owner.Attribute("Source") is { } source &&
@@ -355,6 +379,11 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                 "Loading" => context.Document.IsClassBacked,
                 "LoadingText" => context.Document.IsClassBacked &&
                     (owner.Attribute("Loading") is not null || owner.Attribute(tx + "Items.Loading") is not null),
+                "DetailOf" => context.Document.IsClassBacked && owner.Attribute("Content") is null &&
+                    owner.Attribute("ContentTemplate") is null && owner.Attribute("ContentTemplateSelector") is null &&
+                    !owner.Ancestors().Any(e => e.Name.LocalName is "DataTemplate" or "ControlTemplate" or "Style" or "ResourceDictionary"),
+                "EmptyText" when control == "ContentControl" => context.Document.IsClassBacked &&
+                    (owner.Attribute("DetailOf") is not null || owner.Attribute(tx + "ContentControl.DetailOf") is not null),
                 "EmptyText" => context.Document.IsClassBacked && owner.Attribute(tx + "Items.EmptyTemplate") is null,
                 "InheritDataContext" => owner.Attribute("DataContext") is null &&
                     !owner.Elements().Any(child => child.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal)),

@@ -1,0 +1,19 @@
+<UserControl x:Class="ControlsSmoke.InvalidField"
+             xmlns:local="clr-namespace:ControlsSmoke"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+             DataType="local:FieldModel">
+    <StackPanel>
+        <ui:Field Bind="Draft.Quantty"/>
+        <ui:PropertyGrid SelectedObject="{Bind Draft, Mode=OneTime}">
+            <ui:Editor For="Quantty"/>
+            <ui:Editor For="Quantity"/>
+            <ui:Editor For="Quantity"/>
+        </ui:PropertyGrid>
+        <ui:Field Bind="Draft.ToString()"/>
+        <ui:PropertyGrid SelectedObject="{Binding Draft}">
+            <ui:Editor For="ToString()"/>
+            <ui:Editor For="Unverified"/>
+            <ui:Editor For="Unverified"/>
+        </ui:PropertyGrid>
+    </StackPanel>
+</UserControl>

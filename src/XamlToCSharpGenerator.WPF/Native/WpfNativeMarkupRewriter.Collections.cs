@@ -13,14 +13,16 @@ using XamlToCSharpGenerator.WPF.Binding;
 namespace XamlToCSharpGenerator.WPF.Native;
 
 internal sealed record WpfNativeCollectionPlan(int Id, string RowType, IReadOnlyList<string> SearchMembers,
-    string? Filter, string? SortBy, bool Descending, string? GroupBy);
+    string? Filter, IReadOnlyList<(string Name, bool Descending)> SortBy, IReadOnlyList<string> GroupBy,
+    bool LiveSorting, bool LiveGrouping, bool LiveFiltering);
 
 internal sealed partial class WpfNativeMarkupRewriter
 {
     private List<WpfNativeCollectionPlan>? collectionPlans;
 
     internal static bool IsCollectionQuery(string name) =>
-        name is "Items.Search" or "Items.SearchMembers" or "Items.Filter" or "Items.SortBy" or "Items.GroupBy";
+        name is "Items.Search" or "Items.SearchMembers" or "Items.Filter" or "Items.SortBy" or "Items.GroupBy"
+            or "Items.LiveSorting" or "Items.LiveGrouping" or "Items.LiveFiltering";
 
     // Keep inference, column checking and template checking on the authored ItemsSource.
     // Redirect its binding to the private view only after WPF has proved the row type.
@@ -53,8 +55,10 @@ internal sealed partial class WpfNativeMarkupRewriter
 
         var names = new HashSet<string>(StringComparer.Ordinal);
         var members = new List<string>();
-        string? filter = null, sort = null, group = null;
-        bool descending = false;
+        string? filter = null;
+        var sort = new List<(string Name, bool Descending)>();
+        var group = new List<string>();
+        var live = new HashSet<string>(StringComparer.Ordinal);
         foreach (var option in options)
         {
             if (option.Condition is not null || !names.Add(option.PropertyName))
@@ -67,37 +71,51 @@ internal sealed partial class WpfNativeMarkupRewriter
             switch (option.PropertyName)
             {
                 case "Items.SearchMembers":
+                case "Items.SortBy":
+                case "Items.GroupBy":
                     var offset = 0;
+                    var used = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var part in option.Value.Split(','))
                     {
                         var name = part.Trim();
-                        if (!Member(option, name, offset + part.Length - part.TrimStart().Length)) return;
-                        if (members.Contains(name))
+                        var descending = false;
+                        if (option.PropertyName == "Items.SortBy")
+                        {
+                            var terms = name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                            descending = terms.Length == 2 && terms[1].Equals("desc", StringComparison.OrdinalIgnoreCase);
+                            if (terms.Length is 0 or > 2 ||
+                                terms.Length == 2 && !descending && !terms[1].Equals("asc", StringComparison.OrdinalIgnoreCase))
+                            {
+                                Fail(option, "expects comma-separated properties, each optionally followed by asc or desc.");
+                                return;
+                            }
+                            name = terms[0];
+                        }
+                        if (!Member(option, name, offset + part.Length - part.TrimStart().Length, used)) return;
+                        if (!used.Add(name))
                         {
                             Fail(option, "contains the same property twice: " + name + ".");
                             return;
                         }
-                        members.Add(name);
+                        if (option.PropertyName == "Items.SortBy") sort.Add((name, descending));
+                        else if (option.PropertyName == "Items.GroupBy") group.Add(name);
+                        else members.Add(name);
                         offset += part.Length + 1;
                     }
                     break;
-                case "Items.SortBy":
-                    var terms = value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                    descending = terms.Length == 2 && terms[1].Equals("desc", StringComparison.OrdinalIgnoreCase);
-                    if (terms.Length is 0 or > 2 ||
-                        terms.Length == 2 && !descending && !terms[1].Equals("asc", StringComparison.OrdinalIgnoreCase))
+                case "Items.Filter":
+                    if (!Member(option, value, option.Value.Length - option.Value.TrimStart().Length)) return;
+                    filter = value;
+                    break;
+                case "Items.LiveSorting":
+                case "Items.LiveGrouping":
+                case "Items.LiveFiltering":
+                    if (!bool.TryParse(value, out var enabled))
                     {
-                        Fail(option, "expects one property and optional asc or desc.");
+                        Fail(option, "requires a literal True or False.");
                         return;
                     }
-                    sort = terms[0];
-                    if (!Member(option, sort, option.Value.Length - option.Value.TrimStart().Length)) return;
-                    break;
-                case "Items.Filter":
-                case "Items.GroupBy":
-                    if (!Member(option, value, option.Value.Length - option.Value.TrimStart().Length)) return;
-                    if (option.PropertyName == "Items.Filter") filter = value;
-                    else group = value;
+                    if (enabled) live.Add(option.PropertyName);
                     break;
             }
         }
@@ -108,7 +126,21 @@ internal sealed partial class WpfNativeMarkupRewriter
             return;
         }
 
-        if (IsDesignerPreview)
+        foreach (var flag in live)
+        {
+            var missing = flag switch
+            {
+                "Items.LiveSorting" when sort.Count == 0 => "SortBy",
+                "Items.LiveGrouping" when group.Count == 0 => "GroupBy",
+                "Items.LiveFiltering" when filter is null && search is null => "Filter or Search",
+                _ => null
+            };
+            if (missing is null) continue;
+            Fail(options.First(a => a.PropertyName == flag), "requires " + missing + " on the same control.");
+            return;
+        }
+
+        if (IsDesignerPreview || sort.Count == 0 && group.Count == 0 && filter is null && search is null)
         {
             foreach (var option in options)
                 attributes[(option.Line, option.Column)].Single().Remove();
@@ -118,7 +150,8 @@ internal sealed partial class WpfNativeMarkupRewriter
         collectionPlans ??= new();
         var id = collectionPlans.Count;
         collectionPlans.Add(new WpfNativeCollectionPlan(id, row.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-            members, filter, sort, descending, group));
+            members, filter, sort, group, live.Contains("Items.LiveSorting"), live.Contains("Items.LiveGrouping"),
+            live.Contains("Items.LiveFiltering")));
         behaviorOwner ??= "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document);
         behaviors |= WpfControlBehavior.CollectionQuery;
 
@@ -144,7 +177,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
         }
 
-        bool Member(XamlPropertyAssignment option, string name, int start)
+        bool Member(XamlPropertyAssignment option, string name, int start, HashSet<string>? used = null)
         {
             bool Eligible(IPropertySymbol? property) =>
                 property is { IsStatic: false, IsIndexer: false, CanBeReferencedByName: true,
@@ -162,7 +195,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 foreach (var type in TypeMemberFinder.EnumerateInstanceMemberLookupTypes(row))
                 foreach (var property in type.GetMembers().OfType<IPropertySymbol>())
                     if (property.Name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) &&
-                        !members.Contains(property.Name) && Eligible(TypeMemberFinder.FindProperty(row, property.Name)))
+                        used?.Contains(property.Name) != true && Eligible(TypeMemberFinder.FindProperty(row, property.Name)))
                         results.Add(property.Name);
                 return false;
             }

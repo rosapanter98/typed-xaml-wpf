@@ -7,6 +7,7 @@ internal static class WpfImplicitPropertyAliases
 {
     private static readonly Dictionary<string, string> Aliases = new()
     {
+        ["DetailOf"] = "ContentControl.DetailOf",
         ["Phase"] = "Image.Phase",
         ["Virtualize"] = "Items.Virtualize",
         ["Search"] = "Items.Search",
@@ -14,6 +15,9 @@ internal static class WpfImplicitPropertyAliases
         ["SortBy"] = "Items.SortBy",
         ["GroupBy"] = "Items.GroupBy",
         ["Filter"] = "Items.Filter",
+        ["LiveSorting"] = "Items.LiveSorting",
+        ["LiveGrouping"] = "Items.LiveGrouping",
+        ["LiveFiltering"] = "Items.LiveFiltering",
         ["Loading"] = "Items.Loading",
         ["LoadingText"] = "Items.LoadingText",
         ["EmptyText"] = "Items.EmptyText",
@@ -59,11 +63,23 @@ internal static class WpfImplicitPropertyAliases
         name is not ("TargetType" or "BasedOn" or "Resources" or "Setters" or "Triggers" or "IsSealed" or "Dispatcher") &&
         name.IndexOf('.') < 0;
 
+    internal static readonly string[] OptionalNames =
+        { "HideBelow", "Loading", "LoadingText", "Error", "RetryCommand", "Prefix", "Suffix", "Icon", "Hint" };
+
+    internal static string? OptionalControlProperty(string name, string? control) => name switch
+    {
+        "Prefix" or "Suffix" or "Icon" or "Hint" when control == "TextBox" => "Input." + name,
+        "HideBelow" => "Layout.HideBelow",
+        "Loading" or "LoadingText" or "Error" or "RetryCommand" when control == "Grid" => "State." + name,
+        _ => null
+    };
+
     internal static bool IsGridPlacement(string name) => name is "Cell" or "Row" or "Column";
 
     internal static bool MatchesOwner(string name, string owner, string? element) => owner switch
     {
-        "Items" when name is "Virtualize" or "Search" or "SearchMembers" or "SortBy" or "GroupBy" or "Filter" or "Loading" or "LoadingText" => element is "ListBox" or "ListView" or "DataGrid",
+        "Items" when name is "Virtualize" or "Search" or "SearchMembers" or "SortBy" or "GroupBy" or "Filter"
+            or "LiveSorting" or "LiveGrouping" or "LiveFiltering" or "Loading" or "LoadingText" => element is "ListBox" or "ListView" or "DataGrid",
         "Items" => element is "ItemsControl" or "ListBox" or "ListView" or "DataGrid" or "TreeView",
         "Scope" => element is "Window" or "UserControl",
         "Form" => element == "ItemsControl",
@@ -89,6 +105,7 @@ internal static class WpfImplicitPropertyAliases
     internal static string? GetCanonicalName(string name, string? element) =>
         name switch
         {
+            "EmptyText" when element == "ContentControl" => "ContentControl.EmptyText",
             "Spacing" when element == "Grid" => "Grid.Spacing",
             "LiveEditing" when element is "Window" or "UserControl" => "Scope.LiveEditing",
             "Label" or "ShowValidation" or "Required" when element is "ComboBox" or "DatePicker" => element + "." + name,

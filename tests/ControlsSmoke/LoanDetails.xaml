@@ -1,0 +1,22 @@
+<UserControl x:Class="ControlsSmoke.LoanDetails" DataType="LoanBook"
+             FontFamily="Segoe UI" FontSize="14" Background="White">
+    <UserControl.Resources>
+        <Style x:Key="BorrowerLabel" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#324861"/>
+            <Setter Property="FontSize" Value="17"/>
+        </Style>
+    </UserControl.Resources>
+    <Grid Columns="180,*" Margin="20">
+        <ListBox x:Name="LoanList" ItemsSource="{Bind Loans, Mode=OneTime}"
+                 DisplayMemberPath="Equipment" Padding="5"/>
+        <ContentControl Column="1" Margin="20,0,0,0" x:Name="Detail"
+                        VerticalContentAlignment="Center" DetailOf="LoanList" EmptyText="Select a loan">
+            <StackPanel>
+                <TextBlock Text="Borrower" Margin="0,0,0,4"/>
+                <TextBlock Style="{StaticResource BorrowerLabel}" Text="{Bind Borrower}">
+                    <When Condition="IsOverdue" FontWeight="Bold" Foreground="#A32232"/>
+                </TextBlock>
+            </StackPanel>
+        </ContentControl>
+    </Grid>
+</UserControl>

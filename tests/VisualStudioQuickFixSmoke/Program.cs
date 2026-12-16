@@ -703,6 +703,25 @@ internal static partial class Program
         await CheckAttribute(implicitContext, "<ListBox | />", "DoubleClick", "EmptyText", "Loading", "ScrollToSelection", "SelectedItems", "Virtualize");
         var forms23 = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
             CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, collections: false))).GetProject(projectId)!;
+        var collections24 = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true)
+                .Replace("build_property._TypedXamlSupportsCollections25 = true", ""))).GetProject(projectId)!;
+        const string importControls = """xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls" """;
+        const string iconProbe = "<TextBox " + importControls + " Ic| />";
+        await CheckAttribute(implicitContext, iconProbe);
+        var controlsAssembly = CSharpCompilation.Create("TypedXaml.Wpf.Controls",
+            new[] { CSharpSyntaxTree.ParseText("namespace TypedXaml.Wpf.Controls { public static class Input {} }") },
+            implicitContext.MetadataReferences, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var controlsImage = new MemoryStream();
+        var controlsEmit = controlsAssembly.Emit(controlsImage, cancellationToken: token);
+        Require(controlsEmit.Success, string.Join(Environment.NewLine, controlsEmit.Diagnostics));
+        var withControls = implicitContext.AddMetadataReference(MetadataReference.CreateFromImage(controlsImage.ToArray()));
+        await CheckAttribute(withControls, iconProbe, "Icon");
+        await CheckAttribute(withControls, "<TextBox Ic| />");
+        await CheckAttribute(withControls, "<TextBox " + importControls + " Icon='Search' Ic| />");
+        await CheckFormHover(withControls, "<TextBox " + importControls + " Icon='Search' />", "Icon", "ui:Input.Icon");
+        await CheckFormHover(withControls, "<TextBox " + importControls + " ui:Input.Suffix='kg' />", "ui:Input.Suffix", "ui:Input.Suffix");
+
         const string queryGrid = """<DataGrid ItemsSource="{tx:Bind Rows}" Sea| />""";
         const string phaseImage = """<Image Source="{Binding Thumbnail}" Ph| />""";
         await CheckAttribute(implicitContext, phaseImage, "Phase");
@@ -710,6 +729,25 @@ internal static partial class Program
         await CheckAttribute(implicitContext, """<Image Source="{tx:Bind Name}" Ph| />""");
         await CheckFormHover(implicitContext, """<Image Source="{Binding Thumbnail}" Phase="1"/>""", "Phase", "tx:Image.Phase");
         await CheckAttribute(implicitContext, queryGrid, "Search", "SearchMembers");
+        const string multiSort = """<ListView ItemsSource="{tx:Bind Rows}" SortBy="LabelText desc, La|" />""";
+        await CheckAttribute(implicitContext, multiSort, "LabelCode");
+        await CheckAttribute(collections24, multiSort);
+        await CheckAttribute(collections24, """<ListView ItemsSource="{tx:Bind Rows}" SortBy="La|" />""", "LabelCode", "LabelText");
+        await CheckAttribute(typedContext, """<ListView ItemsSource="{tx:Bind Rows}" tx:Items.GroupBy="LabelCode, La|" />""", "LabelText");
+        const string liveSort = """<ListBox ItemsSource="{tx:Bind Rows}" SortBy="LabelText" Liv| />""";
+        await CheckAttribute(implicitContext, liveSort, "LiveSorting");
+        await CheckAttribute(collections24, liveSort);
+        await CheckAttribute(compact, """<ListBox ItemsSource="{Bind Rows}" GroupBy="LabelCode" Filter="CanReturn" Liv| />""",
+            "LiveFiltering", "LiveGrouping");
+        await CheckAttribute(compact, """<ListBox ItemsSource="{Bind Rows}" Liv| />""");
+        const string columnFormat = """<DataGrid ItemsSource="{tx:Bind Rows}"><Column Bind="LabelCode" For| /></DataGrid>""";
+        await CheckAttribute(implicitContext, columnFormat, "Format");
+        await CheckAttribute(collections24, columnFormat);
+        await CheckAttribute(implicitContext, columnFormat.Replace("LabelCode", "CanReturn"));
+        await CheckFormHover(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Format="G"/></DataGrid>""",
+            "Format", "Column.Format");
+        await CheckFormHover(compact, """<ListBox ItemsSource="{Bind Rows}" Filter="CanReturn" LiveFiltering="True"/>""",
+            "LiveFiltering", "tx:Items.LiveFiltering");
         await CheckAttribute(forms23, queryGrid);
         await CheckAttribute(forms23, """<local:CustomEditor Search="{tx:Bind Na|}" />""", "Name");
         await CheckAttribute(implicitContext, """<DataGrid ItemsSource="{Binding Rows}" Sea| />""");
@@ -1521,6 +1559,7 @@ internal static partial class Program
         {(forms ? "build_property._TypedXamlSupportsForms = true" : "")}
         {(forms && advancedForms ? "build_property._TypedXamlSupportsAdvancedForms = true" : "")}
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsCollectionViews = true" : "")}
+        {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsCollections25 = true" : "")}
         {(selectionShorthand ? "build_property._TypedXamlSupportsSelectionShorthand = true" : "")}
         build_property.TypedXamlImplicitProperties = {implicitProperties}
         build_property.TypedXamlImplicitExtensions = {implicitExtensions}

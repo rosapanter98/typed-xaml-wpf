@@ -115,6 +115,9 @@ internal static class Program
         switch (args)
         {
             case []:
+#if CHECKOUT_CONTROLS_25
+            case ["--controls"]:
+#endif
 #if CHECKOUT_COLLECTIONS_24
             case ["--collections"]:
 #endif
@@ -127,6 +130,9 @@ internal static class Program
 #endif
             case ["--help"]:
                 Console.WriteLine(usage);
+#if CHECKOUT_CONTROLS_25
+                Console.WriteLine("EquipmentCheckout --controls");
+#endif
 #if CHECKOUT_COLLECTIONS_24
                 Console.WriteLine("EquipmentCheckout --collections");
 #endif
@@ -221,6 +227,9 @@ internal static class Program
                     MinHeight = 610,
                     WindowStartupLocation = WindowStartupLocation.CenterScreen,
                     Content =
+#if CHECKOUT_CONTROLS_25
+                        args is ["--controls"] ? new LoanWorkspace(model) :
+#endif
 #if CHECKOUT_COLLECTIONS_24
                         args is ["--collections"] ? new LoanBrowser(model.Checkouts) :
 #endif

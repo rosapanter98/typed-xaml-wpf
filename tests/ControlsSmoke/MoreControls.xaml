@@ -1,0 +1,55 @@
+<UserControl x:Class="ControlsSmoke.MoreControls"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+             FontFamily="Segoe UI" FontSize="14" Background="{DynamicResource {ui:ThemeKey Surface}}" Foreground="{DynamicResource {ui:ThemeKey Text}}">
+    <UserControl.Resources>
+        <Style x:Key="Caption" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Muted}}"/>
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+    </UserControl.Resources>
+    <Grid Margin="32,26" Columns="350,380" ColumnSpacing="48">
+        <StackPanel Spacing="22">
+            <StackPanel>
+                <TextBlock Text="DateTimePicker" Style="{StaticResource Caption}"/>
+                <ui:DateTimePicker x:Name="Due" AutomationProperties.Name="Return by"/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="TimeSpanBox" Style="{StaticResource Caption}"/>
+                <ui:TimeSpanBox Value="02:30:00" AutomationProperties.Name="Duration"/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="MaskedTextBox" Style="{StaticResource Caption}"/>
+                <ui:MaskedTextBox Mask="000-000" Text="123-456" AutomationProperties.Name="Asset code"/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="RangeSlider" Style="{StaticResource Caption}"/>
+                <ui:RangeSlider LowerValue="20" UpperValue="70" AutomationProperties.Name="Price range"/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="ColorPicker" Style="{StaticResource Caption}"/>
+                <ui:ColorPicker SelectedColor="#2563EB" AutomationProperties.Name="Label color"/>
+            </StackPanel>
+        </StackPanel>
+        <StackPanel Column="1" Spacing="22">
+            <StackPanel>
+                <TextBlock Text="TextBox" Style="{StaticResource Caption}"/>
+                <TextBox x:Name="Lookup" Icon="Search" Hint="Find equipment" AutomationProperties.Name="Find equipment"/>
+                <TextBox x:Name="Cost" Margin="0,10,0,0" Prefix="NOK" Suffix="per day" Text="150" AutomationProperties.Name="Rental price"/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="CollectionEditor" Style="{StaticResource Caption}"/>
+                <ui:CollectionEditor x:Name="Kit" AutomationProperties.Name="Kit contents"/>
+            </StackPanel>
+            <StackPanel>
+                <TextBlock Text="NotificationHost" Style="{StaticResource Caption}"/>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="Show notification" Click="Announce" Style="{DynamicResource {ui:ThemeKey Button}}"/>
+                    <Button Content="Open dialog" Click="Confirm" Style="{DynamicResource {ui:ThemeKey PrimaryButton}}"/>
+                </StackPanel>
+                <ui:NotificationHost x:Name="Messages" Margin="0,12,0,0"/>
+            </StackPanel>
+        </StackPanel>
+    </Grid>
+</UserControl>

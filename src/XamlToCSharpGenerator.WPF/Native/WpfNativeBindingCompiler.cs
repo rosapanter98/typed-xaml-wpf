@@ -339,8 +339,8 @@ public sealed class WpfNativeBindingCompiler
         var resourceKeySource = WpfNativeResourceKeyClass.Emit(document, diagnostics, cancellationToken);
         var rowTypeDeclarations = ValidateRowTypeDeclarations(document, capture.Document.Root, context, namespaceOnly, cancellationToken);
         var gridShorthand = new WpfNativeGridShorthand(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken, aliases);
-        if (CompactPreviewLine is { } line && !compactStyles.HasDeclarationAt(line) &&
-            (namespaceOnly || !gridShorthand.HasDeclarationAt(line))) return Failure(diagnostics);
+        var previewNeedsColumns = CompactPreviewLine is { } line && !compactStyles.HasDeclarationAt(line) &&
+            (namespaceOnly || !gridShorthand.HasDeclarationAt(line));
         var spacing = new WpfNativeStackPanelSpacing(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken, aliases);
         // Every authored form contains the case-sensitive XML name Load, including
         // invalid property elements. tx:If can synthesize a host without that token.
@@ -380,6 +380,7 @@ public sealed class WpfNativeBindingCompiler
             includeDiagnosticSpans ? RecordMarkupArgument : null;
         var nativeMarkup = new WpfNativeMarkupRewriter(capture.Document.Root, settings.GlobalXmlnsPrefixes.Keys)
         {
+            IsDesignerPreview = CompactPreviewLine is not null,
             ImplicitProperties = aliases,
             TypedResources = new WpfNativeResourceLookup(context, resourceDocuments, referencedResources, resourceConstants)
             {
@@ -394,6 +395,8 @@ public sealed class WpfNativeBindingCompiler
             eventReceivers, eventCalls, deferredLoad, focus, owningViewBindings, declarativeTriggers, stateMatches,
             boundItemsSourceTypes, recordMarkupArgument);
         visitor.Visit(document.RootObject, context);
+        if (previewNeedsColumns && !nativeMarkup.HasPreviewColumnsAt(CompactPreviewLine.GetValueOrDefault()))
+            return Failure(diagnostics);
 
         // Corrections, completion and references collect their answers during traversal.
         // Editor diagnostics and previews still need the full lowering and emission pass.
@@ -1163,7 +1166,7 @@ public sealed class WpfNativeBindingCompiler
             var ownStyleScope = sourceStyleScope;
             if (sourceStyleScope is not null) styleScope = sourceStyleScope;
             else if (WpfCompiledBinding.IsDeferredScope(scope.Type, context) || inTemplate) styleScope = null;
-            var itemsSourceType = WpfNativeItemsSourceType.Infer(node, scope.Type, context, out var itemsSourceCapture);
+            var itemsSourceType = WpfNativeItemsSourceType.Infer(node, scope.Type, context, out var itemsSourceCapture, out var collectionType);
             var useColumnHint = columnRowType is not null && node.DataType is null &&
                 WpfDataGridRowType.IsDataGridColumn(scope.Type, context);
             var gridViewColumnRowType = WpfNativeGridViewRowType.GetColumnRowType(node, scope.Type, gridViewRowType, context);
@@ -1223,7 +1226,7 @@ public sealed class WpfNativeBindingCompiler
             XamlPropertyAssignment? selectedColumns = null;
             XamlPropertyAssignment? itemTemplate = null, contentTemplate = null;
             WpfCompiledBinding.BoundValueType? boundContent = null;
-            List<XamlPropertyAssignment>? rowBehaviors = null;
+            List<XamlPropertyAssignment>? rowBehaviors = null, collectionQuery = null;
             foreach (var authored in node.PropertyAssignments)
             {
                 if (isDeclarativeTrigger) continue;
@@ -1276,7 +1279,9 @@ public sealed class WpfNativeBindingCompiler
                 if (WpfNativeMarkupRewriter.IsControlBehavior(assignment.XmlNamespace, assignment.PropertyName))
                 {
                     // Indexers and named sources can prove the row type only after ItemsSource has been bound.
-                    if (assignment.PropertyName is "DataGrid.RowDoubleClick" or "ListBox.DoubleClick" or
+                    if (WpfNativeMarkupRewriter.IsCollectionQuery(assignment.PropertyName))
+                        (collectionQuery ??= new()).Add(assignment);
+                    else if (assignment.PropertyName is "DataGrid.RowDoubleClick" or "ListBox.DoubleClick" or
                         "DataGrid.SelectedItems" or "ListBox.SelectedItems")
                         (rowBehaviors ??= new()).Add(assignment);
                     else
@@ -1406,6 +1411,19 @@ public sealed class WpfNativeBindingCompiler
                 nativeMarkup.TypedResources?.ValidateTemplateConsumer(node, scope.Type, context, itemTemplate, itemsSourceType,
                     contentTemplate, boundContent);
             var effectiveRowType = WpfDataGridRowType.ResolveEffectiveType(node, scope.Type, context, itemsSourceType);
+            if (collectionQuery is not null)
+            {
+                try
+                {
+                    nativeMarkup.RewriteCollectionQuery(node, collectionQuery, scope.Type, context, bindings,
+                        itemsSourceType, itemsSourceCapture?.CollectionType ?? collectionType);
+                }
+                catch (WpfPendingBindingValidationException pending) when (
+                    ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
+                {
+                    attributesEvaluated = false;
+                }
+            }
             if (rowBehaviors is not null)
                 foreach (var behavior in rowBehaviors)
                     RewriteBehavior(behavior, effectiveRowType ?? itemsSourceType);

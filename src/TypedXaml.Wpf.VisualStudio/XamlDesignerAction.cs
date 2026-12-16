@@ -29,7 +29,7 @@ internal sealed class XamlDesignerAction(VisualStudioWorkspace workspace, Soluti
     {
         var line = selection.Start.GetContainingLine().GetText();
         return line.IndexOf('<') >= 0 &&
-            (line.Contains("<Grid") || line.Contains(":Grid") ||
+            (line.Contains("<Grid") || line.Contains(":Grid") || line.Contains("<DataGrid") || line.Contains(":DataGrid") ||
              line.Contains("Style") || line.Contains("Template") || line.Contains("When") || line.Contains("Set"));
     }
 

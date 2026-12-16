@@ -4,6 +4,14 @@ The 2.0 tag includes the 1.9 work. Read the [upgrade guide](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
 
+## 2.4 — Collections and scrolling (in development)
+
+- [Search, filter, sort and group](SimpleXaml.md#search-and-group-a-collection) per control. Check row members at build time and keep the shared collection intact.
+- Use loading and empty states together. Generate readable compact column headings on request.
+- Offer completion and hover help in Visual Studio 2026. Preview compact DataGrid columns and adaptive Grid layouts in the Designer snapshot.
+- Try [deferred image bindings](SimpleXaml.md#defer-thumbnail-bindings) in recycled rows. Keep this opt-in while evaluating more workloads.
+- Compare [Equipment Checkout](../samples/EquipmentCheckout/Views/LoanBrowser.xaml) with stock WPF and [measure 10,000 and 100,000 rows plus 500-view builds](BindingComparison.md#collections-in-24).
+
 ## 2.3 — Adaptive forms and validation
 
 2.3 includes the work originally planned for 2.2.
@@ -196,7 +204,7 @@ phases to the features and checks that replaced them.
   Use `d:DataContext` for sample values. Edits to compiled bindings and
   expressions can still require a rebuild. See the [editor matrix](NativeDevelopment.md#editor-and-hot-reload-coverage).
 - **Designer.** The [style and template preview](SimpleXaml.md#write-a-compact-style-or-control-template)
-  expands compact Grid layout. A Grid by itself does not offer this action.
+  expands compact Grid layout. Since 2.0 a standalone Grid also offers this action.
   The raw Designer can still require explicit namespace declarations.
 - **IDE coverage.** Visual Studio 2026 is the primary editor. The Quick Info
   provider returned the expected type, but hover delivery varied across runs.
@@ -214,9 +222,9 @@ for projects with and without the feature.
 
 ## Research — Prototypes and open questions
 
-- **Rendering large lists.** Measure scrolling with costly thumbnails before
-  considering phased rendering (`tx:Phase`). Check recycled rows for stale
-  content and compare with [deferred loading](SimpleXaml.md#load-a-view-section-when-it-is-needed).
+- **Rendering large lists.** Compare the 2.4 image experiment with
+  [deferred loading](SimpleXaml.md#load-a-view-section-when-it-is-needed)
+  before considering phases for other content.
 - **Optional theme.** Explore `tx:Theme` and `tx:Button.Variant` for system,
   light and dark modes, accent colors, spacing, typography, rounded corners
   and validation states. Respect high contrast, keyboard focus and application

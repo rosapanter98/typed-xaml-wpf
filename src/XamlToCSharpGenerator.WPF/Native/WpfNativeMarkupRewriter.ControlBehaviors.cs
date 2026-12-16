@@ -84,6 +84,8 @@ internal sealed partial class WpfNativeMarkupRewriter
             or "DatePicker.Label" or "DatePicker.ShowValidation" or "DatePicker.Required"
             or "Button.Shortcut" or "Button.ShowShortcut" or "Button.FocusFirstError" or "Form.ValidationSummary"
             or "TextBox.Placeholder" or "TextBox.SelectAllOnFocus" or "Items.EmptyTemplate" or FormTextReadOnly or FormerFormReadOnly
+            or "Items.Search" or "Items.SearchMembers" or "Items.Filter" or "Items.SortBy" or "Items.GroupBy"
+            or "Items.Loading" or "Items.LoadingText" or "Image.Phase"
             or Virtualize or InheritContext or "Items.EmptyText" or "Button.ShowBusy"
             or "TreeView.SelectedItem" or "ScrollViewer.AutoScroll"
             or "TextBlock.Selectable" or "ComboBox.Searchable" or "Window.RememberPlacement"
@@ -96,13 +98,19 @@ internal sealed partial class WpfNativeMarkupRewriter
         INamedTypeSymbol? itemParent, INamedTypeSymbol? itemsSourceType)
     {
         var name = assignment.PropertyName;
+        if (name == "Image.Phase")
+        {
+            RewriteImagePhase(node, assignment, host, context);
+            return;
+        }
         bool Is(string ns, string type) =>
             WpfKnownTypeResolver.TryResolveControl(ns, type, context.Compilation, out var expected) &&
             expected is not null && host is not null && TypeMemberFinder.IsSameOrDerivedFrom(host, expected);
 
         var control = name switch
         {
-            "Items.EmptyTemplate" or "Items.EmptyText" or "Form.ValidationSummary" => "ItemsControl",
+            "Items.EmptyTemplate" or "Items.EmptyText" or "Form.ValidationSummary"
+                or "Items.Loading" or "Items.LoadingText" => "ItemsControl",
             "Button.ShowBusy" or "Button.Shortcut" or "Button.ShowShortcut" or "Button.FocusFirstError" => "Button",
             "TreeView.SelectedItem" => "TreeView",
             "ScrollViewer.AutoScroll" => "ScrollViewer",
@@ -130,6 +138,20 @@ internal sealed partial class WpfNativeMarkupRewriter
             return;
         }
 
+        if (name is "Items.Loading" or "Items.LoadingText" or "Items.EmptyText")
+        {
+            if (IsDesignerPreview)
+            {
+                if (attributes.TryGetValue((assignment.Line, assignment.Column), out var preview) && preview.Length == 1)
+                    preview[0].Remove();
+                return;
+            }
+            if (name != "Items.EmptyText" && host.Name is not ("ListBox" or "ListView" or "DataGrid"))
+            {
+                Fail("requires a ListBox, ListView or DataGrid.");
+                return;
+            }
+        }
         var value = assignment.Value.Trim();
         if (name is "Form.ValidationSummary" or "Button.FocusFirstError")
         {
@@ -189,6 +211,16 @@ internal sealed partial class WpfNativeMarkupRewriter
                 CheckShortcut(assignment, value, context);
                 behaviors |= WpfControlBehavior.Shortcut;
                 break;
+            case "Items.LoadingText":
+                if (!node.PropertyAssignments.Any(p => attributes.TryGetValue((p.Line, p.Column), out var matches) &&
+                        matches.Length == 1 && ResolvedName(matches[0]) == XName.Get("Items.Loading", WpfXmlNamespaces.TypedXaml)) ||
+                    value.Length == 0 || WpfMarkupExtensionSemantics.IsMarkupAttribute(value) && !Resource())
+                {
+                    Fail("requires Loading on the same control and a message or WPF resource.");
+                    return;
+                }
+                behaviors |= WpfControlBehavior.LoadingText;
+                break;
             case "Items.EmptyText":
             case "TextBox.Placeholder":
                 if (name == "Items.EmptyText" && node.PropertyAssignments.Any(p =>
@@ -239,10 +271,11 @@ internal sealed partial class WpfNativeMarkupRewriter
                 }
                 behaviors |= WpfControlBehavior.EmptyTemplate;
                 break;
+            case "Items.Loading":
             case FormTextReadOnly:
                 if (!bool.TryParse(value, out _))
                 {
-                    // A form policy observes changes even on a OneTime or TwoWay page.
+                    // A Boolean control option observes changes even on a OneTime or TwoWay page.
                     var direct = WpfNativeBooleanGuard.TryRead(value, context, out var markup);
                     var expression = string.Empty;
                     var bound = direct
@@ -255,11 +288,11 @@ internal sealed partial class WpfNativeMarkupRewriter
                         Fail("requires True, False, a Boolean expression or a direct notifying Boolean property.");
                         return;
                     }
-                    bindings.Add(new ResolvedPropertyAssignment("IsReadOnly", expression, null, null, assignment.Line, assignment.Column,
+                    bindings.Add(new ResolvedPropertyAssignment(form ? "IsReadOnly" : "Loading", expression, null, null, assignment.Line, assignment.Column,
                         FrameworkPayload: new ResolvedFrameworkPropertyPayload(FrameworkId: "WPF", PropertyOwnerTypeName: null,
                             PropertyFieldName: null, BindingKind: direct ? WpfCompiledBinding.BindingKind : null)));
                 }
-                behaviors |= WpfControlBehavior.FormReadOnly;
+                behaviors |= form ? WpfControlBehavior.FormReadOnly : WpfControlBehavior.Loading;
                 break;
         }
 
@@ -317,5 +350,5 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     internal string EmitControlBehaviors(string classNamespace) =>
         behaviorOwner is null ? string.Empty :
-            WpfNativeControlBehaviorEmitter.Emit(classNamespace, behaviorOwner, behaviors);
+            WpfNativeControlBehaviorEmitter.Emit(classNamespace, behaviorOwner, behaviors, collectionPlans);
 }

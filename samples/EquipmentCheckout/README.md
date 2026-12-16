@@ -32,6 +32,16 @@ the editor while a field is invalid and exercises both summary navigation and
 the first-error button. The [fixed breakpoint check](Verification/CheckoutFormProbe.xaml)
 compares the positions of the inputs with explicit WPF.
 
+## Search loans and group returns
+
+With a [local 2.4 build](#try-a-local-library-build), run
+`dotnet run --no-build -- --collections`. Search for a borrower or
+equipment, clear the query, then try a term with no matches. The grid
+changes while the grouped list of returned equipment stays intact.
+[LoanBrowser.xaml](Views/LoanBrowser.xaml) binds both to the same collection.
+The workflow check compares results with a separate WPF collection view
+and exercises loading and empty messages.
+
 ## Try compact inventory columns
 
 With verification enabled on 1.8.0 or later,
@@ -110,7 +120,7 @@ Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The reposi
 
 ~~~powershell
 git submodule update --init
-$version = '2.3.0-local'
+$version = '2.4.0-local'
 $feed = Join-Path (Get-Location).Path 'artifacts/local-packages'
 dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o $feed -p:Version=$version -p:PackageVersion=$version
 $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'

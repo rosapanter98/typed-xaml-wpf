@@ -99,11 +99,19 @@
     <CheckoutVerifyImplicitExtensions>true</CheckoutVerifyImplicitExtensions>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_IMPLICIT_EXTENSIONS</DefineConstants>
   </PropertyGroup>
-  <!-- Keep the published sample usable until consumers select the 2.3 compiler. -->
+  <!-- Keep older packages on their compatible editor. -->
   <PropertyGroup Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '2.3.0')) and '$(TypedXamlCompact)' != 'false' and '$(TypedXamlImplicitProperties)' != 'false' and '$(TypedXamlImplicitExtensions)' != 'false'">
     <CheckoutUsesForms23>true</CheckoutUsesForms23>
     <DefineConstants>$(DefineConstants);CHECKOUT_FORMS_23</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutUsesForms23)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '2.4.0'))">
+    <CheckoutCollections>true</CheckoutCollections>
+    <DefineConstants>$(DefineConstants);CHECKOUT_COLLECTIONS_24</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutCollections)' != 'true'">
+    <Page Remove="Views\LoanBrowser.xaml" />
+    <Compile Remove="Views\LoanBrowser.xaml.cs;Verification\LoanBrowserSmoke.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(CheckoutUsesForms23)' != 'true'">
     <Page Remove="Views\CompiledEditor.xaml;Verification\CheckoutProductivityProbe.xaml" />
     <Compile Remove="Verification\CheckoutProductivityProbe.xaml.cs" />

@@ -242,12 +242,13 @@
       <!-- 1.x also supports implicit properties but requires attached selection syntax. -->
       <_TypedXamlSupportsForms>true</_TypedXamlSupportsForms>
       <_TypedXamlSupportsAdvancedForms>true</_TypedXamlSupportsAdvancedForms>
+      <_TypedXamlSupportsCollectionViews>true</_TypedXamlSupportsCollectionViews>
       <_TypedXamlSupportsSelectionShorthand>true</_TypedXamlSupportsSelectionShorthand>
       <TypedXamlDesignTimeTargetFramework>$(TargetFramework)</TypedXamlDesignTimeTargetFramework>
       <TypedXamlDesignTimeTargetFrameworks>$([System.String]::Copy('$(TargetFrameworks)').Replace(';', ','))</TypedXamlDesignTimeTargetFrameworks>
     </PropertyGroup>
     <ItemGroup>
-      <CompilerVisibleProperty Include="TypedXamlDesignTimeTargetFramework;TypedXamlDesignTimeTargetFrameworks;_TypedXamlSupportsSelectionShorthand;_TypedXamlSupportsForms;_TypedXamlSupportsAdvancedForms" />
+      <CompilerVisibleProperty Include="TypedXamlDesignTimeTargetFramework;TypedXamlDesignTimeTargetFrameworks;_TypedXamlSupportsSelectionShorthand;_TypedXamlSupportsForms;_TypedXamlSupportsAdvancedForms;_TypedXamlSupportsCollectionViews" />
       <_WxsgNativeDesignTimeOriginal Include="@(_WxsgNativeDesignTimePage);@(_WxsgNativeDesignTimeApplication);@(_WxsgNativeDesignTimeResourceDictionary)" />
       <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TypedXamlAutomaticSelection" Condition="'@(_WxsgNativeDesignTimeOriginal)' != ''" />
       <CompilerVisibleItemMetadata Include="_TypedXamlResourceContext" MetadataName="TargetPath" Condition="'@(_TypedXamlResourceContext)' != ''" />

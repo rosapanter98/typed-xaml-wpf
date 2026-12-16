@@ -289,6 +289,16 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                 TypeResolver.ResolveTypeSymbol(owner.Name.NamespaceName, control, ImmutableArray<string>.Empty, context), context))
             members.Add("SelectedItems");
 
+        bool? typedSource = null;
+        bool CanQuery()
+        {
+            if (!context.Document.IsClassBacked || owner.Attribute("ItemsSource") is not { } source) return false;
+            var namespaces = context.XmlNamespaces;
+            foreach (var declaration in owner.AncestorsAndSelf().Reverse().Attributes().Where(a => a.IsNamespaceDeclaration))
+                namespaces = namespaces.SetItem(declaration.Name.Namespace == XNamespace.Xmlns ? declaration.Name.LocalName : "", declaration.Value);
+            return WpfCompiledBinding.IsDirectMarker(source.Value, context.WithXmlNamespaces(namespaces));
+        }
+
         foreach (var name in WpfImplicitPropertyAliases.Names)
         {
             if (!name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) ||
@@ -338,6 +348,13 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                     !owner.Ancestors().Any(node => node.Name.LocalName is "DataTemplate" or "ControlTemplate" or
                         "HierarchicalDataTemplate" or "ResourceDictionary" or "Style" || node.Name == tx + "Template" ||
                         node.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal)),
+                "Search" or "SearchMembers" or "SortBy" or "GroupBy" or "Filter" =>
+                    typedSource ??= CanQuery(),
+                "Phase" => context.Document.IsClassBacked && owner.Attribute("Source") is { } source &&
+                    WpfNativeMarkupRewriter.TryImagePhasePath(source.Value, context, out _),
+                "Loading" => context.Document.IsClassBacked,
+                "LoadingText" => context.Document.IsClassBacked &&
+                    (owner.Attribute("Loading") is not null || owner.Attribute(tx + "Items.Loading") is not null),
                 "EmptyText" => context.Document.IsClassBacked && owner.Attribute(tx + "Items.EmptyTemplate") is null,
                 "InheritDataContext" => owner.Attribute("DataContext") is null &&
                     !owner.Elements().Any(child => child.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal)),

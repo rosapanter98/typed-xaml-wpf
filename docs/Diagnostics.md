@@ -131,6 +131,14 @@ Native preparation rejected the XAML construct or could not preserve its ownersh
 For [search, text selection and window placement](SimpleXaml.md#search-a-combobox-copy-text-and-restore-a-window),
 use a literal `True` or `False` on the matching control in a class-backed view.
 
+For [collection queries](SimpleXaml.md#search-and-group-a-collection), bind
+`ItemsSource` directly with `tx:Bind`. Pair `Search` with `SearchMembers`.
+Use direct, readable string properties for search and a Boolean property
+for `Filter`. Supply one property for each sort or group key. Use
+`LoadingText` with `Loading`, and choose either `Header` or `AutoHeader`.
+For [deferred images](SimpleXaml.md#defer-thumbnail-bindings), use phase
+`1` and a simple stock WPF source binding such as `{Binding Thumbnail}`.
+
 For [automatic forms](SimpleXaml.md#build-a-responsive-form), remove explicit
 row definitions, positions, spans and splitters when using automatic placement.
 Give `StackBelow` a positive width and declare at least two columns.

@@ -73,6 +73,29 @@ internal static partial class Program
             await XamlDesignerAction.PrepareAsync(compact, path, grid.Replace("Rows=\"Auto,*\" RowSpacing=\"12\"", "")
                 .Replace("Row=\"1\"", ""), 2, token) is null, "Only a valid compact Grid declaration should offer a preview.");
 
+        const string collection = """
+            <UserControl x:Class="QuickFixFixture.View" DataType="ViewModel">
+                <DataGrid ItemsSource="{Bind Rows}" Search="{Bind Name}" SearchMembers="LabelText"
+                          SortBy="LabelText desc" Loading="{Bind CanEdit}" EmptyText="No results">
+                    <Column Bind="LabelText" AutoHeader="True"/>
+                </DataGrid>
+            </UserControl>
+            """;
+        var listPreview = await XamlDesignerAction.PrepareAsync(compact, path, collection, 2, token);
+        Require(listPreview is not null && listPreview.Contains("ItemsSource=\"{tx:Bind Rows}\"") &&
+            listPreview.Contains("Header=\"Label Text\"") && !listPreview.Contains("SearchMembers=") &&
+            !listPreview.Contains("Loading=") && !listPreview.Contains("__WXSG_"),
+            "Preview a compact DataGrid using its original design rows and native headers.");
+        Require(await XamlDesignerAction.PrepareAsync(compact, path, collection.Replace("LabelText desc", "Unknown"), 2, token) is null &&
+            await XamlDesignerAction.PrepareAsync(compact, path, collection, 4, token) is null,
+            "Invalid collection paths or an unrelated child must not offer a preview.");
+        var adaptive = grid.Replace("Rows=\"Auto,*\" RowSpacing=\"12\"", "MinColumnWidth=\"200\" Spacing=\"12\"")
+            .Replace("Row=\"1\"", "");
+        var adaptivePreview = await XamlDesignerAction.PrepareAsync(compact, path, adaptive, 2, token);
+        Require(adaptivePreview is not null && adaptivePreview.Contains("Grid.RowDefinitions") &&
+            !adaptivePreview.Contains("MinColumnWidth") && !adaptivePreview.Contains("__WXSG_"),
+            "A responsive grid should preview its initial native layout without a generated resize handler.");
+
         // This variant can load in a real WPF parser without installing the Designer schema assembly.
         var explicitRow = grid.Replace("<UserControl ", "<UserControl xmlns:local=\"clr-namespace:QuickFixFixture\" ")
             .Replace("ItemsSource=\"{Bind Rows}\"", "tx:DataGrid.RowType=\"local:CheckoutRow\"");

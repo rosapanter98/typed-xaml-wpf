@@ -16,6 +16,11 @@ internal sealed partial class WpfNativeMarkupRewriter
 {
     private List<(XElement Column, XAttribute Source, XAttribute Binding, bool Check, bool ThreeState, bool Direct, bool SetAutoGenerate)>? compactColumns;
 
+    // Only offer a snapshot for a DataGrid whose columns actually passed the compact binder.
+    internal bool HasPreviewColumnsAt(int line) => compactColumns?.Any(item =>
+        (item.Direct ? item.Column.Parent : item.Column.Parent?.Parent) is System.Xml.IXmlLineInfo grid &&
+        grid.LineNumber == line) == true;
+
     internal bool IsCompactColumn(XamlObjectNode node, BindingContext context) =>
         node.XmlTypeName == "Column" && (WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) ||
             ImplicitProperties is not null && WpfNativeImplicitProperties.CanUseColumn(node, node.XmlNamespace, context));
@@ -52,15 +57,29 @@ internal sealed partial class WpfNativeMarkupRewriter
             Fail("requires AutoGenerateColumns to be omitted or False.");
             return;
         }
+        if (context.NativePathQuery is { ProbeMember: { } marker, Members: { } members } query &&
+            column.PropertyAssignments.Any(p => p.PropertyName == marker && p.XmlNamespace.Length == 0))
+        {
+            if ("AutoHeader".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) &&
+                !column.PropertyAssignments.Any(p => p.PropertyName is "Header" or "AutoHeader"))
+                members.Add("AutoHeader");
+            return;
+        }
         var bind = column.PropertyAssignments.FirstOrDefault(p => p.PropertyName == "Bind" && p.XmlNamespace.Length == 0);
         if (bind is null || bind.Condition is not null ||
             !attributes.TryGetValue((bind.Line, bind.Column), out var matches) || matches.Length != 1 ||
             matches[0].Parent is not { } element || PreservesXmlSpace(element) ||
             element.Elements().Any() || !string.IsNullOrWhiteSpace(element.Value) ||
             element.Attributes().Any(a => !a.IsNamespaceDeclaration &&
-                (a.Name.NamespaceName.Length != 0 || a.Name.LocalName is not ("Bind" or "Header" or "Width" or "MinWidth" or "MaxWidth" or "IsReadOnly"))))
+                (a.Name.NamespaceName.Length != 0 || a.Name.LocalName is not ("Bind" or "Header" or "AutoHeader" or "Width" or "MinWidth" or "MaxWidth" or "IsReadOnly"))))
         {
-            Fail("needs Bind and only accepts Header, Width, MinWidth, MaxWidth and IsReadOnly as optional attributes. Use a native WPF column for custom editors or templates.");
+            Fail("needs Bind and only accepts Header, AutoHeader, Width, MinWidth, MaxWidth and IsReadOnly as optional attributes. Use a native WPF column for custom editors or templates.");
+            return;
+        }
+        if (element.Attribute("AutoHeader") is { } autoHeader &&
+            (!bool.TryParse(autoHeader.Value, out var splitHeader) || splitHeader && element.Attribute("Header") is not null))
+        {
+            Fail("requires AutoHeader=True or False. Omit Header when AutoHeader is enabled.");
             return;
         }
         var readOnly = column.PropertyAssignments.FirstOrDefault(p => p.PropertyName == "IsReadOnly" && p.XmlNamespace.Length == 0);
@@ -111,6 +130,21 @@ internal sealed partial class WpfNativeMarkupRewriter
             context.Document.FilePath, column.Line, column.Column, true));
     }
 
+    // Split at word boundaries while keeping acronyms such as "URL" together.
+    private static string SplitHeader(string member)
+    {
+        var text = new System.Text.StringBuilder(member.Length);
+        for (int i = 0; i < member.Length; i++)
+        {
+            if (i > 0 && char.IsUpper(member[i]) &&
+                (char.IsLower(member[i - 1]) || char.IsDigit(member[i - 1]) ||
+                 char.IsUpper(member[i - 1]) && i + 1 < member.Length && char.IsLower(member[i + 1])))
+                text.Append(' ');
+            text.Append(member[i]);
+        }
+        return text.ToString();
+    }
+
     private void ApplyCompactColumns()
     {
         if (compactColumns is null) return;
@@ -123,7 +157,14 @@ internal sealed partial class WpfNativeMarkupRewriter
             var path = source.Value.Trim();
             source.Remove();
             column.Name = wpf + (check ? "DataGridCheckBoxColumn" : "DataGridTextColumn");
-            if (column.Attribute("Header") is null) column.SetAttributeValue("Header", path.Substring(path.LastIndexOf('.') + 1));
+            var autoHeader = column.Attribute("AutoHeader");
+            autoHeader?.Remove();
+            if (column.Attribute("Header") is null)
+            {
+                var member = path.Substring(path.LastIndexOf('.') + 1);
+                column.SetAttributeValue("Header", bool.TryParse(autoHeader?.Value, out var split) && split
+                    ? SplitHeader(member) : member);
+            }
             column.Add(new XAttribute("SortMemberPath", path));
             if (column.Attribute("IsReadOnly") is null) column.SetAttributeValue("IsReadOnly", "True");
             column.Add(target);

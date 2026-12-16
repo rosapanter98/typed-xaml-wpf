@@ -20,9 +20,20 @@ internal static class WpfNativeBooleanGuard
 
         var argument = markup.Arguments[0];
         var path = XamlQuotedValueSemantics.TrimAndUnquote(argument.RawValue ?? argument.Value).Trim();
-        if (!WpfCompiledBinding.TryParsePath(path, out var names) || names.Length != 1 ||
-            TypeMemberFinder.FindProperty(model, names[0]) is not { Type.SpecialType: SpecialType.System_Boolean } property ||
-            !WpfCompiledBinding.IsSupportedPathProperty(property, allowSetterOnly: false))
+        bool Supported(string name) =>
+            TypeMemberFinder.FindProperty(model, name) is { Type.SpecialType: SpecialType.System_Boolean } property &&
+            WpfCompiledBinding.IsSupportedPathProperty(property, allowSetterOnly: false);
+
+        if (scope.NativePathQuery is { ProbeMember: { } marker, Members: { } members } query && marker == path)
+        {
+            foreach (var type in TypeMemberFinder.EnumerateInstanceMemberLookupTypes(model))
+            foreach (var candidate in type.GetMembers())
+                if (candidate is IPropertySymbol && candidate.Name.StartsWith(query.Prefix, System.StringComparison.OrdinalIgnoreCase) &&
+                    Supported(candidate.Name))
+                    members.Add(candidate.Name);
+            return false;
+        }
+        if (!WpfCompiledBinding.TryParsePath(path, out var names) || names.Length != 1 || !Supported(names[0]))
             return false;
 
         // The behavior observes the condition even on a TwoWay or OneTime page.

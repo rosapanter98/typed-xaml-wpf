@@ -197,6 +197,9 @@ try {
     $vendorSections = [regex]::Matches($config, '(?ms)^' + [regex]::Escape($vendorHeader) + '\r?\n(?<body>.*?)(?=^\[|\z)')
     if ($vendorSections.Count -ne 1) { throw "Expected one editorconfig section for $vendorHeader." }
     $vendorLines = $vendorSections[0].Groups['body'].Value -split '\r?\n'
+    if ($config -notmatch '(?m)^build_property\._TypedXamlSupportsCollectionViews = true\s*$') {
+        throw 'The design-time project must advertise collection support to the VSIX.'
+    }
     if ($config -notmatch '(?m)^build_property\._TypedXamlSupportsAdvancedForms = true\s*$') {
         throw 'The design-time project must advertise advanced form support to the VSIX.'
     }

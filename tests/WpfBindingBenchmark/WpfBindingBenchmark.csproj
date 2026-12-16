@@ -4,10 +4,12 @@
     <OutputType>Exe</OutputType>
     <UseWPF>true</UseWPF>
     <UseAppHost>false</UseAppHost>
+    <DefineConstants Condition="'$(UseTypedSearch)' == 'true'">$(DefineConstants);TYPED_SEARCH</DefineConstants>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Page Remove="QueryGrid.xaml" Condition="'$(UseTypedSearch)' != 'true'" />
     <PackageReference Include="$(BenchmarkPackageId)" Version="$(BenchmarkPackageVersion)" PrivateAssets="all" />
   </ItemGroup>
 </Project>

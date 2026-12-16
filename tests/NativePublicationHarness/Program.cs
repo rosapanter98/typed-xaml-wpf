@@ -246,8 +246,15 @@ internal static class Program
             catch (InvalidDataException error) when (error.Message.StartsWith("No matching Native object", StringComparison.Ordinal)) { }
 
             marker.SetAttribute("PreviousSHA256", digest);
+            // Exercise UTF-8 and XML escaping across multiple output buffers.
+            var map = string.Concat(Enumerable.Repeat("Ångström & <東京> \"📄\"\r\n", 2048));
+            ((XmlElement)candidate.SelectSingleNode("/NativeOutputs/Page")!).SetAttribute("SourceMap", map);
             var updated = Prepare();
             store.Commit(updated);
+            var xml = updated.Document.OuterXml;
+            var checksum = Convert.ToHexString(SHA256.HashData(Utf8.GetBytes(xml)));
+            if (!File.ReadAllBytes(updated.RecordPath).SequenceEqual(Utf8.GetBytes(xml + "\n<!-- WXSG-COMMIT:" + checksum + " -->\n")))
+                throw new InvalidDataException("Native publication bytes differ from the schema 2 record format.");
             var current = store.ReadCurrent() ?? throw new InvalidDataException("Missing updated publication.");
             var binding = ((XmlElement)current.Document.SelectSingleNode("/NativeOutputs/Source")!).GetAttribute("Path");
             if (current.InputSignature != InputSignature("new") ||

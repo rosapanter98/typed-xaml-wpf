@@ -42,7 +42,7 @@ internal static class KeyboardFocusSmoke
 
     internal static int Run()
     {
-        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var app = Program.CreateApplication();
         app.Dispatcher.InvokeAsync(() =>
         {
             var failures = new List<string>();
@@ -64,12 +64,47 @@ internal static class KeyboardFocusSmoke
             try { ExerciseAdaptiveEditor(); }
             catch (Exception error) { failures.Add($"adaptive: {error}"); }
 #endif
+#if CHECKOUT_COLLECTIONS_24
+            try { ExerciseLoanBrowser(); }
+            catch (Exception error) { failures.Add($"collections: {error}"); }
+#endif
             foreach (string failure in failures)
                 Console.Error.WriteLine(failure);
             app.Shutdown(failures.Count == 0 ? 0 : 1);
         });
         return app.Run();
     }
+
+#if CHECKOUT_COLLECTIONS_24
+    private static void ExerciseLoanBrowser()
+    {
+        var view = new Views.LoanBrowser([
+            new Data.Checkout(1, "Camera", "Alex", 1, false),
+            new Data.Checkout(2, "Tripod", "Jamie", 1, true)
+        ]);
+        var window = new Window { Content = view, Width = 980, Height = 450, ShowInTaskbar = false };
+        window.Show();
+        try
+        {
+            HeadlessWindow.Pump();
+            GiveFocus(view.Query);
+            ReplaceText(view.Query, "missing");
+            Require(view.Query.IsKeyboardFocused && view.Loans.Items.Count == 0,
+                "The empty result should leave the search field focused.");
+            ReplaceText(view.Query, "cam");
+            Require(view.Query.IsKeyboardFocused && view.Loans.Items.Count == 1 && view.Returns.Items.Count == 1,
+                "Refining the search should preserve focus and leave the grouped view intact.");
+            var handle = new WindowInteropHelper(window).Handle;
+            int keyData = 1 | ((int)MapVirtualKey(TabKey, 0) << 16);
+            PostWindowInput(handle, KeyDown, TabKey, keyData);
+            PostWindowInput(handle, KeyUp, TabKey, keyData | unchecked((int)0xc0000000));
+            HeadlessWindow.Pump();
+            Require(view.Loans.IsKeyboardFocusWithin, "Tab should move from search into the filtered grid.");
+            Console.WriteLine("collections: search, empty results and Tab into the grid passed.");
+        }
+        finally { window.Close(); }
+    }
+#endif
 
     private static void Exercise(bool stock)
     {

@@ -83,6 +83,9 @@ internal static class AppSmoke
         CheckoutProductivityProbe.Verify(output);
 #endif
 #endif
+#if CHECKOUT_COLLECTIONS_24
+        LoanBrowserSmoke.Verify(baseline, output);
+#endif
         Console.WriteLine($"Checkout workflow: {checks} assertions passed.");
     }
 

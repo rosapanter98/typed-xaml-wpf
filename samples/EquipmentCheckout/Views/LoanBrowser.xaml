@@ -1,0 +1,46 @@
+<UserControl DataType="LoanBrowserModel" FontFamily="Segoe UI" FontSize="15"
+             Background="{StaticResource CanvasBrush}" Foreground="{StaticResource MainText}">
+  <AdornerDecorator>
+    <Grid Rows="Auto,*" Spacing="20" Margin="24">
+      <TextBlock Style="{StaticResource SectionTitle}" Text="Equipment checkout" />
+      <Grid Row="1" Columns="5*,2*" Spacing="18">
+        <Border Style="{StaticResource SurfacePanel}">
+          <Grid Rows="Auto,*" Spacing="14">
+            <TextBox x:Name="Query" Placeholder="Search equipment or borrower" ClearButton="True"
+                     AutomationProperties.Name="Search checkouts" Text="{Bind Search, UpdateSourceTrigger=PropertyChanged}" />
+            <DataGrid x:Name="Loans" Row="1" ItemsSource="{Bind Records}"
+                      Search="{Bind Search}" SearchMembers="Equipment, Borrower" SortBy="Equipment"
+                      Loading="{Bind IsLoading}" LoadingText="Loading checkouts…" EmptyText="No matching checkouts"
+                      AutomationProperties.Name="Checkout log" CanUserAddRows="False" IsReadOnly="True"
+                      HeadersVisibility="Column" Virtualize="True" RowHeight="40" ColumnHeaderHeight="36"
+                      GridLinesVisibility="None" AlternatingRowBackground="{StaticResource CanvasBrush}"
+                      Background="White" BorderBrush="{StaticResource LineBrush}">
+              <Column Bind="Equipment" Width="2*" />
+              <Column Bind="Borrower" Width="*" />
+              <Column Bind="QuantityLabel" Header="Quantity" Width="95" />
+              <Column Bind="Status" Width="100" />
+            </DataGrid>
+          </Grid>
+        </Border>
+        <Border Column="1" Style="{StaticResource SurfacePanel}">
+          <Grid Rows="Auto,*" Spacing="12">
+            <TextBlock Text="Returned" Style="{StaticResource SectionTitle}" />
+            <ListBox x:Name="Returns" Row="1" ItemsSource="{Bind Records}" Filter="Returned"
+                     GroupBy="Borrower" SortBy="Equipment" DisplayMemberPath="Equipment"
+                     AutomationProperties.Name="All returns by borrower" EmptyText="No returns" BorderThickness="0">
+              <ListBox.GroupStyle>
+                <GroupStyle>
+                  <GroupStyle.HeaderTemplate>
+                    <DataTemplate>
+                      <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{StaticResource AccentBrush}" />
+                    </DataTemplate>
+                  </GroupStyle.HeaderTemplate>
+                </GroupStyle>
+              </ListBox.GroupStyle>
+            </ListBox>
+          </Grid>
+        </Border>
+      </Grid>
+    </Grid>
+  </AdornerDecorator>
+</UserControl>

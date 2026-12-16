@@ -679,6 +679,78 @@ In a custom host, wrap the content in an `AdornerDecorator`. Allow space
 for an empty list with a star row or `MinHeight`. For an interactive empty
 state, put the buttons in the view itself.
 
+### Search and group a collection
+
+In 2.4 development, use two controls over the same typed collection in a
+class-backed view. In [Equipment Checkout](../samples/EquipmentCheckout/Views/LoanBrowser.xaml),
+searching the grid leaves the list of returns alone.
+
+~~~xml
+<Grid Rows="Auto,*" Columns="3*,2*" Spacing="12">
+    <TextBox Text="{Bind Search, UpdateSourceTrigger=PropertyChanged}"
+             Placeholder="Search equipment or borrower" ClearButton="True" />
+    <DataGrid Row="1" ItemsSource="{Bind Records}" IsReadOnly="True"
+              Search="{Bind Search}" SearchMembers="Equipment, Borrower"
+              SortBy="Equipment" Loading="{Bind IsLoading}"
+              LoadingText="Loading checkouts…" EmptyText="No matching checkouts">
+        <Column Bind="Equipment" Width="2*" />
+        <Column Bind="Borrower" Width="*" />
+        <Column Bind="QuantityLabel" AutoHeader="True" />
+    </DataGrid>
+    <ListBox Row="1" Column="1" ItemsSource="{Bind Records}"
+             Filter="Returned" SortBy="Equipment" GroupBy="Borrower"
+             DisplayMemberPath="Equipment" EmptyText="No returns" />
+</Grid>
+~~~
+
+Declare a typed scope for the model that owns `Records`, `Search` and
+`IsLoading`. Notify when the search string or loading flag changes.
+Each WPF `ListBox`, `ListView` or `DataGrid` with a query gets its own
+`CollectionViewSource`. Bind `ItemsSource` with `{tx:Bind Records}` or its
+compact equivalent to a typed collection such as `ObservableCollection<Checkout>`.
+
+| Explicit form | Effect |
+| --- | --- |
+| `tx:Items.Search="{tx:Bind Search}"` and `tx:Items.SearchMembers="Equipment, Borrower"` | Trim the query and look for a substring in any listed string property, ignoring case in the current culture. A blank query matches all rows. |
+| `tx:Items.Filter="Returned"` | Include rows where the Boolean property is true. Search further narrows those rows. |
+| `tx:Items.SortBy="Quantity desc"` | Set one initial sort key. The default is ascending. |
+| `tx:Items.GroupBy="Borrower"` | Group on one property. Use WPF `GroupStyle` for headers. |
+| `tx:Items.Loading="{tx:Bind IsLoading}"` | Show “Loading…” in the adorner layer, ahead of the empty state. `tx:Items.LoadingText` accepts a message or string resource. |
+| `<tx:Column Bind="ItemURLPath" AutoHeader="True" />` | Display “Item URL Path”. Omit `AutoHeader` to keep “ItemURLPath”, or supply a custom `Header` instead. |
+
+The compiler checks direct readable row properties. Collection changes
+follow WPF notifications. A search during a grid edit waits for commit
+or cancellation. Changing a row property alone does not guarantee live
+filtering or regrouping. Use a WPF view directly for live shaping,
+multiple sort keys, binding lists or a custom predicate. The compiler
+rejects query options on known views, view factories and binding lists.
+If a general collection type hides one of these sources at runtime,
+WPF receives it unchanged and the query options are skipped. This keeps
+a shared view's filters and sort order intact.
+
+WPF can move selection to the first remaining row when a search hides
+the current one. Set
+`IsSynchronizedWithCurrentItem="False"` to disable currency synchronization.
+
+Loading also works without a query. It keeps existing rows and selection,
+allows input and leaves fetching data to the app. Use an `AdornerDecorator`
+if your host does not already supply an adorner layer.
+
+### Defer thumbnail bindings
+
+In a class-backed view, a recycled row can defer its image until the dispatcher
+runs at background priority. This experimental 2.4 option is useful when a
+thumbnail property is expensive to read during rapid scrolling.
+
+~~~xml
+<Image Width="32" Height="32" Source="{Binding Thumbnail}" tx:Image.Phase="1" />
+~~~
+
+The compact spelling is `Phase="1"`. Use a single direct stock WPF binding
+path without options. The old image clears on reuse and pending work is
+cancelled on unload. The getter still runs on the UI thread. Keep I/O and
+heavy decoding off that thread. See the [scroll measurements](BindingComparison.md#collections-in-24).
+
 ### Submit a search on Enter
 
 **New in 1.2.** In a class-backed view, bind `tx:TextBox.Submit` to
@@ -1991,6 +2063,11 @@ contains ordinary WPF row and column definitions and child placements.
 `Grid` and choose **Preview compact styles, templates and grids in Designer**.
 A standalone grid works without adding a style or template. The stock
 Designer still needs the expanded snapshot for layout shorthand.
+
+The 2.4 extension also expands compact DataGrid columns. Preview a Grid
+with `MinColumnWidth` as a single column or a `StackBelow` grid at its
+declared widths. The snapshot shows structure and sample data. Run the
+view to exercise resize behavior, queries and loading messages.
 
 For a resource dictionary the action creates sample controls for supported targets. Compare checked and disabled buttons,
 selected list and combo box items, or a read-only text box side by side

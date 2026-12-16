@@ -180,6 +180,8 @@ internal sealed partial class WpfNativeMarkupRewriter
 
     internal void AttachResponsiveGrid(XElement grid, BindingContext context, double width, double rowGap, double? fitColumnGap)
     {
+        // Preview the initial tracks. Designer snapshots have no generated SizeChanged handler.
+        if (IsDesignerPreview) return;
         behaviorOwner ??= "__WXSG_Controls_" + WpfNativeBindingCompiler.Identity(context.Document);
         var feature = fitColumnGap.HasValue ? WpfControlBehavior.MinColumnWidth : WpfControlBehavior.StackBelow;
         behaviors |= feature;

@@ -44,6 +44,9 @@ internal static partial class Program
         const string bind = """<TextBlock Text="{tx:Bind Path=Owner.Name, Mode=OneWay}" />""";
         const string spacing = """<StackPanel tx:StackPanel.Spacing="8"><TextBlock Text="tx:Bind" /></StackPanel>""";
         const string label = """<ComboBox tx:ComboBox.Label="_Type" />""";
+        const string sorted = """<DataGrid ItemsSource="{tx:Bind Rows}" tx:Items.SortBy="LabelCode desc"/>""";
+        await Check(properties, sorted, "tx:Items.SortBy", "SortBy");
+        await Check(forms22, sorted, "tx:Items.SortBy", null);
         await Check(properties, label, "tx:ComboBox.Label", "Label");
         await Check(forms22, label, "tx:ComboBox.Label", null);
         await Check(properties, spacing, "tx:StackPanel.Spacing", "Spacing");

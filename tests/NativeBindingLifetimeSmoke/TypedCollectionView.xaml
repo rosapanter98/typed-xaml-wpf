@@ -1,0 +1,26 @@
+<UserControl x:Class="Wxsg.NativeBindingLifetimeSmoke.TypedCollectionView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:local="clr-namespace:Wxsg.NativeBindingLifetimeSmoke"
+             x:DataType="local:CollectionModel">
+    <UserControl.Resources>
+        <DataTemplate x:Key="Empty"><TextBlock Text="Nothing to show" /></DataTemplate>
+    </UserControl.Resources>
+    <StackPanel>
+        <ListBox x:Name="WithTemplate" Height="48" tx:Items.Loading="{tx:Bind IsLoading}"
+                 tx:Items.EmptyTemplate="{StaticResource Empty}" />
+        <ListBox x:Name="WithMessage" Height="48" tx:Items.Loading="{tx:Bind IsLoading}"
+                 tx:Items.EmptyText="No results" />
+        <ListBox x:Name="LoadingOnly" Height="48" tx:Items.Loading="{tx:Bind IsLoading}"
+                 tx:Items.LoadingText="Please wait" />
+        <ListBox x:Name="Factory" ItemsSource="{tx:Bind FactoryRows}" tx:Items.Filter="Active" />
+        <ListBox x:Name="Matches" ItemsSource="{tx:Bind Rows}"
+                 tx:Items.Search="{tx:Bind Query}" tx:Items.SearchMembers="Name, Alias"
+                 tx:Items.Filter="Active" tx:Items.SortBy="Name desc" />
+        <ListView x:Name="Groups" ItemsSource="{tx:Bind Rows}" tx:Items.GroupBy="Active" />
+        <DataGrid x:Name="Editable" CanUserAddRows="False" AutoGenerateColumns="False"
+                  tx:Items.Search="{tx:Bind Query}" tx:Items.SearchMembers="Name"
+                  ItemsSource="{tx:Bind Rows}" />
+    </StackPanel>
+</UserControl>

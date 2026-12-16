@@ -10,15 +10,19 @@ internal enum WpfControlBehavior
     DoubleClick = 512, RowDoubleClick = 1024, TreeSelection = 2048, AutoScroll = 4096,
     Searchable = 8192, Selectable = 16384, RememberPlacement = 32768,
     EmptyText = 65536, ShowBusy = 131072, StackBelow = 262144, Shortcut = 524288,
-    MinColumnWidth = 1048576, ValidationSummary = 2097152, FocusFirstError = 4194304
+    MinColumnWidth = 1048576, ValidationSummary = 2097152, FocusFirstError = 4194304,
+    CollectionQuery = 8388608, Loading = 16777216, LoadingText = 33554432, ImagePhase = 67108864
 }
 
 internal static partial class WpfNativeControlBehaviorEmitter
 {
-    internal static string Emit(string classNamespace, string attachedOwner, WpfControlBehavior features)
+    internal static string Emit(string classNamespace, string attachedOwner, WpfControlBehavior features,
+        System.Collections.Generic.IReadOnlyList<WpfNativeCollectionPlan>? plans = null)
     {
         var placeholder = (features & WpfControlBehavior.Placeholder) != 0;
         var selectAllOnFocus = (features & WpfControlBehavior.SelectAllOnFocus) != 0;
+        var loading = (features & WpfControlBehavior.Loading) != 0;
+        var loadingText = (features & WpfControlBehavior.LoadingText) != 0;
         var emptyText = (features & WpfControlBehavior.EmptyText) != 0;
         var showBusy = (features & WpfControlBehavior.ShowBusy) != 0;
         var emptyTemplate = (features & WpfControlBehavior.EmptyTemplate) != 0;
@@ -48,6 +52,10 @@ internal static partial class WpfNativeControlBehaviorEmitter
         var source = $$"""
             public static class {{attachedOwner}}
             {
+            {{((features & WpfControlBehavior.CollectionQuery) != 0 ? EmitCollections(attachedOwner, plans) : "")}}
+            {{(loading ? Property("Loading", "ItemsControl", "bool", "false", "OnOverlayChanged") : "")}}
+            {{(loadingText ? Property("LoadingText", "ItemsControl", "string", "null", "OnOverlayChanged") : "")}}
+            {{((features & WpfControlBehavior.ImagePhase) != 0 ? EmitImagePhase(attachedOwner) : "")}}
             {{EmitFormNavigation(features, attachedOwner)}}
             {{((features & WpfControlBehavior.MinColumnWidth) != 0 ? Property("MinColumnWidth", "Grid", "string", "null", "OnMinColumnWidthChanged") + AutoFitGrid : "")}}
             {{((features & WpfControlBehavior.StackBelow) != 0 ? Property("StackBelow", "Grid", "string", "null", "OnStackBelowChanged") + ResponsiveGrid : "")}}
@@ -72,7 +80,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
             {{(gridAction ? Property("RowDoubleClick", "DataGrid", command, "null", "OnRowActionChanged") : "")}}
             {{rowAction}}
             {{(selectAllOnFocus ? Selection : "")}}
-            {{(placeholder || emptyTemplate || emptyText || showBusy ? EmitOverlay(placeholder, emptyTemplate, emptyText, showBusy) : "")}}
+            {{(placeholder || emptyTemplate || emptyText || showBusy || loading ? EmitOverlay(placeholder, emptyTemplate, emptyText, showBusy, loading, loadingText) : "")}}
             }
             """;
 
@@ -143,7 +151,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
         """;
 
     private const string EmptyText = """
-                if (target is global::System.Windows.Controls.ItemsControl emptyList && GetEmptyText(emptyList) is string message)
+                if (target is global::System.Windows.Controls.ItemsControl emptyList && GetEmptyText(emptyList) is string message && message.Length != 0)
                 {
                     var text = new global::System.Windows.Controls.TextBlock
                     {
@@ -180,11 +188,11 @@ internal static partial class WpfNativeControlBehaviorEmitter
         """;
 
     private const string EmptyTemplate = """
-                if (target is global::System.Windows.Controls.ItemsControl items)
+                if (target is global::System.Windows.Controls.ItemsControl items && GetEmptyTemplate(items) is { } template)
                 {
                     var presenter = new global::System.Windows.Controls.ContentPresenter
                     {
-                        ContentTemplate = GetEmptyTemplate(items),
+                        ContentTemplate = template,
                         HorizontalAlignment = global::System.Windows.HorizontalAlignment.Center,
                         VerticalAlignment = global::System.Windows.VerticalAlignment.Center
                     };
@@ -194,7 +202,29 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 }
         """;
 
-    private static string EmitOverlay(bool placeholder, bool emptyTemplate, bool emptyText, bool showBusy) => $$"""
+    private static string LoadingOverlay(bool loadingText) => $$"""
+                if (target is global::System.Windows.Controls.ItemsControl list && GetLoading(list))
+                {
+                    var text = new global::System.Windows.Controls.TextBlock
+                    {
+                        Style = null, Text = {{(loadingText ? "GetLoadingText(list) ?? " : "")}}"Loading…",
+                        TextAlignment = global::System.Windows.TextAlignment.Center,
+                        TextWrapping = global::System.Windows.TextWrapping.Wrap,
+                        Padding = new global::System.Windows.Thickness(4),
+                        VerticalAlignment = global::System.Windows.VerticalAlignment.Top
+                    };
+                    text.SetResourceReference(global::System.Windows.Controls.TextBlock.BackgroundProperty,
+                        global::System.Windows.SystemColors.WindowBrushKey);
+                    text.SetResourceReference(global::System.Windows.Controls.TextBlock.ForegroundProperty,
+                        global::System.Windows.SystemColors.WindowTextBrushKey);
+                    global::System.Windows.Automation.AutomationProperties.SetLiveSetting(text,
+                        global::System.Windows.Automation.AutomationLiveSetting.Polite);
+                    return new Overlay(list, text, Read(list, LoadingProperty), true);
+                }
+        """;
+
+    private static string EmitOverlay(bool placeholder, bool emptyTemplate, bool emptyText, bool showBusy,
+        bool loading, bool loadingText) => $$"""
             private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<
                 global::System.Windows.FrameworkElement, Overlay> Overlays = new();
 
@@ -205,8 +235,9 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 target.Loaded -= OnLoaded;
                 target.Unloaded -= OnUnloaded;
                 Detach(target);
-                if (args.NewValue == null || args.NewValue is false || args.NewValue is string text && text.Length == 0 ||
-                    global::System.ComponentModel.DesignerProperties.GetIsInDesignMode(target)) return;
+                if (global::System.ComponentModel.DesignerProperties.GetIsInDesignMode(target)) return;
+                // Re-evaluate the empty state when loading finishes, even if the new value is false.
+                if ({{(loading ? "!(target is global::System.Windows.Controls.ItemsControl) && " : "")}}(args.NewValue == null || args.NewValue is false || args.NewValue is string text && text.Length == 0)) return;
                 target.Loaded += OnLoaded;
                 target.Unloaded += OnUnloaded;
                 if (target.IsLoaded) Attach(target);
@@ -240,6 +271,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
             private static Overlay CreateOverlay(global::System.Windows.FrameworkElement target)
             {
         {{(placeholder ? Placeholder : "")}}
+        {{(loading ? LoadingOverlay(loadingText) : "")}}
         {{(emptyText ? EmptyText : "")}}
         {{(emptyTemplate ? EmptyTemplate : "")}}
         {{(showBusy ? ShowBusy : "")}}

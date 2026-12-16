@@ -61,14 +61,20 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         {
             token.ThrowIfCancellationRequested();
             var implicitProperties = XamlBindingQuickFixProvider.UsesImplicitProperties(project);
-            if (attributeName && !implicitProperties && !IsStyleTag(text, caret)) return null;
+            if (attributeName && !implicitProperties && !IsStyleTag(text, caret) &&
+                TagAt(text, caret) != "Column") return null;
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
             if (scope is not { } s) return null;
-            if (!attributeName && !XamlFormProperties.Supports(project, "Form.ValidationSummary") &&
+            if (!attributeName && !XamlFormProperties.Supports(project, "Items.Search") &&
                 caret > 0 && caret <= text.Length)
             {
-                var start = text.LastIndexOf('<', caret - 1);
-                if (start >= 0 && FormTarget(text.Substring(start + 1, caret - start - 1))) return null;
+                var start = text.LastIndexOf('<', caret - 1, Math.Min(4096, caret));
+                if (start >= 0)
+                {
+                    var tag = text.Substring(start + 1, caret - start - 1);
+                    if (CollectionProperty(tag) is not null ||
+                        !XamlFormProperties.Supports(project, "Form.ValidationSummary") && FormTarget(tag)) return null;
+                }
             }
             var current = attributeName ? null : XamlTemplateEditor.Complete(project, s.Input, s.Compilation, s.Options, caret, token);
             current ??= WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
@@ -83,7 +89,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 var start = caret > 0 ? text.LastIndexOf('<', caret - 1) : -1;
                 var control = start >= 0 ? TagName(text, start + 1, caret) : null;
                 available = available.RemoveAll(name => !XamlFormProperties.Supports(project,
-                    WpfImplicitPropertyAliases.GetCanonicalName(name, control)));
+                    control == "Column" && name == "AutoHeader" ? "Column.AutoHeader" :
+                        WpfImplicitPropertyAliases.GetCanonicalName(name, control)));
                 current = current with { Members = available };
                 if (current.Members.IsEmpty) return null;
             }
@@ -136,12 +143,14 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
 
     // Avoid starting a compilation for List Members on ordinary WPF attributes.
     // The compiler still verifies the actual XML namespace and template namescope.
-    private static bool IsStyleTag(string text, int caret)
+    private static bool IsStyleTag(string text, int caret) =>
+        TagAt(text, caret) is "Style" or "Template" or "When" or "Set";
+
+    private static string? TagAt(string text, int caret)
     {
-        if (caret <= 0 || caret > text.Length) return false;
+        if (caret <= 0 || caret > text.Length) return null;
         var start = text.LastIndexOf('<', caret - 1, Math.Min(4096, caret));
-        if (start < 0) return false;
-        return TagName(text, start + 1, caret) is "Style" or "Template" or "When" or "Set";
+        return start < 0 ? null : TagName(text, start + 1, caret);
     }
 
     private static string TagName(string text, int start, int limit)
@@ -153,6 +162,22 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             end++;
         }
         return text.Substring(start, end - start);
+    }
+
+    private static string? CollectionProperty(string tag)
+    {
+        // A custom control can own a normal binding target called Search or Loading.
+        if (TagName(tag, 0, tag.Length) is not ("ListBox" or "ListView" or "DataGrid")) return null;
+        var equals = tag.LastIndexOf('=');
+        if (equals < 0) return null;
+        var end = equals;
+        while (end > 0 && char.IsWhiteSpace(tag[end - 1])) end--;
+        var start = end;
+        while (start > 0 && !char.IsWhiteSpace(tag[start - 1])) start--;
+        var name = tag.Substring(start, end - start);
+        var prefix = name.IndexOf(":Items.", StringComparison.Ordinal);
+        if (prefix > 0) name = name.Substring(prefix + ":Items.".Length);
+        return name is "SearchMembers" or "SortBy" or "GroupBy" or "Filter" or "Search" or "Loading" ? name : null;
     }
 
     private static bool FormTarget(string tag)
@@ -207,6 +232,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             if (name.EndsWith("Bind", StringComparison.Ordinal) && name.Length > 4 &&
                 char.IsWhiteSpace(name[name.Length - 5]) && TagName(name, 0, name.Length) == "Column")
                 return !typedCharacter || start == tag.Length - 1 || tag.EndsWith(".", StringComparison.Ordinal);
+            if (CollectionProperty(attribute) is "SearchMembers" or "SortBy" or "GroupBy" or "Filter")
+                return !typedCharacter || start == tag.Length - 1 || tag.TrimEnd().EndsWith(",", StringComparison.Ordinal);
             if (name.EndsWith(":DataGrid.Columns", StringComparison.Ordinal))
                 return !typedCharacter || start == tag.Length - 1 || tag.TrimEnd().EndsWith(",", StringComparison.Ordinal);
         }

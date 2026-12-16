@@ -21,6 +21,8 @@ internal static class XamlFormProperties
         {
             "Grid.AutoRows" or "Grid.StackBelow" or "Grid.Spacing" or "TextBox.Label" or
                 "TextBox.ShowValidation" or "Button.Shortcut" => "_TypedXamlSupportsForms",
+            "Items.Search" or "Items.SearchMembers" or "Items.Filter" or "Items.GroupBy" or "Items.SortBy" or
+                "Items.Loading" or "Items.LoadingText" or "Column.AutoHeader" or "Image.Phase" => "_TypedXamlSupportsCollectionViews",
             _ when Description(property) is not null => "_TypedXamlSupportsAdvancedForms",
             _ => null
         };
@@ -30,6 +32,15 @@ internal static class XamlFormProperties
 
     private static string? Description(string? property) => property switch
     {
+        "Items.Search" => "Filters this view using a string bound on the view model. Specify SearchMembers to choose row properties.",
+        "Items.SearchMembers" => "Comma-separated string properties of the row. A match in any of them passes the search.",
+        "Items.SortBy" => "Sort by a row property. Append desc for descending order or asc for ascending order.",
+        "Items.GroupBy" => "Group this view by one row property.",
+        "Items.Filter" => "Show rows whose Boolean property is true and which also match the search.",
+        "Items.Loading" => "Display the loading state while this Boolean value is true.",
+        "Items.LoadingText" => "Customize the message shown while Loading is true.",
+        "Image.Phase" => "Experimental. Set Phase to 1 to defer an image's direct WPF Source binding until the dispatcher is available.",
+        "Column.AutoHeader" => "Split the bound property name into words for the column header. Omit an explicit Header.",
         "Grid.AutoRows" => "Creates automatic rows for children in declaration order.",
         "Grid.StackBelow" => "Stacks fields in one column below this width.",
         "Grid.Spacing" => "Sets the gap between rows and columns.",
@@ -61,7 +72,7 @@ internal static class XamlFormProperties
         var name = text.Substring(start, end - start);
         var colon = name.IndexOf(':');
         var canonical = colon < 0 ? WpfImplicitPropertyAliases.GetCanonicalName(name) : name.Substring(colon + 1);
-        return name == "Spacing" || Description(canonical) is not null ? TextSpan.FromBounds(start, end) : null;
+        return name is "Spacing" or "AutoHeader" || Description(canonical) is not null ? TextSpan.FromBounds(start, end) : null;
     }
 
     internal static (TextSpan Span, string Content)? Hover(Project project, XamlFileInput input,
@@ -76,19 +87,20 @@ internal static class XamlFormProperties
         if (attribute?.Parent is not { } element) return null;
         var name = attribute.Name;
         var qualified = name.NamespaceName == WpfXmlNamespaces.TypedXaml;
-        if (!qualified && (name.Namespace != XNamespace.None || !XamlBindingQuickFixProvider.UsesImplicitProperties(project)))
+        var columnHeader = name == "AutoHeader" && element.Name.LocalName == "Column";
+        if (!qualified && !columnHeader && (name.Namespace != XNamespace.None || !XamlBindingQuickFixProvider.UsesImplicitProperties(project)))
             return null;
         var alias = qualified ? WpfImplicitPropertyAliases.GetAlias(name.LocalName) : name.LocalName;
         if (alias is null) return null;
-        var canonical = WpfImplicitPropertyAliases.GetCanonicalName(alias, element.Name.LocalName);
+        var canonical = columnHeader ? "Column.AutoHeader" : WpfImplicitPropertyAliases.GetCanonicalName(alias, element.Name.LocalName);
         if (qualified && canonical != name.LocalName || Description(canonical) is not { } description ||
             !Supports(project, canonical)) return null;
 
         // Probe the compact spelling to verify the receiver, scope and shadowing.
         var probe = qualified ? input with { Text = input.Text.Remove(span.Start, span.Length).Insert(span.Start, alias) } : input;
         var members = WpfBindingMemberCompletion.Find(probe, compilation, options, false, span.Start + alias.Length, token,
-            implicitProperties: true, attributeName: true, implicitExtensions: XamlBindingQuickFixProvider.UsesImplicitExtensions(project));
+            implicitProperties: qualified || XamlBindingQuickFixProvider.UsesImplicitProperties(project), attributeName: true, implicitExtensions: XamlBindingQuickFixProvider.UsesImplicitExtensions(project));
         return members is not null && members.Members.Contains(alias)
-            ? (span, "tx:" + canonical + Environment.NewLine + description) : null;
+            ? (span, (columnHeader ? canonical : "tx:" + canonical) + Environment.NewLine + description) : null;
     }
 }

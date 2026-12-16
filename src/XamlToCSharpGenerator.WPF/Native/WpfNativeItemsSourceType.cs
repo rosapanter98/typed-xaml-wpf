@@ -18,9 +18,11 @@ internal static class WpfNativeItemsSourceType
     {
         internal XamlPropertyAssignment Assignment { get; } = assignment;
         internal INamedTypeSymbol? ItemType { get; private set; }
+        internal ITypeSymbol? CollectionType { get; private set; }
 
         internal void Record(WpfCompiledBinding.BoundValueType value)
         {
+            CollectionType = value.Type;
             if (GetItemType(value.Type, value.Compilation) is { } item &&
                 WpfValidationTargetTypes.TryMap(item, value.Compilation, compilation, out var mapped))
                 ItemType = mapped as INamedTypeSymbol;
@@ -28,12 +30,13 @@ internal static class WpfNativeItemsSourceType
     }
 
     internal static INamedTypeSymbol? Infer(XamlObjectNode node, INamedTypeSymbol? type, BindingContext context) =>
-        Infer(node, type, context, out _);
+        Infer(node, type, context, out _, out _);
 
     internal static INamedTypeSymbol? Infer(XamlObjectNode node, INamedTypeSymbol? type, BindingContext context,
-        out BindingCapture? bindingCapture)
+        out BindingCapture? bindingCapture, out ITypeSymbol? collectionType)
     {
         bindingCapture = null;
+        collectionType = null;
         if (!context.CompiledBindingsAllowed || node.Condition is not null || type is null ||
             !WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "ItemsControl", context.Compilation, out var itemsControl) ||
             itemsControl is null || !TypeMemberFinder.IsSameOrDerivedFrom(type, itemsControl)) return null;
@@ -84,7 +87,8 @@ internal static class WpfNativeItemsSourceType
                 return null;
             }
         }
-        return ResolvePath(source, path, usesStockLookup) is { } result ? GetItemType(result, context.Compilation) : null;
+        collectionType = ResolvePath(source, path, usesStockLookup);
+        return collectionType is null ? null : GetItemType(collectionType, context.Compilation);
     }
 
     // Content and ItemsSource have the same restrictions on ordinary WPF property lookup.

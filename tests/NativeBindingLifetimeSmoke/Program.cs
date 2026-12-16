@@ -13,6 +13,8 @@ internal static class Program
             {
                 case ["views"]:
                     ViewLifetimeProbe.Run();
+                    TypedCollectionView.Verify();
+                    TypedImagePhaseView.Verify();
                     Console.WriteLine("WPF view binding lifetime checks passed.");
                     return 0;
                 case ["recycling"]:

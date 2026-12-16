@@ -115,7 +115,16 @@ internal static partial class Program
         namespace QuickFixFixture
         {
             public partial class View : UserControl { }
-            public sealed class CustomEditor : TextBox { }
+            public sealed class CustomEditor : TextBox
+            {
+                public static readonly System.Windows.DependencyProperty SearchProperty =
+                    System.Windows.DependencyProperty.Register(nameof(Search), typeof(string), typeof(CustomEditor));
+                public string Search
+                {
+                    get => (string)GetValue(SearchProperty);
+                    set => SetValue(SearchProperty, value);
+                }
+            }
 
             public class BaseModel { public string State { get; set; } }
             public sealed class DerivedModel : BaseModel { public string Stale { get; set; } }
@@ -691,7 +700,40 @@ internal static partial class Program
         await CheckAttribute(implicitContext, "<TextBlock Sel| />", "Selectable");
         await CheckAttribute(implicitContext, "<ComboBox Sear| />", "Searchable");
         await CheckAttribute(implicitContext, "<Window Rem| />", "RememberPlacement");
-        await CheckAttribute(implicitContext, "<ListBox | />", "DoubleClick", "EmptyText", "ScrollToSelection", "SelectedItems", "Virtualize");
+        await CheckAttribute(implicitContext, "<ListBox | />", "DoubleClick", "EmptyText", "Loading", "ScrollToSelection", "SelectedItems", "Virtualize");
+        var forms23 = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
+            CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true, collections: false))).GetProject(projectId)!;
+        const string queryGrid = """<DataGrid ItemsSource="{tx:Bind Rows}" Sea| />""";
+        const string phaseImage = """<Image Source="{Binding Thumbnail}" Ph| />""";
+        await CheckAttribute(implicitContext, phaseImage, "Phase");
+        await CheckAttribute(forms23, phaseImage);
+        await CheckAttribute(implicitContext, """<Image Source="{tx:Bind Name}" Ph| />""");
+        await CheckFormHover(implicitContext, """<Image Source="{Binding Thumbnail}" Phase="1"/>""", "Phase", "tx:Image.Phase");
+        await CheckAttribute(implicitContext, queryGrid, "Search", "SearchMembers");
+        await CheckAttribute(forms23, queryGrid);
+        await CheckAttribute(forms23, """<local:CustomEditor Search="{tx:Bind Na|}" />""", "Name");
+        await CheckAttribute(implicitContext, """<DataGrid ItemsSource="{Binding Rows}" Sea| />""");
+        await CheckAttribute(implicitContext, """<ListView xmlns:m="urn:typed-xaml" ItemsSource="{m:Bind Rows}" Gr| />""", "GroupBy");
+        await CheckAttribute(implicitContext, """<ListView Loading="True" Load| />""", "LoadingText");
+        await CheckAttribute(implicitContext, """<ListView ItemsSource="{tx:Bind Rows}" Loading="{tx:Bind CanE|}" />""", "CanEdit");
+        await CheckAttribute(implicitContext, """<ListBox ItemsSource="{tx:Bind Rows}" Filter="Ca|" />""", "CanReturn");
+        await CheckAttribute(forms23, """<ListBox ItemsSource="{tx:Bind Rows}" Filter="Ca|" />""");
+        await CheckAttribute(typedContext, """<ListView ItemsSource="{tx:Bind Rows}" tx:Items.SortBy="La| desc" />""", "LabelCode", "LabelText");
+        await CheckAttribute(implicitContext, """<DataGrid ItemsSource="{tx:Bind Rows}" GroupBy="Ca|" />""", "CanReturn");
+        await CheckAttribute(compact, """<DataGrid ItemsSource="{Bind Rows}" Search="{Bind Name}" SearchMembers="LabelText, La|" />""", "LabelCode");
+        await CheckAttribute(compact, """<DataGrid ItemsSource="{Bind Rows}" Search="{Bind Na|}" SearchMembers="LabelText" />""", "Name");
+        await CheckAttribute(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Auto| /></DataGrid>""", "AutoHeader");
+        await CheckAttribute(typedContext, """<DataGrid ItemsSource="{tx:Bind Rows}"><tx:Column Bind="LabelCode" Auto| /></DataGrid>""", "AutoHeader");
+        await CheckAttribute(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Header="Code" Auto| /></DataGrid>""");
+        await CheckAttribute(forms23, """<DataGrid ItemsSource="{tx:Bind Rows}"><Column Bind="LabelCode" Auto| /></DataGrid>""");
+        await CheckFormHover(compact, """<DataGrid ItemsSource="{Bind Rows}" SortBy="LabelCode desc" />""", "SortBy", "tx:Items.SortBy");
+        await CheckFormHover(forms23, """<DataGrid ItemsSource="{tx:Bind Rows}" SortBy="LabelCode" />""", "SortBy", null);
+        await CheckFormHover(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" AutoHeader="True"/></DataGrid>""",
+            "AutoHeader", "Column.AutoHeader");
+        Require(XamlBindingMemberCompletionProvider.InTypedAttribute("DataGrid SearchMembers=\"LabelCode, ", true) &&
+            XamlBindingMemberCompletionProvider.InTypedAttribute("ListView tx:Items.SortBy=\"", true) &&
+            !XamlBindingMemberCompletionProvider.InTypedAttribute("ComboBox Filter=\"", true),
+            "Trigger only on collection row member positions.");
         await CheckAttribute(compact, "<DataGrid Sel| />", "SelectedItems");
         await CheckAttribute(olderProperties, "<DataGrid Sel| />");
         await CheckAttribute(olderProperties, "<Grid | />", "ColumnSpacing", "Columns", "RowSpacing", "Rows");
@@ -1470,7 +1512,7 @@ internal static partial class Program
         string itemGroup = "TypedXamlMigrationPage", bool designTime = true, string targetFramework = "net48",
         string targetFrameworks = "", bool automaticSelection = false, bool validateBindings = false, string projectAliases = "",
         string migrationSidecar = "", bool implicitProperties = false, bool implicitExtensions = false,
-        bool selectionShorthand = true, bool forms = true, bool advancedForms = true) =>
+        bool selectionShorthand = true, bool forms = true, bool advancedForms = true, bool collections = true) =>
         $"""
         is_global = true
         build_property.TypedXamlEnabled = {enabled}
@@ -1478,6 +1520,7 @@ internal static partial class Program
         build_property.TypedXamlValidateBindings = {validateBindings}
         {(forms ? "build_property._TypedXamlSupportsForms = true" : "")}
         {(forms && advancedForms ? "build_property._TypedXamlSupportsAdvancedForms = true" : "")}
+        {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsCollectionViews = true" : "")}
         {(selectionShorthand ? "build_property._TypedXamlSupportsSelectionShorthand = true" : "")}
         build_property.TypedXamlImplicitProperties = {implicitProperties}
         build_property.TypedXamlImplicitExtensions = {implicitExtensions}

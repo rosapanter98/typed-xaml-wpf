@@ -403,6 +403,13 @@ internal sealed class DiagnosticsObserver : IWpfTextViewCreationListener
                 passed &= await CheckCompletionAsync("DateLabel", "", "Label", commitPrefix: "Lab",
                     element: "<DatePicker Lab=\"Due date\" />");
             }
+            if (vsix >= new Version(2, 4))
+            {
+                passed &= await CheckCompletionAsync("CollectionSort", "", "Location", commitPrefix: "Lo",
+                    element: "<DataGrid ItemsSource=\"{Bind Rows}\" SortBy=\"Lo desc\" />");
+                passed &= await CheckCompletionAsync("CollectionSearch", "", "SearchMembers", commitPrefix: "SearchM",
+                    element: "<ListBox ItemsSource=\"{Bind Rows}\" SearchM=\"Equipment\" />");
+            }
             passed &= await CheckCompletionAsync("CompactStyle", "", "Padding", commitPrefix: "Pad",
                 element: "<Button><Button.Style><tx:Style TargetType=\"Button\" Pad=\"4\" /></Button.Style></Button>");
             passed &= await CheckCompletionAsync("ImplicitStyle", "", "Padding", commitPrefix: "Pad",

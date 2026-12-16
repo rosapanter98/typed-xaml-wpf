@@ -144,6 +144,9 @@ function Invoke-CheckoutRuntime([string]$Name, [string]$Directory, [string]$Prov
     if ($releaseVersion -ge [version]'1.8.0' -and !($lines -clike 'PASS  Compact inventory columns and grouped scrolling.*')) {
         throw "Missing Checkout verification for the compact inventory grid. See $log."
     }
+    if ($releaseVersion -ge [version]'2.4.0' -and !($lines -clike 'PASS  Independent search*')) {
+        throw "Missing the 2.4 collection checks. See $log."
+    }
     if ($releaseVersion -ge [version]'2.3.0' -and !($lines -clike 'PASS  Adaptive editor*')) {
         throw "Missing 2.3 editor and validation navigation checks. See $log."
     }

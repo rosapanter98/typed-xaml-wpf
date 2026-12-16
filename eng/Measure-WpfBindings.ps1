@@ -4,6 +4,8 @@ param(
     [Parameter(Mandatory)][string]$VerificationRoot,
     [Parameter(Mandatory)][string]$OutputRoot,
     [ValidateRange(1, 100)][int]$Repetitions = 7,
+    [ValidateRange(1000, 1000000)][int]$RowCount = 10000,
+    [switch]$Collections,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion
 )
 $ErrorActionPreference = 'Stop'
@@ -35,7 +37,10 @@ $packages = Join-Path $OutputRoot 'packages'
 $temp = Join-Path $OutputRoot 'tmp'
 foreach ($path in @($source, $packages, $temp)) { [void][IO.Directory]::CreateDirectory($path) }
 $fixture = Join-Path $PSScriptRoot '../tests/WpfBindingBenchmark'
-foreach ($file in @('Program.cs', 'StockGrid.xaml', 'TypedGrid.xaml')) {
+$typedSearch = $Collections -and [version]($version.Split('-')[0]) -ge [version]'2.4.0'
+$files = @('Program.cs','CollectionProbe.cs','ThumbnailProbe.cs','StockGrid.xaml','TypedGrid.xaml')
+if ($typedSearch) { $files += 'QueryGrid.xaml' }
+foreach ($file in $files) {
     Copy-Item -LiteralPath (Join-Path $fixture $file) -Destination $source
 }
 $config = Join-Path $source 'NuGet.Config'
@@ -77,6 +82,7 @@ try {
         '-p:RestoreAdditionalProjectSources=', '-p:NuGetAudit=false',
         '-p:ImportDirectoryBuildProps=false', '-p:ImportDirectoryBuildTargets=false',
         '-p:ImportDirectoryPackagesProps=false')
+    if ($typedSearch) { $buildOptions += '-p:UseTypedSearch=true' }
     & dotnet build WpfBindingBenchmark.csproj @buildOptions *> $buildLog
     if ($LASTEXITCODE -ne 0) {
         Get-Content -LiteralPath $buildLog -Tail 30 | Write-Host
@@ -92,7 +98,9 @@ try {
 
     $dll = Join-Path $artifacts 'bin/WpfBindingBenchmark/release/WpfBindingBenchmark.dll'
     $measurementsPath = Join-Path $OutputRoot 'measurements.json'
-    & dotnet $dll $Repetitions $measurementsPath
+    $arguments = @($Repetitions, $measurementsPath, $RowCount)
+    if ($Collections) { $arguments += 'collections' }
+    & dotnet $dll @arguments
     if ($LASTEXITCODE -ne 0) { throw 'The detached grid benchmark failed.' }
     $run = Get-Content -LiteralPath $measurementsPath -Raw | ConvertFrom-Json
     $summary = foreach ($mode in 'Stock', 'Typed') {
@@ -102,6 +110,7 @@ try {
             Mode = $mode
             ScrollMedianMilliseconds = [Math]::Round((Get-WpfBenchmarkMedian $runs.ScrollMilliseconds), 2)
             UpdateMedianMilliseconds = [Math]::Round((Get-WpfBenchmarkMedian $runs.UpdateMilliseconds), 2)
+            ScrollAllocatedBytes = [Math]::Round((Get-WpfBenchmarkMedian $runs.ScrollAllocatedBytes))
             MaximumRealizedRows = ($runs.RealizedRows | Measure-Object -Maximum).Maximum
         }
     }
@@ -118,6 +127,8 @@ try {
         WarmupPairs = $run.WarmupPairs
         Repetitions = $Repetitions
         Summary = $summary
+        Search = $run.Search
+        Thumbnails = $run.Thumbnails
         Measurements = $run.Measurements
     } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputRoot 'result.json')
     $summary | Format-Table

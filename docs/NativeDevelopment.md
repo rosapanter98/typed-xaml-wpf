@@ -994,6 +994,20 @@ bound value. The update workload increments every row, drains layout and
 binding work, and verifies the final visible value. The detached grids preserve
 keyboard focus and the output records every sample.
 
+For the [2.4 comparison](BindingComparison.md#collections-in-24), add
+`-Collections -RowCount 100000 -Repetitions 3` to `Measure-WpfBindings.ps1`.
+Repeat at 10,000 rows with a fresh output folder for each package and size.
+The extra search workload uses a manual WPF view on older packages.
+For the 2.4 review, use nine repetitions. Each search sample includes
+`Milliseconds` for three changes through layout and a separate
+`PredicateMilliseconds` for one replay of the initial filter over all
+rows. The replay runs outside the end-to-end timer. Compare each
+package with its own stock result to spot changes in machine load.
+The 2.4 thumbnail workload uses hidden, non-activating WPF hosts so that
+recycling, loading and unloading run normally. For the build comparison
+add `-ViewCounts 500 -Repetitions 3 -AutomaticCompilerReuse` to
+`Measure-WpfBuild.ps1`.
+
 Run from the repository root in PowerShell 7 on Windows. These commands
 use SDK 10.0.405 and the .NET 10 Desktop Runtime for the benchmarks.
 Some package verification fixtures also need the .NET 8 Desktop Runtime.

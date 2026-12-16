@@ -115,6 +115,9 @@ internal static class Program
         switch (args)
         {
             case []:
+#if CHECKOUT_COLLECTIONS_24
+            case ["--collections"]:
+#endif
             case ["--stock"]:
                 break;
 #if CHECKOUT_INCLUDE_VERIFICATION
@@ -124,6 +127,9 @@ internal static class Program
 #endif
             case ["--help"]:
                 Console.WriteLine(usage);
+#if CHECKOUT_COLLECTIONS_24
+                Console.WriteLine("EquipmentCheckout --collections");
+#endif
                 Console.WriteLine(VerificationCommand);
 #if CHECKOUT_INCLUDE_CALL
                 Console.WriteLine("EquipmentCheckout --call-demo | --verify-call <output-folder>");
@@ -214,7 +220,11 @@ internal static class Program
                     MinWidth = 900,
                     MinHeight = 610,
                     WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                    Content = new Dashboard(args is ["--stock"]) { DataContext = model }
+                    Content =
+#if CHECKOUT_COLLECTIONS_24
+                        args is ["--collections"] ? new LoanBrowser(model.Checkouts) :
+#endif
+                        new Dashboard(args is ["--stock"]) { DataContext = model }
                 };
                 app.MainWindow = window;
                 app.ShutdownMode = ShutdownMode.OnMainWindowClose;

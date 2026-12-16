@@ -13,9 +13,9 @@ using System.Windows.Threading;
 
 namespace WpfBindingBenchmark;
 
-internal static class Program
+internal static partial class Program
 {
-    private const int RowCount = 10_000;
+    private static int RowCount = 10_000;
     private const int ScrollSteps = 100;
     private const int WarmupPairs = 3;
     private static readonly Size Viewport = new(760, 480);
@@ -23,9 +23,11 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length != 2 || !int.TryParse(args[0], out var repetitions) || repetitions < 1)
+        if (args.Length is < 2 or > 4 || !int.TryParse(args[0], out var repetitions) || repetitions < 1)
             throw new ArgumentException("Pass a positive repetition count and a new result JSON path.");
 
+        if (args.Length >= 3 && (!int.TryParse(args[2], out RowCount) || RowCount < 1000))
+            throw new ArgumentException("The benchmark requires at least 1,000 rows.");
         var initialFocus = Keyboard.FocusedElement;
         var stock = Initialize("Stock", new StockGrid());
         var typed = Initialize("Typed", new TypedGrid());
@@ -45,6 +47,8 @@ internal static class Program
             measurements.Add(secondResult);
         }
 
+        var search = args.Length == 4 ? MeasureSearch(repetitions) : null;
+        var thumbnails = args.Length == 4 ? MeasureThumbnails(RowCount, repetitions) : null;
         if (Application.Current is not null || !ReferenceEquals(initialFocus, Keyboard.FocusedElement) ||
             PresentationSource.FromVisual(stock.Grid) is not null || PresentationSource.FromVisual(typed.Grid) is not null)
             throw new InvalidOperationException("The benchmark must stay detached and leave keyboard focus alone.");
@@ -57,6 +61,8 @@ internal static class Program
             WarmupPairs,
             Runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
             Architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),
+            Search = search,
+            Thumbnails = thumbnails,
             Measurements = measurements
         }, new JsonSerializerOptions { WriteIndented = true });
         return 0;
@@ -89,12 +95,14 @@ internal static class Program
         var (mode, grid, scroll, rows) = fixture;
         ScrollTo(grid, scroll, rows[0]);
 
+        var allocated = GC.GetAllocatedBytesForCurrentThread();
         var clock = Stopwatch.StartNew();
         for (int step = 1; step <= ScrollSteps; step++)
             ScrollTo(grid, scroll, rows[step * (RowCount - 1) / ScrollSteps]);
         clock.Stop();
         var scrollMilliseconds = clock.Elapsed.TotalMilliseconds;
 
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
         int realizedRows = VisualDescendants(grid).OfType<DataGridRow>().Count();
         if (realizedRows <= 0 || realizedRows >= RowCount / 10)
             throw new InvalidOperationException($"{mode}: expected row virtualization, saw {realizedRows} realized rows.");
@@ -107,7 +115,7 @@ internal static class Program
 
         var last = rows[^1];
         AssertVisibleValue(grid, last);
-        return new Measurement(mode, repetition, scrollMilliseconds, clock.Elapsed.TotalMilliseconds, realizedRows);
+        return new Measurement(mode, repetition, scrollMilliseconds, clock.Elapsed.TotalMilliseconds, realizedRows, allocated);
     }
 
     private static void ScrollTo(DataGrid grid, IScrollInfo scroll, Row target)
@@ -145,12 +153,12 @@ internal static class Program
         }
     }
 
-    private sealed record Measurement(string Mode, int Repetition, double ScrollMilliseconds, double UpdateMilliseconds, int RealizedRows);
+    private sealed record Measurement(string Mode, int Repetition, double ScrollMilliseconds, double UpdateMilliseconds, int RealizedRows, long ScrollAllocatedBytes);
 }
 
 public sealed record GridModel(Row[] Rows);
 
-public sealed class Row(int id) : INotifyPropertyChanged
+public sealed partial class Row(int id) : INotifyPropertyChanged
 {
     private int value = id;
 

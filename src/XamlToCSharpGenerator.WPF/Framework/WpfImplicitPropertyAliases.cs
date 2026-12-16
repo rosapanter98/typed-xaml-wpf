@@ -7,7 +7,15 @@ internal static class WpfImplicitPropertyAliases
 {
     private static readonly Dictionary<string, string> Aliases = new()
     {
+        ["Phase"] = "Image.Phase",
         ["Virtualize"] = "Items.Virtualize",
+        ["Search"] = "Items.Search",
+        ["SearchMembers"] = "Items.SearchMembers",
+        ["SortBy"] = "Items.SortBy",
+        ["GroupBy"] = "Items.GroupBy",
+        ["Filter"] = "Items.Filter",
+        ["Loading"] = "Items.Loading",
+        ["LoadingText"] = "Items.LoadingText",
         ["EmptyText"] = "Items.EmptyText",
         ["ShowBusy"] = "Button.ShowBusy",
         ["InheritDataContext"] = "ContextMenu.InheritDataContext",
@@ -55,7 +63,7 @@ internal static class WpfImplicitPropertyAliases
 
     internal static bool MatchesOwner(string name, string owner, string? element) => owner switch
     {
-        "Items" when name == "Virtualize" => element is "ListBox" or "ListView" or "DataGrid",
+        "Items" when name is "Virtualize" or "Search" or "SearchMembers" or "SortBy" or "GroupBy" or "Filter" or "Loading" or "LoadingText" => element is "ListBox" or "ListView" or "DataGrid",
         "Items" => element is "ItemsControl" or "ListBox" or "ListView" or "DataGrid" or "TreeView",
         "Scope" => element is "Window" or "UserControl",
         "Form" => element == "ItemsControl",

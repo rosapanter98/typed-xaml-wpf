@@ -31,6 +31,7 @@ internal sealed partial class WpfNativeMarkupRewriter
     private readonly List<(XElement Column, string Path)> inferredColumnSortPaths = new();
     private readonly List<(XObject Target, string Path)> emptyColumnSortPaths = new();
 
+    internal bool IsDesignerPreview { get; init; }
     internal WpfNativeImplicitProperties? ImplicitProperties { get; init; }
     internal WpfNativeResourceLookup? TypedResources { get; init; }
 

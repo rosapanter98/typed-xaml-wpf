@@ -364,15 +364,8 @@ internal sealed class NativePublicationStore
         var max = RecordPaths().Select(path => { TryOrdinal(path, out var ordinal); return ordinal; }).DefaultIfEmpty(0UL).Max();
         if (max == ulong.MaxValue) throw new InvalidOperationException("Native publication ordinal exhausted.");
         var recordPath = Path.Combine(Root, RecordPrefix + (max + 1).ToString("X16", CultureInfo.InvariantCulture) + RecordSuffix);
-        var payload = output.OuterXml;
         var pendingPath = Path.Combine(Confined(StagingRoot, stagingDirectory), "publication.pending");
-        // Hash the exact bytes being committed. Only the fixed ASCII trailer
-        // follows the payload, so the record needs one UTF-8 buffer.
-        var record = new byte[checked(Utf8.GetByteCount(payload) + TrailerLength)];
-        var payloadLength = Utf8.GetBytes(payload, 0, payload.Length, record, 0);
-        var trailer = Marker + HashBytes(record, payloadLength) + TrailerEnd;
-        Utf8.GetBytes(trailer, 0, trailer.Length, record, payloadLength);
-        WriteNew(pendingPath, record);
+        WriteRecord(pendingPath, output);
         var prepared = ReadInventory(recordPath, output, pendingPath, ContentRoot);
         if (prepared is null || !ValidateDependencies(prepared))
             throw new InvalidDataException("Native publication dependencies changed during preparation.");
@@ -639,11 +632,32 @@ internal sealed class NativePublicationStore
         }
     }
 
-    private void WriteNew(string path, byte[] bytes, bool flushToDisk = true)
+    private FileStream CreateNew(string path)
     {
         CheckPrivatePath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+        return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+    }
+
+    private void WriteRecord(string path, XmlDocument output)
+    {
+        // Even a one-page edit republishes every source map. Hash the UTF-8 bytes
+        // as they are written, without materializing the whole record twice.
+        using var file = CreateNew(path);
+        using var hash = SHA256.Create();
+        using var payload = new CryptoStream(file, hash, CryptoStreamMode.Write);
+        using (var writer = new XmlTextWriter(new StreamWriter(payload, Utf8, 16384, leaveOpen: true)))
+            output.WriteTo(writer);
+        payload.FlushFinalBlock();
+        var digest = BitConverter.ToString(hash.Hash!).Replace("-", string.Empty);
+        var trailer = Utf8.GetBytes(Marker + digest + TrailerEnd);
+        file.Write(trailer, 0, trailer.Length);
+        file.Flush(flushToDisk: true);
+    }
+
+    private void WriteNew(string path, byte[] bytes, bool flushToDisk = true)
+    {
+        using var file = CreateNew(path);
         file.Write(bytes, 0, bytes.Length);
         if (flushToDisk) file.Flush(flushToDisk: true);
     }

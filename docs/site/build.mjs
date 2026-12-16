@@ -255,7 +255,7 @@ markdown.renderer.rules.th_open = (tokens, index, options, page, renderer) => {
 const sidebarGroups = [
   { heading: 'Overview', files: ['index.html', 'getting-started.html', 'checkout.html', 'migration.html'] },
   { heading: 'Reference', files: ['syntax.html', 'xaml.html', 'diagnostics.html', 'compatibility.html', 'comparison.html'] },
-  { heading: '2.0 & Components', collapsible: true, files: ['upgrade-2.html', 'compact-settings.html', 'components.html', 'control-flow.html'] },
+  { heading: '2.0 & Components', collapsible: true, files: ['upgrade-2.html', 'components.html', 'control-flow.html'] },
   {
     heading: 'Guides',
     collapsible: true,
@@ -268,9 +268,14 @@ const sidebarGroups = [
       'avalonia-style-wpf.html',
     ],
   },
-  { heading: 'More', collapsible: true, files: ['setup.html', 'sourcegen.html'] },
 ]
-const pageLabels = new Map([['index.html', 'Home'], ...guides.map(item => [item.file, item.label]), ...tutorials.map(item => [item.file, item.label])])
+const pageLabels = new Map([
+  ['index.html', 'Home'],
+  ...guides.map(item => [item.file, item.label]),
+  ...tutorials.map(item => [item.file, item.label]),
+  ['getting-started.html', 'Quickstart'],
+  ['comparison.html', 'Binding comparison'],
+])
 
 function renderSidebar(currentFile) {
   return sidebarGroups.map(group => {

@@ -99,6 +99,8 @@ Explicit property and extension settings take priority over the preset.
 To leave a single stock page to WPF, set
 `<Page Update="Legacy.xaml" TypedXamlCompile="false" />` in an item group.
 
+In Visual Studio 2026, place the caret on the root tag or a shorthand name (`Spacing`, `Bind`, `Call`, `SelectedItems`), press **Ctrl+.**, and choose **Open MyApp.csproj for compact settings** to disable implicit properties, implicit extensions, or the compact preset with one undoable edit.
+
 When a real member or custom extension owns a name, check [TX0235](Diagnostics.md#tx0235)
 and qualify the intended name. The [preview](Migration.md#preview-compact-syntax-conflicts)
 also checks proposed shortenings. It cannot prove every custom control safe.

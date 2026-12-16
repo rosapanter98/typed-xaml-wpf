@@ -120,14 +120,13 @@
         </figure>
         <figure class="panel panel-typed">
           <figcaption class="panel-header" id="expressions-typed-label">
-            <span>Typed XAML <small>2 lines</small></span>
+            <span>Typed XAML <small>1 line</small></span>
             <span class="copy-control">
               <button type="button" command="--copy" commandfor="expressions-typed" aria-describedby="expressions-typed-label" hidden>Copy</button>
               <span class="copy-status" role="status"></span>
             </span>
           </figcaption>
-          <pre tabindex="0" aria-labelledby="expressions-typed-label"><code id="expressions-typed"><span class="tag">&lt;TextBlock</span> Text=<span class="value">&#39;{= ItemCount is &gt; 0
-    ? &quot;Items ready&quot; : &quot;No items&quot;}&#39;</span> <span class="tag">/&gt;</span></code></pre>
+          <pre tabindex="0" aria-labelledby="expressions-typed-label"><code id="expressions-typed"><span class="tag">&lt;TextBlock</span> Text=<span class="value">&#39;{= ItemCount &gt; 0 ? &quot;Items ready&quot; : &quot;No items&quot;}&#39;</span> <span class="tag">/&gt;</span></code></pre>
         </figure>
       </div>
       <details>
@@ -165,7 +164,7 @@ private int itemCount;</code></pre>
 
     <section class="example" id="rows">
       <h2>Infer a DataGrid’s row type</h2>
-      <p>Start with the <a href="getting-started.html">NuGet quickstart</a>. Add the model file below and replace the window’s <code>StackPanel</code> with either grid. The typed grid infers <code>CheckoutRow</code> from <code>Rows</code> and checks the <code>Equipment</code> binding.</p>
+      <p>The typed grid infers <code>CheckoutRow</code> from <code>Rows</code> and checks every column binding at build time.</p>
       <div class="comparison">
         <figure class="panel">
           <figcaption class="panel-header" id="rows-stock-label">

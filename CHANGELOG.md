@@ -10,7 +10,7 @@ Build responsive WPF forms with fewer controls and keep your existing styles. Th
 - Give a button a `Shortcut` and show it in a tooltip with `ShowShortcut`. TX0237 warns about duplicate gestures in the same view.
 - Get Visual Studio completion and hover help for the form properties supported by your package version.
 
-See the [responsive form examples](docs/SimpleXaml.md#build-a-responsive-form) and [500-view measurements](docs/BindingComparison.md#adaptive-forms-in-23).
+See the [responsive form guide](docs/ResponsiveForms.md) and [500-view measurements](docs/BindingComparison.md#performance-measurements).
 
 ## [2.1.0]
 

@@ -10,7 +10,7 @@ internal static partial class Program
     private enum ScanMode { Bindings, Resources, CompactPreview, DisableProperties, DisableExtensions }
 
     private const string Usage = """
-        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources|--compact-preview]
+        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources|--compact-preview] [--summary|--broken-only] [--fail-on-broken]
         dotnet typed-xaml analyze <project.csproj> --rename-preview <Namespace.Type.Property> <NewName> [--json] [--scratch <directory>]
         dotnet typed-xaml opt-out <project.csproj> [--properties|--extensions] [--scratch <directory>] [--apply]
         dotnet typed-xaml expand <view.xaml> [--project <project.csproj>] [--json] [--scratch <directory>]
@@ -18,6 +18,8 @@ internal static partial class Program
         dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--file <view.xaml>]... [--scratch <directory>] [--apply]
         dotnet typed-xaml eject <project.csproj> [--scratch <directory>] [--apply]
         """;
+
+    private enum ReportOutput { Full, Summary, BrokenOnly }
 
     private static async Task<int> Main(string[] args)
     {
@@ -27,7 +29,7 @@ internal static partial class Program
             return 0;
         }
 
-        if (!TryReadOptions(args, out var apply, out var mode, out var scratchOption, out var renamePreview, out var json, out var projectOption, out var migrationFiles))
+        if (!TryReadOptions(args, out var apply, out var mode, out var scratchOption, out var renamePreview, out var json, out var projectOption, out var migrationFiles, out var reportOutput, out var failOnBroken))
         {
             Console.Error.WriteLine(Usage);
             return 2;
@@ -119,14 +121,14 @@ internal static partial class Program
 
             if (migrationFiles.Count != 0)
                 analysis = SelectMigrationFiles(input, analysis, migrationFiles);
-            PrintReport(analysis.Reports);
+            var brokenCount = PrintReport(analysis.Reports, reportOutput);
             if (mode == ScanMode.Resources)
                 PrintResourceInventory(analysis);
             if (mode == ScanMode.CompactPreview)
                 PrintCompactPreview(analysis);
             if (args[0] == "migrate")
                 await MigrateAsync(input, analysis, apply, scratch, cancellation.Token);
-            return 0;
+            return failOnBroken && brokenCount > 0 ? 1 : 0;
         }
         catch (OperationCanceledException)
         {
@@ -146,7 +148,8 @@ internal static partial class Program
     }
 
     private static bool TryReadOptions(string[] args, out bool apply, out ScanMode mode, out string? scratch,
-        out RenamePreviewRequest? renamePreview, out bool json, out string? projectOption, out List<string> migrationFiles)
+        out RenamePreviewRequest? renamePreview, out bool json, out string? projectOption, out List<string> migrationFiles,
+        out ReportOutput reportOutput, out bool failOnBroken)
     {
         migrationFiles = [];
         projectOption = null;
@@ -155,6 +158,8 @@ internal static partial class Program
         scratch = null;
         renamePreview = null;
         json = false;
+        reportOutput = ReportOutput.Full;
+        failOnBroken = false;
         if (args.Length < 2 || args[0] is not ("analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out") || args[1].StartsWith("-", StringComparison.Ordinal))
             return false;
 
@@ -176,9 +181,14 @@ internal static partial class Program
                 apply = true;
             else if (args[index] is ("--resources" or "--compact-preview") && args[0] == "analyze" && mode == ScanMode.Bindings && renamePreview is null)
                 mode = args[index] == "--resources" ? ScanMode.Resources : ScanMode.CompactPreview;
+            else if (args[index] is ("--summary" or "--broken-only") && args[0] == "analyze" && reportOutput == ReportOutput.Full && renamePreview is null)
+                reportOutput = args[index] == "--summary" ? ReportOutput.Summary : ReportOutput.BrokenOnly;
+            else if (args[index] == "--fail-on-broken" && args[0] == "analyze" && !failOnBroken && renamePreview is null)
+                failOnBroken = true;
             else if (args[index] == "--json" && !json)
                 json = true;
             else if (args[index] == "--rename-preview" && args[0] == "analyze" && mode == ScanMode.Bindings && renamePreview is null &&
+                reportOutput == ReportOutput.Full && !failOnBroken &&
                 index + 2 < args.Length && TryReadRenamePreview(args[index + 1], args[index + 2], out renamePreview))
                 index += 2;
             else
@@ -193,7 +203,7 @@ internal static partial class Program
         return true;
     }
 
-    private static void PrintReport(IReadOnlyList<ProjectScan> reports)
+    private static int PrintReport(IReadOnlyList<ProjectScan> reports, ReportOutput output = ReportOutput.Full)
     {
         foreach (var scan in reports.OrderBy(report => report.Project, StringComparer.OrdinalIgnoreCase)
                                     .ThenBy(report => report.Framework, StringComparer.Ordinal))
@@ -210,17 +220,26 @@ internal static partial class Program
             .ThenBy(site => site.Location.Column)
             .ToArray();
 
-        foreach (var site in sites)
-            foreach (var variant in site.Results.GroupBy(item => (item.finding.State, item.finding.Message)))
+        if (output != ReportOutput.Summary)
+        {
+            foreach (var site in sites)
             {
-                var frameworks = string.Join(", ", variant.Select(item => item.scan.Framework).Distinct(StringComparer.Ordinal)
-                    .OrderBy(framework => framework, StringComparer.Ordinal));
-                var location = site.Location;
-                Console.WriteLine($"{location.File}({location.Line},{location.Column}) [{frameworks}] {variant.Key.State} — {variant.Key.Message}");
+                if (output == ReportOutput.BrokenOnly && site.State != BindingState.Broken) continue;
+                foreach (var variant in site.Results.GroupBy(item => (item.finding.State, item.finding.Message)))
+                {
+                    if (output == ReportOutput.BrokenOnly && variant.Key.State != BindingState.Broken) continue;
+                    var frameworks = string.Join(", ", variant.Select(item => item.scan.Framework).Distinct(StringComparer.Ordinal)
+                        .OrderBy(framework => framework, StringComparer.Ordinal));
+                    var location = site.Location;
+                    Console.WriteLine($"{location.File}({location.Line},{location.Column}) [{frameworks}] {variant.Key.State} — {variant.Key.Message}");
+                }
             }
+        }
 
-        Console.WriteLine($"Valid: {Count(BindingState.Valid)}  Broken: {Count(BindingState.Broken)}  " +
+        var broken = Count(BindingState.Broken);
+        Console.WriteLine($"Valid: {Count(BindingState.Valid)}  Broken: {broken}  " +
             $"Convertible: {Count(BindingState.Convertible)}  Unverified: {Count(BindingState.Unverified)}");
+        return broken;
         int Count(BindingState state) => sites.Count(site => site.State == state);
     }
 

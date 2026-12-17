@@ -11,5 +11,6 @@
         <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/Themes/Feedback.xaml"/>
         <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/Themes/Specialized.xaml"/>
         <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/Themes/Validation.xaml"/>
+        <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/Themes/Extras.xaml"/>
     </ResourceDictionary.MergedDictionaries>
 </ResourceDictionary>

@@ -221,6 +221,20 @@ if (await dialog.ShowAsync(this, cancellationToken))
 
 Call this from a visible owner window with an unparented dialog. Provide a WPF element as `Body` for richer content. The primary button accepts, while Cancel, Escape and closing the window decline. The same dialog can be shown again after it closes.
 
+## Tags, loading skeletons, and drawers
+
+- **`TagInput`**: editable chip/tag input (`Tags`, `Placeholder`, `AllowDuplicates`, `MaxTags`). Press Enter or comma to add a tag, Backspace on an empty box to remove the last tag, or click `×` (`TagInput.RemoveTagCommand`) to remove any chip.
+- **`Skeleton`**: themed loading placeholder (`IsAnimating`, `CornerRadius`, `IsCircular`). Automatically stops animating when hidden, unloaded, in High Contrast, or when Windows client-area animations are disabled.
+- **`Drawer`**: collapsible side pane (`IsOpen`, `Header`, `Placement` (`Right` | `Left`), `PaneWidth`, `CloseOnEscape`, `ShowCloseButton`) for inspectors and item details.
+
+~~~xml
+<ui:TagInput Tags="{Bind Tags}" Placeholder="Add tag..." MaxTags="8" />
+<ui:Skeleton Width="220" Height="16" />
+<ui:Drawer Header="Inspector" IsOpen="{Bind IsInspectorOpen}" PaneWidth="320">
+    <TextBlock Text="Select an item to inspect its details." />
+</ui:Drawer>
+~~~
+
 ## Authoring notes
 
 In 2.8, a replacement `SearchBox` template should provide a `Button` named

@@ -83,6 +83,145 @@ internal static class HotReloadBindingEmitter
         builder.AppendLine("            return binding.ProvideValue(serviceProvider);");
         builder.AppendLine("        }");
         builder.AppendLine("    }");
+        builder.AppendLine("""
+
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Windows.Markup.MarkupExtensionReturnType(typeof(global::System.Windows.Visibility))]
+    public sealed class VisibleExtension : global::System.Windows.Markup.MarkupExtension
+    {
+        public VisibleExtension() { }
+        public VisibleExtension(string path) { Path = path; }
+
+        [global::System.Windows.Markup.ConstructorArgument("path")]
+        public string Path { get; set; } = string.Empty;
+        public bool Hidden { get; set; }
+        public bool Invert { get; set; }
+
+        public override object ProvideValue(global::System.IServiceProvider serviceProvider)
+        {
+            var raw = (Path ?? string.Empty).Trim();
+            var invert = Invert;
+            if (raw.StartsWith("!", global::System.StringComparison.Ordinal))
+            {
+                invert = !invert;
+                raw = raw.Substring(1).Trim();
+            }
+            if (raw.Length == 0 || raw.IndexOf('(') >= 0)
+                return global::System.Windows.DependencyProperty.UnsetValue;
+
+            var binding = new global::System.Windows.Data.Binding(raw)
+            {
+                Mode = global::System.Windows.Data.BindingMode.OneWay,
+                Converter = new VisibilityConverter(invert, Hidden)
+            };
+            return binding.ProvideValue(serviceProvider);
+        }
+
+        private sealed class VisibilityConverter : global::System.Windows.Data.IValueConverter
+        {
+            private readonly bool invert;
+            private readonly bool hidden;
+
+            internal VisibilityConverter(bool invert, bool hidden)
+            {
+                this.invert = invert;
+                this.hidden = hidden;
+            }
+
+            public object Convert(object value, global::System.Type targetType, object parameter, global::System.Globalization.CultureInfo culture)
+            {
+                var truthy = value switch
+                {
+                    bool flag => flag,
+                    string text => !string.IsNullOrEmpty(text),
+                    int count => count != 0,
+                    _ => value != null
+                };
+                if (invert) truthy = !truthy;
+                if (truthy) return global::System.Windows.Visibility.Visible;
+                return hidden ? global::System.Windows.Visibility.Hidden : global::System.Windows.Visibility.Collapsed;
+            }
+
+            public object ConvertBack(object value, global::System.Type targetType, object parameter, global::System.Globalization.CultureInfo culture) =>
+                global::System.Windows.Data.Binding.DoNothing;
+        }
+    }
+
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    [global::System.Windows.Markup.MarkupExtensionReturnType(typeof(global::System.Windows.Input.ICommand))]
+    public sealed class CallExtension : global::System.Windows.Markup.MarkupExtension
+    {
+        public CallExtension() { }
+        public CallExtension(string target) { Target = target; }
+
+        [global::System.Windows.Markup.ConstructorArgument("target")]
+        public string Target { get; set; } = string.Empty;
+        public string When { get; set; }
+
+        public override object ProvideValue(global::System.IServiceProvider serviceProvider)
+        {
+            var raw = (Target ?? string.Empty).Trim();
+            var paren = raw.IndexOf('(');
+            var methodName = (paren >= 0 ? raw.Substring(0, paren) : raw).Trim();
+            if (methodName.Length == 0)
+                return global::System.Windows.DependencyProperty.UnsetValue;
+
+            var pvt = serviceProvider?.GetService(typeof(global::System.Windows.Markup.IProvideValueTarget)) as global::System.Windows.Markup.IProvideValueTarget;
+            var owner = pvt?.TargetObject as global::System.Windows.FrameworkElement;
+            return new HotReloadCommand(owner, methodName, When);
+        }
+
+        private sealed class HotReloadCommand : global::System.Windows.Input.ICommand
+        {
+            private readonly global::System.WeakReference<global::System.Windows.FrameworkElement> owner;
+            private readonly string methodName;
+            private readonly string guardName;
+
+            internal HotReloadCommand(global::System.Windows.FrameworkElement owner, string methodName, string guardName)
+            {
+                this.owner = owner is null ? null : new global::System.WeakReference<global::System.Windows.FrameworkElement>(owner);
+                this.methodName = methodName;
+                this.guardName = guardName;
+            }
+
+            public event global::System.EventHandler CanExecuteChanged
+            {
+                add => global::System.Windows.Input.CommandManager.RequerySuggested += value;
+                remove => global::System.Windows.Input.CommandManager.RequerySuggested -= value;
+            }
+
+            private object GetDataContext()
+            {
+                if (owner is not null && owner.TryGetTarget(out var element))
+                    return element.DataContext;
+                return null;
+            }
+
+            public bool CanExecute(object parameter)
+            {
+                var context = GetDataContext();
+                if (context is null) return false;
+                if (string.IsNullOrWhiteSpace(guardName)) return true;
+                var raw = guardName.Trim();
+                var invert = raw.StartsWith("!", global::System.StringComparison.Ordinal);
+                var name = invert ? raw.Substring(1).Trim() : raw;
+                var prop = context.GetType().GetProperty(name);
+                if (prop is null) return true;
+                var flag = prop.GetValue(context) is bool b && b;
+                return invert ? !flag : flag;
+            }
+
+            public void Execute(object parameter)
+            {
+                var context = GetDataContext();
+                if (context is null || !CanExecute(parameter)) return;
+                var method = context.GetType().GetMethod(methodName, global::System.Type.EmptyTypes);
+                if (method is not null)
+                    method.Invoke(context, null);
+            }
+        }
+    }
+""");
         builder.AppendLine("}");
         builder.AppendLine("#endif");
         return builder.ToString();

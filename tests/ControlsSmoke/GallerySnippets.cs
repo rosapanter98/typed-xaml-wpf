@@ -111,6 +111,20 @@ internal static class GallerySnippets
         new("NotificationHost", """
             <ui:NotificationHost x:Name="Messages" />
             <!-- In code: Messages.Show("The kit is ready for pickup.", Severity.Success); -->
+            """),
+        new("TagInput", """
+            <ui:TagInput Tags="{Bind Tags}" Placeholder="Add tag..." MaxTags="8" />
+            """),
+        new("Skeleton", """
+            <StackPanel Spacing="8">
+                <ui:Skeleton Width="40" Height="40" IsCircular="True" />
+                <ui:Skeleton Width="220" Height="16" />
+            </StackPanel>
+            """),
+        new("Drawer", """
+            <ui:Drawer Header="Inspector" IsOpen="{Bind IsInspectorOpen}" PaneWidth="320">
+                <TextBlock Text="Select an item to inspect its details." />
+            </ui:Drawer>
             """)
     ];
 

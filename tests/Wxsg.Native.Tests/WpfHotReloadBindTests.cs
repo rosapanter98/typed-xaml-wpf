@@ -34,6 +34,8 @@ public sealed class WpfHotReloadBindTests
         var emit = compilation.Emit(stream, cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(emit.Success, string.Join("\n", emit.Diagnostics));
         Assert.Null(compilation.GetTypeByMetadataName("TypedXaml.Wpf.HotReload.BindExtension"));
+        Assert.Null(compilation.GetTypeByMetadataName("TypedXaml.Wpf.HotReload.VisibleExtension"));
+        Assert.Null(compilation.GetTypeByMetadataName("TypedXaml.Wpf.HotReload.CallExtension"));
     }
 
     [Fact]
@@ -49,6 +51,8 @@ public sealed class WpfHotReloadBindTests
 
         var loaded = Assembly.Load(stream.ToArray());
         Assert.NotNull(loaded.GetType("TypedXaml.Wpf.HotReload.BindExtension"));
+        Assert.NotNull(loaded.GetType("TypedXaml.Wpf.HotReload.VisibleExtension"));
+        Assert.NotNull(loaded.GetType("TypedXaml.Wpf.HotReload.CallExtension"));
 
         RunSta(() =>
         {
@@ -61,10 +65,13 @@ public sealed class WpfHotReloadBindTests
                   <TextBox x:Name="QueryBox" Text="{tx:Bind Query, Debounce=150}" />
                   <TextBlock x:Name="FallbackBlock" Text="{tx:Bind Missing, FallbackValue='Fallback'}" />
                   <TextBlock x:Name="FuncBlock" Text="{tx:Bind Format(Title)}" />
+                  <TextBlock x:Name="ReadyBlock" Visibility="{tx:Visible IsReady}" Text="Ready" />
+                  <TextBlock x:Name="NotReadyBlock" Visibility="{tx:Visible !IsReady, Hidden=True}" Text="Waiting" />
+                  <Button x:Name="BumpButton" Command="{tx:Call Increment(), When='IsReady'}" Content="Bump" />
                 </StackPanel>
                 """;
             var panel = (StackPanel)XamlReader.Parse(xaml);
-            var model = new HotReloadModel { Title = "Before", Count = 3, Query = "laser" };
+            var model = new HotReloadModel { Title = "Before", Count = 3, Query = "laser", IsReady = true };
             panel.DataContext = model;
             PumpDispatcher();
 
@@ -73,12 +80,23 @@ public sealed class WpfHotReloadBindTests
             var query = (TextBox)panel.FindName("QueryBox");
             var fallback = (TextBlock)panel.FindName("FallbackBlock");
             var func = (TextBlock)panel.FindName("FuncBlock");
+            var ready = (TextBlock)panel.FindName("ReadyBlock");
+            var notReady = (TextBlock)panel.FindName("NotReadyBlock");
+            var bump = (Button)panel.FindName("BumpButton");
 
             Assert.Equal("Before", title.Text);
             Assert.Equal("Count: 3", count.Text);
             Assert.Equal("laser", query.Text);
             Assert.Equal("Fallback", fallback.Text);
             Assert.Equal(string.Empty, func.Text);
+            Assert.Equal(Visibility.Visible, ready.Visibility);
+            Assert.Equal(Visibility.Hidden, notReady.Visibility);
+            Assert.NotNull(bump.Command);
+            Assert.True(bump.Command!.CanExecute(null));
+            bump.Command.Execute(null);
+            PumpDispatcher();
+            Assert.Equal(4, model.Count);
+            Assert.Equal("Count: 4", count.Text);
 
             var queryBinding = query.GetBindingExpression(TextBox.TextProperty)?.ParentBinding;
             Assert.NotNull(queryBinding);
@@ -87,9 +105,13 @@ public sealed class WpfHotReloadBindTests
 
             model.Title = "After";
             model.Count = 7;
+            model.IsReady = false;
             PumpDispatcher();
             Assert.Equal("After", title.Text);
             Assert.Equal("Count: 7", count.Text);
+            Assert.Equal(Visibility.Collapsed, ready.Visibility);
+            Assert.Equal(Visibility.Visible, notReady.Visibility);
+            Assert.False(bump.Command.CanExecute(null));
         });
     }
 
@@ -119,6 +141,15 @@ public sealed class WpfHotReloadBindTests
         private string title = string.Empty;
         private int count;
         private string query = string.Empty;
+        private bool isReady;
+
+        public bool IsReady
+        {
+            get => isReady;
+            set { isReady = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsReady))); }
+        }
+
+        public void Increment() => Count++;
 
         public string Title
         {

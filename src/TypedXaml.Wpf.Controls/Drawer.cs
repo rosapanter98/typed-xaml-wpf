@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 
 namespace TypedXaml.Wpf.Controls;
 
@@ -25,6 +26,12 @@ public sealed partial class Drawer : HeaderedContentControl
 
     [OnClick(nameof(CloseButton))]
     private void OnCloseClick() => IsOpen = false;
+
+    partial void OnIsOpenChanged(bool value)
+    {
+        if (value && IsLoaded)
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, () => CloseButton?.Focus());
+    }
 
     protected override void OnKeyDown(KeyEventArgs e)
     {

@@ -16,6 +16,8 @@ public sealed partial class Pagination : Control
 
     [DependencyProperty(1)] public partial int Page { get; set; }
     [DependencyProperty(1)] public partial int TotalPages { get; set; }
+    [DependencyProperty(0)] public partial int TotalItems { get; set; }
+    [DependencyProperty(25)] public partial int PageSize { get; set; }
     [DependencyProperty("Page 1 of 1")] public partial string PageSummary { get; private set; }
     [DependencyProperty] public partial bool CanGoPrevious { get; private set; }
     [DependencyProperty] public partial bool CanGoNext { get; private set; }
@@ -26,6 +28,8 @@ public sealed partial class Pagination : Control
 
     partial void OnPageChanged(int value) => Synchronize(raiseEvent: true);
     partial void OnTotalPagesChanged(int value) => Synchronize(raiseEvent: false);
+    partial void OnTotalItemsChanged(int value) => Synchronize(raiseEvent: false);
+    partial void OnPageSizeChanged(int value) => Synchronize(raiseEvent: false);
 
     [OnClick(nameof(FirstButton))]
     private void OnFirstClick() => SetCurrentValue(PageProperty, 1);
@@ -45,7 +49,11 @@ public sealed partial class Pagination : Control
         synchronizing = true;
         try
         {
-            var total = Math.Max(1, TotalPages);
+            var size = Math.Max(1, PageSize);
+            if (PageSize != size) PageSize = size;
+            var total = TotalItems > 0
+                ? Math.Max(1, (int)Math.Ceiling(TotalItems / (double)size))
+                : Math.Max(1, TotalPages);
             if (TotalPages != total) TotalPages = total;
             var current = Math.Clamp(Page, 1, total);
             if (Page != current) Page = current;

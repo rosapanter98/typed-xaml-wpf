@@ -10,6 +10,7 @@ public sealed class RatingStar
 {
     public int Index { get; init; }
     public bool IsFilled { get; init; }
+    public string Label { get; init; } = string.Empty;
 }
 
 /// <summary>A keyboard-accessible star rating control.</summary>
@@ -23,6 +24,7 @@ public sealed partial class Rating : Control
     [DependencyProperty(0)] public partial int Value { get; set; }
     [DependencyProperty(5)] public partial int Maximum { get; set; }
     [DependencyProperty] public partial bool IsReadOnly { get; set; }
+    [DependencyProperty(true)] public partial bool AllowClear { get; set; }
     [DependencyProperty] public partial ObservableCollection<RatingStar>? Stars { get; private set; }
 
     public event EventHandler<int>? ValueChanged;
@@ -68,7 +70,8 @@ public sealed partial class Rating : Control
     private void OnSelectStarExecuted(object sender, ExecutedRoutedEventArgs e)
     {
         if (IsReadOnly || e.Parameter is not int index) return;
-        SetCurrentValue(ValueProperty, index);
+        var next = AllowClear && index == Value ? 0 : index;
+        SetCurrentValue(ValueProperty, next);
         e.Handled = true;
     }
 
@@ -86,7 +89,7 @@ public sealed partial class Rating : Control
             var list = Stars ?? (Stars = new ObservableCollection<RatingStar>());
             list.Clear();
             for (var i = 1; i <= max; i++)
-                list.Add(new RatingStar { Index = i, IsFilled = i <= current });
+                list.Add(new RatingStar { Index = i, IsFilled = i <= current, Label = $"{i} of {max}" });
         }
         finally
         {

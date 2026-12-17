@@ -103,20 +103,31 @@ internal static class ExtrasChecks
         nextButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Require(pager.Page == 2 && pager.PageSummary == "Page 2 of 5" && pager.CanGoPrevious && pager.CanGoNext && pageEvents.SequenceEqual([2]),
             "Pagination advances page and raises PageChanged");
+        pager.PageSize = 20;
+        pager.TotalItems = 105;
+        Require(pager.TotalPages == 6 && pager.PageSummary == "Page 2 of 6", "Pagination computes TotalPages from TotalItems and PageSize");
 
         var step0 = steps.ItemContainerGenerator.ContainerFromIndex(0);
         var step1 = steps.ItemContainerGenerator.ContainerFromIndex(1);
         var step2 = steps.ItemContainerGenerator.ContainerFromIndex(2);
         Require(StepBar.GetState(step0) == StepState.Completed && StepBar.GetState(step1) == StepState.Active && StepBar.GetState(step2) == StepState.Pending,
             "StepBar tracks Completed, Active, and Pending step states");
+        steps.IsInteractive = true;
+        var clickedStep = -1;
+        steps.StepClicked += (_, i) => clickedStep = i;
+        StepBar.SelectStepCommand.Execute(3, steps);
+        Require(steps.StepIndex == 2 && clickedStep == 2, "Interactive StepBar selects clicked step and raises StepClicked");
 
         Require(avatar.Initials == "TV", "Avatar computes first and last initials");
         avatar.DisplayName = "Alice";
         Require(avatar.Initials == "A", "Avatar computes single-word initial");
 
-        Require(rating.Stars is { Count: 5 } && rating.Stars.Count(s => s.IsFilled) == 3, "Rating fills stars matching Value");
+        Require(rating.Stars is { Count: 5 } && rating.Stars.Count(s => s.IsFilled) == 3 && rating.Stars[2].Label == "3 of 5",
+            "Rating fills stars matching Value and builds accessible labels");
         rating.Value = 5;
         Require(rating.Stars!.Count(s => s.IsFilled) == 5, "Rating updates filled stars when Value changes");
+        Rating.SelectStarCommand.Execute(5, rating);
+        Require(rating.Value == 0, "Rating AllowClear resets Value to 0 when clicking the current star");
 
         window.Close();
     }

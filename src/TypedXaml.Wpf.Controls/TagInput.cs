@@ -75,10 +75,16 @@ public sealed partial class TagInput : Control
 
         if (e.Key is Key.Enter or Key.OemComma)
         {
-            var text = input.Text.Trim().TrimEnd(',');
-            if (text.Length > 0)
+            var raw = input.Text.Trim();
+            if (raw.Length > 0)
             {
-                if (TryAddTag(text))
+                var addedAny = false;
+                foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (TryAddTag(part))
+                        addedAny = true;
+                }
+                if (addedAny)
                     input.Clear();
                 e.Handled = true;
             }

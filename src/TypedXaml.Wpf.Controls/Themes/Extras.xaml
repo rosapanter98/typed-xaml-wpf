@@ -237,6 +237,7 @@
                     <Setter Property="Padding" Value="12,5"/>
                     <Setter Property="HorizontalContentAlignment" Value="Center"/>
                     <Setter Property="VerticalContentAlignment" Value="Center"/>
+                    <Setter Property="Cursor" Value="Hand"/>
                     <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
                     <Setter Property="Template">
                         <Setter.Value>
@@ -246,6 +247,14 @@
                                                       VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
                                 </Border>
                                 <ControlTemplate.Triggers>
+                                    <MultiTrigger>
+                                        <MultiTrigger.Conditions>
+                                            <Condition Property="IsMouseOver" Value="True"/>
+                                            <Condition Property="IsSelected" Value="False"/>
+                                        </MultiTrigger.Conditions>
+                                        <Setter TargetName="Pill" Property="Background" Value="{DynamicResource {ui:ThemeKey Border}}"/>
+                                        <Setter TargetName="Pill" Property="Opacity" Value="0.55"/>
+                                    </MultiTrigger>
                                     <Trigger Property="IsSelected" Value="True">
                                         <Setter TargetName="Pill" Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}"/>
                                         <Setter Property="FontWeight" Value="SemiBold"/>
@@ -376,32 +385,40 @@
         <Setter Property="ItemTemplate">
             <Setter.Value>
                 <DataTemplate>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border x:Name="Circle" Width="24" Height="24" CornerRadius="12" Margin="0,0,8,0"
-                                BorderThickness="1.5"
-                                Background="{DynamicResource {ui:ThemeKey Surface}}"
-                                BorderBrush="{DynamicResource {ui:ThemeKey Border}}">
-                            <TextBlock x:Name="Num"
-                                       Text="{Binding Path=(ui:StepBar.StepNumber), RelativeSource={RelativeSource AncestorType=ContentPresenter}}"
-                                       FontSize="12" FontWeight="SemiBold"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <TextBlock x:Name="Title" Text="{Binding}" VerticalAlignment="Center"/>
-                    </StackPanel>
-                    <DataTemplate.Triggers>
-                        <DataTrigger Binding="{Binding Path=(ui:StepBar.State), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="Active">
-                            <Setter TargetName="Circle" Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
-                            <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
-                            <Setter TargetName="Num" Property="Foreground" Value="White"/>
-                            <Setter TargetName="Title" Property="FontWeight" Value="SemiBold"/>
-                        </DataTrigger>
-                        <DataTrigger Binding="{Binding Path=(ui:StepBar.State), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="Completed">
-                            <Setter TargetName="Circle" Property="Background" Value="{DynamicResource {ui:ThemeKey Success}}"/>
-                            <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Success}}"/>
-                            <Setter TargetName="Num" Property="Text" Value="✓"/>
-                            <Setter TargetName="Num" Property="Foreground" Value="White"/>
-                        </DataTrigger>
-                    </DataTemplate.Triggers>
+                    <Button Padding="0" BorderThickness="0" Background="Transparent" Focusable="{Binding IsInteractive, RelativeSource={RelativeSource AncestorType=ui:StepBar}}"
+                            Command="{x:Static ui:StepBar.SelectStepCommand}"
+                            CommandParameter="{Binding Path=(ui:StepBar.StepNumber), RelativeSource={RelativeSource AncestorType=ContentPresenter}}">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Background="Transparent">
+                                    <Border x:Name="Circle" Width="24" Height="24" CornerRadius="12" Margin="0,0,8,0"
+                                            BorderThickness="1.5"
+                                            Background="{DynamicResource {ui:ThemeKey Surface}}"
+                                            BorderBrush="{DynamicResource {ui:ThemeKey Border}}">
+                                        <TextBlock x:Name="Num"
+                                                   Text="{Binding Path=(ui:StepBar.StepNumber), RelativeSource={RelativeSource AncestorType=ContentPresenter}}"
+                                                   FontSize="12" FontWeight="SemiBold"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <TextBlock x:Name="Title" Text="{Binding}" VerticalAlignment="Center"/>
+                                </StackPanel>
+                                <ControlTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding Path=(ui:StepBar.State), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="Active">
+                                        <Setter TargetName="Circle" Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+                                        <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+                                        <Setter TargetName="Num" Property="Foreground" Value="White"/>
+                                        <Setter TargetName="Title" Property="FontWeight" Value="SemiBold"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Path=(ui:StepBar.State), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="Completed">
+                                        <Setter TargetName="Circle" Property="Background" Value="{DynamicResource {ui:ThemeKey Success}}"/>
+                                        <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Success}}"/>
+                                        <Setter TargetName="Num" Property="Text" Value="✓"/>
+                                        <Setter TargetName="Num" Property="Foreground" Value="White"/>
+                                    </DataTrigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
                 </DataTemplate>
             </Setter.Value>
         </Setter>
@@ -466,7 +483,10 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Button x:Name="Star" Content="☆" Padding="2,0" BorderThickness="0" Background="Transparent"
+                                        Cursor="Hand"
                                         Foreground="{DynamicResource {ui:ThemeKey Muted}}"
+                                        ToolTip="{Binding Label}"
+                                        AutomationProperties.Name="{Binding Label}"
                                         Command="{x:Static ui:Rating.SelectStarCommand}"
                                         CommandParameter="{Binding Index}"/>
                                 <DataTemplate.Triggers>

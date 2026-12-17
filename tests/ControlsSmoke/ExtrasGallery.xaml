@@ -63,7 +63,7 @@
             <StackPanel Column="1" Spacing="22">
                 <StackPanel>
                     <TextBlock Text="StepBar &amp; Pagination" Style="{StaticResource Caption}"/>
-                    <ui:StepBar x:Name="WizardSteps" StepIndex="1" Margin="0,0,0,10"/>
+                    <ui:StepBar x:Name="WizardSteps" StepIndex="1" IsInteractive="True" Margin="0,0,0,10"/>
                     <ui:Pagination Page="2" TotalPages="8"/>
                 </StackPanel>
                 <StackPanel>

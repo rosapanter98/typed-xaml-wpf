@@ -7,6 +7,7 @@ using System.Threading;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
 using XamlToCSharpGenerator.Core.Parsing;
@@ -148,6 +149,8 @@ internal static partial class WpfBindingPathValidator
             ? WpfNativeDictionaryTypeScopes.CollectAllowedDeclarations(document, context, cancellationToken) : null;
         var resources = resourceDictionary || nativeRowTypes ? new WpfNativeResourceLookup(context) : null;
         var designTypeHints = migrationEdits is null ? null : ReadDesignTypeHints(migrationEdits.Root, cancellationToken);
+        var codeBehindDataType = findings is not null && observe is null
+            ? InferCodeBehindDataContextType(document, compilation, cancellationToken) : null;
         var pageNames = nativeRowTypes && findings is null
             ? new Lazy<PageNames>(() => CollectPageNames(context, cancellationToken)) : null;
         Walk(document.RootObject, context);
@@ -156,7 +159,8 @@ internal static partial class WpfBindingPathValidator
 
         void Walk(XamlObjectNode node, BindingContext parent, INamedTypeSymbol? columnRowType = null,
             WpfNativeStyleScope? styleScope = null, INamedTypeSymbol? itemTemplateSource = null,
-            DesignTypeHint? inheritedDesignHint = null, INamedTypeSymbol? gridViewRowType = null)
+            DesignTypeHint? inheritedDesignHint = null, INamedTypeSymbol? gridViewRowType = null,
+            bool inheritedCodeBehindHint = false)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var type = TypeResolver.ResolveTypeSymbol(node.XmlNamespace, node.XmlTypeName, node.TypeArguments, parent.WithXmlNamespaces(node.XmlNamespaces));
@@ -178,6 +182,8 @@ internal static partial class WpfBindingPathValidator
             var current = scope.Context;
             var ownDesignHint = node.DataType is null && parent.DataType is not null &&
                 SymbolEqualityComparer.Default.Equals(current.DataType, parent.DataType) ? inheritedDesignHint : null;
+            var ownCodeBehindHint = node.DataType is null && parent.DataType is not null &&
+                SymbolEqualityComparer.Default.Equals(current.DataType, parent.DataType) && inheritedCodeBehindHint;
             if (designTypeHints is not null && node.DataType is null && (current.DataType is null || ownDesignHint is not null) &&
                 designTypeHints.TryGetValue((node.Line, node.Column), out var designed))
             {
@@ -185,6 +191,13 @@ internal static partial class WpfBindingPathValidator
                     ? TypeResolver.ResolveTypeToken(token, current) as INamedTypeSymbol : null;
                 ownDesignHint = designType is { TypeKind: TypeKind.Class, Arity: 0 } ? designed : null;
                 current = current.WithDataType(ownDesignHint is not null ? designType : null);
+                ownCodeBehindHint = false;
+            }
+            else if (ReferenceEquals(node, document.RootObject) && node.DataType is null && current.DataType is null &&
+                codeBehindDataType is not null)
+            {
+                current = current.WithDataType(codeBehindDataType);
+                ownCodeBehindHint = true;
             }
             // A classless ControlTemplate annotation applies to its triggers.
             var controlTriggerType = isClasslessControlTemplate && node.DataType is not null ? current.DataType : null;
@@ -246,7 +259,8 @@ internal static partial class WpfBindingPathValidator
                         .Concat(node.PropertyElements.Select(p => LocalProperty(p.PropertyName)));
                     AddMigrationFinding(findings, bindingPath, mode, current, line, column, supportsPathCheck,
                         plan: null, ownDesignHint is not null,
-                        unverifiedReason: DescribeUnverifiedBinding(sourceNames, bindingPath, supportsPathCheck));
+                        unverifiedReason: DescribeUnverifiedBinding(sourceNames, bindingPath, supportsPathCheck),
+                        usesCodeBehindHint: ownCodeBehindHint);
                     if (path is not null)
                         observe?.Invoke(path, supportsPathCheck && ownDesignHint is null ? current.DataType : null,
                             findings[findings.Count - 1]);
@@ -280,7 +294,9 @@ internal static partial class WpfBindingPathValidator
                     ValidateMarkup(assignment, assignmentContext, node, directTarget, pageNames, itemsSourceType);
                 else
                     InspectMarkup(node, type, assignment, assignmentContext, findings, migrationEdits,
-                        EffectiveDesignHint(assignmentContext, ReferenceEquals(assignmentContext, scope.InheritedContext)), observe, cancellationToken);
+                        EffectiveDesignHint(assignmentContext, ReferenceEquals(assignmentContext, scope.InheritedContext)),
+                        ownCodeBehindHint && SymbolEqualityComparer.Default.Equals(assignmentContext.DataType, current.DataType),
+                        observe, cancellationToken);
             }
             foreach (var property in node.PropertyElements)
             {
@@ -334,9 +350,10 @@ internal static partial class WpfBindingPathValidator
                         WpfNativeGridViewRowType.InferInlineCellTemplate(property, node, type, valueContext, gridViewColumnRowType);
                 foreach (var value in property.ObjectValues)
                     Walk(value, valueContext, directColumnHint, nestedStyleScope, directItemTemplateSource,
-                        EffectiveDesignHint(valueContext, usesInheritedValue), directGridViewRowType);
+                        EffectiveDesignHint(valueContext, usesInheritedValue), directGridViewRowType,
+                        ownCodeBehindHint && SymbolEqualityComparer.Default.Equals(valueContext.DataType, current.DataType));
             }
-            foreach (var child in node.ConstructorArguments) Walk(child, current, inheritedDesignHint: ownDesignHint);
+            foreach (var child in node.ConstructorArguments) Walk(child, current, inheritedDesignHint: ownDesignHint, inheritedCodeBehindHint: ownCodeBehindHint);
             var childContext = formContent ?? (isClasslessControlTemplate ? current.WithCompiledBindings() : current);
             // The authored detail has a direct child. Native preparation places
             // that child in a DataTemplate at the source attribute's coordinates.
@@ -349,7 +366,7 @@ internal static partial class WpfBindingPathValidator
                 ? gridViewRowType : null;
             foreach (var child in node.ChildObjects)
                 Walk(child, childContext, styleScope: styleScope, inheritedDesignHint: editForm ? null : ownDesignHint,
-                    gridViewRowType: directGridViewChildRow);
+                    gridViewRowType: directGridViewChildRow, inheritedCodeBehindHint: editForm ? false : ownCodeBehindHint);
 
             DesignTypeHint? EffectiveDesignHint(BindingContext valueContext, bool inheritsParent)
             {
@@ -510,7 +527,8 @@ internal static partial class WpfBindingPathValidator
 
     private static void InspectMarkup(XamlObjectNode node, INamedTypeSymbol? type, XamlPropertyAssignment assignment,
         BindingContext context, ImmutableArray<WpfBindingMigrationFinding>.Builder findings,
-        WpfBindingMigrationEdits? migrationEdits, DesignTypeHint? designHint, BindingObserver? observe, CancellationToken cancellationToken)
+        WpfBindingMigrationEdits? migrationEdits, DesignTypeHint? designHint, bool usesCodeBehindHint,
+        BindingObserver? observe, CancellationToken cancellationToken)
     {
         if (!WpfMarkupExtensionSemantics.IsMarkupAttribute(assignment.Value) ||
             !MarkupParser.TryParseMarkupExtension(assignment.Value, out var markup) ||
@@ -556,7 +574,7 @@ internal static partial class WpfBindingPathValidator
             updateTrigger is null or "Default" or "LostFocus" or "PropertyChanged" or "Explicit";
 
         var normalizedPath = NormalizePath(path);
-        var canConvert = supportsPathCheck && context.Document.IsClassBacked && context.CompiledBindingsAllowed &&
+        var canConvert = !usesCodeBehindHint && supportsPathCheck && context.Document.IsClassBacked && context.CompiledBindingsAllowed &&
             markup.PositionalArguments.Length + paths.Length == 1 && (display || editableText) &&
             HasSupportedConversionSource(context, normalizedPath, node, type!, assignment.PropertyName, editableText, cancellationToken);
 
@@ -567,8 +585,9 @@ internal static partial class WpfBindingPathValidator
         AddMigrationFinding(findings, path, effectiveMode, context, assignment.Line, assignment.Column, supportsPathCheck,
             plan, designHint is not null, requireStableEndpoint: declaredMode == "Default" && effectiveMode == "TwoWay",
             targetName: type?.Name + "." + assignment.PropertyName,
-            unverifiedReason: DescribeUnverifiedBinding(markup.NamedArguments.Keys, normalizedPath, supportsPathCheck));
-        observe?.Invoke(assignment, supportsPathCheck && designHint is null ? context.DataType : null, findings[findings.Count - 1]);
+            unverifiedReason: DescribeUnverifiedBinding(markup.NamedArguments.Keys, normalizedPath, supportsPathCheck),
+            usesCodeBehindHint: usesCodeBehindHint);
+        observe?.Invoke(assignment, supportsPathCheck && designHint is null && !usesCodeBehindHint ? context.DataType : null, findings[findings.Count - 1]);
     }
 
     internal static IPropertySymbol? ResolveStableProperty(string path, ITypeSymbol? source) =>
@@ -681,17 +700,52 @@ internal static partial class WpfBindingPathValidator
         return null;
     }
 
+    private static INamedTypeSymbol? InferCodeBehindDataContextType(XamlDocumentModel document, Compilation compilation,
+        CancellationToken cancellationToken)
+    {
+        if (!document.IsClassBacked || string.IsNullOrWhiteSpace(document.ClassFullName)) return null;
+        var viewType = compilation.GetTypeByMetadataName(document.ClassFullName!);
+        if (viewType is null) return null;
+
+        INamedTypeSymbol? inferred = null;
+        foreach (var reference in viewType.DeclaringSyntaxReferences)
+        {
+            var syntax = reference.GetSyntax(cancellationToken);
+            var model = compilation.GetSemanticModel(syntax.SyntaxTree);
+            foreach (var assignment in syntax.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+            {
+                if (!assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)) continue;
+                var isDataContext = assignment.Left is IdentifierNameSyntax { Identifier.ValueText: "DataContext" } ||
+                    assignment.Left is MemberAccessExpressionSyntax
+                    {
+                        Expression: ThisExpressionSyntax,
+                        Name: IdentifierNameSyntax { Identifier.ValueText: "DataContext" }
+                    };
+                if (!isDataContext) continue;
+                if (assignment.Right.IsKind(SyntaxKind.NullLiteralExpression) ||
+                    assignment.Right.IsKind(SyntaxKind.DefaultLiteralExpression)) continue;
+                var rhsType = model.GetTypeInfo(assignment.Right, cancellationToken).Type as INamedTypeSymbol;
+                if (rhsType is null || rhsType.TypeKind is TypeKind.Error or TypeKind.Dynamic ||
+                    rhsType.SpecialType == SpecialType.System_Object) return null;
+                if (inferred is null) inferred = rhsType;
+                else if (!SymbolEqualityComparer.Default.Equals(inferred, rhsType)) return null;
+            }
+        }
+        return inferred;
+    }
+
     private static void AddMigrationFinding(ImmutableArray<WpfBindingMigrationFinding>.Builder findings, string path,
         string? mode, BindingContext context, int line, int column, bool supportsPathCheck,
         WpfBindingMigrationEdits.EditPlan? plan, bool usesDesignHint, bool requireStableEndpoint = false,
-        string? targetName = null, string? unverifiedReason = null)
+        string? targetName = null, string? unverifiedReason = null, bool usesCodeBehindHint = false)
     {
         path = NormalizePath(path);
         var effectiveMode = NormalizeMode(mode);
         var check = supportsPathCheck ? CheckPath(path, effectiveMode, context.DataType, requireStableEndpoint) : default;
         var needsTargetMetadata = effectiveMode == "Default" && check.ValueType is not null &&
             CheckPath(path, "TwoWay", context.DataType).Error is not null;
-        var designNote = usesDesignHint ? " The source type comes from d:DesignInstance." : "";
+        var designNote = usesDesignHint ? " The source type comes from d:DesignInstance."
+            : usesCodeBehindHint ? " The source type was inferred from code-behind DataContext." : "";
         WpfBindingMigrationKind kind;
         string message;
         if (check.Error is { } error)

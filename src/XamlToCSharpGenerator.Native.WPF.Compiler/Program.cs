@@ -279,19 +279,70 @@ internal static class Program
         }
     }
 
-    private static ImmutableArray<XamlDocumentModel> ParseContext(XamlFileInput[] inputs,
-        SimpleXamlDocumentParser parser, CancellationToken cancellationToken)
+    private static string ComputeXamlCacheKey(CompilationManifest manifest, XamlFrameworkParserSettings settings,
+        bool implicitProjectNamespaces)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        void Append(string? text)
+        {
+            var bytes = Encoding.UTF8.GetBytes(text ?? "");
+            hash.AppendData(bytes);
+            hash.AppendData([0]);
+        }
+
+        Append(manifest.AssemblyName);
+        Append(implicitProjectNamespaces ? "1" : "0");
+        Append(settings.AllowImplicitDefaultXmlns ? "1" : "0");
+        Append(settings.ImplicitDefaultXmlns);
+        foreach (var pair in settings.GlobalXmlnsPrefixes.OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            Append(pair.Key);
+            Append(pair.Value);
+        }
+        foreach (var source in manifest.Sources)
+        {
+            Append(source.Path);
+            Append(source.SnapshotHash);
+        }
+        foreach (var reference in manifest.References)
+        {
+            Append(reference.Path);
+            Append(reference.SnapshotHash);
+        }
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    private static ImmutableArray<XamlDocumentModel> ParseContext((ManifestItem Page, XamlFileInput Input)[] inputs,
+        SimpleXamlDocumentParser parser, NativeCSharpSourceParser.WorkerCache? worker, string? cacheKey,
+        CancellationToken cancellationToken)
     {
         var results = new NativePageBatch<XamlDocumentModel?>(inputs.Length,
-            index => parser.Parse(inputs[index]).Document, cancellationToken);
+            index =>
+            {
+                var (page, input) = inputs[index];
+                if (worker is not null && cacheKey is not null &&
+                    worker.TryGetCachedXaml(cacheKey, page.Path, page.SnapshotHash, input.TargetPath, input.SourceItemGroup, out var cached))
+                    return cached;
+                return parser.Parse(input).Document;
+            }, cancellationToken);
         var parsed = ImmutableArray.CreateBuilder<XamlDocumentModel>(inputs.Length);
+        var cacheEntries = worker is not null && cacheKey is not null
+            ? new (string Path, string Hash, string TargetPath, string SourceItemGroup, XamlDocumentModel? Document)[inputs.Length]
+            : null;
         for (var index = 0; index < inputs.Length; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var document = results.GetResult(index);
+            if (cacheEntries is not null)
+            {
+                var (page, input) = inputs[index];
+                cacheEntries[index] = (page.Path, page.SnapshotHash, input.TargetPath, input.SourceItemGroup, document);
+            }
             if (document is null) continue;
             parsed.Add(document);
         }
+        if (worker is not null && cacheKey is not null && cacheEntries is not null)
+            worker.SaveXamlCache(cacheKey, cacheEntries);
         return parsed.ToImmutable();
     }
 
@@ -413,9 +464,10 @@ internal static class Program
         // Real preparation below owns parse errors, including prefixes a peer may introduce.
         // Context-only native pages supply their XAML-declared base types, but
         // only selected inputs below are lowered, validated, or published.
-        var contextInputs = manifest.ContextPages.Concat(manifest.Pages)
+        var contextEntries = manifest.ContextPages.Concat(manifest.Pages)
             .DistinctBy(page => page.Path, StringComparer.OrdinalIgnoreCase)
-            .Select(page => ReadPage(page, selected: false)).ToArray();
+            .Select(page => (Page: page, Input: ReadPage(page, selected: false))).ToArray();
+        var contextInputs = contextEntries.Select(entry => entry.Input).ToArray();
         var validateBindings = optionsProvider.GlobalOptions.TryGetValue("build_property.TypedXamlValidateBindings", out var validationText) &&
             bool.TryParse(validationText, out var validationEnabled) && validationEnabled;
         optionsProvider.GlobalOptions.TryGetValue("build_property.TypedXamlSkipGenerators", out var skipPeerAssemblies);
@@ -433,7 +485,10 @@ internal static class Program
         {
             var settings = profile.BuildParserSettings(compilation, generatorOptions);
             var reader = profile.CreateNativeParser(compilation, generatorOptions, settings);
-            var parsed = ParseContext(contextInputs, reader, cancellationToken);
+            var cacheKey = worker is not null
+                ? ComputeXamlCacheKey(manifest, settings, generatorOptions.ImplicitProjectNamespacesEnabled)
+                : null;
+            var parsed = ParseContext(contextEntries, reader, worker, cacheKey, cancellationToken);
             return (settings, reader, parsed, profile.PrepareCompilation(compilation, parsed, cancellationToken));
         }
 
@@ -498,31 +553,34 @@ internal static class Program
                 timings?.AddGeneratorTimings(driver.GetTimingInfo());
             }
 
-            generatorOptions = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, optionsProvider, additionalFiles,
-                profile, out configurationIssues, cancellationToken);
-            var finalSettings = profile.BuildParserSettings(compilation, generatorOptions);
-            if (!SameNamespaces(parserSettings, finalSettings))
+            if (driver is not null || keyDeclarations.Length != 0)
             {
-                parserSettings = finalSettings;
-                parser = profile.CreateNativeParser(compilation, generatorOptions, finalSettings);
-                documents = ParseContext(contextInputs, parser, cancellationToken);
-                var updatedKeys = ReadSelectedKeys();
-                // A peer may supply the XML prefix that makes a dictionary readable.
-                // Replay only if that changed the C# declarations seen by the peers.
-                if (!keyDeclarations.SequenceEqual(updatedKeys))
+                generatorOptions = XamlSourceGeneratorCompilerHost.GetGeneratorOptions(compilation, optionsProvider, additionalFiles,
+                    profile, out configurationIssues, cancellationToken);
+                var finalSettings = profile.BuildParserSettings(compilation, generatorOptions);
+                if (!SameNamespaces(parserSettings, finalSettings))
                 {
-                    // Stop immediately on an oscillating generator; also bound chains of
-                    // distinct states by the number of pages that can contribute a class.
-                    if (priorKeys.Count >= selectedPaths.Count || priorKeys.Any(previous => previous.SequenceEqual(updatedKeys)))
+                    parserSettings = finalSettings;
+                    parser = profile.CreateNativeParser(compilation, generatorOptions, finalSettings);
+                    documents = ParseContext(contextEntries, parser, worker: null, cacheKey: null, cancellationToken);
+                    var updatedKeys = ReadSelectedKeys();
+                    // A peer may supply the XML prefix that makes a dictionary readable.
+                    // Replay only if that changed the C# declarations seen by the peers.
+                    if (!keyDeclarations.SequenceEqual(updatedKeys))
                     {
-                        Write(manifestPath, 1, 1, "error", HostErrorCode,
-                            "Native resource key declarations and peer-generated XAML namespaces did not stabilize. " +
-                            "Declare the namespace used by the dictionary explicitly in XAML.");
-                        return false;
+                        // Stop immediately on an oscillating generator; also bound chains of
+                        // distinct states by the number of pages that can contribute a class.
+                        if (priorKeys.Count >= selectedPaths.Count || priorKeys.Any(previous => previous.SequenceEqual(updatedKeys)))
+                        {
+                            Write(manifestPath, 1, 1, "error", HostErrorCode,
+                                "Native resource key declarations and peer-generated XAML namespaces did not stabilize. " +
+                                "Declare the namespace used by the dictionary explicitly in XAML.");
+                            return false;
+                        }
+                        priorKeys.Add(keyDeclarations);
+                        keyDeclarations = updatedKeys;
+                        continue;
                     }
-                    priorKeys.Add(keyDeclarations);
-                    keyDeclarations = updatedKeys;
-                    continue;
                 }
             }
             if (driver is not null)

@@ -10,6 +10,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Build.Tasks;
+using XamlToCSharpGenerator.Core.Models;
 
 namespace XamlToCSharpGenerator.Native.WPF.Compiler;
 
@@ -26,8 +27,38 @@ internal static class NativeCSharpSourceParser
         private const int MaxFiles = 4096;
         private const int MaxCharacters = 4 * 1024 * 1024;
         private readonly Dictionary<string, (string Hash, SyntaxTree Tree)> previous = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (string Hash, string TargetPath, string SourceItemGroup, XamlDocumentModel? Document)> previousXaml = new(StringComparer.Ordinal);
         private Encoding? priorEncoding;
         private SourceHashAlgorithm priorChecksum;
+        private string? priorXamlContextKey;
+
+        internal bool TryGetCachedXaml(string contextKey, string path, string hash, string targetPath, string sourceItemGroup, out XamlDocumentModel? document)
+        {
+            if (hash.Length == 64 && priorXamlContextKey == contextKey &&
+                previousXaml.TryGetValue(path, out var entry) &&
+                entry.Hash == hash &&
+                entry.TargetPath == targetPath &&
+                entry.SourceItemGroup == sourceItemGroup)
+            {
+                document = entry.Document;
+                return true;
+            }
+            document = null;
+            return false;
+        }
+
+        internal void SaveXamlCache(string contextKey, IReadOnlyList<(string Path, string Hash, string TargetPath, string SourceItemGroup, XamlDocumentModel? Document)> entries)
+        {
+            previousXaml.Clear();
+            priorXamlContextKey = contextKey;
+            var limit = Math.Min(entries.Count, MaxFiles);
+            for (var i = 0; i < limit; i++)
+            {
+                var entry = entries[i];
+                if (entry.Hash.Length != 64) continue;
+                previousXaml[entry.Path] = (entry.Hash, entry.TargetPath, entry.SourceItemGroup, entry.Document);
+            }
+        }
 
         internal ImmutableArray<SyntaxTree> Parse(IEnumerable<string> paths, Func<string, Stream> openVerified,
             Func<string, string> snapshotHash, Encoding? encoding, SourceHashAlgorithm checksum,

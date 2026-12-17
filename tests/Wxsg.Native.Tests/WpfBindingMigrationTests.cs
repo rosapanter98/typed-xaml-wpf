@@ -889,6 +889,92 @@ public sealed class WpfBindingMigrationTests
         }
         """;
 
+    [Fact]
+    public void Unverified_bindings_report_specific_reasons()
+    {
+        var fixture = PrepareDisplayMigration("""
+            <StackPanel>
+              <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource Self}}" />
+              <TextBlock Text="{Binding Tag, ElementName=Other}" />
+              <TextBlock Text="{Binding Tag, Source={x:Static System.String.Empty}}" />
+              <TextBlock Text="{Binding Name, BindsDirectlyToSource=True}" />
+              <TextBlock Text="{Binding}" />
+              <TextBlock Text="{Binding (Grid.Row)}" />
+            </StackPanel>
+            """);
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(
+            fixture.ParseOriginal(), fixture.Input.Text, fixture.Compilation, TestContext.Current.CancellationToken);
+
+        Assert.All(findings, finding => Assert.Equal(WpfBindingMigrationKind.Unverified, finding.Kind));
+        Assert.Equal(new[]
+        {
+            "The binding uses RelativeSource.",
+            "The binding uses ElementName.",
+            "The binding uses an explicit Source.",
+            "The binding uses BindsDirectlyToSource.",
+            "The binding targets the current DataContext directly.",
+            "The binding uses an attached-property path."
+        }, findings.Select(finding => finding.Message));
+    }
+
+    [Theory]
+    [InlineData("public View() { DataContext = new InferredModel(); }")]
+    [InlineData("private InferredModel? Current => DataContext as InferredModel;")]
+    [InlineData("public View() { DataContextChanged += OnChanged; } private void OnChanged(object s, System.Windows.DependencyPropertyChangedEventArgs e) { _ = e.NewValue as InferredModel; }")]
+    public void Analyze_infers_root_DataContext_from_code_behind_without_planning_edits(string viewBody)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <TextBlock Text="{Binding Title}" ToolTip="{Binding Summary}" />
+              <TextBlock Text="{Binding Missing}" />
+            </StackPanel>
+            """, dataType: null, extraSource: $$"""
+            namespace NativePrepareFixture
+            {
+                public sealed class InferredModel
+                {
+                    public string Title => "Ok";
+                    public string Summary => "Summary";
+                }
+
+                public partial class View
+                {
+                    {{viewBody}}
+                }
+            }
+            """);
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(
+            fixture.ParseOriginal(), fixture.Input.Text, fixture.Compilation, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new[] { WpfBindingMigrationKind.Valid, WpfBindingMigrationKind.Valid, WpfBindingMigrationKind.Broken },
+            findings.Select(finding => finding.Kind));
+        Assert.All(findings, finding =>
+        {
+            Assert.Empty(finding.Edits);
+            Assert.Contains("inferred from code-behind DataContext", finding.Message);
+        });
+    }
+
+    [Fact]
+    public void Analyze_verifies_get_only_paths_on_stock_one_way_display_properties()
+    {
+        var fixture = PrepareDisplayMigration("""
+            <StackPanel>
+              <Border Visibility="{Binding Name}" Opacity="{Binding Name}" ToolTip="{Binding Name}" />
+              <Button Content="{Binding Name}" CommandParameter="{Binding Name}" />
+            </StackPanel>
+            """);
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(
+            fixture.ParseOriginal(), fixture.Input.Text, fixture.Compilation, TestContext.Current.CancellationToken);
+
+        Assert.Equal(5, findings.Length);
+        Assert.All(findings, finding =>
+        {
+            Assert.Equal(WpfBindingMigrationKind.Valid, finding.Kind);
+            Assert.Empty(finding.Edits);
+        });
+    }
+
     private static WpfNativeBindingCompilation PrepareStock(NativeFixture fixture) =>
         new WpfNativeBindingCompiler(useBatchedValidation: true, resourceDocuments: [], referencedResources: [], preferStockBindings: true)
             .Prepare(fixture.Input, fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken);

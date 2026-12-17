@@ -242,8 +242,11 @@ internal static partial class WpfBindingPathValidator
                 var column = path?.Column ?? pathElement?.Column ?? node.Column;
                 if (findings is not null)
                 {
+                    var sourceNames = node.PropertyAssignments.Select(a => LocalProperty(a.PropertyName))
+                        .Concat(node.PropertyElements.Select(p => LocalProperty(p.PropertyName)));
                     AddMigrationFinding(findings, bindingPath, mode, current, line, column, supportsPathCheck,
-                        plan: null, ownDesignHint is not null);
+                        plan: null, ownDesignHint is not null,
+                        unverifiedReason: DescribeUnverifiedBinding(sourceNames, bindingPath, supportsPathCheck));
                     if (path is not null)
                         observe?.Invoke(path, supportsPathCheck && ownDesignHint is null ? current.DataType : null,
                             findings[findings.Count - 1]);
@@ -563,7 +566,8 @@ internal static partial class WpfBindingPathValidator
             WpfMarkupExtensionSemantics.IsImplicitExtension("Bind", assignment.Value, context)) : null;
         AddMigrationFinding(findings, path, effectiveMode, context, assignment.Line, assignment.Column, supportsPathCheck,
             plan, designHint is not null, requireStableEndpoint: declaredMode == "Default" && effectiveMode == "TwoWay",
-            targetName: type?.Name + "." + assignment.PropertyName);
+            targetName: type?.Name + "." + assignment.PropertyName,
+            unverifiedReason: DescribeUnverifiedBinding(markup.NamedArguments.Keys, normalizedPath, supportsPathCheck));
         observe?.Invoke(assignment, supportsPathCheck && designHint is null ? context.DataType : null, findings[findings.Count - 1]);
     }
 
@@ -652,9 +656,35 @@ internal static partial class WpfBindingPathValidator
         return !bases.Contains(source.OriginalDefinition);
     }
 
+    private static string? DescribeUnverifiedBinding(IEnumerable<string> optionNames, string path, bool supportsPathCheck)
+    {
+        if (!supportsPathCheck)
+        {
+            foreach (var name in optionNames)
+            {
+                if (string.Equals(name, "RelativeSource", StringComparison.OrdinalIgnoreCase))
+                    return "The binding uses RelativeSource.";
+                if (string.Equals(name, "ElementName", StringComparison.OrdinalIgnoreCase))
+                    return "The binding uses ElementName.";
+                if (string.Equals(name, "Source", StringComparison.OrdinalIgnoreCase))
+                    return "The binding uses an explicit Source.";
+                if (string.Equals(name, "BindsDirectlyToSource", StringComparison.OrdinalIgnoreCase))
+                    return "The binding uses BindsDirectlyToSource.";
+            }
+            return null;
+        }
+        var trimmed = NormalizePath(path);
+        if (trimmed.Length == 0 || trimmed == ".")
+            return "The binding targets the current DataContext directly.";
+        if (trimmed.Contains('('))
+            return "The binding uses an attached-property path.";
+        return null;
+    }
+
     private static void AddMigrationFinding(ImmutableArray<WpfBindingMigrationFinding>.Builder findings, string path,
         string? mode, BindingContext context, int line, int column, bool supportsPathCheck,
-        WpfBindingMigrationEdits.EditPlan? plan, bool usesDesignHint, bool requireStableEndpoint = false, string? targetName = null)
+        WpfBindingMigrationEdits.EditPlan? plan, bool usesDesignHint, bool requireStableEndpoint = false,
+        string? targetName = null, string? unverifiedReason = null)
     {
         path = NormalizePath(path);
         var effectiveMode = NormalizeMode(mode);
@@ -674,7 +704,7 @@ internal static partial class WpfBindingPathValidator
             kind = WpfBindingMigrationKind.Unverified;
             message = context.DataType is null && supportsPathCheck
                 ? "The binding has no statically declared source type."
-                : "The binding uses an unsupported path, option, or runtime source.";
+                : unverifiedReason ?? "The binding uses an unsupported path, option, or runtime source.";
         }
         else if (requireStableEndpoint && check.Endpoint is null)
         {

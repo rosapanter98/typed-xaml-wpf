@@ -21,6 +21,12 @@ public sealed partial class ProgressRing : Control
         IsVisibleChanged += (_, _) => UpdateAnimation();
         Loaded += (_, _) => UpdateAnimation();
         Unloaded += (_, _) => StopAnimation();
+        PresentationSource.AddSourceChangedHandler(this, OnSourceChanged);
+    }
+
+    private void OnSourceChanged(object? sender, SourceChangedEventArgs e)
+    {
+        if (e.NewSource is null) StopAnimation();
     }
 
     partial void OnPartsApplied() => UpdateAnimation();

@@ -12,6 +12,7 @@ internal sealed class GalleryWindow : Window
     internal readonly SurfacesGallery Surfaces = new();
     internal readonly SettingsGallery Settings = new();
     internal readonly MoreControls More = new();
+    internal readonly ExtrasGallery Extras = new();
     internal readonly TabControl Tabs = new();
     internal readonly ComboBox Mode = new() { ItemsSource = Enum.GetValues<PaletteMode>(), MinWidth = 140 };
     internal readonly ComboBox Backdrop = new() { ItemsSource = Enum.GetValues<WindowBackdrop>(), MinWidth = 110 };
@@ -118,6 +119,7 @@ internal sealed class GalleryWindow : Window
         Add("Specialized editors", More);
         Add("Buttons and cards", Surfaces);
         Add("Settings", Settings);
+        Add("Extras", Extras);
         Tabs.SelectedIndex = 0;
         RefreshSnippets();
         Content = body;

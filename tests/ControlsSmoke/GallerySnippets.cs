@@ -10,6 +10,7 @@ internal static class GallerySnippets
         1 => Specialized,
         2 => Surfaces,
         3 => Settings,
+        4 => Extras,
         _ => Basic
     };
 
@@ -111,15 +112,19 @@ internal static class GallerySnippets
         new("NotificationHost", """
             <ui:NotificationHost x:Name="Messages" />
             <!-- In code: Messages.Show("The kit is ready for pickup.", Severity.Success); -->
-            """),
+            """)
+    ];
+
+    private static readonly GallerySnippet[] Extras =
+    [
         new("TagInput", """
             <ui:TagInput Tags="{Bind Tags}" Placeholder="Add tag..." MaxTags="8" />
             """),
-        new("Skeleton", """
-            <StackPanel Spacing="8">
-                <ui:Skeleton Width="40" Height="40" IsCircular="True" />
-                <ui:Skeleton Width="220" Height="16" />
-            </StackPanel>
+        new("FilePathBox", """
+            <ui:FilePathBox Path="{Bind ExportPath}" Mode="SaveFile" Filter="CSV files (*.csv)|*.csv" />
+            """),
+        new("CopyButton", """
+            <ui:CopyButton Value="{Bind ConnectionString}" Content="Copy connection" />
             """),
         new("Drawer", """
             <ui:Drawer Header="Inspector" IsOpen="{Bind IsInspectorOpen}" PaneWidth="320">
@@ -129,11 +134,11 @@ internal static class GallerySnippets
         new("ProgressRing", """
             <ui:ProgressRing IsActive="{Bind IsBusy}" Width="24" Height="24" />
             """),
-        new("FilePathBox", """
-            <ui:FilePathBox Path="{Bind ExportPath}" Mode="SaveFile" Filter="CSV files (*.csv)|*.csv" />
-            """),
-        new("CopyButton", """
-            <ui:CopyButton Value="{Bind ConnectionString}" Content="Copy connection" />
+        new("Skeleton", """
+            <StackPanel Spacing="8">
+                <ui:Skeleton Width="40" Height="40" IsCircular="True" />
+                <ui:Skeleton Width="220" Height="16" />
+            </StackPanel>
             """),
         new("DataGrid ColumnChooser", """
             <DataGrid ItemsSource="{Bind Rows}" ui:DataGridBehaviors.ColumnChooser="True" />

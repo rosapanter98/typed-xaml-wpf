@@ -24,6 +24,12 @@ public sealed partial class CopyButton : Button
         resetTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
         resetTimer.Tick += (_, _) => ResetState();
         Unloaded += (_, _) => ResetState();
+        PresentationSource.AddSourceChangedHandler(this, OnSourceChanged);
+    }
+
+    private void OnSourceChanged(object? sender, SourceChangedEventArgs e)
+    {
+        if (e.NewSource is null) ResetState();
     }
 
     protected override void OnClick()

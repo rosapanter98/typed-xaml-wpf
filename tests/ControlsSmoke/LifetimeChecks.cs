@@ -39,6 +39,27 @@ internal static class LifetimeChecks
         var loadingGrid = ShowAndCloseStateOverlay();
         Collect();
         Require(!loadingGrid.TryGetTarget(out _), "Closed Window with State.Loading overlay must detach LayoutUpdated and be collectible.");
+
+        var animatedControls = ShowAndCloseAnimatedControls();
+        Collect();
+        Require(!animatedControls.TryGetTarget(out _), "Closed Window with active Skeleton and ProgressRing must stop animations and be collectible.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference<StackPanel> ShowAndCloseAnimatedControls()
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(new Skeleton { Width = 120, Height = 16, IsAnimating = true });
+        panel.Children.Add(new ProgressRing { Width = 24, Height = 24, IsActive = true });
+        panel.Children.Add(new CopyButton { Value = "sample" });
+        var window = new Window { Content = panel, Width = 300, Height = 200, ShowInTaskbar = false };
+        window.Resources.MergedDictionaries.Add(new Theme());
+        new WindowInteropHelper(window).EnsureHandle();
+        window.Show();
+        Pump(DispatcherPriority.ApplicationIdle);
+        window.Close();
+        Pump(DispatcherPriority.ApplicationIdle);
+        return new WeakReference<StackPanel>(panel);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

@@ -708,30 +708,113 @@ internal static partial class WpfBindingPathValidator
         if (viewType is null) return null;
 
         INamedTypeSymbol? inferred = null;
+        var ambiguous = false;
+
+        void Record(ITypeSymbol? candidate)
+        {
+            if (ambiguous || candidate is not INamedTypeSymbol named ||
+                named.TypeKind is TypeKind.Error or TypeKind.Dynamic ||
+                named.SpecialType == SpecialType.System_Object) return;
+            if (inferred is null) inferred = named;
+            else if (!SymbolEqualityComparer.Default.Equals(inferred, named)) ambiguous = true;
+        }
+
+        static bool IsDataContextAccess(ExpressionSyntax expr) =>
+            expr is IdentifierNameSyntax { Identifier.ValueText: "DataContext" } ||
+            expr is MemberAccessExpressionSyntax
+            {
+                Expression: ThisExpressionSyntax,
+                Name: IdentifierNameSyntax { Identifier.ValueText: "DataContext" }
+            };
+
         foreach (var reference in viewType.DeclaringSyntaxReferences)
         {
             var syntax = reference.GetSyntax(cancellationToken);
             var model = compilation.GetSemanticModel(syntax.SyntaxTree);
+            var dataContextHandlers = new HashSet<string>(StringComparer.Ordinal);
+
             foreach (var assignment in syntax.DescendantNodes().OfType<AssignmentExpressionSyntax>())
             {
-                if (!assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)) continue;
-                var isDataContext = assignment.Left is IdentifierNameSyntax { Identifier.ValueText: "DataContext" } ||
-                    assignment.Left is MemberAccessExpressionSyntax
-                    {
-                        Expression: ThisExpressionSyntax,
-                        Name: IdentifierNameSyntax { Identifier.ValueText: "DataContext" }
-                    };
-                if (!isDataContext) continue;
+                if (assignment.IsKind(SyntaxKind.AddAssignmentExpression) &&
+                    (assignment.Left is IdentifierNameSyntax { Identifier.ValueText: "DataContextChanged" } ||
+                     assignment.Left is MemberAccessExpressionSyntax
+                     {
+                         Expression: ThisExpressionSyntax,
+                         Name: IdentifierNameSyntax { Identifier.ValueText: "DataContextChanged" }
+                     }))
+                {
+                    if (assignment.Right is IdentifierNameSyntax handlerName)
+                        dataContextHandlers.Add(handlerName.Identifier.ValueText);
+                    else if (assignment.Right is AnonymousFunctionExpressionSyntax lambda)
+                        InspectDataContextChangedBody(lambda, model, Record, cancellationToken);
+                    continue;
+                }
+
+                if (!assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) || !IsDataContextAccess(assignment.Left))
+                    continue;
                 if (assignment.Right.IsKind(SyntaxKind.NullLiteralExpression) ||
                     assignment.Right.IsKind(SyntaxKind.DefaultLiteralExpression)) continue;
-                var rhsType = model.GetTypeInfo(assignment.Right, cancellationToken).Type as INamedTypeSymbol;
-                if (rhsType is null || rhsType.TypeKind is TypeKind.Error or TypeKind.Dynamic ||
-                    rhsType.SpecialType == SpecialType.System_Object) return null;
-                if (inferred is null) inferred = rhsType;
-                else if (!SymbolEqualityComparer.Default.Equals(inferred, rhsType)) return null;
+                var rhsType = model.GetTypeInfo(assignment.Right, cancellationToken).Type;
+                if (rhsType is null || rhsType.SpecialType == SpecialType.System_Object) return null;
+                Record(rhsType);
             }
+
+            foreach (var binary in syntax.DescendantNodes().OfType<BinaryExpressionSyntax>())
+            {
+                if (!binary.IsKind(SyntaxKind.AsExpression) || !IsDataContextAccess(binary.Left)) continue;
+                Record(model.GetTypeInfo(binary.Right, cancellationToken).Type);
+            }
+
+            foreach (var isPattern in syntax.DescendantNodes().OfType<IsPatternExpressionSyntax>())
+            {
+                if (!IsDataContextAccess(isPattern.Expression)) continue;
+                RecordPatternType(isPattern.Pattern, model, Record, cancellationToken);
+            }
+
+            foreach (var cast in syntax.DescendantNodes().OfType<CastExpressionSyntax>())
+            {
+                if (!IsDataContextAccess(cast.Expression)) continue;
+                Record(model.GetTypeInfo(cast.Type, cancellationToken).Type);
+            }
+
+            if (dataContextHandlers.Count > 0)
+            {
+                foreach (var method in syntax.DescendantNodes().OfType<MethodDeclarationSyntax>())
+                {
+                    if (dataContextHandlers.Contains(method.Identifier.ValueText))
+                        InspectDataContextChangedBody(method, model, Record, cancellationToken);
+                }
+            }
+
+            if (ambiguous) return null;
         }
-        return inferred;
+        return ambiguous ? null : inferred;
+
+        static void InspectDataContextChangedBody(SyntaxNode container, SemanticModel model,
+            Action<ITypeSymbol?> record, CancellationToken token)
+        {
+            static bool IsNewValueAccess(ExpressionSyntax expr) =>
+                expr is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "NewValue" };
+
+            foreach (var binary in container.DescendantNodes().OfType<BinaryExpressionSyntax>())
+                if (binary.IsKind(SyntaxKind.AsExpression) && IsNewValueAccess(binary.Left))
+                    record(model.GetTypeInfo(binary.Right, token).Type);
+
+            foreach (var isPattern in container.DescendantNodes().OfType<IsPatternExpressionSyntax>())
+                if (IsNewValueAccess(isPattern.Expression))
+                    RecordPatternType(isPattern.Pattern, model, record, token);
+        }
+
+        static void RecordPatternType(PatternSyntax pattern, SemanticModel model,
+            Action<ITypeSymbol?> record, CancellationToken token)
+        {
+            if (pattern is DeclarationPatternSyntax decl)
+                record(model.GetTypeInfo(decl.Type, token).Type);
+            else if (pattern is TypePatternSyntax typePat)
+                record(model.GetTypeInfo(typePat.Type, token).Type);
+            else if (pattern is RecursivePatternSyntax { Type: { } recType })
+                record(model.GetTypeInfo(recType, token).Type);
+        }
     }
 
     private static void AddMigrationFinding(ImmutableArray<WpfBindingMigrationFinding>.Builder findings, string path,

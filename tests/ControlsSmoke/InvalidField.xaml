@@ -2,7 +2,24 @@
              xmlns:local="clr-namespace:ControlsSmoke"
              xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
              DataType="local:FieldModel">
+    <UserControl.Resources>
+        <SolidColorBrush x:Key="WrongStyle" Color="Blue"/>
+        <ControlTemplate x:Key="MissingClear" TargetType="{x:Type ui:SearchBox}">
+            <Grid><ScrollViewer x:Name="PART_ContentHost"/></Grid>
+        </ControlTemplate>
+        <ControlTemplate x:Key="WrongState" TargetType="{x:Type ui:MultiSelectComboBox}">
+            <Grid>
+                <VisualStateManager.VisualStateGroups>
+                    <VisualStateGroup x:Name="DropDownStates">
+                        <VisualState x:Name="Closed"/>
+                        <VisualState x:Name="Opened"/>
+                    </VisualStateGroup>
+                </VisualStateManager.VisualStateGroups>
+            </Grid>
+        </ControlTemplate>
+    </UserControl.Resources>
     <StackPanel>
+        <Button Style="{StaticResource WrongStyle}"/>
         <ui:Field Bind="Draft.Quantty"/>
         <ui:Form Edit="{Bind Draft, Mode=OneTime}">
             <ui:Section Header="Loan">

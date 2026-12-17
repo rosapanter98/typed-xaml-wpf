@@ -25,6 +25,7 @@ internal sealed partial class WpfNativeCompactStyles
     private static readonly XName Set = Tx + "Set";
 
     private readonly List<XElement> declarations = new();
+    private Dictionary<(int, int), XElement>? setterDeclarations;
     private readonly ImmutableHashSet<string> ignored;
 
     internal bool ImplicitProperties { get; }
@@ -92,30 +93,46 @@ internal sealed partial class WpfNativeCompactStyles
     }
 
     // A nested template, style or resource starts a different name scope.
-    internal static IEnumerable<(string Name, INamedTypeSymbol Type)> NamedTargets(XElement template, BindingContext context)
+    internal static IEnumerable<XAttribute> TemplateNames(XElement template)
     {
         foreach (var child in template.Elements())
         {
             if (child.Name.Namespace == Tx || child.Name.NamespaceName == WpfXmlNamespaces.BlendDesign ||
                 child.Name.LocalName.EndsWith(".Resources", System.StringComparison.Ordinal) ||
+                child.Name == Wpf + "Template" ||
                 child.Name.LocalName is "Style" or "ResourceDictionary" or "DataTemplate" or "ControlTemplate" or
                     "HierarchicalDataTemplate" or "ItemsPanelTemplate") continue;
-            if ((child.Attribute(Xaml + "Name") ?? child.Attribute("Name")) is { } name &&
-                TypeResolver.ResolveTypeSymbol(child.Name.NamespaceName, child.Name.LocalName,
+            if ((child.Attribute(Xaml + "Name") ?? child.Attribute("Name")) is { } name)
+                yield return name;
+            foreach (var descendant in TemplateNames(child)) yield return descendant;
+        }
+    }
+
+    internal static IEnumerable<(string Name, INamedTypeSymbol Type)> NamedTargets(XElement template, BindingContext context)
+    {
+        foreach (var name in TemplateNames(template))
+        {
+            var child = name.Parent!;
+            if (TypeResolver.ResolveTypeSymbol(child.Name.NamespaceName, child.Name.LocalName,
                     ImmutableArray<string>.Empty, context) is { } type &&
                 WpfNativeTemplateBindings.IsVisualElement(type, context))
                 yield return (name.Value, type);
-            foreach (var descendant in NamedTargets(child, context)) yield return descendant;
         }
     }
 
     // Typed resources are checked before the compact declarations become WPF Setters.
     internal INamedTypeSymbol? SetterReceiver(XamlObjectNode node, XamlPropertyAssignment assignment, BindingContext context)
     {
-        if (assignment.XmlNamespace.Length != 0) return null;
-        var element = declarations.FirstOrDefault(e => ((IXmlLineInfo)e).LineNumber == node.Line &&
-            ((IXmlLineInfo)e).LinePosition == node.Column);
-        if (element is null || element.Name == Template) return null;
+        if (!HasDeclarations || assignment.XmlNamespace.Length != 0 ||
+            node.XmlTypeName is not ("Style" or "When" or "Set")) return null;
+        if (setterDeclarations is null)
+        {
+            setterDeclarations = new();
+            foreach (var declaration in declarations)
+                if (declaration.Name != Template)
+                    setterDeclarations[WpfBindingMigrationEdits.Position(declaration)] = declaration;
+        }
+        if (!setterDeclarations.TryGetValue((node.Line, node.Column), out var element)) return null;
         if (element.Name == Style && assignment.PropertyName is "BasedOn" or "TargetType") return null;
         if (element.Name == Set)
         {
@@ -186,7 +203,7 @@ internal sealed partial class WpfNativeCompactStyles
             attribute.Remove();
         }
         if (setters.Count != 0) owner.AddFirst(setters);
-        var names = template ? NamedTargets(owner, context).ToLookup(entry => entry.Name, entry => entry.Type) : null;
+        ILookup<string, INamedTypeSymbol>? names = null;
         foreach (var when in owner.Elements(When).ToArray())
         {
             var attributes = Properties(when).ToArray();
@@ -205,11 +222,12 @@ internal sealed partial class WpfNativeCompactStyles
             foreach (var attribute in attributes.Where(a => a != condition)) AddSetter(values, target, attribute, null, context);
             foreach (var set in when.Elements())
             {
-                if (set.Name != Set || names is null || set.HasElements)
+                if (set.Name != Set || !template || set.HasElements)
                 {
                     Report(set, "Only tx:Set inside a template condition can target a named element.", context);
                     continue;
                 }
+                names ??= NamedTargets(owner, context).ToLookup(entry => entry.Name, entry => entry.Type);
                 var name = set.Attribute("TargetName");
                 var matches = name is null ? null : names[name.Value].ToArray();
                 if (matches is not { Length: 1 })

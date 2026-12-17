@@ -668,6 +668,12 @@ try {
             $skippedShared -notmatch 'Converted 0 binding\(s\) in 0 XAML file\(s\)') {
             throw $skippedShared
         }
+        $null = Run-DotNet 'reject-analysis-file' @('typed-xaml','analyze',$solution,'--file',$primaryXaml) 2
+        $null = Run-DotNet 'reject-missing-file' @('typed-xaml','migrate',$solution,'--file',$primaryXaml,'--file','Missing.xaml','--scratch',$scratch,'--apply') 1
+        $single = Run-DotNet 'migrate-single-preview' @('typed-xaml','migrate',$solution,'--file','primary/Editor.xaml','--scratch',$scratch)
+        if ($single -notmatch 'Would convert 1 binding\(s\) in 1 XAML file\(s\)' -or
+            $single -notmatch '\(10,20\) \{Binding Name, Mode=OneWay\} . \{tx:Bind Name, Mode=OneWay\}' -or
+            $single -match 'Companion[\\/]Editor\.xaml') { throw $single }
         $preview = Run-DotNet 'migrate-preview' @('typed-xaml','migrate',$solution,'--scratch',$scratch)
         if ($preview -notmatch 'Would convert 2 binding\(s\) in 2 XAML file\(s\)' -or
             $preview -notmatch 'tx:Scope\.DataType="local:EditorModel"' -or
@@ -698,6 +704,12 @@ try {
         Where-Object FullName -NotIn $editorSnapshots.Keys | Get-FileHash | Sort-Object Path)
     Push-Location $workspace
     try {
+        $originalPrimary = [IO.File]::ReadAllBytes($primaryXaml)
+        $selected = Run-DotNet 'migrate-single-apply' @('typed-xaml','migrate',$solution,'--file',$primaryXaml,'--scratch',$scratch,'--apply')
+        if ($selected -notmatch 'Converted 1 binding\(s\) in 1 XAML file\(s\)' -or
+            [IO.File]::ReadAllText($companionXaml) -cne $editorSnapshots[$companionXaml]) { throw $selected }
+        # Stock projects need the package after conversion. Restore the first source before scanning again.
+        [IO.File]::WriteAllBytes($primaryXaml, $originalPrimary)
         $applied = Run-DotNet 'migrate-apply' @('typed-xaml','migrate',$solution,'--scratch',$scratch,'--apply')
         if ($applied -notmatch 'Converted 2 binding\(s\) in 2 XAML file\(s\)') { throw $applied }
     } finally { Pop-Location }

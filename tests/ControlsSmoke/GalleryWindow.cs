@@ -9,6 +9,7 @@ internal sealed class GalleryWindow : Window
 {
     internal readonly Gallery Basic = new();
     internal readonly SurfacesGallery Surfaces = new();
+    internal readonly SettingsGallery Settings = new();
     internal readonly MoreControls More = new();
     internal readonly TabControl Tabs = new();
     internal readonly ComboBox Mode = new() { ItemsSource = Enum.GetValues<PaletteMode>(), MinWidth = 140 };
@@ -38,6 +39,7 @@ internal sealed class GalleryWindow : Window
         Add("Controls", Basic);
         Add("Specialized editors", More);
         Add("Buttons and cards", Surfaces);
+        Add("Settings", Settings);
         Content = body;
     }
 
@@ -46,6 +48,8 @@ internal sealed class GalleryWindow : Window
         Tabs.SelectedIndex = 2;
         Mode.SelectedItem = PaletteMode.Light;
         await Surfaces.Verify(palette);
+        Tabs.SelectedIndex = 3;
+        await Settings.Verify(palette);
     }
 
     private void Add(string title, UserControl page) =>

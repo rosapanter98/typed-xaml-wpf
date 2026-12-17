@@ -12,7 +12,7 @@ public sealed partial class CommandPalette : ListBox
     [DependencyProperty(TwoWay = true)]
     public partial bool IsOpen { get; set; }
 
-    [Part, PartEvent(nameof(TextBox.TextChanged), nameof(SearchChanged))]
+    [Part]
     private partial TextBox? Search { get; }
 
     [Part, PartEvent(nameof(Border.MouseLeftButtonDown), nameof(Dismiss))]
@@ -60,8 +60,11 @@ public sealed partial class CommandPalette : ListBox
         }, DispatcherPriority.Input);
     }
 
-    private void SearchChanged(object sender, TextChangedEventArgs args)
-        => Filter(((TextBox)sender).Text.Trim());
+    [OnTextChanged(nameof(Search))]
+    private void SearchChanged()
+    {
+        if (Search is { } search) Filter(search.Text.Trim());
+    }
 
     private bool Matches(object item) => item is PaletteCommand command &&
         (query.Length == 0 || command.Title?.Contains(query, StringComparison.CurrentCultureIgnoreCase) == true ||
@@ -147,7 +150,7 @@ public sealed partial class CommandPalette : ListBox
 [TemplatedControl]
 public sealed partial class PaletteCommand : Button
 {
-    [DependencyProperty(Default = "")] public partial string Title { get; set; }
+    [DependencyProperty("")] public partial string Title { get; set; }
     [DependencyProperty] public partial string? Shortcut { get; set; }
 
     internal bool CanInvoke => Visibility == Visibility.Visible && IsEnabled && Command != null;

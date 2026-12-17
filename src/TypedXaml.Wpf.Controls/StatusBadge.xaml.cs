@@ -11,7 +11,7 @@ public partial class StatusBadge : Control
 {
     [DependencyProperty] public partial string? Text { get; set; }
 
-    [DependencyProperty(Default = Severity.Information)]
+    [DependencyProperty(Severity.Information)]
     public partial Severity Severity { get; set; }
 
     protected override AutomationPeer OnCreateAutomationPeer() =>

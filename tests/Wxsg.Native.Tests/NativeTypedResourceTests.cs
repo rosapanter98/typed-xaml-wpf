@@ -14,6 +14,63 @@ namespace Wxsg.Native.Tests;
 
 public sealed class NativeTypedResourceTests
 {
+    [Theory]
+    [InlineData("<Border x:Key='Preview' Background='{StaticResource Accent}' />")]
+    [InlineData("<Style TargetType='Button' x:Key='Preview'><Setter Property='Background' Value='{StaticResource ResourceKey=Accent}'/></Style>")]
+    public void Static_resource_checks_direct_and_style_setter_types(string consumer)
+    {
+        var fixture = Prepare($$"""
+            <UserControl.Resources>
+              <Color x:Key="Accent">Red</Color>
+              {{consumer}}
+            </UserControl.Resources>
+            """);
+        fixture.AssertFailure("TX0239");
+        var error = Assert.Single(fixture.Result.Diagnostics);
+        Assert.Contains("Accent", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Brush", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Static_resource_checks_template_target_type()
+    {
+        var fixture = Prepare("""
+            <UserControl.Resources>
+              <ControlTemplate x:Key="Editor" TargetType="TextBox"><Border/></ControlTemplate>
+            </UserControl.Resources>
+            <Button Template="{StaticResource Editor}"/>
+            """);
+        fixture.AssertFailure("TX0239");
+        var error = Assert.Single(fixture.Result.Diagnostics);
+        Assert.Contains("TextBox", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Button", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Static_resource_honors_nearer_values_and_leaves_runtime_lookups_unchanged()
+    {
+        var fixture = Prepare("""
+            <UserControl.Resources><Color x:Key="Accent">Red</Color></UserControl.Resources>
+            <StackPanel>
+              <Border Background="{DynamicResource Accent}"/>
+              <Border Background="{StaticResource HostKey}"/>
+              <Border Background="{StaticResource {x:Static SystemColors.ControlBrushKey}}"/>
+              <StackPanel>
+                <StackPanel.Resources><SolidColorBrush x:Key="Accent"/></StackPanel.Resources>
+                <Border Background="{StaticResource Accent}"/>
+              </StackPanel>
+              <StackPanel>
+                <StackPanel.Resources><ResourceDictionary Source="External.xaml"/></StackPanel.Resources>
+                <Border Background="{StaticResource Accent}"/>
+              </StackPanel>
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(0);
+        Assert.Empty(fixture.Result.Diagnostics);
+        Assert.Contains("{DynamicResource Accent}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.Contains("{StaticResource Accent}", fixture.Result.PreparedXaml, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Marks_up_only_resource_keys_starting_with_an_unescaped_opening_brace()
     {

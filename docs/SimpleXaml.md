@@ -98,6 +98,27 @@ for updates as you type.
 
 The command in the [quickstart](Quickstart.md) comes from MVVM Toolkit's `[RelayCommand]`.
 
+### Read a view's own model
+
+If a page sets `DataContext = this` and exposes a fixed model through
+`public PickerViewModel ViewModel { get; }`, declare the **page** as the scope.
+
+```xml
+<Page x:Class="Demo.PickerPage" tx:Scope.DataType="local:PickerPage">
+    <StackPanel>
+        <Button Content="Open" Command="{tx:Bind ViewModel.OpenFileCommand, Mode=OneTime}" />
+        <TextBlock Text="{tx:Bind ViewModel.OpenedFilePath, Mode=OneWay}" />
+    </StackPanel>
+</Page>
+```
+
+In 2.8 the compiler checks both names and leaves property lookup and change
+notifications to WPF. Use an explicit `OneWay` or `OneTime` on this two-part path.
+The view must derive directly from a stock WPF element and declare its own
+nonvirtual, get-only auto-property returning a notifying model. For a replaceable
+model or two-way edits, bind directly to the model as the data context or use
+WPF `Binding`. The annotation doesn't set the data context.
+
 ## Skip simple converter resources
 
 Stock WPF can map a Boolean to visibility with a converter resource.
@@ -1156,6 +1177,21 @@ The compiler checks the field names in the dictionary. It also reports
 prove that the supplied model and template type are incompatible. Use a
 literal key with `StaticResource` or `tx:Resource` for this check.
 
+In 2.8, reuse the same template in a bound header or a grid column.
+Here both `Selection` and each row in `Checkouts` must be compatible with
+`CheckoutRow`. The compiler can also check `CellEditingTemplate` and a
+`GridViewColumn.CellTemplate` when it knows the item type.
+
+~~~xml
+<GroupBox Header="{tx:Bind Selection}" HeaderTemplate="{StaticResource CheckoutRow}">
+    <DataGrid ItemsSource="{tx:Bind Checkouts}" AutoGenerateColumns="False">
+        <DataGrid.Columns>
+            <DataGridTemplateColumn Header="Loan" CellTemplate="{StaticResource CheckoutRow}" />
+        </DataGrid.Columns>
+    </DataGrid>
+</GroupBox>
+~~~
+
 **One layout for every checkout?** Omit `x:Key` on the template and both
 template references. WPF selects the implicit template by runtime type.
 With [short bindings](#omit-the-prefix-on-bind-call-and-visible) enabled,
@@ -1233,7 +1269,7 @@ If you type `Bind="Borower"`, press `Ctrl+.` in Visual Studio to preview
 work with `tx:Column` and `Column`. An editable column needs a writable
 property of a supported type before the repair is offered.
 
-The 2.6 preview adds [lookup lists and custom editing templates](Forms.md#edit-grid-cells)
+Version 2.8 adds [lookup lists and custom editing templates](Forms.md#edit-grid-cells)
 to compact columns. For nested edits, nullable checkboxes, or conversions,
 use a WPF column inside `DataGrid.Columns`. On 1.8 use a native column for
 all edits.

@@ -40,4 +40,4 @@ Use an `ObservableCollection<T>` for a WPF list view with live shaping. If a vie
 
 `Format` takes a .NET format specifier for a read-only text column. WPF formats the value using the binding culture and retains the original property for sorting. For example, `N2` displays `1234.5` as `1,234.50` with US English formatting. Dotted paths work for these columns.
 
-Omit braces and composite placeholders. The compiler rejects empty formats, markup extensions, checkbox columns and editable columns with `Format`. The value type determines which format specifiers work at runtime. Use a native WPF column for a converter or a composite format. The 2.6 preview adds [lookup lists and editing templates](Forms.md#edit-grid-cells).
+Omit braces and composite placeholders. The compiler rejects empty formats, markup extensions, checkbox columns and editable columns with `Format`. The value type determines which format specifiers work at runtime. Use a native WPF column for a converter or a composite format. Version 2.8 adds [lookup lists and editing templates](Forms.md#edit-grid-cells).

@@ -101,6 +101,116 @@ public sealed class WpfBindingMigrationTests
     }
 
 
+    [Theory]
+    [InlineData("public sealed")]
+    [InlineData("internal")]
+    public void One_way_migration_checks_stock_target_types_and_recompiles_each_edit(string modifiers)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <Button Command="{Binding Save}" IsEnabled="{Binding Path=Ready, Mode=Default}" />
+              <ListBox ItemsSource="{Binding Rows, Mode=OneWay}" />
+              <DataGrid ItemsSource="{Binding Rows}" />
+            </StackPanel>
+            """, dataType: "local:ActionModel", extraSource: ActionModelSource(modifiers));
+        var token = TestContext.Current.CancellationToken;
+        var original = fixture.Input.Text;
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), original, fixture.Compilation, token);
+        Assert.Equal(new[] { "Save", "Ready", "Rows", "Rows" }, findings.Select(finding => finding.Path));
+        foreach (var finding in findings)
+        {
+            Assert.Equal(WpfBindingMigrationKind.Convertible, finding.Kind);
+            var edit = Assert.Single(finding.Edits);
+            Assert.Equal("{wx:Bind " + finding.Path + ", Mode=OneWay}", edit.NewText);
+            var fix = WpfBindingMigrationService.FindQuickFix(fixture.Input, fixture.Compilation,
+                new TextSpan(edit.Start, 0), fixture.Options, token);
+            Assert.NotNull(fix);
+            Assert.Equal(edit, Assert.Single(fix.Edits));
+        }
+
+        var migrated = Apply(original, findings.SelectMany(finding => finding.Edits));
+        var result = new WpfNativeBindingCompiler().Prepare(fixture.Input with { Text = migrated }, fixture.Compilation, fixture.Options, token);
+        (fixture with { Result = result }).AssertSuccess(4);
+    }
+
+    [Fact]
+    public void Migration_keeps_parameterized_commands_that_would_add_a_typed_parameter_contract()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <Button Command="{Binding Checkout}" CommandParameter="42" />
+              <Button Command="{Binding Checkout}"><Button.CommandParameter><x:Null /></Button.CommandParameter></Button>
+              <Button Command="{Binding Checkout}" />
+            </StackPanel>
+            """, dataType: "local:ActionModel",
+            extraSource: ActionModelSource("public sealed",
+                "public CommunityToolkit.Mvvm.Input.IRelayCommand<int> Checkout => null!;"),
+            reference: NativeTestSchema.ControlReference("CommunityToolkit.Mvvm",
+                "namespace CommunityToolkit.Mvvm.Input { public interface IRelayCommand<T> : System.Windows.Input.ICommand { } }"));
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), fixture.Input.Text,
+            fixture.Compilation, TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { WpfBindingMigrationKind.Valid, WpfBindingMigrationKind.Valid, WpfBindingMigrationKind.Convertible },
+            findings.Select(finding => finding.Kind));
+    }
+
+    [Fact]
+    public void One_way_migration_keeps_runtime_conversions_custom_controls_and_nested_collections()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <Button Command="{Binding Unknown}" IsEnabled="{Binding Optional}" />
+              <Button Command="{Binding Save, Converter={StaticResource Convert}}" IsEnabled="{Binding Ready, Mode=OneTime}" />
+              <Button Command="{Binding Save, ElementName=Other}" IsEnabled="{Binding Ready, Mode=TwoWay}" />
+              <ListBox ItemsSource="{Binding Name}" />
+              <ListBox ItemsSource="{Binding Unknown}" />
+              <local:CustomButton Command="{Binding Save}" IsEnabled="{Binding Ready}" />
+              <ItemsControl>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate DataType="{x:Type local:ActionModel}">
+                    <ListBox ItemsSource="{Binding Rows}" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+            """, dataType: "local:ActionModel", extraSource: ActionModelSource("public sealed"));
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), fixture.Input.Text,
+            fixture.Compilation, TestContext.Current.CancellationToken);
+        Assert.Equal(11, findings.Length);
+        Assert.All(findings, finding => Assert.Empty(finding.Edits));
+    }
+
+    [Theory]
+    [InlineData("public", "", "")]
+    [InlineData("internal", "public class Nested : ActionModel { public new bool Ready => false; }", "")]
+    [InlineData("internal", "", "[assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"Friend\")]")]
+    public void One_way_migration_rejects_an_open_model_even_for_nonvirtual_getters(string modifiers, string nested, string attribute)
+    {
+        var fixture = NativeTestSchema.Prepare("""<Button IsEnabled="{Binding Ready}" />""",
+            dataType: "local:ActionModel", extraSource: attribute + ActionModelSource(modifiers, nested));
+        var finding = Assert.Single(WpfSemanticBinder.ClassifyMigrationBindings(fixture.ParseOriginal(), fixture.Input.Text,
+            fixture.Compilation, TestContext.Current.CancellationToken));
+        Assert.Equal(WpfBindingMigrationKind.Valid, finding.Kind);
+        Assert.Empty(finding.Edits);
+    }
+
+    private static string ActionModelSource(string modifiers, string nested = "") => $$"""
+        namespace NativePrepareFixture
+        {
+            public class CustomButton : System.Windows.Controls.Button { }
+            {{modifiers}} class ActionModel : System.ComponentModel.INotifyPropertyChanged
+            {
+                public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+                public System.Windows.Input.ICommand? Save => null;
+                public string[] Rows => new string[0];
+                public string Name => "test";
+                public object Unknown => new object();
+                public bool? Optional => null;
+                public bool Ready => true;
+                {{nested}}
+            }
+        }
+        """;
+
     [Fact]
     public void Migration_and_native_advice_respect_known_default_target_mode()
     {

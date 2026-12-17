@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -63,7 +64,7 @@ public sealed class BuildEdit : Task
                 }
                 var digest = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(assembly)));
                 Log.LogMessage(MessageImportance.High, FormattableString.Invariant(
-                    $"Sample {pair} {tag} {reuse} {logger.Duration} {watch.Elapsed.Ticks} {(reuse ? logger.Worker : "-")} {digest} {privateBytes}"));
+                    $"Sample {pair} {tag} {reuse} {logger.Duration} {watch.Elapsed.Ticks} {(reuse ? logger.Worker : "-")} {digest} {privateBytes} {logger.MarkupTicks} {logger.CscTicks}"));
             }
         }
         return true;
@@ -77,6 +78,8 @@ public sealed class BuildEdit : Task
         public string Worker { get; private set; } = "";
         public bool Reused { get; private set; }
         public long Duration { get; private set; }
+        public long MarkupTicks { get; private set; }
+        public long CscTicks { get; private set; }
 
         public override void Initialize(IEventSource events)
         {
@@ -85,6 +88,22 @@ public sealed class BuildEdit : Task
             events.TargetFinished += (_, e) =>
             {
                 if (e.TargetName == Prepare && start != DateTime.MinValue) Duration = (e.Timestamp - start).Ticks;
+            };
+            // Both WPF passes can invoke the C# compiler, including in a temporary
+            // project. Count task time across projects, avoiding nested target totals.
+            var starts = new Dictionary<(int Project, int Task), DateTime>();
+            events.TaskStarted += (_, e) =>
+            {
+                if (e.TaskName is "MarkupCompilePass1" or "MarkupCompilePass2" or "Csc")
+                    starts[(e.BuildEventContext.ProjectContextId, e.BuildEventContext.TaskId)] = e.Timestamp;
+            };
+            events.TaskFinished += (_, e) =>
+            {
+                if (!starts.Remove((e.BuildEventContext.ProjectContextId, e.BuildEventContext.TaskId), out var began))
+                    return;
+                long ticks = (e.Timestamp - began).Ticks;
+                if (e.TaskName == "Csc") CscTicks += ticks;
+                else MarkupTicks += ticks;
             };
             events.ErrorRaised += (_, e) => Console.Error.WriteLine($"{e.File} {e.Code} {e.Message}");
             events.MessageRaised += (_, e) =>

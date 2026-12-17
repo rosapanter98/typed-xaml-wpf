@@ -5,6 +5,7 @@
         <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/StatusBadge.xaml"/>
         <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/InfoBar.xaml"/>
         <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/SplitButton.xaml"/>
+        <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/DropDownButton.xaml"/>
         <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/ContentDialog.xaml"/>
         <ResourceDictionary Source="/TypedXaml.Wpf.Controls;component/NavigationView.xaml"/>
     </ResourceDictionary.MergedDictionaries>

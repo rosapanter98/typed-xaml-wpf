@@ -10,13 +10,13 @@ public sealed partial class RangeSlider : Control
     [DependencyProperty(Changed = nameof(Refresh), Validate = nameof(Finite))]
     public partial double Minimum { get; set; }
 
-    [DependencyProperty(Default = 100d, Changed = nameof(Refresh), Validate = nameof(Finite), Coerce = nameof(ClampMaximum))]
+    [DependencyProperty(100d, Changed = nameof(Refresh), Validate = nameof(Finite), Coerce = nameof(ClampMaximum))]
     public partial double Maximum { get; set; }
 
-    [DependencyProperty(Default = 1d, Changed = nameof(Refresh), Validate = nameof(Positive))]
+    [DependencyProperty(1d, Changed = nameof(Refresh), Validate = nameof(Positive))]
     public partial double SmallChange { get; set; }
 
-    [DependencyProperty(Default = 100d, TwoWay = true, Changed = nameof(Refresh), Validate = nameof(Finite), Coerce = nameof(ClampUpper))]
+    [DependencyProperty(100d, TwoWay = true, Changed = nameof(Refresh), Validate = nameof(Finite), Coerce = nameof(ClampUpper))]
     public partial double UpperValue { get; set; }
 
     [DependencyProperty(TwoWay = true, Changed = nameof(Refresh), Validate = nameof(Finite), Coerce = nameof(ClampLower))]

@@ -18,5 +18,6 @@ internal sealed class WpfNativePathQuery
     internal string Prefix { get; init; } = "";
     internal ImmutableSortedSet<string>.Builder? Members { get; init; }
     internal Action<XamlPropertyAssignment, int, int, IPropertySymbol>? RecordPathProperty { get; init; }
+    internal Action<XamlPropertyAssignment, IPropertySymbol>? RecordImageProperty { get; init; }
     internal Action<XamlPropertyAssignment, TextSpan, IPropertySymbol>? RecordExpressionProperty { get; init; }
 }

@@ -119,14 +119,17 @@ internal sealed class WpfBindingMigrationEdits
         return null;
     }
 
-    internal EditPlan? Plan(int line, int column, string originalValue, string path, string? mode,
+    internal EditPlan? Plan(int line, int column, string propertyName, string originalValue, string path, string? mode,
         string? updateSourceTrigger, XAttribute? designDataContext, string? designTypeToken, bool implicitBind)
     {
-        if (!attributes.TryGetValue((line, column), out var attribute) || attribute.Name != "Text" ||
+        if (!attributes.TryGetValue((line, column), out var attribute) || attribute.Name != propertyName ||
             !string.Equals(attribute.Value, originalValue, StringComparison.Ordinal) ||
             !TryGetValueSpan(attribute, out var valueStart, out var valueEnd) ||
             attribute.Parent is not { } target ||
-            target.AncestorsAndSelf().Any(element => element.Name.Namespace == Compatibility)) return null;
+            target.AncestorsAndSelf().Any(element => element.Name.Namespace == Compatibility) ||
+            // Native nested collections intentionally follow the actual row via RelativeSource Self.
+            propertyName == "ItemsSource" && target.Ancestors().Any(element =>
+                element.Name.LocalName is "DataTemplate" or "HierarchicalDataTemplate")) return null;
 
         var bindingPrefix = FindPrefix(target, TypedXaml, "tx");
         var needsNamespace = !implicitBind && bindingPrefix is null;

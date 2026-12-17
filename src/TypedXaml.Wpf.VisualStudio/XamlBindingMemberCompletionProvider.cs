@@ -73,13 +73,20 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 {
                     var tag = text.Substring(start + 1, caret - start - 1);
                     if (DetailTarget(tag)) return null;
+                    var opening = tag.LastIndexOf('{');
+                    if (opening >= 0 && TagName(tag, 0, tag.Length) == "Image" &&
+                        TagName(tag, opening + 1, tag.Length) == "Binding" &&
+                        !XamlFormProperties.Supports(project, "Image.Phase")) return null;
                     var property = CollectionProperty(tag);
                     if (property is "SortBy" or "GroupBy" && tag.IndexOf(',', tag.LastIndexOf('=') + 1) >= 0 ||
                         property is not null && !XamlFormProperties.Supports(project, "Items.Search") ||
                         !XamlFormProperties.Supports(project, "Form.ValidationSummary") && FormTarget(tag)) return null;
                 }
             }
-            var current = attributeName ? null : XamlTemplateEditor.Complete(project, s.Input, s.Compilation, s.Options, caret, token);
+            var current = attributeName || caret < 0 ? null :
+                XamlTemplatePartEditor.Find(project, s.Input, s.Compilation, s.Options,
+                    new Microsoft.CodeAnalysis.Text.TextSpan(caret, 0), token)?.Complete(caret) ??
+                XamlTemplateEditor.Complete(project, s.Input, s.Compilation, s.Options, caret, token, s.Dictionary);
             current ??= WpfBindingMemberCompletion.Find(s.Input, s.Compilation, s.Options, s.Dictionary,
                 caret, token, implicitProperties, attributeName, XamlBindingQuickFixProvider.UsesImplicitExtensions(project));
             // The VSIX can be newer than the project's compiler. Keep older
@@ -118,17 +125,19 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         var colon = head.IndexOf(':', 0, end);
         if (colon == 0) return false;
         var kind = head.Substring(colon + 1, end - colon - 1);
+        // Explicit List Members only. Native parsing verifies the Image and its phase directive
+        // even if Phase appears after the caret.
+        if (kind == "Binding" && attribute is not null && !typedCharacter &&
+            TagName(attribute, 0, attribute.Length) == "Image" && attribute.EndsWith("=", StringComparison.Ordinal))
+        {
+            var name = attribute.Substring(0, attribute.Length - 1).TrimEnd();
+            return name.EndsWith("Source", StringComparison.Ordinal) && name.Length > 6 && char.IsWhiteSpace(name[name.Length - 7]);
+        }
         // The compiler checks project opt-in, in-scope namespaces and custom extensions.
         if (colon < 0 && kind is not ("=" or "StaticResource") && !WpfNativeXamlDiscovery.IsImplicitExtensionName(kind)) return false;
         if (kind is "Resource" or "StaticResource")
         {
-            if (attribute is not null)
-            {
-                if (!attribute.EndsWith("=", StringComparison.Ordinal)) return false;
-                var name = attribute.Substring(0, attribute.Length - 1).TrimEnd();
-                if (!name.EndsWith("ItemTemplate", StringComparison.Ordinal) &&
-                    !name.EndsWith("ContentTemplate", StringComparison.Ordinal)) return false;
-            }
+            if (attribute is not null && !attribute.EndsWith("=", StringComparison.Ordinal)) return false;
             return !typedCharacter || head.TrimEnd().Length == end || head.EndsWith("Key=", StringComparison.Ordinal);
         }
         if (kind is "Expression" or "Visible" or "Not" or "TemplateBind" or "=")
@@ -241,6 +250,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         if (attribute.EndsWith("=", StringComparison.Ordinal))
         {
             var name = attribute.Substring(0, attribute.Length - 1).TrimEnd();
+            if (XamlTemplatePartEditor.IsName(name, name.Length))
+                return !typedCharacter || tag.Substring(start + 1).Equals("PART_", StringComparison.OrdinalIgnoreCase);
             if (name.EndsWith("TargetName", StringComparison.Ordinal) &&
                 name.Length > 10 && char.IsWhiteSpace(name[name.Length - 11]) && TagName(name, 0, name.Length) == "Set")
                 return !typedCharacter || start == tag.Length - 1;
@@ -351,8 +362,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 var position = view.Caret.Position.BufferPosition;
                 if (position.Position == 0) return hr;
                 var character = position.Snapshot[position.Position - 1];
-                if (character is not ('.' or '(' or '{' or '=' or ',' or '"' or '\'' or ' ') &&
-                    !(continuing && (char.IsLetterOrDigit(character) || character is '_' or '@')))
+                if (character is not ('.' or '(' or '{' or '=' or ',' or '"' or '\'' or ' ' or '_') &&
+                    !(continuing && (char.IsLetterOrDigit(character) || character == '@')))
                     return hr;
             }
             var point = view.Caret.Position.Point.GetPoint(b => b.ContentType.IsOfType("XAML") &&

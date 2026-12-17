@@ -461,6 +461,7 @@ jobs:
       vsix-sha256: ${{ needs.native-migration-and-vsix.outputs.vsix-sha256 }}
       visual-studio: ${{ inputs.live-editor == '2026' && '2026' || '2022' }}
       require-visual-studio-floor: ${{ inputs.live-editor == '2022-17.8' }}
+      verify-release-actions: ${{ inputs.live-editor == '2026' }}
 
   native-package-arm64:
     needs: native-package

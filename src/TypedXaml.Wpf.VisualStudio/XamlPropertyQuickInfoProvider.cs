@@ -49,11 +49,14 @@ internal sealed class XamlPropertyQuickInfoProvider : IAsyncQuickInfoSourceProvi
             token.ThrowIfCancellationRequested();
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
             if (scope is not { } page) return null;
-            if (!page.Dictionary && XamlFormProperties.Hover(project, page.Input, page.Compilation, page.Options,
-                    position, token) is { } form)
+            var detail = position < 0 ? null : XamlTemplatePartEditor.Find(project, page.Input, page.Compilation,
+                page.Options, new TextSpan(position, 0), token)?.Hover(position);
+            if (!page.Dictionary)
+                detail ??= XamlFormProperties.Hover(project, page.Input, page.Compilation, page.Options, position, token);
+            if (detail is { } info)
             {
-                if (common is { } prior && prior != form) return null;
-                common = form;
+                if (common is { } prior && prior != info) return null;
+                common = info;
                 continue;
             }
             var hits = XamlBindingNavigation.PropertyReferences(page.Input, page.Compilation, page.Options,

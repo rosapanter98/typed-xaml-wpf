@@ -136,6 +136,67 @@ public partial class Notice : Control
   or `Direct` for another route. A parent can subscribe using
   `AddHandler(Notice.DismissedEvent, new RoutedEventHandler(OnDismissed))`.
 
+### Shorter template contracts in 2.8
+
+The original named options and `[PartEvent]` still work. With the 2.8 tools,
+the same notice can declare its default, drive a state group and use a
+parameterless click handler.
+
+~~~csharp
+[DependencyProperty(true, TwoWay = true), VisualState("Open", "Closed", Duration = 150)]
+public partial bool IsOpen { get; set; }
+
+[Part(Required = true)]
+private partial ButtonBase? Dismiss { get; }
+
+[OnClick(nameof(Dismiss))]
+private void Close() => SetCurrentValue(IsOpenProperty, false);
+~~~
+
+- Put the constant default first or use `Default =`. For a computed default
+  use `DefaultMember`. Specify only one source.
+- `[OnClick]` accepts a private instance method returning `void`, with no
+  arguments or with `(object sender, RoutedEventArgs args)`. `[OnTextChanged]`
+  and `[OnKeyDown]` accept the matching event arguments or no arguments.
+  The generator removes subscriptions when WPF replaces the template.
+- `[VisualState]` maps a Boolean dependency property to the true and false
+  states of an ordinary WPF `VisualStateGroup`. Define the group on the
+  template root. Initial application uses no transition. Later changes request
+  transitions. An optional `Duration` in milliseconds adds a WPF transition in
+  each direction between that pair on a prepared template. An explicit
+  transitions collection takes precedence. Keep storyboards in the template.
+  [TX0240](Diagnostics.md#tx0240) checks the names in known state groups.
+  See [the multi-select template](../src/TypedXaml.Wpf.Controls/MultiSelectComboBox.xaml).
+- Parts are optional unless marked required. Required means a compile-time
+  check when a template is available. Keep the getter nullable because WPF
+  can still supply another template at runtime. See [TX0238](Diagnostics.md#tx0238).
+- In the 2.8 Visual Studio extension, type `PART_` or press `Ctrl+Space`
+  in `Name` or `x:Name` to list unused compatible parts. Hover to see the
+  expected type. `Ctrl+.` can correct a mistyped part name when there is a
+  single safe match. A referenced name requires a manual rename.
+  On the template opening tag, preview **Add required template part** to insert
+  one missing part in a supported panel. Check the new child's placement.
+
+### Listen to a template input
+
+~~~csharp
+[Part] private partial TextBox? Input { get; }
+
+[OnTextChanged(nameof(Input))]
+private void Refresh() => UpdateSuggestions(Input?.Text ?? "");
+
+[OnKeyDown(nameof(Input), System.Windows.Input.Key.Enter)]
+private void Submit(object sender, System.Windows.Input.KeyEventArgs args)
+{
+    if (TrySubmit()) args.Handled = true;
+}
+~~~
+
+Here `UpdateSuggestions` and `TrySubmit` belong to the control.
+`OnKeyDown` compares the bubbling event's `Key`. It does not filter modifiers
+or consume the event. Keep `[PartEvent]` for preview events, other event
+types or a handler that needs to inspect multiple keys.
+
 ## Register a view by model type
 
 Put `[TypedView]` on a concrete WPF view with a public parameterless

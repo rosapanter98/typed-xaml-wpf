@@ -92,11 +92,11 @@ internal static class WpfNativeItemsSourceType
     }
 
     // Content and ItemsSource have the same restrictions on ordinary WPF property lookup.
-    internal static INamedTypeSymbol? InferStockContent(XamlObjectNode node, BindingContext context)
+    internal static INamedTypeSymbol? InferStockContent(XamlObjectNode node, BindingContext context, string property)
     {
         if (context.DataType is not { } source) return null;
         var content = node.PropertyAssignments.FirstOrDefault(a =>
-            a is { PropertyName: "Content", XmlNamespace.Length: 0, Condition: null, IsAttached: false });
+            a.PropertyName == property && a is { XmlNamespace.Length: 0, Condition: null, IsAttached: false });
         if (content is null || ReadAttributePath(content, context, out var stock) is not { } path || !stock)
             return null;
         return path is "" or "." ? source : ResolvePath(source, path, true) as INamedTypeSymbol;

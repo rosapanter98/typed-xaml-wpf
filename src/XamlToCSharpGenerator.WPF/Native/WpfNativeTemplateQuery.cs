@@ -15,6 +15,7 @@ internal sealed class WpfNativeTemplateQuery(WpfBindingMigrationEdits xml, TextS
     internal sealed record Result(TextSpan Span, string Key, string SuppliedModel, Declaration? Definition,
         ImmutableArray<string> CompatibleKeys);
 
+    internal bool CompleteResources { get; init; }
     internal Result? Match { get; private set; }
 
     internal bool TrySelect(XamlPropertyAssignment assignment, string argument, out TextSpan span)
@@ -32,15 +33,11 @@ internal sealed class WpfNativeTemplateQuery(WpfBindingMigrationEdits xml, TextS
         var compatible = ImmutableSortedSet.CreateBuilder<string>(StringComparer.Ordinal);
         var resolved = new Dictionary<string, XamlObjectNode?>(StringComparer.Ordinal);
         Declaration? definition = null;
-        Visit(page, page.RootObject);
-        foreach (var document in documents)
-            if (document.IsValid && !string.Equals(page.FilePath, document.FilePath, StringComparison.OrdinalIgnoreCase))
-                Visit(document, document.RootObject);
+        VisitKeys(page, documents, Visit);
         Match = new Result(span, key, actual.ToDisplayString(), definition, compatible.ToImmutableArray());
 
         void Visit(XamlDocumentModel document, XamlObjectNode node)
         {
-            token.ThrowIfCancellationRequested();
             if (node is { XmlTypeName: "DataTemplate", Key: { Length: > 0 } candidate } &&
                 !candidate.StartsWith("{", StringComparison.Ordinal))
             {
@@ -60,6 +57,43 @@ internal sealed class WpfNativeTemplateQuery(WpfBindingMigrationEdits xml, TextS
                         compatible.Add(candidate);
                 }
             }
+        }
+    }
+
+    internal void RecordResources(XamlDocumentModel page, IReadOnlyList<XamlDocumentModel> documents,
+        IReadOnlyList<WpfNativeReferencedResourceDictionary> referenced, TextSpan span, string key,
+        Func<string, bool> accepts)
+    {
+        var keys = new SortedSet<string>(StringComparer.Ordinal);
+        VisitKeys(page, documents, Collect);
+        foreach (var dictionary in referenced)
+            VisitKeys(dictionary.Document, Array.Empty<XamlDocumentModel>(), Collect);
+        var compatible = ImmutableArray.CreateBuilder<string>();
+        foreach (var candidate in keys)
+        {
+            token.ThrowIfCancellationRequested();
+            if (accepts(candidate)) compatible.Add(candidate);
+        }
+        Match = new Result(span, key, "", null, compatible.ToImmutable());
+
+        void Collect(XamlDocumentModel _, XamlObjectNode node)
+        {
+            if (node.Key is { Length: > 0 } candidate && candidate.All(IsKeyCharacter)) keys.Add(candidate);
+        }
+    }
+
+    private void VisitKeys(XamlDocumentModel page, IReadOnlyList<XamlDocumentModel> documents,
+        Action<XamlDocumentModel, XamlObjectNode> collect)
+    {
+        Visit(page, page.RootObject);
+        foreach (var document in documents)
+            if (document.IsValid && !string.Equals(page.FilePath, document.FilePath, StringComparison.OrdinalIgnoreCase))
+                Visit(document, document.RootObject);
+
+        void Visit(XamlDocumentModel document, XamlObjectNode node)
+        {
+            token.ThrowIfCancellationRequested();
+            if (node.Key is not null) collect(document, node);
             foreach (var child in node.ChildObjects) Visit(document, child);
             foreach (var property in node.PropertyElements)
                 foreach (var child in property.ObjectValues) Visit(document, child);

@@ -18,6 +18,8 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
             [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
             internal sealed class DependencyPropertyAttribute : global::System.Attribute
             {
+                public DependencyPropertyAttribute() { }
+                public DependencyPropertyAttribute(object? value) => Default = value;
                 public object? Default { get; set; }
                 public string? DefaultMember { get; set; }
                 public bool TwoWay { get; set; }
@@ -49,6 +51,45 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
             internal sealed class PartAttribute : global::System.Attribute
             {
                 public PartAttribute(string? name = null) { }
+                public bool Required { get; set; }
+            }
+
+            [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
+            internal sealed class RequiredPartAttribute : global::System.Attribute
+            {
+                public RequiredPartAttribute(string name) => Name = name;
+                public string Name { get; }
+            }
+
+            [global::System.AttributeUsage(global::System.AttributeTargets.Method, AllowMultiple = true)]
+            internal sealed class OnClickAttribute : global::System.Attribute
+            {
+                public OnClickAttribute(string part) { }
+            }
+
+            [global::System.AttributeUsage(global::System.AttributeTargets.Method, AllowMultiple = true)]
+            internal sealed class OnTextChangedAttribute : global::System.Attribute
+            {
+                public OnTextChangedAttribute(string part) { }
+            }
+
+            [global::System.AttributeUsage(global::System.AttributeTargets.Method, AllowMultiple = true)]
+            internal sealed class OnKeyDownAttribute : global::System.Attribute
+            {
+                public OnKeyDownAttribute(string part, global::System.Windows.Input.Key key) { }
+            }
+
+            [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
+            internal sealed class VisualStateAttribute : global::System.Attribute
+            {
+                public VisualStateAttribute(string whenTrue, string whenFalse) { }
+                public int Duration { get; set; } = -1;
+            }
+
+            [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
+            internal sealed class VisualStatePairAttribute : global::System.Attribute
+            {
+                public VisualStatePairAttribute(string whenTrue, string whenFalse, int duration = -1) { }
             }
 
             [global::System.AttributeUsage(global::System.AttributeTargets.Property, AllowMultiple = true)]
@@ -92,7 +133,9 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                 attribute.Name.GetLastToken().ValueText is "DependencyProperty" or "DependencyPropertyAttribute"
                 or "AttachedProperty" or "AttachedPropertyAttribute" or "TypedView" or "TypedViewAttribute"
                 or "TemplatedControl" or "TemplatedControlAttribute" or "Part" or "PartAttribute"
-                or "PartEvent" or "PartEventAttribute" or "RoutedEvent" or "RoutedEventAttribute",
+                or "PartEvent" or "PartEventAttribute" or "RoutedEvent" or "RoutedEventAttribute"
+                or "OnClick" or "OnClickAttribute" or "OnTextChanged" or "OnTextChangedAttribute"
+                or "OnKeyDown" or "OnKeyDownAttribute" or "VisualState" or "VisualStateAttribute",
             static (syntax, _) => (AttributeSyntax)syntax.Node);
         var register = context.AnalyzerConfigOptionsProvider.Select(static (options, _) =>
             !options.GlobalOptions.TryGetValue("build_property.TypedXamlAutoRegisterViews", out var value) ||
@@ -149,13 +192,17 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                         break;
                     case "PartAttribute":
                     case "PartEventAttribute":
+                    case "OnClickAttribute":
+                    case "OnTextChangedAttribute":
+                    case "OnKeyDownAttribute":
+                    case "VisualStateAttribute":
                         emitTemplates = true;
-                        if (declaration is PropertyDeclarationSyntax part &&
-                            semantic.GetDeclaredSymbol(part, token) is { } partSymbol &&
-                            !partSymbol.ContainingType.GetAttributes().Any(a =>
+                        if (declaration is MemberDeclarationSyntax member &&
+                            semantic.GetDeclaredSymbol(member, token)?.ContainingType is { } templateOwner &&
+                            !templateOwner.GetAttributes().Any(a =>
                                 a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.TemplatedControlAttribute"))
                             output.ReportDiagnostic(Diagnostic.Create(Template, location,
-                                "Add [TemplatedControl] to the control that owns this template part."));
+                                "Add [TemplatedControl] to the control that owns this member."));
                         break;
                     case "RoutedEventAttribute":
                         emitEvents = true;

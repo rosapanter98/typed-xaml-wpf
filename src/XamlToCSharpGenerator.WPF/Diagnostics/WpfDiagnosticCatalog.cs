@@ -145,7 +145,10 @@ public static class WpfDiagnosticCatalog
             Create("TX0234", "Incompatible WPF data template model"),
             Create("TX0235", "Compact XAML name conflict", DiagnosticSeverity.Warning),
             Create("TX0236", "Cannot infer WPF view class"),
-            Create("TX0237", "Conflicting keyboard shortcut", DiagnosticSeverity.Warning)
+            Create("TX0237", "Conflicting keyboard shortcut", DiagnosticSeverity.Warning),
+            Create("TX0238", "Invalid WPF control template part"),
+            Create("TX0239", "Incompatible WPF static resource"),
+            Create("TX0240", "Invalid WPF visual state pair")
         };
         return descriptors.ToImmutableDictionary(descriptor => descriptor.Id, StringComparer.Ordinal);
     }

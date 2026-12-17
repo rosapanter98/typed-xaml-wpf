@@ -15,7 +15,7 @@ namespace TypedXaml.Wpf.Controls;
 [TemplatedControl]
 public sealed partial class Field : Control
 {
-    [DependencyProperty(Default = "")]
+    [DependencyProperty("")]
     public partial string Bind { get; set; }
 
     [DependencyProperty(Changed = nameof(Refresh))] public partial string? Label { get; set; }

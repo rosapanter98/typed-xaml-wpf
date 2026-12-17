@@ -61,6 +61,11 @@ try {
         !(Select-String -LiteralPath "$OutputRoot/invalid.log" -Pattern "InvalidField.xaml.*error TX0215:.*Field.Bind.*dotted property" -Quiet)) {
         throw "Expected Field.Bind and Editor.For typo suggestions and a duplicate editor diagnostic. See $OutputRoot/invalid.log."
     }
+    foreach ($expected in 'TX0238:.*PART_ClearButton', 'TX0239:.*WrongStyle', 'TX0240:.*Open.*Closed') {
+        if (!(Select-String -LiteralPath "$OutputRoot/invalid.log" -Pattern "InvalidField.xaml.*error $expected" -Quiet)) {
+            throw "Missing packaged XAML diagnostic $expected. See $OutputRoot/invalid.log."
+        }
+    }
     dotnet build $project @common --artifacts-path "$OutputRoot/consumer"
     if ($LASTEXITCODE) { throw 'The package-only consumer failed to build.' }
     $bin = Join-Path $OutputRoot 'consumer/bin/ControlsSmoke/release'

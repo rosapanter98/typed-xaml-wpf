@@ -10,10 +10,10 @@ namespace TypedXaml.Wpf.Controls;
 [TemplatedControl]
 public sealed partial class MaskedTextBox : TextBox
 {
-    [DependencyProperty(Default = "", Validate = nameof(ValidMask))]
+    [DependencyProperty("", Validate = nameof(ValidMask))]
     public partial string Mask { get; set; }
 
-    [DependencyProperty(Default = true)]
+    [DependencyProperty(true)]
     public partial bool IsComplete { get; private set; }
 
     private static bool ValidMask(string mask) => mask != null && mask.All(MaskedTextProvider.IsValidMaskChar);

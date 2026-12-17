@@ -25,8 +25,8 @@ The optional `TypedXaml.Wpf.Controls` package adds one WPF assembly and brings i
 
 | Control | Use it for |
 | --- | --- |
-| [`Form`, `Section`, `FormActions`](Forms.md) | Edit a draft, track changes and save or revert fields (2.6 preview) |
-| [`ValidationSummary`, `ConfirmButton`](Forms.md) | Navigate errors or confirm a command (2.6 preview) |
+| [`Form`, `Section`, `FormActions`](Forms.md) | Edit a draft, track changes and save or revert fields |
+| [`ValidationSummary`, `ConfirmButton`](Forms.md) | Navigate errors or confirm a command |
 | `Field` | One labeled editor inferred from a property and its annotations |
 | `PropertyGrid` | A vertical set of editors for an object's supported public properties |
 | `NumberBox` | Nullable numeric editing, bounds, increment and display format |
@@ -36,6 +36,8 @@ The optional `TypedXaml.Wpf.Controls` package adds one WPF assembly and brings i
 | `StatusBadge` | A short label with an information, success, warning or error indicator |
 | `InfoBar` | A dismissible message with a two-way `IsOpen` property |
 | `SplitButton` | One primary command and a separate menu of alternatives |
+| `DropDownButton` | Open a menu without a primary action |
+| `SettingsCard`, `SettingsExpander` | Pair a setting with its editor or reveal a group of options |
 | `ContentDialog` | A modal decision with an explicit owner, a Boolean result and optional cancellation |
 | `NotificationHost` | Queue announcements with manual or timed dismissal |
 | `DateTimePicker`, `TimeSpanBox` | A date with time, or a duration |
@@ -61,6 +63,8 @@ Controls work without any application resources. To switch a window or an entire
 
 Change `Mode` to `Light`, `Dark` or `HighContrast` at runtime. Windows high contrast takes priority. The C# enum is `PaletteMode`. Set `Density="Compact"` for tighter spacing. Use `{DynamicResource Tx.Surface}` and `{DynamicResource Tx.Text}` on the surrounding view.
 
+Set `UseSystemAccent="True"` to follow the RGB channels of WPF's Windows colorization value (`SystemParameters.WindowGlassColor`). High contrast uses the Windows highlight and highlight text instead. Turning the option off restores your configured `Accent`. The option defaults to false, including in system mode.
+
 Stock controls opt in individually. Use the keyed styles `Tx.Button`, `Tx.PrimaryButton`, `Tx.TextBox`, `Tx.ListBox` and `Tx.ComboBox`. No implicit styles are added to the app. Individual controls support replacement WPF templates. Keep the named parts documented for each input or action.
 
 ~~~xml
@@ -75,7 +79,7 @@ The optional text box properties require the controls namespace import. In ordin
 
 ## Buttons and cards
 
-The 2.7 preview adds these controls and stock Button options. Import the controls namespace as shown above.
+Import the controls namespace as shown above to use these controls and stock Button options.
 
 ~~~xml
 <ui:Card Header="Equipment" Padding="16">
@@ -97,9 +101,33 @@ Use `Variant` for Secondary, Primary, Danger, Success or Ghost. `Size` accepts S
 
 In ordinary WPF use `ui:ButtonStyle.Variant`, `ui:ButtonStyle.Size` and `ui:ButtonStyle.Icon`. A scoped theme updates button colors, density and the `CardPadding` and `CardRadius` resources. [Try the gallery](../tests/ControlsSmoke/SurfacesGallery.xaml) to see the states together.
 
+## Settings
+
+Use a card for a single setting and an expander for related settings. The card leaves keyboard input to the editor on the right. Give an unlabeled editor an automation name. The expander header toggles with Space and supports WPF's `IsExpanded` binding and UI Automation expand/collapse pattern.
+
+~~~xml
+<StackPanel Spacing="12">
+    <ui:SettingsCard Header="Loan period" Description="Default duration for new loans.">
+        <ui:DropDownButton Text="{Binding DurationLabel}">
+            <ui:DropDownButton.Menu>
+                <ContextMenu>
+                    <MenuItem Header="7 days" Command="{Binding SetDays}" CommandParameter="7"/>
+                    <MenuItem Header="14 days" Command="{Binding SetDays}" CommandParameter="14"/>
+                </ContextMenu>
+            </ui:DropDownButton.Menu>
+        </ui:DropDownButton>
+    </ui:SettingsCard>
+    <ui:SettingsExpander Header="Returns" Description="Checks required at the end of a loan.">
+        <ui:ToggleSwitch Content="Require an inspection" IsChecked="{Binding Inspect}"/>
+    </ui:SettingsExpander>
+</StackPanel>
+~~~
+
+Open the menu with Enter, Space, F4 or Alt+Down. The button is disabled without a menu. For both `DropDownButton` and `SplitButton`, the menu follows the trigger's `DataContext` unless you supply one on the menu or in its style. A replacement template needs a `ButtonBase` named `PART_TriggerButton`. Collapsing a `SettingsExpander` while focus is inside its content returns keyboard focus to the header. [Try the settings gallery](../tests/ControlsSmoke/SettingsGallery.xaml).
+
 ## Search and password hints
 
-In the 2.7 preview, use a searchable text field with a clear button and a localized label. WPF's optional `Delay` waits for a pause before updating the source.
+Use a searchable text field with a clear button and a localized label. WPF's optional `Delay` waits for a pause before updating the source.
 
 ~~~xml
 <ui:SearchBox Text="{Binding Query, UpdateSourceTrigger=PropertyChanged, Delay=200}"
@@ -129,6 +157,8 @@ Place the palette last in a Grid and call `Palette.Open()` or bind `IsOpen`. Fil
 
 Search keeps the host's collection filter intact. Hidden, collapsed and disabled commands are skipped by keyboard navigation. `HasMatches` indicates whether the query matches any visible command, including disabled commands.
 
+The navigation pane starts open with no toggle. Set `IsPaneToggleVisible="True"` to add a keyboard-accessible toggle and localize its tooltip and automation name with `PaneToggleText`. Bind `IsPaneOpen` to control the pane from the host. Closing the pane keeps the selected page visible. If focus is in the list, it moves to the visible pane toggle. Reopening it restores the current `IsCompact` layout.
+
 For string pages, the compact rail retains the full label as a tooltip and automation name. For object pages, set `RailItemStyle` to a style targeting `ListBoxItem` with `ToolTip` and `AutomationProperties.Name` bound to your label property. Use `PageTemplate` to wrap long page content in narrow windows.
 
 For a path above the page, use `<ui:Breadcrumbs ItemsSource="{Binding PathItems}" NavigateCommand="{Binding NavigateCommand}"/>`. Supply items from root to current page. Each ancestor passes its original item to the command. The current page is a label.
@@ -142,7 +172,7 @@ Merge `<ui:Theme FontFamily="Segoe UI" FontSize="15" Spacing="10"/>` in the near
 From a source checkout, use two fresh absolute output paths on Windows. The gallery runs only on request. The verification script tests all pages on a private desktop first.
 
 ~~~powershell
-./eng/Test-Native.ps1 -PackageVersion 2.7.0-local -OutputRoot $verified
+./eng/Test-Native.ps1 -PackageVersion 2.8.0-local -OutputRoot $verified
 ./eng/Test-Controls.ps1 -VerificationRoot $verified -OutputRoot $controls
 $gallery = (Get-Content "$controls/result.json" -Raw | ConvertFrom-Json).Gallery
 dotnet $gallery --gallery
@@ -160,7 +190,7 @@ Select the theme and density, try the search and selection popups, and open a di
 <ui:InfoBar Message="{Bind Message}" Severity="Success" IsOpen="{Bind ShowReceipt, Mode=TwoWay}"/>
 ```
 
-A navigation item is the page's data context. Omit `PageTemplate` to let WPF choose an implicit data template. The split button keeps the primary command's enablement separate from the menu. Press Alt+Down or F4 to open it. The menu inherits the button's data context unless it already has a local value.
+A navigation item is the page's data context. Omit `PageTemplate` to let WPF choose an implicit data template. The split button keeps the primary command's enablement separate from the menu. Press Alt+Down or F4 to open it.
 
 ## Confirm a decision
 
@@ -178,5 +208,10 @@ if (await dialog.ShowAsync(this, cancellationToken))
 Call this from a visible owner window with an unparented dialog. Provide a WPF element as `Body` for richer content. The primary button accepts, while Cancel, Escape and closing the window decline. The same dialog can be shown again after it closes.
 
 ## Authoring notes
+
+In 2.8, a replacement `SearchBox` template should provide a `Button` named
+`PART_ClearButton`. The multi-select arrow follows the `Open` and `Closed`
+visual states. You can change its transition in your template. The default
+templates and event handlers live in the optional controls package.
 
 The controls package uses generated dependency properties and native WPF templates. Field paths and literal editor names are checked when a typed model is available. Editor choice and annotation lookup happen at runtime. The core package can still be used by itself.

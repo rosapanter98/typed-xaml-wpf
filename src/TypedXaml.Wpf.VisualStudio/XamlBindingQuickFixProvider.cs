@@ -132,6 +132,10 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
         var (input, compilation, generatorOptions, dictionary) = scope;
         if (WpfBindingMigrationService.FindNamespaceImport(input, compilation, selection, generatorOptions) is { } import)
             return import;
+        if (XamlTemplatePartEditor.Find(project, input, compilation, generatorOptions, selection, token)?.Fix(text) is { } part)
+            return part;
+        if (XamlMissingTemplatePart.Find(project, input, compilation, generatorOptions, selection, token) is { } missing)
+            return missing;
         if (!dictionary && XamlTemplateEditor.Fix(project, input, compilation, generatorOptions, selection, token) is { } template)
             return template;
         if (XamlCompactAction.Find(input, compilation, generatorOptions, dictionary, selection,
@@ -201,7 +205,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
     private static bool SameFix(WpfBindingMigrationQuickFix first, WpfBindingMigrationQuickFix second)
         => first.AttributeSpan.Equals(second.AttributeSpan) && first.Edits.SequenceEqual(second.Edits) &&
            first.ImportsTypedNamespace == second.ImportsTypedNamespace &&
-           first.IsPrefixCompletion == second.IsPrefixCompletion &&
+           first.IsPrefixCompletion == second.IsPrefixCompletion && first.SuggestedPart == second.SuggestedPart &&
+           first.AddedPart == second.AddedPart &&
            first.SuggestedTemplate == second.SuggestedTemplate && first.CompactSpelling == second.CompactSpelling &&
            string.Equals(first.SuggestedMember, second.SuggestedMember, StringComparison.Ordinal) &&
            string.Equals(first.SourceSnapshot, second.SourceSnapshot, StringComparison.Ordinal);
@@ -210,6 +215,8 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
     {
         if (fix.ImportsTypedNamespace) return "Import xmlns:tx for Typed XAML";
         if (fix.CompactSpelling is { } alias) return "Use compact spelling '" + alias + "'";
+        if (fix.AddedPart is { } required) return "Add required template part '" + required + "'";
+        if (fix.SuggestedPart is { } part) return "Use template part '" + part + "'";
         if (fix.SuggestedTemplate is { } key) return "Use compatible data template '" + key + "'";
         if (fix.SuggestedMember is { } suggested)
             return fix.IsPrefixCompletion ? "Complete binding property with '" + suggested + "'" :
@@ -492,12 +499,22 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
             public string? IconAutomationText => null;
             public ImageMoniker IconMoniker => default;
             public bool HasActionSets => false;
-            public bool HasPreview => false;
+            public bool HasPreview => offered.Fix.AddedPart is not null;
 
             public Task<IEnumerable<SuggestedActionSet>?> GetActionSetsAsync(CancellationToken cancellationToken)
                 => Task.FromResult<IEnumerable<SuggestedActionSet>?>(null);
 
-            public Task<object?> GetPreviewAsync(CancellationToken cancellationToken) => Task.FromResult<object?>(null);
+            public async Task<object?> GetPreviewAsync(CancellationToken cancellationToken)
+            {
+                if (!HasPreview) return null;
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+                return new System.Windows.Controls.TextBlock
+                {
+                    Text = XamlMissingTemplatePart.Preview(offered.Fix),
+                    FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+                    Margin = new System.Windows.Thickness(6)
+                };
+            }
 
             public void Invoke(CancellationToken cancellationToken)
                 => ThreadHelper.JoinableTaskFactory.Run(() => source.ApplyAsync(offered, cancellationToken));

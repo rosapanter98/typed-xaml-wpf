@@ -1077,7 +1077,8 @@ public sealed class WpfNativeBindingCompiler
             bool inlineStyle = false, INamedTypeSymbol? columnRowType = null, TriggerBindingScope? triggerScope = null,
             ResourcePlacement resourcePlacement = ResourcePlacement.None, BindingCollectionScope collection = default,
             ItemTemplateScope itemTemplateScope = default, INamedTypeSymbol? gridViewRowType = null,
-            bool deferredCallScope = false, INamedTypeSymbol? templateParentType = null, bool directInputBinding = false)
+            bool deferredCallScope = false, INamedTypeSymbol? templateParentType = null, bool directInputBinding = false,
+            WpfNativeTemplateParts? parts = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (WpfNativeOwningViewBindings.IsObject(node))
@@ -1176,12 +1177,12 @@ public sealed class WpfNativeBindingCompiler
             var activeTemplateParent = templateParentType is not null && !inTemplate &&
                 node is { Condition: null, FactoryMethod: null } && node.ConstructorArguments.IsDefaultOrEmpty &&
                 WpfNativeTemplateBindings.IsVisualElement(scope.Type, context) ? templateParentType : null;
-            var deferredCalls = deferredCallScope || resourcePlacement != ResourcePlacement.None || inTemplate ||
-                WpfCompiledBinding.IsDeferredScope(scope.Type, context);
+            var deferredScope = inTemplate || WpfCompiledBinding.IsDeferredScope(scope.Type, context);
+            var deferredCalls = deferredCallScope || resourcePlacement != ResourcePlacement.None || deferredScope;
             var sourceStyleScope = allowStyleScope ? WpfNativeStyleScope.Create(node, scope.Type, context, objectStyleTarget) : null;
             var ownStyleScope = sourceStyleScope;
             if (sourceStyleScope is not null) styleScope = sourceStyleScope;
-            else if (WpfCompiledBinding.IsDeferredScope(scope.Type, context) || inTemplate) styleScope = null;
+            else if (deferredScope) styleScope = null;
             var itemsSourceType = WpfNativeItemsSourceType.Infer(node, scope.Type, context, out var itemsSourceCapture, out var collectionType);
             var useColumnHint = columnRowType is not null && node.DataType is null &&
                 WpfDataGridRowType.IsDataGridColumn(scope.Type, context);
@@ -1241,8 +1242,8 @@ public sealed class WpfNativeBindingCompiler
             }
 
             XamlPropertyAssignment? selectedColumns = null;
-            XamlPropertyAssignment? itemTemplate = null, contentTemplate = null;
-            WpfCompiledBinding.BoundValueType? boundContent = null, inspectedObject = null;
+            var templates = new WpfNativeResourceLookup.TemplateUses();
+            WpfCompiledBinding.BoundValueType? boundContent = null, boundHeader = null, inspectedObject = null;
             var optionalControl = node.XmlNamespace == WpfNativeImplicitProperties.ControlsNamespace &&
                 scope.Type?.ContainingAssembly.Name == "TypedXaml.Wpf.Controls";
             var propertyGrid = optionalControl && node.XmlTypeName == "PropertyGrid";
@@ -1314,8 +1315,7 @@ public sealed class WpfNativeBindingCompiler
                 }
                 if (assignment.XmlNamespace.Length == 0 && assignment.Condition is null && !assignment.IsAttached)
                 {
-                    if (assignment.PropertyName == "ItemTemplate") itemTemplate = assignment;
-                    if (assignment.PropertyName == "ContentTemplate") contentTemplate = assignment;
+                    templates.Record(assignment);
                 }
                 if (assignment.XmlNamespace == WpfNativeImplicitProperties.ControlsNamespace && authored.XmlNamespace.Length == 0)
                     nativeMarkup.RewriteControlsAlias(assignment, context);
@@ -1408,6 +1408,9 @@ public sealed class WpfNativeBindingCompiler
                 if (assignment is { PropertyName: "Content", XmlNamespace.Length: 0, Condition: null, IsAttached: false } &&
                     node.PropertyAssignments.Any(a => a.PropertyName == "ContentTemplate"))
                     captureValueType = value => boundContent = value;
+                if (assignment is { PropertyName: "Header", XmlNamespace.Length: 0, Condition: null, IsAttached: false } &&
+                    node.PropertyAssignments.Any(a => a.PropertyName == "HeaderTemplate"))
+                    captureValueType = value => boundHeader = value;
                 if (assignment is { XmlNamespace.Length: 0, Condition: null, IsAttached: false } &&
                     ((propertyGrid && assignment.PropertyName == "SelectedObject") || (editForm && assignment.PropertyName == "Edit")))
                     captureValueType = value => inspectedObject = value;
@@ -1440,9 +1443,9 @@ public sealed class WpfNativeBindingCompiler
             details?.RecordMaster(node, scope.Type, context, itemsSourceType);
             if (attributesEvaluated && propertyGrid)
                 WpfCompiledBinding.ValidateEditors(node, context, inspectedObject?.Type as INamedTypeSymbol);
-            if (attributesEvaluated && (itemTemplate is not null || contentTemplate is not null))
-                nativeMarkup.TypedResources?.ValidateTemplateConsumer(node, scope.Type, context, itemTemplate, itemsSourceType,
-                    contentTemplate, boundContent);
+            if (attributesEvaluated && templates.Any)
+                nativeMarkup.TypedResources?.ValidateTemplateConsumer(node, scope.Type, context, templates, itemsSourceType,
+                    boundContent, boundHeader, columnRowType ?? gridViewColumnRowType);
             var effectiveRowType = WpfDataGridRowType.ResolveEffectiveType(node, scope.Type, context, itemsSourceType);
             if (collectionQuery is not null)
             {
@@ -1496,6 +1499,15 @@ public sealed class WpfNativeBindingCompiler
             }
             var visualBodyParent = isControlTemplate
                 ? WpfNativeTemplateBindings.ResolveParent(node, scope.Type, context) : activeTemplateParent;
+            if (isControlTemplate && visualBodyParent is not null && node.Condition is null && context.NativePathQuery is null)
+            {
+                parts = WpfNativeTemplateParts.Create(visualBodyParent);
+                WpfNativeVisualStates.Validate(node, visualBodyParent, nativeMarkup, context);
+            }
+            else if (deferredScope)
+                parts = null;
+            else
+                parts?.Observe(node, scope.Type, context);
             var directGridViewChildRow = gridViewRowType is not null && WpfNativeGridViewRowType.HasDirectColumns(node, scope.Type, context)
                 ? gridViewRowType : null;
             foreach (var child in node.ChildObjects)
@@ -1508,7 +1520,7 @@ public sealed class WpfNativeBindingCompiler
                 Visit(child, childContext, setterScope: implicitSetterScope, styleScope: styleScope,
                     resourcePlacement: childResourcePlacement, collection: collectionChildren,
                     itemTemplateScope: childTemplate, gridViewRowType: directGridViewChildRow,
-                    deferredCallScope: deferredCalls, templateParentType: visualBodyParent);
+                    deferredCallScope: deferredCalls, templateParentType: visualBodyParent, parts: parts);
             }
             foreach (var property in node.PropertyElements)
             {
@@ -1604,9 +1616,11 @@ public sealed class WpfNativeBindingCompiler
                         resourcePlacement: valueResourcePlacement, collection: propertyCollection, itemTemplateScope: propertyTemplate,
                         gridViewRowType: directGridViewRowType,
                         deferredCallScope: deferredCalls || isElementResources || isTemplateResources || directSetterScope is not null,
-                        templateParentType: propertyTemplateParent, directInputBinding: inputBindings);
+                        templateParentType: propertyTemplateParent, directInputBinding: inputBindings,
+                        parts: isElementResources || isTemplateResources || directTriggerScope is not null ? null : parts);
                 }
             }
+            if (isControlTemplate) parts?.Complete(node, context);
 
             ItemTemplateScope ResolveItemTemplate(XamlPropertyElement property, BindingContext valueContext,
                 WpfNativeCommandCalls.ItemScope? commands)
@@ -2072,7 +2086,7 @@ public sealed class WpfNativeBindingCompiler
         int line, int column, string message) =>
         diagnostics.Add(new DiagnosticInfo("TX0218", message, input.FilePath, line, column, true));
 
-    private sealed class CaptureDocument : IXamlDocumentEnricher
+    internal sealed class CaptureDocument : IXamlDocumentEnricher
     {
         internal XDocument? Document { get; private set; }
         internal ImmutableHashSet<string> IgnoredNamespaces { get; private set; } = ImmutableHashSet<string>.Empty;

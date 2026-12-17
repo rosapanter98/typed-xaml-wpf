@@ -27,11 +27,25 @@ public sealed class Theme : ResourceDictionary
         };
         MergedDictionaries.Add(styles);
         foreach (string name in styles.Keys.OfType<string>().Where(name => name.StartsWith("Tx.", StringComparison.Ordinal)))
-            this[Key(name[3..])] = styles[name];
+            this[Key(name[3..])] = new StyleAlias(styles, name);
         Set("Font", fontFamily);
         RefreshDensity();
         RefreshColors();
         Preferences.Watch(this);
+    }
+
+    private sealed record StyleAlias(ResourceDictionary Source, string Key);
+
+    // Keep WPF's BAML entries deferred until the matching scoped key is read.
+    protected override void OnGettingValue(object key, ref object value, out bool canCache)
+    {
+        if (value is StyleAlias alias)
+        {
+            value = alias.Source[alias.Key];
+            canCache = true;
+            return;
+        }
+        base.OnGettingValue(key, ref value, out canCache);
     }
 
     public PaletteMode Mode
@@ -96,6 +110,15 @@ public sealed class Theme : ResourceDictionary
         Set("CardPadding", new Thickness(1.5 * gap));
     }
 
+    private bool useSystemAccent;
+
+    /// <summary>Follow Windows colorization, keeping Accent for when this option is turned off.</summary>
+    public bool UseSystemAccent
+    {
+        get => useSystemAccent;
+        set { if (useSystemAccent != value) { useSystemAccent = value; RefreshColors(); } }
+    }
+
     public Color Accent
     {
         get => accent;
@@ -142,7 +165,8 @@ public sealed class Theme : ResourceDictionary
         Brush("ErrorSurface", 0xFFE8EB, 0x4A2332, SystemColors.WindowColor);
         Brush("Info", 0x194F9E, 0xACD4FF, SystemColors.WindowTextColor);
         Brush("InfoSurface", 0xE5F0FF, 0x203D62, SystemColors.WindowColor);
-        var primary = contrast ? SystemColors.HighlightColor : Color.FromRgb(accent.R, accent.G, accent.B);
+        var color = useSystemAccent && !contrast ? SystemParameters.WindowGlassColor : accent;
+        var primary = contrast ? SystemColors.HighlightColor : Color.FromRgb(color.R, color.G, color.B);
         var foreground = contrast ? SystemColors.HighlightTextColor : Luminance(primary) > .179 ? Colors.Black : Colors.White;
         Set("Accent", Frozen(primary));
         Set("OnAccent", Frozen(foreground));
@@ -192,7 +216,14 @@ public sealed class Theme : ResourceDictionary
     {
         private static readonly List<WeakReference<Theme>> Watchers = [];
 
-        static Preferences() => SystemEvents.UserPreferenceChanged += Changed;
+        static Preferences()
+        {
+            SystemEvents.UserPreferenceChanged += Changed;
+            SystemParameters.StaticPropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(SystemParameters.WindowGlassColor)) Refresh(accentOnly: true);
+            };
+        }
 
         internal static void Watch(Theme theme)
         {
@@ -203,12 +234,14 @@ public sealed class Theme : ResourceDictionary
             }
         }
 
-        private static void Changed(object sender, UserPreferenceChangedEventArgs args)
+        private static void Changed(object sender, UserPreferenceChangedEventArgs args) => Refresh(accentOnly: false);
+
+        private static void Refresh(bool accentOnly)
         {
             lock (Watchers)
             {
                 foreach (var item in Watchers)
-                    if (item.TryGetTarget(out var theme) && !theme.dispatcher.HasShutdownStarted)
+                    if (item.TryGetTarget(out var theme) && (!accentOnly || theme.useSystemAccent) && !theme.dispatcher.HasShutdownStarted)
                         theme.dispatcher.InvokeAsync(theme.RefreshColors, DispatcherPriority.Background);
             }
         }

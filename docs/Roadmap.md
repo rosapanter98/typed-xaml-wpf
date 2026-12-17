@@ -4,11 +4,196 @@ The 2.0 tag includes the 1.9 work. Read the [upgrade guide](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
 
-## 2.7 — Controls and visual consistency (local milestone)
+## 2.8 — Component authoring and tooling
+
+The goal is to write a reusable WPF control once and catch mistakes where an
+app consumes it. Use matching core and controls packages.
+
+- [Component declarations](Components.md#shorter-template-contracts-in-28) accept
+  positional defaults, required parts, button handlers and Boolean state
+  transitions. `OnTextChanged`, `OnKeyDown` and optional state transition
+  durations now cover common handlers without hand-written subscriptions.
+- [Control examples](Controls.md#authoring-notes) include SearchBox, NumberBox,
+  SplitButton, InfoBar, ContentDialog and MultiSelectComboBox. The theme loads
+  primitive styles on demand and keeps both key forms in the same palette.
+- [Reusable templates](SimpleXaml.md#share-a-typed-template-across-views) cover
+  bound headers, DataGrid display and edit cells, and GridView cells.
+  [Checkout](../samples/EquipmentCheckout/Verification/CompiledGridProbes.xaml)
+  uses the same quantity display with different commit policies.
+- The Visual Studio extension offers compatible parts, type and requirement
+  information and a guarded name correction. [TX0238](Diagnostics.md#tx0238)
+  checks part contracts. [TX0239](Diagnostics.md#tx0239) checks known
+  static assignments. [TX0240](Diagnostics.md#tx0240) checks known state names.
+  The extension can preview inserting a missing part and suggest compatible
+  resource keys. WPF still chooses resources at runtime.
+- A build of [WPF UI Gallery](https://github.com/lepoco/wpfui/blob/35eae0e6975625ac3ff4b3426e89dcae66c8da06/src/Wpf.Ui.Gallery/Views/Pages/OpSystem/FilePickerPage.xaml)
+  exposed three rejected bindings on a page with `DataContext = this`.
+  The [fixed model read](SimpleXaml.md#read-a-views-own-model) now supports
+  the command, file path and visibility with explicit read modes. The .NET 10
+  build produced the same 250 warnings and zero errors as the original. This
+  first test checked compilation. The follow-up hosted the original page in
+  the Gallery project on a private desktop and compared stock and typed
+  bindings. Both used the same command instance, updated the displayed
+  file name twice and tracked show and hide changes. The probe didn't
+  open a file dialog or launch the rest of the Gallery.
+- The documentation site includes the controls, forms and collection guides.
+  The release workflow keeps packaged checks and moves live Visual
+  Studio qualification to a separate Windows CI option.
+- Native preparation collects template uses in the existing attribute walk
+  and reuses the deferred-scope decision. The core adds no app DLL. The optional
+  controls consumer ships one controls assembly.
+- [Migration](Migration.md) can preview and apply changes to selected XAML
+  files. Direct one-way Command, ItemsSource and IsEnabled assignments are
+  eligible when the target types and member identities can be verified.
+  Two-way writes still require a sealed model.
+- [Controls](Controls.md) add optional Windows accent tracking, a collapsible
+  navigation pane, DropDownButton, SettingsCard and SettingsExpander.
+- [Editor support](EditorCompatibility.md#editor-verification) covers
+  conditional guards and deferred images in the workspace. Generated
+  control flow and deferred content remain experimental.
+- The Checkout stock and typed editors, model and repository also ran in a
+  separate assembly in a disposable consumer. All 215 SQLite workflow
+  assertions passed. The normal sample still builds as a single project.
+
+### Local 2.8 measurements
+
+Compared local packages with 2.7 commit `02b315c` on one Windows machine.
+Numbers are medians.
+
+| Measurement | 2.7 | 2.8 |
+|---|---:|---:|
+| One XAML edit, 500 views, reused compiler | 6.46 s | 6.28 s |
+| Native preparation in that build | 346 ms | 331 ms |
+| One XAML edit, 500 views, fresh compiler | 6.83 s | 6.97 s |
+| Native preparation in that build | 1,061 ms | 1,042 ms |
+| Create a scoped theme | 0.980 ms | 0.187 ms |
+| Create a theme and resolve its Button style | 0.981 ms | 0.554 ms |
+| UI thread allocations through that lookup | 289,136 B | 153,912 B |
+| Checkout to first populated window | 722 ms | 752 ms |
+
+The 500-view test used SDK 10.0.405, three measured edits per mode and version,
+and alternating worker order. The ranges overlap. One fresh 2.8 build took
+11.09 seconds. Treat build time as inconclusive.
+
+The .NET 10 theme probe used four fresh processes per version, each with six
+warmups and 30 measured constructions. Deferring styles saves work when a
+view uses only some of them. The first lookup pays part of that cost.
+
+The .NET 11 SQLite probe measured from just before WPF application creation
+to ContentRendered on a private desktop. It checked four loans, the selection
+and a populated editor. Across 24 alternating pairs in two runs, 2.8 was faster
+in 10. The ranges were 634–908 ms and 593–969 ms respectively. Investigate
+the slower median before claiming an application startup gain.
+
+### Follow-up within 2.8
+
+The same 500-view edit benchmark compared the local packages immediately
+before and after the component and binding changes. Each cell is the median
+of three edits. The second run reversed package order.
+
+| Order | Fresh before | Fresh after | Reused before | Reused after |
+|---|---:|---:|---:|---:|
+| Original | 6.34 s | 10.35 s | 5.58 s | 6.41 s |
+| Reversed | 8.69 s | 6.33 s | 6.84 s | 5.63 s |
+
+Elapsed times varied too much to establish a compiler speedup. The same
+candidate ranged from 5.61 to 13.46 seconds with compiler reuse.
+
+In 12 alternating Checkout pairs the median time to a populated window
+went from 650 to 664 ms. Median first layout was 109 ms in both cases.
+In a separate 12-pair run of the same binary, eager styles took 603 ms
+and deferred styles 610 ms. Deferring styles shifted some work to first
+layout. SQLite setup overlapped view construction but still finished a
+median 111 ms after it with deferred styles. Keep the allocation savings
+without claiming a startup improvement.
+
+### Final controls and migration pass
+
+The [500-view benchmark](../eng/Measure-WpfBuild.ps1) records separate
+Native preparation, WPF markup and C# compiler task times. Each row uses the
+median of three warm edits with the Typed XAML worker reused on SDK 10.0.405.
+
+| C# compiler setting | Earlier 2.8 | Final 2.8 | Final preparation | Final WPF markup | Final C# |
+|---|---:|---:|---:|---:|---:|
+| Standalone | 7.27 s | 5.59 s | 225 ms | 1,098 ms | 3,907 ms |
+| Shared requested | 2.86 s | 2.93 s | 322 ms | 1,089 ms | 1,185 ms |
+
+The two runs with shared C# compilation were close. Other verification work
+overlapped these short runs. The standalone difference is too noisy to credit
+to the library. Keep the C# setting fixed between versions. The benchmark
+switch does not change consumer build defaults.
+
+Visual Studio 2026 passed live completion, compact views, navigation,
+the ordinary binding Quick Action and four Designer fixtures on a private
+desktop. See the [editor matrix](EditorCompatibility.md#editor-verification)
+for the separate C# Hot Reload check and remaining XAML limitations.
+
+## Proposed path from 2.8 to 3.0
+
+2.9 is a prioritization point. We can use 2.10 and later minors for
+compatible changes. Keep breaking changes behind a separate decision.
+
+### 2.9 — Finish the component workflow
+
+1. **Extend cross-project coverage.** Build on the split Checkout test
+   with merged dictionaries, inherited parts,
+   custom templates and theme overrides. Prove keyboard navigation, high contrast,
+   validation, screen reader names and collection after template replacement.
+2. **Verify diagnostic parity.** Compare CLI and editor source locations for
+   the same component errors. Check merged dictionaries and template overrides
+   where resource precedence or ownership is unclear.
+3. **Measure the whole edit loop.** Break out generator time within the
+   C# task timings. Compare stock, fresh and reused builds
+   after one edit, an unchanged build and a clean build. Use 500 views and
+   a real multi-project app. Check stale results after a referenced control,
+   resource dictionary or generator changes.
+4. **Time the first interaction.** Measure input latency after the first
+   populated frame and the first use of each deferred style.
+5. **Verify installation and upgrade.** Check a core-only app, a controls
+   consumer and an older project using explicit syntax. Exercise the packaged
+   VSIX across upgrades in Visual Studio 2026. Verify the new template
+   Quick Action, preview, undo and rebuild.
+   Preserve a documented route back to stock WPF syntax.
+   Run the separate live editor workflow on a hosted VS 2026 machine and
+   diagnose solution startup independently of package publication.
+
+### Later 2.x — Ship only where a real app benefits
+
+- **Controls.** Use the optional gallery to try richer form validation,
+  accessible command and navigation patterns, shared design tokens and
+  reusable editor templates. Start with the existing system theme,
+  navigation, button menus and settings controls. Evaluate Mica separately
+  where the app owns the window chrome.
+- **Performance.** Measure collection virtualization, image loading, resource
+  lookup, UI thread allocations and time to usable input. Keep compiler reuse
+  conditional on isolation and invalidation tests. Check cold and warm launches.
+- **Migration.** Test the per-file workflow in larger solutions with
+  shared views and multiple target frameworks. Leave ambiguous paths unchanged.
+- **Tools.** Verify compact views and controls in the live Designer and Hot
+  Reload. Check completion, navigation, diagnostics and lifetime behavior for
+  `tx:If`, `tx:For`, `tx:Load` and deferred images before expanding support.
+  Assess Marketplace packaging, signing and updates separately from Rider
+  support. Publish a matrix tied to actual editor and SDK test results.
+
+### 3.0 — Decisions before changing the programming model
+
+| Decision | Evidence required before changing the default |
+|---|---|
+| Native WPF or a new binding engine | Prototype the same view and compare editing, validation, memory, startup and lifetime behavior. Keep native WPF unless the alternative wins on a measured bottleneck. |
+| Paired XAML and C# or single-file components | Build the same component both ways. Compare navigation, diagnostics, refactoring, Designer behavior and generated output. |
+| Existing notifications or signals | Demonstrate an observable improvement under frequent updates while preserving existing MVVM and dispatcher behavior. |
+| Retain or retire shorthand, aliases and older targets | Inventory public XAML, C#, diagnostic IDs, MSBuild settings, SDK and IDE support. Require a concrete conflict or maintenance cost for each removal. |
+| Core versus controls | Keep controls and styling opt-in. Require a separate proposal for any new runtime dependency or change to unstyled apps. |
+
+Before a breaking preview, record each decision, publish a migration example
+and test opt-out, preview, undo and rollback on an existing Checkout project.
+If none of these changes warrants a break, continue the 2.x line.
+
+## 2.7 — Controls and visual consistency (included in 2.8)
 
 All new styling is opt-in. Keep the core package free of runtime dependencies.
 
-Implemented locally
+Included in 2.8
 
 - [Button variants, sizes and icons](Controls.md#buttons-and-cards) for stock WPF with completion and hover help.
 - Cards, dividers, expandable sections and switches. Test theme changes, compact density, keyboard focus, automation and high contrast in the [gallery](../tests/ControlsSmoke/SurfacesGallery.xaml).
@@ -37,7 +222,7 @@ Checkout now loads the initial rows while WPF constructs the view. The dispatche
 
 These separate probes start immediately before application creation. The first uses a hidden presentation source. The second opens a real 1180 × 750 WPF window on a private desktop and checks the grid, selected detail and populated editor. With overlapping startup in both runs, swapping the 2.7 packages alone measured 547 ms versus 546 ms over six pairs. The measured gain comes from Checkout scheduling. MySQL and physical monitor changes remain unmeasured.
 
-## 2.6 — Forms and editing (local milestone)
+## 2.6 — Forms and editing (included in 2.8)
 
 - [Protect unsaved drafts](Forms.md) with field tracking, discard prompts, rollback and keyboard navigation.
 - Group or generate fields, await validation, jump from the error summary to an editor and confirm commands.
@@ -267,8 +452,8 @@ phases to the features and checks that replaced them.
 ## Guidelines for future features
 
 Preserve explicit syntax and document changes to defaults in the [upgrade guide](Upgrade2.md).
-Prefer native WPF controls and build-time expansion. Keep one app package,
-no extra runtime DLLs and no unused helpers. Compare each change with stock
+Prefer native WPF controls and build-time expansion. Keep the core free of
+runtime DLLs and unused helpers. Distribute controls separately. Compare each change with stock
 WPF in Checkout or a focused sample. Check keyboard use, accessibility,
 templates, control lifetime and [build costs](NativeDevelopment.md#benchmark-wpf-builds)
 for projects with and without the feature.
@@ -278,17 +463,11 @@ for projects with and without the feature.
 - **Rendering large lists.** Compare the 2.4 image experiment with
   [deferred loading](SimpleXaml.md#load-a-view-section-when-it-is-needed)
   before considering phases for other content.
-- **Optional theme.** Explore `tx:Theme` and `tx:Button.Variant` for system,
-  light and dark modes, accent colors, spacing, typography, rounded corners
-  and validation states. Respect high contrast, keyboard focus and application
-  overrides. Installing the package alone must leave appearance unchanged.
 - **Binding performance.** Measure the cost of WPF property lookup and notifications
   before considering a fully reflection-free binding path. Keep the existing
   [lifetime and threading guarantees](NativePublication.md#binding-lifetime-and-threads).
 - **Developer tools.** Evaluate Hot Reload for changes to compiled expressions,
   a Rider plugin and Visual Studio Marketplace distribution. The current
   [VSIX comes from GitHub Releases](Migration.md#install-the-cli-and-visual-studio-extension).
-- **Component authoring.** Explore checking template parts and simplifying
-  transitions. Keep optional controls, dialogs and project templates separate
-  from the build package.
-- **Longer-term experiments.** Single-file components, signals and design tokens are ideas without a release target.
+- **Programming model.** See the [proposed path to 3.0](#proposed-path-from-28-to-30)
+  for the evidence needed to change defaults.

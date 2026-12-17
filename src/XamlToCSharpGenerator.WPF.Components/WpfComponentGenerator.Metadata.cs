@@ -26,6 +26,14 @@ public sealed partial class WpfComponentGenerator
             options[pair.Key] = pair.Value;
         }
 
+        if (attribute.ConstructorArguments.Length == 1)
+        {
+            if (options.ContainsKey("Default")) return "Use either a positional default or Default.";
+            if (attribute.ConstructorArguments[0].Kind == TypedConstantKind.Error)
+                return $"Specify a valid Default for '{property.Name}'.";
+            options.Add("Default", attribute.ConstructorArguments[0]);
+        }
+
         var twoWay = options.TryGetValue("TwoWay", out var mode) && mode.Value is true;
         if (twoWay && readOnly) return "TwoWay requires a public setter.";
 
@@ -50,7 +58,7 @@ public sealed partial class WpfComponentGenerator
         var sender = $"(({TypeName(owner)})target)";
         if (ChangeError(compilation, property, options, sender, out var changed, out hook) is { } changeError)
             return changeError;
-        if (!readOnly && options.Count == 0 && hook.Length == 0) return null;
+        if (!readOnly && options.Count == 0 && changed == "null") return null;
 
         var coerce = "null";
         if (options.TryGetValue("Coerce", out var coercion))
@@ -93,6 +101,8 @@ public sealed partial class WpfComponentGenerator
         var partials = owner.GetMembers(convention).OfType<IMethodSymbol>().Where(IsPartialImplementation).ToArray();
         hook = "";
         changed = "null";
+        var hasState = StateAttribute(property) is not null;
+        string? callback = null;
         var newValue = $"({signature})args.NewValue";
         if (partials.Length != 0)
         {
@@ -103,7 +113,7 @@ public sealed partial class WpfComponentGenerator
             var syntax = (MethodDeclarationSyntax)partials[0].DeclaringSyntaxReferences[0].GetSyntax();
             var prefix = syntax.Modifiers.Any(SyntaxKind.PrivateKeyword) ? "private " : "";
             hook = $"\n\n    {prefix}partial void {convention}({signature} @{partials[0].Parameters[0].Name});";
-            changed = $"(target, args) => {sender}.{convention}({newValue})";
+            callback = $"{sender}.{convention}({newValue})";
         }
         else if (options.TryGetValue("Changed", out var change))
         {
@@ -115,8 +125,22 @@ public sealed partial class WpfComponentGenerator
             if (callbacks.Length != 1)
                 return $"Changed '{name}' must uniquely match void {name}({signature}), void {name}({signature}, {signature}) or static void {name}(DependencyObject, DependencyPropertyChangedEventArgs).";
             var oldValue = callbacks[0].Parameters.Length == 2 ? $"({signature})args.OldValue, " : "";
-            changed = callbacks[0].IsStatic ? $"@{name}" : $"(target, args) => {sender}.@{name}({oldValue}{newValue})";
+            if (callbacks[0].IsStatic && !hasState)
+            {
+                changed = $"@{name}";
+                return null;
+            }
+            callback = callbacks[0].IsStatic
+                ? $"{TypeName(owner)}.@{name}(target, args)"
+                : $"{sender}.@{name}({oldValue}{newValue})";
         }
+
+        if (hasState)
+        {
+            var update = $"{sender}.__Update{property.Name}State(true)";
+            callback = callback is null ? update : $"{{ {callback}; {update}; }}";
+        }
+        if (callback is not null) changed = $"(target, args) => {callback}";
         return null;
     }
 

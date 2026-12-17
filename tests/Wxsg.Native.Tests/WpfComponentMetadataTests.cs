@@ -69,6 +69,21 @@ public sealed class WpfComponentMetadataTests
     }
 
     [Fact]
+    public void Positional_defaults_use_the_same_Wpf_metadata_as_named_defaults()
+    {
+        var meter = Create("""
+            [DependencyProperty(3, TwoWay = true)] public partial double Size { get; set; }
+            [DependencyProperty(DayOfWeek.Monday)] public partial DayOfWeek? Day { get; set; }
+            [DependencyProperty(null)] public partial string? Name { get; set; }
+            """);
+        var size = Property(meter, "Size");
+        Assert.True(Assert.IsType<FrameworkPropertyMetadata>(size.GetMetadata(meter)).BindsTwoWayByDefault);
+        Assert.Equal(3d, meter.GetValue(size));
+        Assert.Equal(DayOfWeek.Monday, meter.GetValue(Property(meter, "Day")));
+        Assert.Null(meter.GetValue(Property(meter, "Name")));
+    }
+
+    [Fact]
     public void Registration_boxes_defaults_as_their_declared_types()
     {
         var meter = Create("""
@@ -93,6 +108,9 @@ public sealed class WpfComponentMetadataTests
     }
 
     [Theory]
+    [InlineData("1, Default = 2", "", "Default")]
+    [InlineData("1, DefaultMember = nameof(Start)", "static int Start => 2;", "DefaultMember")]
+    [InlineData("\"1\"", "", "Default")]
     [InlineData("Default = null", "", "Default")]
     [InlineData("Default = \"1\"", "", "Default")]
     [InlineData("Default = DayOfWeek.Friday", "", "Default")]

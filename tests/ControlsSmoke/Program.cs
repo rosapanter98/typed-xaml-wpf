@@ -1,5 +1,8 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
@@ -52,6 +55,9 @@ internal static class Program
 
     private static async Task VerifyThemes()
     {
+        var theme = new Theme();
+        foreach (string name in theme.MergedDictionaries.Single().Keys.OfType<string>().Where(key => key.StartsWith("Tx.", StringComparison.Ordinal)))
+            Require(theme[name] is Style style && ReferenceEquals(style, theme[Theme.Key(name[3..])]), $"Scoped style alias {name}");
         var window = new GalleryWindow { ShowInTaskbar = false, SizeToContent = SizeToContent.WidthAndHeight };
         window.Mode.SelectedItem = PaletteMode.Dark;
         window.Show();
@@ -94,7 +100,39 @@ internal static class Program
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         Render(gallery, "controls");
         var rail = (ListBox)Part(gallery.Pages, "Rail");
-        Require(Equals(rail.SelectedItem, "Loans"), "Initial page");
+        var pages = gallery.Pages;
+        var pane = (ToggleButton)pages.Template.FindName("PaneToggle", pages);
+        Require(Equals(rail.SelectedItem, "Loans") && !pane.IsVisible && pages.IsPaneOpen, "Default navigation");
+        pages.IsPaneToggleVisible = true;
+        pages.PaneToggleText = "Show pages";
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Require(pane.Focus() && AutomationProperties.GetName(pane) == "Show pages", "Pane label");
+        Render(gallery, "navigation-open");
+        var toggle = new ToggleButtonAutomationPeer(pane);
+        ((IToggleProvider)toggle).Toggle();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Require(!pages.IsPaneOpen && !rail.IsVisible && pane.IsKeyboardFocused && Equals(pages.SelectedItem, "Loans"),
+            "Collapsing retains focus and page");
+        Render(gallery, "navigation-closed");
+        pages.IsPaneOpen = true;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var item = (ListBoxItem)rail.ItemContainerGenerator.ContainerFromIndex(rail.SelectedIndex);
+        Require(item.Focus(), "Focus a navigation item before externally collapsing");
+        pages.IsPaneOpen = false;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Require(pane.IsKeyboardFocused && Equals(pages.SelectedItem, "Loans"),
+            "Closing the pane from the model moves focus out of the hidden rail");
+        pages.IsPaneOpen = true;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var outside = (Button)Part(gallery.Action, "More");
+        Require(outside.Focus(), "Focus an unrelated action");
+        pages.IsPaneOpen = false;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Require(outside.IsKeyboardFocused, "Closing the pane must not steal focus from an unrelated action");
+        pages.IsPaneOpen = true;
+        pages.IsPaneToggleVisible = false;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Require(rail.IsVisible && pane.IsChecked == true && Equals(rail.SelectedItem, "Loans"), "Reopen the pane");
         rail.SelectedIndex = 2;
         Require(Equals(gallery.Pages.SelectedItem, "Returns"), "Selection written through");
         var input = (TextBox)Part(gallery.Search, "Input");
@@ -105,12 +143,31 @@ internal static class Program
         Require(suggestions.IsOpen && suggestions.Child is ListBox { Items.Count: 2 }, "Filtered suggestions");
         Render(suggestions.Child, "suggestions");
         rail.Focus();
+        var states = VisualStateManager.GetVisualStateGroups((FrameworkElement)VisualTreeHelper.GetChild(gallery.Tags, 0))
+            .OfType<VisualStateGroup>().Single(group => group.Name == "DropDownStates");
+        Require(states.CurrentState?.Name == "Closed", "Selection initial state");
+        Require(states.Transitions.OfType<VisualTransition>().Count(t =>
+            t.GeneratedDuration == new Duration(TimeSpan.FromMilliseconds(100))) == 2, "Both dropdown transitions are generated");
+        Render((UIElement)VisualTreeHelper.GetChild(gallery.Tags, 0), "tag-closed", 2);
         gallery.Tags.IsDropDownOpen = true;
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         var popup = (Popup)Part(gallery.Tags, "DropDown");
-        Require(popup.IsOpen, "Selection popup");
+        Require(popup.IsOpen && states.CurrentState?.Name == "Open", "Selection popup and state");
+        var arrow = (ToggleButton)Part(gallery.Tags, "Arrow");
+        async Task WaitForArrow(double angle)
+        {
+            for (var attempt = 0; attempt < 50; attempt++)
+            {
+                if (arrow.RenderTransform is RotateTransform rotation && rotation.Angle == angle) return;
+                await Task.Delay(20);
+            }
+            throw new InvalidOperationException($"Selection arrow did not reach {angle} degrees.");
+        }
+        await WaitForArrow(180);
+        Render((UIElement)VisualTreeHelper.GetChild(gallery.Tags, 0), "tag-open", 2);
         Render(popup.Child, "selections");
         gallery.Tags.IsDropDownOpen = false;
+        Require(states.CurrentState?.Name == "Closed", "Selection returns to closed state");
         gallery.Notice.Severity = Severity.Error;
         gallery.Notice.Message = "Could not save the loan. Try again.";
         Click(gallery.Action, "More");
@@ -118,6 +175,7 @@ internal static class Program
         Require(gallery.Action.Menu?.IsOpen == true, "Split menu");
         Render(gallery.Action.Menu!, "menu");
         gallery.Action.Menu!.IsOpen = false;
+        await WaitForArrow(0);
         Render(gallery, "changed");
         var dialog = new ContentDialog { Title = "Confirm" };
         foreach (var confirm in new[] { false, true })
@@ -148,6 +206,10 @@ internal static class Program
         var bitmap = new RenderTargetBitmap((int)Math.Ceiling(size.Width * scale), (int)Math.Ceiling(size.Height * scale),
             96 * scale, 96 * scale, PixelFormats.Pbgra32);
         bitmap.Render(visual);
+        var stride = bitmap.PixelWidth * 4;
+        var pixels = new byte[stride * bitmap.PixelHeight];
+        bitmap.CopyPixels(pixels, stride, 0);
+        Require(pixels.AsSpan().ContainsAnyExcept((byte)0), $"Empty gallery capture: {name}");
         Directory.CreateDirectory(directory);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(bitmap));

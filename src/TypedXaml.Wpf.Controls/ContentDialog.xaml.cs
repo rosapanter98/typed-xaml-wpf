@@ -13,16 +13,16 @@ public partial class ContentDialog : Control
     private Window? host;
     private bool pending;
 
-    [Part, PartEvent(nameof(Button.Click), nameof(Accept))]
+    [Part]
     private partial Button? Confirm { get; }
 
-    [Part, PartEvent(nameof(Button.Click), nameof(Decline))]
+    [Part]
     private partial Button? Cancel { get; }
 
     [DependencyProperty] public partial string? Title { get; set; }
     [DependencyProperty] public partial object? Body { get; set; }
-    [DependencyProperty(Default = "OK")] public partial string PrimaryText { get; set; }
-    [DependencyProperty(Default = "Cancel")] public partial string CloseText { get; set; }
+    [DependencyProperty("OK")] public partial string PrimaryText { get; set; }
+    [DependencyProperty("Cancel")] public partial string CloseText { get; set; }
 
     public event EventHandler<bool>? Completed;
 
@@ -110,8 +110,10 @@ public partial class ContentDialog : Control
         }
     }
 
-    private void Accept(object sender, RoutedEventArgs args) => Close(true);
-    private void Decline(object sender, RoutedEventArgs args) => Close(false);
+    [OnClick(nameof(Confirm))]
+    private void Accept() => Close(true);
+    [OnClick(nameof(Cancel))]
+    private void Decline() => Close(false);
     private void Close(bool accepted)
     {
         if (host != null) host.DialogResult = accepted;

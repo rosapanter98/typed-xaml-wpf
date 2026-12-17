@@ -11,7 +11,7 @@ namespace TypedXaml.Wpf.Controls;
 [TemplatedControl]
 public partial class AutoCompleteBox : Control
 {
-    [DependencyProperty(Default = "", TwoWay = true)]
+    [DependencyProperty("", TwoWay = true)]
     public partial string Text { get; set; }
 
     [DependencyProperty(TwoWay = true)]
@@ -20,19 +20,18 @@ public partial class AutoCompleteBox : Control
     [DependencyProperty(Changed = nameof(SourceChanged))]
     public partial IEnumerable? ItemsSource { get; set; }
 
-    [DependencyProperty(Default = "")]
+    [DependencyProperty("")]
     public partial string DisplayMemberPath { get; set; }
 
     [DependencyProperty]
     public partial Func<string, CancellationToken, Task<IEnumerable>>? SuggestAsync { get; set; }
 
-    [DependencyProperty(Default = 200, Validate = nameof(ValidDelay))]
+    [DependencyProperty(200, Validate = nameof(ValidDelay))]
     public partial int Delay { get; set; }
 
     [DependencyProperty] public partial bool IsDropDownOpen { get; set; }
 
     [Part]
-    [PartEvent(nameof(TextBox.TextChanged), nameof(InputChanged))]
     [PartEvent(nameof(TextBox.PreviewKeyDown), nameof(InputKey))]
     [PartEvent(nameof(TextBox.LostKeyboardFocus), nameof(InputBlur))]
     private partial TextBox? Input { get; }
@@ -63,9 +62,11 @@ public partial class AutoCompleteBox : Control
         Results.SetCurrentValue(ItemsControl.ItemsSourceProperty, Suggestions);
     }
 
-    private void InputChanged(object sender, TextChangedEventArgs args)
+    [OnTextChanged(nameof(Input))]
+    private void InputChanged()
     {
-        string text = ((TextBox)sender).Text;
+        if (Input is not { } input) return;
+        string text = input.Text;
         if (text != Text) SetCurrentValue(TextProperty, text);
     }
 

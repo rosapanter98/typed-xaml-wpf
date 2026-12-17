@@ -77,7 +77,13 @@ internal static class FeedbackChecks
             Click(more);
             var menu = split.Menu!;
             Check(menu.IsOpen && ReferenceEquals(menu.DataContext, split.DataContext), "Menu inherits current data");
+            split.DataContext = new object();
+            await Dispatcher.Yield(DispatcherPriority.DataBind);
+            Check(ReferenceEquals(menu.DataContext, split.DataContext), "Open menu follows replacement data");
+            var explicitContext = new object();
+            menu.DataContext = explicitContext;
             split.Menu = null;
+            Check(ReferenceEquals(menu.DataContext, explicitContext), "Detach preserves the user's context");
             Check(!menu.IsOpen && menu.PlacementTarget == null, "Removed menu detached");
 
             var palette = new Theme { Mode = TypedXaml.Wpf.Controls.PaletteMode.Dark };

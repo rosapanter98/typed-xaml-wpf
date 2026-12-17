@@ -588,6 +588,15 @@ internal static partial class Program
         var extensionContext = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
             CreateConfig(path, itemGroup: "WxsgNativePage", implicitExtensions: true))).GetProject(projectId)!;
         VerifyProjectOptOut(compact, implicitContext, extensionContext, typedContext, path);
+        await VerifyTemplatePartsAsync(resourceProject, projectPath, path, token);
+        // Slider accepts any FrameworkElement for its selection range, including a Track.
+        await CheckAttribute(typedContext, """<ControlTemplate TargetType="Slider"><Track x:Name="PART_|"/></ControlTemplate>""",
+            "PART_SelectionRange", "PART_Track");
+        await CheckAttribute(typedContext, """<ControlTemplate TargetType="Slider"><Border x:Name="PART_|"/></ControlTemplate>""",
+            "PART_SelectionRange");
+        await CheckAttribute(implicitContext, """<Template TargetType="Slider"><Track Name="PART_T|"/></Template>""", "PART_Track");
+        await CheckAttribute(typedContext, """<Template TargetType="Slider"><Track Name="PART_T|"/></Template>""");
+        await CheckAttribute(typedContext, """<Button x:Name="PART_|"/>""");
         await VerifyCompactSyntaxAsync(implicitContext, olderProperties, forms22, extensionContext, typedContext, path, typedXaml, token);
         var patternPage = SourceText.From("""
             <StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:tx="urn:typed-xaml">
@@ -728,6 +737,21 @@ internal static partial class Program
 
         const string queryGrid = """<DataGrid ItemsSource="{tx:Bind Rows}" Sea| />""";
         const string phaseImage = """<Image Source="{Binding Thumbnail}" Ph| />""";
+        await CheckAttribute(compact, """<tx:If When="{Bind |}"><Border/></tx:If>""", "CanEdit");
+        await CheckAttribute(compact, """<tx:For Each="{Bind Row|}"><Border/></tx:For>""", "Rows");
+        await CheckAttribute(compact, """<tx:For Each="{Bind Rows}"><Border tx:Load="{Bind Can|}"/></tx:For>""", "CanReturn");
+        await CheckAttribute(compact, """<tx:For Each="{Bind Rows}"><Image Source="{Binding Lab|}" Phase="1"/></tx:For>""", "LabelCode", "LabelText");
+        await CheckAttribute(typedContext, """<Image tx:Image.Phase="1" Source="{Binding Path=Disp|}"/>""", "DisplayText", "DisplayTitle");
+        await CheckAttribute(typedContext, """<Image Source="{Binding Disp|}"/>""");
+        await CheckAttribute(implicitContext, """<Image Source="{Binding Disp|, Mode=OneWay}" Phase="1"/>""");
+        await CheckAttribute(forms23, """<Image Source="{Binding Disp|}" Phase="1"/>""");
+        await CheckAttribute(forms23, """<Image Tag="{Binding Name}" Source="{tx:Bind Disp|}"/>""", "DisplayText", "DisplayTitle");
+        const string prefixedImage = """<Image xmlns:w="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Phase="1" Source="{w:Binding Disp|}"/>""";
+        await CheckAttribute(implicitContext, prefixedImage, "DisplayText", "DisplayTitle");
+        await CheckAttribute(forms23, prefixedImage);
+        Require(!XamlBindingMemberCompletionProvider.InTypedAttribute("Image Source=\"{Binding ", true),
+            "Typing an ordinary WPF binding should leave the stock completion session alone.");
+        await VerifyControlFlowNavigationAsync(compact, projectPath, path, typedXaml, token);
         await CheckAttribute(implicitContext, phaseImage, "Phase");
         await CheckAttribute(forms23, phaseImage);
         await CheckAttribute(implicitContext, """<Image Source="{tx:Bind Name}" Ph| />""");
@@ -984,6 +1008,33 @@ internal static partial class Program
         Require(findings.Length == 1 && findings[0].Diagnostic.Id == "TX0215" &&
             brokenText.ToString(findings[0].Diagnostic.Location.SourceSpan) == "Naem",
             "An unsaved first typed binding in an automatic migration candidate should underline the missing property.");
+
+        foreach (var (body, expected, location) in new[]
+        {
+            ("""<tx:If When="{tx:Bind Name}"><Border/></tx:If>""", "tx:If When", "{tx:Bind Name}"),
+            ("""<Border tx:Load="{tx:Bind Name}"/>""", "tx:Load", "{tx:Bind Name}"),
+            ("""<Image Source="{Binding Owner.Name}" tx:Image.Phase="1"/>""", "tx:Image.Phase", "tx:Image.Phase"),
+            ("""<tx:For Each="{tx:Bind Rows}"><TextBlock Text="{tx:Bind LabelMissing}"/></tx:For>""", "LabelMissing", "LabelMissing")
+        })
+        {
+            var invalid = SourceText.From(typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", body));
+            var errors = await AnalyzeAsync(opened, invalid);
+            Require(errors.Length == 1 && errors[0].Diagnostic.GetMessage().Contains(expected) &&
+                errors[0].Diagnostic.Location.SourceSpan.Start == invalid.ToString().IndexOf(location, StringComparison.Ordinal),
+                "Unexpected diagnostics for " + body + " " + string.Join(", ", errors.Select(e => e.Diagnostic + " " + e.Diagnostic.Location.SourceSpan)));
+        }
+
+        var validFlow = SourceText.From(typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", """
+            <StackPanel>
+                <tx:If When="{tx:Bind CanEdit}">
+                    <tx:For Each="{tx:Bind Rows}"><TextBlock x:Name="Title" Text="{tx:Bind LabelText}"/></tx:For>
+                </tx:If>
+                <Border x:Name="Title" tx:Load="{tx:Bind CanEdit}"/>
+                <TextBlock x:Name="Title"/>
+            </StackPanel>
+            """));
+        Require((await AnalyzeAsync(opened, validFlow)).IsEmpty,
+            "Names repeated in independent conditional and row templates must not collide with view fields.");
 
         var badStyle = SourceText.From(typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""",
             """<UserControl.Resources><tx:Style TargetType="Button" Pading="4" /></UserControl.Resources>"""));

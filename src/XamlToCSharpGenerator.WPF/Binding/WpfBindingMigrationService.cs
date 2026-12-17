@@ -191,6 +191,8 @@ public sealed class WpfBindingMigrationQuickFix
     public string? SuggestedMember { get; }
 
     internal string? SuggestedTemplate { get; init; }
+    internal string? SuggestedPart { get; init; }
+    internal string? AddedPart { get; init; }
     internal string? CompactSpelling { get; init; }
 
     /// <summary>Whether applying this action includes a declaration of the Typed XAML namespace.</summary>

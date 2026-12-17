@@ -331,17 +331,41 @@ settings alone. Existing explicit bindings stay as written.
 
 ~~~powershell
 dotnet typed-xaml migrate .\samples\EquipmentCheckout\EquipmentCheckout.csproj
-dotnet typed-xaml migrate .\samples\EquipmentCheckout\EquipmentCheckout.csproj --apply
+dotnet typed-xaml migrate .\MyApp.csproj --file Views\Orders.xaml
+dotnet typed-xaml migrate .\MyApp.csproj --file Views\Orders.xaml --apply
 ~~~
 
-The preview shows the binding replacements and any namespace or type
-declarations to add. Review each view's runtime `DataContext` when
-the source type comes from a design hint. The tool rewrites supported
-`TextBlock.Text` bindings to an explicit `OneWay` typed binding and carries the
-design type into `tx:Scope.DataType` where needed. The tool
-requires a sealed source model that notifies property changes and a verified
-public string getter. This preserves the property WPF reads from the runtime
-model. Text such as
+The preview groups edits by file and shows each binding's line, column and
+replacement, plus any namespace or type declarations to add. Repeat `--file`
+to select multiple views. Paths are absolute or relative to the project or
+solution directory. The tool still scans the entire project graph for shared
+owners. If any selected file is outside that directory or missing from the scan,
+the command fails before writing. Repeat the same selection with `--apply`.
+Omitting `--file` selects all eligible files.
+
+The tool can rewrite these ordinary bindings to explicit `Mode=OneWay` on
+stock WPF elements. Only a direct property path with default or one-way mode
+is eligible. Explicit sources, converters and other binding options stay manual.
+
+| Target | Required source property |
+| --- | --- |
+| `TextBlock.Text` | `string` |
+| `Command` on buttons and menu items | `ICommand` or a reference type implementing it. With an explicit `CommandParameter`, only a property declared as `ICommand` is eligible. |
+| `ItemsSource` on ItemsControl, ListBox, ListView, ComboBox, DataGrid, TreeView or TabControl | A non-string reference assignable to `IEnumerable`. Collections in data templates stay manual. |
+| `IsEnabled` on stock framework elements | `bool` |
+
+For example, `<Button Command="{Binding Save}" IsEnabled="{Binding Ready}" />`
+can become `<Button Command="{tx:Bind Save, Mode=OneWay}" IsEnabled="{tx:Bind Ready, Mode=OneWay}" />`.
+
+The model must notify property changes and declare a public getter with
+unambiguous runtime identity. One-way conversions can use a non-sealed model
+in the scanned assembly when outside code cannot derive from it, the assembly
+has no friend assemblies and the compilation contains no subclasses.
+An internal class without subclasses is one example. An extensible public
+model can have a derived class that hides even a nonvirtual getter.
+
+Review the runtime `DataContext` when the tool proposes carrying a design
+hint into `tx:Scope.DataType`. Text such as
 `" {Binding Path=Name, Mode=OneWay}"` has a leading space before the brace.
 WPF displays it literally. The tool leaves it unchanged.
 
@@ -494,9 +518,11 @@ when Visual Studio routes them to the extension. On a verified property,
 **Output → Typed XAML references**. The C# editor keeps its own commands.
 Use `Ctrl+.` if another handler gets the shortcut first.
 
-For a literal `StaticResource` or `tx:Resource` key on `ItemTemplate` or
-`ContentTemplate`, try `Ctrl+Space` for compatible data templates, hover
-for the model and source, and `F12` for the key declaration. On
+Use `Ctrl+Space` in a literal `StaticResource` or `tx:Resource` value for
+compatible, in-scope resources. For a known model, `ItemTemplate`,
+`ContentTemplate`, `HeaderTemplate`, `CellTemplate` and `CellEditingTemplate`
+offer compatible data templates. Hover for the template model and source,
+and use `F12` for the key declaration. On
 [TX0234](Diagnostics.md#tx0234), `Ctrl+.` replaces just the key when the
 compiler can identify a single compatible choice. Ambiguous or dynamic
 lookups are left alone. Save shared dictionaries so the project snapshot
@@ -534,6 +560,8 @@ In these examples, press `Ctrl+Space` where `¦` marks the caret.
 | --- | --- |
 | `Text='{tx:Expression Owner is { Address.Ci¦: "London" }}'` | Observable properties of Address in a supported property pattern. |
 | `Text="{tx:Expression 'Owner?.Na¦ ?? Name'}"` | Properties such as `Name` on a possibly null owner. |
+| `Style="{StaticResource Save¦}"` | Compatible style keys visible to the control. |
+| `CellTemplate="{StaticResource Qty¦}"` | Templates compatible with the known grid row. |
 | `ItemTemplate="{StaticResource Check¦}"` | In-scope data templates compatible with the supplied item. |
 | `Click="{tx:Call Sa¦}"` | Callable methods such as `SaveAsync` on the current view model. |
 | `Click="{tx:Call SearchOnEnterAsync(sender, ¦)}"` | Compatible arguments, including `args` when the event type matches. |

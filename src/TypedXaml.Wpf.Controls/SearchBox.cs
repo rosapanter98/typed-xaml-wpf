@@ -1,4 +1,3 @@
-using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 
@@ -8,15 +7,16 @@ namespace TypedXaml.Wpf.Controls;
 [TemplatedControl]
 public sealed partial class SearchBox : TextBox
 {
-    [DependencyProperty(Default = "Clear search")]
+    [DependencyProperty("Clear search")]
     public partial string ClearButtonText { get; set; }
 
-    [Part, PartEvent(nameof(Button.Click), nameof(OnClear))]
+    [Part(Required = true)]
     private partial Button? ClearButton { get; }
 
     private bool CanClear => IsEnabled && !IsReadOnly && Text.Length > 0;
 
-    private void OnClear(object sender, RoutedEventArgs args)
+    [OnClick(nameof(ClearButton))]
+    private void OnClear()
     {
         if (!CanClear) return;
         Focus();

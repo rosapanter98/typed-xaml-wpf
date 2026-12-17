@@ -6,10 +6,10 @@ namespace TypedXaml.Wpf.Controls;
 /// <summary>Ask before raising Click or invoking the ordinary WPF button command.</summary>
 public partial class ConfirmButton : Button
 {
-    [DependencyProperty(Default = true)] public partial bool ConfirmWhen { get; set; }
-    [DependencyProperty(Default = "Confirm action")] public partial string Title { get; set; }
-    [DependencyProperty(Default = "Continue?")] public partial string Message { get; set; }
-    [DependencyProperty(Default = "Continue")] public partial string ConfirmText { get; set; }
+    [DependencyProperty(true)] public partial bool ConfirmWhen { get; set; }
+    [DependencyProperty("Confirm action")] public partial string Title { get; set; }
+    [DependencyProperty("Continue?")] public partial string Message { get; set; }
+    [DependencyProperty("Continue")] public partial string ConfirmText { get; set; }
 
     private bool asking;
 

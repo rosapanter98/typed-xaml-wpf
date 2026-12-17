@@ -19,7 +19,6 @@ namespace XamlToCSharpGenerator.WPF.Native;
 internal sealed class WpfNativeDeferredLoad
 {
     private const string HostRequirement = "tx:ContentControl.Load requires a stock ContentControl inside a class-backed Native view.";
-    private const string GuardRequirement = "tx:ContentControl.Load requires a direct tx:Bind to one public Boolean property on a typed, notifying DataContext.";
     private static readonly XNamespace Wpf = WpfXmlNamespaces.Presentation;
     private static readonly XNamespace Xaml = WpfXmlNamespaces.Xaml;
     private readonly Dictionary<(int Line, int Column), Load> pending = new();
@@ -110,9 +109,9 @@ internal sealed class WpfNativeDeferredLoad
         }
 
         var value = load.Directive.Value.Trim();
-        if (!WpfNativeBooleanGuard.TryRead(value, scope, out var compiledMarkup))
+        if (!WpfNativeBooleanGuard.TryRead(value, scope, out var compiledMarkup, out var property))
         {
-            Report(load.Directive, GuardRequirement);
+            ReportGuard(load.Directive);
             return null;
         }
 
@@ -120,10 +119,13 @@ internal sealed class WpfNativeDeferredLoad
         var assignment = new XamlPropertyAssignment("Binding", "", compiledMarkup, false, line, column);
         if (!WpfCompiledBinding.TryBindNativeTrigger(assignment, host, scope, out var expression))
         {
-            Report(load.Directive, GuardRequirement);
+            ReportGuard(load.Directive);
             return null;
         }
 
+        // Navigate using the authored argument. The synthetic OneWay binding has different offsets.
+        if (scope.NativePathQuery?.RecordPathProperty is { } record && property is not null)
+            record(assignment with { Value = load.Directive.Value }, 0, 1, property);
         admitted.Add(load);
         return new ResolvedPropertyAssignment("Binding", expression, null, null, line, column);
     }
@@ -175,6 +177,12 @@ internal sealed class WpfNativeDeferredLoad
             local = property;
         return local is "Style" or "Visibility" or "Template" or "Content" or "ContentTemplate" or
             "ContentTemplateSelector" or "ContentStringFormat";
+    }
+
+    private void ReportGuard(XAttribute directive)
+    {
+        var name = directive.Name.LocalName == "When" ? "tx:If When" : "tx:" + directive.Name.LocalName;
+        Report(directive, name + " requires a direct tx:Bind to one public Boolean property on a typed, notifying DataContext.");
     }
 
     private void Report(XObject location, string message)

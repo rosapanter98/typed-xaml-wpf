@@ -17,14 +17,34 @@ internal sealed partial class WpfNativeResourceLookup
             ? found.Entry : null;
     }
 
+    // Record during the existing attribute walk. No extra tree walk or collection per control.
+    internal struct TemplateUses
+    {
+        internal XamlPropertyAssignment? Item, Content, Header, Cell, Editing;
+        internal readonly bool Any => Item != null || Content != null || Header != null || Cell != null || Editing != null;
+
+        internal void Record(XamlPropertyAssignment assignment)
+        {
+            switch (assignment.PropertyName)
+            {
+                case "ItemTemplate": Item = assignment; break;
+                case "ContentTemplate": Content = assignment; break;
+                case "HeaderTemplate": Header = assignment; break;
+                case "CellTemplate": Cell = assignment; break;
+                case "CellEditingTemplate": Editing = assignment; break;
+            }
+        }
+    }
+
     // Run after binding all attributes. ItemTemplate can precede ItemsSource,
     // and the binder may need to resolve an indexed path before its type is known.
     internal void ValidateTemplateConsumer(XamlObjectNode node, INamedTypeSymbol? target, BindingContext scope,
-        XamlPropertyAssignment? itemTemplate, INamedTypeSymbol? itemType, XamlPropertyAssignment? contentTemplate,
-        WpfCompiledBinding.BoundValueType? content)
+        TemplateUses templates, INamedTypeSymbol? itemType, WpfCompiledBinding.BoundValueType? content,
+        WpfCompiledBinding.BoundValueType? header, INamedTypeSymbol? rowType)
     {
         if (target is null || node.Condition is not null || node.FactoryMethod is not null ||
-            !scope.CompiledBindingsAllowed || scope.Compilation is not CSharpCompilation compilation ||
+            // Detached columns cannot bind to DataContext, but their template receives the grid's row.
+            (!scope.CompiledBindingsAllowed && rowType is null) || scope.Compilation is not CSharpCompilation compilation ||
             (context.Document.IsClassBacked && ReferenceEquals(node, context.Document.RootObject))) return;
 
         // Custom controls may override dependency property metadata or redirect the data.
@@ -33,18 +53,33 @@ internal sealed partial class WpfNativeResourceLookup
             stock is not null && SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, stock.ContainingAssembly) &&
             TypeMemberFinder.IsSameOrDerivedFrom(target, stock);
 
-        if (itemTemplate is not null && itemType is not null && Stock("ItemsControl") &&
+        if (templates.Item is { } itemTemplate && itemType is not null && Stock("ItemsControl") &&
             !WpfNativeItemsSourceType.HasHierarchicalContainers(target, scope))
             Check(itemTemplate, itemType, "ItemsSource");
 
-        if (contentTemplate is null || !(Stock("ContentControl") || Stock("ContentPresenter"))) return;
-        if (content is { } bound)
+        if (templates.Content is { } body && (Stock("ContentControl") || Stock("ContentPresenter")))
+            CheckProperty(body, content, "Content");
+        if (templates.Header is { } title && (Stock("HeaderedContentControl") || Stock("HeaderedItemsControl")))
+            CheckProperty(title, header, "Header");
+
+        if (rowType != null && (templates.Cell != null || templates.Editing != null) &&
+            (WpfDataGridRowType.IsStockTemplateColumn(target, scope) || Stock("GridViewColumn")) &&
+            (node.DataType is null ? rowType : scope.DataType) is { } row)
         {
-            if (WpfValidationTargetTypes.TryMap(bound.Type, bound.Compilation, compilation, out var mapped))
-                Check(contentTemplate, mapped, "Content");
+            if (templates.Cell is { } cell) Check(cell, row, "the row");
+            if (templates.Editing is { } editing) Check(editing, row, "the row");
         }
-        else if (WpfNativeItemsSourceType.InferStockContent(node, scope) is { } value)
-            Check(contentTemplate, value, "Content");
+
+        void CheckProperty(XamlPropertyAssignment assignment, WpfCompiledBinding.BoundValueType? value, string property)
+        {
+            if (value is { } bound)
+            {
+                if (WpfValidationTargetTypes.TryMap(bound.Type, bound.Compilation, compilation, out var mapped))
+                    Check(assignment, mapped, property);
+            }
+            else if (WpfNativeItemsSourceType.InferStockContent(node, scope, property) is { } stock)
+                Check(assignment, stock, property);
+        }
 
         void Check(XamlPropertyAssignment assignment, ITypeSymbol actual, string source)
         {
@@ -88,7 +123,7 @@ internal sealed partial class WpfNativeResourceLookup
 
         // A list's implicit style can supply ItemContainerStyle, which changes the
         // content WPF passes to the selected template. Require the same proof for fixes.
-        bool MayRedirect(XamlPropertyAssignment assignment) => assignment == itemTemplate &&
+        bool MayRedirect(XamlPropertyAssignment assignment) => assignment == templates.Item &&
             (WpfNativeItemsSourceType.MayRedirectItemTemplate(node, target, scope, this, requireKnownStyle: true) ||
              FindResource(node, new LookupKey(null, target), context.Document, assignment,
                  TargetKind.Style, requestingSetterStyle: null).State == LookupState.Found);

@@ -7,6 +7,7 @@ param(
     [ValidateRange(1, 2147483647)][int]$Repetitions = 3,
     [switch]$CompilerReuse,
     [switch]$AutomaticCompilerReuse,
+    [switch]$SharedCSharp,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$SdkVersion,
     [ValidateRange(0, 2147483647)][int]$ExtraSourceFiles = 0
 )
@@ -15,6 +16,7 @@ if ($AutomaticCompilerReuse) {
     if ($CompilerReuse) { throw 'Choose explicit or automatic compiler reuse.' }
     $CompilerReuse = $true
 }
+if ($SharedCSharp -and !$CompilerReuse) { throw 'SharedCSharp requires CompilerReuse or AutomaticCompilerReuse.' }
 if ($CompilerReuse -and $Repetitions -gt 31) { throw 'Use at most 31 warm pairs per compiler process.' }
 if (-not $IsWindows) { throw 'WPF builds require Windows.' }
 . (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
@@ -229,13 +231,13 @@ function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
         '--disable-build-servers', '-v:quiet') + $common) $null
     $name = "$Count-reuse"
     Invoke-DotNet $name (@('msbuild', 'BuildEdit.csproj', '-restore', '-t:Measure', '-m:1', '-nr:false',
-        '-v:minimal', '-p:Configuration=Release', '-p:UseSharedCompilation=false',
+        '-v:minimal', '-p:Configuration=Release', "-p:UseSharedCompilation=$($SharedCSharp.IsPresent)",
         "-p:BenchView=$page", "-p:BenchPairs=$Repetitions") + $common) $null
     $log = Join-Path $logs "$name.log"
     $hashes = @{}
     $workerId = $null
     foreach ($line in Get-Content -LiteralPath $log) {
-        if ($line -notmatch 'Sample (\d+) (left|right) (true|false) (\d+) (\d+) (\d+|-) ([A-F0-9]{64}) (\d+)') { continue }
+        if ($line -notmatch 'Sample (\d+) (left|right) (true|false) (\d+) (\d+) (\d+|-) ([A-F0-9]{64}) (\d+) (\d+) (\d+)') { continue }
         $pair = [int]$Matches[1]
         $tag = $Matches[2]
         $hash = $Matches[7]
@@ -250,6 +252,8 @@ function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
             $measurements.Add([pscustomobject]@{
                 Views = $Count; Iteration = $pair; Mode = $mode; State = 'EditOneXaml'
                 PrepareMilliseconds = [long]$Matches[4] / 10000.0
+                MarkupMilliseconds = [long]$Matches[9] / 10000.0
+                CscMilliseconds = [long]$Matches[10] / 10000.0
                 ElapsedMilliseconds = [long]$Matches[5] / 10000.0
                 WorkerPid = $Matches[6]; Log = $log
                 WorkerPrivateBytes = if ($mode -eq 'Reused') { [long]$Matches[8] } else { $null }
@@ -396,7 +400,8 @@ public partial class $name : System.Windows.Controls.UserControl
     }
     if ($CompilerReuse) {
         $result.CompilerReuse = if ($AutomaticCompilerReuse) { 'AutomaticPeerFree' } else { 'Explicit' }
-        $result.TimerScope = 'Alternating same-node MSBuild builds. First pair excluded. Shared C# compilation disabled.'
+        $result.SharedCSharp = $SharedCSharp.IsPresent
+        $result.TimerScope = "Alternating same-node MSBuild builds. First pair excluded. Shared C# compilation requested: $($SharedCSharp.IsPresent)."
         $result.Summary = @(foreach ($count in $viewCounts) {
             foreach ($mode in 'Fresh','Reused') {
                 $rows = @($measurements | Where-Object { $_.Views -eq $count -and $_.Mode -eq $mode })
@@ -404,6 +409,8 @@ public partial class $name : System.Windows.Controls.UserControl
                 [pscustomobject]@{
                     Views = $count; Mode = $mode
                     PrepareMedianMs = [Math]::Round((Get-WpfBenchmarkMedian $rows.PrepareMilliseconds), 2)
+                    MarkupMedianMs = [Math]::Round((Get-WpfBenchmarkMedian $rows.MarkupMilliseconds), 2)
+                    CscMedianMs = [Math]::Round((Get-WpfBenchmarkMedian $rows.CscMilliseconds), 2)
                     BuildMedianMs = [Math]::Round((Get-WpfBenchmarkMedian $rows.ElapsedMilliseconds), 2)
                 }
             }

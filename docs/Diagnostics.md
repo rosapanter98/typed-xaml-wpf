@@ -103,6 +103,9 @@ The Native compiler performs this check even if Roslyn build analyzers are disab
 
 A compiled binding could not be generated. Check the path, source type, binding mode, and target property in the diagnostic. See [compiled bindings](SimpleXaml.md#check-the-same-binding-at-build-time).
 
+For a page with `DataContext = this`, check the [fixed model requirements](SimpleXaml.md#read-a-views-own-model)
+and specify the read mode explicitly on `ViewModel.Property`.
+
 If the message asks for an explicit type inside an item template, check
 which collection supplies its rows. A derived view can hide a collection
 on the named root. Declare the shared row type on the template with
@@ -312,7 +315,8 @@ cannot satisfy its declared model type. For example, a list of `Location`
 records cannot use a checkout template requiring `Checkout`. Check the
 reported `ItemTemplate` against the element type of `ItemsSource`, or
 `ContentTemplate` against the type of `Content`. Change the resource key,
-the source binding or the template's type declaration.
+the source binding or the template's type declaration. In 2.8 this also
+covers bound headers and templates for known DataGrid and GridView rows.
 
 With the 1.8 VSIX, put the caret on the resource key and use
 `Ctrl+.`. **Use compatible data template** appears only when one visible
@@ -347,6 +351,32 @@ buttons can run at once. `Ctrl+Shift+S` and `Shift+Control+S` count as the same
 gesture. The check skips templates, resources, popups and context menus.
 It cannot detect conflicts across separate views in a window.
 See [form shortcuts](SimpleXaml.md#build-a-responsive-form).
+
+### TX0238
+
+The template contains a named part of an incompatible type, or omits a
+part explicitly marked required. Check the template target, part name and
+element type. For example, `SearchBox` expects a `Button` named
+`PART_ClearButton`. A nested template has its own namescope.
+See [component contracts](Components.md#shorter-template-contracts-in-28).
+
+### TX0239
+
+A literal `StaticResource` resolves to a value incompatible with its
+target. For example, a brush cannot supply a button's `Style`. Check which
+dictionary supplies the key and whether the style targets that control.
+Unknown keys and `DynamicResource` stay with WPF. Both TX0238 and TX0239
+run on XAML already selected for Native preparation. They do not enable
+processing on additional pages.
+
+### TX0240
+
+A Boolean [visual state pair](Components.md#shorter-template-contracts-in-28)
+names a missing state or two states in different groups. For example,
+`[VisualState("Open", "Closed")]` expects both names in one
+`VisualStateGroup` on the template root. Check case and spelling.
+The check skips templates without explicit groups, custom visual state
+managers and unresolved state names. Runtime templates remain WPF's responsibility.
 
 ### TX2500 through TX2506
 

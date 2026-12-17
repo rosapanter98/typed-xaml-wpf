@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$AppDll,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateSet('Popups', 'KeyboardFocus', 'Composition', 'WindowLifetime', 'Controls')][string]$Probe = 'Popups'
+    [ValidateSet('Popups', 'KeyboardFocus', 'Composition', 'WindowLifetime', 'Controls', 'Workflow')][string]$Probe = 'Popups'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -108,6 +108,7 @@ function Invoke-CheckoutDesktopProbe([string]$argument, [string]$logName) {
 }
 
 $cases = switch ($Probe) {
+    'Workflow' { @{ Argument = '--verify-workflow "' + (Join-Path $directory 'workflow') + '"'; Log = 'workflow-verify.log' } }
     'Controls' { @{ Argument = '--verify-controls'; Log = 'controls-verify.log' } }
     'KeyboardFocus' { @{ Argument = '--verify-keyboard-focus'; Log = 'keyboard-focus-verify.log' } }
     'WindowLifetime' { @{ Argument = '--verify-window-lifetime'; Log = 'window-lifetime-verify.log' } }

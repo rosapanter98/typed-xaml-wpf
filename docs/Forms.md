@@ -1,6 +1,6 @@
 # Edit a draft in WPF
 
-The 2.6 preview adds forms to [TypedXaml.Wpf.Controls](Controls.md). The [grid columns](#edit-grid-cells) work with the core build package alone.
+Forms are part of [TypedXaml.Wpf.Controls](Controls.md). The [grid columns](#edit-grid-cells) work with the core build package alone.
 
 ## Save or discard edits
 
@@ -42,7 +42,7 @@ LoanForm.Validator = async (value, token) =>
 };
 ```
 
-Editing or replacing a draft supersedes the pending check. The form exposes `IsValidating`, `Errors` and `HasErrors`. It includes editor errors and reported `INotifyDataErrorInfo` errors. The summary reads errors from each Field editor. The 2.7 preview also checks WPF validation errors in the visual tree of a custom Field editor template. Set `NotifyOnValidationError=True` on nested bindings for live summary updates and `UpdateSourceTrigger=PropertyChanged` to validate as you type. Templates own the timing of writes. Report errors in separate popup windows through the draft or validator. Use the awaited validator for checks that must finish before a save. Only the application knows when background model checks finish.
+Editing or replacing a draft supersedes the pending check. The form exposes `IsValidating`, `Errors` and `HasErrors`. It includes editor errors and reported `INotifyDataErrorInfo` errors. The summary reads errors from each Field editor. The summary also checks WPF validation errors in the visual tree of a custom Field editor template. Set `NotifyOnValidationError=True` on nested bindings for live summary updates and `UpdateSourceTrigger=PropertyChanged` to validate as you type. Templates own the timing of writes. Report errors in separate popup windows through the draft or validator. Use the awaited validator for checks that must finish before a save. Only the application knows when background model checks finish.
 
 [Checkout](../samples/EquipmentCheckout/CheckoutViewModel.cs) checks for a changed loan before saving. A second writer can still race that check. Enforce concurrency at the database when lost updates matter.
 

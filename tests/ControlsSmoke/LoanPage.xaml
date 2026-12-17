@@ -1,0 +1,5 @@
+<Page x:Class="ControlsSmoke.LoanPage" DataType="LoanPage">
+    <Button x:Name="Reminder"
+            Content="{Bind ViewModel.Equipment, Mode=OneTime}"
+            IsEnabled="{Bind ViewModel.IsOverdue, Mode=OneWay}"/>
+</Page>

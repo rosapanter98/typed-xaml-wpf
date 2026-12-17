@@ -54,12 +54,13 @@ internal static class XamlBindingNavigation
     // Keep only one page per live compilation. Read fresh options before each lookup since
     // project default configuration can change independently of the Roslyn snapshot.
     private sealed class Page(XamlFileInput input, GeneratorOptions options, bool implicitExtensions, bool implicitProperties,
-        ImmutableArray<WpfBindingPropertyReference> references)
+        bool deferredImages, ImmutableArray<WpfBindingPropertyReference> references)
     {
         internal XamlFileInput Input { get; } = input;
         internal GeneratorOptions Options { get; } = options;
         internal bool ImplicitExtensions { get; } = implicitExtensions;
         internal bool ImplicitProperties { get; } = implicitProperties;
+        internal bool DeferredImages { get; } = deferredImages;
         internal ImmutableArray<WpfBindingPropertyReference> References { get; } = references;
     }
 
@@ -71,16 +72,19 @@ internal static class XamlBindingNavigation
         token.ThrowIfCancellationRequested();
         var implicitExtensions = XamlBindingQuickFixProvider.UsesImplicitExtensions(project);
         var implicitProperties = XamlBindingQuickFixProvider.UsesImplicitProperties(project);
+        var deferredImages = XamlFormProperties.Supports(project, "Image.Phase");
         var slot = PagesByCompilation.GetOrCreateValue(compilation);
         var page = Volatile.Read(ref slot.Value);
         if (page is not null && page.Input == input && page.Options == options &&
-            page.ImplicitExtensions == implicitExtensions && page.ImplicitProperties == implicitProperties)
+            page.ImplicitExtensions == implicitExtensions && page.ImplicitProperties == implicitProperties &&
+            page.DeferredImages == deferredImages)
             return page.References;
 
         var references = WpfBindingReferenceService.FindPropertyReferences(input, compilation, options, token,
-            directOnly: false, implicitExtensions, includeProjectReferences: true, implicitProperties: implicitProperties);
+            directOnly: false, implicitExtensions, includeProjectReferences: true, implicitProperties: implicitProperties,
+            includeDeferredImages: deferredImages);
         token.ThrowIfCancellationRequested();
-        Interlocked.CompareExchange(ref slot.Value, new Page(input, options, implicitExtensions, implicitProperties, references), page);
+        Interlocked.CompareExchange(ref slot.Value, new Page(input, options, implicitExtensions, implicitProperties, deferredImages, references), page);
         return references;
     }
 
@@ -228,9 +232,7 @@ internal static class XamlBindingNavigation
                 if (!MayReference(markup, search.Property.Name)) continue;
                 var input = new XamlFileInput(path, page.TargetPath!, page.Application ? "ApplicationDefinition" : "Page",
                     markup);
-                foreach (var reference in WpfBindingReferenceService.FindPropertyReferences(input, search.Compilation,
-                    options, token, directOnly: false, XamlBindingQuickFixProvider.UsesImplicitExtensions(project),
-                    includeProjectReferences: true, implicitProperties: XamlBindingQuickFixProvider.UsesImplicitProperties(project)))
+                foreach (var reference in PropertyReferences(input, search.Compilation, options, project, token))
                 {
                     if (!SymbolEqualityComparer.Default.Equals(search.Property, reference.Property)) continue;
                     if (!found.TryGetValue(path, out var results))

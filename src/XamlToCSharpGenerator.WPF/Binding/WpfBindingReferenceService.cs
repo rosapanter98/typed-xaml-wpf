@@ -35,7 +35,8 @@ public static class WpfBindingReferenceService
 
     internal static ImmutableArray<WpfBindingPropertyReference> FindPropertyReferences(XamlFileInput input,
         Compilation compilation, GeneratorOptions options, CancellationToken cancellationToken, bool directOnly,
-        bool implicitExtensions = false, bool includeProjectReferences = false, bool implicitProperties = false)
+        bool implicitExtensions = false, bool includeProjectReferences = false, bool implicitProperties = false,
+        bool includeDeferredImages = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (compilation.Language != LanguageNames.CSharp || input.SourceItemGroup is not ("Page" or "ApplicationDefinition"))
@@ -52,6 +53,8 @@ public static class WpfBindingReferenceService
         var query = new WpfNativePathQuery
         {
             RecordPathProperty = RecordPath,
+            // Keep WPF paths out of typed rename edits. Stock Binding has its own rename checks.
+            RecordImageProperty = includeDeferredImages ? RecordImage : null,
             RecordExpressionProperty = directOnly ? null : RecordExpression
         };
         WpfNativeBindingCompiler.CollectPathMembers(input, compilation, options, dictionary, query, cancellationToken,
@@ -63,6 +66,12 @@ public static class WpfBindingReferenceService
             if ((!directOnly || count == 1) && authored.TryGetVerifiedPathMember(assignment.Line, assignment.Column,
                     assignment.Value, index, property.Name, out var span, out _, out var token))
                 Record(span, property, token.Text.StartsWith("@", StringComparison.Ordinal));
+        }
+
+        void RecordImage(XamlPropertyAssignment source, IPropertySymbol property)
+        {
+            if (authored.FindOrdinaryPathMemberSpan(source.Line, source.Column, source.Value, 0, property.Name) is { } span)
+                Record(span, property, escaped: false);
         }
 
         void RecordExpression(XamlPropertyAssignment assignment, TextSpan decodedSpan, IPropertySymbol property)

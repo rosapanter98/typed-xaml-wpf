@@ -24,6 +24,32 @@ internal static partial class Program
         }
     }
 
+    private static MigrationAnalysis SelectMigrationFiles(string entryPoint, MigrationAnalysis analysis, List<string> files)
+    {
+        var root = Path.GetDirectoryName(entryPoint)!;
+        var selected = files.Select(file => Path.GetFullPath(file, root)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in selected)
+        {
+            if (!IsLocalXaml(Path.GetRelativePath(root, file)) || !analysis.Reports.Any(scan => scan.Files.Contains(file)))
+                throw new InvalidDataException($"Selected file is not a scanned XAML file under {root}: {file}");
+        }
+
+        // Retain every scan, including Native projects with no selected files.
+        // Ownership and post-apply verification still use the full project graph.
+        return analysis with
+        {
+            Reports = analysis.Reports.Select(scan => scan with
+            {
+                Files = scan.Files.Where(selected.Contains).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                Findings = scan.Findings.Where(finding => selected.Contains(finding.File)).ToArray()
+            }).ToArray()
+        };
+    }
+
+    private static bool IsLocalXaml(string relative) =>
+        !Path.IsPathRooted(relative) && !relative.StartsWith(@"..\", StringComparison.Ordinal) &&
+        Path.GetExtension(relative).Equals(".xaml", StringComparison.OrdinalIgnoreCase);
+
     private static async Task MigrateAsync(string entryPoint, MigrationAnalysis analysis, bool apply, string scratch, CancellationToken token)
     {
         var root = Path.GetDirectoryName(entryPoint)!;
@@ -41,8 +67,7 @@ internal static partial class Program
             token.ThrowIfCancellationRequested();
             var file = fileFindings.Key;
             var relative = Path.GetRelativePath(root, file);
-            if (Path.IsPathRooted(relative) || relative.StartsWith(@"..\", StringComparison.Ordinal) ||
-                relative == ".." || !Path.GetExtension(file).Equals(".xaml", StringComparison.OrdinalIgnoreCase))
+            if (!IsLocalXaml(relative))
             {
                 Console.WriteLine($"Skipping {file} because it is outside the XAML entry point directory.");
                 continue;
@@ -79,13 +104,22 @@ internal static partial class Program
             bindingCount += chosen.Bindings;
             Console.WriteLine($"{relative} — {chosen.Bindings} binding(s) to convert.");
             if (!apply)
+            {
+                var locations = fileFindings.SelectMany(item => item.finding.Plan!.Edits
+                    .Where(edit => edit.OldText.Length > 0).Select(edit => (edit, item.finding)))
+                    .ToLookup(item => item.edit, item => item.finding);
                 foreach (var edit in chosen.Plan.Edits.Reverse())
                 {
                     var replacement = FormatPreview(edit.NewText);
-                    Console.WriteLine(edit.OldText.Length == 0
-                        ? $"  Add {replacement}"
-                        : $"  {FormatPreview(edit.OldText)} → {replacement}");
+                    if (edit.OldText.Length == 0)
+                        Console.WriteLine($"  Add {replacement}");
+                    else
+                    {
+                        var site = locations[edit].First();
+                        Console.WriteLine($"  ({site.Line},{site.Column}) {FormatPreview(edit.OldText)} → {replacement}");
+                    }
                 }
+            }
         }
 
         if (apply && migrations.Count != 0)
@@ -93,7 +127,7 @@ internal static partial class Program
         var status = apply ? "Converted" : "Would convert";
         Console.WriteLine($"{status} {bindingCount} binding(s) in {migrations.Count} XAML file(s).");
         if (!apply && migrations.Count > 0)
-            Console.WriteLine("Review the source types and use migrate --apply to write these changes.");
+            Console.WriteLine("Review the source types and repeat this command with --apply to write these changes.");
 
         async Task VerifyNativeBuild(Action<PreparedMigration> _, CancellationToken verificationToken)
         {

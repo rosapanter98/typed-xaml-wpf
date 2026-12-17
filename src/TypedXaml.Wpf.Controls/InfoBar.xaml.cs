@@ -10,7 +10,7 @@ namespace TypedXaml.Wpf.Controls;
 [RoutedEvent("Dismissed")]
 public partial class InfoBar : Control
 {
-    [Part("PART_Dismiss"), PartEvent(nameof(ButtonBase.Click), nameof(OnDismiss))]
+    [Part("PART_Dismiss")]
     private partial ButtonBase? DismissButton { get; }
 
     [DependencyProperty] public partial string? Message { get; set; }
@@ -18,7 +18,7 @@ public partial class InfoBar : Control
     [DependencyProperty] public partial ICommand? ActionCommand { get; set; }
     [DependencyProperty] public partial object? ActionParameter { get; set; }
 
-    [DependencyProperty(Default = true, TwoWay = true)]
+    [DependencyProperty(true, TwoWay = true)]
     public partial bool IsOpen { get; set; }
 
     public static readonly DependencyProperty SeverityProperty = StatusBadge.SeverityProperty.AddOwner(typeof(InfoBar));
@@ -32,7 +32,8 @@ public partial class InfoBar : Control
         if (!value) RaiseDismissed();
     }
 
-    private void OnDismiss(object sender, RoutedEventArgs args) => Dismiss();
+    [OnClick(nameof(DismissButton))]
+    private void OnDismiss() => Dismiss();
 
     protected override AutomationPeer OnCreateAutomationPeer() =>
         new FeedbackPeer(this, () => $"{Severity}: {Message}", AutomationControlType.StatusBar);

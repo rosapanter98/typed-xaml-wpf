@@ -32,9 +32,9 @@ internal static class XamlTemplateEditor
     private static readonly ConditionalWeakTable<Project, StrongBox<Analysis?>> LastQuery = new();
 
     internal static WpfBindingMemberCompletion? Complete(Project project, XamlFileInput input, Compilation compilation,
-        GeneratorOptions options, int caret, CancellationToken token)
+        GeneratorOptions options, int caret, CancellationToken token, bool dictionary)
     {
-        if (!MayBeKey(input.Text, caret)) return null;
+        if (!MayBeKey(input.Text, caret, completion: true)) return null;
         var start = caret;
         var end = caret;
         while (start > 0 && WpfNativeTemplateQuery.IsKeyCharacter(input.Text[start - 1])) start--;
@@ -46,7 +46,7 @@ internal static class XamlTemplateEditor
         if (end < input.Text.Length && input.Text[end] is '"' or '\'')
             text = text.Insert(start + probe.Length, "}");
         var marker = new TextSpan(start, probe.Length);
-        var analysis = Find(project, input with { Text = text }, compilation, options, marker, token);
+        var analysis = Find(project, input with { Text = text }, compilation, options, marker, token, completion: true, namespaceOnly: dictionary);
         if (analysis is null || analysis.Match.Span != marker) return null;
         var members = analysis.Match.CompatibleKeys.Where(key => key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             .ToImmutableArray();
@@ -77,7 +77,7 @@ internal static class XamlTemplateEditor
             { SuggestedTemplate = replacement };
     }
 
-    private static bool MayBeKey(string text, int position)
+    private static bool MayBeKey(string text, int position, bool completion)
     {
         if (position <= 0 || position > text.Length) return false;
         var start = text.LastIndexOf('<', position - 1, Math.Min(4096, position));
@@ -85,14 +85,13 @@ internal static class XamlTemplateEditor
         var tag = text.Substring(start, position - start);
         var brace = tag.LastIndexOf('{');
         return brace > 0 && tag.IndexOf("Resource", brace, StringComparison.Ordinal) >= 0 &&
-            (tag.IndexOf("ItemTemplate", StringComparison.Ordinal) >= 0 ||
-             tag.IndexOf("ContentTemplate", StringComparison.Ordinal) >= 0);
+            (completion || tag.IndexOf("Template", StringComparison.Ordinal) >= 0);
     }
 
     private static Analysis? Find(Project project, XamlFileInput input, Compilation compilation, GeneratorOptions options,
-        TextSpan selection, CancellationToken token)
+        TextSpan selection, CancellationToken token, bool completion = false, bool namespaceOnly = false)
     {
-        if (!MayBeKey(input.Text, selection.Start)) return null;
+        if (!MayBeKey(input.Text, selection.Start, completion)) return null;
         token.ThrowIfCancellationRequested();
         var slot = LastQuery.GetOrCreateValue(project);
         var cached = Volatile.Read(ref slot.Value);
@@ -123,10 +122,10 @@ internal static class XamlTemplateEditor
         }
         var referenced = WpfNativeDesignTimeSupport.ReadReferencedResources(compilation, parser, globals, token);
         globals.TryGetValue("build_property._TypedXamlDesignTimeResourceConstants", out var constants);
-        var query = new WpfNativeTemplateQuery(xml, selection, token);
+        var query = new WpfNativeTemplateQuery(xml, selection, token) { CompleteResources = completion };
         var compiler = new WpfNativeBindingCompiler(false, documents, referenced, preferStockBindings: false,
             sharedSupportOwner: null, constants, implicitProperties, implicitExtensions) { TemplateQuery = query };
-        var prepared = compiler.PrepareForEditor(input, compilation, options, namespaceOnly: false, token);
+        var prepared = compiler.PrepareForEditor(input, compilation, options, namespaceOnly, token);
         if (query.Match is not { } match) return null;
         var mismatch = prepared.DiagnosticSpans.Any(pair => pair.Key.Id == "TX0234" && pair.Value == match.Span);
         XamlBindingNavigation.Target? target = null;

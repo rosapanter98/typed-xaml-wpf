@@ -38,9 +38,13 @@ public sealed partial class WpfComponentGenerator
                 names.Add(existing);
 
         var parts = new List<ControlPart>();
+        var states = new List<(string Property, string WhenTrue, string WhenFalse, int Duration)>();
         foreach (var property in owner.GetMembers().OfType<IPropertySymbol>())
         {
             token.ThrowIfCancellationRequested();
+            if (StateAttribute(property) is { } state)
+                BindState(output, property, state, states);
+
             var attributes = property.GetAttributes();
             var part = attributes.FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.AttributeClass, partAttribute));
             var events = attributes.Where(a => SymbolEqualityComparer.Default.Equals(a.AttributeClass, eventAttribute)).ToArray();
@@ -76,10 +80,12 @@ public sealed partial class WpfComponentGenerator
             }
 
             var bindings = BindPartEvents(output, compilation, syntax, owner, type, events);
-            parts.Add(new ControlPart(property, name, field, bindings));
+            var required = part.NamedArguments.Any(pair => pair.Key == "Required" && pair.Value.Value is true);
+            parts.Add(new ControlPart(property, name, field, required, bindings));
         }
 
-        if (parts.Count != 0 && (!owner.GetMembers("OnApplyTemplate").IsEmpty || !owner.GetMembers("OnTemplateChanged").IsEmpty ||
+        var hasLifecycle = parts.Count != 0 || states.Count != 0;
+        if (hasLifecycle && (!owner.GetMembers("OnApplyTemplate").IsEmpty || !owner.GetMembers("OnTemplateChanged").IsEmpty ||
             !owner.GetMembers("__DetachParts").IsEmpty || !owner.GetMembers("__partsApplied").IsEmpty ||
             HookConflict(owner, "OnPartsDetaching", isStatic: false) || HookConflict(owner, "OnPartsApplied", isStatic: false)))
         {
@@ -99,7 +105,8 @@ public sealed partial class WpfComponentGenerator
                 static partial void OnStyleInitialized();
             """);
         var metadata = new StringBuilder();
-        if (parts.Count > 0) EmitParts(parts, metadata, members);
+        BindInteractions(output, compilation, owner, parts, members);
+        if (hasLifecycle) EmitParts(parts, states, metadata, members);
         EmitPartial(output, owner, "Template", members.ToString(), metadata.ToString());
     }
 
@@ -121,14 +128,7 @@ public sealed partial class WpfComponentGenerator
                 continue;
             }
 
-            var target = model.LookupSymbols(position, type, eventName).FirstOrDefault();
-            var delegateType = target switch
-            {
-                IEventSymbol { IsStatic: false } e when compilation.IsSymbolAccessibleWithin(e, owner, type) => e.Type,
-                null when LocalRoutedEvents(compilation, type).Contains(eventName) =>
-                    compilation.GetTypeByMetadataName("System.Windows.RoutedEventHandler"),
-                _ => null
-            };
+            var delegateType = PartEventType(compilation, model, position, owner, type, eventName);
             if (delegateType == null)
                 output.ReportDiagnostic(Diagnostic.Create(Template, where, $"'{type.Name}' has no accessible instance event '{eventName}'."));
             else if (!model.ClassifyConversion(position, SyntaxFactory.ParseExpression("@" + handler), delegateType).IsMethodGroup)
@@ -141,6 +141,16 @@ public sealed partial class WpfComponentGenerator
         return bindings;
     }
 
+    private static ITypeSymbol? PartEventType(Compilation compilation, SemanticModel model, int position,
+        INamedTypeSymbol owner, INamedTypeSymbol type, string eventName) =>
+        model.LookupSymbols(position, type, eventName).FirstOrDefault() switch
+        {
+            IEventSymbol { IsStatic: false } e when compilation.IsSymbolAccessibleWithin(e, owner, type) => e.Type,
+            null when LocalRoutedEvents(compilation, type).Contains(eventName) =>
+                compilation.GetTypeByMetadataName("System.Windows.RoutedEventHandler"),
+            _ => null
+        };
+
     private static bool HookConflict(INamedTypeSymbol owner, string name, bool isStatic) =>
         owner.GetMembers(name).Any(member =>
             member is not IMethodSymbol { Parameters.IsEmpty: true, ReturnsVoid: true, IsGenericMethod: false } method ||
@@ -148,24 +158,43 @@ public sealed partial class WpfComponentGenerator
             !syntax.Modifiers.Any(SyntaxKind.PartialKeyword) || method.DeclaredAccessibility != Accessibility.Private ||
             syntax.Modifiers.Any(SyntaxKind.PrivateKeyword) || syntax.Body == null && syntax.ExpressionBody == null);
 
-    private sealed class ControlPart(IPropertySymbol property, string name, string field, List<(string Event, string Handler)> events)
+    private sealed class ControlPart(IPropertySymbol property, string name, string field, bool required, List<(string Event, string Handler)> events)
     {
         internal readonly IPropertySymbol Property = property;
         internal readonly string Name = name;
         internal readonly string Field = field;
+        internal readonly bool Required = required;
         internal readonly List<(string Event, string Handler)> Events = events;
     }
 
-    private static void EmitParts(List<ControlPart> parts, StringBuilder metadata, StringBuilder members)
+    private static void EmitParts(List<ControlPart> parts, List<(string Property, string WhenTrue, string WhenFalse, int Duration)> states,
+        StringBuilder metadata, StringBuilder members)
     {
         foreach (var part in parts)
         {
             var type = part.Property.Type.ToDisplayString(Signature);
             metadata.AppendLine($"[global::System.Windows.TemplatePartAttribute(Name = \"{part.Name}\", Type = typeof({TypeName(part.Property.Type)}))]");
+            if (part.Required)
+                metadata.AppendLine($"[global::TypedXaml.Wpf.RequiredPartAttribute(\"{part.Name}\")]");
             members.AppendLine($$"""
 
                     private {{type}} {{part.Field}};
                     private partial {{type}} @{{part.Property.Name}} => {{part.Field}};
+                """);
+        }
+
+        foreach (var state in states)
+        {
+            var duration = state.Duration.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            metadata.AppendLine($"[global::TypedXaml.Wpf.VisualStatePairAttribute(\"{state.WhenTrue}\", \"{state.WhenFalse}\", {duration})]");
+            members.AppendLine($$"""
+
+                    private void __Update{{state.Property}}State(bool useTransitions)
+                    {
+                        if (__partsApplied)
+                            global::System.Windows.VisualStateManager.GoToState(this,
+                                this.@{{state.Property}} ? "{{state.WhenTrue}}" : "{{state.WhenFalse}}", useTransitions);
+                    }
                 """);
         }
 
@@ -206,8 +235,10 @@ public sealed partial class WpfComponentGenerator
             members.AppendLine($"        {part.Field} = GetTemplateChild(\"{part.Name}\") as {TypeName(part.Property.Type)};");
         foreach (var part in parts)
             WriteEvents(members, part, "+=");
+        members.AppendLine("        __partsApplied = true;");
+        foreach (var state in states)
+            members.AppendLine($"        __Update{state.Property}State(false);");
         members.AppendLine("""
-                    __partsApplied = true;
                     OnPartsApplied();
                 }
             """);

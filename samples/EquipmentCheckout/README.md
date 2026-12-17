@@ -34,7 +34,7 @@ compares the positions of the inputs with explicit WPF.
 
 ## Search loans and group returns
 
-Run `dotnet run -p:CheckoutPackageVersion=2.5.0 -- --collections`. Search for a borrower or
+Run `dotnet run -p:CheckoutPackageVersion=2.8.0 -- --collections`. Search for a borrower or
 equipment, clear the query, then try a term with no matches. The grid
 changes while the grouped list of returned equipment stays intact.
 [LoanBrowser.xaml](Views/LoanBrowser.xaml) binds both to the same collection.
@@ -43,33 +43,17 @@ and exercises loading and empty messages.
 
 ## Try the optional controls workspace
 
-Run this command from the sample directory to use both 2.5 packages from NuGet.
+Run this command from the sample directory to use both 2.8 packages from NuGet.
 
 ```powershell
-dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=2.5.0 -- --controls
+dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=2.8.0 -- --controls
 ```
 
-Try searching for `tripod`, then clear the search. Select a row and change its quantity. Search stays disabled until you save or discard the draft. [The 2.5 workspace](Compatibility/LoanWorkspace25.xaml) keeps the saved loan visible while you edit a separate draft. The arrow next to Save offers discard and new actions. The default sample and stock comparison do not reference the optional package.
-
-### Try the 2.7 controls preview
-
-Point `$feed` at the matching local packages.
-
-~~~powershell
-dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=2.7.0-local "-p:CheckoutLocalFeed=$feed" -- --controls
-~~~
+Try searching for `tripod`, then clear the search. Select a row and change its quantity. Search stays disabled until you save or discard the draft. The default sample and stock comparison do not reference the optional package.
 
 In [LoanWorkspace](Views/LoanWorkspace.xaml), press Ctrl+F to find a loan. Escape clears the search. Ctrl+K opens Commands. Type `copy` and press Enter, or use Ctrl+Shift+C to copy the saved loan ID. A message beside Copy ID confirms success or asks you to retry if the clipboard is busy. New drafts have no ID. Save and Discard use the same validation and confirmation as the form buttons.
 
-### Try the 2.6 forms preview
-
-Point `$feed` at a folder containing both local 2.6 packages.
-
-```powershell
-dotnet run -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=2.6.0-local "-p:CheckoutLocalFeed=$feed" -- --controls
-```
-
-In the [2.6 workspace](Compatibility/LoanWorkspace26.xaml), edit the borrower and select another row. Choose **Keep editing**, then press Escape to discard. Ctrl+S validates the draft before saving. If someone changed the saved loan, **Reload** offers to replace your draft. The [grid probe](Verification/LoanColumns26.xaml) exercises supplier and quantity editors during verification.
+To try the draft guard, edit the borrower and select another row. Choose **Keep editing**, then press Escape to discard. Ctrl+S validates the draft before saving. If someone changed the saved loan, **Reload** offers to replace your draft. The [grid probe](Verification/LoanColumns26.xaml) exercises supplier and quantity editors during verification.
 
 ## Try compact inventory columns
 
@@ -149,7 +133,7 @@ Install the .NET 10 and .NET 11 SDKs on Windows and use PowerShell 7. The reposi
 
 ~~~powershell
 git submodule update --init
-$version = '2.5.0-local'
+$version = '2.8.0-local'
 $feed = Join-Path (Get-Location).Path 'artifacts/local-packages'
 dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o $feed -p:Version=$version -p:PackageVersion=$version
 $packages = Join-Path (Get-Location).Path 'artifacts/checkout-packages'
@@ -171,6 +155,9 @@ The same verification build runs the [prefix-free theme](Verification/ImplicitCo
 and row states, including simultaneous selection and disabled triggers.
 
 This build includes the individual grid, template, supplier, and async probes.
+The [compiled grid](Verification/CompiledGridProbes.xaml) shares one typed
+`QuantityDisplay` template between two columns with different editing
+policies. Use `--verify-grid` and `--verify-grid stock` to exercise both versions.
 Use `--verify <folder>` to run the checkout workflow and extended binding probes together.
 With 0.9.0 or newer, this also compares [stock WPF buttons](Verification/StockButtonCallProbe.xaml)
 with [tx:Call buttons](Verification/CompiledButtonCallProbe.xaml). Two queued Save clicks
@@ -283,12 +270,14 @@ From the repository root, pass `-MySqlHome $mysql` to the [package smoke script]
 to test both SQLite and MySQL using the same build. It starts a disposable server, tests save and remove
 while MySQL holds a row lock, and stops the server when the run ends.
 
-To run popup, keyboard-focus, or text-composition probes on a private Windows
-desktop, build the sample with `-p:CheckoutIncludeVerification=true` and use
+To run the workflow, popups, keyboard focus or text composition on a private
+Windows desktop, build the sample with `-p:CheckoutIncludeVerification=true` and use
 [Test-CheckoutPopups.ps1](eng/Test-CheckoutPopups.ps1). These probes use their
 own test data. With 2.3 and compact syntax, the keyboard probe also checks
 that focus survives resizing and that Tab reaches error links and skips a
-cleared summary.
+cleared summary. Use `-Probe Workflow` with a fresh output directory for the
+SQLite checkout workflow. It isolates shortcut tests from the active
+desktop's keyboard state and saves the captures in the `workflow` subfolder.
 
 ~~~powershell
 $appDll = (Resolve-Path bin/Debug/net11.0-windows/EquipmentCheckout.dll).Path

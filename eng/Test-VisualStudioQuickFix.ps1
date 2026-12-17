@@ -111,6 +111,12 @@ try {
         if ($identity.Id -cne 'TypedXaml.Wpf.VisualStudio' -or $vsixVersion -cne $expectedIdentity) {
             throw "The VSIX archive identity did not match the computed $expectedIdentity for $packageVersion."
         }
+        $metadata = $manifest.PackageManifest.Metadata
+        if ($identity.Publisher -cne 'rosapanter98' -or $metadata.License -cne 'LICENSE' -or
+            $metadata.MoreInfo -cne 'https://github.com/rosapanter98/typed-xaml-wpf' -or
+            !$metadata.DisplayName -or !$metadata.Description -or !$metadata.Tags) {
+            throw 'The packaged VSIX is missing its publisher, project link, license or listing details.'
+        }
         $assets = @($manifest.PackageManifest.Assets.Asset)
         $targets = @($manifest.PackageManifest.Installation.InstallationTarget)
         if ($assets.Count -ne 1 -or $assets[0].Type -cne 'Microsoft.VisualStudio.MefComponent' -or

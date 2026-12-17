@@ -7,6 +7,9 @@
   <DataGrid.Resources>
     <local:CheckoutSummaryConverter x:Key="GridSummaryConverter" />
     <local:TemplateCaptureConverter x:Key="GridCaptureConverter" />
+    <DataTemplate x:Key="QuantityDisplay" DataType="{x:Type local:EditableGridRow}">
+      <TextBlock Text="{tx:Bind Quantity}" />
+    </DataTemplate>
     <DataTemplate x:Key="RecycledCellEditor" x:DataType="local:EditableGridRow">
       <TextBox Text="{tx:Bind Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnNotifyDataErrors=True}" />
     </DataTemplate>
@@ -21,24 +24,16 @@
     </DataTemplate>
   </DataGrid.RowDetailsTemplate>
   <DataGrid.Columns>
-    <DataGridTemplateColumn Header="Quantity" SortMemberPath="Quantity" Width="*">
-      <DataGridTemplateColumn.CellTemplate>
-        <DataTemplate x:DataType="local:EditableGridRow">
-          <TextBlock Text="{tx:Bind Quantity}" />
-        </DataTemplate>
-      </DataGridTemplateColumn.CellTemplate>
+    <DataGridTemplateColumn Header="Quantity" SortMemberPath="Quantity" Width="*"
+                            CellTemplate="{StaticResource QuantityDisplay}">
       <DataGridTemplateColumn.CellEditingTemplate>
         <DataTemplate x:DataType="local:EditableGridRow">
           <TextBox Text="{tx:Bind Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnExceptions=True}" />
         </DataTemplate>
       </DataGridTemplateColumn.CellEditingTemplate>
     </DataGridTemplateColumn>
-    <DataGridTemplateColumn Header="Delayed quantity" SortMemberPath="Quantity" Width="*">
-      <DataGridTemplateColumn.CellTemplate>
-        <DataTemplate x:DataType="local:EditableGridRow">
-          <TextBlock Text="{tx:Bind Quantity}" />
-        </DataTemplate>
-      </DataGridTemplateColumn.CellTemplate>
+    <DataGridTemplateColumn Header="Delayed quantity" SortMemberPath="Quantity" Width="*"
+                            CellTemplate="{StaticResource QuantityDisplay}">
       <DataGridTemplateColumn.CellEditingTemplate>
         <DataTemplate x:DataType="local:EditableGridRow">
           <TextBox Text="{tx:Bind Quantity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=150}" />

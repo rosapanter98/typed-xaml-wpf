@@ -11,6 +11,17 @@ public partial class LoanDetails : UserControl
     public LoanDetails() => InitializeComponent();
 }
 
+public partial class LoanPage : Page
+{
+    public Loan ViewModel { get; } = new("Laser level", "James Lee");
+
+    public LoanPage()
+    {
+        DataContext = this;
+        InitializeComponent();
+    }
+}
+
 public sealed class LoanBook
 {
     public Loan[] Loans { get; } = [new("Portable scanner", "Sofia Ruiz"), new("Laser level", "James Lee")];
@@ -34,6 +45,15 @@ internal static class DetailChecks
 {
     internal static async Task Run()
     {
+        var page = new LoanPage();
+        await Dispatcher.Yield(DispatcherPriority.DataBind);
+        if (!Equals(page.Reminder.Content, "Laser level") || page.Reminder.IsEnabled)
+            throw new InvalidOperationException("The page did not read its own view model.");
+        page.ViewModel.MarkOverdue();
+        await Dispatcher.Yield(DispatcherPriority.DataBind);
+        if (!page.Reminder.IsEnabled)
+            throw new InvalidOperationException("The page missed a view model change.");
+
         var book = new LoanBook();
         var view = new LoanDetails { DataContext = book };
         var window = new Window { Content = view, Width = 480, Height = 175, ShowActivated = false, ShowInTaskbar = false };

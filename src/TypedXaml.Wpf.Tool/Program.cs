@@ -15,7 +15,7 @@ internal static partial class Program
         dotnet typed-xaml opt-out <project.csproj> [--properties|--extensions] [--scratch <directory>] [--apply]
         dotnet typed-xaml expand <view.xaml> [--project <project.csproj>] [--json] [--scratch <directory>]
         dotnet typed-xaml fix <project.csproj> [--json] [--apply] [--scratch <directory>]
-        dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--apply]
+        dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--file <view.xaml>]... [--scratch <directory>] [--apply]
         dotnet typed-xaml eject <project.csproj> [--scratch <directory>] [--apply]
         """;
 
@@ -27,7 +27,7 @@ internal static partial class Program
             return 0;
         }
 
-        if (!TryReadOptions(args, out var apply, out var mode, out var scratchOption, out var renamePreview, out var json, out var projectOption))
+        if (!TryReadOptions(args, out var apply, out var mode, out var scratchOption, out var renamePreview, out var json, out var projectOption, out var migrationFiles))
         {
             Console.Error.WriteLine(Usage);
             return 2;
@@ -117,6 +117,8 @@ internal static partial class Program
                 return 0;
             }
 
+            if (migrationFiles.Count != 0)
+                analysis = SelectMigrationFiles(input, analysis, migrationFiles);
             PrintReport(analysis.Reports);
             if (mode == ScanMode.Resources)
                 PrintResourceInventory(analysis);
@@ -144,8 +146,9 @@ internal static partial class Program
     }
 
     private static bool TryReadOptions(string[] args, out bool apply, out ScanMode mode, out string? scratch,
-        out RenamePreviewRequest? renamePreview, out bool json, out string? projectOption)
+        out RenamePreviewRequest? renamePreview, out bool json, out string? projectOption, out List<string> migrationFiles)
     {
+        migrationFiles = [];
         projectOption = null;
         apply = false;
         mode = ScanMode.Bindings;
@@ -160,6 +163,10 @@ internal static partial class Program
             if (args[index] == "--scratch" && scratch is null && index + 1 < args.Length &&
                 !args[index + 1].StartsWith("-", StringComparison.Ordinal))
                 scratch = args[++index];
+            else if (args[index] == "--file" && args[0] == "migrate" && index + 1 < args.Length &&
+                !args[index + 1].StartsWith("-", StringComparison.Ordinal) &&
+                Path.GetExtension(args[index + 1]).Equals(".xaml", StringComparison.OrdinalIgnoreCase))
+                migrationFiles.Add(args[++index]);
             else if (args[index] == "--project" && args[0] == "expand" && projectOption is null &&
                 index + 1 < args.Length && !args[index + 1].StartsWith("-", StringComparison.Ordinal))
                 projectOption = args[++index];

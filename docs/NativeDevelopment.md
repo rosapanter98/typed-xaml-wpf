@@ -791,10 +791,12 @@ still pending. For a pixel check, use a connected Windows desktop and
 verify that the stock WPF control renders first. A successful window capture can
 still return an entirely black image.
 
-For 2.0, select `qualify-visual-studio` to check the package and VSIX in the
-live Visual Studio 2026 editor and Designer. The workflow selects this check
-automatically only for stable 1.x publications. The [release commands](#release-a-version)
-below request it explicitly. Visual Studio 2022 testing is optional.
+To exercise the live Visual Studio editor and Designer, dispatch **Windows CI**
+on the candidate ref with `live-editor=2026`. This also runs the navigation
+and ordinary binding Quick Action checks against the archives built by that
+workflow. The default is `skip`. The NuGet workflow runs the headless editor
+checks and VSIX build independently. A successful publication says nothing
+about a live IDE run.
 
 ## Verify JetBrains XAML inspections
 
@@ -938,12 +940,19 @@ default setting against explicit `false` in a fixture with peer generators
 disabled. Run this comparison outside CI.
 
 Either mode uses one MSBuild host and submits separate incremental WPF builds
-with shared C# compilation disabled. It primes the project and excludes the
-first pair. Each pair alternates the order of fresh and reused processes.
-It checks worker identity and compares assembly hashes for both versions of
-the edited page. The report gives Native preparation time and elapsed build
-time separately. The latter excludes starting the MSBuild host. Use up to
-31 measured pairs to stay within a single worker lifetime.
+with shared C# compilation disabled by default. Add `-SharedCSharp` to
+request Roslyn's compiler server for both legs. This does not change the
+Typed XAML worker setting. A request can fall back to standalone compilation.
+Use the same setting for both packages in a comparison.
+
+The benchmark primes the project and excludes the first pair. Each pair
+alternates the order of fresh and reused processes. It checks worker identity
+and compares assembly hashes for both versions of the edited page. The report
+separates Native preparation, WPF markup tasks, C# compiler tasks and elapsed
+build time. The C# figure includes generators and temporary WPF compilations.
+Task totals can overlap and exclude time outside those tasks. Elapsed time
+excludes starting the MSBuild host. Use up to 31 measured pairs to stay
+within a single worker lifetime.
 
 In a local .NET SDK 10.0.405 run with 200 typed WPF views, five measured
 pairs of single-view edits in one MSBuild node produced identical assemblies
@@ -1270,10 +1279,12 @@ short-lived publishing key.
 The optional [controls package](Controls.md) is excluded by default. To include it in a future release, add the exact package ID `TypedXaml.Wpf.Controls` on its own line in the publisher policy before using `include-controls=true`. With publishing disabled this option only verifies and uploads the archive to the run. Verification checks the controls dependency and runs the gallery on a private desktop. Equipment Checkout then restores both verified archives and exercises the optional forms workspace. The default build must still contain zero Typed XAML runtime assemblies. To run the same check locally, pass the output of `Test-Controls.ps1` as `-ControlsRoot` to `Test-EquipmentCheckoutPackage.ps1`. The publish job checks the downloaded archive hash before signing in.
 
 For a hosted dry run, set `$candidateBranch` to a pushed branch or tag.
-Run the release workflow with publishing disabled and the Visual Studio 2026 check enabled.
+Run the release workflow with publishing disabled. To test an editor change,
+run the second command separately on the same commit.
 
 ```powershell
-gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f publish=false -f qualify-visual-studio=true
+gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f publish=false
+gh workflow run windows-ci.yml --repo rosapanter98/typed-xaml-wpf --ref $candidateBranch -f live-editor=2026
 ```
 
 The workflow builds and tests the selected commit and its pinned compiler
@@ -1313,16 +1324,16 @@ publish option enabled. Set `$releaseTag` to the tag for the version in
 `Directory.Build.props`.
 
 ```powershell
-gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $releaseTag -f publish=true -f qualify-visual-studio=true
+gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $releaseTag -f publish=true
 ```
 
-If a hosted Visual Studio check needs a harness fix after tagging, keep the
-tag in place. From `main`, supply the full tagged commit in `retry-tag-commit`
-and select `qualify-visual-studio` again.
+If a release harness needs a fix after tagging, keep the tag in place.
+From `main`, supply the full tagged commit in `retry-tag-commit`.
 The workflow permits only the release workflow, tag check, live host entry
 point and diagnostics observer to differ. It builds and reproduces the
-original tagged source, then checks the resulting package and VSIX with
-the updated harness. All release checks still apply.
+original tagged source and checks the resulting package and VSIX. All
+release checks still apply. A separate Windows CI run tests its selected
+ref and cannot publish packages.
 
 Before publishing, the workflow checks that the public tag still points to
 the verified commit. It publishes the library, CLI tool, and library symbols

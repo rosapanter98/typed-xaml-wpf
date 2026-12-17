@@ -1176,6 +1176,7 @@ internal static class WpfCompiledBinding
             spine.Push(receiver);
             receiver = receiver is MemberAccessExpressionSyntax member ? member.Expression : ((ElementAccessExpressionSyntax)receiver).Expression;
         }
+        var readsViewModel = false;
         foreach (var step in spine)
         {
             if (step is ElementAccessExpressionSyntax element)
@@ -1215,7 +1216,20 @@ internal static class WpfCompiledBinding
                 }
                 if (ReferenceEquals(member, leaf)) sourceRegistration = registration;
             }
-            if (ambientDependencyPath && (registration is null || !IsAmbientDependencyObject(receiverType, validation.Compilation) ||
+            // A view can expose a fixed, notifying model through a CLR getter. Keep
+            // the ordinary WPF name path so runtime lookup and subscriptions agree.
+            if (ambientDependencyPath && steps.Count == 0 && registration is null &&
+                names.Length == 2 && mode is "OneWay" or "OneTime")
+                readsViewModel = IsFixedViewModel(receiverType, property, context.Document.ClassFullName, validation.Compilation);
+            if (readsViewModel)
+            {
+                if (!HasUnambiguousPropertyIdentity(receiverType, property))
+                {
+                    error = "The WPF path to " + property.Name + " is ambiguous on " + receiverType.Name + ".";
+                    return false;
+                }
+            }
+            else if (ambientDependencyPath && (registration is null || !IsAmbientDependencyObject(receiverType, validation.Compilation) ||
                 !WpfExplicitBindingSource.HasProvenDependencyValueType(receiverType, property, validation.Compilation)))
             {
                 error = "'" + property.Name + "' must be a proven registered dependency property on the ambient source; use Binding for runtime lookup.";
@@ -1224,6 +1238,36 @@ internal static class WpfCompiledBinding
             // Receiver type, rather than declaring owner, retains x:DataType guards,
             // inherited/hidden member identity and explicit interface dispatch.
             steps.Add(new PathStep(receiverType, property.Type, property, null));
+        }
+        return true;
+    }
+
+    private static bool IsFixedViewModel(INamedTypeSymbol view, IPropertySymbol property,
+        string? className, Compilation compilation)
+    {
+        var equal = SymbolEqualityComparer.Default;
+        if (className is null || !equal.Equals(view, compilation.GetTypeByMetadataName(className)) ||
+            !equal.Equals(view, property.ContainingType) || property.IsVirtual || property.IsOverride || property.IsAbstract ||
+            property.SetMethod is not null || property.Type is not INamedTypeSymbol { TypeKind: TypeKind.Class } model ||
+            !IsReadSource(model, requiresNotifications: true, explicitSource: false) ||
+            property.DeclaringSyntaxReferences.Length != 1 ||
+            property.DeclaringSyntaxReferences[0].GetSyntax() is not PropertyDeclarationSyntax
+                { AccessorList.Accessors: { Count: 1 } accessors } ||
+            accessors[0] is not { Body: null, ExpressionBody: null }) return false;
+
+        // WPF resolves a DP before a CLR property, even when its field has a different name.
+        // Limit this exception to a view with a stock WPF base and inspect its own registrations.
+        if (!WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement", compilation, out var element) ||
+            element is null || !TypeMemberFinder.IsSameOrDerivedFrom(view, element) ||
+            !equal.Equals(view.BaseType?.ContainingAssembly, element.ContainingAssembly) ||
+            !WpfKnownTypeResolver.TryResolve("System.Windows", "DependencyProperty", compilation, out var dp) ||
+            dp?.ContainingAssembly.GetTypeByMetadataName("System.Windows.DependencyPropertyKey") is not { } key) return false;
+        foreach (var member in view.GetMembers())
+        {
+            if (member is not IFieldSymbol { IsStatic: true } field ||
+                !equal.Equals(field.Type, dp) && !equal.Equals(field.Type, key)) continue;
+            if (!WpfDependencyPropertyRegistrationResolver.TryResolve(field, compilation, out var registration, out _) ||
+                registration.Name == property.Name) return false;
         }
         return true;
     }

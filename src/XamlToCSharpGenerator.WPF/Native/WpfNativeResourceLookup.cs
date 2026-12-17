@@ -63,23 +63,35 @@ internal sealed partial class WpfNativeResourceLookup
         replacement = null;
         string? verifiedToken = null;
         var raw = assignment.Value.Trim();
-        if (!IsResourceHead(raw, valueContext))
+        var mentionsResource = raw.IndexOf(":Resource", StringComparison.Ordinal) >= 0;
+        var typed = mentionsResource && IsResourceHead(raw, valueContext);
+        if (!typed)
         {
-            if (!ContainsNestedResource(raw, valueContext)) return false;
-            Report("Use Typed XAML Resource directly on an attribute. Use StaticResource inside another markup extension.");
-            return true;
+            if (mentionsResource && ContainsNestedResource(raw, valueContext))
+            {
+                Report("Use Typed XAML Resource directly on an attribute. Use StaticResource inside another markup extension.");
+                return true;
+            }
+            if (!WpfMarkupExtensionSemantics.IsMarkupAttribute(assignment.Value) ||
+                raw.IndexOf("StaticResource", StringComparison.Ordinal) < 0 ||
+                valueContext.NativePathQuery is not null || assignment.Condition is not null || node.Condition is not null)
+                return false;
         }
         if (!parser.TryParseMarkupExtension(raw, out var markup) || markup.Arguments.Length != 1 ||
-            markup.Arguments[0] is { IsNamed: true, Name: not "Key" })
+            markup.Arguments[0].IsNamed && markup.Arguments[0].Name != (typed ? "Key" : "ResourceKey"))
         {
+            if (!typed) return false;
             Report("Resource requires one literal string key, positionally or as Key=.");
             return true;
         }
+        if (!typed && WpfMarkupExtensionSemantics.Classify(markup.Name, valueContext) != XamlMarkupExtensionKind.StaticResource)
+            return false;
         var argument = markup.Arguments[0];
         var token = (argument.RawValue ?? argument.Value).Trim();
         var key = XamlQuotedValueSemantics.TrimAndUnquote(token);
         if (key.Length == 0 || key[0] == '{')
         {
+            if (!typed) return false;
             Report("Resource requires a literal string key. Use StaticResource for a key supplied by another extension.");
             return true;
         }
@@ -106,7 +118,16 @@ internal sealed partial class WpfNativeResourceLookup
             }
         }
         var kind = isSetterValue ? TargetKind.Property : GetTargetKind(node, nodeType, assignment, valueContext);
+        if (TemplateQuery is { CompleteResources: true } query && nodeType is not null &&
+            node.Condition is null && node.FactoryMethod is null && assignment.Condition is null &&
+            query.TrySelect(assignment, token, out var span) &&
+            (isSetterValue ? setterValueType : ResolveTargetType(node, nodeType, assignment, valueContext))
+                is { TypeKind: not TypeKind.Error } target)
+            CompleteKeys(query, span, key, node, nodeType, assignment, valueContext, target, kind, owningStyle, templateSetter);
         var result = FindResource(node, key, requestingDocument, assignment, kind, owningStyle);
+        // Stock StaticResource is also used for host-provided keys. Only diagnose
+        // an incompatible concrete value. Never rewrite it or warn about gaps.
+        if (!typed && result.State != LookupState.Found) return false;
         if (result.State == LookupState.Missing)
         {
             if (!ApplicationResourcesCanChange(result))
@@ -124,8 +145,12 @@ internal sealed partial class WpfNativeResourceLookup
         else
         {
             var targetType = isSetterValue ? setterValueType : ResolveTargetType(node, nodeType, assignment, valueContext);
-            if (targetType is null || !TryGetResourceType(result.Entry!, result.AssemblyName, out var sourceType))
+            if (targetType is null || targetType.TypeKind == TypeKind.Error ||
+                !TryGetResourceType(result.Entry!, result.AssemblyName, out var sourceType))
+            {
+                if (!typed) return false;
                 Warn("The value type of Resource '" + key + "' or its target property could not be verified. WPF assigns it at load time.");
+            }
             else
             {
                 string? mismatch = null;
@@ -136,20 +161,26 @@ internal sealed partial class WpfNativeResourceLookup
                         "', which cannot be assigned to '" + targetType.ToDisplayString() + "'.";
                 else if (kind != TargetKind.Property || templateSetter is not null)
                     mismatch = FindTargetMismatch(node, nodeType, valueContext, kind, result, sourceType as INamedTypeSymbol,
-                        key, templateSetter);
+                        key, templateSetter, out _);
 
                 if (mismatch is not null)
                 {
                     if (!ApplicationResourcesCanChange(result))
                     {
+                        if (!typed)
+                        {
+                            AddDiagnostic("TX0239", mismatch, true);
+                            return false;
+                        }
                         Report(mismatch);
                         return true;
                     }
-                    Warn(mismatch + " Application initialization can replace the resource. WPF resolves it at load time.");
+                    if (typed) Warn(mismatch + " Application initialization can replace the resource. WPF resolves it at load time.");
                 }
             }
         }
 
+        if (!typed) return false;
         replacement = "{" + StaticResourceName(root, valueContext) + " ResourceKey=" + token + "}";
         return true;
 
@@ -161,6 +192,25 @@ internal sealed partial class WpfNativeResourceLookup
             valueContext.Diagnostics.Add(diagnostic);
             if (verifiedToken is not null) RecordLiteralKey?.Invoke(diagnostic, assignment, verifiedToken);
         }
+    }
+
+    private void CompleteKeys(WpfNativeTemplateQuery query, Microsoft.CodeAnalysis.Text.TextSpan span, string key,
+        XamlObjectNode node, INamedTypeSymbol nodeType, XamlPropertyAssignment assignment, BindingContext scope,
+        ITypeSymbol target, TargetKind kind, XamlObjectNode? owningStyle, TemplateSetterTarget? templateSetter)
+    {
+        // Only ValidateTemplateConsumer can prove which model reaches a DataTemplate.
+        if (target is INamedTypeSymbol named && IsWpfType(named, "DataTemplate")) return;
+        query.RecordResources(context.Document, documents, referencedResources, span, key, candidate =>
+        {
+            var found = FindResource(node, candidate, context.Document, assignment, kind, owningStyle);
+            if (found.State != LookupState.Found || ApplicationResourcesCanChange(found) ||
+                !TryGetResourceType(found.Entry!, found.AssemblyName, out var source) ||
+                source is null || !IsAssignable(source, target)) return false;
+            if (kind == TargetKind.Property && templateSetter is null) return true;
+            FindTargetMismatch(node, nodeType, scope, kind, found, source as INamedTypeSymbol,
+                candidate, templateSetter, out var compatible);
+            return compatible;
+        });
     }
 
     private bool ContainsNestedResource(string raw, BindingContext valueContext)
@@ -336,8 +386,10 @@ internal sealed partial class WpfNativeResourceLookup
     }
 
     private string? FindTargetMismatch(XamlObjectNode node, INamedTypeSymbol? nodeType, BindingContext valueContext,
-        TargetKind kind, Lookup result, INamedTypeSymbol? sourceType, string key, TemplateSetterTarget? templateSetter)
+        TargetKind kind, Lookup result, INamedTypeSymbol? sourceType, string key, TemplateSetterTarget? templateSetter,
+        out bool compatible)
     {
+        compatible = false;
         if (nodeType is null || sourceType is null) return null;
         var (sourceNamespace, sourceName) = kind == TargetKind.ControlTemplate || templateSetter is not null
             ? ("System.Windows.Controls", "ControlTemplate")
@@ -371,9 +423,13 @@ internal sealed partial class WpfNativeResourceLookup
             : ResolveReferencedTargetType(entry);
         // A missing or runtime TargetType is not evidence of a mismatch. WPF also treats
         // its default IFrameworkInputElement target specially, so only enforce proven element types.
-        if (receiver is null || required is null || !IsFrameworkElementType(receiver) || !IsFrameworkElementType(required) ||
-            TypeMemberFinder.IsSameOrDerivedFrom(receiver, required))
+        if (receiver is null || required is null || !IsFrameworkElementType(receiver) || !IsFrameworkElementType(required))
             return null;
+        if (TypeMemberFinder.IsSameOrDerivedFrom(receiver, required))
+        {
+            compatible = true;
+            return null;
+        }
         // A Style targeting a base control can still apply the template to one of its derived controls.
         // WPF also allows a later Setter for the same dependency property to replace this value.
         if (templateSetter is { } template &&

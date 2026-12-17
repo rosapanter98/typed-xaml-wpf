@@ -25,7 +25,7 @@ public sealed partial class PropertyGrid : Control
 {
     [DependencyProperty] public partial object? SelectedObject { get; set; }
     [DependencyProperty] public partial bool ShowCategories { get; set; }
-    [DependencyProperty(Default = "")] public partial string Filter { get; set; }
+    [DependencyProperty("")] public partial string Filter { get; set; }
 
     partial void OnSelectedObjectChanged(object? value) => Build();
     partial void OnShowCategoriesChanged(bool value) => Build();

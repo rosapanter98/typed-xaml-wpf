@@ -67,6 +67,9 @@ internal static class WpfDataGridRowType
     internal static bool IsGrid(INamedTypeSymbol? type, BindingContext context) =>
         IsSameOrDerived(type, FrameworkType("DataGrid", context));
 
+    internal static bool IsStockTemplateColumn(INamedTypeSymbol type, BindingContext context) =>
+        SymbolEqualityComparer.Default.Equals(type, FrameworkType("DataGridTemplateColumn", context));
+
     internal static bool IsStockGrid(INamedTypeSymbol? type, BindingContext context) =>
         type is not null && SymbolEqualityComparer.Default.Equals(type, FrameworkType("DataGrid", context));
 

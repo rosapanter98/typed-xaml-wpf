@@ -65,6 +65,18 @@ internal static class SearchChecks
             await query.Cleared.Task.WaitAsync(TimeSpan.FromSeconds(3));
             Require(query.Writes is ["laser", ""], "A pending query cannot win over clear");
 
+            var original = search.Template;
+            search.Template = null;
+            search.ApplyTemplate();
+            search.Template = original;
+            search.ApplyTemplate();
+            search.SetCurrentValue(TextBox.TextProperty, "camera");
+            clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(search.Text == "camera", "Retired clear button is detached");
+            Part<Button>(search, "PART_ClearButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(search.Text == "" && BindingOperations.IsDataBound(search, TextBox.TextProperty),
+                "Replacement clear button works and preserves the binding");
+
             theme.Mode = PaletteMode.HighContrast;
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Require(search.Foreground == theme["Tx.Text"] && password.Foreground == theme["Tx.Text"],

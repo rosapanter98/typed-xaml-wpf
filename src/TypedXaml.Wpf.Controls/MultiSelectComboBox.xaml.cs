@@ -19,10 +19,11 @@ public partial class MultiSelectComboBox : Control
     [DependencyProperty]
     public partial IEnumerable? ItemsSource { get; set; }
 
-    [DependencyProperty(Default = "")]
+    [DependencyProperty("")]
     public partial string DisplayMemberPath { get; set; }
 
-    [DependencyProperty] public partial bool IsDropDownOpen { get; set; }
+    [DependencyProperty, VisualState("Open", "Closed", Duration = 100)]
+    public partial bool IsDropDownOpen { get; set; }
 
     [Part, PartEvent(nameof(ToggleButton.PreviewKeyDown), nameof(ArrowKey))]
     private partial ToggleButton? Arrow { get; }

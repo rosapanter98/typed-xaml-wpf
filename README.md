@@ -24,7 +24,7 @@ The [quickstart](docs/Quickstart.md) includes a complete window and view model.
 
 [Annotated window](docs/CheckoutView.md) · [Syntax by task](docs/README.md) · [Visual Studio and CLI](docs/Migration.md#install-the-cli-and-visual-studio-extension)
 
-## Optional WPF controls in 2.5
+## Optional WPF controls
 
 Install [TypedXaml.Wpf.Controls](docs/Controls.md) to get editors, dialogs and navigation with replaceable WPF templates. The controls add one assembly and include the core build tools.
 

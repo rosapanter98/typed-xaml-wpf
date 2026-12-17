@@ -53,9 +53,9 @@ internal static partial class Program
         var caret = new TextSpan(key.Start, 0);
         Require(XamlBindingMemberCompletionProvider.InTypedAttribute("ListBox ItemTemplate=\"{tx:Resource ", true) &&
             XamlBindingMemberCompletionProvider.InTypedAttribute("ContentControl ContentTemplate=\"{StaticResource ResourceKey=", true) &&
-            !XamlBindingMemberCompletionProvider.InTypedAttribute("Button Background=\"{StaticResource ", true) &&
+            XamlBindingMemberCompletionProvider.InTypedAttribute("Button Background=\"{StaticResource ", true) &&
             !XamlBindingMemberCompletionProvider.InTypedAttribute("ListBox ItemTemplate=\"{DynamicResource ", true),
-            "Template completion must leave unrelated resource lookups to WPF.");
+            "Static resource completion must leave dynamic lookups to WPF.");
 
         var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(contexts[0], path, page, token)
             ?? throw new InvalidOperationException("No selected native page.");
@@ -95,6 +95,30 @@ internal static partial class Program
         var details = await XamlBindingMemberCompletionProvider.FindMembersAsync(contexts, owners, path, content, offset + 1, token);
         Require(details is not null && details.Span == new TextSpan(offset, 1) && details.Members.SequenceEqual(new[] { "Detail" }),
             "ContentTemplate completion ignored the Content binding or its StaticResource prefix.");
+
+        async Task CheckKeys(string consumer, string[] expected, string local = "")
+        {
+            var view = page.Substring(0, page.IndexOf("<ListBox", StringComparison.Ordinal)) + consumer + "</UserControl>";
+            view = view.Replace("</ResourceDictionary>", local + "</ResourceDictionary>");
+            var at = view.IndexOf('|');
+            var result = await XamlBindingMemberCompletionProvider.FindMembersAsync(contexts, owners, path,
+                view.Remove(at, 1), at, token);
+            Require(expected.Length == 0 ? result is null : result != null && result.Members.SequenceEqual(expected),
+                "Unexpected resource completion for " + consumer + ": " + string.Join(", ", result?.Members.ToArray() ?? Array.Empty<string>()));
+        }
+
+        await CheckKeys("<Button Background='{StaticResource |}'/>", new[] { "Red" });
+        await CheckKeys("<Button Background='{tx:Resource Key=r|}'/>", new[] { "Red" },
+            "<SolidColorBrush x:Key='Blue'/><SolidColorBrush x:Key='Red With Space'/>");
+        await CheckKeys("<Button Background='{StaticResource |}'/>", Array.Empty<string>(),
+            "<DataTemplate x:Key='Red'/>");
+        await CheckKeys("<Button Background='{DynamicResource |}'/>", Array.Empty<string>());
+        await CheckKeys("<Button Style='{StaticResource |}'/>", new[] { "Action" },
+            "<Style x:Key='Action' TargetType='Button'/><Style x:Key='Editor' TargetType='TextBox'/>");
+        await CheckKeys("<GroupBox Header='{tx:Bind Owner}' HeaderTemplate='{StaticResource |}'/>", new[] { "Detail" });
+        foreach (var member in new[] { "CellTemplate", "CellEditingTemplate" })
+            await CheckKeys("<DataGrid ItemsSource='{tx:Bind Rows}'><DataGrid.Columns><DataGridTemplateColumn " +
+                member + "='{StaticResource |}'/></DataGrid.Columns></DataGrid>", new[] { "Row" });
 
         var alternate = dictionary.Replace("Key=\"Row\"", "Key=\"Other\"");
         var changed = solution.WithAdditionalDocumentText(dictionaryId, SourceText.From(alternate)).GetProject(project.Id)!;

@@ -35,16 +35,15 @@ public partial class NumberBox : Control
     public decimal? Max { get => Maximum; set => Maximum = value; }
 
     [Part]
-    [PartEvent(nameof(TextBox.TextChanged), nameof(OnEdit))]
     [PartEvent(nameof(TextBox.GotKeyboardFocus), nameof(OnInputFocus))]
     [PartEvent(nameof(TextBox.LostKeyboardFocus), nameof(OnInputBlur))]
     [PartEvent(nameof(TextBox.PreviewKeyDown), nameof(OnInputKey))]
     private partial TextBox? Input { get; }
 
-    [Part, PartEvent(nameof(RepeatButton.Click), nameof(OnIncrease))]
+    [Part]
     private partial RepeatButton? Increase { get; }
 
-    [Part, PartEvent(nameof(RepeatButton.Click), nameof(OnDecrease))]
+    [Part]
     private partial RepeatButton? Decrease { get; }
 
     private const decimal DefaultIncrement = 1m;
@@ -116,6 +115,7 @@ public partial class NumberBox : Control
         finally { updating = false; }
     }
 
+    [OnTextChanged(nameof(Input))]
     private void OnEdit(object sender, TextChangedEventArgs args)
     {
         if (updating) return;
@@ -125,8 +125,10 @@ public partial class NumberBox : Control
     }
     private void OnInputFocus(object sender, KeyboardFocusChangedEventArgs args) { if (pending == null) ShowValue(); }
     private void OnInputBlur(object sender, KeyboardFocusChangedEventArgs args) => Commit();
-    private void OnIncrease(object sender, RoutedEventArgs args) => Commit(Increment);
-    private void OnDecrease(object sender, RoutedEventArgs args) => Commit(-Increment);
+    [OnClick(nameof(Increase))]
+    private void OnIncrease() => Commit(Increment);
+    [OnClick(nameof(Decrease))]
+    private void OnDecrease() => Commit(-Increment);
 
     private void OnInputKey(object sender, KeyEventArgs args)
     {

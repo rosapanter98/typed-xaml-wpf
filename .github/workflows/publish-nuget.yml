@@ -19,10 +19,6 @@ on:
         description: Original successful release run ID for symbols-only recovery from main
         type: string
         default: ''
-      qualify-visual-studio:
-        description: Verify the package and VSIX in Visual Studio 2026 (required automatically for stable v1 releases)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -46,8 +42,6 @@ jobs:
       artifact-id: ${{ steps.artifact.outputs.artifact-id }}
       package-version: ${{ steps.verify.outputs.package-version }}
       build-sdk: ${{ steps.verify.outputs.build-sdk }}
-      qualify-visual-studio: ${{ steps.verify.outputs.qualify-visual-studio }}
-      live-editor-artifact-id: ${{ steps.live-editor-artifact.outputs.artifact-id }}
       vsix-sha256: ${{ steps.quick-action.outputs.vsix-sha256 }}
       tool-archive: ${{ steps.migration.outputs.tool-archive }}
       tool-sha256: ${{ steps.migration.outputs.tool-sha256 }}
@@ -118,7 +112,6 @@ jobs:
         shell: pwsh
         env:
           PUBLISH_REQUESTED: ${{ inputs.publish }}
-          QUALIFY_VISUAL_STUDIO_REQUESTED: ${{ inputs.qualify-visual-studio }}
         run: |
           $ErrorActionPreference = 'Stop'
           $project = 'src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj'
@@ -181,9 +174,6 @@ jobs:
 
           $buildSdk = (Get-Content -LiteralPath (Join-Path $output 'sdk.log') -Raw).Trim()
           if ($buildSdk -notmatch '^\d+\.\d+\.\d+$') { throw 'Could not determine the producer SDK.' }
-          $qualifyVisualStudio = $env:QUALIFY_VISUAL_STUDIO_REQUESTED -eq 'true' -or
-              ($env:PUBLISH_REQUESTED -eq 'true' -and $version -match '^1\.[0-9]+\.[0-9]+$')
-          "qualify-visual-studio=$($qualifyVisualStudio.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "package-version=$version" >> $env:GITHUB_OUTPUT
           "build-sdk=$buildSdk" >> $env:GITHUB_OUTPUT
           "archive-path=$archive" >> $env:GITHUB_OUTPUT
@@ -546,24 +536,6 @@ jobs:
             ${{ steps.verify.outputs.symbols-path }}
           if-no-files-found: error
 
-      - name: Stage the exact release artifacts for the live editor
-        if: steps.verify.outputs.qualify-visual-studio == 'true'
-        shell: pwsh
-        run: |
-          $bundle = Join-Path $env:RUNNER_TEMP 'typed-xaml-live-inputs'
-          $packageRun = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $vsixRun = Join-Path $env:RUNNER_TEMP "typed-xaml-visual-studio-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Export-TypedXamlLiveArtifacts.ps1 -PackageVerificationRoot $packageRun -VsixVerificationRoot $vsixRun -OutputRoot $bundle
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        id: live-editor-artifact
-        if: steps.verify.outputs.qualify-visual-studio == 'true'
-        with:
-          name: typed-xaml-live-release-inputs-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/typed-xaml-live-inputs
-          if-no-files-found: error
-
-
   reproduce:
     needs: verify
     runs-on: windows-latest
@@ -658,20 +630,8 @@ jobs:
       archive: ${{ needs.verify.outputs.archive }}
       sha256: ${{ needs.verify.outputs.sha256 }}
 
-  live-editor:
-    if: needs.verify.outputs.qualify-visual-studio == 'true'
-    needs: verify
-    uses: ./.github/workflows/verify-live-visual-studio.yml
-    with:
-      artifact-id: ${{ needs.verify.outputs.live-editor-artifact-id }}
-      package-sha256: ${{ needs.verify.outputs.sha256 }}
-      vsix-sha256: ${{ needs.verify.outputs.vsix-sha256 }}
-      visual-studio: '2026'
-      verify-release-actions: true
-
-
   publish:
-    needs: [verify, reproduce, native-package-arm64, live-editor]
+    needs: [verify, reproduce, native-package-arm64]
     if: >-
       !cancelled() &&
       inputs.publish &&
@@ -679,9 +639,7 @@ jobs:
       github.repository == 'rosapanter98/typed-xaml-wpf' &&
       needs.verify.result == 'success' &&
       needs.reproduce.result == 'success' &&
-      needs.native-package-arm64.result == 'success' &&
-      ((needs.verify.outputs.qualify-visual-studio == 'true' && needs.live-editor.result == 'success') ||
-       (needs.verify.outputs.qualify-visual-studio == 'false' && needs.live-editor.result == 'skipped'))
+      needs.native-package-arm64.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -841,11 +799,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ID: ${{ inputs.recover-symbols-run }}
           PUBLISH_REQUESTED: ${{ inputs.publish }}
-          QUALIFY_VISUAL_STUDIO_REQUESTED: ${{ inputs.qualify-visual-studio }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or
-              $env:PUBLISH_REQUESTED -ne 'false' -or $env:QUALIFY_VISUAL_STUDIO_REQUESTED -ne 'false' -or
+              $env:PUBLISH_REQUESTED -ne 'false' -or
               $env:SOURCE_RUN_ID -cnotmatch '^[1-9][0-9]{0,18}$') {
               throw 'Recover symbols from main using only the original successful release run ID.'
           }

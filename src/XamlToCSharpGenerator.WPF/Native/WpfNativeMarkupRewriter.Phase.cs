@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -42,6 +43,25 @@ internal sealed partial class WpfNativeMarkupRewriter
             Report(context, assignment.Line, assignment.Column,
                 "tx:Image.Phase requires Source=\"{Binding Thumbnail}\" with one direct property and no options.");
             return;
+        }
+
+        // Phase still uses a WPF Binding at runtime. Only offer editor help for a known typed scope.
+        if (context.NativePathQuery is { } query && context.DataType is { } model)
+        {
+            IPropertySymbol? Readable(string name) =>
+                TypeMemberFinder.FindProperty(model, name) is { CanBeReferencedByName: true } property &&
+                WpfCompiledBinding.IsSupportedPathProperty(property, allowSetterOnly: false) ? property : null;
+
+            if (query.ProbeMember == path && query.Members is { } members)
+            {
+                foreach (var type in TypeMemberFinder.EnumerateInstanceMemberLookupTypes(model))
+                foreach (var candidate in type.GetMembers().OfType<IPropertySymbol>())
+                    if (candidate.Name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) &&
+                        SyntaxFacts.IsValidIdentifier(candidate.Name) && Readable(candidate.Name) is not null)
+                        members.Add(candidate.Name);
+            }
+            else if (query.RecordImageProperty is { } record && Readable(path) is { } property)
+                record(source, property);
         }
 
         if (IsDesignerPreview)

@@ -1,0 +1,29 @@
+<UserControl x:Class="ControlsSmoke.SettingsGallery"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+             Background="{DynamicResource Tx.Background}" Foreground="{DynamicResource Tx.Text}"
+             FontFamily="Segoe UI" FontSize="15" Width="650">
+    <StackPanel Spacing="12" Margin="28">
+        <TextBlock FontWeight="SemiBold" FontSize="24" Text="Checkout settings" Margin="0,0,0,8"/>
+        <ui:SettingsCard x:Name="Reminders" Header="Email reminders"
+                         Description="Notify borrowers before a loan is due.">
+            <ui:ToggleSwitch x:Name="Email" IsChecked="True" AutomationProperties.Name="Email reminders"/>
+        </ui:SettingsCard>
+        <ui:SettingsCard Header="Loan period" Description="Default duration for new loans.">
+            <ui:DropDownButton x:Name="Duration" Text="14 days">
+                <ui:DropDownButton.Menu>
+                    <ContextMenu>
+                        <MenuItem Header="7 days" Click="SelectDuration"/>
+                        <MenuItem Header="14 days" Click="SelectDuration"/>
+                        <MenuItem Header="30 days" Click="SelectDuration"/>
+                    </ContextMenu>
+                </ui:DropDownButton.Menu>
+            </ui:DropDownButton>
+        </ui:SettingsCard>
+        <ui:SettingsExpander x:Name="Returns" Header="Returns" Description="Checks required at the end of a loan.">
+            <StackPanel Spacing="12">
+                <ui:ToggleSwitch x:Name="Inspection" Content="Require an inspection" IsChecked="True"/>
+                <ui:ToggleSwitch Content="Print a return receipt"/>
+            </StackPanel>
+        </ui:SettingsExpander>
+    </StackPanel>
+</UserControl>

@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.8.0]
+
+This release includes the forms and controls developed for 2.6 and 2.7. Use matching versions of the core and optional controls packages.
+
+- [Build reusable controls](docs/Components.md) with shorter property declarations, checked template parts, event handlers and visual transitions. Visual Studio can suggest compatible parts and preview a missing part fix.
+- [Edit drafts](docs/Forms.md) with validation, save and discard actions, lookup columns and custom cell editors.
+- Add [search, navigation, settings and command menus](docs/Controls.md) with opt-in styles. Collapsing a focused pane or settings group restores keyboard focus to its toggle or header. Button menus respect a styled data context.
+- [Share typed templates](docs/SimpleXaml.md#share-a-typed-template-across-views) across views and grid cells. Read a view's own model with explicit binding modes.
+- [Migrate selected XAML files](docs/Migration.md) with `--file`. Preview the changes before applying them.
+
 ## [2.5.0]
 
 This release includes the collection features originally planned for 2.4.

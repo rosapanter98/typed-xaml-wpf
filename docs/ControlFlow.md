@@ -61,6 +61,31 @@ with an inline `DataTemplate`. WPF observes inserts and removals from
 Use a [virtualized list](SimpleXaml.md#virtualize-grouped-lists) for a large
 collection.
 
+## Check bindings in Visual Studio
+
+In the 2.8 Quick Actions extension, use **List Members** inside a
+binding, hover over a property, or press **F12** to open its C# declaration.
+The condition on `tx:If` or `tx:Load` offers Boolean properties.
+`Each` uses the outer model. Bindings inside `tx:For` use the inferred row.
+
+```xml
+<tx:For Each="{tx:Bind Loans}">
+    <Border tx:Load="{tx:Bind HasThumbnail}">
+        <Image Source="{Binding Thumbnail}" tx:Image.Phase="1" />
+    </Border>
+</tx:For>
+```
+
+Here `HasThumbnail` and `Thumbnail` belong to the loan. For the experimental
+[deferred image](SimpleXaml.md#defer-thumbnail-bindings), invoke **List Members**
+explicitly on the direct WPF path. The extension needs a known model type
+and a valid phase directive. It leaves ordinary image completion to WPF.
+
+The headless editor tests check these lookups and diagnostics. The Designer
+schema describes the controls but does not reproduce creation, recycling or
+dispatcher timing. Rebuild and run the view after changing these directives.
+See [editor coverage](EditorCompatibility.md#editor-verification).
+
 ## Two-way function bindings
 
 ```xml

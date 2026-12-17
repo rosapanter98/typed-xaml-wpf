@@ -210,7 +210,19 @@ public sealed class WpfNativeDesignTimeCompiler
             }
             // Resolve compact declarations to the same WPF namescope as their expanded form.
             // Binding preparation validates directives that cannot themselves declare fields.
-            if (!isRoot)
+            var controlFlow = !isRoot && WpfNativeControlFlow.IsDeclaration(node);
+            if (controlFlow)
+            {
+                // Only the generated host of If/For can declare a view field. Direct Load
+                // moves the named element itself into the private template scope.
+                if (!WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) || node.XmlTypeName is not ("If" or "For")) return;
+                node = node with
+                {
+                    XmlNamespace = WpfXmlNamespaces.Presentation,
+                    XmlTypeName = node.XmlTypeName == "For" ? "ItemsControl" : "ContentControl"
+                };
+            }
+            else if (!isRoot)
             {
                 if (WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) && node.XmlTypeName is "Bind" or "When" or "Set" or "Column") return;
                 node = WpfNativeCompactStyles.NormalizeOwner(node, ImplicitProperties);
@@ -248,7 +260,7 @@ public sealed class WpfNativeDesignTimeCompiler
                 }
             }
             // A template/style's descendants belong to that object's native namescope.
-            if (WpfRuntimeNameSemantics.CreatesNameScope(type, semanticCompilation) ||
+            if (controlFlow || WpfRuntimeNameSemantics.CreatesNameScope(type, semanticCompilation) ||
                 semanticCompilation.GetTypeByMetadataName("System.Windows.Style") is { } style &&
                 TypeMemberFinder.IsSameOrDerivedFrom(type, style)) return;
             foreach (var argument in named.ConstructorArguments) Walk(argument, current);

@@ -34,7 +34,29 @@ public sealed class NativeSharedTemplateTests
             {{control}}
             """, dataType: "local:Inventory", extraSource: Model, implicitExtensions: shorthand);
 
+    [Fact]
+    public void Grid_view_template_consumes_the_list_item()
+    {
+        const string list = "<ListView ItemsSource='{wx:Bind Rows}'><ListView.View><GridView><GridViewColumn CellTemplate='{StaticResource Row}' /></GridView></ListView.View></ListView>";
+        Prepare(list).AssertFailure("TX0234");
+        Prepare(list, "local:Equipment").AssertSuccess(1);
+    }
+
     [Theory]
+    [InlineData("CellTemplate")]
+    [InlineData("CellEditingTemplate")]
+    public void Grid_template_consumes_the_row_type(string member)
+    {
+        var grid = $"<DataGrid ItemsSource='{{wx:Bind Rows}}'><DataGrid.Columns><DataGridTemplateColumn {member}='{{StaticResource Row}}' /></DataGrid.Columns></DataGrid>";
+        var invalid = Prepare(grid);
+        invalid.AssertFailure("TX0234");
+        Assert.Contains(member + " 'Row'", Assert.Single(invalid.Result.Diagnostics, d => d.Id == "TX0234").Message);
+        Prepare(grid, "local:Equipment").AssertSuccess(1);
+        Prepare(grid.Replace("StaticResource", "DynamicResource")).AssertSuccess(1);
+    }
+
+    [Theory]
+    [InlineData("<GroupBox HeaderTemplate='{StaticResource Row}' Header='{wx:Bind Selected}' />", "HeaderTemplate")]
     [InlineData("<ListBox ItemTemplate='{StaticResource Row}' ItemsSource='{wx:Bind Rows}' />", "ItemTemplate")]
     [InlineData("<ListBox ItemsSource='{Bind Rows}' ItemTemplate='{wx:Resource Row}' />", "ItemTemplate")]
     [InlineData("<ContentControl Content='{wx:Bind Selected}' ContentTemplate='{StaticResource ResourceKey=Row}' />", "ContentTemplate")]

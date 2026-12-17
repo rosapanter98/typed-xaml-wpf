@@ -40,15 +40,32 @@ internal sealed partial class WpfNativeMarkupRewriter
         this.root = root;
         staticOwners = new WpfNativeStaticOwnerRewriter(root, globalPrefixes);
         usedPrefixes = new HashSet<string>(globalPrefixes, StringComparer.Ordinal);
-        foreach (var declaration in root.DescendantsAndSelf().Attributes().Where(attribute => attribute.IsNamespaceDeclaration))
-            usedPrefixes.Add(declaration.Name.LocalName);
-        elements = root.DescendantsAndSelf().GroupBy(element => Location(element))
-            .ToDictionary(group => group.Key, group => group.ToArray());
-        attributes = root.DescendantsAndSelf().Attributes().Where(attribute => !attribute.IsNamespaceDeclaration)
-            .GroupBy(attribute => Location(attribute)).ToDictionary(group => group.Key, group => group.ToArray());
-        keys = root.DescendantsAndSelf().Where(element => element.Attribute(XName.Get("Key", WpfXmlNamespaces.Xaml)) is not null)
-            .GroupBy(element => Location(element)).ToDictionary(group => group.Key,
-                group => group.Select(element => element.Attribute(XName.Get("Key", WpfXmlNamespaces.Xaml))!).ToArray());
+        elements = new();
+        attributes = new();
+        keys = new();
+        var keyName = XName.Get("Key", WpfXmlNamespaces.Xaml);
+        foreach (var element in root.DescendantsAndSelf())
+        {
+            var position = Location(element);
+            Index(elements, position, element);
+            foreach (var attribute in element.Attributes())
+            {
+                if (attribute.IsNamespaceDeclaration)
+                {
+                    usedPrefixes.Add(attribute.Name.LocalName);
+                    continue;
+                }
+                Index(attributes, Location(attribute), attribute);
+                if (attribute.Name == keyName) Index(keys, position, attribute);
+            }
+        }
+
+        // Rewrites require exactly one source match. Preserve ambiguous locations
+        // as an empty bucket without collecting every generated node at (1, 1).
+        static void Index<T>(Dictionary<(int Line, int Column), T[]> index, (int, int) location, T value)
+        {
+            index[location] = index.ContainsKey(location) ? Array.Empty<T>() : new[] { value };
+        }
     }
 
     internal bool TryRewriteTypedResource(XamlObjectNode node, INamedTypeSymbol? type, XamlPropertyAssignment assignment,

@@ -9,10 +9,10 @@ public sealed partial class ResponsiveWrapPanel : Panel
     [DependencyProperty(AffectsMeasure = true, Validate = nameof(ValidSpacing))]
     public partial double Spacing { get; set; }
 
-    [DependencyProperty(Default = 160d, AffectsMeasure = true, Validate = nameof(ValidWidth))]
+    [DependencyProperty(160d, AffectsMeasure = true, Validate = nameof(ValidWidth))]
     public partial double ItemMinWidth { get; set; }
 
-    [DependencyProperty(Default = true, AffectsMeasure = true)]
+    [DependencyProperty(true, AffectsMeasure = true)]
     public partial bool StretchItems { get; set; }
 
     private static bool ValidSpacing(double value) => value >= 0 && double.IsFinite(value);

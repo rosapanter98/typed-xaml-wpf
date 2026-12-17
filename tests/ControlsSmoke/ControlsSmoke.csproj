@@ -11,6 +11,7 @@
     <TypedXamlVersion Condition="'$(TypedXamlVersion)' == ''">$(WxsgReleaseVersion)</TypedXamlVersion>
   </PropertyGroup>
   <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Switch.System.Windows.Media.ShouldRenderEvenWhenNoDisplayDevicesAreAvailable" Value="true" />
     <Compile Include="../../samples/EquipmentCheckout/Verification/CheckoutProbeDesktop.cs" Link="CheckoutProbeDesktop.cs" />
     <PackageReference Include="TypedXaml.Wpf.Controls" Version="$(TypedXamlVersion)" />
     <Page Remove="InvalidField.xaml" Condition="'$(CheckInvalidField)' != 'true'" />

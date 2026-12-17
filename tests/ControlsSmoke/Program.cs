@@ -89,6 +89,11 @@ internal static class Program
         window.Mode.SelectedItem = PaletteMode.HighContrast;
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         Require(((SolidColorBrush)more.Foreground).Color == SystemColors.WindowTextColor, "High contrast text");
+        window.ShowXaml.IsChecked = true;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Require(window.SnippetPanel.Visibility == Visibility.Visible && window.SnippetText.Text.Contains("DateTimePicker", StringComparison.Ordinal),
+            "Gallery XAML snippet panel updates for active tab");
+        window.ShowXaml.IsChecked = false;
         await window.VerifySurfaces();
         window.Close();
     }

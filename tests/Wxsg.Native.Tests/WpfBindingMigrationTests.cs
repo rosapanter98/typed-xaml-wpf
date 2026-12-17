@@ -960,14 +960,15 @@ public sealed class WpfBindingMigrationTests
     {
         var fixture = PrepareDisplayMigration("""
             <StackPanel>
-              <Border Visibility="{Binding Name}" Opacity="{Binding Name}" ToolTip="{Binding Name}" />
+              <Border Visibility="{Binding Name}" Opacity="{Binding Name}" ToolTip="{Binding Name}"
+                      AutomationProperties.Name="{Binding Name}" ToolTipService.ToolTip="{Binding Name}" />
               <Button Content="{Binding Name}" CommandParameter="{Binding Name}" />
             </StackPanel>
             """);
         var findings = WpfSemanticBinder.ClassifyMigrationBindings(
             fixture.ParseOriginal(), fixture.Input.Text, fixture.Compilation, TestContext.Current.CancellationToken);
 
-        Assert.Equal(5, findings.Length);
+        Assert.Equal(7, findings.Length);
         Assert.All(findings, finding =>
         {
             Assert.Equal(WpfBindingMigrationKind.Valid, finding.Kind);

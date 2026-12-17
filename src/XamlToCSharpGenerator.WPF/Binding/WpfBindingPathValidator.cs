@@ -557,9 +557,12 @@ internal static partial class WpfBindingPathValidator
         var effectiveMode = declaredMode;
         if (effectiveMode == "Default")
         {
-            if (oneWayTarget || (directProperty && type is not null && node.FactoryMethod is null &&
-                node.XmlNamespace == WpfXmlNamespaces.Presentation &&
-                IsStockOneWayDisplayProperty(type, assignment.PropertyName, context.Compilation)))
+            if (oneWayTarget ||
+                (directProperty && type is not null && node.FactoryMethod is null &&
+                    node.XmlNamespace == WpfXmlNamespaces.Presentation &&
+                    IsStockOneWayDisplayProperty(type, assignment.PropertyName, context.Compilation)) ||
+                (assignment.IsAttached && assignment.XmlNamespace.Length == 0 &&
+                    IsStockOneWayAttachedProperty(assignment.PropertyName)))
                 effectiveMode = "OneWay";
             else if (directProperty && type is not null &&
                 WpfCompiledBinding.IsStockEditableTarget(type, assignment.PropertyName, context.Compilation))
@@ -600,16 +603,33 @@ internal static partial class WpfBindingPathValidator
     internal static IPropertySymbol? ResolveStableProperty(string path, ITypeSymbol? source) =>
         CheckPath(path, "OneWay", source, requireStablePath: true).Endpoint;
 
+    private static readonly HashSet<string> StockOneWayAttachedProperties = new(StringComparer.Ordinal)
+    {
+        "AutomationProperties.Name", "AutomationProperties.HelpText", "AutomationProperties.AutomationId",
+        "ToolTipService.ToolTip", "ToolTipService.IsEnabled",
+        "Panel.ZIndex", "Grid.Row", "Grid.Column", "Grid.RowSpan", "Grid.ColumnSpan",
+        "DockPanel.Dock", "Canvas.Left", "Canvas.Top", "Canvas.Right", "Canvas.Bottom",
+        "TextBlock.Foreground", "TextBlock.FontWeight", "TextBlock.FontSize"
+    };
+
+    private static bool IsStockOneWayAttachedProperty(string name) =>
+        StockOneWayAttachedProperties.Contains(name);
+
     private static readonly HashSet<string> StockOneWayFrameworkElementProperties = new(StringComparer.Ordinal)
     {
-        "Visibility", "Opacity", "ToolTip", "IsHitTestVisible", "Cursor", "Tag",
+        "Visibility", "Opacity", "ToolTip", "IsHitTestVisible", "Cursor", "Tag", "AllowDrop",
         "Margin", "Width", "Height", "MinWidth", "MaxWidth", "MinHeight", "MaxHeight",
         "HorizontalAlignment", "VerticalAlignment", "FlowDirection", "Focusable", "IsTabStop",
         "Foreground", "Background", "BorderBrush", "BorderThickness", "CornerRadius",
         "FontFamily", "FontSize", "FontWeight", "FontStyle", "Padding",
         "HorizontalContentAlignment", "VerticalContentAlignment",
-        "Content", "Header", "Title", "CommandParameter", "IsDefault", "IsCancel",
-        "IsReadOnly", "IsIndeterminate", "Minimum", "Maximum", "Source",
+        "Content", "Header", "Title", "Command", "CommandParameter", "IsDefault", "IsCancel",
+        "IsReadOnly", "IsIndeterminate", "Minimum", "Maximum", "Source", "DataContext", "Style",
+        "ItemTemplate", "ContentTemplate", "DisplayMemberPath", "SelectedValuePath",
+        "TextWrapping", "TextTrimming", "TextAlignment", "MaxLength", "IsThreeState",
+        "Orientation", "Stretch", "Icon", "InputGestureText", "StaysOpenOnClick",
+        "CanUserSort", "CanUserResize", "CanUserReorder", "CanUserAddRows", "CanUserDeleteRows",
+        "AutoGenerateColumns", "SelectionMode", "NavigateUri",
         "Fill", "Stroke", "StrokeThickness", "Data"
     };
 
@@ -619,8 +639,12 @@ internal static partial class WpfBindingPathValidator
         if (!WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement", compilation, out var element) ||
             element is null || !SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, element.ContainingAssembly))
             return false;
-        return TypeMemberFinder.IsSameOrDerivedFrom(target, element) &&
-            !WpfCompiledBinding.IsStockEditableTarget(target, name, compilation);
+        var supportedBase = TypeMemberFinder.IsSameOrDerivedFrom(target, element) ||
+            (WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkContentElement", compilation, out var contentElement) &&
+                contentElement is not null && TypeMemberFinder.IsSameOrDerivedFrom(target, contentElement)) ||
+            (WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "DataGridColumn", compilation, out var gridColumn) &&
+                gridColumn is not null && TypeMemberFinder.IsSameOrDerivedFrom(target, gridColumn));
+        return supportedBase && !WpfCompiledBinding.IsStockEditableTarget(target, name, compilation);
     }
 
     private static bool IsStockOneWayTarget(INamedTypeSymbol target, string name, Compilation compilation)

@@ -11,7 +11,7 @@ using System.Windows.Threading;
 namespace TypedXaml.Wpf.Controls;
 
 [TemplatedControl]
-public partial class MultiSelectComboBox : Control
+public sealed partial class MultiSelectComboBox : Control
 {
     [DependencyProperty(Changed = nameof(SelectionSourceChanged))]
     public partial IList? SelectedItems { get; set; }

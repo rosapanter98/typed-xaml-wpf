@@ -9,7 +9,7 @@ using System.Windows.Input;
 namespace TypedXaml.Wpf.Controls;
 
 [TemplatedControl]
-public partial class AutoCompleteBox : Control
+public sealed partial class AutoCompleteBox : Control
 {
     [DependencyProperty("", TwoWay = true)]
     public partial string Text { get; set; }

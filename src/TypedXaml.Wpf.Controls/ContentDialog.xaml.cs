@@ -8,7 +8,7 @@ using System.Windows.Threading;
 namespace TypedXaml.Wpf.Controls;
 
 [TemplatedControl]
-public partial class ContentDialog : Control
+public sealed partial class ContentDialog : Control
 {
     private Window? host;
     private bool pending;

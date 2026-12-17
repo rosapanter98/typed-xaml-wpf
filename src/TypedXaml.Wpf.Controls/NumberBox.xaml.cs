@@ -7,7 +7,7 @@ using System.Windows.Input;
 namespace TypedXaml.Wpf.Controls;
 
 [TemplatedControl]
-public partial class NumberBox : Control
+public sealed partial class NumberBox : Control
 {
     [DependencyProperty(TwoWay = true, Changed = nameof(Refresh), Coerce = nameof(CoerceNumber))]
     public partial decimal? Value { get; set; }

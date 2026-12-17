@@ -7,7 +7,7 @@ using System.Windows.Input;
 namespace TypedXaml.Wpf.Controls;
 
 [TemplatedControl]
-public partial class SplitButton : Control
+public sealed partial class SplitButton : Control
 {
     [Part]
     private partial ButtonBase? More { get; }

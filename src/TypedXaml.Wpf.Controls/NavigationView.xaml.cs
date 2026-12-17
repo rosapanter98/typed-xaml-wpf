@@ -7,7 +7,7 @@ namespace TypedXaml.Wpf.Controls;
 
 /// <summary>The list owns keyboard navigation. The presenter uses PageTemplate or WPF's implicit templates.</summary>
 [TemplatedControl]
-public partial class NavigationView : Control
+public sealed partial class NavigationView : Control
 {
     [DependencyProperty] public partial IEnumerable? ItemsSource { get; set; }
     [DependencyProperty] public partial Style? RailItemStyle { get; set; }

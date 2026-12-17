@@ -7,7 +7,7 @@ namespace TypedXaml.Wpf.Controls;
 public enum Severity { Information, Success, Warning, Error }
 
 [TemplatedControl]
-public partial class StatusBadge : Control
+public sealed partial class StatusBadge : Control
 {
     [DependencyProperty] public partial string? Text { get; set; }
 

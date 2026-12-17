@@ -6,7 +6,7 @@ namespace TypedXaml.Wpf.Controls;
 
 /// <summary>One menu trigger, with no separate primary command.</summary>
 [TemplatedControl]
-public partial class DropDownButton : Control
+public sealed partial class DropDownButton : Control
 {
     [Part] private partial ButtonBase? TriggerButton { get; }
 

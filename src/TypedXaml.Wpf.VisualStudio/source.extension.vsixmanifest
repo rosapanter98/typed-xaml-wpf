@@ -5,9 +5,9 @@
     <DisplayName>Typed XAML for WPF Quick Actions</DisplayName>
     <Description xml:space="preserve">Navigate between typed XAML bindings and C# properties, complete member paths, diagnose issues and convert WPF bindings.</Description>
     <MoreInfo>https://github.com/rosapanter98/typed-xaml-wpf</MoreInfo>
+    <License>LICENSE</License>
     <GettingStartedGuide>https://rosapanter98.github.io/typed-xaml-wpf/getting-started.html</GettingStartedGuide>
     <ReleaseNotes>https://github.com/rosapanter98/typed-xaml-wpf/releases</ReleaseNotes>
-    <License>LICENSE</License>
     <Icon>package-icon.png</Icon>
     <Tags>WPF, XAML, C#, IntelliSense, Quick Actions</Tags>
   </Metadata>

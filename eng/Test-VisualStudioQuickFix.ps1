@@ -84,7 +84,7 @@ try {
             'XamlToCSharpGenerator.WPF.VisualStudio.dll','XamlToCSharpGenerator.Compiler.VisualStudio.dll','XamlToCSharpGenerator.Core.VisualStudio.dll',
             'XamlToCSharpGenerator.ExpressionSemantics.VisualStudio.dll','XamlToCSharpGenerator.Framework.Abstractions.VisualStudio.dll',
             'XamlToCSharpGenerator.MiniLanguageParsing.VisualStudio.dll','System.Text.Json.dll','System.Text.Encodings.Web.dll',
-            'Microsoft.Bcl.AsyncInterfaces.dll','LICENSE','notices/LICENSE')
+            'Microsoft.Bcl.AsyncInterfaces.dll','LICENSE','package-icon.png','notices/LICENSE')
         foreach ($name in $required) {
             $entry = $zip.GetEntry($name)
             if ($null -eq $entry) { throw "The VSIX is missing $name." }

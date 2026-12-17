@@ -17,7 +17,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        if (args is ["--gallery"])
+        if (args is ["--gallery"] or [])
             return new Application().Run(new GalleryWindow());
         if (args is not ["--verify-controls"] || !EquipmentCheckout.Verification.CheckoutProbeDesktop.IsPrivate())
             throw new InvalidOperationException("Run through eng/Test-Controls.ps1 on the private test desktop.");

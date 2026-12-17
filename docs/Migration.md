@@ -275,8 +275,11 @@ Install the latest stable CLI from NuGet.org with
 `dotnet tool install --global TypedXaml.Wpf.Tool`.
 Use `--version` to match an older package. For an unreleased version, use the workflow build below.
 
-For Visual Studio 2026, download and open
-`TypedXaml.Wpf.VisualStudio.vsix` from the matching [GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
+For Visual Studio 2022 (`17.8+`) and Visual Studio 2026, install
+**Typed XAML for WPF Quick Actions** from the
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf),
+or download and open `TypedXaml.Wpf.VisualStudio.vsix` from the matching
+[GitHub release](https://github.com/rosapanter98/typed-xaml-wpf/releases).
 
 ### Install the tool from a workflow build
 

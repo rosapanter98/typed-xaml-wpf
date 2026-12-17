@@ -353,6 +353,7 @@ function document(page) {
         <a class="brand" href="index.html"><img src="favicon.png" width="24" height="24" alt="">TypedXaml.Wpf</a>
         <div class="top-links">
           <a href="https://www.nuget.org/packages/TypedXaml.Wpf">NuGet</a>
+          <a href="https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf">VS Extension</a>
           <a href="${repository}">GitHub</a>
           <button type="button" class="theme-toggle" id="theme-toggle" hidden>Dark</button>
         </div>
@@ -374,6 +375,7 @@ ${markdown.renderer.render(page.tokens, markdown.options, page)}      </article>
       <div class="footer-links">
         <a href="llms.txt">llms.txt</a>
         <a href="https://www.nuget.org/packages/TypedXaml.Wpf">NuGet</a>
+        <a href="https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf">VS Extension</a>
         <a href="${repository}">GitHub</a>
       </div>
     </div>

@@ -1,6 +1,7 @@
 # Typed XAML for WPF
 
 [![NuGet version](https://img.shields.io/nuget/v/TypedXaml.Wpf)](https://www.nuget.org/packages/TypedXaml.Wpf)
+[![Visual Studio Marketplace](https://img.shields.io/visual-studio-marketplace/v/rosapanter98.TypedXamlWpf?label=VS%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf)
 
 **TypedXaml.Wpf** checks bindings at build time and lets you write less XAML.
 Keep your WPF controls, styles and ordinary bindings. The package adds no runtime DLLs.

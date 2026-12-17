@@ -110,19 +110,37 @@ internal static partial class WpfNativeControlBehaviorEmitter
 
     private const string Shortcut = """
 
+        private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.Button, global::System.Action> ShortcutCleanups =
+            new global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.Button, global::System.Action>();
+
+        private static void DetachShortcut(global::System.Windows.Controls.Button button)
+        {
+            if (ShortcutCleanups.TryGetValue(button, out var cleanup))
+            {
+                ShortcutCleanups.Remove(button);
+                cleanup();
+            }
+        }
+
         private static void OnShortcutChanged(global::System.Windows.DependencyObject target, global::System.Windows.DependencyPropertyChangedEventArgs args)
         {
             var button = (global::System.Windows.Controls.Button)target;
+            DetachShortcut(button);
             button.Loaded -= RegisterShortcut;
+            if (args.NewValue == null) return;
             button.Loaded += RegisterShortcut;
+            if (button.IsLoaded) RegisterShortcut(button, null);
         }
 
         private static void RegisterShortcut(object sender, global::System.Windows.RoutedEventArgs args)
         {
             var button = (global::System.Windows.Controls.Button)sender;
+            DetachShortcut(button);
             var window = global::System.Windows.PresentationSource.FromVisual(button)?.RootVisual as global::System.Windows.UIElement;
             if (window == null) return;
-            var gesture = (global::System.Windows.Input.KeyGesture)new global::System.Windows.Input.KeyGestureConverter().ConvertFromInvariantString(GetShortcut(button));
+            var value = GetShortcut(button);
+            if (string.IsNullOrEmpty(value)) return;
+            var gesture = (global::System.Windows.Input.KeyGesture)new global::System.Windows.Input.KeyGestureConverter().ConvertFromInvariantString(value);
             global::System.Windows.Input.KeyEventHandler execute = (s, e) =>
             {
                 if (e.Handled || e.IsRepeat || !button.IsEnabled || !button.IsVisible || !gesture.Matches(button, e)) return;
@@ -141,14 +159,15 @@ internal static partial class WpfNativeControlBehaviorEmitter
                     command.Execute(parameter);
                 }
             };
-            window.KeyDown += execute;
             global::System.Windows.RoutedEventHandler detach = null;
-            detach = (s, e) =>
+            detach = (s, e) => DetachShortcut(button);
+            window.KeyDown += execute;
+            button.Unloaded += detach;
+            ShortcutCleanups.Add(button, () =>
             {
                 window.KeyDown -= execute;
                 button.Unloaded -= detach;
-            };
-            button.Unloaded += detach;
+            });
         }
     """;
 }

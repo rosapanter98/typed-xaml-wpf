@@ -33,7 +33,7 @@ internal sealed class GalleryWindow : Window
     };
     internal readonly Button CopySnippet = new() { Content = "Copy XAML", Padding = new Thickness(12, 4, 12, 4), Margin = new Thickness(8, 0, 0, 0) };
     internal readonly Border SnippetPanel;
-    private readonly Theme palette = new();
+    private readonly Theme palette = new() { ApplyToStockControls = true };
     private readonly DispatcherTimer copyResetTimer = new() { Interval = TimeSpan.FromSeconds(1.5) };
 
     internal GalleryWindow()

@@ -1,0 +1,177 @@
+using System.Reflection;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+
+namespace TypedXaml.Wpf.Tool;
+
+internal static class Doctor
+{
+    private static readonly Regex SlnProject = new(@"Project\([^)]+\)\s*=\s*""[^""]+"",\s*""([^""]+\.csproj)""", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    internal sealed record ProjectHealth(
+        string Project,
+        string TargetFrameworks,
+        bool UseWpf,
+        string? CoreVersion,
+        string? ControlsVersion,
+        string? Compact,
+        string? HotReload,
+        IReadOnlyList<string> Issues);
+
+    internal static int Run(string input, bool json)
+    {
+        var toolVersion = typeof(Doctor).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?.Split('+')[0] ?? typeof(Doctor).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+        var projects = DiscoverProjects(input);
+        var centralVersions = ReadCentralPackageVersions(Path.GetDirectoryName(input)!);
+        var reports = new List<ProjectHealth>();
+
+        foreach (var projectPath in projects)
+        {
+            if (!File.Exists(projectPath)) continue;
+            reports.Add(InspectProject(projectPath, toolVersion, centralVersions));
+        }
+
+        var wpfReports = reports.Where(r => r.UseWpf || r.CoreVersion is not null || r.ControlsVersion is not null).ToList();
+        var issueCount = wpfReports.Sum(r => r.Issues.Count);
+
+        if (json)
+        {
+            var payload = new
+            {
+                schemaVersion = 1,
+                toolVersion,
+                input,
+                wpfProjectCount = wpfReports.Count,
+                issueCount,
+                projects = wpfReports
+            };
+            Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
+            return issueCount == 0 ? 0 : 1;
+        }
+
+        Console.WriteLine($"TypedXaml.Wpf.Tool {toolVersion}");
+        Console.WriteLine($"Target: {input}");
+        Console.WriteLine($"WPF projects inspected: {wpfReports.Count}");
+        Console.WriteLine();
+
+        if (wpfReports.Count == 0)
+        {
+            Console.WriteLine("No WPF projects found.");
+            return 0;
+        }
+
+        foreach (var report in wpfReports)
+        {
+            var status = report.Issues.Count == 0 ? "OK" : $"{report.Issues.Count} issue(s)";
+            Console.WriteLine($"[{status}] {Path.GetFileName(report.Project)} ({report.TargetFrameworks})");
+            Console.WriteLine($"  TypedXaml.Wpf: {report.CoreVersion ?? "(none)"} | Controls: {report.ControlsVersion ?? "(none)"} | Compact: {report.Compact ?? "default"} | HotReload: {report.HotReload ?? "off"}");
+            foreach (var issue in report.Issues)
+                Console.WriteLine($"  ! {issue}");
+        }
+
+        Console.WriteLine();
+        Console.WriteLine(issueCount == 0 ? "Doctor check passed with 0 issues." : $"Doctor found {issueCount} issue(s).");
+        return issueCount == 0 ? 0 : 1;
+    }
+
+    private static List<string> DiscoverProjects(string input)
+    {
+        var ext = Path.GetExtension(input).ToLowerInvariant();
+        if (ext == ".csproj") return [input];
+
+        var root = Path.GetDirectoryName(input)!;
+        var results = new List<string>();
+        if (ext == ".sln")
+        {
+            foreach (Match match in SlnProject.Matches(File.ReadAllText(input)))
+            {
+                var full = Path.GetFullPath(Path.Combine(root, match.Groups[1].Value.Replace('\\', Path.DirectorySeparatorChar)));
+                results.Add(full);
+            }
+        }
+        else if (ext == ".slnx")
+        {
+            var doc = XDocument.Load(input);
+            foreach (var elem in doc.Descendants("Project"))
+            {
+                var rel = (string?)elem.Attribute("Path");
+                if (!string.IsNullOrWhiteSpace(rel) && rel.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+                    results.Add(Path.GetFullPath(Path.Combine(root, rel.Replace('\\', Path.DirectorySeparatorChar))));
+            }
+        }
+        return results.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static Dictionary<string, string> ReadCentralPackageVersions(string startDir)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var current = new DirectoryInfo(startDir);
+        while (current is not null)
+        {
+            var props = Path.Combine(current.FullName, "Directory.Packages.props");
+            if (File.Exists(props))
+            {
+                try
+                {
+                    var doc = XDocument.Load(props);
+                    foreach (var item in doc.Descendants("PackageVersion"))
+                    {
+                        var id = (string?)item.Attribute("Include");
+                        var ver = (string?)item.Attribute("Version");
+                        if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(ver))
+                            map[id] = ver;
+                    }
+                }
+                catch { }
+                break;
+            }
+            current = current.Parent;
+        }
+        return map;
+    }
+
+    private static ProjectHealth InspectProject(string path, string toolVersion, Dictionary<string, string> centralVersions)
+    {
+        var doc = XDocument.Load(path);
+        var props = doc.Descendants("PropertyGroup").Elements().ToList();
+        string? Prop(string name) => props.LastOrDefault(e => e.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Trim();
+
+        var tfm = Prop("TargetFrameworks") ?? Prop("TargetFramework") ?? "(unspecified)";
+        var useWpf = string.Equals(Prop("UseWPF"), "true", StringComparison.OrdinalIgnoreCase);
+        var compact = Prop("TypedXamlCompact");
+        var hotReload = Prop("TypedXamlHotReload");
+        var backend = Prop("TypedXamlBackend");
+
+        string? PackageVer(string id)
+        {
+            var elem = doc.Descendants("PackageReference")
+                .FirstOrDefault(e => string.Equals((string?)e.Attribute("Include"), id, StringComparison.OrdinalIgnoreCase));
+            if (elem is null) return null;
+            var v = (string?)elem.Attribute("Version") ?? elem.Element("Version")?.Value?.Trim();
+            if (string.IsNullOrWhiteSpace(v) && centralVersions.TryGetValue(id, out var central))
+                v = central;
+            return v ?? "(implicit)";
+        }
+
+        var coreVersion = PackageVer("TypedXaml.Wpf");
+        var controlsVersion = PackageVer("TypedXaml.Wpf.Controls");
+        var issues = new List<string>();
+
+        if ((coreVersion is not null || controlsVersion is not null) && !useWpf)
+            issues.Add("References TypedXaml.Wpf* but <UseWPF>true</UseWPF> is not set in the project file.");
+        if (coreVersion is not null && controlsVersion is not null &&
+            !coreVersion.StartsWith("$", StringComparison.Ordinal) && !controlsVersion.StartsWith("$", StringComparison.Ordinal) &&
+            !string.Equals(coreVersion, controlsVersion, StringComparison.OrdinalIgnoreCase))
+            issues.Add($"Version mismatch: TypedXaml.Wpf ({coreVersion}) != TypedXaml.Wpf.Controls ({controlsVersion}).");
+        if (string.Equals(backend, "SourceGen", StringComparison.OrdinalIgnoreCase))
+            issues.Add("TypedXamlBackend=SourceGen was retired in 1.0; remove TypedXamlBackend to use Native mode.");
+        if (coreVersion is not null && !coreVersion.StartsWith("$", StringComparison.Ordinal) &&
+            !string.Equals(coreVersion, "(implicit)", StringComparison.Ordinal) &&
+            !string.Equals(coreVersion, toolVersion, StringComparison.OrdinalIgnoreCase))
+            issues.Add($"CLI tool version ({toolVersion}) differs from TypedXaml.Wpf ({coreVersion}).");
+
+        return new ProjectHealth(path, tfm, useWpf, coreVersion, controlsVersion, compact, hotReload, issues);
+    }
+}

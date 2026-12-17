@@ -244,4 +244,166 @@
     <Style x:Key="Tx.ComboBox" TargetType="ComboBox" BasedOn="{StaticResource Tx.Frame}">
         <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}"/>
     </Style>
+    <Style x:Key="Tx.CheckBox" TargetType="CheckBox">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="Tx.RadioButton" TargetType="RadioButton">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style x:Key="Tx.TabItem" TargetType="TabItem">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Muted}}"/>
+        <Setter Property="Padding" Value="12,7"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TabItem">
+                    <Border x:Name="Chrome" Background="Transparent" BorderThickness="0,0,0,2" BorderBrush="Transparent"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter ContentSource="Header" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                          RecognizesAccessKey="True"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="Tx.TabControl" TargetType="TabControl">
+        <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Border}}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TabControl">
+                    <DockPanel>
+                        <TabPanel DockPanel.Dock="Top" IsItemsHost="True" Margin="0,0,0,4"/>
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{DynamicResource {ui:ThemeKey Radius}}">
+                            <ContentPresenter ContentSource="SelectedContent"/>
+                        </Border>
+                    </DockPanel>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="Tx.DataGrid" TargetType="DataGrid">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
+        <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+        <Setter Property="RowBackground" Value="{DynamicResource {ui:ThemeKey Surface}}"/>
+        <Setter Property="AlternatingRowBackground" Value="{DynamicResource {ui:ThemeKey SurfaceAlt}}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Border}}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="GridLinesVisibility" Value="Horizontal"/>
+        <Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource {ui:ThemeKey Border}}"/>
+        <Setter Property="ColumnHeaderStyle">
+            <Setter.Value>
+                <Style TargetType="DataGridColumnHeader">
+                    <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey SurfaceAlt}}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Muted}}"/>
+                    <Setter Property="FontWeight" Value="SemiBold"/>
+                    <Setter Property="Padding" Value="10,7"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Border}}"/>
+                    <Setter Property="BorderThickness" Value="0,0,0,1"/>
+                </Style>
+            </Setter.Value>
+        </Setter>
+        <Setter Property="CellStyle">
+            <Setter.Value>
+                <Style TargetType="DataGridCell">
+                    <Setter Property="Padding" Value="10,6"/>
+                    <Setter Property="BorderThickness" Value="0"/>
+                    <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="DataGridCell">
+                                <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter VerticalAlignment="Center"/>
+                                </Border>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                    <Style.Triggers>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey OnAccent}}"/>
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="Tx.ScrollBar" TargetType="ScrollBar">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Width" Value="10"/>
+        <Setter Property="MinWidth" Value="10"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ScrollBar">
+                    <Grid Background="{TemplateBinding Background}">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True">
+                            <Track.Thumb>
+                                <Thumb>
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border Margin="2" CornerRadius="3"
+                                                    Background="{DynamicResource {ui:ThemeKey Border}}"/>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Orientation" Value="Horizontal">
+                            <Setter Property="Width" Value="Auto"/>
+                            <Setter Property="MinWidth" Value="0"/>
+                            <Setter Property="Height" Value="10"/>
+                            <Setter Property="MinHeight" Value="10"/>
+                            <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="Tx.H1" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="24"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+    </Style>
+    <Style x:Key="Tx.H2" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="18"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+    </Style>
+    <Style x:Key="Tx.MutedText" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Muted}}"/>
+    </Style>
+    <Style x:Key="Tx.Mono" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+    </Style>
 </ResourceDictionary>

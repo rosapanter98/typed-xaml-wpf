@@ -60,6 +60,13 @@ internal static class Program
         var theme = new Theme();
         foreach (string name in theme.MergedDictionaries.Single().Keys.OfType<string>().Where(key => key.StartsWith("Tx.", StringComparison.Ordinal)))
             Require(theme[name] is Style style && ReferenceEquals(style, theme[Theme.Key(name[3..])]), $"Scoped style alias {name}");
+        Require(!theme.Contains(typeof(DataGrid)), "Stock styles are opt-in by default");
+        theme.ApplyToStockControls = true;
+        Require(theme[typeof(DataGrid)] is Style dgStyle && ReferenceEquals(dgStyle, theme["Tx.DataGrid"]) &&
+                theme[typeof(TabControl)] is Style && theme[typeof(ScrollBar)] is Style,
+            "ApplyToStockControls wires implicit styles for stock WPF controls");
+        theme.ApplyToStockControls = false;
+        Require(!theme.Contains(typeof(DataGrid)), "Disabling ApplyToStockControls removes implicit styles");
         var window = new GalleryWindow { ShowInTaskbar = false, SizeToContent = SizeToContent.WidthAndHeight };
         window.Mode.SelectedItem = PaletteMode.Dark;
         window.Show();

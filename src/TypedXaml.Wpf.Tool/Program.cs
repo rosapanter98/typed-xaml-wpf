@@ -16,6 +16,7 @@ internal static partial class Program
         dotnet typed-xaml expand <view.xaml> [--project <project.csproj>] [--json] [--scratch <directory>]
         dotnet typed-xaml fix <project.csproj> [--json] [--apply] [--scratch <directory>]
         dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--file <view.xaml>]... [--scratch <directory>] [--apply]
+        dotnet typed-xaml doctor <project.csproj|solution.sln|solution.slnx> [--json]
         dotnet typed-xaml eject <project.csproj> [--scratch <directory>] [--apply]
         """;
 
@@ -23,7 +24,7 @@ internal static partial class Program
 
     private static async Task<int> Main(string[] args)
     {
-        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out", "--help" or "-h"])
+        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out" or "doctor", "--help" or "-h"])
         {
             Console.WriteLine(Usage);
             return 0;
@@ -76,6 +77,9 @@ internal static partial class Program
                 Console.Error.WriteLine("Pass the C# WPF project to preview a rename.");
                 return 2;
             }
+
+            if (args[0] == "doctor")
+                return Doctor.Run(input, json);
 
             if (args[0] == "opt-out")
             {
@@ -162,7 +166,7 @@ internal static partial class Program
         json = false;
         reportOutput = ReportOutput.Full;
         failOnBroken = false;
-        if (args.Length < 2 || args[0] is not ("analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out") || args[1].StartsWith("-", StringComparison.Ordinal))
+        if (args.Length < 2 || args[0] is not ("analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out" or "doctor") || args[1].StartsWith("-", StringComparison.Ordinal))
             return false;
 
         for (var index = 2; index < args.Length; index++)
@@ -197,7 +201,7 @@ internal static partial class Program
                 return false;
         }
 
-        if (json && args[0] is not ("fix" or "expand" or "analyze"))
+        if (json && args[0] is not ("fix" or "expand" or "analyze" or "doctor"))
             return false;
         if (json && args[0] == "analyze")
         {

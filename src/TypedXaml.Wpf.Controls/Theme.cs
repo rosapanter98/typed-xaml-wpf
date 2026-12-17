@@ -1,4 +1,6 @@
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -15,13 +17,29 @@ public enum ThemeDensity { Normal, Compact }
 public sealed class Theme : ResourceDictionary
 {
     private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+    private readonly ResourceDictionary styles;
     private PaletteMode mode;
     private ThemeDensity density;
+    private bool applyToStockControls;
     private Color accent = Color.FromRgb(35, 91, 196);
+
+    private static readonly (Type ControlType, string Key)[] StockStyleBindings =
+    [
+        (typeof(Button), "Tx.Button"),
+        (typeof(TextBox), "Tx.TextBox"),
+        (typeof(ListBox), "Tx.ListBox"),
+        (typeof(ComboBox), "Tx.ComboBox"),
+        (typeof(CheckBox), "Tx.CheckBox"),
+        (typeof(RadioButton), "Tx.RadioButton"),
+        (typeof(TabControl), "Tx.TabControl"),
+        (typeof(TabItem), "Tx.TabItem"),
+        (typeof(DataGrid), "Tx.DataGrid"),
+        (typeof(ScrollBar), "Tx.ScrollBar")
+    ];
 
     public Theme()
     {
-        var styles = new ResourceDictionary
+        styles = new ResourceDictionary
         {
             Source = new Uri("/TypedXaml.Wpf.Controls;component/Themes/Primitives.xaml", UriKind.Relative)
         };
@@ -117,6 +135,22 @@ public sealed class Theme : ResourceDictionary
     {
         get => useSystemAccent;
         set { if (useSystemAccent != value) { useSystemAccent = value; RefreshColors(); } }
+    }
+
+    /// <summary>When true, applies themed implicit styles to stock WPF controls in scope.</summary>
+    public bool ApplyToStockControls
+    {
+        get => applyToStockControls;
+        set
+        {
+            if (applyToStockControls == value) return;
+            applyToStockControls = value;
+            foreach (var (controlType, key) in StockStyleBindings)
+            {
+                if (value) this[controlType] = new StyleAlias(styles, key);
+                else Remove(controlType);
+            }
+        }
     }
 
     public Color Accent

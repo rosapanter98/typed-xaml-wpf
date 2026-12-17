@@ -8,6 +8,8 @@ WPF code and package references during the analysis.
 dotnet typed-xaml analyze .\samples\EquipmentCheckout\EquipmentCheckout.csproj
 dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
 dotnet typed-xaml analyze .\MyApp.sln --summary --json
+dotnet typed-xaml doctor .\MyApp.sln
+dotnet typed-xaml doctor .\MyApp.sln --json
 ~~~
 
 Pass `--summary` for per-project totals without per-binding lines, `--broken-only`

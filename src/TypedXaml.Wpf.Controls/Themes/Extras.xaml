@@ -213,4 +213,273 @@
             </Setter.Value>
         </Setter>
     </Style>
+
+    <Style TargetType="{x:Type ui:SegmentedControl}">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
+        <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey SurfaceAlt}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Border}}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="3"/>
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+        <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled"/>
+        <Setter Property="ItemsPanel">
+            <Setter.Value>
+                <ItemsPanelTemplate>
+                    <UniformGrid Rows="1"/>
+                </ItemsPanelTemplate>
+            </Setter.Value>
+        </Setter>
+        <Setter Property="ItemContainerStyle">
+            <Setter.Value>
+                <Style TargetType="ListBoxItem">
+                    <Setter Property="Padding" Value="12,5"/>
+                    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                    <Setter Property="VerticalContentAlignment" Value="Center"/>
+                    <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ListBoxItem">
+                                <Border x:Name="Pill" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                                    <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                      VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsSelected" Value="True">
+                                        <Setter TargetName="Pill" Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}"/>
+                                        <Setter Property="FontWeight" Value="SemiBold"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </Setter.Value>
+        </Setter>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:SegmentedControl}">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{DynamicResource {ui:ThemeKey Radius}}"
+                            Padding="{TemplateBinding Padding}">
+                        <ItemsPresenter/>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="{x:Type ui:Badge}">
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="IsTabStop" Value="False"/>
+        <Setter Property="HorizontalAlignment" Value="Left"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:Badge}">
+                    <Grid>
+                        <ContentPresenter/>
+                        <Border x:Name="Pill"
+                                HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Margin="0,-6,-6,0" Padding="5,1" MinWidth="18" MinHeight="18"
+                                CornerRadius="9" IsHitTestVisible="False"
+                                Background="{DynamicResource {ui:ThemeKey Danger}}">
+                            <TextBlock x:Name="Label" Text="{TemplateBinding DisplayText}"
+                                       FontSize="11" FontWeight="SemiBold" Foreground="White"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsBadgeVisible" Value="False">
+                            <Setter TargetName="Pill" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                        <Trigger Property="IsDot" Value="True">
+                            <Setter TargetName="Pill" Property="Width" Value="10"/>
+                            <Setter TargetName="Pill" Property="Height" Value="10"/>
+                            <Setter TargetName="Pill" Property="MinWidth" Value="10"/>
+                            <Setter TargetName="Pill" Property="MinHeight" Value="10"/>
+                            <Setter TargetName="Pill" Property="Padding" Value="0"/>
+                            <Setter TargetName="Pill" Property="CornerRadius" Value="5"/>
+                            <Setter TargetName="Label" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                        <Trigger Property="Severity" Value="Information">
+                            <Setter TargetName="Pill" Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+                        </Trigger>
+                        <Trigger Property="Severity" Value="Success">
+                            <Setter TargetName="Pill" Property="Background" Value="{DynamicResource {ui:ThemeKey Success}}"/>
+                        </Trigger>
+                        <Trigger Property="Severity" Value="Warning">
+                            <Setter TargetName="Pill" Property="Background" Value="{DynamicResource {ui:ThemeKey Warning}}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="{x:Type ui:Pagination}">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="IsTabStop" Value="False"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:Pagination}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="PART_FirstButton" Content="«" MinWidth="30" Padding="6,4" Margin="0,0,4,0"
+                                IsEnabled="{TemplateBinding CanGoPrevious}"
+                                AutomationProperties.Name="First page"
+                                Style="{DynamicResource {ui:ThemeKey Button}}"/>
+                        <Button x:Name="PART_PreviousButton" Content="‹" MinWidth="30" Padding="6,4" Margin="0,0,10,0"
+                                IsEnabled="{TemplateBinding CanGoPrevious}"
+                                AutomationProperties.Name="Previous page"
+                                Style="{DynamicResource {ui:ThemeKey Button}}"/>
+                        <TextBlock Text="{TemplateBinding PageSummary}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                        <Button x:Name="PART_NextButton" Content="›" MinWidth="30" Padding="6,4" Margin="0,0,4,0"
+                                IsEnabled="{TemplateBinding CanGoNext}"
+                                AutomationProperties.Name="Next page"
+                                Style="{DynamicResource {ui:ThemeKey Button}}"/>
+                        <Button x:Name="PART_LastButton" Content="»" MinWidth="30" Padding="6,4"
+                                IsEnabled="{TemplateBinding CanGoNext}"
+                                AutomationProperties.Name="Last page"
+                                Style="{DynamicResource {ui:ThemeKey Button}}"/>
+                    </StackPanel>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="{x:Type ui:StepBar}">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="IsTabStop" Value="False"/>
+        <Setter Property="ItemsPanel">
+            <Setter.Value>
+                <ItemsPanelTemplate>
+                    <StackPanel Orientation="Horizontal"/>
+                </ItemsPanelTemplate>
+            </Setter.Value>
+        </Setter>
+        <Setter Property="ItemContainerStyle">
+            <Setter.Value>
+                <Style TargetType="ContentPresenter">
+                    <Setter Property="Margin" Value="0,0,18,0"/>
+                </Style>
+            </Setter.Value>
+        </Setter>
+        <Setter Property="ItemTemplate">
+            <Setter.Value>
+                <DataTemplate>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border x:Name="Circle" Width="24" Height="24" CornerRadius="12" Margin="0,0,8,0"
+                                BorderThickness="1.5"
+                                Background="{DynamicResource {ui:ThemeKey Surface}}"
+                                BorderBrush="{DynamicResource {ui:ThemeKey Border}}">
+                            <TextBlock x:Name="Num"
+                                       Text="{Binding Path=(ui:StepBar.StepNumber), RelativeSource={RelativeSource AncestorType=ContentPresenter}}"
+                                       FontSize="12" FontWeight="SemiBold"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <TextBlock x:Name="Title" Text="{Binding}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <DataTemplate.Triggers>
+                        <DataTrigger Binding="{Binding Path=(ui:StepBar.State), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="Active">
+                            <Setter TargetName="Circle" Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+                            <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+                            <Setter TargetName="Num" Property="Foreground" Value="White"/>
+                            <Setter TargetName="Title" Property="FontWeight" Value="SemiBold"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding Path=(ui:StepBar.State), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="Completed">
+                            <Setter TargetName="Circle" Property="Background" Value="{DynamicResource {ui:ThemeKey Success}}"/>
+                            <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Success}}"/>
+                            <Setter TargetName="Num" Property="Text" Value="✓"/>
+                            <Setter TargetName="Num" Property="Foreground" Value="White"/>
+                        </DataTrigger>
+                    </DataTemplate.Triggers>
+                </DataTemplate>
+            </Setter.Value>
+        </Setter>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:StepBar}">
+                    <ItemsPresenter/>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="{x:Type ui:Avatar}">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="FontSize" Value="14"/>
+        <Setter Property="Width" Value="36"/>
+        <Setter Property="Height" Value="36"/>
+        <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+        <Setter Property="Foreground" Value="White"/>
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="IsTabStop" Value="False"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:Avatar}">
+                    <Grid>
+                        <Ellipse Fill="{TemplateBinding Background}"/>
+                        <TextBlock Text="{TemplateBinding Initials}"
+                                   Foreground="{TemplateBinding Foreground}"
+                                   FontWeight="{TemplateBinding FontWeight}"
+                                   FontSize="{TemplateBinding FontSize}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Ellipse x:Name="Photo">
+                            <Ellipse.Fill>
+                                <ImageBrush ImageSource="{TemplateBinding Source}" Stretch="UniformToFill"/>
+                            </Ellipse.Fill>
+                        </Ellipse>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Source" Value="{x:Null}">
+                            <Setter TargetName="Photo" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="{x:Type ui:Rating}">
+        <Setter Property="FontFamily" Value="Segoe UI Symbol, Segoe UI"/>
+        <Setter Property="FontSize" Value="20"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:Rating}">
+                    <ItemsControl ItemsSource="{TemplateBinding Stars}" Focusable="False">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Button x:Name="Star" Content="☆" Padding="2,0" BorderThickness="0" Background="Transparent"
+                                        Foreground="{DynamicResource {ui:ThemeKey Muted}}"
+                                        Command="{x:Static ui:Rating.SelectStarCommand}"
+                                        CommandParameter="{Binding Index}"/>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsFilled}" Value="True">
+                                        <Setter TargetName="Star" Property="Content" Value="★"/>
+                                        <Setter TargetName="Star" Property="Foreground" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 </ResourceDictionary>

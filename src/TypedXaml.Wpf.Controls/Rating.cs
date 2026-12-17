@@ -1,0 +1,98 @@
+using System.Collections.ObjectModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+namespace TypedXaml.Wpf.Controls;
+
+/// <summary>A single star entry displayed inside a <see cref="Rating"/> control.</summary>
+public sealed class RatingStar
+{
+    public int Index { get; init; }
+    public bool IsFilled { get; init; }
+}
+
+/// <summary>A keyboard-accessible star rating control.</summary>
+[TemplatedControl]
+public sealed partial class Rating : Control
+{
+    public static readonly RoutedUICommand SelectStarCommand = new("Select rating", nameof(SelectStarCommand), typeof(Rating));
+
+    private bool synchronizing;
+
+    [DependencyProperty(0)] public partial int Value { get; set; }
+    [DependencyProperty(5)] public partial int Maximum { get; set; }
+    [DependencyProperty] public partial bool IsReadOnly { get; set; }
+    [DependencyProperty] public partial ObservableCollection<RatingStar>? Stars { get; private set; }
+
+    public event EventHandler<int>? ValueChanged;
+
+    public Rating()
+    {
+        CommandBindings.Add(new CommandBinding(SelectStarCommand, OnSelectStarExecuted, OnSelectStarCanExecute));
+        Stars = new ObservableCollection<RatingStar>();
+        RebuildStars(raiseEvent: false);
+    }
+
+    partial void OnValueChanged(int value) => RebuildStars(raiseEvent: true);
+    partial void OnMaximumChanged(int value) => RebuildStars(raiseEvent: false);
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled || IsReadOnly) return;
+
+        switch (e.Key)
+        {
+            case Key.Right or Key.Up:
+                SetCurrentValue(ValueProperty, Math.Min(Maximum, Value + 1));
+                e.Handled = true;
+                break;
+            case Key.Left or Key.Down:
+                SetCurrentValue(ValueProperty, Math.Max(0, Value - 1));
+                e.Handled = true;
+                break;
+            case Key.Home:
+                SetCurrentValue(ValueProperty, 0);
+                e.Handled = true;
+                break;
+            case Key.End:
+                SetCurrentValue(ValueProperty, Maximum);
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void OnSelectStarCanExecute(object sender, CanExecuteRoutedEventArgs e) => e.CanExecute = !IsReadOnly;
+
+    private void OnSelectStarExecuted(object sender, ExecutedRoutedEventArgs e)
+    {
+        if (IsReadOnly || e.Parameter is not int index) return;
+        SetCurrentValue(ValueProperty, index);
+        e.Handled = true;
+    }
+
+    private void RebuildStars(bool raiseEvent)
+    {
+        if (synchronizing) return;
+        synchronizing = true;
+        try
+        {
+            var max = Math.Max(1, Maximum);
+            if (Maximum != max) Maximum = max;
+            var current = Math.Clamp(Value, 0, max);
+            if (Value != current) Value = current;
+
+            var list = Stars ?? (Stars = new ObservableCollection<RatingStar>());
+            list.Clear();
+            for (var i = 1; i <= max; i++)
+                list.Add(new RatingStar { Index = i, IsFilled = i <= current });
+        }
+        finally
+        {
+            synchronizing = false;
+        }
+
+        if (raiseEvent) ValueChanged?.Invoke(this, Value);
+    }
+}

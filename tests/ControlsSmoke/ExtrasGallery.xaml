@@ -43,8 +43,29 @@
                     <Button Content="Toggle inspector drawer" HorizontalAlignment="Left" Click="ToggleDrawer"
                             Style="{DynamicResource {ui:ThemeKey Button}}"/>
                 </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="SegmentedControl &amp; Badge" Style="{StaticResource Caption}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="16">
+                        <ui:SegmentedControl x:Name="RangePicker" SelectedIndex="1"/>
+                        <ui:Badge Count="12" Severity="Error">
+                            <Button Content="Alerts" Style="{DynamicResource {ui:ThemeKey Button}}"/>
+                        </ui:Badge>
+                    </StackPanel>
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="Avatar &amp; Rating" Style="{StaticResource Caption}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="14">
+                        <ui:Avatar DisplayName="Tore Andre Vinsrygg"/>
+                        <ui:Rating Value="4" Maximum="5" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </StackPanel>
             </StackPanel>
             <StackPanel Column="1" Spacing="22">
+                <StackPanel>
+                    <TextBlock Text="StepBar &amp; Pagination" Style="{StaticResource Caption}"/>
+                    <ui:StepBar x:Name="WizardSteps" StepIndex="1" Margin="0,0,0,10"/>
+                    <ui:Pagination Page="2" TotalPages="8"/>
+                </StackPanel>
                 <StackPanel>
                     <TextBlock Text="ProgressRing" Style="{StaticResource Caption}"/>
                     <StackPanel Orientation="Horizontal" Spacing="14">

@@ -12,6 +12,8 @@ public partial class ExtrasGallery : UserControl
     {
         InitializeComponent();
         TagEditor.Tags = new ObservableCollection<string> { "wpf", "typed-xaml" };
+        RangePicker.ItemsSource = new[] { "Day", "Week", "Month" };
+        WizardSteps.ItemsSource = new[] { "Connect", "Select", "Import" };
         EquipmentGrid.ItemsSource = new ExtrasRow[]
         {
             new("Thermal camera", "TC-0834", "Available"),

@@ -142,6 +142,26 @@ internal static class GallerySnippets
             """),
         new("DataGrid ColumnChooser", """
             <DataGrid ItemsSource="{Bind Rows}" ui:DataGridBehaviors.ColumnChooser="True" />
+            """),
+        new("SegmentedControl", """
+            <ui:SegmentedControl ItemsSource="{Bind Ranges}" SelectedItem="{Bind SelectedRange}" />
+            """),
+        new("Badge", """
+            <ui:Badge Count="{Bind UnreadCount}" MaxCount="99" Severity="Error">
+                <Button Content="Inbox" Style="{DynamicResource Tx.Button}" />
+            </ui:Badge>
+            """),
+        new("Pagination", """
+            <ui:Pagination Page="{Bind CurrentPage}" TotalPages="{Bind TotalPages}" />
+            """),
+        new("StepBar", """
+            <ui:StepBar ItemsSource="{Bind Steps}" StepIndex="{Bind ActiveStep}" />
+            """),
+        new("Avatar", """
+            <ui:Avatar DisplayName="{Bind User.FullName}" Source="{Bind User.Photo}" />
+            """),
+        new("Rating", """
+            <ui:Rating Value="{Bind Stars}" Maximum="5" />
             """)
     ];
 

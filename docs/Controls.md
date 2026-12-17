@@ -230,6 +230,12 @@ Call this from a visible owner window with an unparented dialog. Provide a WPF e
 - **`FilePathBox`**: path input + Browse button (`Path`, `Mode` (`OpenFile` | `SaveFile` | `Folder`), `Filter`, `AllowDropPath`) with file/folder drag-and-drop.
 - **`CopyButton`**: button (`Value`, `CopiedText`, `ResetDelayMilliseconds`, `IsCopied`) that copies text safely and briefly flips to `"Copied"`.
 - **`DataGridBehaviors.ColumnChooser`**: attached property on stock `DataGrid` that adds a right-click column-header checkbox menu to show/hide columns (preventing hiding the last visible column).
+- **`SegmentedControl`**: horizontal single-selection pill switcher with arrow-key navigation (`ItemsSource`, `SelectedItem`, `SelectedIndex`).
+- **`Badge`**: overlay notification counter or status dot (`Count`, `MaxCount`, `Text`, `ShowZero`, `IsDot`, `Severity`) wrapped around any button or icon.
+- **`Pagination`**: keyboard-accessible page navigator (`Page`, `TotalPages`, `PageChanged`).
+- **`StepBar`**: horizontal multi-step wizard progress bar (`ItemsSource`, `StepIndex`) tracking `Completed`, `Active`, and `Pending` states.
+- **`Avatar`**: circular user photo or automatic initials (`DisplayName`, `Source`, `Initials`).
+- **`Rating`**: keyboard-accessible star rating (`Value`, `Maximum`, `IsReadOnly`, `ValueChanged`).
 
 ~~~xml
 <ui:TagInput Tags="{Bind Tags}" Placeholder="Add tag..." MaxTags="8" />

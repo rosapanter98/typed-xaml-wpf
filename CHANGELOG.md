@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 - **Windows 11 window chrome (`TypedXaml.Wpf.Controls`):** Added opt-in `WindowAppearance.SyncTitleBar` (auto-syncs dark/light DWM title bar with `Theme.EffectiveModeChanged`) and `WindowAppearance.Backdrop` (`None | Mica | Acrylic | Tabbed`).
-- **New controls & behaviors (`TypedXaml.Wpf.Controls`):** Added `Skeleton`, `Drawer`, `TagInput`, `ProgressRing`, `FilePathBox`, `CopyButton`, and `DataGridBehaviors.ColumnChooser`; sealed 8 leaf controls.
+- **New controls & behaviors (`TypedXaml.Wpf.Controls`):** Added `Skeleton`, `Drawer`, `TagInput`, `ProgressRing`, `FilePathBox`, `CopyButton`, `SegmentedControl`, `Badge`, `Pagination`, `StepBar`, `Avatar`, `Rating`, and `DataGridBehaviors.ColumnChooser`; sealed 8 leaf controls.
 - **Interactive Controls Gallery:** Added `Show XAML` copyable snippet drawer, themed window chrome, live `Extras` tab, and `eng/Publish-ControlsGallery.ps1` standalone single-file publisher.
 - **Compiler & Hot Reload (`TypedXaml.Wpf`):** Added opt-in `#if DEBUG`-only `<TypedXamlHotReload>true</TypedXamlHotReload>` shims for `{tx:Bind}`, `{tx:Visible}`, and `{tx:Call}` (zero runtime DLLs, stripped in Release); extended `Shortcut` to `MenuItem` (sets `InputGestureText`, registers window shortcut, checks duplicates); added warm-worker XAML parse caching.
 - **CLI analyzer (`TypedXaml.Wpf.Tool`):** Added `--summary`, `--broken-only`, `--fail-on-broken`, and `--json` flags; code-behind `DataContext` inference; stock WPF OneWay property recognition; `<ContextMenu>` scope boundary fix; and specific `Unverified` diagnostic reasons.

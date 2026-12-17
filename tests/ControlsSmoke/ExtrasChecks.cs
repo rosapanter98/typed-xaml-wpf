@@ -75,6 +75,49 @@ internal static class ExtrasChecks
 
         Require(DataGridBehaviors.GetColumnChooser(grid), "DataGridBehaviors.ColumnChooser attached");
 
+        var segmented = new SegmentedControl { ItemsSource = new[] { "Day", "Week", "Month" }, SelectedIndex = 1 };
+        var badge = new Badge { Count = 120, MaxCount = 99, Content = new Button { Content = "Inbox" } };
+        var pager = new Pagination { TotalPages = 5, Page = 1 };
+        var pageEvents = new List<int>();
+        pager.PageChanged += (_, p) => pageEvents.Add(p);
+        var steps = new StepBar { ItemsSource = new[] { "Connect", "Select", "Import" }, StepIndex = 1 };
+        var avatar = new Avatar { DisplayName = "Tore Andre Vinsrygg" };
+        var rating = new Rating { Maximum = 5, Value = 3 };
+
+        panel.Children.Add(segmented);
+        panel.Children.Add(badge);
+        panel.Children.Add(pager);
+        panel.Children.Add(steps);
+        panel.Children.Add(avatar);
+        panel.Children.Add(rating);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+
+        Require(Equals(segmented.SelectedItem, "Week"), "SegmentedControl selects bound item");
+        Require(badge.IsBadgeVisible && badge.DisplayText == "99+", "Badge formats Count above MaxCount");
+        badge.Count = 0;
+        Require(!badge.IsBadgeVisible, "Badge hides when Count is 0 and ShowZero is false");
+        badge.IsDot = true;
+        Require(badge.IsBadgeVisible && badge.DisplayText == string.Empty, "Badge shows dot mode");
+
+        var nextButton = (Button)pager.Template.FindName("PART_NextButton", pager);
+        nextButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Require(pager.Page == 2 && pager.PageSummary == "Page 2 of 5" && pager.CanGoPrevious && pager.CanGoNext && pageEvents.SequenceEqual([2]),
+            "Pagination advances page and raises PageChanged");
+
+        var step0 = steps.ItemContainerGenerator.ContainerFromIndex(0);
+        var step1 = steps.ItemContainerGenerator.ContainerFromIndex(1);
+        var step2 = steps.ItemContainerGenerator.ContainerFromIndex(2);
+        Require(StepBar.GetState(step0) == StepState.Completed && StepBar.GetState(step1) == StepState.Active && StepBar.GetState(step2) == StepState.Pending,
+            "StepBar tracks Completed, Active, and Pending step states");
+
+        Require(avatar.Initials == "TV", "Avatar computes first and last initials");
+        avatar.DisplayName = "Alice";
+        Require(avatar.Initials == "A", "Avatar computes single-word initial");
+
+        Require(rating.Stars is { Count: 5 } && rating.Stars.Count(s => s.IsFilled) == 3, "Rating fills stars matching Value");
+        rating.Value = 5;
+        Require(rating.Stars!.Count(s => s.IsFilled) == 5, "Rating updates filled stars when Value changes");
+
         window.Close();
     }
 

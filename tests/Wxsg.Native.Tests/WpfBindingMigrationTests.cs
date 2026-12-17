@@ -975,6 +975,26 @@ public sealed class WpfBindingMigrationTests
         });
     }
 
+    [Fact]
+    public void Analyze_treats_ContextMenu_children_as_scope_boundary_without_InheritDataContext()
+    {
+        var fixture = PrepareDisplayMigration("""
+            <Button Content="{Binding Name}">
+              <Button.ContextMenu>
+                <ContextMenu>
+                  <MenuItem Header="Action" Command="{Binding ParentCommand}" />
+                </ContextMenu>
+              </Button.ContextMenu>
+            </Button>
+            """);
+        var findings = WpfSemanticBinder.ClassifyMigrationBindings(
+            fixture.ParseOriginal(), fixture.Input.Text, fixture.Compilation, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new[] { WpfBindingMigrationKind.Valid, WpfBindingMigrationKind.Unverified },
+            findings.Select(finding => finding.Kind));
+        Assert.Equal("The binding has no statically declared source type.", findings[1].Message);
+    }
+
     private static WpfNativeBindingCompilation PrepareStock(NativeFixture fixture) =>
         new WpfNativeBindingCompiler(useBatchedValidation: true, resourceDocuments: [], referencedResources: [], preferStockBindings: true)
             .Prepare(fixture.Input, fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken);

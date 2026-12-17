@@ -355,6 +355,10 @@ internal static partial class WpfBindingPathValidator
             }
             foreach (var child in node.ConstructorArguments) Walk(child, current, inheritedDesignHint: ownDesignHint, inheritedCodeBehindHint: ownCodeBehindHint);
             var childContext = formContent ?? (isClasslessControlTemplate ? current.WithCompiledBindings() : current);
+            if (findings is not null && node.DataType is null && IsA(type, "System.Windows.Controls.ContextMenu") &&
+                !node.PropertyAssignments.Any(a => a.PropertyName is "ContextMenu.InheritDataContext" or "InheritDataContext" &&
+                    string.Equals(a.Value.Trim(), "True", StringComparison.OrdinalIgnoreCase)))
+                childContext = childContext.WithDataType(null, MissingDataTypeReason.ScopeBoundary);
             // The authored detail has a direct child. Native preparation places
             // that child in a DataTemplate at the source attribute's coordinates.
             if (node.XmlTypeName == "ContentControl" && preparation?.BoundScopeTypes is { } details &&

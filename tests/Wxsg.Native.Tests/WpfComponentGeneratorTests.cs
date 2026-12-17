@@ -160,6 +160,29 @@ public sealed class WpfComponentGeneratorTests
         Assert.Equal(generated, method.Locations[0].SourceTree!.FilePath.EndsWith(".g.cs", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void Cross_assembly_generated_components_bind_and_validate_in_consuming_app()
+    {
+        var (library, _) = Compile(Declarations);
+        using var image = new MemoryStream();
+        var emitted = library.Emit(image, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emitted.Success, string.Join("\n", emitted.Diagnostics));
+        var reference = MetadataReference.CreateFromImage(image.ToArray());
+        var declarations = " xmlns:lib=\"clr-namespace:Fixture;assembly=" + library.AssemblyName + "\"";
+
+        NativeTestSchema.Prepare("""
+            <StackPanel>
+              <lib:SearchBox Placeholder="{wx:Bind Name}" lib:Hints.Rank="{wx:Bind Count}" />
+            </StackPanel>
+            """, declarations: declarations, reference: reference).AssertSuccess(2);
+
+        NativeTestSchema.Prepare("""
+            <StackPanel>
+              <lib:SearchBox Placeholder="{wx:Bind Missing}" />
+            </StackPanel>
+            """, declarations: declarations, reference: reference).AssertFailure("TX0215");
+    }
+
     private static readonly MetadataReference[] References =
         ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToArray();

@@ -1,0 +1,80 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+
+namespace TypedXaml.Wpf.Controls;
+
+/// <summary>Opt-in behaviors for stock WPF <see cref="DataGrid"/> controls.</summary>
+public static class DataGridBehaviors
+{
+    public static readonly DependencyProperty ColumnChooserProperty = DependencyProperty.RegisterAttached(
+        "ColumnChooser", typeof(bool), typeof(DataGridBehaviors),
+        new PropertyMetadata(false, OnColumnChooserChanged));
+
+    public static bool GetColumnChooser(DataGrid grid) => (bool)grid.GetValue(ColumnChooserProperty);
+    public static void SetColumnChooser(DataGrid grid, bool value) => grid.SetValue(ColumnChooserProperty, value);
+
+    private static void OnColumnChooserChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not DataGrid grid) return;
+        grid.ContextMenuOpening -= OnContextMenuOpening;
+        if ((bool)e.NewValue)
+            grid.ContextMenuOpening += OnContextMenuOpening;
+    }
+
+    private static void OnContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not DataGrid grid) return;
+        if (FindAncestor<DataGridColumnHeader>(e.OriginalSource as DependencyObject) is not { } header) return;
+
+        var menu = BuildColumnChooserMenu(grid);
+        if (menu.Items.Count == 0) return;
+
+        header.ContextMenu = menu;
+        menu.PlacementTarget = header;
+        menu.IsOpen = true;
+        e.Handled = true;
+    }
+
+    internal static ContextMenu BuildColumnChooserMenu(DataGrid grid)
+    {
+        var menu = new ContextMenu();
+        var visibleCount = grid.Columns.Count(c => c.Visibility == Visibility.Visible);
+
+        foreach (var column in grid.Columns)
+        {
+            var title = column.Header?.ToString();
+            if (string.IsNullOrWhiteSpace(title)) continue;
+
+            var isVisible = column.Visibility == Visibility.Visible;
+            var item = new MenuItem
+            {
+                Header = title,
+                IsCheckable = true,
+                IsChecked = isVisible,
+                IsEnabled = !isVisible || visibleCount > 1
+            };
+            var captured = column;
+            item.Click += (_, _) =>
+            {
+                var currentlyVisible = captured.Visibility == Visibility.Visible;
+                if (currentlyVisible && grid.Columns.Count(c => c.Visibility == Visibility.Visible) <= 1)
+                    return;
+                captured.Visibility = currentlyVisible ? Visibility.Collapsed : Visibility.Visible;
+            };
+            menu.Items.Add(item);
+        }
+        return menu;
+    }
+
+    private static T? FindAncestor<T>(DependencyObject? current) where T : DependencyObject
+    {
+        while (current is not null)
+        {
+            if (current is T match) return match;
+            current = VisualTreeHelper.GetParent(current);
+        }
+        return null;
+    }
+}

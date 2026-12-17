@@ -127,4 +127,90 @@
             </Setter.Value>
         </Setter>
     </Style>
+
+    <Style TargetType="{x:Type ui:ProgressRing}">
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="IsTabStop" Value="False"/>
+        <Setter Property="Width" Value="24"/>
+        <Setter Property="Height" Value="24"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:ProgressRing}">
+                    <Grid x:Name="Root" Visibility="Visible">
+                        <Ellipse Stroke="{DynamicResource {ui:ThemeKey Border}}"
+                                 StrokeThickness="{TemplateBinding StrokeThickness}"/>
+                        <Viewbox Stretch="Uniform">
+                            <Canvas x:Name="PART_Arc" Width="24" Height="24" RenderTransformOrigin="0.5,0.5">
+                                <Path Stroke="{TemplateBinding Foreground}"
+                                      StrokeThickness="{TemplateBinding StrokeThickness}"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M 12,2 A 10,10 0 0 1 22,12"/>
+                            </Canvas>
+                        </Viewbox>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsActive" Value="False">
+                            <Setter TargetName="Root" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="{x:Type ui:CopyButton}">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
+        <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Border}}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="12,5"/>
+        <Setter Property="MinWidth" Value="72"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:CopyButton}">
+                    <Border x:Name="Chrome"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{DynamicResource {ui:ThemeKey Radius}}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource {ui:ThemeKey SurfaceAlt}}"/>
+                        </Trigger>
+                        <Trigger Property="IsCopied" Value="True">
+                            <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="{x:Type ui:FilePathBox}">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:FilePathBox}">
+                    <DockPanel>
+                        <Button x:Name="PART_BrowseButton" DockPanel.Dock="Right"
+                                Margin="8,0,0,0"
+                                Content="{TemplateBinding BrowseText}"
+                                Style="{DynamicResource {ui:ThemeKey Button}}"/>
+                        <TextBox x:Name="PART_PathBox"
+                                 Text="{Binding Path, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                 ui:Input.Hint="{TemplateBinding Placeholder}"
+                                 Style="{DynamicResource {ui:ThemeKey TextBox}}"/>
+                    </DockPanel>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 </ResourceDictionary>

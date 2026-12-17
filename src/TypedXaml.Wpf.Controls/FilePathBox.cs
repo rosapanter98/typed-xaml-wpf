@@ -1,0 +1,117 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using Microsoft.Win32;
+
+namespace TypedXaml.Wpf.Controls;
+
+/// <summary>Picker dialog mode for <see cref="FilePathBox"/>.</summary>
+public enum FilePathMode
+{
+    OpenFile,
+    SaveFile,
+    Folder
+}
+
+/// <summary>A themed file or folder path input with a Browse button and drag-and-drop support.</summary>
+[TemplatedControl]
+public sealed partial class FilePathBox : Control
+{
+    [Part] private partial Button? BrowseButton { get; }
+
+    [DependencyProperty] public partial string? Path { get; set; }
+    [DependencyProperty(FilePathMode.OpenFile)] public partial FilePathMode Mode { get; set; }
+    [DependencyProperty("All files (*.*)|*.*")] public partial string? Filter { get; set; }
+    [DependencyProperty("Select a path...")] public partial string? Placeholder { get; set; }
+    [DependencyProperty("Browse...")] public partial string BrowseText { get; set; }
+    [DependencyProperty] public partial string? DialogTitle { get; set; }
+    [DependencyProperty(true)] public partial bool AllowDropPath { get; set; }
+
+    public FilePathBox()
+    {
+        AllowDrop = true;
+        PreviewDragOver += OnPreviewDragOver;
+        Drop += OnDrop;
+    }
+
+    [OnClick(nameof(BrowseButton))]
+    private void OnBrowseClick()
+    {
+        var selected = ShowPickerDialog();
+        if (!string.IsNullOrEmpty(selected))
+            SetCurrentValue(PathProperty, selected);
+    }
+
+    private string? ShowPickerDialog()
+    {
+        var initialDir = TryGetInitialDirectory(Path);
+        switch (Mode)
+        {
+            case FilePathMode.Folder:
+            {
+                var dialog = new OpenFolderDialog
+                {
+                    Title = DialogTitle ?? "Select folder",
+                    InitialDirectory = initialDir ?? string.Empty
+                };
+                return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FolderName : null;
+            }
+            case FilePathMode.SaveFile:
+            {
+                var dialog = new SaveFileDialog
+                {
+                    Title = DialogTitle ?? "Save file",
+                    Filter = Filter ?? "All files (*.*)|*.*",
+                    InitialDirectory = initialDir ?? string.Empty,
+                    FileName = !string.IsNullOrWhiteSpace(Path) ? System.IO.Path.GetFileName(Path) : string.Empty
+                };
+                return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FileName : null;
+            }
+            default:
+            {
+                var dialog = new OpenFileDialog
+                {
+                    Title = DialogTitle ?? "Open file",
+                    Filter = Filter ?? "All files (*.*)|*.*",
+                    InitialDirectory = initialDir ?? string.Empty
+                };
+                return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FileName : null;
+            }
+        }
+    }
+
+    private static string? TryGetInitialDirectory(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            if (Directory.Exists(path)) return path;
+            var dir = System.IO.Path.GetDirectoryName(path);
+            return !string.IsNullOrEmpty(dir) && Directory.Exists(dir) ? dir : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void OnPreviewDragOver(object sender, DragEventArgs e)
+    {
+        if (!AllowDropPath || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        e.Effects = DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
+    private void OnDrop(object sender, DragEventArgs e)
+    {
+        if (!AllowDropPath || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files)
+        {
+            var candidate = files[0];
+            if (Mode == FilePathMode.Folder && File.Exists(candidate))
+                candidate = System.IO.Path.GetDirectoryName(candidate) ?? candidate;
+            SetCurrentValue(PathProperty, candidate);
+            e.Handled = true;
+        }
+    }
+}

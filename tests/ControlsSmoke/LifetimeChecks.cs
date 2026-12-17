@@ -35,6 +35,25 @@ internal static class LifetimeChecks
         Collect();
         Require(!themedWindow.TryGetTarget(out _), "Closed Window with WindowAppearance must detach from shared Theme and be collectible.");
         GC.KeepAlive(sharedTheme);
+
+        var loadingGrid = ShowAndCloseStateOverlay();
+        Collect();
+        Require(!loadingGrid.TryGetTarget(out _), "Closed Window with State.Loading overlay must detach LayoutUpdated and be collectible.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference<Grid> ShowAndCloseStateOverlay()
+    {
+        var grid = new Grid();
+        grid.Children.Add(new TextBox());
+        State.SetLoading(grid, true);
+        var window = new Window { Content = grid, Width = 300, Height = 200, ShowInTaskbar = false };
+        new WindowInteropHelper(window).EnsureHandle();
+        window.Show();
+        Pump(DispatcherPriority.ApplicationIdle);
+        window.Close();
+        Pump(DispatcherPriority.ApplicationIdle);
+        return new WeakReference<Grid>(grid);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

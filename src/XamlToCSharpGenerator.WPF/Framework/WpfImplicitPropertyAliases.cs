@@ -110,6 +110,7 @@ internal static class WpfImplicitPropertyAliases
             "Spacing" when element == "Grid" => "Grid.Spacing",
             "LiveEditing" when element is "Window" or "UserControl" => "Scope.LiveEditing",
             "Label" or "ShowValidation" or "Required" when element is "ComboBox" or "DatePicker" => element + "." + name,
+            "Shortcut" when element == "MenuItem" => "MenuItem.Shortcut",
             _ => GetCanonicalName(name)
         };
 

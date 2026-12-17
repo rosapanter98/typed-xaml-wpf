@@ -24,6 +24,32 @@ public sealed class WpfHotReloadBindTests
             .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToArray();
 
     [Fact]
+    public void MenuItem_shortcut_emits_gesture_and_detects_duplicates()
+    {
+        var compiled = NativeTestSchema.Prepare("""
+            <Menu>
+              <MenuItem Header="_File">
+                <MenuItem Header="_Save" Command="{Binding Save}" Shortcut="Ctrl+S" />
+              </MenuItem>
+            </Menu>
+            """, implicitProperties: true);
+        Assert.True(compiled.Result.Success, string.Join(Environment.NewLine, compiled.Result.Diagnostics));
+        Assert.DoesNotContain(compiled.Result.Diagnostics, d => d.IsError);
+        Assert.Contains("InputGestureText", compiled.Result.GeneratedSource, StringComparison.Ordinal);
+        NativeFixture.AssertCompiles(compiled.Compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(compiled.Result.GeneratedSource)));
+
+        var duplicate = NativeTestSchema.Prepare("""
+            <StackPanel>
+              <Menu>
+                <MenuItem Header="_Save" Command="{Binding Save}" wx:MenuItem.Shortcut="Ctrl+S" />
+              </Menu>
+              <Button Content="Save" Command="{Binding Save}" wx:Button.Shortcut="Ctrl+S" />
+            </StackPanel>
+            """);
+        Assert.Contains(duplicate.Result.Diagnostics, d => d.Message.Contains("Ctrl+S", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Release_build_emits_zero_hot_reload_types()
     {
         var source = WpfNativeBindingCompiler.EmitHotReloadBindSupport();

@@ -110,64 +110,86 @@ internal static partial class WpfNativeControlBehaviorEmitter
 
     private const string Shortcut = """
 
-        private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.Button, global::System.Action> ShortcutCleanups =
-            new global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.Button, global::System.Action>();
+        private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.Control, global::System.Action> ShortcutCleanups =
+            new global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.Control, global::System.Action>();
 
-        private static void DetachShortcut(global::System.Windows.Controls.Button button)
+        private static void DetachShortcut(global::System.Windows.Controls.Control target)
         {
-            if (ShortcutCleanups.TryGetValue(button, out var cleanup))
+            if (ShortcutCleanups.TryGetValue(target, out var cleanup))
             {
-                ShortcutCleanups.Remove(button);
+                ShortcutCleanups.Remove(target);
                 cleanup();
             }
         }
 
         private static void OnShortcutChanged(global::System.Windows.DependencyObject target, global::System.Windows.DependencyPropertyChangedEventArgs args)
         {
-            var button = (global::System.Windows.Controls.Button)target;
-            DetachShortcut(button);
-            button.Loaded -= RegisterShortcut;
+            var element = (global::System.Windows.Controls.Control)target;
+            DetachShortcut(element);
+            element.Loaded -= RegisterShortcut;
+            var text = args.NewValue as string;
+            if (element is global::System.Windows.Controls.MenuItem menuItem && !string.IsNullOrEmpty(text) && string.IsNullOrEmpty(menuItem.InputGestureText))
+                menuItem.InputGestureText = text;
             if (args.NewValue == null) return;
-            button.Loaded += RegisterShortcut;
-            if (button.IsLoaded) RegisterShortcut(button, null);
+            element.Loaded += RegisterShortcut;
+            if (element.IsLoaded) RegisterShortcut(element, null);
         }
 
         private static void RegisterShortcut(object sender, global::System.Windows.RoutedEventArgs args)
         {
-            var button = (global::System.Windows.Controls.Button)sender;
-            DetachShortcut(button);
-            var window = global::System.Windows.PresentationSource.FromVisual(button)?.RootVisual as global::System.Windows.UIElement;
+            var element = (global::System.Windows.Controls.Control)sender;
+            DetachShortcut(element);
+            var window = global::System.Windows.PresentationSource.FromVisual(element)?.RootVisual as global::System.Windows.UIElement
+                ?? global::System.Windows.Window.GetWindow(element);
             if (window == null) return;
-            var value = GetShortcut(button);
+            var value = GetShortcut(element);
             if (string.IsNullOrEmpty(value)) return;
             var gesture = (global::System.Windows.Input.KeyGesture)new global::System.Windows.Input.KeyGestureConverter().ConvertFromInvariantString(value);
             global::System.Windows.Input.KeyEventHandler execute = (s, e) =>
             {
-                if (e.Handled || e.IsRepeat || !button.IsEnabled || !button.IsVisible || !gesture.Matches(button, e)) return;
-                var command = button.Command;
-                var parameter = button.CommandParameter;
-                if (command is global::System.Windows.Input.RoutedCommand routed)
+                if (e.Handled || e.IsRepeat || !element.IsEnabled || !gesture.Matches(element, e)) return;
+                if (element is global::System.Windows.Controls.Button button)
                 {
-                    var target = button.CommandTarget ?? button;
-                    if (!routed.CanExecute(parameter, target)) return;
-                    e.Handled = true;
-                    routed.Execute(parameter, target);
+                    if (!button.IsVisible) return;
+                    ExecuteShortcutCommand(button, button.Command, button.CommandParameter, button.CommandTarget, e);
                 }
-                else if (command != null && command.CanExecute(parameter))
+                else if (element is global::System.Windows.Controls.MenuItem menuItem)
                 {
-                    e.Handled = true;
-                    command.Execute(parameter);
+                    if (menuItem.Command != null)
+                        ExecuteShortcutCommand(menuItem, menuItem.Command, menuItem.CommandParameter, menuItem.CommandTarget, e);
+                    else
+                    {
+                        e.Handled = true;
+                        menuItem.RaiseEvent(new global::System.Windows.RoutedEventArgs(global::System.Windows.Controls.MenuItem.ClickEvent, menuItem));
+                    }
                 }
             };
             global::System.Windows.RoutedEventHandler detach = null;
-            detach = (s, e) => DetachShortcut(button);
+            detach = (s, e) => DetachShortcut(element);
             window.KeyDown += execute;
-            button.Unloaded += detach;
-            ShortcutCleanups.Add(button, () =>
+            element.Unloaded += detach;
+            ShortcutCleanups.Add(element, () =>
             {
                 window.KeyDown -= execute;
-                button.Unloaded -= detach;
+                element.Unloaded -= detach;
             });
+        }
+
+        private static void ExecuteShortcutCommand(global::System.Windows.IInputElement source, global::System.Windows.Input.ICommand command,
+            object parameter, global::System.Windows.IInputElement commandTarget, global::System.Windows.Input.KeyEventArgs e)
+        {
+            if (command is global::System.Windows.Input.RoutedCommand routed)
+            {
+                var target = commandTarget ?? source;
+                if (!routed.CanExecute(parameter, target)) return;
+                e.Handled = true;
+                routed.Execute(parameter, target);
+            }
+            else if (command != null && command.CanExecute(parameter))
+            {
+                e.Handled = true;
+                command.Execute(parameter);
+            }
         }
     """;
 }

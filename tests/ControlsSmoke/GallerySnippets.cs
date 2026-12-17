@@ -125,6 +125,18 @@ internal static class GallerySnippets
             <ui:Drawer Header="Inspector" IsOpen="{Bind IsInspectorOpen}" PaneWidth="320">
                 <TextBlock Text="Select an item to inspect its details." />
             </ui:Drawer>
+            """),
+        new("ProgressRing", """
+            <ui:ProgressRing IsActive="{Bind IsBusy}" Width="24" Height="24" />
+            """),
+        new("FilePathBox", """
+            <ui:FilePathBox Path="{Bind ExportPath}" Mode="SaveFile" Filter="CSV files (*.csv)|*.csv" />
+            """),
+        new("CopyButton", """
+            <ui:CopyButton Value="{Bind ConnectionString}" Content="Copy connection" />
+            """),
+        new("DataGrid ColumnChooser", """
+            <DataGrid ItemsSource="{Bind Rows}" ui:DataGridBehaviors.ColumnChooser="True" />
             """)
     ];
 

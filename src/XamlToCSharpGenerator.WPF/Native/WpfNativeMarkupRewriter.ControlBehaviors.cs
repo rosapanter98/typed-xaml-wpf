@@ -82,7 +82,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         name is "TextBox.Label" or "TextBox.ShowValidation" or "TextBox.Required"
             or "ComboBox.Label" or "ComboBox.ShowValidation" or "ComboBox.Required"
             or "DatePicker.Label" or "DatePicker.ShowValidation" or "DatePicker.Required"
-            or "Button.Shortcut" or "Button.ShowShortcut" or "Button.FocusFirstError" or "Form.ValidationSummary"
+            or "Button.Shortcut" or "MenuItem.Shortcut" or "Button.ShowShortcut" or "Button.FocusFirstError" or "Form.ValidationSummary"
             or "TextBox.Placeholder" or "TextBox.SelectAllOnFocus" or "Items.EmptyTemplate" or FormTextReadOnly or FormerFormReadOnly
             or "Items.Search" or "Items.SearchMembers" or "Items.Filter" or "Items.SortBy" or "Items.GroupBy"
             or "Items.LiveSorting" or "Items.LiveGrouping" or "Items.LiveFiltering"
@@ -113,6 +113,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             "Items.EmptyTemplate" or "Items.EmptyText" or "Form.ValidationSummary"
                 or "Items.Loading" or "Items.LoadingText" => "ItemsControl",
             "Button.ShowBusy" or "Button.Shortcut" or "Button.ShowShortcut" or "Button.FocusFirstError" => "Button",
+            "MenuItem.Shortcut" => "MenuItem",
             "TreeView.SelectedItem" => "TreeView",
             "ScrollViewer.AutoScroll" => "ScrollViewer",
             "ListBox.SelectedItems" or "ListBox.ScrollToSelection" or "ListBox.DoubleClick" => "ListBox",
@@ -198,16 +199,29 @@ internal sealed partial class WpfNativeMarkupRewriter
                 };
                 break;
             case "Button.Shortcut":
+            case "MenuItem.Shortcut":
                 if (!IsShortcut(value, context))
                 {
                     Fail("requires a literal key gesture such as Ctrl+S, F5 or Escape.");
                     return;
                 }
-                if (!node.PropertyAssignments.Any(a => a.PropertyName == "Command") &&
-                    !node.PropertyElements.Any(p => p.PropertyName.EndsWith(".Command", System.StringComparison.Ordinal)))
+                if (name == "Button.Shortcut")
                 {
-                    Fail("requires an explicit Button.Command.");
-                    return;
+                    if (!node.PropertyAssignments.Any(a => a.PropertyName == "Command") &&
+                        !node.PropertyElements.Any(p => p.PropertyName.EndsWith(".Command", System.StringComparison.Ordinal)))
+                    {
+                        Fail("requires an explicit Button.Command.");
+                        return;
+                    }
+                }
+                else
+                {
+                    if (!node.PropertyAssignments.Any(a => a.PropertyName is "Command" or "Click") &&
+                        !node.PropertyElements.Any(p => p.PropertyName.EndsWith(".Command", System.StringComparison.Ordinal)))
+                    {
+                        Fail("requires an explicit MenuItem.Command or Click handler.");
+                        return;
+                    }
                 }
                 CheckShortcut(assignment, value, context);
                 behaviors |= WpfControlBehavior.Shortcut;

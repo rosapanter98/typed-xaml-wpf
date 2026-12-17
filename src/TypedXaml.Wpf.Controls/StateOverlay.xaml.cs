@@ -13,7 +13,17 @@ internal partial class StateOverlay : UserControl
     private readonly Dictionary<UIElement, AnimationClock> blocked = new();
     private WeakReference<UIElement>? previous;
 
-    public StateOverlay() => InitializeComponent();
+    public StateOverlay()
+    {
+        InitializeComponent();
+        PresentationSource.AddSourceChangedHandler(this, OnSourceChanged);
+    }
+
+    private void OnSourceChanged(object? sender, SourceChangedEventArgs e)
+    {
+        if (e.NewSource is null)
+            LayoutUpdated -= OnLayoutUpdated;
+    }
 
     internal void ShowState(Grid host, bool busy, string? text, ICommand? command)
     {

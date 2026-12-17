@@ -226,6 +226,10 @@ Call this from a visible owner window with an unparented dialog. Provide a WPF e
 - **`TagInput`**: editable chip/tag input (`Tags`, `Placeholder`, `AllowDuplicates`, `MaxTags`). Press Enter or comma to add a tag, Backspace on an empty box to remove the last tag, or click `×` (`TagInput.RemoveTagCommand`) to remove any chip.
 - **`Skeleton`**: themed loading placeholder (`IsAnimating`, `CornerRadius`, `IsCircular`). Automatically stops animating when hidden, unloaded, in High Contrast, or when Windows client-area animations are disabled.
 - **`Drawer`**: collapsible side pane (`IsOpen`, `Header`, `Placement` (`Right` | `Left`), `PaneWidth`, `CloseOnEscape`, `ShowCloseButton`) for inspectors and item details.
+- **`ProgressRing`**: themed circular loading spinner (`IsActive`, `StrokeThickness`) that stops animating when inactive, hidden, in High Contrast, or when Windows animations are disabled.
+- **`FilePathBox`**: path input + Browse button (`Path`, `Mode` (`OpenFile` | `SaveFile` | `Folder`), `Filter`, `AllowDropPath`) with file/folder drag-and-drop.
+- **`CopyButton`**: button (`Value`, `CopiedText`, `ResetDelayMilliseconds`, `IsCopied`) that copies text safely and briefly flips to `"Copied"`.
+- **`DataGridBehaviors.ColumnChooser`**: attached property on stock `DataGrid` that adds a right-click column-header checkbox menu to show/hide columns (preventing hiding the last visible column).
 
 ~~~xml
 <ui:TagInput Tags="{Bind Tags}" Placeholder="Add tag..." MaxTags="8" />

@@ -59,7 +59,7 @@ internal static partial class WpfNativeControlBehaviorEmitter
             {{EmitFormNavigation(features, attachedOwner)}}
             {{((features & WpfControlBehavior.MinColumnWidth) != 0 ? Property("MinColumnWidth", "Grid", "string", "null", "OnMinColumnWidthChanged") + AutoFitGrid : "")}}
             {{((features & WpfControlBehavior.StackBelow) != 0 ? Property("StackBelow", "Grid", "string", "null", "OnStackBelowChanged") + ResponsiveGrid : "")}}
-            {{((features & WpfControlBehavior.Shortcut) != 0 ? Property("Shortcut", "Button", "string", "null", "OnShortcutChanged") + Shortcut : "")}}
+            {{((features & WpfControlBehavior.Shortcut) != 0 ? Property("Shortcut", "Control", "string", "null", "OnShortcutChanged") + Shortcut : "")}}
             {{(placeholder ? Property("Placeholder", "TextBox", "string", "null", "OnOverlayChanged") : "")}}
             {{(emptyText ? Property("EmptyText", "ItemsControl", "string", "null", "OnOverlayChanged") : "")}}
             {{(showBusy ? Property("ShowBusy", "Button", "bool", "false", "OnOverlayChanged") : "")}}

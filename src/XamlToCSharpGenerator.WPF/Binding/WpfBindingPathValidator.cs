@@ -553,7 +553,10 @@ internal static partial class WpfBindingPathValidator
         var effectiveMode = declaredMode;
         if (effectiveMode == "Default")
         {
-            if (oneWayTarget) effectiveMode = "OneWay";
+            if (oneWayTarget || (directProperty && type is not null && node.FactoryMethod is null &&
+                node.XmlNamespace == WpfXmlNamespaces.Presentation &&
+                IsStockOneWayDisplayProperty(type, assignment.PropertyName, context.Compilation)))
+                effectiveMode = "OneWay";
             else if (directProperty && type is not null &&
                 WpfCompiledBinding.IsStockEditableTarget(type, assignment.PropertyName, context.Compilation))
                 effectiveMode = "TwoWay";
@@ -592,6 +595,29 @@ internal static partial class WpfBindingPathValidator
 
     internal static IPropertySymbol? ResolveStableProperty(string path, ITypeSymbol? source) =>
         CheckPath(path, "OneWay", source, requireStablePath: true).Endpoint;
+
+    private static readonly HashSet<string> StockOneWayFrameworkElementProperties = new(StringComparer.Ordinal)
+    {
+        "Visibility", "Opacity", "ToolTip", "IsHitTestVisible", "Cursor", "Tag",
+        "Margin", "Width", "Height", "MinWidth", "MaxWidth", "MinHeight", "MaxHeight",
+        "HorizontalAlignment", "VerticalAlignment", "FlowDirection", "Focusable", "IsTabStop",
+        "Foreground", "Background", "BorderBrush", "BorderThickness", "CornerRadius",
+        "FontFamily", "FontSize", "FontWeight", "FontStyle", "Padding",
+        "HorizontalContentAlignment", "VerticalContentAlignment",
+        "Content", "Header", "Title", "CommandParameter", "IsDefault", "IsCancel",
+        "IsReadOnly", "IsIndeterminate", "Minimum", "Maximum", "Source",
+        "Fill", "Stroke", "StrokeThickness", "Data"
+    };
+
+    private static bool IsStockOneWayDisplayProperty(INamedTypeSymbol target, string name, Compilation compilation)
+    {
+        if (!StockOneWayFrameworkElementProperties.Contains(name)) return false;
+        if (!WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement", compilation, out var element) ||
+            element is null || !SymbolEqualityComparer.Default.Equals(target.ContainingAssembly, element.ContainingAssembly))
+            return false;
+        return TypeMemberFinder.IsSameOrDerivedFrom(target, element) &&
+            !WpfCompiledBinding.IsStockEditableTarget(target, name, compilation);
+    }
 
     private static bool IsStockOneWayTarget(INamedTypeSymbol target, string name, Compilation compilation)
     {

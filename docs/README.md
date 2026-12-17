@@ -14,6 +14,8 @@ forms below still work.
 | Browse records (2.5) | [Search, filter, sort and group](SimpleXaml.md#search-and-group-a-collection) · [Defer thumbnails](SimpleXaml.md#defer-thumbnail-bindings) · [Checkout example](../samples/EquipmentCheckout/Views/LoanBrowser.xaml) |
 | Protect a draft or edit a grid cell | [Form, Section, FormActions, ValidationSummary, ConfirmButton, Lookup and Editor](Forms.md) |
 | Build a responsive form (2.3) | [Adaptive columns (`MinColumnWidth`, `StackBelow`), inline `Label`/`Required`/`ShowValidation`, `LiveEditing`, `ValidationSummary`, `FocusFirstError`, and button `Shortcut`/`ShowShortcut`](ResponsiveForms.md) |
+| Query collections & details (2.5) | [Search, filter, sort, group & column `Format`](Collections25.md) · [`DetailOf` selection & inline `<When>` setters](Details25.md) |
+| Optional controls package (2.5) | [`TypedXaml.Wpf.Controls` overview](Controls.md) · [`Field` & `PropertyGrid`](InputControls.md) · [`DateTimePicker`, `TimeSpanBox`, `MaskedTextBox`](Specialized.md) · [`InfoBar`, `StatusBadge`, dialogs & notifications](Feedback.md) · [Grid `Loading`/`Error`/`RetryCommand`](AsyncState.md) · [`ResponsiveWrapPanel` & `HideBelow`](Layout.md) |
 | Work with data | [Edit compact columns](SimpleXaml.md#edit-compact-columns) · [Synchronize selection](Upgrade2.md#try-a-compact-view) · [Write back using a method](ControlFlow.md#two-way-function-bindings) |
 | Build a reusable control | [Generate WPF properties](Components.md) · [Wire templates and events](Components.md#wire-a-template-and-raise-a-routed-event) · [Register a view by model type](Components.md#register-a-view-by-model-type) |
 | Defer or repeat content | [Experimental tx:Load, tx:If and tx:For](ControlFlow.md) |

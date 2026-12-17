@@ -125,6 +125,8 @@ public sealed class WpfNativeBindingCompiler
         return builder.ToString();
     }
 
+    internal static string EmitHotReloadBindSupport() => HotReloadBindingEmitter.Emit();
+
     public WpfNativeBindingCompilation Prepare(XamlFileInput input, Compilation compilation,
         GeneratorOptions? options = null, CancellationToken cancellationToken = default) =>
         PrepareCore(input, compilation, options, cancellationToken, namespaceOnly: false);

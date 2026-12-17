@@ -806,6 +806,12 @@ internal static class Program
             files.Add(supportPath, WpfNativeBindingCompiler.EmitSharedBindingSupport(supportOwner, bindingSupport));
             output.Add(new XElement("Source", new XAttribute("Path", supportPath), new XAttribute("Kind", "BindingSupport")));
         }
+        if (manifest.HotReload)
+        {
+            var hotReloadPath = Confined(outputRoot, Path.Combine("bindings", "typed-xaml.hot-reload.g.cs"));
+            files.Add(hotReloadPath, WpfNativeBindingCompiler.EmitHotReloadBindSupport());
+            output.Add(new XElement("Source", new XAttribute("Path", hotReloadPath), new XAttribute("Kind", "HotReloadSupport")));
+        }
         // Reject every pre-existing redirect before writing any candidate file.
         foreach (var path in files.Keys.Append(outputManifestPath)) candidateStorage.CheckPrivatePath(path);
         // Csc applies /codepage to BOM-free sources, including generated binding accessors.

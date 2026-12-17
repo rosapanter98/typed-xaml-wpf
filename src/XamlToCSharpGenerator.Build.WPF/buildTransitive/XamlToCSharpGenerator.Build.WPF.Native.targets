@@ -415,6 +415,7 @@
         TimeoutSeconds="$(TypedXamlCompilerTimeoutSeconds)" ValidateResourceKeys="$(TypedXamlValidateResourceKeys)"
         ImplicitProperties="$(TypedXamlImplicitProperties)"
         ImplicitExtensions="$(TypedXamlImplicitExtensions)"
+        HotReload="$(TypedXamlHotReload)"
         LangVersion="$(LangVersion)" DefineConstants="$(DefineConstants)" Nullable="$(Nullable)"
         AllowUnsafeBlocks="$(AllowUnsafeBlocks)" CheckForOverflowUnderflow="$(CheckForOverflowUnderflow)"
         PlatformTarget="$(PlatformTarget)" OutputType="$(OutputType)"

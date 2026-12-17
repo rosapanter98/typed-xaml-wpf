@@ -1,65 +1,129 @@
+<div align="center">
+
+<img src="docs/site/favicon.png" width="72" height="72" alt="TypedXaml.Wpf">
+
 # Typed XAML for WPF
 
-[![NuGet version](https://img.shields.io/nuget/v/TypedXaml.Wpf)](https://www.nuget.org/packages/TypedXaml.Wpf)
+**Compile-time checked bindings, inline expressions, and cleaner XAML for WPF — with zero runtime DLLs.**
+
+[![NuGet](https://img.shields.io/nuget/v/TypedXaml.Wpf?label=TypedXaml.Wpf)](https://www.nuget.org/packages/TypedXaml.Wpf)
+[![Controls](https://img.shields.io/nuget/v/TypedXaml.Wpf.Controls?label=Controls)](https://www.nuget.org/packages/TypedXaml.Wpf.Controls)
 [![Visual Studio Marketplace](https://img.shields.io/visual-studio-marketplace/v/rosapanter98.TypedXamlWpf?label=VS%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf)
+[![Docs](https://img.shields.io/badge/docs-github.io-0ea5e9)](https://rosapanter98.github.io/typed-xaml-wpf/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-**TypedXaml.Wpf** checks bindings at build time and lets you write less XAML.
-Keep your WPF controls, styles and ordinary bindings. The package adds no runtime DLLs.
+</div>
 
-## Try it in a C# WPF app
+---
+
+Keep your WPF controls, styles, and ordinary `{Binding}` expressions. **TypedXaml.Wpf** compiles typed bindings, inline C# expressions, and compact layout shorthand straight into native WPF BAML and C# at build time — catching typos as compiler errors (`TX0215`) instead of silent blank text at runtime.
+
+## Before & After
+
+**Stock WPF** — 26 lines, reflection bindings, runtime-only errors, separate converters and `InputBindings`:
+
+```xml
+<Grid>
+    <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="*" />
+    </Grid.RowDefinitions>
+    <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+    </Grid.ColumnDefinitions>
+
+    <TextBox Grid.Row="0" Grid.Column="0" Margin="0,0,8,10"
+             Text="{Binding Query, UpdateSourceTrigger=PropertyChanged, Delay=250}" />
+    <Button Grid.Row="0" Grid.Column="1" Margin="0,0,0,10"
+            Content="Clear" Command="{Binding ClearCommand}" />
+    <TextBlock Grid.Row="1" Grid.ColumnSpan="2"
+               Text="{Binding Count, Converter={StaticResource CountToStatusConverter}}" />
+</Grid>
+```
+
+**Typed XAML** — 6 lines, compile-time checked, zero converters, zero runtime DLLs:
+
+```xml
+<Grid Rows="Auto,*" Columns="*,Auto" RowSpacing="10" ColumnSpacing="8">
+    <TextBox Text="{Bind Query, Debounce=250}" Placeholder="Search..." />
+    <Button Column="1" Content="Clear" Command="{Call Clear(), When='HasFilter'}" Shortcut="Escape" />
+    <TextBlock Row="1" ColumnSpan="2"
+               Text='{= Count > 0 ? $"{Count} active loans" : "No matches"}' />
+</Grid>
+```
+
+Misspell `Query` as `Querry` and the build fails immediately with `TX0215` — pointing at the exact XAML line and suggesting the fix in Visual Studio.
+
+---
+
+## Install in 10 Seconds
 
 ```powershell
 dotnet add package TypedXaml.Wpf
 ```
 
-```xml
-<StackPanel tx:Spacing="8">
-    <TextBox Text="{tx:Bind Query, Debounce=250}" />
-    <TextBlock Text='{= Count > 0 ? "Active loans" : "No matches"}' />
-    <Button Content="Clear" Command="{tx:Call Clear(), When='HasFilter'}" />
-</StackPanel>
-```
+Add `DataType="local:MyViewModel"` on a `Window` or `UserControl` — no extra `xmlns` required in 2.x compact mode (explicit `tx:` prefix still works everywhere). See the [Quickstart](docs/Quickstart.md) or [Annotated Checkout Window](docs/CheckoutView.md).
 
-Declare `xmlns:tx="urn:typed-xaml"` and the model type on the view.
-The [quickstart](docs/Quickstart.md) includes a complete window and view model.
+## Ecosystem
 
-[Annotated window](docs/CheckoutView.md) · [Syntax by task](docs/README.md) · [Visual Studio and CLI](docs/Migration.md#install-the-cli-and-visual-studio-extension)
+| Package / Tool | Install | What it adds |
+| --- | --- | --- |
+| **TypedXaml.Wpf** | `dotnet add package TypedXaml.Wpf` | Compile-time bindings, `{= ...}` expressions, `{Call ...}`, compact Grid/StackPanel/DataGrid, `[DependencyProperty]` / `[TemplatedControl]` generators. **Zero runtime DLLs.** |
+| **TypedXaml.Wpf.Controls** | `dotnet add package TypedXaml.Wpf.Controls` | Optional library of 35+ themed WPF controls (editors, forms, dialogs, navigation, `ProgressRing`, `Skeleton`, `Drawer`, `TagInput`, `FilePathBox`, `WindowAppearance` Mica/Acrylic + dark title bar). Adds 1 assembly. |
+| **TypedXaml.Wpf.Tool** | `dotnet tool install -g TypedXaml.Wpf.Tool` | Audit existing WPF apps (`dotnet typed-xaml analyze --broken-only --fail-on-broken`), preview migrations, inspect expanded XAML/C#, or eject cleanly. |
+| **Visual Studio Extension** | [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf) | Go to Definition, Rename across C# & XAML, member completion, live diagnostics, and Quick Actions for VS 2022 (`17.8+`) & VS 2026. |
 
-## Optional WPF controls
+---
 
-Install [TypedXaml.Wpf.Controls](docs/Controls.md) to get editors, dialogs and navigation with replaceable WPF templates. The controls add one assembly and include the core build tools.
+## Highlights
 
-```powershell
-dotnet add package TypedXaml.Wpf.Controls
-```
-
-With `xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"`, a [field](docs/InputControls.md) can infer the editor and label from your model.
+### Checked `DataGrid` Columns & Multi-Selection
+The compiler validates every column path against the row type — no runtime binding errors:
 
 ```xml
-<ui:Field Bind="Draft.Quantity" Min="1" Max="99" Unit="pcs"/>
-```
-
-## Compact XAML in 2.x
-
-Compact syntax is on by default starting with 2.0. Here’s the grid from
-[Equipment Checkout](samples/EquipmentCheckout/Verification/CompactSelectionProbe.xaml).
-The compiler checks the column names against the row type. Only the checkbox is editable.
-
-```xml
-<DataGrid x:Name="Details" Row="1" CanUserAddRows="False"
-          ItemsSource="{Bind Rows}" SelectedItems="{Bind Selection}">
+<DataGrid ItemsSource="{Bind Rows}" SelectedItems="{Bind Selection}" CanUserAddRows="False">
     <Column Bind="Equipment" />
     <Column Bind="Returned" IsReadOnly="False" />
 </DataGrid>
 ```
 
-For [responsive forms in 2.3](docs/SimpleXaml.md#build-a-responsive-form), set `MinColumnWidth` on a Grid and `Label` on each input.
+### Optional Modern Controls & Windows 11 Chrome
+Add [TypedXaml.Wpf.Controls](docs/Controls.md) for light/dark/system/high-contrast theming, compact density, native dark title bars, and Windows 11 `Mica` / `Acrylic` backdrops:
 
-Existing `tx:` markup still works. [Check for name conflicts or keep 1.x defaults](docs/Upgrade2.md#upgrade-an-existing-project)
-before upgrading. See [generated WPF properties and view templates](docs/Components.md)
-and [experimental conditional views](docs/ControlFlow.md).
+```xml
+<Window xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+        ui:WindowAppearance.SyncTitleBar="True"
+        ui:WindowAppearance.Backdrop="Mica">
+    <Window.Resources>
+        <ui:Theme Mode="System" />
+    </Window.Resources>
 
-[More comparisons](https://rosapanter98.github.io/typed-xaml-wpf/) · [Checkout demo](samples/EquipmentCheckout) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+    <StackPanel Margin="20" Spacing="12">
+        <ui:Field Bind="Draft.Quantity" Min="1" Max="99" Unit="pcs" />
+        <ui:TagInput Tags="{Bind Tags}" Placeholder="Add tag..." />
+        <ui:FilePathBox Path="{Bind ExportPath}" Mode="SaveFile" />
+    </StackPanel>
+</Window>
+```
 
-Based on [LeXtudio WXSG](https://github.com/lextudio/wxsg) and the
-[shared XAML compiler](https://github.com/rosapanter98/XamlToCSharpGenerator/tree/typed-xaml-support).
+### Audit Any Existing WPF App Without Changing a Line
+Run the CLI against an existing WPF solution (even one that doesn't use TypedXaml yet) to catch dead `{Binding}` paths in CI:
+
+```powershell
+dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
+dotnet typed-xaml analyze .\MyApp.sln --summary --json
+```
+
+---
+
+## Documentation
+
+- **[Interactive Examples & Docs Site](https://rosapanter98.github.io/typed-xaml-wpf/)** — side-by-side comparisons and guides
+- **[Quickstart](docs/Quickstart.md)** · **[Syntax Index](docs/README.md)** · **[Annotated Window](docs/CheckoutView.md)**
+- **[Controls Library](docs/Controls.md)** · **[Responsive Forms](docs/ResponsiveForms.md)** · **[Component Authoring](docs/Components.md)**
+- **[Migration & CLI](docs/Migration.md)** · **[Diagnostics](docs/Diagnostics.md)** · **[Upgrade to 2.x](docs/Upgrade2.md)** · **[Changelog](CHANGELOG.md)**
+
+---
+
+MIT License · Based on [LeXtudio WXSG](https://github.com/lextudio/wxsg) and the [shared XAML compiler](https://github.com/rosapanter98/XamlToCSharpGenerator/tree/typed-xaml-support).

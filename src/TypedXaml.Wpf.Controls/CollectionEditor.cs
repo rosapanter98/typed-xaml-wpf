@@ -51,6 +51,12 @@ public sealed partial class CollectionEditor : Control
     static partial void OnStyleInitialized() =>
         FocusableProperty.OverrideMetadata(typeof(CollectionEditor), new FrameworkPropertyMetadata(false));
 
+    public CollectionEditor()
+    {
+        Loaded += (_, _) => { if (view == null && Items != null && ItemsSource != null) ResetList(editingIndex); };
+        Unloaded += (_, _) => ReleaseView();
+    }
+
     partial void OnEditorTemplateChanged(DataTemplate? value) => UpdateEditor();
     partial void OnCreateItemChanged(Func<object>? value) => UpdateEditor();
     partial void OnPartsApplied() => ResetList(editingIndex);
@@ -59,6 +65,8 @@ public sealed partial class CollectionEditor : Control
     private void ReleaseView()
     {
         // Our private view subscribes directly to the source. Retired views must stop observing it.
+        if (Items != null && ReferenceEquals(Items.ItemsSource, view))
+            Items.ClearValue(ItemsControl.ItemsSourceProperty);
         view?.DetachFromSourceCollection();
         view = null;
     }

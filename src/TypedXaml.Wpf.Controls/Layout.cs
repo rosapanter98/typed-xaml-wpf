@@ -41,6 +41,7 @@ public static class Layout
     {
         private readonly FrameworkElement child;
         private Panel? parent;
+        private EventHandler? layoutHandler;
         private bool hidden;
 
         internal WidthRule(FrameworkElement child)
@@ -49,7 +50,7 @@ public static class Layout
             child.Loaded += Loaded;
             child.Unloaded += Unloaded;
             if (child.IsLoaded) TrackParent();
-            else child.LayoutUpdated += LayoutUpdated;
+            else WatchLayout();
         }
 
         internal void Detach()
@@ -57,6 +58,22 @@ public static class Layout
             child.Loaded -= Loaded;
             child.Unloaded -= Unloaded;
             StopTracking();
+        }
+
+        private void WatchLayout()
+        {
+            if (layoutHandler != null) return;
+            // UIElement.LayoutUpdated registers on ContextLayoutManager; avoid rooting an unloaded element.
+            var weak = new WeakReference<WidthRule>(this);
+            layoutHandler = (_, _) => { if (weak.TryGetTarget(out var rule)) rule.Update(); };
+            child.LayoutUpdated += layoutHandler;
+        }
+
+        private void UnwatchLayout()
+        {
+            if (layoutHandler == null) return;
+            child.LayoutUpdated -= layoutHandler;
+            layoutHandler = null;
         }
 
         private void Loaded(object sender, RoutedEventArgs args)
@@ -69,7 +86,7 @@ public static class Layout
 
         private void TrackParent()
         {
-            child.LayoutUpdated -= LayoutUpdated;
+            UnwatchLayout();
             if (parent is not null) parent.SizeChanged -= ParentSizeChanged;
             parent = VisualTreeHelper.GetParent(child) as Panel;
             if (parent is not null) parent.SizeChanged += ParentSizeChanged;
@@ -77,14 +94,12 @@ public static class Layout
 
         private void StopTracking()
         {
-            child.LayoutUpdated -= LayoutUpdated;
+            UnwatchLayout();
             if (parent is not null) parent.SizeChanged -= ParentSizeChanged;
             parent = null;
             Hide(false);
         }
 
-        // Unhosted trees can complete layout before Loaded. Once loaded, watch only the parent.
-        private void LayoutUpdated(object? sender, EventArgs args) => Update();
         private void ParentSizeChanged(object sender, SizeChangedEventArgs args) => Hide(args.NewSize.Width < GetHideBelow(child));
 
         internal void Update()

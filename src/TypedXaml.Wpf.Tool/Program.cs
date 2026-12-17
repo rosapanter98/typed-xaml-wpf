@@ -10,7 +10,7 @@ internal static partial class Program
     private enum ScanMode { Bindings, Resources, CompactPreview, DisableProperties, DisableExtensions }
 
     private const string Usage = """
-        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources|--compact-preview] [--summary|--broken-only] [--fail-on-broken]
+        dotnet typed-xaml analyze <project.csproj|solution.sln|solution.slnx> [--scratch <directory>] [--resources|--compact-preview] [--summary|--broken-only] [--fail-on-broken] [--json]
         dotnet typed-xaml analyze <project.csproj> --rename-preview <Namespace.Type.Property> <NewName> [--json] [--scratch <directory>]
         dotnet typed-xaml opt-out <project.csproj> [--properties|--extensions] [--scratch <directory>] [--apply]
         dotnet typed-xaml expand <view.xaml> [--project <project.csproj>] [--json] [--scratch <directory>]
@@ -112,7 +112,7 @@ internal static partial class Program
 
             MigrationAnalysis analysis;
             using (var run = new ToolRun(scratch))
-                analysis = await run.BuildAndReadAsync(input, cancellation.Token, mode, renamePreview);
+                analysis = await run.BuildAndReadAsync(input, cancellation.Token, mode, renamePreview, redirectStdout: json);
             if (renamePreview is not null)
             {
                 PrintRenamePreview(analysis.Reports, renamePreview);
@@ -121,7 +121,9 @@ internal static partial class Program
 
             if (migrationFiles.Count != 0)
                 analysis = SelectMigrationFiles(input, analysis, migrationFiles);
-            var brokenCount = PrintReport(analysis.Reports, reportOutput);
+            var brokenCount = json
+                ? PrintJsonReport(input, analysis.Reports, reportOutput)
+                : PrintReport(analysis.Reports, reportOutput);
             if (mode == ScanMode.Resources)
                 PrintResourceInventory(analysis);
             if (mode == ScanMode.CompactPreview)
@@ -195,10 +197,13 @@ internal static partial class Program
                 return false;
         }
 
-        if (json && args[0] is not ("fix" or "expand"))
+        if (json && args[0] is not ("fix" or "expand" or "analyze"))
+            return false;
+        if (json && args[0] == "analyze")
         {
-            if (renamePreview is null) return false;
-            renamePreview = renamePreview with { Json = true };
+            if (mode != ScanMode.Bindings) return false;
+            if (renamePreview is not null)
+                renamePreview = renamePreview with { Json = true };
         }
         return true;
     }
@@ -243,6 +248,67 @@ internal static partial class Program
         int Count(BindingState state) => sites.Count(site => site.State == state);
     }
 
+    private static int PrintJsonReport(string input, IReadOnlyList<ProjectScan> reports, ReportOutput output)
+    {
+        var projects = reports.OrderBy(report => report.Project, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(report => report.Framework, StringComparer.Ordinal)
+            .Select(scan => new { project = scan.Project, framework = scan.Framework, xamlFiles = scan.XamlFiles })
+            .ToArray();
+
+        var sites = reports.SelectMany(scan => scan.Findings.Select(finding => (scan, finding)))
+            .GroupBy(item => new BindingLocation(item.scan.Project, item.finding.File, item.finding.Line, item.finding.Column))
+            .Select(site => (Location: site.Key, State: site.Max(item => item.finding.State), Results: site))
+            .OrderBy(site => site.Location.Project, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(site => site.Location.File, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(site => site.Location.Line)
+            .ThenBy(site => site.Location.Column)
+            .ToArray();
+
+        var findings = new List<object>();
+        if (output != ReportOutput.Summary)
+        {
+            foreach (var site in sites)
+            {
+                if (output == ReportOutput.BrokenOnly && site.State != BindingState.Broken) continue;
+                foreach (var variant in site.Results.GroupBy(item => (item.finding.State, item.finding.Message)))
+                {
+                    if (output == ReportOutput.BrokenOnly && variant.Key.State != BindingState.Broken) continue;
+                    var frameworks = variant.Select(item => item.scan.Framework).Distinct(StringComparer.Ordinal)
+                        .OrderBy(framework => framework, StringComparer.Ordinal).ToArray();
+                    var location = site.Location;
+                    findings.Add(new
+                    {
+                        project = location.Project,
+                        file = location.File,
+                        line = location.Line,
+                        column = location.Column,
+                        frameworks,
+                        state = variant.Key.State.ToString(),
+                        message = variant.Key.Message
+                    });
+                }
+            }
+        }
+
+        int Count(BindingState state) => sites.Count(site => site.State == state);
+        var broken = Count(BindingState.Broken);
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            input,
+            projects,
+            summary = new
+            {
+                valid = Count(BindingState.Valid),
+                broken,
+                convertible = Count(BindingState.Convertible),
+                unverified = Count(BindingState.Unverified)
+            },
+            findings
+        }));
+        return broken;
+    }
+
     // Higher values take precedence when a source location differs across frameworks.
     private enum BindingState { Convertible, Valid, Unverified, Broken }
 
@@ -283,7 +349,7 @@ internal static partial class Program
         }
 
         public async Task<MigrationAnalysis> BuildAndReadAsync(string project, CancellationToken token, ScanMode mode = ScanMode.Bindings,
-            RenamePreviewRequest? renamePreview = null, string? verifyOptOut = null)
+            RenamePreviewRequest? renamePreview = null, string? verifyOptOut = null, bool redirectStdout = false)
         {
             token.ThrowIfCancellationRequested();
             if (workspace.Contains(',') || workspace.Contains(';'))
@@ -329,7 +395,7 @@ internal static partial class Program
             }
 
             // Keep stdout machine-readable even if the SDK prints warnings or a build summary.
-            start.RedirectStandardOutput = renamePreview?.Json == true;
+            start.RedirectStandardOutput = redirectStdout || renamePreview?.Json == true;
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the .NET SDK.");
             var log = start.RedirectStandardOutput
                 ? process.StandardOutput.BaseStream.CopyToAsync(Console.OpenStandardError(), token) : Task.CompletedTask;

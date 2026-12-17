@@ -6,7 +6,16 @@ WPF code and package references during the analysis.
 
 ~~~powershell
 dotnet typed-xaml analyze .\samples\EquipmentCheckout\EquipmentCheckout.csproj
+dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
+dotnet typed-xaml analyze .\MyApp.sln --summary --json
 ~~~
+
+Pass `--summary` for per-project totals without per-binding lines, `--broken-only`
+to print only broken bindings, `--fail-on-broken` to return exit code `1` when any
+broken binding is found (useful in CI), or `--json` for machine-readable output.
+When a view omits `x:DataType` and `d:DataContext`, `analyze` also infers a unique
+root `DataContext` type from code-behind assignments, casts, and `DataContextChanged`
+handlers (read-only; `migrate` never auto-edits inferred views).
 
 Run from the target repository so the build uses its `global.json`. Pass
 `--scratch` with an existing absolute directory to choose where the tool writes

@@ -53,8 +53,26 @@ public sealed partial class CollectionEditor : Control
 
     public CollectionEditor()
     {
-        Loaded += (_, _) => { if (view == null && Items != null && ItemsSource != null) ResetList(editingIndex); };
-        Unloaded += (_, _) => ReleaseView();
+        PresentationSource.AddSourceChangedHandler(this, OnSourceChanged);
+    }
+
+    private void OnSourceChanged(object sender, SourceChangedEventArgs e)
+    {
+        if (e.NewSource == null)
+        {
+            if (ItemsSource is INotifyCollectionChanged list)
+                CollectionChangedEventManager.RemoveHandler(list, ItemsChanged);
+            ReleaseView();
+        }
+        else
+        {
+            if (ItemsSource is INotifyCollectionChanged list)
+            {
+                CollectionChangedEventManager.RemoveHandler(list, ItemsChanged);
+                CollectionChangedEventManager.AddHandler(list, ItemsChanged);
+            }
+            if (view == null && Items != null && ItemsSource != null) ResetList(editingIndex);
+        }
     }
 
     partial void OnEditorTemplateChanged(DataTemplate? value) => UpdateEditor();
@@ -66,7 +84,12 @@ public sealed partial class CollectionEditor : Control
     {
         // Our private view subscribes directly to the source. Retired views must stop observing it.
         if (Items != null && ReferenceEquals(Items.ItemsSource, view))
-            Items.ClearValue(ItemsControl.ItemsSourceProperty);
+        {
+            var wasUpdating = updating;
+            updating = true;
+            try { Items.ClearValue(ItemsControl.ItemsSourceProperty); }
+            finally { updating = wasUpdating; }
+        }
         view?.DetachFromSourceCollection();
         view = null;
     }

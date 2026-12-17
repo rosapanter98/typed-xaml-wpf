@@ -65,6 +65,20 @@ Change `Mode` to `Light`, `Dark` or `HighContrast` at runtime. Windows high cont
 
 Set `UseSystemAccent="True"` to follow the RGB channels of WPF's Windows colorization value (`SystemParameters.WindowGlassColor`). High contrast uses the Windows highlight and highlight text instead. Turning the option off restores your configured `Accent`. The option defaults to false, including in system mode.
 
+To sync the native Windows 10/11 title bar with the active `Theme` (and optionally enable a Windows 11 `Mica`, `Acrylic`, or `Tabbed` backdrop), opt in on the `Window`:
+
+~~~xml
+<Window xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"
+        ui:WindowAppearance.SyncTitleBar="True"
+        ui:WindowAppearance.Backdrop="Mica">
+    <Window.Resources>
+        <ui:Theme Mode="System" />
+    </Window.Resources>
+</Window>
+~~~
+
+`SyncTitleBar` updates the DWM dark/light title bar automatically whenever `Theme.Mode` or Windows dark mode changes. `Backdrop` applies `DWMWA_SYSTEMBACKDROP_TYPE` on Windows 11 22H2+ and gracefully falls back to the window's normal background on older Windows versions or High Contrast mode.
+
 Stock controls opt in individually. Use the keyed styles `Tx.Button`, `Tx.PrimaryButton`, `Tx.TextBox`, `Tx.ListBox` and `Tx.ComboBox`. No implicit styles are added to the app. Individual controls support replacement WPF templates. Keep the named parts documented for each input or action.
 
 ~~~xml

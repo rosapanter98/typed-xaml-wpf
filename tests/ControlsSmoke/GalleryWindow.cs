@@ -13,6 +13,7 @@ internal sealed class GalleryWindow : Window
     internal readonly MoreControls More = new();
     internal readonly TabControl Tabs = new();
     internal readonly ComboBox Mode = new() { ItemsSource = Enum.GetValues<PaletteMode>(), MinWidth = 140 };
+    internal readonly ComboBox Backdrop = new() { ItemsSource = Enum.GetValues<WindowBackdrop>(), MinWidth = 110 };
     internal readonly CheckBox Compact = new() { Content = "_Compact", Margin = new Thickness(16, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
     private readonly Theme palette = new();
 
@@ -24,13 +25,18 @@ internal sealed class GalleryWindow : Window
         FontFamily = new FontFamily("Segoe UI");
         FontSize = 14;
         Resources.MergedDictionaries.Add(palette);
+        WindowAppearance.SetSyncTitleBar(this, true);
         var body = new DockPanel { Margin = new Thickness(12) };
         var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
         toolbar.Children.Add(new Label { Content = "_Theme", Target = Mode });
         toolbar.Children.Add(Mode);
+        toolbar.Children.Add(new Label { Content = "_Backdrop", Target = Backdrop, Margin = new Thickness(12, 0, 0, 0) });
+        toolbar.Children.Add(Backdrop);
         toolbar.Children.Add(Compact);
         Mode.SelectionChanged += (_, _) => palette.Mode = (PaletteMode)Mode.SelectedItem;
         Mode.SelectedItem = PaletteMode.System;
+        Backdrop.SelectionChanged += (_, _) => WindowAppearance.SetBackdrop(this, (WindowBackdrop)Backdrop.SelectedItem);
+        Backdrop.SelectedItem = WindowBackdrop.None;
         Compact.Checked += (_, _) => palette.Density = ThemeDensity.Compact;
         Compact.Unchecked += (_, _) => palette.Density = ThemeDensity.Normal;
         DockPanel.SetDock(toolbar, Dock.Top);

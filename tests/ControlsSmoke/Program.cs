@@ -41,7 +41,7 @@ internal static class Program
                 await AuthoringChecks.Run();
                 await FeedbackChecks.Run();
                 await SpecializedChecks.Run();
-                await LifetimeChecks.Run();
+                LifetimeChecks.Run();
                 Console.WriteLine("Controls smoke passed.");
                 app.Shutdown(0);
             }

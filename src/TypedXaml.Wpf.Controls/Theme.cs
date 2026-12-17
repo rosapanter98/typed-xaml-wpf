@@ -127,6 +127,8 @@ public sealed class Theme : ResourceDictionary
 
     public PaletteMode EffectiveMode { get; private set; }
 
+    internal event EventHandler? EffectiveModeChanged;
+
     public static ComponentResourceKey Key(string name) => new(typeof(Theme), name);
 
     private void Set(string name, object value)
@@ -140,6 +142,7 @@ public sealed class Theme : ResourceDictionary
 
     private void RefreshColors()
     {
+        var previousMode = EffectiveMode;
         EffectiveMode = ResolveMode();
         bool contrast = EffectiveMode == PaletteMode.HighContrast;
         bool dark = EffectiveMode == PaletteMode.Dark;
@@ -173,6 +176,7 @@ public sealed class Theme : ResourceDictionary
         Set("Focus", Frozen(contrast ? SystemColors.HighlightColor : dark && Luminance(primary) < .33
             ? Color.FromRgb(146, 193, 255) : !dark && Luminance(primary) > .3 ? Color.FromRgb(31, 78, 152) : primary));
         Set("SelectionText", contrast ? SystemColors.HighlightTextBrush : this["Tx.Text"]);
+        if (EffectiveMode != previousMode) EffectiveModeChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void RefreshDensity()

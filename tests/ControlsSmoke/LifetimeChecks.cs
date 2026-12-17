@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using TypedXaml.Wpf.Controls;
 
@@ -9,25 +10,31 @@ namespace ControlsSmoke;
 
 internal static class LifetimeChecks
 {
-    internal static async Task Run()
+    internal static void Run()
     {
         var unloadedRule = CreateUnloadedHideBelow();
-        await Collect();
+        Collect();
         Require(!unloadedRule.TryGetTarget(out _), "Unloaded element with Layout.HideBelow must be collectible.");
 
         var theme = CreateTheme();
-        await Collect();
+        Collect();
         Require(!theme.TryGetTarget(out _), "Unreferenced Theme dictionary must be collectible.");
 
         var longLivedItems = new ObservableCollection<string> { "Camera", "Tripod" };
-        var editor = await ShowAndCloseCollectionEditor(longLivedItems);
-        await Collect();
+        var editor = ShowAndCloseCollectionEditor(longLivedItems);
+        Collect();
         Require(!editor.TryGetTarget(out _), "Closed CollectionEditor must not stay rooted by its ItemsSource.");
         GC.KeepAlive(longLivedItems);
 
-        var notifications = await ShowAndCloseNotificationHost();
-        await Collect();
+        var notifications = ShowAndCloseNotificationHost();
+        Collect();
         Require(!notifications.TryGetTarget(out _), "Closed NotificationHost must stop its timer and be collectible.");
+
+        var sharedTheme = new Theme { Mode = PaletteMode.Light };
+        var themedWindow = ShowAndCloseStyledWindow(sharedTheme);
+        Collect();
+        Require(!themedWindow.TryGetTarget(out _), "Closed Window with WindowAppearance must detach from shared Theme and be collectible.");
+        GC.KeepAlive(sharedTheme);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -46,39 +53,67 @@ internal static class LifetimeChecks
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static async Task<WeakReference<CollectionEditor>> ShowAndCloseCollectionEditor(ObservableCollection<string> items)
+    private static WeakReference<CollectionEditor> ShowAndCloseCollectionEditor(ObservableCollection<string> items)
     {
         var editor = new CollectionEditor { ItemsSource = items };
-        var window = new Window { Content = editor, Width = 320, Height = 240, ShowInTaskbar = false };
-        window.Show();
-        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var window = new Window { Content = editor, Width = 320, Height = 240, ShowInTaskbar = false, ShowActivated = false };
+        _ = new WindowInteropHelper(window).EnsureHandle();
+        window.Measure(new Size(320, 240));
+        window.Arrange(new Rect(0, 0, 320, 240));
+        Pump(DispatcherPriority.ApplicationIdle);
         window.Close();
-        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Pump(DispatcherPriority.ApplicationIdle);
         return new WeakReference<CollectionEditor>(editor);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static async Task<WeakReference<NotificationHost>> ShowAndCloseNotificationHost()
+    private static WeakReference<NotificationHost> ShowAndCloseNotificationHost()
     {
         var host = new NotificationHost();
-        var window = new Window { Content = host, Width = 320, Height = 120, ShowInTaskbar = false };
-        window.Show();
-        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var window = new Window { Content = host, Width = 320, Height = 120, ShowInTaskbar = false, ShowActivated = false };
+        _ = new WindowInteropHelper(window).EnsureHandle();
+        window.Measure(new Size(320, 120));
+        window.Arrange(new Rect(0, 0, 320, 120));
+        Pump(DispatcherPriority.ApplicationIdle);
         host.Show("Saved.", Severity.Success, TimeSpan.FromMinutes(1));
-        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Pump(DispatcherPriority.ApplicationIdle);
         window.Close();
-        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Pump(DispatcherPriority.ApplicationIdle);
         return new WeakReference<NotificationHost>(host);
     }
 
-    private static async Task Collect()
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference<Window> ShowAndCloseStyledWindow(Theme sharedTheme)
     {
-        for (int i = 0; i < 4; i++)
+        var window = new Window { Width = 240, Height = 160, ShowInTaskbar = false, ShowActivated = false };
+        window.Resources.MergedDictionaries.Add(sharedTheme);
+        WindowAppearance.SetSyncTitleBar(window, true);
+        WindowAppearance.SetBackdrop(window, WindowBackdrop.Mica);
+        _ = new WindowInteropHelper(window).EnsureHandle();
+        Pump(DispatcherPriority.ApplicationIdle);
+        sharedTheme.Mode = PaletteMode.Dark;
+        Pump(DispatcherPriority.ApplicationIdle);
+        WindowAppearance.SetBackdrop(window, WindowBackdrop.None);
+        window.Close();
+        Pump(DispatcherPriority.ApplicationIdle);
+        return new WeakReference<Window>(window);
+    }
+
+    private static void Pump(DispatcherPriority priority)
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(priority, new Action(() => frame.Continue = false));
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void Collect()
+    {
+        for (int i = 0; i < 6; i++)
         {
-            await Dispatcher.Yield(DispatcherPriority.Background);
-            GC.Collect();
+            Pump(DispatcherPriority.SystemIdle);
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
             GC.WaitForPendingFinalizers();
-            GC.Collect();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
         }
     }
 

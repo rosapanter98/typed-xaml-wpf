@@ -57,10 +57,13 @@ public sealed partial class Field : Control
 
     private static void Refresh(DependencyObject sender, DependencyPropertyChangedEventArgs args) => ((Field)sender).UpdatePresentation();
 
+    [GeneratedRegex("(?<=[a-z0-9])(?=[A-Z])")]
+    private static partial Regex CamelBoundary();
+
     internal static string DisplayName(PropertyInfo property) =>
         property.GetCustomAttribute<DisplayAttribute>()?.GetName() ??
         property.GetCustomAttribute<DisplayNameAttribute>()?.DisplayName ??
-        Regex.Replace(property.Name, "(?<=[a-z0-9])(?=[A-Z])", " ");
+        CamelBoundary().Replace(property.Name, " ");
 
     // Only changing the bound model, path or custom template should replace
     // an editor. A caption or bounds change can occur in the middle of an edit.

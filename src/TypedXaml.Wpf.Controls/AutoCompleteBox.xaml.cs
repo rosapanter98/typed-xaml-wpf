@@ -154,7 +154,7 @@ public sealed partial class AutoCompleteBox : Control
                     ItemText.Get(item, DisplayMemberPath).Contains(query, StringComparison.CurrentCultureIgnoreCase));
             }
             if (request.IsCancellationRequested) return;
-            var items = matches.OfType<object>().ToArray();
+            var items = (matches ?? []).OfType<object>().ToArray();
             if (request.IsCancellationRequested) return;
             Suggestions = items;
             if (Results == null) return;

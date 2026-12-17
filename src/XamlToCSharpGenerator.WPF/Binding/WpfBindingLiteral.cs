@@ -75,7 +75,7 @@ internal readonly record struct WpfBindingLiteral(string? Value)
             SpecialType.System_Decimal => new DecimalConverter(),
             // WPF converts replacements with invariant culture. A date without a year
             // can change validity between compilation and use (for example, February 29).
-            SpecialType.System_DateTime when Regex.IsMatch(Value.Trim(), @"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z") =>
+            SpecialType.System_DateTime when IsoDatePattern.IsMatch(Value.Trim()) =>
                 new DateTimeConverter(),
             _ when IsCoreType("Guid") => new GuidConverter(),
             _ when IsCoreType("TimeSpan") => new TimeSpanConverter(),
@@ -200,9 +200,15 @@ internal readonly record struct WpfBindingLiteral(string? Value)
         catch (FormatException)
         {
             // Older hosts reject some spellings of the IEEE values accepted by modern .NET.
-            return Regex.IsMatch(component, @"\A[+-]?(?:NaN|Infinity)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            return IeeeSpecialNumberPattern.IsMatch(component);
         }
     }
+
+    private static readonly Regex IsoDatePattern =
+        new(@"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex IeeeSpecialNumberPattern =
+        new(@"\A[+-]?(?:NaN|Infinity)\z", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal static ITypeSymbol? ResolveTargetType(INamedTypeSymbol owner, string propertyName, BindingContext context)
     {

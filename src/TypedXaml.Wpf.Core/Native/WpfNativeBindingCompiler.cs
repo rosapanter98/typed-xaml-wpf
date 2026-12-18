@@ -705,15 +705,16 @@ public sealed class WpfNativeBindingCompiler
         var directGenerated = string.Empty;
         if (directPlanner is { HasEntries: true })
         {
-            var directClassName = WpfNativeDirectBindingEmitter.ClassName(identity);
             var directPrefix = prefix;
             var directNs = string.IsNullOrEmpty(document.ClassNamespace)
                 ? "clr-namespace:"
                 : "clr-namespace:" + document.ClassNamespace;
             if (xml.Root.GetNamespaceOfPrefix(directPrefix) is null)
                 xml.Root.SetAttributeValue(XNamespace.Xmlns + directPrefix, directNs);
-            directPlanner.Apply(xml.Root, directPrefix, directClassName);
-            directGenerated = WpfNativeDirectBindingEmitter.Emit(document, identity, directPlanner.Entries);
+            directPlanner.Apply(xml.Root, directPrefix,
+                WpfNativeDirectBindingEmitter.RootClassName(identity),
+                idx => WpfNativeDirectBindingEmitter.TemplateClassName(identity, idx));
+            directGenerated = WpfNativeDirectBindingEmitter.Emit(document, identity, directPlanner);
         }
 
         if (adapters.Length == 0 && directPlanner is not { HasEntries: true } && CompactPreviewLine is null)
@@ -730,7 +731,7 @@ public sealed class WpfNativeBindingCompiler
         var requiresEventProof = !survivingEvents.IsEmpty ||
             eventReceivers.MayMapDirectHook(compilation.GetTypeByMetadataName(document.ClassFullName!));
         return WithDiagnosticSpans(new WpfNativeBindingCompilation(true, preparedXaml,
-            generated, hint, ordered.Length + (directPlanner?.Entries.Count ?? 0), diagnostics.ToImmutable())
+            generated, hint, ordered.Length + (directPlanner?.TotalEntryCount ?? 0), diagnostics.ToImmutable())
         {
             SourceMap = preparedSourceMap,
             PreparedClassName = (string?)xml.Root.Attribute(XamlNamespace + "Class") ?? string.Empty,
@@ -1452,7 +1453,7 @@ public sealed class WpfNativeBindingCompiler
                     assignment.Value.IndexOf(probe, StringComparison.Ordinal) < 0) continue;
                 if (directPlanner is not null && captureValueType is null && scope.Type is not null &&
                     setterScope is null && styleScope is null && triggerScope is null &&
-                    directPlanner.TryPlan(node, scope.Type, assignment, valueContext, deferredCalls || isControlTemplate || itemScope is not null))
+                    directPlanner.TryPlan(node, scope.Type, assignment, valueContext, isControlTemplate, deferredCalls))
                     continue;
                 var evaluated = BindAttribute(node, scope.Type, assignment, valueContext, bindings, namespaceOnly,
                     setterScope, nativeMarkup, triggerScope, typedResource, captureValueType, gridViewColumnRowType,

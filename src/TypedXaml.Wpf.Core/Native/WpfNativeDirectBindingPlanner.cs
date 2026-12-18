@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -11,18 +12,31 @@ using TypedXaml.Wpf.Core.Framework;
 
 namespace TypedXaml.Wpf.Core.Native;
 
-/// <summary>Plans eligible OneWay/OneTime typed bindings for zero-boxing direct C# assignment.</summary>
+/// <summary>Plans eligible OneWay/OneTime/TwoWay typed bindings (including DataTemplates) for zero-boxing direct C# assignment.</summary>
 internal sealed class WpfNativeDirectBindingPlanner
 {
     private static readonly XNamespace Xaml = WpfXmlNamespaces.Xaml;
+    private static readonly XNamespace Presentation = WpfXmlNamespaces.Presentation;
 
     private readonly Dictionary<(int Line, int Column), XElement> elementsByLocation;
     private readonly Dictionary<(int Line, int Column), XAttribute> attributesByLocation;
     private readonly HashSet<string> usedNames = new(StringComparer.Ordinal);
-    private readonly List<DirectEntry> entries = new();
+    private readonly List<DirectEntry> rootEntries = new();
+    private readonly Dictionary<XElement, TemplateGroup> templateGroups = new();
+    private readonly List<TemplateGroup> orderedTemplateGroups = new();
     private int syntheticCounter;
 
-    internal sealed record DirectStep(string PropertyName, ITypeSymbol PropertyType, bool IsValueType, bool Notifies);
+    internal enum TwoWayKind
+    {
+        None,
+        TextBoxLostFocus,
+        TextBoxPropertyChanged,
+        ToggleButtonChecked,
+        RangeBaseValue,
+        SelectorSelectedItem
+    }
+
+    internal sealed record DirectStep(string PropertyName, ITypeSymbol PropertyType, bool IsValueType, bool Notifies, bool HasPublicSetter);
 
     internal sealed record DirectEntry(
         XElement Element,
@@ -34,12 +48,23 @@ internal sealed class WpfNativeDirectBindingPlanner
         INamedTypeSymbol SourceType,
         ImmutableArray<DirectStep> Steps,
         bool OneTime,
+        TwoWayKind TwoWay,
+        int DebounceMilliseconds,
         string? StringFormat,
         string? TargetNullValue,
         string? FallbackValue);
 
-    internal bool HasEntries => entries.Count > 0;
-    internal IReadOnlyList<DirectEntry> Entries => entries;
+    internal sealed class TemplateGroup(XElement rootElement, INamedTypeSymbol rowType)
+    {
+        internal XElement RootElement { get; } = rootElement;
+        internal INamedTypeSymbol RowType { get; } = rowType;
+        internal List<DirectEntry> Entries { get; } = new();
+    }
+
+    internal bool HasEntries => rootEntries.Count > 0 || orderedTemplateGroups.Count > 0;
+    internal int TotalEntryCount => rootEntries.Count + orderedTemplateGroups.Sum(g => g.Entries.Count);
+    internal IReadOnlyList<DirectEntry> RootEntries => rootEntries;
+    internal IReadOnlyList<TemplateGroup> TemplateGroups => orderedTemplateGroups;
 
     internal WpfNativeDirectBindingPlanner(XElement root)
     {
@@ -69,9 +94,10 @@ internal sealed class WpfNativeDirectBindingPlanner
         INamedTypeSymbol targetOwner,
         XamlPropertyAssignment assignment,
         BindingContext context,
-        bool deferredScope)
+        bool inControlTemplate,
+        bool inOtherDeferredScope)
     {
-        if (deferredScope || !context.Document.IsClassBacked || context.DataType is not { } sourceType)
+        if (inControlTemplate || !context.Document.IsClassBacked || context.DataType is not { } sourceType)
             return false;
         if (assignment.IsAttached || assignment.Condition is not null || assignment.XmlNamespace.Length != 0)
             return false;
@@ -80,40 +106,56 @@ internal sealed class WpfNativeDirectBindingPlanner
         if (!elementsByLocation.TryGetValue((node.Line, node.Column), out var element) ||
             !attributesByLocation.TryGetValue((assignment.Line, assignment.Column), out var attribute))
             return false;
-        // Root element cannot be referenced via an x:Name field on itself reliably; skip root attributes.
         if (element.Parent is null)
             return false;
 
-        // Parse simple {tx:Bind Path[, Mode=OneWay|OneTime][, StringFormat=...][, TargetNullValue=...][, FallbackValue=...]}
-        if (!TryParseDirectBind(assignment.Value, context, out var rawPath, out var mode, out var stringFormat, out var targetNull, out var fallback))
+        // Check if this element lives inside an inline DataTemplate
+        var dataTemplateRoot = FindEnclosingDataTemplateRoot(element);
+        if (dataTemplateRoot is null && inOtherDeferredScope)
+            return false;
+
+        if (!TryParseDirectBind(assignment.Value, context, out var rawPath, out var mode, out var updateTrigger,
+                out var debounceMs, out var stringFormat, out var targetNull, out var fallback))
             return false;
 
         var targetProp = TypeMemberFinder.FindProperty(targetOwner, assignment.PropertyName);
         if (targetProp is null || targetProp.IsStatic || targetProp.SetMethod?.DeclaredAccessibility != Accessibility.Public)
             return false;
 
-        // Determine effective mode: only OneWay or OneTime in M1 (TwoWay handled in M2).
         var effectiveMode = mode ?? context.NativeBindingDefaults.Mode;
+        var defaultTwoWay = IsDefaultTwoWayProperty(targetOwner, targetProp.Name);
         if (string.IsNullOrEmpty(effectiveMode))
-        {
-            // Stock WPF defaults: TextBox.Text, ToggleButton.IsChecked, Selector.SelectedItem, RangeBase.Value are TwoWay.
-            if (IsDefaultTwoWayProperty(targetOwner, targetProp.Name))
-                return false;
-            effectiveMode = "OneWay";
-        }
-        if (effectiveMode is not ("OneWay" or "OneTime"))
+            effectiveMode = defaultTwoWay ? "TwoWay" : "OneWay";
+
+        if (effectiveMode is not ("OneWay" or "OneTime" or "TwoWay"))
             return false;
 
-        // Resolve path segments against SourceType via Roslyn (no indexers/casts/methods in M1).
         if (!TryResolveSteps(sourceType, rawPath, context.Compilation, out var steps))
             return false;
 
-        var leafType = steps[steps.Length - 1].PropertyType;
-        if (!IsDirectlyAssignable(leafType, targetProp.Type, context.Compilation))
-            return false;
+        var leaf = steps[steps.Length - 1];
+        var twoWayKind = TwoWayKind.None;
+        if (effectiveMode == "TwoWay")
+        {
+            if (stringFormat is not null || targetNull is not null || fallback is not null)
+                return false;
+            if (!leaf.HasPublicSetter)
+                return false;
+            var effectiveTrigger = updateTrigger ?? context.NativeBindingDefaults.UpdateSourceTrigger;
+            twoWayKind = ResolveTwoWayKind(targetOwner, targetProp, leaf.PropertyType, effectiveTrigger, debounceMs);
+            if (twoWayKind == TwoWayKind.None)
+                return false;
+        }
+        else
+        {
+            if (debounceMs > 0 || updateTrigger is not null)
+                return false;
+            if (!IsDirectlyAssignable(leaf.PropertyType, targetProp.Type, context.Compilation))
+                return false;
+        }
 
         var elementName = EnsureElementName(element);
-        entries.Add(new DirectEntry(
+        var entry = new DirectEntry(
             element,
             attribute,
             elementName,
@@ -123,21 +165,66 @@ internal sealed class WpfNativeDirectBindingPlanner
             sourceType,
             steps,
             OneTime: effectiveMode == "OneTime",
+            TwoWay: twoWayKind,
+            DebounceMilliseconds: debounceMs,
             StringFormat: stringFormat,
             TargetNullValue: targetNull,
-            FallbackValue: fallback));
+            FallbackValue: fallback);
+
+        if (dataTemplateRoot is not null)
+        {
+            if (!templateGroups.TryGetValue(dataTemplateRoot, out var group))
+            {
+                group = new TemplateGroup(dataTemplateRoot, sourceType);
+                templateGroups.Add(dataTemplateRoot, group);
+                orderedTemplateGroups.Add(group);
+            }
+            // Ensure all entries in a template group share the same row DataType
+            if (!SymbolEqualityComparer.Default.Equals(group.RowType, sourceType))
+                return false;
+            group.Entries.Add(entry);
+        }
+        else
+        {
+            rootEntries.Add(entry);
+        }
+
         return true;
     }
 
-    internal void Apply(XElement root, string localPrefix, string binderClassName)
+    internal void Apply(XElement root, string localPrefix, string rootBinderClassName, Func<int, string> templateBinderClassName)
     {
-        if (entries.Count == 0) return;
-        foreach (var entry in entries)
-            entry.Attribute.Remove();
-
         var attachNs = root.GetNamespaceOfPrefix(localPrefix);
-        if (attachNs is not null)
-            root.SetAttributeValue(attachNs + (binderClassName + ".Attach"), "True");
+        if (rootEntries.Count > 0)
+        {
+            foreach (var entry in rootEntries)
+                entry.Attribute.Remove();
+            if (attachNs is not null)
+                root.SetAttributeValue(attachNs + (rootBinderClassName + ".Attach"), "True");
+        }
+
+        for (var i = 0; i < orderedTemplateGroups.Count; i++)
+        {
+            var group = orderedTemplateGroups[i];
+            foreach (var entry in group.Entries)
+                entry.Attribute.Remove();
+            if (attachNs is not null)
+                group.RootElement.SetAttributeValue(attachNs + (templateBinderClassName(i) + ".Attach"), "True");
+        }
+    }
+
+    private static XElement? FindEnclosingDataTemplateRoot(XElement element)
+    {
+        var current = element;
+        while (current.Parent is { } parent)
+        {
+            if (parent.Name == Presentation + "DataTemplate")
+                return current;
+            if (parent.Name == Presentation + "ControlTemplate" || parent.Name == Presentation + "Style")
+                return null;
+            current = parent;
+        }
+        return null;
     }
 
     private string EnsureElementName(XElement element)
@@ -157,17 +244,57 @@ internal sealed class WpfNativeDirectBindingPlanner
         return candidate;
     }
 
+    private static TwoWayKind ResolveTwoWayKind(
+        INamedTypeSymbol targetOwner,
+        IPropertySymbol targetProp,
+        ITypeSymbol sourceLeafType,
+        string? updateTrigger,
+        int debounceMs)
+    {
+        if (targetProp.Name == "Text" && InheritsFrom(targetOwner, "System.Windows.Controls.TextBox") &&
+            sourceLeafType.SpecialType == SpecialType.System_String)
+        {
+            if (debounceMs > 0 || string.Equals(updateTrigger, "PropertyChanged", StringComparison.Ordinal))
+                return TwoWayKind.TextBoxPropertyChanged;
+            if (string.IsNullOrEmpty(updateTrigger) || string.Equals(updateTrigger, "LostFocus", StringComparison.Ordinal))
+                return TwoWayKind.TextBoxLostFocus;
+            return TwoWayKind.None;
+        }
+
+        if (debounceMs > 0) return TwoWayKind.None;
+
+        if (targetProp.Name == "IsChecked" && InheritsFrom(targetOwner, "System.Windows.Controls.Primitives.ToggleButton") &&
+            (sourceLeafType.SpecialType == SpecialType.System_Boolean ||
+             (sourceLeafType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } n &&
+              n.TypeArguments[0].SpecialType == SpecialType.System_Boolean)))
+            return TwoWayKind.ToggleButtonChecked;
+
+        if (targetProp.Name == "Value" && InheritsFrom(targetOwner, "System.Windows.Controls.Primitives.RangeBase") &&
+            sourceLeafType.SpecialType == SpecialType.System_Double)
+            return TwoWayKind.RangeBaseValue;
+
+        if (targetProp.Name == "SelectedItem" && InheritsFrom(targetOwner, "System.Windows.Controls.Primitives.Selector") &&
+            !sourceLeafType.IsValueType)
+            return TwoWayKind.SelectorSelectedItem;
+
+        return TwoWayKind.None;
+    }
+
     private static bool TryParseDirectBind(
         string raw,
         BindingContext context,
         out string path,
         out string? mode,
+        out string? updateTrigger,
+        out int debounceMs,
         out string? stringFormat,
         out string? targetNull,
         out string? fallback)
     {
         path = string.Empty;
         mode = null;
+        updateTrigger = null;
+        debounceMs = 0;
         stringFormat = null;
         targetNull = null;
         fallback = null;
@@ -222,6 +349,14 @@ internal sealed class WpfNativeDirectBindingPlanner
                 case "Mode":
                     mode = val;
                     break;
+                case "UpdateSourceTrigger":
+                    updateTrigger = val;
+                    break;
+                case "Debounce":
+                case "Delay":
+                    if (!int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out debounceMs) || debounceMs < 0)
+                        return false;
+                    break;
                 case "StringFormat":
                     stringFormat = val;
                     break;
@@ -232,8 +367,6 @@ internal sealed class WpfNativeDirectBindingPlanner
                     fallback = val;
                     break;
                 default:
-                    // Any unsupported option (Converter, ElementName, RelativeSource, ValidatesOn*, Delay, Debounce, BindBack, etc.)
-                    // falls back cleanly to the stock 2.x WPF Binding compiler.
                     return false;
             }
         }
@@ -267,7 +400,8 @@ internal sealed class WpfNativeDirectBindingPlanner
             if (prop is null || prop.IsStatic || prop.IsIndexer || prop.GetMethod?.DeclaredAccessibility != Accessibility.Public)
                 return false;
             var notifies = inpc is not null && Implements(current, inpc);
-            builder.Add(new DirectStep(prop.Name, prop.Type, prop.Type.IsValueType, notifies));
+            var hasSetter = prop.SetMethod?.DeclaredAccessibility == Accessibility.Public;
+            builder.Add(new DirectStep(prop.Name, prop.Type, prop.Type.IsValueType, notifies, hasSetter));
             current = prop.Type;
         }
 
@@ -314,19 +448,11 @@ internal sealed class WpfNativeDirectBindingPlanner
         for (var i = 0; i < text.Length; i++)
         {
             var ch = text[i];
-            if (quote != '\0')
-            {
-                if (ch == quote) quote = '\0';
-                continue;
-            }
+            if (quote != '\0') { if (ch == quote) quote = '\0'; continue; }
             if (ch is '\'' or '"') quote = ch;
             else if (ch == '{') depth++;
             else if (ch == '}') depth--;
-            else if (ch == ',' && depth == 0)
-            {
-                result.Add(text.Substring(start, i - start));
-                start = i + 1;
-            }
+            else if (ch == ',' && depth == 0) { result.Add(text.Substring(start, i - start)); start = i + 1; }
         }
         result.Add(text.Substring(start));
         return result;

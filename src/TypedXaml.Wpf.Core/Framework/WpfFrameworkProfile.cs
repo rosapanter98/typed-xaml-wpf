@@ -118,10 +118,9 @@ public sealed class WpfFrameworkProfile : IXamlFrameworkProfile, IXamlCompilatio
         XamlFrameworkParserSettings? settings = null, IXamlDocumentEnricher? observer = null)
     {
         settings ??= BuildParserSettings(compilation, options);
-        var enrichers = options.ImplicitProjectNamespacesEnabled
-            ? ImmutableArray.Create<IXamlDocumentEnricher>(
-                new WpfNativeTypeScopeEnricher(compilation), WpfDocumentFeatureEnricher.NativeInstance)
-            : CreateNativeDocumentEnrichers();
+        var enrichers = ImmutableArray.Create<IXamlDocumentEnricher>(
+            new WpfNativeTypeScopeEnricher(options.ImplicitProjectNamespacesEnabled ? compilation : null, compilation),
+            WpfDocumentFeatureEnricher.NativeInstance);
         return new SimpleXamlDocumentParser(settings.GlobalXmlnsPrefixes, settings.AllowImplicitDefaultXmlns,
             settings.ImplicitDefaultXmlns, observer is null ? enrichers : enrichers.Add(observer));
     }

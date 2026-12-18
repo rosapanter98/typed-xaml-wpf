@@ -1,3 +1,15 @@
+using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Markup;
+using System.Windows.Threading;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Xunit;
 
 namespace TypedXaml.Wpf.Native.Tests;
@@ -5,6 +17,7 @@ namespace TypedXaml.Wpf.Native.Tests;
 public sealed class DirectBindingTests
 {
     private const string ModelSource = """
+        using System.Collections.ObjectModel;
         using System.ComponentModel;
         using System.Windows;
         namespace NativePrepareFixture;
@@ -22,12 +35,26 @@ public sealed class DirectBindingTests
         }
         public sealed class DirectVm : INotifyPropertyChanged
         {
-            public string Title { get; set; } = "Hello";
-            public double Progress { get; set; } = 42.5;
-            public bool CanSave { get; set; } = true;
-            public Visibility BannerVisibility { get; set; } = Visibility.Visible;
-            public Order? CurrentOrder { get; set; } = new();
+            private string title = "Hello";
+            private string query = "";
+            private double progress = 42.5;
+            private bool canSave = true;
+            private bool? isPinned = true;
+            private Visibility bannerVisibility = Visibility.Visible;
+            private Order? currentOrder = new();
+            private Customer? selectedCustomer;
+
+            public string Title { get => title; set { title = value; Raise(nameof(Title)); } }
+            public string Query { get => query; set { query = value; Raise(nameof(Query)); } }
+            public double Progress { get => progress; set { progress = value; Raise(nameof(Progress)); } }
+            public bool CanSave { get => canSave; set { canSave = value; Raise(nameof(CanSave)); } }
+            public bool? IsPinned { get => isPinned; set { isPinned = value; Raise(nameof(IsPinned)); } }
+            public Visibility BannerVisibility { get => bannerVisibility; set { bannerVisibility = value; Raise(nameof(BannerVisibility)); } }
+            public Order? CurrentOrder { get => currentOrder; set { currentOrder = value; Raise(nameof(CurrentOrder)); } }
+            public ObservableCollection<Customer> Customers { get; } = new();
+            public Customer? SelectedCustomer { get => selectedCustomer; set { selectedCustomer = value; Raise(nameof(SelectedCustomer)); } }
             public event PropertyChangedEventHandler? PropertyChanged;
+            private void Raise(string name) => PropertyChanged?.Invoke(this, new(name));
         }
         """;
 
@@ -92,6 +119,342 @@ public sealed class DirectBindingTests
         fixture.AssertSuccess(1);
         Assert.DoesNotContain("OnSourcePropertyChanged", fixture.Result.GeneratedSource);
         Assert.Contains("UpdateAll();", fixture.Result.GeneratedSource);
+    }
+
+    [Fact]
+    public void TwoWay_direct_bindings_emit_typed_event_wiring_for_TextBox_CheckBox_Slider_and_Selector()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBox Text="{Bind Title}" />
+                <CheckBox IsChecked="{Bind IsPinned}" />
+                <Slider Value="{Bind Progress}" />
+                <ListBox ItemsSource="{Bind Customers}" SelectedItem="{Bind SelectedCustomer}" />
+            </StackPanel>
+            """);
+
+        fixture.AssertSuccess(5);
+        Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
+        Assert.Contains("LostFocus +=", fixture.Result.GeneratedSource);
+        Assert.Contains("Checked +=", fixture.Result.GeneratedSource);
+        Assert.Contains("Unchecked +=", fixture.Result.GeneratedSource);
+        Assert.Contains("ValueChanged +=", fixture.Result.GeneratedSource);
+        Assert.Contains("SelectionChanged +=", fixture.Result.GeneratedSource);
+        Assert.Contains("private bool _writing;", fixture.Result.GeneratedSource);
+    }
+
+    [Fact]
+    public void TwoWay_TextBox_with_PropertyChanged_and_Debounce_emits_reusable_timer_and_stops_on_unsubscribe()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBox Text="{Bind Title, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBox Text="{Bind Query, Debounce=150}" />
+            </StackPanel>
+            """);
+
+        fixture.AssertSuccess(2);
+        Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
+        Assert.Contains("TextChanged +=", fixture.Result.GeneratedSource);
+        Assert.Contains("DispatcherTimer", fixture.Result.GeneratedSource);
+        Assert.Contains("FromMilliseconds(150)", fixture.Result.GeneratedSource);
+        Assert.Contains(".Stop();", fixture.Result.GeneratedSource);
+    }
+
+    [Fact]
+    public void DataTemplate_direct_bindings_emit_per_template_binder_with_disconnected_guard()
+    {
+        var fixture = PrepareDirect("""
+            <ItemsControl ItemsSource="{Bind Customers}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:Customer}">
+                        <StackPanel>
+                            <TextBlock Text="{Bind Name}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """);
+
+        fixture.AssertSuccess(2);
+        Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
+        Assert.Contains("__TxDirectTemplate_", fixture.Result.PreparedXaml);
+        Assert.Contains("DisconnectedSource", fixture.Result.GeneratedSource);
+        Assert.Contains("case \"Name\":", fixture.Result.GeneratedSource);
+    }
+
+    [Fact]
+    public void Component_view_auto_infers_root_DataType_without_explicit_DataType_attribute()
+    {
+        const string componentSource = """
+            using System;
+            namespace TypedXaml.Wpf
+            {
+                [AttributeUsage(AttributeTargets.Class)]
+                public sealed class ComponentAttribute : Attribute { }
+            }
+            namespace NativePrepareFixture
+            {
+                [TypedXaml.Wpf.Component]
+                public partial class View
+                {
+                    public string Heading { get; set; } = "Auto-Inferred";
+                }
+            }
+            """;
+
+        var fixture = NativeTestSchema.Prepare("""
+            <TextBlock Text="{Bind Heading}" />
+            """, dataType: null, extraSource: componentSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+
+        fixture.AssertSuccess(1);
+        Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
+        Assert.Contains("case \"Heading\":", fixture.Result.GeneratedSource);
+    }
+
+    [Fact]
+    public void Live_Wpf_OneWay_MultiHop_TwoWay_Debounce_and_DataTemplate_update_end_to_end()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBlock x:Name="TitleBlock" Text="{Bind Title}" />
+                <TextBlock x:Name="HopBlock" Text="{Bind CurrentOrder.Customer.Name, FallbackValue='Unknown'}" />
+                <ProgressBar x:Name="Bar" Value="{Bind Progress, Mode=OneWay}" />
+                <TextBox x:Name="LiveBox" Text="{Bind Title, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBox x:Name="DebounceBox" Text="{Bind Query, Debounce=50}" />
+                <CheckBox x:Name="PinCheck" IsChecked="{Bind IsPinned}" />
+                <Slider x:Name="ProgressSlider" Value="{Bind Progress}" Minimum="0" Maximum="100" />
+                <ItemsControl x:Name="CustomerList" ItemsSource="{Bind Customers}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type local:Customer}">
+                            <StackPanel>
+                                <TextBlock x:Name="RowName" Text="{Bind Name}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+            """);
+
+        fixture.AssertSuccess(9);
+        Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
+            var customerType = asm.GetType("NativePrepareFixture.Customer", throwOnError: true)!;
+            dynamic vm = Activator.CreateInstance(vmType)!;
+            dynamic c1 = Activator.CreateInstance(customerType)!;
+            c1.Name = "Grace";
+            vm.Customers.Add(c1);
+
+            view.DataContext = vm;
+            var window = new Window
+            {
+                Content = view,
+                Width = 300,
+                Height = 300,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false
+            };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+
+                var titleBlock = (TextBlock)view.FindName("TitleBlock")!;
+                var hopBlock = (TextBlock)view.FindName("HopBlock")!;
+                var bar = (ProgressBar)view.FindName("Bar")!;
+                var liveBox = (TextBox)view.FindName("LiveBox")!;
+                var debounceBox = (TextBox)view.FindName("DebounceBox")!;
+                var pinCheck = (CheckBox)view.FindName("PinCheck")!;
+                var slider = (Slider)view.FindName("ProgressSlider")!;
+                var list = (ItemsControl)view.FindName("CustomerList")!;
+
+                // Initial OneWay & Multi-hop sync
+                Assert.Equal("Hello", titleBlock.Text);
+                Assert.Equal("Ada", hopBlock.Text);
+                Assert.Equal(42.5, bar.Value);
+                Assert.Equal(true, pinCheck.IsChecked);
+
+                // Live OneWay + Multi-hop mutation + null fallback
+                vm.Title = "Updated";
+                Assert.Equal("Updated", titleBlock.Text);
+                Assert.Equal("Updated", liveBox.Text);
+
+                vm.CurrentOrder.Customer.Name = "Linus";
+                Assert.Equal("Linus", hopBlock.Text);
+                vm.CurrentOrder = null;
+                Assert.Equal("Unknown", hopBlock.Text);
+
+                // Live TwoWay: TextBox (PropertyChanged), CheckBox, Slider
+                liveBox.Text = "FromUI";
+                Assert.Equal("FromUI", (string)vm.Title);
+                Assert.Equal("FromUI", titleBlock.Text);
+
+                pinCheck.IsChecked = false;
+                Assert.Equal(false, (bool?)vm.IsPinned);
+
+                slider.Value = 88.0;
+                Assert.Equal(88.0, (double)vm.Progress);
+                Assert.Equal(88.0, bar.Value);
+
+                // Live Debounce: shouldn't write immediately, should write after 50ms
+                debounceBox.Text = "search-term";
+                Assert.Equal("", (string)vm.Query);
+                PumpDispatcher(120);
+                Assert.Equal("search-term", (string)vm.Query);
+
+                // Live DataTemplate direct binder
+                var container = (ContentPresenter)list.ItemContainerGenerator.ContainerFromIndex(0);
+                container.ApplyTemplate();
+                var rowName = (TextBlock)list.ItemTemplate.FindName("RowName", container)!;
+                Assert.Equal("Grace", rowName.Text);
+                c1.Name = "Hopper";
+                Assert.Equal("Hopper", rowName.Text);
+            }
+            finally
+            {
+                window.Close();
+                PumpDispatcher(20);
+            }
+        });
+    }
+
+    [Fact]
+    public void Live_Wpf_direct_binder_releases_view_for_GC_after_window_close_while_vm_stays_alive()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBlock x:Name="TitleBlock" Text="{Bind Title}" />
+                <TextBlock Text="{Bind CurrentOrder.Customer.Name, FallbackValue='None'}" />
+                <TextBox Text="{Bind Query, Debounce=50}" />
+            </StackPanel>
+            """);
+
+        fixture.AssertSuccess(3);
+
+        RunOnSta(() =>
+        {
+            var (asm, _) = EmitAssembly(fixture);
+            var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
+            dynamic vm = Activator.CreateInstance(vmType)!;
+
+            var weakView = CreateShowAndClose(asm, fixture.Result.PreparedXaml, vm);
+
+            for (var i = 0; i < 6 && weakView.IsAlive; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                PumpDispatcher(10);
+            }
+
+            Assert.False(weakView.IsAlive, "Direct-bound view leaked after Window.Close() while ViewModel stayed alive.");
+            GC.KeepAlive(vm);
+        });
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference CreateShowAndClose(Assembly asm, string preparedXaml, dynamic vm)
+    {
+        var view = ParseLiveView(asm, preparedXaml);
+        view.DataContext = (object)vm;
+        var window = new Window
+        {
+            Content = view,
+            Width = 100,
+            Height = 100,
+            Left = -10000,
+            Top = -10000,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.None,
+            ShowActivated = false
+        };
+        window.Show();
+        PumpDispatcher(20);
+        var titleBlock = (TextBlock)view.FindName("TitleBlock")!;
+        Assert.Equal("Hello", titleBlock.Text);
+        vm.Title = "LiveBound";
+        Assert.Equal("LiveBound", titleBlock.Text);
+        window.Close();
+        window.Content = null;
+        PumpDispatcher(20);
+        return new WeakReference(view);
+    }
+
+    private static (Assembly Assembly, UserControl View) LoadLiveView(NativeFixture fixture)
+    {
+        var (asm, _) = EmitAssembly(fixture);
+        return (asm, ParseLiveView(asm, fixture.Result.PreparedXaml));
+    }
+
+    private static (Assembly Assembly, string Name) EmitAssembly(NativeFixture fixture)
+    {
+        var compilation = fixture.Compilation.AddSyntaxTrees(
+            CSharpSyntaxTree.ParseText(fixture.Result.GeneratedSource, cancellationToken: TestContext.Current.CancellationToken));
+        using var pe = new MemoryStream();
+        var emit = compilation.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
+        var asm = Assembly.Load(pe.ToArray());
+        return (asm, asm.GetName().Name!);
+    }
+
+    private static UserControl ParseLiveView(Assembly asm, string preparedXaml)
+    {
+        var asmName = asm.GetName().Name!;
+        var xaml = Regex.Replace(preparedXaml, "\\s+x:Class=\"[^\"]+\"", string.Empty);
+        xaml = xaml.Replace("clr-namespace:NativePrepareFixture\"", $"clr-namespace:NativePrepareFixture;assembly={asmName}\"");
+        using var sr = new StringReader(xaml);
+        using var xr = System.Xml.XmlReader.Create(sr);
+        var schema = XamlReader.GetWpfSchemaContext();
+        using var xamlReader = new System.Xaml.XamlXmlReader(xr, schema, new System.Xaml.XamlXmlReaderSettings { LocalAssembly = asm });
+        return (UserControl)XamlReader.Load(xamlReader);
+    }
+
+    private static void PumpDispatcher(int milliseconds)
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(milliseconds) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            frame.Continue = false;
+        };
+        timer.Start();
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static void RunOnSta(Action action)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                var dispatcher = Dispatcher.CurrentDispatcher;
+                if (!dispatcher.HasShutdownStarted)
+                    dispatcher.InvokeShutdown();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     private static NativeFixture PrepareDirect(string body) =>

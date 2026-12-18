@@ -29,9 +29,13 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
     internal static WpfNativeTypeScopeEnricher Instance { get; } = new();
 
     private readonly Compilation? compactCompilation;
+    private readonly Compilation? componentCompilation;
 
-    internal WpfNativeTypeScopeEnricher(Compilation? compactCompilation = null) =>
+    internal WpfNativeTypeScopeEnricher(Compilation? compactCompilation = null, Compilation? componentCompilation = null)
+    {
         this.compactCompilation = compactCompilation;
+        this.componentCompilation = componentCompilation ?? compactCompilation;
+    }
 
     internal static bool HasDataTypeMember(XamlDocumentModel document, Compilation compilation) =>
         document.ClassFullName is { } rootName &&
@@ -93,8 +97,13 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
                         .Where(assignment => !IsPreviewBindings(assignment.XmlNamespace, assignment.PropertyName)).ToImmutableArray()
                 }
             };
+        var inferredComponentDataType = InferComponentDataType(document, componentCompilation);
         if (declarations.Count == 0)
+        {
+            if (inferredComponentDataType is not null)
+                document = document with { RootObject = document.RootObject with { DataType = inferredComponentDataType } };
             return (document, ImmutableArray<DiagnosticInfo>.Empty);
+        }
 
         var diagnostics = ImmutableArray.CreateBuilder<DiagnosticInfo>();
         var root = Apply(document.RootObject);
@@ -127,6 +136,10 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
                     !IsDataType(assignment.XmlNamespace, assignment.PropertyName) &&
                     !(ReferenceEquals(node, document.RootObject) && compactType is not null &&
                       assignment.PropertyName == DataTypeName && assignment.XmlNamespace.Length == 0)).ToImmutableArray();
+            }
+            else if (ReferenceEquals(node, document.RootObject) && type is null && inferredComponentDataType is not null)
+            {
+                type = inferredComponentDataType;
             }
 
             return node with
@@ -166,6 +179,19 @@ internal sealed class WpfNativeTypeScopeEnricher : IXamlDocumentEnricher
             var (line, column) = Position(attribute);
             diagnostics.Add(new DiagnosticInfo("TX0218", message, document.FilePath, line, column, true));
         }
+    }
+
+    private static string? InferComponentDataType(XamlDocumentModel document, Compilation? compilation)
+    {
+        if (compilation is null || document.RootObject.DataType is not null ||
+            document.ClassFullName is not { Length: > 0 } className)
+            return null;
+        var symbol = compilation.GetTypeByMetadataName(className);
+        if (symbol is null)
+            return null;
+        return symbol.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.ComponentAttribute")
+            ? className
+            : null;
     }
 
     internal static bool IsInIgnoredElement(XAttribute attribute, ImmutableHashSet<string> ignoredNamespaces)

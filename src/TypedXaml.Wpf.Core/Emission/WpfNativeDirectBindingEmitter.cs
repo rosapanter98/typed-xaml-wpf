@@ -426,7 +426,7 @@ internal static class WpfNativeDirectBindingEmitter
             {
                 var step = entry.Steps[h];
                 var v = $"__w{h}";
-                sb.Append(indent).Append("                var ").Append(v).Append(" = ").Append(ownerExpr).Append('.').Append(step.PropertyName).AppendLine(";");
+                sb.Append(indent).Append("                var ").Append(v).Append(" = ").Append(ownerExpr).Append('.').Append(Id(step.PropertyName)).AppendLine(";");
                 if (!step.IsValueType)
                     sb.Append(indent).Append("                if (").Append(v).AppendLine(" is null) return;");
                 ownerExpr = v;
@@ -438,7 +438,7 @@ internal static class WpfNativeDirectBindingEmitter
                 var leafTypeName = leaf.PropertyType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).TrimEnd('?');
                 sb.Append(indent).Append("                var __sel = ").Append(field).Append(propAccess).AppendLine(";");
                 sb.Append(indent).Append("                if (__sel is null || __sel is ").Append(leafTypeName).Append(") ")
-                    .Append(ownerExpr).Append('.').Append(leaf.PropertyName).Append(" = (__sel as ").Append(leafTypeName).AppendLine(")!;");
+                    .Append(ownerExpr).Append('.').Append(Id(leaf.PropertyName)).Append(" = (__sel as ").Append(leafTypeName).AppendLine(")!;");
             }
             else
             {
@@ -453,7 +453,7 @@ internal static class WpfNativeDirectBindingEmitter
                     WpfNativeDirectBindingPlanner.TwoWayKind.PopupOpen => field + ".IsOpen",
                     _ => "default!"
                 };
-                sb.Append(indent).Append("                ").Append(ownerExpr).Append('.').Append(leaf.PropertyName).Append(" = ").Append(readExpr).AppendLine(";");
+                sb.Append(indent).Append("                ").Append(ownerExpr).Append('.').Append(Id(leaf.PropertyName)).Append(" = ").Append(readExpr).AppendLine(";");
             }
             sb.Append(indent).AppendLine("            }");
             sb.Append(indent).AppendLine("            finally { _writing = false; }");
@@ -472,21 +472,23 @@ internal static class WpfNativeDirectBindingEmitter
             {
                 var rt = entry.ExpressionResultType;
                 if (rt?.SpecialType == SpecialType.System_String)
-                    sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName).Append(" = ").Append(expr).AppendLine(" ?? \"\";");
+                    sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).Append(" = ").Append(expr).AppendLine(" ?? \"\";");
                 else if (rt is { IsValueType: true })
-                    sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName).Append(" = ").Append(expr).AppendLine(".ToString();");
+                    sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).Append(" = ").Append(expr).AppendLine(".ToString();");
+                else if (rt is null)
+                    sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).Append(" = ((object?)").Append(expr).AppendLine(")?.ToString() ?? \"\";");
                 else
-                    sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName).Append(" = ").Append(expr).AppendLine("?.ToString() ?? \"\";");
+                    sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).Append(" = ").Append(expr).AppendLine("?.ToString() ?? \"\";");
             }
             else
             {
-                sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName).Append(" = ").Append(expr).AppendLine(";");
+                sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).Append(" = ").Append(expr).AppendLine(";");
             }
             return;
         }
         if (entry.Steps.Length == 1)
         {
-            EmitAssignment(sb, indent, entry, "source." + entry.Steps[0].PropertyName);
+            EmitAssignment(sb, indent, entry, "source." + Id(entry.Steps[0].PropertyName));
             return;
         }
         var curExpr = "source";
@@ -494,7 +496,7 @@ internal static class WpfNativeDirectBindingEmitter
         {
             var step = entry.Steps[h];
             var hopVar = $"__v{h}";
-            sb.Append(indent).Append("var ").Append(hopVar).Append(" = ").Append(curExpr).Append('.').Append(step.PropertyName).AppendLine(";");
+            sb.Append(indent).Append("var ").Append(hopVar).Append(" = ").Append(curExpr).Append('.').Append(Id(step.PropertyName)).AppendLine(";");
             if (!entry.OneTime)
             {
                 var field = $"_hop_{entryIndex}_{h}";
@@ -528,8 +530,11 @@ internal static class WpfNativeDirectBindingEmitter
             }
             curExpr = hopVar;
         }
-        EmitAssignment(sb, indent, entry, curExpr + "." + entry.Steps[entry.Steps.Length - 1].PropertyName);
+        EmitAssignment(sb, indent, entry, curExpr + "." + Id(entry.Steps[entry.Steps.Length - 1].PropertyName));
     }
+
+    private static string Id(string name) =>
+        SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
 
     private static void EmitAssignment(StringBuilder sb, string indent, WpfNativeDirectBindingPlanner.DirectEntry entry, string valueExpr)
     {

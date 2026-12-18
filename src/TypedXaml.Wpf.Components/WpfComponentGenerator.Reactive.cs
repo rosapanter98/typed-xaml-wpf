@@ -41,6 +41,7 @@ public sealed partial class WpfComponentGenerator
         // Collect [Observable] / [State] fields
         var stateFields = new List<(IFieldSymbol Field, string PropertyName)>();
         var fieldToProp = new Dictionary<string, string>(StringComparer.Ordinal);
+        var seenStateProps = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in owner.GetMembers().OfType<IFieldSymbol>())
         {
             if (field.IsStatic || field.IsConst) continue;
@@ -61,6 +62,12 @@ public sealed partial class WpfComponentGenerator
                     $"Field '{field.Name}' must be lowercase or underscore-prefixed so a distinct PascalCase property can be generated."));
                 continue;
             }
+            if (!seenStateProps.Add(propName))
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, field.Locations.FirstOrDefault() ?? Location.None,
+                    $"Duplicate generated reactive property '{propName}' from field '{field.Name}'."));
+                continue;
+            }
             stateFields.Add((field, propName));
             fieldToProp[field.Name] = propName;
         }
@@ -72,6 +79,18 @@ public sealed partial class WpfComponentGenerator
             var attr = prop.GetAttributes().FirstOrDefault(a =>
                 a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.PropAttribute");
             if (attr is null) continue;
+            if (prop.IsStatic)
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, prop.Locations.FirstOrDefault() ?? Location.None,
+                    $"[Prop] on '{prop.Name}' cannot be static."));
+                continue;
+            }
+            if (!IsPartialProperty(prop, token))
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, prop.Locations.FirstOrDefault() ?? Location.None,
+                    $"[Prop] on '{prop.Name}' must be declared as a partial property."));
+                continue;
+            }
             if (!Inherits(owner, dpObjectSymbol))
             {
                 output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, prop.Locations.FirstOrDefault() ?? Location.None,
@@ -84,6 +103,7 @@ public sealed partial class WpfComponentGenerator
         // Collect [Command] methods
         var taskSymbol = compilation.GetTypeByMetadataName("System.Threading.Tasks.Task");
         var commands = new List<CommandInfo>();
+        var seenCommandProps = new HashSet<string>(StringComparer.Ordinal);
         foreach (var method in owner.GetMembers().OfType<IMethodSymbol>())
         {
             if (method.IsStatic || method.MethodKind != MethodKind.Ordinary) continue;
@@ -107,6 +127,12 @@ public sealed partial class WpfComponentGenerator
                 ? method.Name.Substring(0, method.Name.Length - 5)
                 : method.Name;
             var cmdPropName = baseName + "Command";
+            if (!seenCommandProps.Add(cmdPropName))
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, method.Locations.FirstOrDefault() ?? Location.None,
+                    $"Duplicate generated command property '{cmdPropName}' from method '{method.Name}'."));
+                continue;
+            }
             string? canExecuteName = attr.NamedArguments.FirstOrDefault(kv => kv.Key == "CanExecute").Value.Value as string;
             var allowConcurrent = attr.NamedArguments.Any(kv => kv.Key == "AllowConcurrentExecutions" && kv.Value.Value is true);
             var canExecuteIsMethod = false;
@@ -155,11 +181,33 @@ public sealed partial class WpfComponentGenerator
                     ? pds.ExpressionBody.Expression
                     : pds.AccessorList?.Accessors.FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
                 if (body is null) continue;
-                foreach (var id in body.DescendantNodes().OfType<IdentifierNameSyntax>())
+                foreach (var id in body.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
                     refs.Add(id.Identifier.ValueText);
             }
             if (refs.Count > 0)
                 computedDeps[prop.Name] = refs;
+        }
+
+        // Also walk CanExecute method bodies so [Command(CanExecute = nameof(CanSaveMethod))] auto-tracks dependencies
+        var canExecuteMethodDeps = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var cmd in commands)
+        {
+            if (!cmd.CanExecuteIsMethod || string.IsNullOrEmpty(cmd.CanExecuteName)) continue;
+            if (canExecuteMethodDeps.ContainsKey(cmd.CanExecuteName!)) continue;
+            var ceMethod = owner.GetMembers(cmd.CanExecuteName!).OfType<IMethodSymbol>()
+                .FirstOrDefault(m => !m.IsStatic && m.ReturnType.SpecialType == SpecialType.System_Boolean && m.Parameters.Length <= 1);
+            if (ceMethod is null) continue;
+            var refs = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var syntaxRef in ceMethod.DeclaringSyntaxReferences)
+            {
+                if (syntaxRef.GetSyntax(token) is not MethodDeclarationSyntax mds) continue;
+                SyntaxNode? body = (SyntaxNode?)mds.ExpressionBody?.Expression ?? mds.Body;
+                if (body is null) continue;
+                foreach (var id in body.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+                    refs.Add(id.Identifier.ValueText);
+            }
+            if (refs.Count > 0)
+                canExecuteMethodDeps[cmd.CanExecuteName!] = refs;
         }
 
         // Compute transitive reverse dependencies: sourceProp -> ordered list of computed properties to notify
@@ -188,12 +236,21 @@ public sealed partial class WpfComponentGenerator
             dependents[sourceName] = ordered;
         }
 
-        // Map each source property -> commands whose CanExecute depends on it (directly or transitively)
+        // Map each source property -> commands whose CanExecute depends on it (directly, via computed props, or via CanExecute method body)
         Dictionary<string, List<CommandInfo>> dependentCommands = new(StringComparer.Ordinal);
         foreach (var sourceName in dependents.Keys)
         {
             var affected = new HashSet<string>(dependents[sourceName], StringComparer.Ordinal) { sourceName };
-            var cmds = commands.Where(c => !string.IsNullOrEmpty(c.CanExecuteName) && affected.Contains(c.CanExecuteName!)).ToList();
+            foreach (var (f, p) in stateFields)
+                if (p == sourceName) affected.Add(f.Name);
+            var cmds = commands.Where(c =>
+            {
+                if (string.IsNullOrEmpty(c.CanExecuteName)) return false;
+                if (affected.Contains(c.CanExecuteName!)) return true;
+                if (c.CanExecuteIsMethod && canExecuteMethodDeps.TryGetValue(c.CanExecuteName!, out var mRefs))
+                    return mRefs.Any(r => affected.Contains(r));
+                return false;
+            }).ToList();
             dependentCommands[sourceName] = cmds;
         }
 
@@ -476,6 +533,10 @@ public sealed partial class WpfComponentGenerator
     private static bool IsPartialClass(INamedTypeSymbol owner) =>
         owner.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is ClassDeclarationSyntax c &&
             c.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword)));
+
+    private static bool IsPartialProperty(IPropertySymbol prop, System.Threading.CancellationToken token) =>
+        prop.DeclaringSyntaxReferences.Any(r => r.GetSyntax(token) is PropertyDeclarationSyntax p &&
+            p.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword)));
 
     private static bool HasMemberInHierarchy(INamedTypeSymbol type, string name)
     {

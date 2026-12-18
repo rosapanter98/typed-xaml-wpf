@@ -382,6 +382,62 @@ public sealed class WpfComponentGeneratorTests
     }
 
     [Fact]
+    public void Reactive_CanExecute_method_auto_tracks_dependencies_and_collisions_emit_TX2507()
+    {
+        // 1. CanExecute METHOD body referencing [Observable] auto-raises CanExecuteChanged
+        var (okComp, okRes) = Compile("""
+            using TypedXaml.Wpf;
+
+            namespace ReactiveFixture;
+
+            public partial class MethodGuardVm
+            {
+                [Observable] private string title = "";
+                public bool IsNonEmpty => title.Length > 0;
+                private bool CanSubmit() => IsNonEmpty;
+
+                [Command(CanExecute = nameof(CanSubmit))]
+                public void Submit() { }
+            }
+            """);
+
+        Assert.Empty(okRes.Diagnostics);
+        using var pe = new MemoryStream();
+        var emit = okComp.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emit.Success, string.Join("\n", emit.Diagnostics));
+        var asm = System.Reflection.Assembly.Load(pe.ToArray());
+        dynamic vm = Activator.CreateInstance(asm.GetType("ReactiveFixture.MethodGuardVm", throwOnError: true)!)!;
+        var cmd = (System.Windows.Input.ICommand)vm.SubmitCommand;
+        var raised = 0;
+        cmd.CanExecuteChanged += (_, _) => raised++;
+        Assert.False(cmd.CanExecute(null));
+        vm.Title = "Ready";
+        Assert.Equal(1, raised);
+        Assert.True(cmd.CanExecute(null));
+
+        // 2. Duplicate [Observable], duplicate [Command], and non-partial [Prop] all emit TX2507
+        var (_, badRes) = Compile("""
+            using System.Windows.Controls;
+            using TypedXaml.Wpf;
+
+            namespace ReactiveFixture;
+
+            [Component]
+            public partial class CollisionVm : UserControl
+            {
+                [Observable] private string name = "";
+                [Observable] private string _name = "";
+                [Prop] public string NonPartialProp { get; set; } = "";
+
+                [Command] public void Save() { }
+                [Command] public System.Threading.Tasks.Task SaveAsync() => System.Threading.Tasks.Task.CompletedTask;
+            }
+            """);
+
+        Assert.Equal(3, badRes.Diagnostics.Count(d => d.Id == "TX2507"));
+    }
+
+    [Fact]
     public void Does_not_emit_helpers_for_unrelated_attributes()
     {
         var (_, result) = Compile("""

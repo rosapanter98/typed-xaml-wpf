@@ -54,6 +54,7 @@ public sealed class DirectBindingTests
             private bool isDropdownOpen;
             private int? optionalRank;
             private double? optionalScore;
+            private string _event = "Launch";
             public string InitOnlyCode { get; init; } = "INIT";
 
             public string Title { get => title; set { title = value; Raise(nameof(Title)); } }
@@ -72,6 +73,7 @@ public sealed class DirectBindingTests
             public bool IsDropdownOpen { get => isDropdownOpen; set { isDropdownOpen = value; Raise(nameof(IsDropdownOpen)); } }
             public int? OptionalRank { get => optionalRank; set { optionalRank = value; Raise(nameof(OptionalRank)); } }
             public double? OptionalScore { get => optionalScore; set { optionalScore = value; Raise(nameof(OptionalScore)); } }
+            public string @event { get => _event; set { _event = value; Raise("event"); } }
             public void RaiseAll() => PropertyChanged?.Invoke(this, new(""));
             public event PropertyChangedEventHandler? PropertyChanged;
             private void Raise(string name) => PropertyChanged?.Invoke(this, new(name));
@@ -607,6 +609,65 @@ public sealed class DirectBindingTests
                 Assert.True(done.Wait(2000));
                 PumpDispatcher(40);
                 Assert.Equal("FromBackgroundThread", titleBlock.Text);
+            }
+            finally
+            {
+                window.Close();
+                PumpDispatcher(20);
+            }
+        });
+    }
+
+    [Fact]
+    public void Adversarial_keyword_property_and_FrameworkContentElement_Run_update_live()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBlock x:Name="KwBlock" Text="{Bind event}" />
+                <TextBox x:Name="KwBox" Text="{Bind event, UpdateSourceTrigger=PropertyChanged}" />
+                <TextBlock><Run x:Name="InlineRun" Text="{Bind Title}" /></TextBlock>
+            </StackPanel>
+            """);
+
+        fixture.AssertSuccess(3);
+        Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
+        Assert.Contains("source.@event", fixture.Result.GeneratedSource);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
+            dynamic vm = Activator.CreateInstance(vmType)!;
+            view.DataContext = vm;
+
+            var window = new Window
+            {
+                Content = view,
+                Width = 200,
+                Height = 200,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false
+            };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+
+                var kwBlock = (TextBlock)view.FindName("KwBlock")!;
+                var kwBox = (TextBox)view.FindName("KwBox")!;
+                var run = (System.Windows.Documents.Run)view.FindName("InlineRun")!;
+
+                Assert.Equal("Launch", kwBlock.Text);
+                Assert.Equal("Hello", run.Text);
+
+                kwBox.Text = "Orbit";
+                Assert.Equal("Orbit", kwBlock.Text);
+
+                vm.Title = "UpdatedRun";
+                Assert.Equal("UpdatedRun", run.Text);
             }
             finally
             {

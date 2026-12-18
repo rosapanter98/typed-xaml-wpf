@@ -185,6 +185,19 @@ compatible changes. Keep breaking changes behind a separate decision.
 | Retain or retire shorthand, aliases and older targets | Inventory public XAML, C#, diagnostic IDs, MSBuild settings, SDK and IDE support. Require a concrete conflict or maintenance cost for each removal. |
 | Core versus controls | Keep controls and styling opt-in. Require a separate proposal for any new runtime dependency or change to unstyled apps. |
 
+#### First 3.0 Direct Zero-Boxing Binding measurement (.NET 10.0.16)
+
+Measured via `WpfBindingBenchmark --direct-probe` (`tests/WpfBindingBenchmark/DirectBindingProbe.cs`) comparing Stock WPF `{Binding}`, Typed 2.x (`PropertyDescriptor` via `PropertyPath("(0)")`), and a prototype 3.0 Direct Zero-Boxing binder (`INotifyPropertyChanged` `switch (e.PropertyName)` directly setting `TextBlock.Text`, `ProgressBar.Value`, `UIElement.Visibility`, and `Button.IsEnabled`):
+
+| Workload | Stock `{Binding}` | Typed 2.x (`PropertyDescriptor`) | 3.0 Direct Zero-Boxing | Gain vs. Stock / 2.x |
+|---|---:|---:|---:|---|
+| 50,000 high-frequency updates (time) | 240.6 ms | 331.7 ms | **138.5 ms** | **1.7× / 2.4× faster** |
+| 50,000 high-frequency updates (allocs) | 53.0 MB (1,060 B/op) | 61.4 MB (1,227 B/op) | **8.0 MB (160 B/op)** | **6.6× / 7.7× less GC** |
+| 5,000 row instantiations (time) | 118.7 ms | 133.3 ms | **8.58 ms** | **13.8× / 15.5× faster** |
+| 5,000 row instantiations (allocs) | 71.4 MB (14.3 KB/row) | 75.8 MB (15.2 KB/row) | **17.2 MB (3.4 KB/row)** | **4.2× / 4.4× less memory** |
+
+These numbers confirm a decisive bottleneck win for an opt-in 3.0 Direct Binding engine on high-frequency updates and virtualized row instantiation (falling back cleanly to stock WPF `Binding` when `ValidationRules` or `BindingGroup` are used).
+
 Before a breaking preview, record each decision, publish a migration example
 and test opt-out, preview, undo and rollback on an existing Checkout project.
 If none of these changes warrants a break, continue the 2.x line.

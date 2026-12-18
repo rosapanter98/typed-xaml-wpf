@@ -23,6 +23,9 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--direct-probe"])
+            return DirectBindingProbe.Run();
+
         if (args.Length is < 2 or > 4 || !int.TryParse(args[0], out var repetitions) || repetitions < 1)
             throw new ArgumentException("Pass a positive repetition count and a new result JSON path.");
 

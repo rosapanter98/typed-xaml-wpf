@@ -148,7 +148,8 @@ public static class WpfDiagnosticCatalog
             Create("TX0237", "Conflicting keyboard shortcut", DiagnosticSeverity.Warning),
             Create("TX0238", "Invalid WPF control template part"),
             Create("TX0239", "Incompatible WPF static resource"),
-            Create("TX0240", "Invalid WPF visual state pair")
+            Create("TX0240", "Invalid WPF visual state pair"),
+            Create("TX0241", "Direct binding coverage report", DiagnosticSeverity.Info)
         };
         return descriptors.ToImmutableDictionary(descriptor => descriptor.Id, StringComparer.Ordinal);
     }

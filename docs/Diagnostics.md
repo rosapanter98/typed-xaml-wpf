@@ -389,7 +389,13 @@ names a missing state or two states in different groups. For example,
 The check skips templates without explicit groups, custom visual state
 managers and unresolved state names. Runtime templates remain WPF's responsibility.
 
-### TX2500 through TX2506
+### TX2500 through TX2507
+
+Generated WPF dependency properties, attached properties, typed view registrations, templated control parts, routed events, and reactive `[Component]` / `[Observable]` / `[State]` / `[Prop]` / `[Command]` members (`TX2507`).
+
+### TX0241
+
+Informational direct-binding coverage summary emitted per view when `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` and `<TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>` are enabled.
 
 See [component diagnostics](Components.md#diagnostics) for property metadata, template parts,
 routed events and conflicts in the view registry.

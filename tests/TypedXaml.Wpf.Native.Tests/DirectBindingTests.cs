@@ -350,7 +350,7 @@ public sealed class DirectBindingTests
     }
 
     [Fact]
-    public void Extended_TwoWay_controls_and_coverage_report_TX0304_work_end_to_end()
+    public void Extended_TwoWay_controls_and_coverage_report_TX0241_work_end_to_end()
     {
         var fixture = NativeTestSchema.Prepare("""
             <StackPanel>
@@ -364,7 +364,7 @@ public sealed class DirectBindingTests
             implicitProperties: true, implicitExtensions: true, directBindings: true, directBindingsReport: true);
 
         fixture.AssertSuccess(6);
-        var report = Assert.Single(fixture.Result.Diagnostics, d => d.Id == "TX0304");
+        var report = Assert.Single(fixture.Result.Diagnostics, d => d.Id == "TX0241");
         Assert.False(report.IsError);
         Assert.Contains("5/6", report.Message);
         Assert.Contains("1 fell back", report.Message);

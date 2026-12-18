@@ -612,6 +612,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         // Apply the current MSBuild command-line warning policy before publishing.
         if (BuildEngine is IBuildEngine8 engine && engine.ShouldTreatWarningAsError(code))
             Log.LogError(null, code, null, file, line, column, 0, 0, "{0}", message);
+        else if (string.Equals(code, "TX0241", StringComparison.Ordinal))
+            Log.LogMessage(null, code, null, file, line, column, 0, 0, MessageImportance.High, "{0}", message);
         else
             Log.LogWarning(null, code, null, file, line, column, 0, 0, "{0}", message);
     }

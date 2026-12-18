@@ -17,7 +17,7 @@ Add to your `.csproj`:
 ```xml
 <PropertyGroup>
   <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
-  <!-- Optional: emit TX0304 per-view direct vs fallback coverage summary -->
+  <!-- Optional: emit TX0241 per-view direct vs fallback coverage summary -->
   <TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>
 </PropertyGroup>
 ```

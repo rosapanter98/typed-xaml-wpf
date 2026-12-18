@@ -726,7 +726,7 @@ public sealed class WpfNativeBindingCompiler
             if (totalCount > 0)
             {
                 var pct = (int)Math.Round(100.0 * directCount / totalCount);
-                diagnostics.Add(new DiagnosticInfo("TX0304",
+                diagnostics.Add(new DiagnosticInfo("TX0241",
                     $"Direct bindings: {directCount}/{totalCount} ({pct}%)" +
                     (fallbackCount > 0 ? $" — {fallbackCount} fell back to stock WPF Binding." : "."),
                     input.FilePath, 1, 1, false));

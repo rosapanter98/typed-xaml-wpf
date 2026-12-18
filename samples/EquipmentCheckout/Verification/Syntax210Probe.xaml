@@ -1,0 +1,49 @@
+<UserControl DataType="Syntax210Model">
+    <StackPanel Spacing="10">
+        <Border x:Name="StateCard"
+                Background="#1E293B"
+                Opacity="0.9"
+                Hover.Background="#334155"
+                Hover.Opacity="1"
+                Hover.Cursor="Hand"
+                Transition="150ms"
+                Padding="10">
+            <TextBlock Text="Interactive card" />
+        </Border>
+
+        <tx:If x:Name="IfElseHost" When="{Bind IsOnline}">
+            <TextBlock Tag="then" Text="Online" />
+            <tx:Else>
+                <TextBlock Tag="else" Text="Offline" />
+            </tx:Else>
+        </tx:If>
+
+        <tx:Switch x:Name="SwitchHost" Value="{Bind Phase}">
+            <tx:Case Is="CheckingOut">
+                <TextBlock Tag="case-checkout" Text="Checking out" />
+            </tx:Case>
+            <tx:Default>
+                <TextBlock Tag="case-default" Text="Standby" />
+            </tx:Default>
+        </tx:Switch>
+
+        <tx:For x:Name="ForHost" Each="{Bind Loans}">
+            <TextBlock Tag="row" Text="{Bind Equipment}" />
+            <tx:Empty>
+                <TextBlock Tag="empty-list" Text="No loans" />
+            </tx:Empty>
+        </tx:For>
+
+        <tx:Await x:Name="AwaitHost" Task="{Bind PendingLoan}">
+            <tx:Loading>
+                <TextBlock Tag="await-loading" Text="Loading loan..." />
+            </tx:Loading>
+            <tx:Error>
+                <TextBlock Tag="await-error" Text="Load failed" />
+            </tx:Error>
+            <tx:Loaded>
+                <TextBlock Tag="await-loaded" Text="{Bind Equipment}" />
+            </tx:Loaded>
+        </tx:Await>
+    </StackPanel>
+</UserControl>

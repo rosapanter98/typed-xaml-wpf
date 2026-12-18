@@ -77,6 +77,9 @@ internal static class AppSmoke
 #if CHECKOUT_VERIFY_COMPACT_20
         CompactSelectionProbe.Verify();
 #endif
+#if CHECKOUT_VERIFY_SYNTAX_210
+        Syntax210Probe.Verify();
+#endif
 #if CHECKOUT_VERIFY_FORMS_22
         CheckoutFormProbe.Verify(output);
 #if CHECKOUT_FORMS_23

@@ -103,7 +103,7 @@
   </ItemGroup>
   <Target Name="CollectWpfAnalyzerSymbols">
     <ItemGroup>
-      <TfmSpecificDebugSymbolsFile Include="$(OutputPath)XamlToCSharpGenerator.*.pdb"
+      <TfmSpecificDebugSymbolsFile Include="$(OutputPath)XamlToCSharpGenerator.*.pdb;$(OutputPath)TypedXaml.Wpf.*.pdb"
                                    Exclude="$(OutputPath)$(AssemblyName).pdb"
                                    TargetFramework="$(TargetFramework)" />
     </ItemGroup>

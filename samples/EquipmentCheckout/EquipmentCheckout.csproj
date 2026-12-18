@@ -67,6 +67,14 @@
     <CheckoutVerifyForms22>true</CheckoutVerifyForms22>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_FORMS_22</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutVerifyForms22)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '2.10.0'))">
+    <CheckoutVerifySyntax210>true</CheckoutVerifySyntax210>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_SYNTAX_210</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutVerifySyntax210)' != 'true'">
+    <Page Remove="Verification\Syntax210Probe.xaml" />
+    <Compile Remove="Verification\Syntax210Probe.xaml.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifyForms22)' != 'true'">
     <Page Remove="Verification\CheckoutFormProbe.xaml" />
     <Compile Remove="Verification\CheckoutFormProbe.xaml.cs" />

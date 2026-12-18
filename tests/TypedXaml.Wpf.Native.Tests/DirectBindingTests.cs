@@ -72,6 +72,7 @@ public sealed class DirectBindingTests
             public bool IsDropdownOpen { get => isDropdownOpen; set { isDropdownOpen = value; Raise(nameof(IsDropdownOpen)); } }
             public int? OptionalRank { get => optionalRank; set { optionalRank = value; Raise(nameof(OptionalRank)); } }
             public double? OptionalScore { get => optionalScore; set { optionalScore = value; Raise(nameof(OptionalScore)); } }
+            public void RaiseAll() => PropertyChanged?.Invoke(this, new(""));
             public event PropertyChangedEventHandler? PropertyChanged;
             private void Raise(string name) => PropertyChanged?.Invoke(this, new(name));
         }
@@ -534,6 +535,78 @@ public sealed class DirectBindingTests
                 Assert.Equal("Unknown", hopBlock.Text);
                 oldCustomer.Name = "StaleGhost";
                 Assert.Equal("Unknown", hopBlock.Text);
+            }
+            finally
+            {
+                window.Close();
+                PumpDispatcher(20);
+            }
+        });
+    }
+
+    [Fact]
+    public void Adversarial_caret_preservation_NewItemPlaceholder_and_cross_thread_dispatch()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBlock x:Name="TitleBlock" Text="{Bind Title}" />
+                <TextBox x:Name="EditBox" Text="{Bind Title, UpdateSourceTrigger=PropertyChanged}" />
+                <ListBox x:Name="CustomerBox" SelectedItem="{Bind SelectedCustomer}" />
+            </StackPanel>
+            """);
+
+        fixture.AssertSuccess(3);
+        Assert.Contains("if (!ReferenceEquals(sender, inpc)) return;", fixture.Result.GeneratedSource);
+        Assert.Contains("string.Equals(__target.Text, __nextText", fixture.Result.GeneratedSource);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
+            dynamic vm = Activator.CreateInstance(vmType)!;
+            view.DataContext = vm;
+
+            var window = new Window
+            {
+                Content = view,
+                Width = 200,
+                Height = 200,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false
+            };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+
+                var titleBlock = (TextBlock)view.FindName("TitleBlock")!;
+                var editBox = (TextBox)view.FindName("EditBox")!;
+                var customerBox = (ListBox)view.FindName("CustomerBox")!;
+
+                // 1. Caret position preserved on PropertyChanged("") when text is unchanged
+                editBox.CaretIndex = 3;
+                vm.RaiseAll();
+                Assert.Equal(3, editBox.CaretIndex);
+
+                // 2. Selecting CollectionView.NewItemPlaceholder does NOT throw InvalidCastException
+                var placeholder = System.Windows.Data.CollectionView.NewItemPlaceholder;
+                customerBox.Items.Add(placeholder);
+                customerBox.SelectedItem = placeholder;
+                Assert.Null((object?)vm.SelectedCustomer);
+
+                // 3. Cross-thread PropertyChanged marshals safely onto the WPF Dispatcher
+                var done = new ManualResetEventSlim();
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    vm.Title = "FromBackgroundThread";
+                    done.Set();
+                });
+                Assert.True(done.Wait(2000));
+                PumpDispatcher(40);
+                Assert.Equal("FromBackgroundThread", titleBlock.Text);
             }
             finally
             {

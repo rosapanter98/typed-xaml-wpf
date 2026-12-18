@@ -263,6 +263,7 @@ internal static class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("                view.Dispatcher.BeginInvoke(new global::System.Action<object?, global::System.ComponentModel.PropertyChangedEventArgs>(OnSourcePropertyChanged), sender, e);");
             sb.Append(indent).AppendLine("                return;");
             sb.Append(indent).AppendLine("            }");
+            sb.Append(indent).AppendLine("            if (!ReferenceEquals(sender, inpc)) return;");
             sb.Append(indent).AppendLine("            switch (e.PropertyName)");
             sb.Append(indent).AppendLine("            {");
             foreach (var group in entries
@@ -297,7 +298,9 @@ internal static class WpfNativeDirectBindingEmitter
             sb.Append(indent).Append("            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == ")
                 .Append(SymbolDisplay.FormatLiteral(nextProp, true)).AppendLine(")");
             sb.Append(indent).AppendLine("            {");
-            sb.Append(indent).AppendLine("                if (!view.Dispatcher.CheckAccess()) { view.Dispatcher.BeginInvoke(new global::System.Action(Update_" + hop.EntryIndex + ")); return; }");
+            sb.Append(indent).Append("                if (!view.Dispatcher.CheckAccess()) { view.Dispatcher.BeginInvoke(new global::System.Action<object?, global::System.ComponentModel.PropertyChangedEventArgs>(OnHop_")
+                .Append(hop.EntryIndex).Append('_').Append(hop.HopIndex).AppendLine("), sender, e); return; }");
+            sb.Append(indent).Append("                if (!ReferenceEquals(sender, ").Append(hop.FieldName).AppendLine(")) return;");
             sb.Append(indent).Append("                Update_").Append(hop.EntryIndex).AppendLine("();");
             sb.Append(indent).AppendLine("            }");
             sb.Append(indent).AppendLine("        }");
@@ -429,20 +432,29 @@ internal static class WpfNativeDirectBindingEmitter
                 ownerExpr = v;
             }
             var leaf = entry.Steps[entry.Steps.Length - 1];
-            var readExpr = entry.TwoWay switch
+            if (entry.TwoWay is WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedItem or WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedValue)
             {
-                WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged or WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus => field + ".Text",
-                WpfNativeDirectBindingPlanner.TwoWayKind.ToggleButtonChecked => leaf.PropertyType.SpecialType == SpecialType.System_Boolean ? $"({field}.IsChecked == true)" : $"{field}.IsChecked",
-                WpfNativeDirectBindingPlanner.TwoWayKind.RangeBaseValue => field + ".Value",
-                WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedItem => $"({leaf.PropertyType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}){field}.SelectedItem",
-                WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedIndex => field + ".SelectedIndex",
-                WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedValue => $"({leaf.PropertyType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}){field}.SelectedValue",
-                WpfNativeDirectBindingPlanner.TwoWayKind.DatePickerSelectedDate => field + ".SelectedDate",
-                WpfNativeDirectBindingPlanner.TwoWayKind.ExpanderExpanded => field + ".IsExpanded",
-                WpfNativeDirectBindingPlanner.TwoWayKind.PopupOpen => field + ".IsOpen",
-                _ => "default!"
-            };
-            sb.Append(indent).Append("                ").Append(ownerExpr).Append('.').Append(leaf.PropertyName).Append(" = ").Append(readExpr).AppendLine(";");
+                var propAccess = entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedItem ? ".SelectedItem" : ".SelectedValue";
+                var leafTypeName = leaf.PropertyType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).TrimEnd('?');
+                sb.Append(indent).Append("                var __sel = ").Append(field).Append(propAccess).AppendLine(";");
+                sb.Append(indent).Append("                if (__sel is null || __sel is ").Append(leafTypeName).Append(") ")
+                    .Append(ownerExpr).Append('.').Append(leaf.PropertyName).Append(" = (__sel as ").Append(leafTypeName).AppendLine(")!;");
+            }
+            else
+            {
+                var readExpr = entry.TwoWay switch
+                {
+                    WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged or WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus => field + ".Text",
+                    WpfNativeDirectBindingPlanner.TwoWayKind.ToggleButtonChecked => leaf.PropertyType.SpecialType == SpecialType.System_Boolean ? $"({field}.IsChecked == true)" : $"{field}.IsChecked",
+                    WpfNativeDirectBindingPlanner.TwoWayKind.RangeBaseValue => field + ".Value",
+                    WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedIndex => field + ".SelectedIndex",
+                    WpfNativeDirectBindingPlanner.TwoWayKind.DatePickerSelectedDate => field + ".SelectedDate",
+                    WpfNativeDirectBindingPlanner.TwoWayKind.ExpanderExpanded => field + ".IsExpanded",
+                    WpfNativeDirectBindingPlanner.TwoWayKind.PopupOpen => field + ".IsOpen",
+                    _ => "default!"
+                };
+                sb.Append(indent).Append("                ").Append(ownerExpr).Append('.').Append(leaf.PropertyName).Append(" = ").Append(readExpr).AppendLine(";");
+            }
             sb.Append(indent).AppendLine("            }");
             sb.Append(indent).AppendLine("            finally { _writing = false; }");
             sb.Append(indent).AppendLine("        }");
@@ -546,8 +558,18 @@ internal static class WpfNativeDirectBindingEmitter
             }
             else if (leafType.SpecialType == SpecialType.System_String)
             {
-                sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
-                    .Append(" = ").Append(valueExpr).Append(" ?? ").Append(nullVal).AppendLine(";");
+                if (entry.TwoWay is WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged or WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus)
+                {
+                    sb.Append(indent).Append("var __nextText = ").Append(valueExpr).Append(" ?? ").Append(nullVal).AppendLine(";");
+                    sb.Append(indent).Append("if (!string.Equals(__target.").Append(entry.TargetPropertyName)
+                        .Append(", __nextText, global::System.StringComparison.Ordinal)) __target.")
+                        .Append(entry.TargetPropertyName).AppendLine(" = __nextText;");
+                }
+                else
+                {
+                    sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
+                        .Append(" = ").Append(valueExpr).Append(" ?? ").Append(nullVal).AppendLine(";");
+                }
             }
             else if (!canBeNull)
             {

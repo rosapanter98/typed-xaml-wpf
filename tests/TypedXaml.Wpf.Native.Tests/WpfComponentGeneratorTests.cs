@@ -342,6 +342,46 @@ public sealed class WpfComponentGeneratorTests
     }
 
     [Fact]
+    public void Reactive_generic_class_cyclic_computed_properties_and_nested_diagnostic()
+    {
+        // 1. Generic reactive class + cyclic computed properties compile & terminate cleanly
+        var (okComp, okRes) = Compile("""
+            using TypedXaml.Wpf;
+
+            namespace ReactiveFixture;
+
+            public partial class PickerVm<T>
+            {
+                [Observable] private T? selected;
+                public bool HasSelection => Selected is not null;
+                public int CycleA => CycleB;
+                public int CycleB => CycleA;
+            }
+            """);
+
+        Assert.Empty(okRes.Diagnostics);
+        Assert.DoesNotContain(okComp.GetDiagnostics(TestContext.Current.CancellationToken),
+            d => d.Severity == DiagnosticSeverity.Error);
+
+        // 2. Nested reactive class emits TX2507 cleanly
+        var (_, nestedRes) = Compile("""
+            using TypedXaml.Wpf;
+
+            namespace ReactiveFixture;
+
+            public partial class Outer
+            {
+                public partial class InnerVm
+                {
+                    [Observable] private int count;
+                }
+            }
+            """);
+
+        Assert.Contains(nestedRes.Diagnostics, d => d.Id == "TX2507");
+    }
+
+    [Fact]
     public void Does_not_emit_helpers_for_unrelated_attributes()
     {
         var (_, result) = Compile("""

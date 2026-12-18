@@ -14,6 +14,12 @@ public sealed partial class WpfComponentGenerator
     private static void EmitReactiveComponent(SourceProductionContext output, Compilation compilation, INamedTypeSymbol owner)
     {
         var token = output.CancellationToken;
+        if (owner.ContainingType is not null)
+        {
+            output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, owner.Locations.FirstOrDefault() ?? Location.None,
+                $"Nested class '{owner.Name}' is not supported for [Component], [Observable], [State], [Prop], or [Command]; declare it at namespace scope."));
+            return;
+        }
         if (!IsPartialClass(owner))
         {
             output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, owner.Locations.FirstOrDefault() ?? Location.None,
@@ -202,8 +208,11 @@ public sealed partial class WpfComponentGenerator
         var ns = owner.ContainingNamespace.IsGlobalNamespace ? "" : owner.ContainingNamespace.ToDisplayString();
         if (ns.Length != 0) sb.Append("namespace ").Append(ns).Append("\n{\n");
 
+        var typeParams = owner.TypeParameters.Length > 0
+            ? "<" + string.Join(", ", owner.TypeParameters.Select(tp => "@" + tp.Name)) + ">"
+            : string.Empty;
         var baseClause = !implementsInpc ? " : global::System.ComponentModel.INotifyPropertyChanged" : "";
-        sb.Append("partial class @").Append(owner.Name).Append(baseClause).Append("\n{\n");
+        sb.Append("partial class @").Append(owner.Name).Append(typeParams).Append(baseClause).Append("\n{\n");
 
         if (!hasPropertyChangedEvent)
             sb.AppendLine("    public event global::System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;");
@@ -441,7 +450,9 @@ public sealed partial class WpfComponentGenerator
         sb.AppendLine("}");
         if (ns.Length != 0) sb.AppendLine("}");
 
-        output.AddSource("TypedXaml.Reactive." + owner.ToDisplayString() + ".g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
+        var safeHint = owner.ToDisplayString()
+            .Replace('<', '_').Replace('>', '_').Replace(',', '_').Replace(" ", string.Empty);
+        output.AddSource("TypedXaml.Reactive." + safeHint + ".g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
     }
 
     private sealed class CommandInfo(

@@ -356,7 +356,15 @@ internal static class WpfNativeDirectBindingEmitter
             switch (entry.TwoWay)
             {
                 case WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged:
-                    sb.Append(indent).Append("            if (").Append(field).Append(" is not null) ").Append(field).Append(".TextChanged += (_, _) => OnWrite_").Append(i).AppendLine("();");
+                    if (entry.DebounceMilliseconds > 0)
+                    {
+                        sb.Append(indent).Append("            if (").Append(field).Append(" is not null) { ").Append(field).Append(".TextChanged += (_, _) => OnWrite_").Append(i).Append("(); ")
+                            .Append(field).Append(".LostFocus += (_, _) => { if (_debounce_").Append(i).Append("?.IsEnabled == true) { _debounce_").Append(i).Append(".Stop(); CommitWrite_").Append(i).AppendLine("(); } }; }");
+                    }
+                    else
+                    {
+                        sb.Append(indent).Append("            if (").Append(field).Append(" is not null) ").Append(field).Append(".TextChanged += (_, _) => OnWrite_").Append(i).AppendLine("();");
+                    }
                     break;
                 case WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus:
                     sb.Append(indent).Append("            if (").Append(field).Append(" is not null) ").Append(field).Append(".LostFocus += (_, _) => OnWrite_").Append(i).AppendLine("();");

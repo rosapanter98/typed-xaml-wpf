@@ -673,6 +673,61 @@ public sealed class WpfComponentGeneratorTests
     }
 
     [Fact]
+    public void Reactive_Component_supports_NaN_Prop_default_and_TaskOfT_Command()
+    {
+        var (compilation, result) = Compile("""
+            using System.Threading.Tasks;
+            using System.Windows.Controls;
+            using TypedXaml.Wpf;
+
+            namespace ReactiveFixture;
+
+            [Component]
+            public partial class NanAndTaskResultComponent : UserControl
+            {
+                [Prop(double.NaN)] public partial double CardWidth { get; set; }
+                public int RunCount { get; private set; }
+
+                [Command]
+                public async Task<bool> ConfirmAsync()
+                {
+                    await Task.Yield();
+                    RunCount++;
+                    return true;
+                }
+            }
+            """);
+
+        Assert.Empty(result.Diagnostics);
+        using var pe = new MemoryStream();
+        var emit = compilation.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emit.Success, string.Join("\n", emit.Diagnostics));
+        var asm = System.Reflection.Assembly.Load(pe.ToArray());
+
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                dynamic comp = Activator.CreateInstance(asm.GetType("ReactiveFixture.NanAndTaskResultComponent", throwOnError: true)!)!;
+                Assert.True(double.IsNaN((double)comp.CardWidth));
+                var cmd = (System.Windows.Input.ICommand)comp.ConfirmCommand;
+                cmd.Execute(null);
+                System.Threading.Thread.Sleep(30);
+                Assert.Equal(1, (int)comp.RunCount);
+            }
+            catch (Exception ex)
+            {
+                failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+            }
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(20)));
+        failure?.Throw();
+    }
+
+    [Fact]
     public void Does_not_emit_helpers_for_unrelated_attributes()
     {
         var (_, result) = Compile("""

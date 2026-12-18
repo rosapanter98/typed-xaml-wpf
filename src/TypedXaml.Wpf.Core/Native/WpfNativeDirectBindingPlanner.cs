@@ -311,11 +311,23 @@ internal sealed class WpfNativeDirectBindingPlanner
                 return false;
             case SpecialType.System_Double:
                 if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
-                { csharpExpr = d.ToString("R", CultureInfo.InvariantCulture) + "d"; return true; }
+                {
+                    csharpExpr = double.IsNaN(d) ? "double.NaN"
+                        : double.IsPositiveInfinity(d) ? "double.PositiveInfinity"
+                        : double.IsNegativeInfinity(d) ? "double.NegativeInfinity"
+                        : d.ToString("R", CultureInfo.InvariantCulture) + "d";
+                    return true;
+                }
                 return false;
             case SpecialType.System_Single:
                 if (float.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var f))
-                { csharpExpr = f.ToString("R", CultureInfo.InvariantCulture) + "f"; return true; }
+                {
+                    csharpExpr = float.IsNaN(f) ? "float.NaN"
+                        : float.IsPositiveInfinity(f) ? "float.PositiveInfinity"
+                        : float.IsNegativeInfinity(f) ? "float.NegativeInfinity"
+                        : f.ToString("R", CultureInfo.InvariantCulture) + "f";
+                    return true;
+                }
                 return false;
             case SpecialType.System_Decimal:
                 if (decimal.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var m))

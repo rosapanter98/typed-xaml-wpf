@@ -110,7 +110,7 @@ public sealed partial class WpfComponentGenerator
             var attr = method.GetAttributes().FirstOrDefault(a =>
                 a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.CommandAttribute");
             if (attr is null) continue;
-            var isAsync = taskSymbol is not null && SymbolEqualityComparer.Default.Equals(method.ReturnType, taskSymbol);
+            var isAsync = taskSymbol is not null && Inherits(method.ReturnType as INamedTypeSymbol, taskSymbol);
             if (!method.ReturnsVoid && !isAsync)
             {
                 output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, method.Locations.FirstOrDefault() ?? Location.None,
@@ -625,8 +625,14 @@ public sealed partial class WpfComponentGenerator
         TypedConstantKind.Primitive when constant.Value is string text => SymbolDisplay.FormatLiteral(text, true),
         TypedConstantKind.Primitive when constant.Value is bool b => b ? "true" : "false",
         TypedConstantKind.Primitive when constant.Value is char c => SymbolDisplay.FormatLiteral(c, true),
-        TypedConstantKind.Primitive when constant.Value is float f => f.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "f",
-        TypedConstantKind.Primitive when constant.Value is double d => d.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "d",
+        TypedConstantKind.Primitive when constant.Value is float f => float.IsNaN(f) ? "float.NaN"
+            : float.IsPositiveInfinity(f) ? "float.PositiveInfinity"
+            : float.IsNegativeInfinity(f) ? "float.NegativeInfinity"
+            : f.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "f",
+        TypedConstantKind.Primitive when constant.Value is double d => double.IsNaN(d) ? "double.NaN"
+            : double.IsPositiveInfinity(d) ? "double.PositiveInfinity"
+            : double.IsNegativeInfinity(d) ? "double.NegativeInfinity"
+            : d.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "d",
         TypedConstantKind.Primitive when constant.Value is decimal m => m.ToString(System.Globalization.CultureInfo.InvariantCulture) + "m",
         TypedConstantKind.Primitive when constant.Value is not null => Convert.ToString(constant.Value, System.Globalization.CultureInfo.InvariantCulture)!,
         TypedConstantKind.Enum when constant.Type is not null => $"({TypeName(constant.Type)}){Convert.ToString(constant.Value, System.Globalization.CultureInfo.InvariantCulture)}",

@@ -797,6 +797,64 @@ public sealed class DirectBindingTests
     }
 
     [Fact]
+    public void Adversarial_NaN_fallback_and_Debounce_flushes_immediately_on_LostFocus()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <Border x:Name="SizedBorder" Width="{Bind CurrentOrder.Customer.Score, FallbackValue=NaN}" />
+                <TextBox x:Name="FlushBox" Text="{Bind Query, Debounce=5000}" />
+            </StackPanel>
+            """);
+
+        fixture.AssertSuccess(2);
+        Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
+        Assert.Contains("double.NaN", fixture.Result.GeneratedSource);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
+            dynamic vm = Activator.CreateInstance(vmType)!;
+            vm.CurrentOrder = null;
+            view.DataContext = vm;
+
+            var window = new Window
+            {
+                Content = view,
+                Width = 200,
+                Height = 200,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false
+            };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+
+                var border = (Border)view.FindName("SizedBorder")!;
+                var flushBox = (TextBox)view.FindName("FlushBox")!;
+
+                // 1. FallbackValue=NaN sets Border.Width = double.NaN
+                Assert.True(double.IsNaN(border.Width));
+
+                // 2. Debounce=5000 doesn't write immediately, but LostFocus flushes synchronously!
+                flushBox.Text = "urgent-save";
+                Assert.Equal("", (string)vm.Query);
+                flushBox.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+                Assert.Equal("urgent-save", (string)vm.Query);
+            }
+            finally
+            {
+                window.Close();
+                PumpDispatcher(20);
+            }
+        });
+    }
+
+    [Fact]
     public void Live_Wpf_OneWay_MultiHop_TwoWay_Debounce_and_DataTemplate_update_end_to_end()
     {
         var fixture = PrepareDirect("""

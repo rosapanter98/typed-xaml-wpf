@@ -82,6 +82,13 @@ Run `dotnet run`. Typing updates the view model and the label. Misspelling
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
 
+## What's new in 2.9
+
+- Opt-in `#if DEBUG`-only Hot Reload shims (`<TypedXamlHotReload>true</TypedXamlHotReload>`) for `{tx:Bind}`, `{tx:Visible}`, and `{tx:Call}` with zero runtime DLLs.
+- `Shortcut` on `MenuItem` (sets `InputGestureText` and registers the live window gesture) and `<WrapPanel Spacing="8">`.
+- Optional [TypedXaml.Wpf.Controls](https://www.nuget.org/packages/TypedXaml.Wpf.Controls) adds Windows 11 `WindowAppearance` (`SyncTitleBar` + `Mica`/`Acrylic`), `<ui:Theme ApplyToStockControls="True" />` with full Dark Mode stock controls, and 14 new controls (`Skeleton`, `ProgressRing`, `Drawer`, `TagInput`, `FilePathBox`, `CopyButton`, `SegmentedControl`, `Badge`, `Pagination`, `StepBar`, `Avatar`, `Rating`, `TextHighlight`, `DataGridBehaviors.ColumnChooser`).
+- Install the companion [Visual Studio Extension](https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf) for Go to Definition, Rename, completion, and Quick Actions in VS 2022 (`17.8+`) & VS 2026.
+
 ## Compatibility
 
 This package uses the Native compiler exclusively. If your project requires
@@ -89,8 +96,8 @@ SourceGen, stay on [0.9.0](https://www.nuget.org/packages/TypedXaml.Wpf/0.9.0).
 Visual Basic projects that need Typed XAML should stay on
 [0.7.0](https://www.nuget.org/packages/TypedXaml.Wpf/0.7.0).
 
-[Before-and-after gallery](https://rosapanter98.github.io/typed-xaml-wpf/) · [XAML syntax guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
+[Before-and-after gallery](https://rosapanter98.github.io/typed-xaml-wpf/) · [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf) · [XAML syntax guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
+[Controls library](https://www.nuget.org/packages/TypedXaml.Wpf.Controls) · [CLI tool](https://www.nuget.org/packages/TypedXaml.Wpf.Tool) ·
 [Equipment Checkout demo](https://github.com/rosapanter98/typed-xaml-wpf/tree/main/samples/EquipmentCheckout) ·
-[SDK and IDE compatibility](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/NativeDevelopment.md#tested-compatibility) ·
 [Migration and ejection](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Migration.md) ·
 [Changelog](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/CHANGELOG.md)

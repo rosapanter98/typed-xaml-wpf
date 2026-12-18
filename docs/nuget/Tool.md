@@ -9,12 +9,20 @@ Replace `MyApp.csproj` with your project path.
 
 ~~~powershell
 dotnet tool install --global TypedXaml.Wpf.Tool
-dotnet typed-xaml analyze .\MyApp.csproj
+dotnet typed-xaml doctor .\MyApp.sln
+dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
+dotnet typed-xaml analyze .\MyApp.sln --summary --json
 dotnet typed-xaml migrate .\MyApp.csproj
 dotnet typed-xaml fix .\MyApp.csproj --json
 ~~~
 
-`analyze` reports valid, broken, convertible and unverified bindings.
+`doctor` inspects WPF projects and solutions for `<UseWPF>`, package/tool version
+alignment, retired `SourceGen` settings, and active `Compact`/`HotReload` options
+(returns exit code `1` if issues are found; supports `--json`).
+
+`analyze` reports valid, broken, convertible and unverified bindings (including
+read-only code-behind `DataContext` inference). Pass `--summary`, `--broken-only`,
+`--fail-on-broken`, or `--json` for CI checks.
 Use `analyze MyApp.csproj --compact-preview` to check for naming conflicts
 before adopting 2.0 defaults. Preview a project change with
 `dotnet typed-xaml opt-out MyApp.csproj`. Add `--properties` or `--extensions`

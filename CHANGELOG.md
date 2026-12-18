@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.9.0]
 
 - **Windows 11 window chrome & stock control theming (`TypedXaml.Wpf.Controls`):** Added opt-in `WindowAppearance.SyncTitleBar` (auto-syncs dark/light DWM title bar with `Theme.EffectiveModeChanged`), `WindowAppearance.Backdrop` (`None | Mica | Acrylic | Tabbed`), `<ui:Theme ApplyToStockControls="True" />`, and keyed styles `Tx.DataGrid`, `Tx.TabControl`, `Tx.TabItem`, `Tx.CheckBox`, `Tx.RadioButton`, `Tx.ScrollBar`, `Tx.H1`, `Tx.H2`, `Tx.MutedText`, and `Tx.Mono`.
 - **New controls & behaviors (`TypedXaml.Wpf.Controls`):** Added `Skeleton`, `Drawer`, `TagInput`, `ProgressRing`, `FilePathBox`, `CopyButton`, `SegmentedControl`, `Badge`, `Pagination`, `StepBar`, `Avatar`, `Rating`, `TextHighlight`, and `DataGridBehaviors.ColumnChooser`; modernized `Tx.CheckBox`, `Tx.RadioButton`, and `Tx.ComboBox` for Dark Mode; sealed 8 leaf controls.

@@ -259,7 +259,7 @@
                                 </Border>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsHighlighted" Value="True">
-                                        <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource {ui:ThemeKey SurfaceAlt}}"/>
+                                        <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource {ui:ThemeKey Hover}}"/>
                                     </Trigger>
                                     <Trigger Property="IsSelected" Value="True">
                                         <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
@@ -298,7 +298,7 @@
                                     </Border>
                                     <ControlTemplate.Triggers>
                                         <Trigger Property="IsMouseOver" Value="True">
-                                            <Setter TargetName="Frame" Property="Background" Value="{DynamicResource {ui:ThemeKey SurfaceAlt}}"/>
+                                            <Setter TargetName="Frame" Property="Background" Value="{DynamicResource {ui:ThemeKey Hover}}"/>
                                         </Trigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
@@ -621,7 +621,7 @@
                             <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible"/>
                         </Trigger>
                         <Trigger Property="IsHighlighted" Value="True">
-                            <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource {ui:ThemeKey SurfaceAlt}}"/>
+                            <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource {ui:ThemeKey Hover}}"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Opacity" Value="0.5"/>

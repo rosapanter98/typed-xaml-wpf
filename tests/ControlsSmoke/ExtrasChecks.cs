@@ -94,6 +94,8 @@ internal static class ExtrasChecks
 
         Require(Equals(segmented.SelectedItem, "Week"), "SegmentedControl selects bound item");
         Require(badge.IsBadgeVisible && badge.DisplayText == "99+", "Badge formats Count above MaxCount");
+        var badgePill = (Border)badge.Template.FindName("Pill", badge);
+        Require(badgePill.Background is System.Windows.Media.SolidColorBrush, "Badge Error severity resolves a valid Theme brush");
         badge.Count = 0;
         Require(!badge.IsBadgeVisible, "Badge hides when Count is 0 and ShowZero is false");
         badge.IsDot = true;

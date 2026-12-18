@@ -192,6 +192,7 @@ public sealed class Theme : ResourceDictionary
 
         Brush("Background", 0xF5F7FA, 0x121720, SystemColors.WindowColor);
         Brush("Surface", 0xFFFFFF, 0x202733, SystemColors.WindowColor);
+        Brush("SurfaceAlt", 0xEEF2F7, 0x19202B, SystemColors.ControlColor);
         Brush("Text", 0x182338, 0xF2F5FC, SystemColors.WindowTextColor);
         Brush("Muted", 0x50617B, 0xB5C1D4, SystemColors.WindowTextColor);
         Brush("Border", 0xABB9CB, 0x647691, SystemColors.WindowTextColor);

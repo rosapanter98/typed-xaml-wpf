@@ -622,7 +622,8 @@ internal static class Program
         {
             // A peer can introduce a compact model without changing any XML namespace.
             // Validate the authored page parsed against the final compilation.
-            CaptureValidationDocument = validateBindings
+            CaptureValidationDocument = validateBindings,
+            DirectBindings = manifest.DirectBindings
         };
         if (manifest.ValidateResourceKeys)
         {

@@ -117,6 +117,72 @@ public sealed class WpfComponentGeneratorTests
     }
 
     [Fact]
+    public void Component_Observable_State_Prop_and_auto_tracked_computed_properties_work_at_runtime()
+    {
+        var (assembly, generated) = Compile("""
+            using System.Collections.Generic;
+            using System.Windows.Controls;
+            using TypedXaml.Wpf;
+
+            namespace Fixture
+            {
+                [Component]
+                public partial class FilterCard : UserControl
+                {
+                    [Prop("All")] public partial string Scope { get; set; }
+                    [Observable] private string query = "";
+                    [State] private int count;
+
+                    public bool HasFilter => query.Length > 0;
+                    public string Summary => HasFilter ? $"{Scope}:{Query} ({Count})" : $"{Scope} ({Count})";
+                }
+
+                public static class ReactiveProbe
+                {
+                    public static bool Run()
+                    {
+                        var card = new FilterCard();
+                        var raised = new List<string?>();
+                        card.PropertyChanged += (_, e) => raised.Add(e.PropertyName);
+
+                        card.Query = "laser";
+                        if (!card.HasFilter || card.Summary != "All:laser (0)") return false;
+                        if (!raised.Contains("Query") || !raised.Contains("HasFilter") || !raised.Contains("Summary")) return false;
+
+                        raised.Clear();
+                        card.Count = 3;
+                        if (card.Summary != "All:laser (3)") return false;
+                        if (!raised.Contains("Count") || !raised.Contains("Summary")) return false;
+
+                        raised.Clear();
+                        card.Scope = "Active";
+                        if (card.Summary != "Active:laser (3)") return false;
+                        if (!raised.Contains("Scope") || !raised.Contains("Summary")) return false;
+
+                        return true;
+                    }
+                }
+            }
+            """);
+        Assert.Empty(generated.Diagnostics);
+        using var image = new MemoryStream();
+        var emit = assembly.Emit(image, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emit.Success, string.Join("\n", emit.Diagnostics));
+        var probe = Assembly.Load(image.ToArray()).GetType("Fixture.ReactiveProbe")!.GetMethod("Run")!;
+        ExceptionDispatchInfo? failure = null;
+        var thread = new Thread(() =>
+        {
+            try { Assert.Equal(true, probe.Invoke(null, null)); }
+            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+            finally { System.Windows.Threading.Dispatcher.CurrentDispatcher.InvokeShutdown(); }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(20)));
+        failure?.Throw();
+    }
+
+    [Fact]
     public void Does_not_emit_helpers_for_unrelated_attributes()
     {
         var (_, result) = Compile("""

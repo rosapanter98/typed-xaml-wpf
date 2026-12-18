@@ -17,6 +17,7 @@ internal static partial class Program
         dotnet typed-xaml fix <project.csproj> [--json] [--apply] [--scratch <directory>]
         dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--file <view.xaml>]... [--scratch <directory>] [--apply]
         dotnet typed-xaml doctor <project.csproj|solution.sln|solution.slnx> [--json]
+        dotnet typed-xaml ai-rules [--format stdout|agents|copilot|cursor|llms] [--output <path>]
         dotnet typed-xaml eject <project.csproj> [--scratch <directory>] [--apply]
         """;
 
@@ -24,11 +25,13 @@ internal static partial class Program
 
     private static async Task<int> Main(string[] args)
     {
-        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out" or "doctor", "--help" or "-h"])
+        if (args is [] or ["--help"] or ["-h"] or ["analyze" or "migrate" or "eject" or "fix" or "expand" or "opt-out" or "doctor" or "ai-rules", "--help" or "-h"])
         {
             Console.WriteLine(Usage);
             return 0;
         }
+        if (args[0] == "ai-rules")
+            return AiRules.Run(args);
 
         if (!TryReadOptions(args, out var apply, out var mode, out var scratchOption, out var renamePreview, out var json, out var projectOption, out var migrationFiles, out var reportOutput, out var failOnBroken))
         {

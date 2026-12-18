@@ -47,6 +47,7 @@ public sealed class WpfNativeBindingCompiler
     private readonly bool preferStockBindings;
     internal int? CompactPreviewLine { get; init; }
     internal bool CaptureValidationDocument { get; init; }
+    internal bool DirectBindings { get; init; }
     private readonly bool implicitProperties;
     private readonly bool implicitExtensions;
     private readonly string? sharedSupportOwner;
@@ -409,9 +410,13 @@ public sealed class WpfNativeBindingCompiler
             }
         };
         var boundScopeTypes = ImmutableDictionary.CreateBuilder<(int Line, int Column), INamedTypeSymbol>();
+        var directPlanner = DirectBindings && !namespaceOnly && document.IsClassBacked && CompactPreviewLine is null &&
+            !preferStockBindings && pathQuery is null
+            ? new WpfNativeDirectBindingPlanner(capture.Document.Root)
+            : null;
         var visitor = new BindingVisitor(bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
             eventReceivers, eventCalls, deferredLoad, focus, owningViewBindings, declarativeTriggers, stateMatches,
-            boundScopeTypes, recordMarkupArgument, details, compactStyles);
+            boundScopeTypes, recordMarkupArgument, details, compactStyles, directPlanner);
         visitor.Visit(document.RootObject, context);
         details?.Bind((template, scope, row) =>
         {
@@ -697,20 +702,35 @@ public sealed class WpfNativeBindingCompiler
         if (!preserveDesign)
             xml.Root.DescendantsAndSelf().Where(IsDesignElement).Remove();
 
-        if (adapters.Length == 0 && CompactPreviewLine is null)
+        var directGenerated = string.Empty;
+        if (directPlanner is { HasEntries: true })
+        {
+            var directClassName = WpfNativeDirectBindingEmitter.ClassName(identity);
+            var directPrefix = prefix;
+            var directNs = string.IsNullOrEmpty(document.ClassNamespace)
+                ? "clr-namespace:"
+                : "clr-namespace:" + document.ClassNamespace;
+            if (xml.Root.GetNamespaceOfPrefix(directPrefix) is null)
+                xml.Root.SetAttributeValue(XNamespace.Xmlns + directPrefix, directNs);
+            directPlanner.Apply(xml.Root, directPrefix, directClassName);
+            directGenerated = WpfNativeDirectBindingEmitter.Emit(document, identity, directPlanner.Entries);
+        }
+
+        if (adapters.Length == 0 && directPlanner is not { HasEntries: true } && CompactPreviewLine is null)
             RemoveUnusedLocalPrefix(implicitLocal);
 
         var generated = WpfNativeBindingEmitter.Emit(document, extensionName, factoryName, adapters,
             markupBindings.ToImmutable(), support, includeLocalSupport: sharedDescriptors is null,
             includeOwningViewSource: owningViewBindings.HasBindings, exposeRunning: nativeMarkup.ShowsBusy) +
-            eventCalls.Emit(document) + (focus?.Emit() ?? string.Empty) + nativeMarkup.EmitControlBehaviors(document.ClassNamespace) + resourceKeySource;
+            eventCalls.Emit(document) + (focus?.Emit() ?? string.Empty) + nativeMarkup.EmitControlBehaviors(document.ClassNamespace) +
+            directGenerated + resourceKeySource;
         var hint = document.ClassFullName!.Replace('.', '_').Replace('+', '_') + ".native-bindings.g.cs";
         var (preparedXaml, preparedSourceMap) = NativeXamlSourceMap.SerializeWithSourceMap(input.FilePath, input.Text, xml);
         var survivingEvents = eventReceivers!.Surviving();
         var requiresEventProof = !survivingEvents.IsEmpty ||
             eventReceivers.MayMapDirectHook(compilation.GetTypeByMetadataName(document.ClassFullName!));
         return WithDiagnosticSpans(new WpfNativeBindingCompilation(true, preparedXaml,
-            generated, hint, ordered.Length, diagnostics.ToImmutable())
+            generated, hint, ordered.Length + (directPlanner?.Entries.Count ?? 0), diagnostics.ToImmutable())
         {
             SourceMap = preparedSourceMap,
             PreparedClassName = (string?)xml.Root.Attribute(XamlNamespace + "Class") ?? string.Empty,
@@ -1080,7 +1100,7 @@ public sealed class WpfNativeBindingCompiler
         WpfNativeOwningViewBindings owningViewBindings, WpfNativeDeclarativeTriggers declarativeTriggers, WpfNativeMatch stateMatches,
         ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>.Builder boundScopeTypes,
         Action<DiagnosticInfo, XamlPropertyAssignment, string>? recordMarkupArgument,
-        WpfNativeDetails? details, WpfNativeCompactStyles compactStyles)
+        WpfNativeDetails? details, WpfNativeCompactStyles compactStyles, WpfNativeDirectBindingPlanner? directPlanner = null)
     {
         internal void Visit(XamlObjectNode node, BindingContext inherited,
             WpfNativeStyleScope? setterScope = null, WpfNativeStyleScope? styleScope = null,
@@ -1430,6 +1450,10 @@ public sealed class WpfNativeBindingCompiler
                 // (notably ItemsSource). Unrelated values need no Roslyn validation for this query.
                 if (context.NativePathQuery?.ProbeMember is { } probe && captureValueType is null &&
                     assignment.Value.IndexOf(probe, StringComparison.Ordinal) < 0) continue;
+                if (directPlanner is not null && captureValueType is null && scope.Type is not null &&
+                    setterScope is null && styleScope is null && triggerScope is null &&
+                    directPlanner.TryPlan(node, scope.Type, assignment, valueContext, deferredCalls || isControlTemplate || itemScope is not null))
+                    continue;
                 var evaluated = BindAttribute(node, scope.Type, assignment, valueContext, bindings, namespaceOnly,
                     setterScope, nativeMarkup, triggerScope, typedResource, captureValueType, gridViewColumnRowType,
                     nestedList && WpfNativeMarkupRewriter.IsCanonicalProperty(assignment.PropertyName, assignment.XmlNamespace,

@@ -21,6 +21,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     public bool ImplicitProperties { get; set; }
     public bool ImplicitExtensions { get; set; }
     public bool HotReload { get; set; }
+    public bool DirectBindings { get; set; }
     public ITaskItem[] ResourceProjectReferences { get; set; } = Array.Empty<ITaskItem>();
     public ITaskItem[] ResourceDirectProjects { get; set; } = Array.Empty<ITaskItem>();
     public ITaskItem[] ResourceCopyLocalFiles { get; set; } = Array.Empty<ITaskItem>();
@@ -337,6 +338,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         if (ImplicitProperties) root.SetAttribute("ImplicitProperties", "true");
         if (ImplicitExtensions) root.SetAttribute("ImplicitExtensions", "true");
         if (HotReload) root.SetAttribute("HotReload", "true");
+        if (DirectBindings) root.SetAttribute("DirectBindings", "true");
         Add("Sources", Sources);
         Add("References", References, "Aliases", "EmbedInteropTypes");
         Add("Analyzers", Analyzers);

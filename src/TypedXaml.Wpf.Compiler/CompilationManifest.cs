@@ -14,6 +14,7 @@ internal sealed class CompilationManifest
     internal bool ImplicitProperties { get; init; }
     internal bool ImplicitExtensions { get; init; }
     internal bool HotReload { get; init; }
+    internal bool DirectBindings { get; init; }
     internal string? PreviousBindingContext { get; init; }
     internal IReadOnlyDictionary<string, string>? PreviousObjects { get; init; }
     internal required string ProjectDirectory { get; init; }
@@ -79,6 +80,7 @@ internal sealed class CompilationManifest
             ImplicitProperties = (bool?)root.Attribute("ImplicitProperties") ?? false,
             ImplicitExtensions = (bool?)root.Attribute("ImplicitExtensions") ?? false,
             HotReload = (bool?)root.Attribute("HotReload") ?? false,
+            DirectBindings = (bool?)root.Attribute("DirectBindings") ?? false,
             Pages = Items(root, "Pages", project),
             ContextPages = Items(root, "ContextPages", project),
             ReferencedResourcePages = Items(root, "ReferencedResourcePages", project)

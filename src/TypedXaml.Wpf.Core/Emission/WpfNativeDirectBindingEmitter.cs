@@ -1,0 +1,360 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using XamlToCSharpGenerator.Core.Models;
+using TypedXaml.Wpf.Core.Native;
+
+namespace TypedXaml.Wpf.Core.Emission;
+
+/// <summary>Emits zero-boxing direct C# binding classes for eligible OneWay/OneTime bindings.</summary>
+internal static class WpfNativeDirectBindingEmitter
+{
+    internal static string ClassName(string identity) => "__TxDirectBinder_" + identity;
+
+    internal static string Emit(
+        XamlDocumentModel document,
+        string identity,
+        IReadOnlyList<WpfNativeDirectBindingPlanner.DirectEntry> entries)
+    {
+        if (entries.Count == 0 || string.IsNullOrWhiteSpace(document.ClassName))
+            return string.Empty;
+
+        var className = ClassName(identity);
+        var viewTypeName = "global::" + (string.IsNullOrEmpty(document.ClassNamespace)
+            ? document.ClassName
+            : document.ClassNamespace + "." + document.ClassName);
+        var sourceType = entries[0].SourceType;
+        var sourceTypeName = sourceType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var hasAnyOneWay = entries.Any(e => !e.OneTime);
+
+        // Deduplicate target element fields by ElementName
+        var elementFields = new Dictionary<string, (string FieldName, string TypeName)>(StringComparer.Ordinal);
+        foreach (var entry in entries)
+        {
+            if (!elementFields.ContainsKey(entry.ElementName))
+                elementFields[entry.ElementName] = ("_el_" + elementFields.Count,
+                    entry.TargetOwnerType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+        }
+
+        var sb = new StringBuilder(2048);
+        sb.AppendLine();
+        sb.AppendLine("#nullable enable");
+        if (!string.IsNullOrWhiteSpace(document.ClassNamespace))
+        {
+            sb.Append("namespace ").AppendLine(document.ClassNamespace);
+            sb.AppendLine("{");
+        }
+
+        var indent = string.IsNullOrWhiteSpace(document.ClassNamespace) ? "" : "    ";
+        sb.Append(indent).Append("internal static class ").AppendLine(className);
+        sb.Append(indent).AppendLine("{");
+        sb.Append(indent).AppendLine("    public static readonly global::System.Windows.DependencyProperty AttachProperty =");
+        sb.Append(indent).Append("        global::System.Windows.DependencyProperty.RegisterAttached(\"Attach\", typeof(bool), typeof(")
+            .Append(className).AppendLine("), new global::System.Windows.PropertyMetadata(false, OnAttachChanged));");
+        sb.AppendLine();
+        sb.Append(indent).AppendLine("    public static bool GetAttach(global::System.Windows.DependencyObject obj) => (bool)obj.GetValue(AttachProperty);");
+        sb.Append(indent).AppendLine("    public static void SetAttach(global::System.Windows.DependencyObject obj, bool value) => obj.SetValue(AttachProperty, value);");
+        sb.AppendLine();
+        sb.Append(indent).AppendLine("    private static readonly global::System.Windows.DependencyProperty SessionProperty =");
+        sb.Append(indent).Append("        global::System.Windows.DependencyProperty.RegisterAttached(\"Session\", typeof(Session), typeof(")
+            .Append(className).AppendLine("));");
+        sb.AppendLine();
+        sb.Append(indent).AppendLine("    private static void OnAttachChanged(global::System.Windows.DependencyObject d, global::System.Windows.DependencyPropertyChangedEventArgs e)");
+        sb.Append(indent).AppendLine("    {");
+        sb.Append(indent).Append("        if (d is not ").Append(viewTypeName).AppendLine(" view) return;");
+        sb.Append(indent).AppendLine("        if ((bool)e.NewValue && view.GetValue(SessionProperty) is null)");
+        sb.Append(indent).AppendLine("            view.SetValue(SessionProperty, new Session(view));");
+        sb.Append(indent).AppendLine("    }");
+        sb.AppendLine();
+
+        sb.Append(indent).AppendLine("    private sealed class Session");
+        sb.Append(indent).AppendLine("    {");
+        sb.Append(indent).Append("        private readonly ").Append(viewTypeName).AppendLine(" view;");
+        foreach (var kv in elementFields)
+            sb.Append(indent).Append("        private ").Append(kv.Value.TypeName).Append("? ").Append(kv.Value.FieldName).AppendLine(";");
+        sb.Append(indent).Append("        private ").Append(sourceTypeName).AppendLine("? source;");
+        if (hasAnyOneWay)
+            sb.Append(indent).AppendLine("        private global::System.ComponentModel.INotifyPropertyChanged? inpc;");
+        sb.Append(indent).AppendLine("        private bool attached;");
+        sb.Append(indent).AppendLine("        private bool resolved;");
+
+        var hopFields = new List<(int EntryIndex, int HopIndex, string FieldName, WpfNativeDirectBindingPlanner.DirectEntry Entry)>();
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            if (entry.OneTime || entry.Steps.Length <= 1) continue;
+            for (var h = 0; h < entry.Steps.Length - 1; h++)
+            {
+                var field = $"_hop_{i}_{h}";
+                hopFields.Add((i, h, field, entry));
+                sb.Append(indent).Append("        private global::System.ComponentModel.INotifyPropertyChanged? ").Append(field).AppendLine(";");
+            }
+        }
+
+        sb.AppendLine();
+        sb.Append(indent).Append("        internal Session(").Append(viewTypeName).AppendLine(" view)");
+        sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).AppendLine("            this.view = view;");
+        sb.Append(indent).AppendLine("            this.attached = true;");
+        sb.Append(indent).AppendLine("            view.DataContextChanged += OnDataContextChanged;");
+        sb.Append(indent).AppendLine("            view.Loaded += OnLoaded;");
+        sb.Append(indent).AppendLine("            global::System.Windows.PresentationSource.AddSourceChangedHandler(view, OnSourceChanged);");
+        sb.Append(indent).AppendLine("            BindSource(view.DataContext);");
+        sb.Append(indent).AppendLine("        }");
+        sb.AppendLine();
+
+        sb.Append(indent).AppendLine("        private void ResolveTargets()");
+        sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).AppendLine("            if (resolved) return;");
+        foreach (var kv in elementFields)
+        {
+            sb.Append(indent).Append("            ").Append(kv.Value.FieldName).Append(" = view.FindName(")
+                .Append(SymbolDisplay.FormatLiteral(kv.Key, true)).Append(") as ").Append(kv.Value.TypeName).AppendLine(";");
+        }
+        sb.Append(indent).Append("            resolved = ");
+        sb.Append(string.Join(" && ", elementFields.Values.Select(v => v.FieldName + " is not null")));
+        sb.AppendLine(";");
+        sb.Append(indent).AppendLine("        }");
+        sb.AppendLine();
+
+        sb.Append(indent).AppendLine("        private void OnLoaded(object sender, global::System.Windows.RoutedEventArgs e)");
+        sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).AppendLine("            ResolveTargets();");
+        sb.Append(indent).AppendLine("            if (source is not null) UpdateAll();");
+        sb.Append(indent).AppendLine("        }");
+        sb.AppendLine();
+
+        sb.Append(indent).AppendLine("        private void OnDataContextChanged(object sender, global::System.Windows.DependencyPropertyChangedEventArgs e) => BindSource(e.NewValue);");
+        sb.AppendLine();
+        sb.Append(indent).AppendLine("        private void OnSourceChanged(object? sender, global::System.Windows.SourceChangedEventArgs e)");
+        sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).AppendLine("            if (e.NewSource is null)");
+        sb.Append(indent).AppendLine("            {");
+        sb.Append(indent).AppendLine("                attached = false;");
+        sb.Append(indent).AppendLine("                Unsubscribe();");
+        sb.Append(indent).AppendLine("            }");
+        sb.Append(indent).AppendLine("            else if (!attached)");
+        sb.Append(indent).AppendLine("            {");
+        sb.Append(indent).AppendLine("                attached = true;");
+        sb.Append(indent).AppendLine("                BindSource(view.DataContext);");
+        sb.Append(indent).AppendLine("            }");
+        sb.Append(indent).AppendLine("        }");
+        sb.AppendLine();
+
+        sb.Append(indent).AppendLine("        private void BindSource(object? dataContext)");
+        sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).AppendLine("            Unsubscribe();");
+        sb.Append(indent).Append("            if (!attached || dataContext is not ").Append(sourceTypeName).AppendLine(" typed)");
+        sb.Append(indent).AppendLine("            {");
+        sb.Append(indent).AppendLine("                source = null;");
+        sb.Append(indent).AppendLine("                return;");
+        sb.Append(indent).AppendLine("            }");
+        sb.Append(indent).AppendLine("            source = typed;");
+        if (hasAnyOneWay)
+        {
+            sb.Append(indent).AppendLine("            if (typed is global::System.ComponentModel.INotifyPropertyChanged notifier)");
+            sb.Append(indent).AppendLine("            {");
+            sb.Append(indent).AppendLine("                inpc = notifier;");
+            sb.Append(indent).AppendLine("                notifier.PropertyChanged += OnSourcePropertyChanged;");
+            sb.Append(indent).AppendLine("            }");
+        }
+        sb.Append(indent).AppendLine("            ResolveTargets();");
+        sb.Append(indent).AppendLine("            UpdateAll();");
+        sb.Append(indent).AppendLine("        }");
+        sb.AppendLine();
+
+        sb.Append(indent).AppendLine("        private void Unsubscribe()");
+        sb.Append(indent).AppendLine("        {");
+        if (hasAnyOneWay)
+        {
+            sb.Append(indent).AppendLine("            if (inpc is not null)");
+            sb.Append(indent).AppendLine("            {");
+            sb.Append(indent).AppendLine("                inpc.PropertyChanged -= OnSourcePropertyChanged;");
+            sb.Append(indent).AppendLine("                inpc = null;");
+            sb.Append(indent).AppendLine("            }");
+        }
+        foreach (var hop in hopFields)
+        {
+            sb.Append(indent).Append("            if (").Append(hop.FieldName).Append(" is not null) { ")
+                .Append(hop.FieldName).Append(".PropertyChanged -= OnHop_").Append(hop.EntryIndex).Append('_').Append(hop.HopIndex)
+                .Append("; ").Append(hop.FieldName).AppendLine(" = null; }");
+        }
+        sb.Append(indent).AppendLine("        }");
+        sb.AppendLine();
+
+        sb.Append(indent).AppendLine("        private void UpdateAll()");
+        sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).AppendLine("            if (source is null) return;");
+        for (var i = 0; i < entries.Count; i++)
+            sb.Append(indent).Append("            Update_").Append(i).AppendLine("();");
+        sb.Append(indent).AppendLine("        }");
+        sb.AppendLine();
+
+        if (hasAnyOneWay)
+        {
+            sb.Append(indent).AppendLine("        private void OnSourcePropertyChanged(object? sender, global::System.ComponentModel.PropertyChangedEventArgs e)");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            if (source is null) return;");
+            sb.Append(indent).AppendLine("            if (!view.Dispatcher.CheckAccess())");
+            sb.Append(indent).AppendLine("            {");
+            sb.Append(indent).AppendLine("                view.Dispatcher.BeginInvoke(new global::System.Action<object?, global::System.ComponentModel.PropertyChangedEventArgs>(OnSourcePropertyChanged), sender, e);");
+            sb.Append(indent).AppendLine("                return;");
+            sb.Append(indent).AppendLine("            }");
+            sb.Append(indent).AppendLine("            switch (e.PropertyName)");
+            sb.Append(indent).AppendLine("            {");
+            foreach (var group in entries
+                .Select((entry, index) => (entry, index))
+                .Where(x => !x.entry.OneTime)
+                .GroupBy(x => x.entry.Steps[0].PropertyName, StringComparer.Ordinal))
+            {
+                sb.Append(indent).Append("                case ").Append(SymbolDisplay.FormatLiteral(group.Key, true)).AppendLine(":");
+                foreach (var item in group)
+                    sb.Append(indent).Append("                    Update_").Append(item.index).AppendLine("();");
+                sb.Append(indent).AppendLine("                    break;");
+            }
+            sb.Append(indent).AppendLine("                case null:");
+            sb.Append(indent).AppendLine("                case \"\":");
+            sb.Append(indent).AppendLine("                    UpdateAll();");
+            sb.Append(indent).AppendLine("                    break;");
+            sb.Append(indent).AppendLine("            }");
+            sb.Append(indent).AppendLine("        }");
+            sb.AppendLine();
+        }
+
+        foreach (var hop in hopFields)
+        {
+            var nextProp = hop.Entry.Steps[hop.HopIndex + 1].PropertyName;
+            sb.Append(indent).Append("        private void OnHop_").Append(hop.EntryIndex).Append('_').Append(hop.HopIndex)
+                .AppendLine("(object? sender, global::System.ComponentModel.PropertyChangedEventArgs e)");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            if (source is null) return;");
+            sb.Append(indent).Append("            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == ")
+                .Append(SymbolDisplay.FormatLiteral(nextProp, true)).AppendLine(")");
+            sb.Append(indent).AppendLine("            {");
+            sb.Append(indent).AppendLine("                if (!view.Dispatcher.CheckAccess()) { view.Dispatcher.BeginInvoke(new global::System.Action(Update_" + hop.EntryIndex + ")); return; }");
+            sb.Append(indent).Append("                Update_").Append(hop.EntryIndex).AppendLine("();");
+            sb.Append(indent).AppendLine("            }");
+            sb.Append(indent).AppendLine("        }");
+            sb.AppendLine();
+        }
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            var targetField = elementFields[entry.ElementName].FieldName;
+            sb.Append(indent).Append("        private void Update_").Append(i).AppendLine("()");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            if (source is null) return;");
+            sb.Append(indent).Append("            var __target = ").Append(targetField).AppendLine(";");
+            sb.Append(indent).AppendLine("            if (__target is null) return;");
+
+            if (entry.Steps.Length == 1)
+            {
+                var expr = "source." + entry.Steps[0].PropertyName;
+                EmitAssignment(sb, indent + "            ", entry, expr);
+            }
+            else
+            {
+                var curExpr = "source";
+                for (var h = 0; h < entry.Steps.Length - 1; h++)
+                {
+                    var step = entry.Steps[h];
+                    var hopVar = $"__v{h}";
+                    sb.Append(indent).Append("            var ").Append(hopVar).Append(" = ").Append(curExpr).Append('.').Append(step.PropertyName).AppendLine(";");
+                    if (!entry.OneTime)
+                    {
+                        var field = $"_hop_{i}_{h}";
+                        var handler = $"OnHop_{i}_{h}";
+                        sb.Append(indent).Append("            var __n").Append(h).Append(" = ").Append(hopVar).AppendLine(" as global::System.ComponentModel.INotifyPropertyChanged;");
+                        sb.Append(indent).Append("            if (!ReferenceEquals(").Append(field).Append(", __n").Append(h).AppendLine("))");
+                        sb.Append(indent).AppendLine("            {");
+                        sb.Append(indent).Append("                if (").Append(field).Append(" is not null) ").Append(field).Append(".PropertyChanged -= ").Append(handler).AppendLine(";");
+                        sb.Append(indent).Append("                ").Append(field).Append(" = __n").Append(h).AppendLine(";");
+                        sb.Append(indent).Append("                if (__n").Append(h).Append(" is not null) __n").Append(h).Append(".PropertyChanged += ").Append(handler).AppendLine(";");
+                        sb.Append(indent).AppendLine("            }");
+                    }
+                    if (!step.IsValueType)
+                    {
+                        sb.Append(indent).Append("            if (").Append(hopVar).AppendLine(" is null)");
+                        sb.Append(indent).AppendLine("            {");
+                        EmitNullFallback(sb, indent + "                ", entry);
+                        sb.Append(indent).AppendLine("                return;");
+                        sb.Append(indent).AppendLine("            }");
+                    }
+                    curExpr = hopVar;
+                }
+                var leafExpr = curExpr + "." + entry.Steps[entry.Steps.Length - 1].PropertyName;
+                EmitAssignment(sb, indent + "            ", entry, leafExpr);
+            }
+
+            sb.Append(indent).AppendLine("        }");
+        }
+
+        sb.Append(indent).AppendLine("    }");
+        sb.Append(indent).AppendLine("}");
+
+        if (!string.IsNullOrWhiteSpace(document.ClassNamespace))
+            sb.AppendLine("}");
+        sb.AppendLine("#nullable restore");
+
+        return sb.ToString();
+    }
+
+    private static void EmitAssignment(StringBuilder sb, string indent, WpfNativeDirectBindingPlanner.DirectEntry entry, string valueExpr)
+    {
+        var leafType = entry.Steps[entry.Steps.Length - 1].PropertyType;
+        var targetIsString = entry.TargetPropertyType.SpecialType == SpecialType.System_String;
+        if (targetIsString)
+        {
+            if (entry.StringFormat is not null)
+            {
+                var fmt = entry.StringFormat.Contains("{0", StringComparison.Ordinal)
+                    ? entry.StringFormat
+                    : "{0:" + entry.StringFormat + "}";
+                sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
+                    .Append(" = string.Format(global::System.Globalization.CultureInfo.CurrentCulture, ")
+                    .Append(SymbolDisplay.FormatLiteral(fmt, true)).Append(", ").Append(valueExpr).AppendLine(");");
+            }
+            else if (leafType.SpecialType == SpecialType.System_String)
+            {
+                var nullVal = entry.TargetNullValue is not null ? SymbolDisplay.FormatLiteral(entry.TargetNullValue, true) : "\"\"";
+                sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
+                    .Append(" = ").Append(valueExpr).Append(" ?? ").Append(nullVal).AppendLine(";");
+            }
+            else if (leafType.IsValueType)
+            {
+                sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
+                    .Append(" = ").Append(valueExpr).AppendLine(".ToString();");
+            }
+            else
+            {
+                var nullVal = entry.TargetNullValue is not null ? SymbolDisplay.FormatLiteral(entry.TargetNullValue, true) : "\"\"";
+                sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
+                    .Append(" = ").Append(valueExpr).Append("?.ToString() ?? ").Append(nullVal).AppendLine(";");
+            }
+        }
+        else
+        {
+            sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
+                .Append(" = ").Append(valueExpr).AppendLine(";");
+        }
+    }
+
+    private static void EmitNullFallback(StringBuilder sb, string indent, WpfNativeDirectBindingPlanner.DirectEntry entry)
+    {
+        if (entry.TargetPropertyType.SpecialType == SpecialType.System_String)
+        {
+            var fallback = entry.FallbackValue ?? entry.TargetNullValue ?? string.Empty;
+            sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
+                .Append(" = ").Append(SymbolDisplay.FormatLiteral(fallback, true)).AppendLine(";");
+        }
+        else
+        {
+            sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
+                .Append(" = default!;").AppendLine();
+        }
+    }
+}

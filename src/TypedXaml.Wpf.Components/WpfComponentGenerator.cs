@@ -113,6 +113,30 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         }
         """;
 
+    private const string ReactiveAttributes = """
+
+        namespace TypedXaml.Wpf
+        {
+            [global::System.AttributeUsage(global::System.AttributeTargets.Class, Inherited = false)]
+            internal sealed class ComponentAttribute : global::System.Attribute { }
+
+            [global::System.AttributeUsage(global::System.AttributeTargets.Field)]
+            internal sealed class ObservableAttribute : global::System.Attribute { }
+
+            [global::System.AttributeUsage(global::System.AttributeTargets.Field)]
+            internal sealed class StateAttribute : global::System.Attribute { }
+
+            [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
+            internal sealed class PropAttribute : global::System.Attribute
+            {
+                public PropAttribute() { }
+                public PropAttribute(object? value) => Default = value;
+                public object? Default { get; set; }
+                public bool TwoWay { get; set; }
+            }
+        }
+        """;
+
     private static readonly DiagnosticDescriptor Dependency = Rule("TX2500", "Invalid dependency property");
     private static readonly DiagnosticDescriptor Attached = Rule("TX2501", "Invalid attached property");
     private static readonly DiagnosticDescriptor View = Rule("TX2502", "Invalid typed view");
@@ -121,6 +145,7 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
 
     private static readonly DiagnosticDescriptor Template = Rule("TX2505", "Invalid template declaration");
     private static readonly DiagnosticDescriptor EventRule = Rule("TX2506", "Invalid routed event");
+    private static readonly DiagnosticDescriptor ReactiveRule = Rule("TX2507", "Invalid component or reactive member");
 
     private static DiagnosticDescriptor Rule(string id, string title) =>
         new(id, title, "{0}", "Typed XAML Components", DiagnosticSeverity.Error, isEnabledByDefault: true,
@@ -135,7 +160,9 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                 or "TemplatedControl" or "TemplatedControlAttribute" or "Part" or "PartAttribute"
                 or "PartEvent" or "PartEventAttribute" or "RoutedEvent" or "RoutedEventAttribute"
                 or "OnClick" or "OnClickAttribute" or "OnTextChanged" or "OnTextChangedAttribute"
-                or "OnKeyDown" or "OnKeyDownAttribute" or "VisualState" or "VisualStateAttribute",
+                or "OnKeyDown" or "OnKeyDownAttribute" or "VisualState" or "VisualStateAttribute"
+                or "Component" or "ComponentAttribute" or "Observable" or "ObservableAttribute"
+                or "State" or "StateAttribute" or "Prop" or "PropAttribute",
             static (syntax, _) => (AttributeSyntax)syntax.Node);
         var register = context.AnalyzerConfigOptionsProvider.Select(static (options, _) =>
             !options.GlobalOptions.TryGetValue("build_property.TypedXamlAutoRegisterViews", out var value) ||
@@ -151,16 +178,18 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         // Bind the attribute identities before emitting anything. A project using another
         // library's [DependencyProperty] must receive neither a duplicate type nor a wrapper.
         var token = output.CancellationToken;
-        var tree = CSharpSyntaxTree.ParseText(Attributes + TemplateAttributes + EventAttributes, (CSharpParseOptions)markers[0].SyntaxTree.Options,
+        var tree = CSharpSyntaxTree.ParseText(Attributes + TemplateAttributes + EventAttributes + ReactiveAttributes, (CSharpParseOptions)markers[0].SyntaxTree.Options,
             "TypedXaml.Attributes.g.cs", Encoding.UTF8, token);
         compilation = compilation.AddSyntaxTrees(tree);
         var views = new List<(INamedTypeSymbol Model, INamedTypeSymbol View, Location Location)>();
         var properties = new Dictionary<INamedTypeSymbol, Dictionary<string, string>>(SymbolEqualityComparer.Default);
         var templates = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         var events = new Dictionary<INamedTypeSymbol, HashSet<string>>(SymbolEqualityComparer.Default);
+        var reactiveOwners = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         var emitAttributes = false;
         var emitTemplates = false;
         var emitEvents = false;
+        var emitReactive = false;
         foreach (var group in markers.GroupBy(attribute => attribute.SyntaxTree))
         {
             var semantic = compilation.GetSemanticModel(group.Key);
@@ -221,6 +250,26 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                             AddRoutedEvent(output, compilation, eventOwner, attribute, names);
                         }
                         break;
+                    case "ComponentAttribute":
+                        emitReactive = true;
+                        if (declaration is ClassDeclarationSyntax compClass &&
+                            semantic.GetDeclaredSymbol(compClass, token) is { } compOwner)
+                            reactiveOwners.Add(compOwner);
+                        break;
+                    case "ObservableAttribute":
+                    case "StateAttribute":
+                        emitReactive = true;
+                        if (declaration is FieldDeclarationSyntax fieldDecl &&
+                            fieldDecl.Declaration.Variables.FirstOrDefault() is { } fieldVar &&
+                            semantic.GetDeclaredSymbol(fieldVar, token)?.ContainingType is { } fieldOwner)
+                            reactiveOwners.Add(fieldOwner);
+                        break;
+                    case "PropAttribute":
+                        emitReactive = true;
+                        if (declaration is PropertyDeclarationSyntax propDecl &&
+                            semantic.GetDeclaredSymbol(propDecl, token)?.ContainingType is { } propOwner)
+                            reactiveOwners.Add(propOwner);
+                        break;
                     case "TypedViewAttribute":
                         if (declaration is ClassDeclarationSyntax view &&
                             semantic.GetDeclaredSymbol(view, token) is { } viewSymbol &&
@@ -240,13 +289,16 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         }
         if (!emitAttributes) return;
         // Avoid introducing e.g. [Part] in existing consumers that import a different PartAttribute.
-        var declarations = Attributes + (emitTemplates ? TemplateAttributes : "") + (emitEvents ? EventAttributes : "");
+        var declarations = Attributes + (emitTemplates ? TemplateAttributes : "") + (emitEvents ? EventAttributes : "") +
+            (emitReactive ? ReactiveAttributes : "");
         output.AddSource("TypedXaml.Attributes.g.cs", SourceText.From(declarations, Encoding.UTF8));
         foreach (var owner in properties)
         {
             var members = string.Join("\n", owner.Value.OrderBy(item => item.Key, StringComparer.Ordinal).Select(item => item.Value));
             EmitPartial(output, owner.Key, "Properties", members);
         }
+        foreach (var owner in reactiveOwners)
+            EmitReactiveComponent(output, compilation, owner);
         if (views.Count != 0) EmitViews(output, compilation, views, autoRegister);
     }
 

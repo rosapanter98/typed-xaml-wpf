@@ -92,7 +92,7 @@ public sealed partial class PinCodeBox : Control
             box.SetResourceReference(ForegroundProperty, new ThemeKeyExtension("Text").ProvideValue(null!));
             box.PreviewTextInput += OnCellPreviewTextInput;
             box.PreviewKeyDown += OnCellPreviewKeyDown;
-            box.GotKeyboardFocus += (_, _) => box.SelectAll();
+            box.GotKeyboardFocus += OnCellGotKeyboardFocus;
             DataObject.AddPastingHandler(box, OnCellPaste);
             cells.Add(box);
             host.Children.Add(box);
@@ -107,6 +107,7 @@ public sealed partial class PinCodeBox : Control
         {
             box.PreviewTextInput -= OnCellPreviewTextInput;
             box.PreviewKeyDown -= OnCellPreviewKeyDown;
+            box.GotKeyboardFocus -= OnCellGotKeyboardFocus;
             DataObject.RemovePastingHandler(box, OnCellPaste);
         }
         cells.Clear();
@@ -148,6 +149,16 @@ public sealed partial class PinCodeBox : Control
                 cells[index - 1].Focus();
             }
         }
+        else if (e.Key == Key.Delete)
+        {
+            e.Handled = true;
+            if (buffer[index] != '\0')
+            {
+                buffer[index] = '\0';
+                SyncCellsFromBuffer();
+                CommitBuffer(notifyCompletion: false);
+            }
+        }
         else if (e.Key == Key.Left && index > 0)
         {
             e.Handled = true;
@@ -162,6 +173,11 @@ public sealed partial class PinCodeBox : Control
         {
             e.Handled = true;
         }
+    }
+
+    private static void OnCellGotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is TextBox box) box.SelectAll();
     }
 
     private void OnCellPaste(object sender, DataObjectPastingEventArgs e)

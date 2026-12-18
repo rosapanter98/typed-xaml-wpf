@@ -22,7 +22,15 @@ public sealed partial class HotkeyBox : Control
         Focusable = true;
         GotKeyboardFocus += (_, _) => SetCurrentValue(IsRecordingProperty, true);
         LostKeyboardFocus += (_, _) => SetCurrentValue(IsRecordingProperty, false);
+        MouseLeftButtonDown += OnMouseLeftButtonDown;
         PreviewKeyDown += OnPreviewKeyDown;
+    }
+
+    private void OnMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!IsEnabled) return;
+        if (!IsKeyboardFocused)
+            Focus();
     }
 
     partial void OnGestureChanged(KeyGesture? value) => UpdateDisplayText(value);
@@ -45,6 +53,9 @@ public sealed partial class HotkeyBox : Control
         }
 
         var modifiers = Keyboard.Modifiers;
+        if (key == Key.Tab && modifiers is ModifierKeys.None or ModifierKeys.Shift)
+            return; // Allow normal forward/reverse keyboard navigation out of the control.
+
         if (modifiers == ModifierKeys.None)
         {
             if (key == Key.Escape)
@@ -59,8 +70,6 @@ public sealed partial class HotkeyBox : Control
                 e.Handled = true;
                 return;
             }
-            if (key == Key.Tab)
-                return; // Allow normal keyboard navigation out of the control.
         }
 
         // KeyGesture requires a modifier unless it's a function key (F1..F24)

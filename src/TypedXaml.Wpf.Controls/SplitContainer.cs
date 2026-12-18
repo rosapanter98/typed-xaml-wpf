@@ -83,6 +83,7 @@ public sealed partial class SplitContainer : Control
             splitter.Height = double.NaN;
             splitter.HorizontalAlignment = HorizontalAlignment.Stretch;
             splitter.VerticalAlignment = VerticalAlignment.Stretch;
+            splitter.ResizeBehavior = GridResizeBehavior.PreviousAndNext;
             splitter.ResizeDirection = GridResizeDirection.Columns;
         }
         else
@@ -110,6 +111,7 @@ public sealed partial class SplitContainer : Control
             splitter.Width = double.NaN;
             splitter.HorizontalAlignment = HorizontalAlignment.Stretch;
             splitter.VerticalAlignment = VerticalAlignment.Stretch;
+            splitter.ResizeBehavior = GridResizeBehavior.PreviousAndNext;
             splitter.ResizeDirection = GridResizeDirection.Rows;
         }
     }

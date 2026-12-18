@@ -357,7 +357,7 @@ internal sealed class WpfNativeInlineStateSetters
         var value = raw.Trim();
         if (value.Length == 0 || value[0] == '{') return false;
         if (value[0] == '#')
-            return value.Length is 4 or 5 or 7 or 9;
+            return (value.Length is 4 or 5 or 7 or 9) && value.Skip(1).All(Uri.IsHexDigit);
         return value.All(char.IsLetter);
     }
 

@@ -34,7 +34,10 @@ public sealed class Theme : ResourceDictionary
         (typeof(TabControl), "Tx.TabControl"),
         (typeof(TabItem), "Tx.TabItem"),
         (typeof(DataGrid), "Tx.DataGrid"),
-        (typeof(ScrollBar), "Tx.ScrollBar")
+        (typeof(ScrollBar), "Tx.ScrollBar"),
+        (typeof(ToolTip), "Tx.ToolTip"),
+        (typeof(ContextMenu), "Tx.ContextMenu"),
+        (typeof(MenuItem), "Tx.MenuItem")
     ];
 
     public Theme()

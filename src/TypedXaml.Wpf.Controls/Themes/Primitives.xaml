@@ -570,4 +570,88 @@
         <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New"/>
         <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
     </Style>
+    <Style x:Key="Tx.ToolTip" TargetType="ToolTip">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Border}}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="8,5"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToolTip">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{DynamicResource {ui:ThemeKey Radius}}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter/>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="Tx.MenuItem" TargetType="MenuItem">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Padding" Value="10,6"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="MenuItem">
+                    <Border x:Name="Chrome" Background="{TemplateBinding Background}" CornerRadius="4" Margin="2,1"
+                            Padding="{TemplateBinding Padding}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="20"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="CheckGlyph" Text="✓" Visibility="Collapsed" FontSize="12" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                            <ContentPresenter Grid.Column="1" ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="2" Text="{TemplateBinding InputGestureText}" Margin="16,0,0,0"
+                                       Foreground="{DynamicResource {ui:ThemeKey Muted}}" VerticalAlignment="Center"/>
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource {ui:ThemeKey SurfaceAlt}}"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.5"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="Tx.ContextMenu" TargetType="ContextMenu">
+        <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
+        <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
+        <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Border}}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="2"/>
+        <Setter Property="ItemContainerStyle" Value="{StaticResource Tx.MenuItem}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ContextMenu">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{DynamicResource {ui:ThemeKey Radius}}"
+                            Padding="{TemplateBinding Padding}">
+                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 </ResourceDictionary>

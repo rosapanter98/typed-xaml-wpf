@@ -25,8 +25,8 @@ internal static class XamlFormProperties
         {
             "ButtonStyle.Variant" or "ButtonStyle.Size" or "ButtonStyle.Icon" => "_TypedXamlSupportsButtonStyles",
             "Column.Lookup" or "Column.Editor" or "Column.DisplayMemberPath" or "Column.SelectedValuePath" => "_TypedXamlSupportsColumnEditors",
-            "Grid.AutoRows" or "Grid.StackBelow" or "Grid.Spacing" or "TextBox.Label" or
-                "TextBox.ShowValidation" or "Button.Shortcut" => "_TypedXamlSupportsForms",
+            "Grid.AutoRows" or "Grid.StackBelow" or "Grid.Spacing" or "WrapPanel.Spacing" or "TextBox.Label" or
+                "TextBox.ShowValidation" or "Button.Shortcut" or "MenuItem.Shortcut" => "_TypedXamlSupportsForms",
             "Input.Icon" or "Input.Hint" or "Input.Prefix" or "Input.Suffix" or "Layout.HideBelow" or
                 "State.Loading" or "State.LoadingText" or "State.Error" or "State.RetryCommand" => "_TypedXamlSupportsCollections25",
             "ContentControl.DetailOf" or "ContentControl.EmptyText" => "_TypedXamlSupportsCollections25",
@@ -76,6 +76,7 @@ internal static class XamlFormProperties
         "Grid.AutoRows" => "Creates automatic rows for children in declaration order.",
         "Grid.StackBelow" => "Stacks fields in one column below this width.",
         "Grid.Spacing" => "Sets the gap between rows and columns.",
+        "WrapPanel.Spacing" => "Sets the horizontal and vertical gap between wrapped children.",
         "Grid.MinColumnWidth" => "Fits as many columns as possible at this minimum width and creates rows automatically.",
         "Grid.LabelPosition" => "Top places labels above fields. Left aligns labels beside fields.",
         "Grid.LiveEditing" or "Scope.LiveEditing" => "Updates editable bindings as the value changes. An explicit UpdateSourceTrigger takes precedence.",
@@ -83,6 +84,7 @@ internal static class XamlFormProperties
         "TextBox.Required" or "ComboBox.Required" or "DatePicker.Required" => "Marks the labeled field as required. The model supplies the validation rule.",
         "TextBox.ShowValidation" or "ComboBox.ShowValidation" or "DatePicker.ShowValidation" => "Displays the current validation error below the field.",
         "Button.Shortcut" => "Invokes the button command with a keyboard gesture such as Ctrl+S.",
+        "MenuItem.Shortcut" => "Sets InputGestureText and invokes the menu item command or Click handler with a keyboard gesture such as Ctrl+S.",
         "Button.ShowShortcut" => "Shows the Shortcut gesture in the button tooltip.",
         "Form.ValidationSummary" => "Lists validation errors for the named form. Select an error to focus its field.",
         "Button.FocusFirstError" => "Moves focus to the first invalid field in the named form when clicked.",

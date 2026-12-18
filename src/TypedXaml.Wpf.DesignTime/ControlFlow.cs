@@ -45,3 +45,23 @@ public sealed class Switch : System.Windows.Controls.ItemsControl
     /// <summary>Gets or sets the value matched against each <see cref="Case"/>.</summary>
     public object? Value { get => GetValue(ValueProperty); set => SetValue(ValueProperty, value); }
 }
+
+/// <summary>Editor shape for async task-driven loading, error, and loaded states in a Native view.</summary>
+public sealed class Await : System.Windows.Controls.ItemsControl
+{
+    /// <summary>Identifies the observed task.</summary>
+    public static readonly DependencyProperty TaskProperty =
+        DependencyProperty.Register(nameof(Task), typeof(object), typeof(Await));
+
+    /// <summary>Gets or sets the Task&lt;T&gt; observed by this view.</summary>
+    public object? Task { get => GetValue(TaskProperty); set => SetValue(TaskProperty, value); }
+}
+
+/// <summary>Editor shape for the pending branch inside <see cref="Await"/>.</summary>
+public sealed class Loading : System.Windows.Controls.ContentControl { }
+
+/// <summary>Editor shape for the faulted branch inside <see cref="Await"/>.</summary>
+public sealed class Error : System.Windows.Controls.ContentControl { }
+
+/// <summary>Editor shape for the completed result branch inside <see cref="Await"/>.</summary>
+public sealed class Loaded : System.Windows.Controls.ContentControl { }

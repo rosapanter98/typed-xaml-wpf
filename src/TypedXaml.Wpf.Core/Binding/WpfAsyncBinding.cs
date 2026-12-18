@@ -17,7 +17,8 @@ internal static class WpfAsyncBinding
     private const string Completed = "__completed";
 
     internal static string? Bind(WpfExpressionOptions options, ITypeSymbol targetType,
-        BindingContext context, XamlPropertyAssignment assignment, out string expression)
+        BindingContext context, XamlPropertyAssignment assignment, out string expression,
+        Action<WpfCompiledBinding.BoundValueType>? captureBoxedResult = null)
     {
         expression = "new global::System.Windows.Data.Binding()";
         if (context.DataType is not { } dataType)
@@ -69,6 +70,9 @@ internal static class WpfAsyncBinding
             resultType.TypeKind is TypeKind.Error or TypeKind.Pointer or TypeKind.FunctionPointer ||
             targetType.IsRefLikeType || targetType.TypeKind is TypeKind.Error or TypeKind.Pointer or TypeKind.FunctionPointer)
             return "Cannot project the Async result to the target property's type.";
+
+        if (!options.ReadsTaskStatus && input.Compilation is Microsoft.CodeAnalysis.CSharp.CSharpCompilation csharp)
+            captureBoxedResult?.Invoke(new WpfCompiledBinding.BoundValueType(resultType, csharp));
 
         var displayAsText = targetType.SpecialType == SpecialType.System_String;
         var boxDirectly = displayAsText || targetType.SpecialType == SpecialType.System_Object;

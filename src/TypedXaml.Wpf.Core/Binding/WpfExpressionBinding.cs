@@ -103,7 +103,7 @@ internal static class WpfExpressionBinding
         var parseOptions = context.Compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
         if (options is { ObservesTask: true })
         {
-            var failure = WpfAsyncBinding.Bind(options, targetType, context, assignment, out expression);
+            var failure = WpfAsyncBinding.Bind(options, targetType, context, assignment, out expression, captureBoxedResult);
             if (failure is not null) Report(context, assignment, failure);
             return true;
         }

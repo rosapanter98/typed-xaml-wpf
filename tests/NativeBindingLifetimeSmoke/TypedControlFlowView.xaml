@@ -28,5 +28,16 @@
                 <TextBlock Tag="case-default" Text="{tx:Bind EmptyText}" />
             </tx:Default>
         </tx:Switch>
+        <tx:Await x:Name="AwaitHost" Task="{tx:Bind PendingRow}">
+            <tx:Loading>
+                <TextBlock Tag="await-loading" Text="{tx:Bind EmptyText}" />
+            </tx:Loading>
+            <tx:Error>
+                <TextBlock Tag="await-error" Text="Faulted" />
+            </tx:Error>
+            <tx:Loaded>
+                <TextBlock Tag="await-loaded" Text="{tx:Bind Label}" />
+            </tx:Loaded>
+        </tx:Await>
     </StackPanel>
 </UserControl>

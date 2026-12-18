@@ -29,12 +29,14 @@ public sealed class ControlFlowModel : INotifyPropertyChanged
     private string title = "Loaded";
     private string emptyText = "Empty";
     private ControlFlowPhase phase = ControlFlowPhase.Idle;
+    private Task<ControlFlowRow>? pendingRow;
 
     public bool ShowMain { get => showMain; set => Set(ref showMain, value); }
     public bool ShowExtra { get => showExtra; set => Set(ref showExtra, value); }
     public string Title { get => title; set => Set(ref title, value); }
     public string EmptyText { get => emptyText; set => Set(ref emptyText, value); }
     public ControlFlowPhase Phase { get => phase; set => Set(ref phase, value); }
+    public Task<ControlFlowRow>? PendingRow { get => pendingRow; set => Set(ref pendingRow, value); }
     public ObservableCollection<ControlFlowRow> Items { get; } = [new("First"), new("Second")];
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -123,6 +125,21 @@ public partial class TypedControlFlowView : UserControl
         Layout(view);
         var restoredRows = FindAllByTag<TextBlock>(view.ForHost, "row");
         Check(restoredRows.Count == 1 && restoredRows[0].Text == "Back", "tx:For should restore item rows when collection is repopulated.");
+
+        // Verify tx:Await transitions Loading -> Loaded -> Error
+        var tcs = new TaskCompletionSource<ControlFlowRow>();
+        model.PendingRow = tcs.Task;
+        Layout(view);
+        Check(FindByTag<TextBlock>(view.AwaitHost, "await-loading") is not null, "tx:Await should render tx:Loading while pending.");
+        tcs.SetResult(new("ResolvedRow"));
+        Layout(view);
+        var loadedBlock = FindByTag<TextBlock>(view.AwaitHost, "await-loaded");
+        Check(loadedBlock is not null && loadedBlock.Text == "ResolvedRow", "tx:Await should render tx:Loaded with inferred result DataContext.");
+        var faulted = Task.FromException<ControlFlowRow>(new InvalidOperationException("boom"));
+        _ = faulted.Exception;
+        model.PendingRow = faulted;
+        Layout(view);
+        Check(FindByTag<TextBlock>(view.AwaitHost, "await-error") is not null, "tx:Await should render tx:Error when task faults.");
 
         host.RootVisual = null;
         return new WeakReference(view);

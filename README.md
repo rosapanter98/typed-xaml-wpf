@@ -86,7 +86,14 @@ Style interactive states without 20-line `Style.Triggers` blocks, and switch or 
         Background="#2563EB"
         Hover.Background="#1D4ED8"
         Pressed.Opacity="0.9"
+        Transition="150ms"
         Command="{Call SaveAsync()}" />
+
+<tx:Await Task="{Bind LoadOrderTask}">
+    <tx:Loading><ui:Skeleton Width="240" Height="48" /></tx:Loading>
+    <tx:Error><ui:EmptyState Title="Load failed" ActionText="Retry" ActionCommand="{Call Reload()}" /></tx:Error>
+    <tx:Loaded><TextBlock Text="{Bind CustomerName}" /></tx:Loaded>
+</tx:Await>
 
 <tx:Switch Value="{Bind Status}">
     <tx:Case Is="Loading"><ui:ProgressRing IsActive="True" /></tx:Case>

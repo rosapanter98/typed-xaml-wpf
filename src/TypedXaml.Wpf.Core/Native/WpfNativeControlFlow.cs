@@ -22,7 +22,10 @@ internal sealed class WpfNativeControlFlow
     private readonly List<(XElement Host, XElement EmptyContainer, XElement EmptyTemplate)> emptyCollections = new();
     private readonly List<(XElement Host, XElement Template, XElement? ElseTemplate)> conditionals = new();
     private readonly List<(XElement Host, List<XElement> Templates)> switches = new();
+    private readonly List<(XElement Host, XAttribute SourceAttr, XElement? LoadingContainer, XElement? LoadingTemplate, XElement? ErrorContainer, XElement? ErrorTemplate)> awaits = new();
     private readonly HashSet<(int, int)> inheritedTemplates = new();
+
+    internal sealed record SyntheticLocation(int Line, int Column);
 
     internal sealed record Conditional(XAttribute Guard, int Line, int Column, XElement? ElseContainer = null);
     internal sealed record SwitchCase(string Value, XElement Container, XAttribute IsAttribute);
@@ -32,7 +35,7 @@ internal sealed class WpfNativeControlFlow
 
     internal static bool IsDeclaration(XamlObjectNode node)
     {
-        if (WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) && node.XmlTypeName is "If" or "For" or "Switch") return true;
+        if (WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) && node.XmlTypeName is "If" or "For" or "Switch" or "Await") return true;
         if (node.XmlNamespace == WpfXmlNamespaces.Presentation && node.XmlTypeName == "ContentControl") return false;
         foreach (var assignment in node.PropertyAssignments)
             if (assignment.PropertyName == "Load" && WpfXmlNamespaces.IsTypedXaml(assignment.XmlNamespace)) return true;
@@ -44,7 +47,7 @@ internal sealed class WpfNativeControlFlow
         CancellationToken cancellationToken)
     {
         var declarations = root.DescendantsAndSelf()
-            .Where(e => e.Name == Tx + "If" || e.Name == Tx + "For" || e.Name == Tx + "Switch" ||
+            .Where(e => e.Name == Tx + "If" || e.Name == Tx + "For" || e.Name == Tx + "Switch" || e.Name == Tx + "Await" ||
                 e.Name != Wpf + "ContentControl" && e.Attribute(Tx + "Load") is not null)
             .Where(e => !e.AncestorsAndSelf().Any(a => a.Name.NamespaceName == WpfXmlNamespaces.BlendDesign ||
                 ignored.Contains(a.Name.NamespaceName)))
@@ -66,18 +69,138 @@ internal sealed class WpfNativeControlFlow
             };
             if (!declarations.TryGetValue((node.Line, node.Column), out var element)) return node;
 
+            var isAwait = element.Name == Tx + "Await";
             var isSwitch = element.Name == Tx + "Switch";
             var repeat = element.Name == Tx + "For";
-            var wrap = !repeat && !isSwitch && element.Name != Tx + "If";
-            var directive = wrap ? Tx + "Load" : XName.Get(repeat ? "Each" : isSwitch ? "Value" : "When");
+            var wrap = !repeat && !isSwitch && !isAwait && element.Name != Tx + "If";
+            var directive = wrap ? Tx + "Load" : XName.Get(repeat ? "Each" : isSwitch ? "Value" : isAwait ? "Task" : "When");
             if (!document.IsClassBacked || element == root || node.Key is not null || node.Condition is not null ||
                 !node.ConstructorArguments.IsDefaultOrEmpty || node.FactoryMethod is not null)
                 return Fail("Control flow requires an inline child of a class-backed WPF view.");
-            if (element.Attribute(directive) is not { } source || !source.Value.StartsWith("{", StringComparison.Ordinal) ||
-                source.Value.StartsWith("{}", StringComparison.Ordinal))
+            if (element.Attribute(directive) is not { } source ||
+                (!isAwait && (!source.Value.StartsWith("{", StringComparison.Ordinal) || source.Value.StartsWith("{}", StringComparison.Ordinal))) ||
+                (isAwait && string.IsNullOrWhiteSpace(source.Value)))
                 return Fail("Supply a binding for " + directive.LocalName + ".");
 
             var (line, column) = WpfBindingMigrationEdits.Position(source);
+            if (isAwait)
+            {
+                if (!TryExtractAwaitTaskPath(source.Value, out var taskPath))
+                    return Fail("tx:Await Task requires a Task<T> property path or {tx:Bind TaskProperty}.");
+                if (!node.PropertyElements.IsEmpty || element.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)))
+                    return Fail("tx:Await accepts only tx:Loaded and optional tx:Loading / tx:Error children.");
+                if (element.Attributes().Any(a => !a.IsNamespaceDeclaration && a != source &&
+                    (WpfNativeDeferredLoad.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
+                     (a.Name.Namespace == XNamespace.None &&
+                      a.Name.LocalName is "Template" or "Style" or "Visibility" or "Content" or "ContentTemplate" or "Tag"))))
+                    return Fail("Remove conflicting host properties or use an explicit WPF control.");
+
+                XElement? loadingContainer = null, errorContainer = null, loadedContainer = null;
+                XamlObjectNode? loadingNode = null, errorNode = null, loadedNode = null;
+                foreach (var child in element.Elements())
+                {
+                    var childPos = WpfBindingMigrationEdits.Position(child);
+                    var childNode = node.ChildObjects.FirstOrDefault(c => (c.Line, c.Column) == childPos);
+                    if (child.Attributes().Any(a => !a.IsNamespaceDeclaration) ||
+                        child.Elements().Count() != 1 ||
+                        child.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)) ||
+                        childNode is null || childNode.ChildObjects.Length != 1 || !childNode.PropertyElements.IsEmpty)
+                        return Fail("tx:" + child.Name.LocalName + " requires exactly one visual child and no attributes.");
+
+                    if (child.Name == Tx + "Loaded")
+                    {
+                        if (loadedContainer is not null) return Fail("Specify tx:Loaded only once.");
+                        loadedContainer = child; loadedNode = childNode;
+                    }
+                    else if (child.Name == Tx + "Loading")
+                    {
+                        if (loadingContainer is not null) return Fail("Specify at most one tx:Loading branch.");
+                        loadingContainer = child; loadingNode = childNode;
+                    }
+                    else if (child.Name == Tx + "Error")
+                    {
+                        if (errorContainer is not null) return Fail("Specify at most one tx:Error branch.");
+                        errorContainer = child; errorNode = childNode;
+                    }
+                    else
+                    {
+                        return Fail("tx:Await accepts only tx:Loaded and optional tx:Loading / tx:Error children.");
+                    }
+                }
+                if (loadedContainer is null || loadedNode is null)
+                    return Fail("tx:Await requires a tx:Loaded branch.");
+
+                var txPrefix = element.GetPrefixOfNamespace(Tx);
+                if (string.IsNullOrEmpty(txPrefix))
+                {
+                    txPrefix = "tx";
+                    element.SetAttributeValue(XNamespace.Xmlns + txPrefix, Tx.NamespaceName);
+                }
+                var asyncContentMarkup = "{" + txPrefix + ":Async " + taskPath + "}";
+                var asyncStatusMarkup = "{" + txPrefix + ":Async " + taskPath + ", Status=True}";
+
+                var loadedVisual = loadedContainer.Elements().Single();
+                loadedVisual.Remove();
+                loadedContainer.Remove();
+                var loadedDataTemplate = new XElement(Wpf + "DataTemplate", loadedVisual);
+
+                XElement? loadingTemplate = null;
+                if (loadingContainer is not null)
+                {
+                    var v = loadingContainer.Elements().Single();
+                    v.Remove();
+                    loadingTemplate = new XElement(Wpf + "ControlTemplate", v);
+                    loadingContainer.Add(loadingTemplate);
+                }
+                XElement? errorTemplate = null;
+                if (errorContainer is not null)
+                {
+                    var v = errorContainer.Elements().Single();
+                    v.Remove();
+                    errorTemplate = new XElement(Wpf + "ControlTemplate", v);
+                    errorContainer.Add(errorTemplate);
+                }
+
+                element.Name = Wpf + "ContentControl";
+                source.Value = asyncContentMarkup;
+                var tagAttr = new XAttribute("Tag", asyncStatusMarkup);
+                tagAttr.AddAnnotation(new SyntheticLocation(node.Line, node.Column));
+                NativeXamlSourceMap.CopyOrigin(element, tagAttr);
+                element.Add(tagAttr);
+                element.Add(new XElement(Wpf + "ContentControl.ContentTemplate", loadedDataTemplate));
+                awaits.Add((element, source, loadingContainer, loadingTemplate, errorContainer, errorTemplate));
+
+                var propElementsList = ImmutableArray.CreateBuilder<XamlPropertyElement>();
+                propElementsList.Add(new XamlPropertyElement("ContentControl.ContentTemplate", WpfXmlNamespaces.Presentation,
+                    ImmutableArray.Create(Synthetic("DataTemplate") with { ChildObjects = ImmutableArray.Create(loadedNode.ChildObjects[0]) }),
+                    line, column));
+                var outerTemplates = ImmutableArray.CreateBuilder<XamlObjectNode>();
+                if (loadingNode is not null)
+                    outerTemplates.Add(Synthetic("ControlTemplate") with { ChildObjects = ImmutableArray.Create(loadingNode.ChildObjects[0]) });
+                if (errorNode is not null)
+                    outerTemplates.Add(Synthetic("ControlTemplate") with { ChildObjects = ImmutableArray.Create(errorNode.ChildObjects[0]) });
+                if (outerTemplates.Count > 0)
+                {
+                    inheritedTemplates.Add((line, column));
+                    propElementsList.Add(new XamlPropertyElement("ContentControl.Template", WpfXmlNamespaces.Presentation,
+                        outerTemplates.ToImmutable(), line, column));
+                }
+
+                var updatedAssignments = node.PropertyAssignments
+                    .Where(p => p.Line != line || p.Column != column)
+                    .ToImmutableArray()
+                    .Add(new XamlPropertyAssignment("Content", string.Empty, asyncContentMarkup, false, line, column))
+                    .Add(new XamlPropertyAssignment("Tag", string.Empty, asyncStatusMarkup, false, node.Line, node.Column));
+                return node with
+                {
+                    XmlTypeName = "ContentControl",
+                    XmlNamespace = WpfXmlNamespaces.Presentation,
+                    XmlNamespaces = (node.XmlNamespaces ?? ImmutableDictionary<string, string>.Empty).SetItem(txPrefix, Tx.NamespaceName),
+                    ChildObjects = ImmutableArray<XamlObjectNode>.Empty,
+                    PropertyAssignments = updatedAssignments,
+                    PropertyElements = propElementsList.ToImmutable()
+                };
+            }
             if (isSwitch)
             {
                 if (!node.PropertyElements.IsEmpty || element.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)))
@@ -374,6 +497,64 @@ internal sealed class WpfNativeControlFlow
                 new XElement(Wpf + "Style.Triggers", trigger));
             host.AddFirst(new XElement(Wpf + "ItemsControl.Style", style));
         }
+        foreach (var (host, sourceAttr, loadingContainer, loadingTemplate, errorContainer, errorTemplate) in awaits)
+        {
+            var contentAttr = new XAttribute("Content", sourceAttr.Value);
+            NativeXamlSourceMap.CopyOrigin(sourceAttr, contentAttr);
+            host.Add(contentAttr);
+            sourceAttr.Remove();
+
+            var prefix = host.GetPrefixOfNamespace(Wpf);
+            var targetType = string.IsNullOrEmpty(prefix) ? "ContentControl" : prefix + ":ContentControl";
+            if (host.Attribute("Focusable") is null) host.SetAttributeValue("Focusable", "False");
+
+            var baseTemplateSetter = new XElement(Wpf + "Setter", new XAttribute("Property", "Template"));
+            if (loadingTemplate is not null)
+            {
+                loadingTemplate.SetAttributeValue("TargetType", targetType);
+                loadingTemplate.Remove();
+                loadingContainer!.Remove();
+                baseTemplateSetter.Add(new XElement(Wpf + "Setter.Value", loadingTemplate));
+            }
+            else
+            {
+                baseTemplateSetter.Add(new XElement(Wpf + "Setter.Value", new XElement(WpfXmlNamespaces.Xaml + "Null")));
+            }
+
+            var style = new XElement(Wpf + "Style", new XAttribute("TargetType", targetType), baseTemplateSetter);
+            if (loadingTemplate is null)
+                style.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Visibility"), new XAttribute("Value", "Collapsed")));
+
+            var triggers = new XElement(Wpf + "Style.Triggers");
+            var loadedTrigger = new XElement(Wpf + "DataTrigger",
+                new XAttribute("Binding", "{Binding Tag, RelativeSource={RelativeSource Self}}"),
+                new XAttribute("Value", "RanToCompletion"));
+            if (loadingTemplate is null)
+                loadedTrigger.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Visibility"), new XAttribute("Value", "Visible")));
+            loadedTrigger.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Template"),
+                new XElement(Wpf + "Setter.Value",
+                    new XElement(Wpf + "ControlTemplate", new XAttribute("TargetType", targetType),
+                        new XElement(Wpf + "ContentPresenter")))));
+            triggers.Add(loadedTrigger);
+
+            if (errorTemplate is not null)
+            {
+                errorTemplate.SetAttributeValue("TargetType", targetType);
+                errorTemplate.Remove();
+                errorContainer!.Remove();
+                var errorTrigger = new XElement(Wpf + "DataTrigger",
+                    new XAttribute("Binding", "{Binding Tag, RelativeSource={RelativeSource Self}}"),
+                    new XAttribute("Value", "Faulted"));
+                if (loadingTemplate is null)
+                    errorTrigger.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Visibility"), new XAttribute("Value", "Visible")));
+                errorTrigger.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Template"),
+                    new XElement(Wpf + "Setter.Value", errorTemplate)));
+                triggers.Add(errorTrigger);
+            }
+
+            style.Add(triggers);
+            host.AddFirst(new XElement(Wpf + "ContentControl.Style", style));
+        }
         // Preserve the original Each attribute coordinates until its binding is emitted.
         foreach (var source in collections)
         {
@@ -382,5 +563,34 @@ internal sealed class WpfNativeControlFlow
             source.Parent!.Add(items);
             source.Remove();
         }
+    }
+
+    private static bool TryExtractAwaitTaskPath(string raw, out string path)
+    {
+        path = string.Empty;
+        var text = raw.Trim();
+        if (text.Length == 0) return false;
+        if (text[0] == '{')
+        {
+            if (text.Length < 4 || text[text.Length - 1] != '}') return false;
+            var inner = text.Substring(1, text.Length - 2).Trim();
+            var space = inner.IndexOfAny([' ', '\t', '\r', '\n']);
+            if (space <= 0) return false;
+            var head = inner.Substring(0, space);
+            var colon = head.IndexOf(':');
+            var ext = colon >= 0 ? head.Substring(colon + 1) : head;
+            if (ext is not ("Bind" or "Async")) return false;
+            var body = inner.Substring(space).Trim();
+            if (body.StartsWith("Path=", StringComparison.Ordinal))
+                body = body.Substring("Path=".Length).Trim();
+            var comma = body.IndexOf(',');
+            if (comma >= 0) body = body.Substring(0, comma).Trim();
+            body = body.Trim('\'', '"');
+            if (body.Length == 0) return false;
+            path = body;
+            return true;
+        }
+        path = text;
+        return true;
     }
 }

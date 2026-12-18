@@ -360,8 +360,8 @@ try {
     foreach ($helper in '__WXSG_ValidationBinding', '__WXSG_AsyncBinding') {
         if ([regex]::Matches($sharedSource, "internal static class $helper\b").Count -ne 1 -or
             @($viewSources | Where-Object { $_ -match "static class $helper\b" }).Count -ne 0 -or
-            @($viewSources | Where-Object { $_ -match "global::\w+\.$helper\.Initialize[<(]" }).Count -ne 2) {
-            throw "Both lifetime views must use the same shared $helper helper."
+            @($viewSources | Where-Object { $_ -match "global::\w+\.$helper\.Initialize[<(]" }).Count -lt 2) {
+            throw "Lifetime views must use the same shared $helper helper."
         }
     }
     $lifetimeDll = Join-Path $lifetimeArtifacts 'bin/NativeBindingLifetimeSmoke/release/NativeBindingLifetimeSmoke.dll'

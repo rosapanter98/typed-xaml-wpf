@@ -232,6 +232,42 @@ public sealed class WpfHotReloadBindTests
         fixture.AssertFailure("TX0226");
     }
 
+    [Fact]
+    public void Inline_state_setter_transition_emits_valid_wpf_animations()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <Border Background="#1E293B" Opacity="0.85" Hover.Background="#334155" Hover.Opacity="1" Hover.Cursor="Hand" Transition="150ms" />
+            """, implicitProperties: true);
+        fixture.AssertSuccess(0);
+        Assert.Contains("ColorAnimation", fixture.Result.PreparedXaml);
+        Assert.Contains("DoubleAnimation", fixture.Result.PreparedXaml);
+        Assert.Contains("CubicEase", fixture.Result.PreparedXaml);
+        Assert.Contains("Trigger.EnterActions", fixture.Result.PreparedXaml);
+        Assert.Contains("Trigger.ExitActions", fixture.Result.PreparedXaml);
+        Assert.Contains("SolidColorBrush Color=\"#1E293B\"", fixture.Result.PreparedXaml);
+        Assert.Contains("Property=\"Cursor\" Value=\"Hand\"", fixture.Result.PreparedXaml);
+        Assert.DoesNotContain("Transition=", fixture.Result.PreparedXaml);
+
+        // Parse the generated Border Style directly in real WPF to prove zero XAML/animation syntax errors.
+        var xml = System.Xml.Linq.XDocument.Parse(fixture.Result.PreparedXaml);
+        var border = xml.Descendants(System.Xml.Linq.XNamespace.Get(NativeTestSchema.Presentation) + "Border").Single();
+        RunSta(() =>
+        {
+            var parsed = (Border)XamlReader.Parse(border.ToString());
+            Assert.NotNull(parsed.Style);
+            Assert.Single(parsed.Style.Triggers);
+        });
+    }
+
+    [Fact]
+    public void Inline_state_setter_invalid_transition_reports_TX0226()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <Border Opacity="0.8" Hover.Opacity="1" Transition="-5ms" />
+            """, implicitProperties: true);
+        fixture.AssertFailure("TX0226");
+    }
+
     public sealed class HotReloadModel : INotifyPropertyChanged
     {
         private string title = string.Empty;

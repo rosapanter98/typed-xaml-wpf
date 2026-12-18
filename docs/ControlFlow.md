@@ -83,6 +83,24 @@ hiding. Restore keyboard focus separately.
 
 When `Value` binds to an enum, every `<tx:Case Is="...">` is validated against the enum's members at compile time (`TX0218`). `<tx:Default>` is optional; without it, unmatched values collapse the host.
 
+## Await a `Task<T>` directly in XAML
+
+```xml
+<tx:Await Task="{tx:Bind LoadOrderTask}">
+    <tx:Loading>
+        <TextBlock Text="Loading order..." Opacity="0.6" />
+    </tx:Loading>
+    <tx:Error>
+        <Button Content="Retry" Command="{tx:Call Reload()}" />
+    </tx:Error>
+    <tx:Loaded>
+        <TextBlock Text="{tx:Bind CustomerName}" />
+    </tx:Loaded>
+</tx:Await>
+```
+
+`<tx:Await>` observes any `Task<T>` property using the compiled `{tx:Async}` helper (zero runtime DLLs). `<tx:Loading>` and `<tx:Error>` are optional and bind to the outer model; `<tx:Loaded>` automatically infers its `DataContext` type as **`T`** so every binding inside it is compile-time checked against the awaited result.
+
 `Loans` belongs to the outer model. `Borrower` belongs to each loan.
 The compiler uses the same item type inference as a WPF `ItemsControl`
 with an inline `DataTemplate`. WPF observes inserts and removals from

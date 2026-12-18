@@ -44,6 +44,18 @@ The optional `TypedXaml.Wpf.Controls` package adds one WPF assembly and brings i
 | `MaskedTextBox` | An identifier with required digits and separators |
 | `RangeSlider`, `ColorPicker` | A bounded interval, or a color chosen by swatch or hexadecimal code |
 | `CollectionEditor` | Add, edit, remove and reorder entries |
+| `Skeleton`, `ProgressRing` | Shimmer loading placeholders and indeterminate activity indicators |
+| `Drawer` | Slide-over side panel with scrim overlay and Escape dismissal |
+| `TagInput` | Multi-tag chip editor with backspace removal, deduplication, and `MaxTags` |
+| `FilePathBox`, `FileDropZone` | File/folder picker input and dashed drag-and-drop upload zone with extension filtering |
+| `CopyButton`, `TextHighlight` | One-click clipboard copy with feedback and inline search-term highlighting |
+| `SegmentedControl`, `Badge` | Pill-style segmented selector and notification count/dot badge |
+| `Pagination`, `StepBar` | Page navigation bar and interactive multi-step wizard progress bar |
+| `Avatar`, `Rating` | User initials/image avatar and interactive star rating |
+| `HotkeyBox`, `PinCodeBox` | Keyboard shortcut (`KeyGesture`) recorder and OTP / 2FA multi-cell PIN input |
+| `TransitionContentControl` | Hardware-accelerated `Fade`, `SlideUp`, `SlideLeft`, and `Scale` content transitions |
+| `EmptyState`, `SplitContainer` | Themed empty-state placeholder with CTA and two-pane resizable split container |
+| `Clip.Radius`, `DataGridBehaviors.ColumnChooser` | Frozen rounded-corner clipping for any `FrameworkElement` and right-click `DataGrid` column visibility menu |
 
 See the [input controls](InputControls.md), [specialized editors](Specialized.md), [dialogs and notifications](Feedback.md), [responsive layout](Layout.md) and [loading and error states](AsyncState.md) guides.
 [LoanWorkspace.xaml](../samples/EquipmentCheckout/Views/LoanWorkspace.xaml) uses these controls in an editable WPF view.

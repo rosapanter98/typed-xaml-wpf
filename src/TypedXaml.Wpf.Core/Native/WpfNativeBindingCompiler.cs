@@ -295,7 +295,7 @@ public sealed class WpfNativeBindingCompiler
         document = stateMatches.Normalize(document, cancellationToken);
         WpfNativeControlFlow? flow = null;
         if (controlFlow || namespaceOnly && capture.Document.Root.Descendants().Any(e =>
-                e.Name.NamespaceName == WpfXmlNamespaces.TypedXaml && e.Name.LocalName is "If" or "For" or "Switch"))
+                e.Name.NamespaceName == WpfXmlNamespaces.TypedXaml && e.Name.LocalName is "If" or "For" or "Switch" or "Await"))
         {
             flow = new WpfNativeControlFlow();
             document = flow.Normalize(document, capture.Document.Root, capture.IgnoredNamespaces,
@@ -1417,7 +1417,8 @@ public sealed class WpfNativeBindingCompiler
                     itemsSourceCapture is not null && ReferenceEquals(assignment, itemsSourceCapture.Assignment)
                         ? itemsSourceCapture.Record : commandBindings?.For(assignment);
                 if (assignment is { PropertyName: "Content", XmlNamespace.Length: 0, Condition: null, IsAttached: false } &&
-                    node.PropertyAssignments.Any(a => a.PropertyName == "ContentTemplate"))
+                    (node.PropertyAssignments.Any(a => a.PropertyName == "ContentTemplate") ||
+                     node.PropertyElements.Any(p => p.PropertyName.EndsWith("ContentTemplate", StringComparison.Ordinal))))
                     captureValueType = value => boundContent = value;
                 if (assignment is { PropertyName: "Header", XmlNamespace.Length: 0, Condition: null, IsAttached: false } &&
                     node.PropertyAssignments.Any(a => a.PropertyName == "HeaderTemplate"))
@@ -1646,6 +1647,14 @@ public sealed class WpfNativeBindingCompiler
                         ? new WpfNativeCommandCalls.ItemScope(property.ObjectValues[0],
                             context.DataType is { IsReferenceType: true } parent ? parent : null) : null;
                     return new(itemsSourceType, commands);
+                }
+
+                if (property.PropertyName.EndsWith("ContentTemplate", StringComparison.Ordinal) &&
+                    boundContent is { } contentResult &&
+                    WpfValidationTargetTypes.TryMap(contentResult.Type, contentResult.Compilation, context.Compilation, out var mappedContent) &&
+                    mappedContent is INamedTypeSymbol { SpecialType: not SpecialType.System_Object } contentNamed)
+                {
+                    return new(contentNamed, commands);
                 }
 
                 var row = WpfDataGridRowType.InferInlineRowDetailsTemplate(property, node, scope.Type, valueContext, effectiveRowType) ??
@@ -2065,6 +2074,8 @@ public sealed class WpfNativeBindingCompiler
 
     private static (int Line, int Column) Location(XAttribute attribute)
     {
+        if (attribute.Annotation<WpfNativeControlFlow.SyntheticLocation>() is { } synthetic)
+            return (synthetic.Line, synthetic.Column);
         var info = (IXmlLineInfo)attribute;
         return (info.HasLineInfo() ? info.LineNumber : 1, info.HasLineInfo() ? info.LinePosition : 1);
     }

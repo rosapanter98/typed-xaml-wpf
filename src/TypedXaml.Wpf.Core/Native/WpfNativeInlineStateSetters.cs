@@ -22,7 +22,8 @@ internal sealed class WpfNativeInlineStateSetters
     private readonly List<ElementPlan> plans = new();
 
     private sealed record StateEntry(XAttribute Attribute, string TriggerProperty, string TriggerValue, string TargetProperty);
-    private sealed record ElementPlan(XElement Element, string TargetTypeMarkup, XAttribute? ExistingStyleAttr, List<StateEntry> Entries);
+    private sealed record ElementPlan(XElement Element, string TargetTypeMarkup, XAttribute? ExistingStyleAttr,
+        XAttribute? TransitionAttr, string? TransitionDuration, List<StateEntry> Entries);
 
     internal WpfNativeInlineStateSetters(XElement root, ImmutableHashSet<string> ignoredNamespaces,
         BindingContext context, bool implicitProperties, CancellationToken cancellationToken)
@@ -73,7 +74,20 @@ internal sealed class WpfNativeInlineStateSetters
             var existingStyle = element.Attributes()
                 .FirstOrDefault(a => a.Name.Namespace == XNamespace.None && a.Name.LocalName == "Style");
 
-            plans.Add(new ElementPlan(element, targetTypeMarkup, existingStyle, entries));
+            var transitionAttr = element.Attributes().FirstOrDefault(a =>
+                (WpfXmlNamespaces.IsTypedXaml(a.Name.NamespaceName) || (implicitProperties && a.Name.Namespace == XNamespace.None)) &&
+                a.Name.LocalName == "Transition");
+            string? transitionDuration = null;
+            if (transitionAttr is not null)
+            {
+                if (!TryParseDuration(transitionAttr.Value, out transitionDuration))
+                {
+                    Report(transitionAttr, "Transition must be a positive duration such as 150ms, 0.2s, or 0:0:0.15.");
+                    continue;
+                }
+            }
+
+            plans.Add(new ElementPlan(element, targetTypeMarkup, existingStyle, transitionAttr, transitionDuration, entries));
         }
     }
 
@@ -204,16 +218,50 @@ internal sealed class WpfNativeInlineStateSetters
 
             // Move any matching local base attributes into base Style Setters so WPF
             // dependency property value precedence lets the Style.Triggers override them.
+            var duration = plan.TransitionDuration;
+            plan.TransitionAttr?.Remove();
+
             var targetedProperties = new HashSet<string>(plan.Entries.Select(e => e.TargetProperty), StringComparer.Ordinal);
+            var baseLiteralValues = new Dictionary<string, string>(StringComparer.Ordinal);
+            var mutableBrushProps = new HashSet<string>(StringComparer.Ordinal);
+            if (duration is not null)
+            {
+                foreach (var entry in plan.Entries)
+                {
+                    if (IsBrushProperty(entry.TargetProperty) && IsLiteralColor(entry.Attribute.Value))
+                    {
+                        var baseAttr = element.Attributes()
+                            .FirstOrDefault(a => a.Name.Namespace == XNamespace.None && a.Name.LocalName == entry.TargetProperty);
+                        if (baseAttr is not null && IsLiteralColor(baseAttr.Value))
+                        {
+                            baseLiteralValues[entry.TargetProperty] = baseAttr.Value.Trim();
+                            mutableBrushProps.Add(entry.TargetProperty);
+                        }
+                    }
+                }
+            }
+
             foreach (var propName in targetedProperties)
             {
                 var baseAttr = element.Attributes()
                     .FirstOrDefault(a => a.Name.Namespace == XNamespace.None && a.Name.LocalName == propName);
                 if (baseAttr is not null)
                 {
-                    style.Add(new XElement(Presentation + "Setter",
-                        new XAttribute("Property", propName),
-                        new XAttribute("Value", baseAttr.Value)));
+                    if (mutableBrushProps.Contains(propName))
+                    {
+                        // Emit a fresh mutable SolidColorBrush so ColorAnimation never hits a frozen brush.
+                        style.Add(new XElement(Presentation + "Setter",
+                            new XAttribute("Property", propName),
+                            new XElement(Presentation + "Setter.Value",
+                                new XElement(Presentation + "SolidColorBrush",
+                                    new XAttribute("Color", baseAttr.Value.Trim())))));
+                    }
+                    else
+                    {
+                        style.Add(new XElement(Presentation + "Setter",
+                            new XAttribute("Property", propName),
+                            new XAttribute("Value", baseAttr.Value)));
+                    }
                     baseAttr.Remove();
                 }
             }
@@ -224,12 +272,47 @@ internal sealed class WpfNativeInlineStateSetters
                 var trigger = new XElement(Presentation + "Trigger",
                     new XAttribute("Property", group.Key.TriggerProperty),
                     new XAttribute("Value", group.Key.TriggerValue));
+
+                List<XElement>? enterAnims = null;
+                List<XElement>? exitAnims = null;
+
                 foreach (var entry in group)
                 {
-                    trigger.Add(new XElement(Presentation + "Setter",
-                        new XAttribute("Property", entry.TargetProperty),
-                        new XAttribute("Value", entry.Attribute.Value)));
+                    if (duration is not null && IsDoubleProperty(entry.TargetProperty) &&
+                        double.TryParse(entry.Attribute.Value.Trim(), System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out _))
+                    {
+                        enterAnims ??= new List<XElement>();
+                        exitAnims ??= new List<XElement>();
+                        enterAnims.Add(CreateDoubleAnimation(entry.TargetProperty, entry.Attribute.Value.Trim(), duration));
+                        exitAnims.Add(CreateDoubleAnimation(entry.TargetProperty, null, duration));
+                    }
+                    else if (duration is not null && mutableBrushProps.Contains(entry.TargetProperty) &&
+                        IsLiteralColor(entry.Attribute.Value))
+                    {
+                        enterAnims ??= new List<XElement>();
+                        exitAnims ??= new List<XElement>();
+                        var propPath = entry.TargetProperty + ".Color";
+                        enterAnims.Add(CreateColorAnimation(propPath, entry.Attribute.Value.Trim(), duration));
+                        exitAnims.Add(CreateColorAnimation(propPath, baseLiteralValues[entry.TargetProperty], duration));
+                    }
+                    else
+                    {
+                        trigger.Add(new XElement(Presentation + "Setter",
+                            new XAttribute("Property", entry.TargetProperty),
+                            new XAttribute("Value", entry.Attribute.Value)));
+                    }
                     entry.Attribute.Remove();
+                }
+
+                if (enterAnims is not null && exitAnims is not null)
+                {
+                    trigger.Add(new XElement(Presentation + "Trigger.EnterActions",
+                        new XElement(Presentation + "BeginStoryboard",
+                            new XElement(Presentation + "Storyboard", enterAnims))));
+                    trigger.Add(new XElement(Presentation + "Trigger.ExitActions",
+                        new XElement(Presentation + "BeginStoryboard",
+                            new XElement(Presentation + "Storyboard", exitAnims))));
                 }
                 triggersElement.Add(trigger);
             }
@@ -238,6 +321,77 @@ internal sealed class WpfNativeInlineStateSetters
             var stylePropElement = new XElement(element.Name.Namespace + (element.Name.LocalName + ".Style"), style);
             element.AddFirst(stylePropElement);
         }
+    }
+
+    private static XElement CreateDoubleAnimation(string propertyPath, string? toValue, string duration)
+    {
+        var anim = new XElement(Presentation + "DoubleAnimation",
+            new XAttribute("Storyboard.TargetProperty", propertyPath),
+            new XAttribute("Duration", duration));
+        if (toValue is not null)
+            anim.Add(new XAttribute("To", toValue));
+        anim.Add(new XElement(Presentation + "DoubleAnimation.EasingFunction",
+            new XElement(Presentation + "CubicEase", new XAttribute("EasingMode", "EaseOut"))));
+        return anim;
+    }
+
+    private static XElement CreateColorAnimation(string propertyPath, string toColor, string duration)
+    {
+        var anim = new XElement(Presentation + "ColorAnimation",
+            new XAttribute("Storyboard.TargetProperty", propertyPath),
+            new XAttribute("To", toColor),
+            new XAttribute("Duration", duration));
+        anim.Add(new XElement(Presentation + "ColorAnimation.EasingFunction",
+            new XElement(Presentation + "CubicEase", new XAttribute("EasingMode", "EaseOut"))));
+        return anim;
+    }
+
+    private static bool IsDoubleProperty(string name) =>
+        name is "Opacity" or "Width" or "Height" or "FontSize" or "MinWidth" or "MinHeight" or "MaxWidth" or "MaxHeight";
+
+    private static bool IsBrushProperty(string name) =>
+        name is "Background" or "Foreground" or "BorderBrush" or "Fill" or "Stroke";
+
+    private static bool IsLiteralColor(string raw)
+    {
+        var value = raw.Trim();
+        if (value.Length == 0 || value[0] == '{') return false;
+        if (value[0] == '#')
+            return value.Length is 4 or 5 or 7 or 9;
+        return value.All(char.IsLetter);
+    }
+
+    private static bool TryParseDuration(string raw, out string? wpfDuration)
+    {
+        wpfDuration = null;
+        var text = raw.Trim();
+        if (text.Length == 0) return false;
+        if (text.EndsWith("ms", StringComparison.OrdinalIgnoreCase))
+        {
+            if (double.TryParse(text.Substring(0, text.Length - 2).Trim(), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var ms) && ms > 0 && ms <= 60_000)
+            {
+                wpfDuration = TimeSpan.FromMilliseconds(ms).ToString("c", System.Globalization.CultureInfo.InvariantCulture);
+                return true;
+            }
+            return false;
+        }
+        if (text.EndsWith("s", StringComparison.OrdinalIgnoreCase))
+        {
+            if (double.TryParse(text.Substring(0, text.Length - 1).Trim(), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var sec) && sec > 0 && sec <= 60)
+            {
+                wpfDuration = TimeSpan.FromSeconds(sec).ToString("c", System.Globalization.CultureInfo.InvariantCulture);
+                return true;
+            }
+            return false;
+        }
+        if (TimeSpan.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, out var ts) && ts > TimeSpan.Zero)
+        {
+            wpfDuration = ts.ToString("c", System.Globalization.CultureInfo.InvariantCulture);
+            return true;
+        }
+        return false;
     }
 
     private void Report(XObject source, string message)

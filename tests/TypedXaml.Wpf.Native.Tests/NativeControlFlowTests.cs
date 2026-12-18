@@ -11,11 +11,13 @@ public sealed class NativeControlFlowTests
     private const string Model = """
         namespace NativePrepareFixture;
         public enum LoadState { Idle, Loading, Ready }
+        public sealed class OrderResult : Model { public string CustomerName { get; set; } = "Ada"; }
         public class ViewModel : Model
         {
             public Line[] Lines { get; } = [];
             public LoadState State { get; set; } = LoadState.Idle;
             public string EmptyMessage => "Nothing here";
+            public System.Threading.Tasks.Task<OrderResult>? LoadOrderTask { get; set; }
         }
         public class Line : Model
         {
@@ -245,5 +247,55 @@ public sealed class NativeControlFlowTests
         Assert.Equal("False", (string?)trigger.Attribute("Value"));
         Assert.Contains("HasItems", (string?)trigger.Attribute("Binding"));
         Assert.DoesNotContain(view.Descendants(), e => e.Name.Namespace == Tx);
+    }
+
+    [Fact]
+    public void Await_infers_Task_result_type_in_Loaded_and_keeps_outer_scope_in_Loading_and_Error()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:Await Task="{Bind LoadOrderTask}">
+                <wx:Loading>
+                    <TextBlock Text="{Bind EmptyMessage}" />
+                </wx:Loading>
+                <wx:Error>
+                    <TextBlock Text="{Bind Name}" />
+                </wx:Error>
+                <wx:Loaded>
+                    <TextBlock Text="{Bind CustomerName}" />
+                </wx:Loaded>
+            </wx:Await>
+            """, dataType: "local:ViewModel", extraSource: Model, implicitExtensions: true);
+        fixture.AssertSuccess(5);
+        var view = XDocument.Parse(fixture.Result.PreparedXaml);
+        var host = Assert.Single(view.Descendants(Wpf + "ContentControl"));
+        var triggers = host.Descendants(Wpf + "DataTrigger").ToArray();
+        Assert.Equal(2, triggers.Length);
+        Assert.Equal("RanToCompletion", (string?)triggers[0].Attribute("Value"));
+        Assert.Equal("Faulted", (string?)triggers[1].Attribute("Value"));
+        Assert.DoesNotContain(view.Descendants(), e => e.Name.Namespace == Tx);
+    }
+
+    [Fact]
+    public void Await_reports_TX0215_for_unknown_member_inside_Loaded()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:Await Task="{wx:Bind LoadOrderTask}">
+                <wx:Loaded>
+                    <TextBlock Text="{wx:Bind MissingOnOrder}" />
+                </wx:Loaded>
+            </wx:Await>
+            """, dataType: "local:ViewModel", extraSource: Model);
+        fixture.AssertFailure("TX0215");
+    }
+
+    [Fact]
+    public void Await_without_Loaded_fails_with_TX0218()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:Await Task="{wx:Bind LoadOrderTask}">
+                <wx:Loading><TextBlock Text="Loading..." /></wx:Loading>
+            </wx:Await>
+            """, dataType: "local:ViewModel", extraSource: Model);
+        fixture.AssertFailure("TX0218");
     }
 }

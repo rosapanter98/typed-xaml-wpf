@@ -1,5 +1,24 @@
 # Changelog
 
+## [3.0.0-preview.1]
+
+100% additive prerelease introducing three major pillars with **zero runtime DLLs** (classic MVVM remains unchanged):
+
+- **Direct Zero-Boxing Binding Engine (Opt-In: `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>`):**
+  - Strips eligible WPF `Binding` / `MultiBinding` / `IMultiValueConverter` objects and emits direct typed C# `switch (e.PropertyName)` binders for `OneWay`, `OneTime`, multi-hop paths (null-safe with downstream hop cleanup), `{= expr}` inline expressions, `{Visible}`, `{tx:Not}`, inline & resource `DataTemplate` / `HierarchicalDataTemplate`s (`DisconnectedSource` recycling guards), `StringFormat`, typed `FallbackValue` / `TargetNullValue` (`bool`, numerics incl. `NaN`/`Infinity`, enums, `Nullable<T>`), `record struct` `DataType`s, `FrameworkContentElement` (`Run`), and `TwoWay` (`TextBox` + `Debounce` with `LostFocus` flush & caret preservation, `CheckBox`/`ToggleButton`, `Slider`/`ScrollBar`, `Selector` `SelectedItem`/`SelectedIndex`/`SelectedValue` with `ItemsSource`-first ordering & `NewItemPlaceholder` safety, `DatePicker.SelectedDate`, `Expander.IsExpanded`, `Popup.IsOpen`).
+  - Automatic fallback to stock WPF bindings for validation rules, custom converters, `RelativeSource`, `ElementName`, `Style` setters/triggers, and `Items.Search`/`SortBy`/`Filter`.
+  - Optional `<TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>` emits informational `TX0241` per-view direct vs fallback coverage (safe under `TreatWarningsAsErrors`).
+  - `PresentationSource` detach/re-attach with GC `WeakReference` leak-free verification and stale cross-thread `BeginInvoke` guards.
+- **Reactive Component Authoring (`[Component]`, `[Observable]` / `[State]`, `[Prop]`, `[Command]`):**
+  - `[Component]` on `partial class : UserControl | Window | Page` auto-implements `INotifyPropertyChanged`, auto-infers root XAML `DataType` (including VSIX IntelliSense member completion), and scopes `UserControl`/`Page` `DataContext` to `Content` so outer parent `[Prop]` bindings stay intact.
+  - `[Observable]` (and `[State]` alias) on private fields generates notifying properties and **statically auto-tracks** transitive get-only computed properties (cycle-safe, zero `[NotifyPropertyChangedFor]`).
+  - `[Prop]` on `partial` properties generates WPF `DependencyProperty` (supporting `Nullable<T>`, `double.NaN`, integral defaults, and generics) + computed-property notifications.
+  - Collection-aware: `[Observable]` / `[State]` / `[Prop]` collections implementing `INotifyCollectionChanged` automatically track item additions/removals, detach on `PresentationSource` close (0 GC leaks), and re-sync on tab re-attach.
+  - `[Command(CanExecute = nameof(...))]` on `void`, `Task`, or `Task<T>` methods generates a zero-dependency `ICommand` with automatic `CanExecuteChanged` (for both properties and methods) and async re-entrancy protection.
+- **AI-Ready Rules CLI (`dotnet typed-xaml ai-rules`):**
+  - Generates compact, token-efficient TypedXaml 2.10 / 3.0 rules via `--format agents|copilot|cursor|llms|stdout` (`--output <path>`).
+- **Upgrade Guide:** Added [docs/Upgrade3.md](docs/Upgrade3.md) and documented `TX0241` & `TX2507` in [docs/Diagnostics.md](docs/Diagnostics.md).
+
 ## [2.10.0]
 
 - **Inline state setters & CSS-style `Transition` (`TypedXaml.Wpf`):** Added compile-time `Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, and `Selected.*` attributes (zero runtime DLLs) plus optional `Transition="150ms"` (`0.2s`, `0:0:0.15`) smooth easing animations (`ColorAnimation` + `DoubleAnimation` with `CubicEase`, automatically emitting mutable `SolidColorBrush` base setters). Expands into native WPF `Style` triggers, promotes matching local base attributes into base `Setter`s, preserves existing `Style="..."` via `BasedOn`, and reports `TX0226` with attribute spans on conflicts or invalid durations.

@@ -601,22 +601,47 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="MenuItem">
-                    <Border x:Name="Chrome" Background="{TemplateBinding Background}" CornerRadius="4" Margin="2,1"
-                            Padding="{TemplateBinding Padding}">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="20"/>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="CheckGlyph" Text="✓" Visibility="Collapsed" FontSize="12" FontWeight="SemiBold"
-                                       VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                            <ContentPresenter Grid.Column="1" ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center"/>
-                            <TextBlock Grid.Column="2" Text="{TemplateBinding InputGestureText}" Margin="16,0,0,0"
-                                       Foreground="{DynamicResource {ui:ThemeKey Muted}}" VerticalAlignment="Center"/>
-                        </Grid>
-                    </Border>
+                    <Grid>
+                        <Border x:Name="Chrome" Background="{TemplateBinding Background}" CornerRadius="4" Margin="2,1"
+                                Padding="{TemplateBinding Padding}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition x:Name="IconCol" Width="20"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition x:Name="ArrowCol" Width="14"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="CheckGlyph" Text="✓" Visibility="Collapsed" FontSize="12" FontWeight="SemiBold"
+                                           VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                                <ContentPresenter Grid.Column="1" ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="2" Text="{TemplateBinding InputGestureText}" Margin="16,0,0,0"
+                                           Foreground="{DynamicResource {ui:ThemeKey Muted}}" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="SubArrow" Grid.Column="3" Text="›" Visibility="Collapsed"
+                                           Foreground="{DynamicResource {ui:ThemeKey Muted}}" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+                            </Grid>
+                        </Border>
+                        <Popup x:Name="PART_Popup" AllowsTransparency="True" Focusable="False"
+                               IsOpen="{TemplateBinding IsSubmenuOpen}" Placement="Right" PopupAnimation="Fade">
+                            <Border Padding="2" Background="{DynamicResource {ui:ThemeKey Surface}}"
+                                    BorderBrush="{DynamicResource {ui:ThemeKey Border}}" BorderThickness="1"
+                                    CornerRadius="{DynamicResource {ui:ThemeKey Radius}}">
+                                <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                            </Border>
+                        </Popup>
+                    </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="Role" Value="TopLevelHeader">
+                            <Setter TargetName="IconCol" Property="Width" Value="0"/>
+                            <Setter TargetName="ArrowCol" Property="Width" Value="0"/>
+                            <Setter TargetName="PART_Popup" Property="Placement" Value="Bottom"/>
+                        </Trigger>
+                        <Trigger Property="Role" Value="TopLevelItem">
+                            <Setter TargetName="IconCol" Property="Width" Value="0"/>
+                            <Setter TargetName="ArrowCol" Property="Width" Value="0"/>
+                        </Trigger>
+                        <Trigger Property="Role" Value="SubmenuHeader">
+                            <Setter TargetName="SubArrow" Property="Visibility" Value="Visible"/>
+                        </Trigger>
                         <Trigger Property="IsChecked" Value="True">
                             <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible"/>
                         </Trigger>

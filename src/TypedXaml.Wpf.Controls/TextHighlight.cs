@@ -49,11 +49,12 @@ public static class TextHighlight
 
     private static void UpdateInlines(TextBlock block)
     {
-        var text = GetText(block) ?? string.Empty;
+        var text = GetText(block);
+        if (text is null) return;
         var query = GetQuery(block);
 
         block.Inlines.Clear();
-        if (string.IsNullOrEmpty(text)) return;
+        if (text.Length == 0) return;
         if (string.IsNullOrEmpty(query))
         {
             block.Inlines.Add(new Run(text));

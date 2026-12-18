@@ -581,11 +581,11 @@ rename the property and change semicolon separators to commas.
 
 | Change | Entry point | Invariant |
 | --- | --- | --- |
-| Namespace defaults or type inference | [WpfFrameworkProfile.CreateNativeParser](../src/XamlToCSharpGenerator.WPF/Framework/WpfFrameworkProfile.cs) | Use the current Roslyn compilation. Run document observers after the WPF enrichers. |
-| Binding scope and editor queries | [WpfNativeBindingCompiler](../src/XamlToCSharpGenerator.WPF/Native/WpfNativeBindingCompiler.cs) | Keep view state on the visitor and child scope on the recursive call. Diagnostics and previews still need full preparation. |
+| Namespace defaults or type inference | [WpfFrameworkProfile.CreateNativeParser](../src/TypedXaml.Wpf.Core/Framework/WpfFrameworkProfile.cs) | Use the current Roslyn compilation. Run document observers after the WPF enrichers. |
+| Binding scope and editor queries | [WpfNativeBindingCompiler](../src/TypedXaml.Wpf.Core/Native/WpfNativeBindingCompiler.cs) | Keep view state on the visitor and child scope on the recursive call. Diagnostics and previews still need full preparation. |
 | Inline templates | `ResolveItemTemplate` in the binding visitor | Carry the inferred row type into the direct template and keep parent commands scoped to the owning list. |
 | Binding collections | `BindingCollectionScope` in the binding visitor | Pass a deferred target only to immediate children. Explicit `.Bindings` and inline children follow the same rule. |
-| Page scheduling | [NativePageBatch](../src/XamlToCSharpGenerator.Native.WPF.Compiler/NativePageBatch.cs) | Consume results and failures in manifest order. Complete all event checks before writing outputs. |
+| Page scheduling | [NativePageBatch](../src/TypedXaml.Wpf.Compiler/NativePageBatch.cs) | Consume results and failures in manifest order. Complete all event checks before writing outputs. |
 
 The shared [XAML compiler fork](https://github.com/rosapanter98/XamlToCSharpGenerator/tree/typed-xaml-support)
 supplies parser metadata and framework hooks for configuration and diagnostics.
@@ -612,7 +612,7 @@ On Windows, use the .NET 10.0.4xx SDK and PowerShell.
 ```powershell
 git clone --recurse-submodules https://github.com/rosapanter98/typed-xaml-wpf.git
 Set-Location typed-xaml-wpf
-dotnet pack src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj -c Release -o artifacts/local-packages
+dotnet pack src/TypedXaml.Wpf.Generator/TypedXaml.Wpf.Generator.csproj -c Release -o artifacts/local-packages
 ```
 
 To install your local build, add the full path to `artifacts/local-packages`

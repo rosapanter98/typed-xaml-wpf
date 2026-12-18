@@ -150,6 +150,13 @@ For [master-detail views](Details25.md), name a stock selector with a typed
 items source and give the detail a single visual child. For inline `When`,
 use a notifying model and a readable Boolean property.
 
+For [control flow](ControlFlow.md), `<tx:If>` accepts one visual child and an
+optional `<tx:Else>` branch. `<tx:For>` accepts one item visual and an optional
+`<tx:Empty>` branch (without an explicit `Style` attribute). `<tx:Switch>`
+requires a typed `Value` binding, at least one unique `<tx:Case Is="...">`,
+and an optional `<tx:Default>` branch; when `Value` binds to an enum, every
+`Is` value must match an enum member.
+
 For [automatic forms](SimpleXaml.md#build-a-responsive-form), remove explicit
 row definitions, positions, spans and splitters when using automatic placement.
 Give `StackBelow` a positive width and declare at least two columns.
@@ -243,11 +250,15 @@ the enum type and underlines an incompatible member reference in the editor.
 
 ### TX0226
 
-Native could not lower StackPanel spacing. Set `tx:StackPanel.Spacing`
+Native could not lower StackPanel spacing or inline state setters. Set `tx:StackPanel.Spacing`
 once with a finite nonnegative length on a WPF StackPanel. The shorter
 `tx:Spacing` spelling remains available at build time. For a positive gap, use a literal orientation and supported numeric
 margins on children that receive the gap. Use stock WPF margins for dynamic
 values or layouts that depend on runtime state.
+
+For inline state setters (`Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, `Selected.*`),
+do not combine them with an explicit `<Element.Style>` property element on the same control;
+use `Style="{StaticResource ...}"` (which is preserved via `BasedOn`) or write a full `<Style>`.
 
 ### TX0227
 

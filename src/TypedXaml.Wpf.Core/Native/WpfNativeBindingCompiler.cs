@@ -352,14 +352,20 @@ public sealed class WpfNativeBindingCompiler
         var gridShorthand = new WpfNativeGridShorthand(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken, aliases);
         var previewNeedsColumns = CompactPreviewLine is { } line && !compactStyles.HasDeclarationAt(line) && details?.HasDeclarationAt(line) != true &&
             (namespaceOnly || !gridShorthand.HasDeclarationAt(line));
-        var spacing = new WpfNativeStackPanelSpacing(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken, aliases);
-        var inlineStates = new WpfNativeInlineStateSetters(capture.Document.Root, capture.IgnoredNamespaces, context, implicitProperties, cancellationToken);
+        var spacing = input.Text.IndexOf("Spacing", StringComparison.Ordinal) >= 0
+            ? new WpfNativeStackPanelSpacing(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken, aliases)
+            : null;
+        var inlineStates = WpfNativeInlineStateSetters.MayContainDeclaration(input.Text)
+            ? new WpfNativeInlineStateSetters(capture.Document.Root, capture.IgnoredNamespaces, context, implicitProperties, cancellationToken)
+            : null;
         // Every authored form contains the case-sensitive XML name Load, including
         // invalid property elements. tx:If can synthesize a host without that token.
         var deferredLoad = flow is not null || input.Text.IndexOf("Load", StringComparison.Ordinal) >= 0
             ? new WpfNativeDeferredLoad(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken, flow)
             : null;
-        var focus = new WpfNativeFocus(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken);
+        var focus = input.Text.IndexOf("Focus", StringComparison.Ordinal) >= 0
+            ? new WpfNativeFocus(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken)
+            : null;
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
         if (namespaceOnly)
         {
@@ -425,7 +431,7 @@ public sealed class WpfNativeBindingCompiler
         if (validationSession?.HasPending == true)
             throw new WpfPendingBindingValidationException(validationSession);
         deferredLoad?.ReportUnbound();
-        focus.ReportUnbound();
+        focus?.ReportUnbound();
         declarativeTriggers.ReportUnvisited(context);
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
 
@@ -628,8 +634,8 @@ public sealed class WpfNativeBindingCompiler
                 target.Value = markup + "}";
         }
 
-        spacing.Apply();
-        inlineStates.Apply();
+        spacing?.Apply();
+        inlineStates?.Apply();
         nativeMarkup.ApplyPropertyAttributeNames();
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
 
@@ -645,7 +651,7 @@ public sealed class WpfNativeBindingCompiler
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
         flow?.Apply();
         deferredLoad?.Apply();
-        focus.Apply();
+        focus?.Apply();
         declarativeTriggers.Apply();
         stateMatches.Apply();
         compactStyles.Apply(context);
@@ -697,7 +703,7 @@ public sealed class WpfNativeBindingCompiler
         var generated = WpfNativeBindingEmitter.Emit(document, extensionName, factoryName, adapters,
             markupBindings.ToImmutable(), support, includeLocalSupport: sharedDescriptors is null,
             includeOwningViewSource: owningViewBindings.HasBindings, exposeRunning: nativeMarkup.ShowsBusy) +
-            eventCalls.Emit(document) + focus.Emit() + nativeMarkup.EmitControlBehaviors(document.ClassNamespace) + resourceKeySource;
+            eventCalls.Emit(document) + (focus?.Emit() ?? string.Empty) + nativeMarkup.EmitControlBehaviors(document.ClassNamespace) + resourceKeySource;
         var hint = document.ClassFullName!.Replace('.', '_').Replace('+', '_') + ".native-bindings.g.cs";
         var (preparedXaml, preparedSourceMap) = NativeXamlSourceMap.SerializeWithSourceMap(input.FilePath, input.Text, xml);
         var survivingEvents = eventReceivers!.Surviving();
@@ -1070,7 +1076,7 @@ public sealed class WpfNativeBindingCompiler
         ImmutableArray<ResolvedPropertyAssignment>.Builder bindings, WpfNativeMarkupRewriter nativeMarkup,
         Dictionary<(int Line, int Column), string> nativeValues, CancellationToken cancellationToken, bool namespaceOnly,
         WpfNativeEventReceiverCollector? eventReceivers, WpfNativeEventCalls eventCalls, WpfNativeDeferredLoad? deferredLoad,
-        WpfNativeFocus focus,
+        WpfNativeFocus? focus,
         WpfNativeOwningViewBindings owningViewBindings, WpfNativeDeclarativeTriggers declarativeTriggers, WpfNativeMatch stateMatches,
         ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>.Builder boundScopeTypes,
         Action<DiagnosticInfo, XamlPropertyAssignment, string>? recordMarkupArgument,
@@ -1206,7 +1212,7 @@ public sealed class WpfNativeBindingCompiler
                 compactStyles.BindInline(node, scope.Type, context, bindings);
                 if (deferredLoad?.Bind(node, scope.Type, context) is { } guard)
                     bindings.Add(guard);
-                if (focus.Bind(node, scope.Type, context, eager: !namespaceOnly && !deferredCalls) is { } focusGuard)
+                if (focus?.Bind(node, scope.Type, context, eager: !namespaceOnly && !deferredCalls) is { } focusGuard)
                     bindings.Add(focusGuard);
             }
             catch (WpfPendingBindingValidationException pending) when (

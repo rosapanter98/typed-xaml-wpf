@@ -72,6 +72,14 @@ internal sealed class WpfNativeInlineStateSetters
         }
     }
 
+    internal static bool MayContainDeclaration(string text) =>
+        text.IndexOf("Hover.", StringComparison.Ordinal) >= 0 ||
+        text.IndexOf("Focus.", StringComparison.Ordinal) >= 0 ||
+        text.IndexOf("Pressed.", StringComparison.Ordinal) >= 0 ||
+        text.IndexOf("Disabled.", StringComparison.Ordinal) >= 0 ||
+        text.IndexOf("Checked.", StringComparison.Ordinal) >= 0 ||
+        text.IndexOf("Selected.", StringComparison.Ordinal) >= 0;
+
     internal static bool IsDeclaration(string xmlNamespace, string propertyName, bool implicitProperties = true) =>
         TryParseStateAttribute(xmlNamespace, propertyName, implicitProperties, out _, out _, out _, out _);
 
@@ -215,7 +223,13 @@ internal sealed class WpfNativeInlineStateSetters
     private void Report(XObject source, string message)
     {
         var line = (IXmlLineInfo)source;
-        context.Diagnostics.Add(new DiagnosticInfo("TX0226", message, context.Document.FilePath,
-            line.HasLineInfo() ? line.LineNumber : 1, line.HasLineInfo() ? line.LinePosition : 1, true));
+        var lineNum = line.HasLineInfo() ? line.LineNumber : 1;
+        var colNum = line.HasLineInfo() ? line.LinePosition : 1;
+        var diagnostic = new DiagnosticInfo("TX0226", message, context.Document.FilePath, lineNum, colNum, true);
+        context.Diagnostics.Add(diagnostic);
+        if (source is XAttribute { Value.Length: > 0 } attribute)
+            context.RecordAttributeValueSpan?.Invoke(diagnostic, new XamlPropertyAssignment(
+                attribute.Name.LocalName, attribute.Name.NamespaceName, attribute.Value, true, lineNum, colNum),
+                new Microsoft.CodeAnalysis.Text.TextSpan(0, attribute.Value.Length));
     }
 }

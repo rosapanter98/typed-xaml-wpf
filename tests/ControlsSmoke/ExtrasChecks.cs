@@ -187,6 +187,58 @@ internal static class ExtrasChecks
         Require(split.IsPane1Collapsed, "SplitContainer supports collapsing panes");
 
         window.Close();
+
+        VerifyGalleryZeroBindingErrors();
+    }
+
+    private static void VerifyGalleryZeroBindingErrors()
+    {
+        var bindingErrors = new List<string>();
+        var listener = new BindingErrorTrap(bindingErrors);
+        System.Diagnostics.PresentationTraceSources.DataBindingSource.Listeners.Add(listener);
+        var previousLevel = System.Diagnostics.PresentationTraceSources.DataBindingSource.Switch.Level;
+        System.Diagnostics.PresentationTraceSources.DataBindingSource.Switch.Level = System.Diagnostics.SourceLevels.Error;
+        try
+        {
+            var theme = new Theme { Mode = PaletteMode.Light, ApplyToStockControls = true };
+            var gallery = new ExtrasGallery();
+            var host = new Window { Content = gallery, Width = 900, Height = 700, ShowInTaskbar = false };
+            host.Resources.MergedDictionaries.Add(theme);
+            host.Show();
+            Pump(host);
+
+            theme.Mode = PaletteMode.Dark;
+            Pump(host);
+            theme.Density = ThemeDensity.Compact;
+            Pump(host);
+            theme.Mode = PaletteMode.HighContrast;
+            Pump(host);
+
+            host.Close();
+        }
+        finally
+        {
+            System.Diagnostics.PresentationTraceSources.DataBindingSource.Listeners.Remove(listener);
+            System.Diagnostics.PresentationTraceSources.DataBindingSource.Switch.Level = previousLevel;
+        }
+        Require(bindingErrors.Count == 0,
+            "Silent WPF DataBinding errors detected in ExtrasGallery:" + Environment.NewLine + string.Join(Environment.NewLine, bindingErrors));
+    }
+
+    private static void Pump(Window window)
+    {
+        window.UpdateLayout();
+        window.Dispatcher.Invoke(static () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+    }
+
+    private sealed class BindingErrorTrap(List<string> errors) : System.Diagnostics.TraceListener
+    {
+        public override void Write(string? message) { }
+        public override void WriteLine(string? message)
+        {
+            if (!string.IsNullOrWhiteSpace(message))
+                errors.Add(message);
+        }
     }
 
     private static void Require(bool valid, string message)

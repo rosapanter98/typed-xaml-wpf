@@ -714,6 +714,30 @@ internal static partial class Program
             "Typing the opening quote of tx:Case Is should trigger enum completion.");
         await CheckAttribute(compact, """<tx:Switch Value="{Bind Status}"><tx:Case Is="Active"><Border/></tx:Case><tx:Case Is="|"><Border/></tx:Case></tx:Switch>""",
             "Draft", "Retired");
+        // Fuzz VSIX completion, QuickInfo, and syntax classification with malformed / mid-keystroke 2.10 XAML.
+        string[] malformedBodies =
+        [
+            """<Button Hover.="Red" />""",
+            """<Button Hover.="" />""",
+            """<Button Hover.Back />""",
+            """<Button tx:Focus.="" Transition="" />""",
+            """<Border Background="#123" Hover.Background="{tx:Bind " Transition="150ms" />""",
+            "<tx:Switch Value=\"{Bind \"><tx:Case Is=\"",
+            """<tx:Switch Value="{Bind Status}"><tx:Case Is=""><Border/></tx:Case></tx:Switch>""",
+            """<tx:Await Task="{Bind "><tx:Loaded><TextBlock Text="{Bind "/></tx:Loaded></tx:Await>""",
+            """<tx:Await Task=""><tx:Loading/></tx:Await>""",
+            """<tx:If When="{Bind "><TextBlock/><tx:Else></tx:Else></tx:If>""",
+            """<tx:For Each="{Bind Rows}"><TextBlock Text="{Bind "/><tx:Empty></tx:Empty></tx:For>"""
+        ];
+        foreach (var broken in malformedBodies)
+        {
+            var brokenXaml = typedXaml.Replace("""<TextBlock Text="{tx:Bind Path=Naem, Mode=OneWay}" />""", broken);
+            var pos = brokenXaml.IndexOf(broken, StringComparison.Ordinal) + broken.Length / 2;
+            _ = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { compact }, new[] { projectPath }, path, brokenXaml, pos, token, attributeName: false);
+            _ = await XamlBindingMemberCompletionProvider.FindMembersAsync(new[] { compact }, new[] { projectPath }, path, brokenXaml, pos, token, attributeName: true);
+            _ = await XamlPropertyQuickInfoProvider.FindAsync(new[] { compact }, new[] { projectPath }, path, brokenXaml, pos, token);
+            _ = await XamlExpressionColors.FindAsync(new[] { compact }, new[] { projectPath }, path, SourceText.From(brokenXaml), token);
+        }
         await CheckAttribute(implicitContext, """<Grid RowSpacing="4" Spa| />""");
         await CheckAttribute(implicitContext, """<Grid Rows="Auto" Stack| />""");
         await CheckAttribute(implicitContext, "<Button Shor| />", "Shortcut");

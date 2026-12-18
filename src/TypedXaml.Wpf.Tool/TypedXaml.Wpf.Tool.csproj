@@ -61,6 +61,7 @@
     <Error Condition="'$(_TypedXamlAnalyzerDirectory)' == ''" Text="The Typed XAML analyzer project did not report an output path." />
     <ItemGroup>
       <_TypedXamlMigrationPayload Include="$(_TypedXamlAnalyzerDirectory)XamlToCSharpGenerator.*.dll;
+                                           $(_TypedXamlAnalyzerDirectory)TypedXaml.Wpf.*.dll;
                                            $(PkgSystem_Text_Json)/lib/netstandard2.0/System.Text.Json.dll;
                                            $(PkgSystem_Text_Encodings_Web)/lib/netstandard2.0/System.Text.Encodings.Web.dll;
                                            $(PkgMicrosoft_Bcl_AsyncInterfaces)/lib/netstandard2.0/Microsoft.Bcl.AsyncInterfaces.dll" />

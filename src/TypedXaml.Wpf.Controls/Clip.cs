@@ -45,7 +45,6 @@ public static class Clip
             this.element = element;
             element.SizeChanged += OnSizeChanged;
             element.Loaded += OnLoaded;
-            PresentationSource.AddSourceChangedHandler(element, OnSourceChanged);
         }
 
         internal void Update(double nextRadius)
@@ -58,24 +57,10 @@ public static class Clip
         {
             element.SizeChanged -= OnSizeChanged;
             element.Loaded -= OnLoaded;
-            PresentationSource.RemoveSourceChangedHandler(element, OnSourceChanged);
         }
 
         private void OnLoaded(object sender, RoutedEventArgs e) => ApplyClip();
         private void OnSizeChanged(object sender, SizeChangedEventArgs e) => ApplyClip();
-
-        private void OnSourceChanged(object? sender, SourceChangedEventArgs e)
-        {
-            if (e.NewSource is null)
-            {
-                Detach();
-                element.ClearValue(ControllerProperty);
-            }
-            else
-            {
-                ApplyClip();
-            }
-        }
 
         private void ApplyClip()
         {

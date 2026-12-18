@@ -103,5 +103,6 @@ public sealed partial class TransitionContentControl : ContentControl
             s.BeginAnimation(ScaleTransform.ScaleXProperty, null);
             s.BeginAnimation(ScaleTransform.ScaleYProperty, null);
         }
+        host.RenderTransform = Transform.Identity;
     }
 }

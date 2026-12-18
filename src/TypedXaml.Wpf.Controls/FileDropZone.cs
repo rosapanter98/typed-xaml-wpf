@@ -21,6 +21,8 @@ public sealed partial class FileDropZone : Control
     /// <summary>Raised when one or more matching files are dropped or picked via the file dialog.</summary>
     public event EventHandler<IReadOnlyList<string>>? FilesDropped;
 
+    private bool pressedInside;
+
     public FileDropZone()
     {
         AllowDrop = true;
@@ -30,7 +32,9 @@ public sealed partial class FileDropZone : Control
         DragOver += OnDragOverOrEnter;
         DragLeave += OnDragLeave;
         Drop += OnDrop;
+        MouseLeftButtonDown += OnMouseLeftButtonDown;
         MouseLeftButtonUp += OnMouseLeftButtonUp;
+        MouseLeave += (_, _) => pressedInside = false;
         KeyDown += OnKeyDown;
     }
 
@@ -64,9 +68,18 @@ public sealed partial class FileDropZone : Control
         e.Handled = true;
     }
 
-    private void OnMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    private void OnMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (!IsEnabled) return;
+        pressedInside = true;
+        Focus();
+    }
+
+    private void OnMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        var wasPressed = pressedInside;
+        pressedInside = false;
+        if (!IsEnabled || !wasPressed) return;
         Browse();
         e.Handled = true;
     }

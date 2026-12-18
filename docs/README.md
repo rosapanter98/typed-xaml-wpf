@@ -15,7 +15,8 @@ forms below still work.
 | Protect a draft or edit a grid cell | [Form, Section, FormActions, ValidationSummary, ConfirmButton, Lookup and Editor](Forms.md) |
 | Build a responsive form (2.3) | [Adaptive columns (`MinColumnWidth`, `StackBelow`), inline `Label`/`Required`/`ShowValidation`, `LiveEditing`, `ValidationSummary`, `FocusFirstError`, and button `Shortcut`/`ShowShortcut`](ResponsiveForms.md) |
 | Query collections & details (2.5) | [Search, filter, sort, group & column `Format`](Collections25.md) · [`DetailOf` selection & inline `<When>` setters](Details25.md) |
-| Optional controls package (2.5+) | [`TypedXaml.Wpf.Controls` overview](Controls.md) · [Draft `Form`, `ValidationSummary` & grid cell editors](Forms.md) · [`Field` & `PropertyGrid`](InputControls.md) · [`DateTimePicker`, `TimeSpanBox`, `MaskedTextBox`](Specialized.md) · [`InfoBar`, `StatusBadge`, dialogs & notifications](Feedback.md) · [Grid `Loading`/`Error`/`RetryCommand`](AsyncState.md) · [`ResponsiveWrapPanel` & `HideBelow`](Layout.md) |
+| Optional controls package (2.5–2.9) | [`TypedXaml.Wpf.Controls` overview](Controls.md) (`WindowAppearance` Mica/Acrylic + dark title bar, `Theme.ApplyToStockControls`, `Skeleton`, `Drawer`, `TagInput`, `ProgressRing`, `FilePathBox`, `CopyButton`, `SegmentedControl`, `Badge`, `Pagination`, `StepBar`, `Avatar`, `Rating`, `DataGridBehaviors.ColumnChooser`) · [Draft `Form`, `ValidationSummary` & grid cell editors](Forms.md) · [`Field` & `PropertyGrid`](InputControls.md) · [`DateTimePicker`, `TimeSpanBox`, `MaskedTextBox`](Specialized.md) · [`InfoBar`, `StatusBadge`, dialogs & notifications](Feedback.md) · [Grid `Loading`/`Error`/`RetryCommand`](AsyncState.md) · [`ResponsiveWrapPanel` & `HideBelow`](Layout.md) |
+| Debug Hot Reload & CLI health (2.9) | [`<TypedXamlHotReload>true</TypedXamlHotReload>` Debug-only `{tx:Bind}`/`{tx:Visible}`/`{tx:Call}` shims](NativeDevelopment.md#editor-and-hot-reload-coverage) · [`dotnet typed-xaml doctor` & `analyze --broken-only --fail-on-broken --json`](Migration.md) |
 | Work with data | [Edit compact columns](SimpleXaml.md#edit-compact-columns) · [Synchronize selection](Upgrade2.md#try-a-compact-view) · [Write back using a method](ControlFlow.md#two-way-function-bindings) |
 | Build a reusable control | [Generate WPF properties](Components.md) · [Wire templates and events](Components.md#wire-a-template-and-raise-a-routed-event) · [Register a view by model type](Components.md#register-a-view-by-model-type) |
 | Defer or repeat content | [Experimental tx:Load, tx:If and tx:For](ControlFlow.md) |
@@ -77,7 +78,7 @@ forms below still work.
 | [Call a public method](SimpleXaml.md#call-a-view-model-method-from-a-command) | `Command="{tx:Call SaveAsync(), When='CanSave'}"` |
 | [Pass event arguments](SimpleXaml.md#call-a-view-model-method-from-a-wpf-event) | `KeyDown="{tx:Call SearchOnEnterAsync(sender, args)}"` |
 | [Pass an inline template row to its parent](SimpleXaml.md#call-the-parent-view-model-from-an-item-template) | `Command="{tx:Call Parent.Return(Item)}"` |
-| [Add a keyboard shortcut](SimpleXaml.md#call-a-view-model-method-from-a-keyboard-shortcut) | `<KeyBinding Gesture="Ctrl+S" Command="{tx:Call SaveAsync()}" />` in `Window.InputBindings` |
+| [Add a keyboard shortcut](SimpleXaml.md#call-a-view-model-method-from-a-keyboard-shortcut) | `<Button Command="{Call SaveAsync()}" Shortcut="Ctrl+S" />` or `<MenuItem Header="_Save" Command="{Call SaveAsync()}" Shortcut="Ctrl+S" />` |
 
 ## Lay out a view and reuse resources
 

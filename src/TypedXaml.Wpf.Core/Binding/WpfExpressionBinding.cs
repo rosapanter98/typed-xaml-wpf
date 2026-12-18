@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -48,11 +49,42 @@ internal static class WpfExpressionBinding
         return guard.Observers is not null;
     }
 
+    internal sealed class DirectExpressionCapture
+    {
+        internal string? ExpressionCode { get; set; }
+        internal ITypeSymbol? ResultType { get; set; }
+        internal ImmutableArray<string> ObservedRootProperties { get; set; } = ImmutableArray<string>.Empty;
+    }
+
+    internal static bool TryAnalyzeForDirectBinding(XamlPropertyAssignment assignment, ITypeSymbol targetType,
+        BindingContext context, out string expressionCode, out ITypeSymbol? resultType,
+        out ImmutableArray<string> observedRootProperties)
+    {
+        expressionCode = string.Empty;
+        resultType = null;
+        observedRootProperties = ImmutableArray<string>.Empty;
+        var savedDiagnostics = context.Diagnostics.Count;
+        var capture = new DirectExpressionCapture();
+        TryBind(assignment, targetType, context, out _, directCapture: capture);
+        if (context.Diagnostics.Count > savedDiagnostics)
+        {
+            while (context.Diagnostics.Count > savedDiagnostics)
+                context.Diagnostics.RemoveAt(context.Diagnostics.Count - 1);
+            return false;
+        }
+        if (capture.ExpressionCode is null || capture.ObservedRootProperties.IsDefaultOrEmpty)
+            return false;
+        expressionCode = capture.ExpressionCode;
+        resultType = capture.ResultType;
+        observedRootProperties = capture.ObservedRootProperties;
+        return true;
+    }
+
     public static bool TryBind(XamlPropertyAssignment assignment, ITypeSymbol targetType, BindingContext context, out string expression,
         INamedTypeSymbol? targetOwner = null, string? targetProperty = null, ITypeSymbol? provenTargetType = null,
         Action<WpfCompiledBinding.BoundValueType>? captureBoxedResult = null, bool eventGuard = false,
         INamedTypeSymbol? templateParentType = null, string? declarativeTriggerCode = null,
-        CommandGuard? commandGuard = null)
+        CommandGuard? commandGuard = null, DirectExpressionCapture? directCapture = null)
     {
         var commandParent = commandGuard?.Parent;
         expression = string.Empty;
@@ -381,6 +413,35 @@ internal static class WpfExpressionBinding
                         searchLaterOccurrences: true) is { } span)
                     recordProperty(assignment, span, property);
             }
+        }
+
+        if (directCapture is not null)
+        {
+            if (options is not { ElementName: null, StringFormatExpression: null, Fallback: null, TargetNullValue: null } &&
+                options is not null)
+                return false;
+            if (commandParent is not null || rewriter.Elements.Count > 0 ||
+                observedPaths.Count == 0)
+                return false;
+            var rootProps = ImmutableArray.CreateBuilder<string>(observedPaths.Count);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var path in observedPaths)
+            {
+                if (path.Root != "__context" || path.Properties.Count != 1)
+                    return false;
+                if (WpfExpressionPaths.EmitCollectionCountBinding(path, context.DataType, null,
+                        new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column),
+                        context, templateParent, null) is not null)
+                    return false;
+                if (seen.Add(path.Properties[0].Name))
+                    rootProps.Add(path.Properties[0].Name);
+            }
+            if (rootProps.Count == 0)
+                return false;
+            directCapture.ExpressionCode = rewritten.ToString();
+            directCapture.ResultType = resultType;
+            directCapture.ObservedRootProperties = rootProps.ToImmutable();
+            return true;
         }
 
         var authored = new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column);

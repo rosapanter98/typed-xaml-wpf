@@ -1342,10 +1342,14 @@ internal static class WpfCompiledBinding
         return new MissingPropertySuggestion(segmentIndex, misspelling, newMember, isPrefixCompletion);
     }
 
+    internal static bool IsReactiveComponent(INamedTypeSymbol type) =>
+        type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.ComponentAttribute");
+
     internal static bool IsAmbientDependencyObject(INamedTypeSymbol type, Compilation compilation) =>
         WpfKnownTypeResolver.TryResolve("System.Windows", "DependencyObject", compilation, out var dependencyObject) &&
         dependencyObject is not null && TypeMemberFinder.IsSameOrDerivedFrom(type, dependencyObject) &&
-        !type.AllInterfaces.Any(candidate => candidate.SpecialType == SpecialType.System_Collections_IEnumerable);
+        !type.AllInterfaces.Any(candidate => candidate.SpecialType == SpecialType.System_Collections_IEnumerable) &&
+        !IsReactiveComponent(type);
 
     internal static bool IsReadSource(INamedTypeSymbol type, bool requiresNotifications, bool explicitSource,
         bool allowReadOnlyValues = false)
@@ -1411,7 +1415,7 @@ internal static class WpfCompiledBinding
             if (name == "System.Windows.DependencyObject")
             {
                 // WPF's own type-description provider is part of native binding semantics.
-                if (!explicitSource) return true;
+                if (!explicitSource && !IsReactiveComponent(type)) return true;
                 continue;
             }
             if (name == "System.Windows.Data.DataSourceProvider" ||

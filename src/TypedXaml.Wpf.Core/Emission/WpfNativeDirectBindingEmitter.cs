@@ -268,11 +268,14 @@ internal static class WpfNativeDirectBindingEmitter
             foreach (var group in entries
                 .Select((entry, index) => (entry, index))
                 .Where(x => !x.entry.OneTime)
-                .GroupBy(x => x.entry.Steps[0].PropertyName, StringComparer.Ordinal))
+                .SelectMany(x => x.entry.IsExpression
+                    ? x.entry.ExpressionObservedProperties.Select(prop => (Prop: prop, Index: x.index))
+                    : new[] { (Prop: x.entry.Steps[0].PropertyName, Index: x.index) })
+                .GroupBy(x => x.Prop, StringComparer.Ordinal))
             {
                 sb.Append(indent).Append("                case ").Append(SymbolDisplay.FormatLiteral(group.Key, true)).AppendLine(":");
                 foreach (var item in group)
-                    sb.Append(indent).Append("                    Update_").Append(item.index).AppendLine("();");
+                    sb.Append(indent).Append("                    Update_").Append(item.Index).AppendLine("();");
                 sb.Append(indent).AppendLine("                    break;");
             }
             sb.Append(indent).AppendLine("                case null:");
@@ -431,6 +434,26 @@ internal static class WpfNativeDirectBindingEmitter
 
     private static void EmitUpdateBody(StringBuilder sb, string indent, int entryIndex, WpfNativeDirectBindingPlanner.DirectEntry entry)
     {
+        if (entry.IsExpression)
+        {
+            sb.Append(indent).AppendLine("var __context = source;");
+            var expr = "(" + entry.ExpressionCode + ")";
+            if (entry.TargetPropertyType.SpecialType == SpecialType.System_String)
+            {
+                var rt = entry.ExpressionResultType;
+                if (rt?.SpecialType == SpecialType.System_String)
+                    sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName).Append(" = ").Append(expr).AppendLine(" ?? \"\";");
+                else if (rt is { IsValueType: true })
+                    sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName).Append(" = ").Append(expr).AppendLine(".ToString();");
+                else
+                    sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName).Append(" = ").Append(expr).AppendLine("?.ToString() ?? \"\";");
+            }
+            else
+            {
+                sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName).Append(" = ").Append(expr).AppendLine(";");
+            }
+            return;
+        }
         if (entry.Steps.Length == 1)
         {
             EmitAssignment(sb, indent, entry, "source." + entry.Steps[0].PropertyName);
@@ -512,6 +535,12 @@ internal static class WpfNativeDirectBindingEmitter
             var fallback = entry.FallbackValue ?? entry.TargetNullValue ?? string.Empty;
             sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
                 .Append(" = ").Append(SymbolDisplay.FormatLiteral(fallback, true)).AppendLine(";");
+        }
+        else if ((entry.FallbackValue ?? entry.TargetNullValue) is { } raw &&
+            WpfNativeDirectBindingPlanner.TryFormatTypedLiteral(raw, entry.TargetPropertyType, out var literal))
+        {
+            sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
+                .Append(" = ").Append(literal).AppendLine(";");
         }
         else
         {

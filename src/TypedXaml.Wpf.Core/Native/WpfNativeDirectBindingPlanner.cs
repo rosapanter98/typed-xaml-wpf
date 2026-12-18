@@ -52,7 +52,13 @@ internal sealed class WpfNativeDirectBindingPlanner
         int DebounceMilliseconds,
         string? StringFormat,
         string? TargetNullValue,
-        string? FallbackValue);
+        string? FallbackValue,
+        string? ExpressionCode = null,
+        ITypeSymbol? ExpressionResultType = null,
+        ImmutableArray<string> ExpressionObservedProperties = default)
+    {
+        internal bool IsExpression => ExpressionCode is not null;
+    }
 
     internal sealed class TemplateGroup(XElement rootElement, INamedTypeSymbol rowType)
     {
@@ -152,6 +158,13 @@ internal sealed class WpfNativeDirectBindingPlanner
                 return false;
             if (!IsDirectlyAssignable(leaf.PropertyType, targetProp.Type, context.Compilation))
                 return false;
+            if (targetProp.Type.SpecialType != SpecialType.System_String)
+            {
+                if (fallback is not null && !TryFormatTypedLiteral(fallback, targetProp.Type, out _))
+                    return false;
+                if (targetNull is not null && !TryFormatTypedLiteral(targetNull, targetProp.Type, out _))
+                    return false;
+            }
         }
 
         var elementName = EnsureElementName(element);
@@ -171,6 +184,69 @@ internal sealed class WpfNativeDirectBindingPlanner
             TargetNullValue: targetNull,
             FallbackValue: fallback);
 
+        return RegisterEntry(entry, dataTemplateRoot, sourceType);
+    }
+
+    internal bool TryPlanExpression(
+        XamlObjectNode node,
+        INamedTypeSymbol targetOwner,
+        XamlPropertyAssignment assignment,
+        BindingContext context,
+        bool inControlTemplate,
+        bool inOtherDeferredScope)
+    {
+        if (inControlTemplate || !context.Document.IsClassBacked || context.DataType is not { } sourceType)
+            return false;
+        if (assignment.IsAttached || assignment.Condition is not null || assignment.XmlNamespace.Length != 0)
+            return false;
+        if (context.NativePathQuery is not null)
+            return false;
+        if (!WpfExpressionBinding.IsCandidate(assignment, context) &&
+            !WpfExpressionOptions.ContainsMarker(assignment.Value, context))
+            return false;
+        if (!elementsByLocation.TryGetValue((node.Line, node.Column), out var element) ||
+            !attributesByLocation.TryGetValue((assignment.Line, assignment.Column), out var attribute))
+            return false;
+        if (element.Parent is null)
+            return false;
+
+        var dataTemplateRoot = FindEnclosingDataTemplateRoot(element);
+        if (dataTemplateRoot is null && inOtherDeferredScope)
+            return false;
+
+        var targetProp = TypeMemberFinder.FindProperty(targetOwner, assignment.PropertyName);
+        if (targetProp is null || targetProp.IsStatic || targetProp.SetMethod?.DeclaredAccessibility != Accessibility.Public)
+            return false;
+
+        if (!WpfExpressionBinding.TryAnalyzeForDirectBinding(assignment, targetProp.Type, context,
+                out var expressionCode, out var resultType, out var observedProps))
+            return false;
+
+        var elementName = EnsureElementName(element);
+        var entry = new DirectEntry(
+            element,
+            attribute,
+            elementName,
+            targetOwner,
+            targetProp.Name,
+            targetProp.Type,
+            sourceType,
+            ImmutableArray<DirectStep>.Empty,
+            OneTime: false,
+            TwoWay: TwoWayKind.None,
+            DebounceMilliseconds: 0,
+            StringFormat: null,
+            TargetNullValue: null,
+            FallbackValue: null,
+            ExpressionCode: expressionCode,
+            ExpressionResultType: resultType,
+            ExpressionObservedProperties: observedProps);
+
+        return RegisterEntry(entry, dataTemplateRoot, sourceType);
+    }
+
+    private bool RegisterEntry(DirectEntry entry, XElement? dataTemplateRoot, INamedTypeSymbol sourceType)
+    {
         if (dataTemplateRoot is not null)
         {
             if (!templateGroups.TryGetValue(dataTemplateRoot, out var group))
@@ -179,7 +255,6 @@ internal sealed class WpfNativeDirectBindingPlanner
                 templateGroups.Add(dataTemplateRoot, group);
                 orderedTemplateGroups.Add(group);
             }
-            // Ensure all entries in a template group share the same row DataType
             if (!SymbolEqualityComparer.Default.Equals(group.RowType, sourceType))
                 return false;
             group.Entries.Add(entry);
@@ -188,8 +263,49 @@ internal sealed class WpfNativeDirectBindingPlanner
         {
             rootEntries.Add(entry);
         }
-
         return true;
+    }
+
+    internal static bool TryFormatTypedLiteral(string raw, ITypeSymbol targetType, out string csharpExpr)
+    {
+        var trimmed = raw.Trim();
+        csharpExpr = string.Empty;
+        switch (targetType.SpecialType)
+        {
+            case SpecialType.System_Boolean:
+                if (bool.TryParse(trimmed, out var b)) { csharpExpr = b ? "true" : "false"; return true; }
+                return false;
+            case SpecialType.System_Int32:
+                if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i))
+                { csharpExpr = i.ToString(CultureInfo.InvariantCulture); return true; }
+                return false;
+            case SpecialType.System_Int64:
+                if (long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var l))
+                { csharpExpr = l.ToString(CultureInfo.InvariantCulture) + "L"; return true; }
+                return false;
+            case SpecialType.System_Double:
+                if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
+                { csharpExpr = d.ToString("R", CultureInfo.InvariantCulture) + "d"; return true; }
+                return false;
+            case SpecialType.System_Single:
+                if (float.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var f))
+                { csharpExpr = f.ToString("R", CultureInfo.InvariantCulture) + "f"; return true; }
+                return false;
+            case SpecialType.System_Decimal:
+                if (decimal.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var m))
+                { csharpExpr = m.ToString(CultureInfo.InvariantCulture) + "m"; return true; }
+                return false;
+        }
+        if (targetType.TypeKind == TypeKind.Enum)
+        {
+            var member = targetType.GetMembers(trimmed).OfType<IFieldSymbol>().FirstOrDefault(f => f.HasConstantValue);
+            if (member is not null)
+            {
+                csharpExpr = targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + member.Name;
+                return true;
+            }
+        }
+        return false;
     }
 
     internal void Apply(XElement root, string localPrefix, string rootBinderClassName, Func<int, string> templateBinderClassName)
@@ -430,7 +546,8 @@ internal sealed class WpfNativeDirectBindingPlanner
         (propertyName == "IsChecked" && InheritsFrom(owner, "System.Windows.Controls.Primitives.ToggleButton")) ||
         (propertyName is "SelectedItem" or "SelectedValue" or "SelectedIndex" && InheritsFrom(owner, "System.Windows.Controls.Primitives.Selector")) ||
         (propertyName == "SelectedDate" && InheritsFrom(owner, "System.Windows.Controls.DatePicker")) ||
-        (propertyName == "Value" && InheritsFrom(owner, "System.Windows.Controls.Primitives.RangeBase"));
+        (propertyName == "Value" && (InheritsFrom(owner, "System.Windows.Controls.Slider") ||
+                                     InheritsFrom(owner, "System.Windows.Controls.Primitives.ScrollBar")));
 
     private static bool InheritsFrom(INamedTypeSymbol type, string fullName)
     {

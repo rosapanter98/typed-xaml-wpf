@@ -24,7 +24,11 @@ public sealed class DirectBindingTests
         public sealed class Customer : INotifyPropertyChanged
         {
             private string name = "Ada";
+            private bool isActive = true;
+            private double score = 95.0;
             public string Name { get => name; set { name = value; PropertyChanged?.Invoke(this, new(nameof(Name))); } }
+            public bool IsActive { get => isActive; set { isActive = value; PropertyChanged?.Invoke(this, new(nameof(IsActive))); } }
+            public double Score { get => score; set { score = value; PropertyChanged?.Invoke(this, new(nameof(Score))); } }
             public event PropertyChangedEventHandler? PropertyChanged;
         }
         public sealed class Order : INotifyPropertyChanged
@@ -37,6 +41,7 @@ public sealed class DirectBindingTests
         {
             private string title = "Hello";
             private string query = "";
+            private int count = 3;
             private double progress = 42.5;
             private bool canSave = true;
             private bool? isPinned = true;
@@ -46,6 +51,7 @@ public sealed class DirectBindingTests
 
             public string Title { get => title; set { title = value; Raise(nameof(Title)); } }
             public string Query { get => query; set { query = value; Raise(nameof(Query)); } }
+            public int Count { get => count; set { count = value; Raise(nameof(Count)); } }
             public double Progress { get => progress; set { progress = value; Raise(nameof(Progress)); } }
             public bool CanSave { get => canSave; set { canSave = value; Raise(nameof(CanSave)); } }
             public bool? IsPinned { get => isPinned; set { isPinned = value; Raise(nameof(IsPinned)); } }
@@ -211,6 +217,117 @@ public sealed class DirectBindingTests
         fixture.AssertSuccess(1);
         Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
         Assert.Contains("case \"Heading\":", fixture.Result.GeneratedSource);
+    }
+
+    [Fact]
+    public void Direct_inline_expressions_and_Visible_Not_emit_zero_MultiBinding_and_update_live()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBlock x:Name="StatusText" Text='{= Count > 0 ? $"{Count} active" : "Empty"}' />
+                <Border x:Name="SaveBanner" Visibility="{Visible CanSave}" />
+                <Button x:Name="BusyBtn" IsEnabled="{wx:Not CanSave}" />
+                <ProgressBar x:Name="ScoreBar" Value="{Bind CurrentOrder.Customer.Score, FallbackValue=12.5}" />
+                <Button x:Name="ActiveBtn" IsEnabled="{Bind CurrentOrder.Customer.IsActive, FallbackValue=False}" />
+            </StackPanel>
+            """);
+
+        fixture.AssertSuccess(5);
+        Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
+        Assert.DoesNotContain("MultiBinding", fixture.Result.GeneratedSource);
+        Assert.Contains("case \"Count\":", fixture.Result.GeneratedSource);
+        Assert.Contains("case \"CanSave\":", fixture.Result.GeneratedSource);
+        Assert.Contains("12.5d", fixture.Result.GeneratedSource);
+        Assert.Contains("false;", fixture.Result.GeneratedSource);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
+            dynamic vm = Activator.CreateInstance(vmType)!;
+            view.DataContext = vm;
+            var window = new Window
+            {
+                Content = view,
+                Width = 200,
+                Height = 200,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false
+            };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+
+                var statusText = (TextBlock)view.FindName("StatusText")!;
+                var saveBanner = (Border)view.FindName("SaveBanner")!;
+                var busyBtn = (Button)view.FindName("BusyBtn")!;
+                var scoreBar = (ProgressBar)view.FindName("ScoreBar")!;
+                var activeBtn = (Button)view.FindName("ActiveBtn")!;
+
+                Assert.Equal("3 active", statusText.Text);
+                Assert.Equal(Visibility.Visible, saveBanner.Visibility);
+                Assert.False(busyBtn.IsEnabled);
+                Assert.Equal(95.0, scoreBar.Value);
+                Assert.True(activeBtn.IsEnabled);
+
+                vm.Count = 0;
+                Assert.Equal("Empty", statusText.Text);
+
+                vm.CanSave = false;
+                Assert.Equal(Visibility.Collapsed, saveBanner.Visibility);
+                Assert.True(busyBtn.IsEnabled);
+
+                vm.CurrentOrder = null;
+                Assert.Equal(12.5, scoreBar.Value);
+                Assert.False(activeBtn.IsEnabled);
+            }
+            finally
+            {
+                window.Close();
+                PumpDispatcher(20);
+            }
+        });
+    }
+
+    [Fact]
+    public void Component_view_provides_member_completion_without_explicit_DataType()
+    {
+        const string componentSource = """
+            using System;
+            namespace TypedXaml.Wpf
+            {
+                [AttributeUsage(AttributeTargets.Class)]
+                public sealed class ComponentAttribute : Attribute { }
+            }
+            namespace NativePrepareFixture
+            {
+                [TypedXaml.Wpf.Component]
+                public partial class View : System.ComponentModel.INotifyPropertyChanged
+                {
+                    public string Heading { get; set; } = "Auto-Inferred";
+                    public int Counter { get; set; }
+                    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+                }
+            }
+            """;
+
+        var fixture = NativeTestSchema.Prepare("""
+            <TextBlock Text="{Bind Heading}" />
+            """, dataType: null, extraSource: componentSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: false);
+
+        var caret = fixture.Input.Text.IndexOf("Heading", StringComparison.Ordinal);
+        var completion = TypedXaml.Wpf.Core.Binding.WpfBindingMemberCompletion.Find(
+            fixture.Input, fixture.Compilation, fixture.Options, false, caret,
+            TestContext.Current.CancellationToken, implicitProperties: true, attributeName: false, implicitExtensions: true);
+
+        Assert.NotNull(completion);
+        Assert.Contains("Heading", completion.Members);
+        Assert.Contains("Counter", completion.Members);
     }
 
     [Fact]

@@ -1453,7 +1453,8 @@ public sealed class WpfNativeBindingCompiler
                     assignment.Value.IndexOf(probe, StringComparison.Ordinal) < 0) continue;
                 if (directPlanner is not null && captureValueType is null && scope.Type is not null &&
                     setterScope is null && styleScope is null && triggerScope is null &&
-                    directPlanner.TryPlan(node, scope.Type, assignment, valueContext, isControlTemplate, deferredCalls))
+                    (directPlanner.TryPlan(node, scope.Type, assignment, valueContext, isControlTemplate, deferredCalls) ||
+                     directPlanner.TryPlanExpression(node, scope.Type, assignment, valueContext, isControlTemplate, deferredCalls)))
                     continue;
                 var evaluated = BindAttribute(node, scope.Type, assignment, valueContext, bindings, namespaceOnly,
                     setterScope, nativeMarkup, triggerScope, typedResource, captureValueType, gridViewColumnRowType,

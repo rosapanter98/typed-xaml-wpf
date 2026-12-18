@@ -875,6 +875,79 @@ public sealed class DirectBindingTests
     }
 
     [Fact]
+    public void Adversarial_debounced_TextBox_cancels_pending_timer_on_programmatic_VM_update_and_implicit_Resource_DataTemplate_works()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <StackPanel.Resources>
+                    <DataTemplate DataType="{x:Type local:Customer}">
+                        <TextBlock x:Name="ImplicitRow" Text="{Bind Name}" />
+                    </DataTemplate>
+                </StackPanel.Resources>
+                <TextBox x:Name="QueryBox" Text="{Bind Query, Debounce=80}" />
+                <ContentControl x:Name="CustomerHost" Content="{Bind SelectedCustomer}" />
+            </StackPanel>
+            """);
+
+        fixture.AssertSuccess(3);
+        Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
+        Assert.Contains("__TxDirectTemplate_", fixture.Result.PreparedXaml);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
+            var customerType = asm.GetType("NativePrepareFixture.Customer", throwOnError: true)!;
+            dynamic vm = Activator.CreateInstance(vmType)!;
+            dynamic c = Activator.CreateInstance(customerType)!;
+            c.Name = "ImplicitAda";
+            vm.SelectedCustomer = c;
+            view.DataContext = vm;
+
+            var window = new Window
+            {
+                Content = view,
+                Width = 200,
+                Height = 200,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false
+            };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+
+                var queryBox = (TextBox)view.FindName("QueryBox")!;
+                // 1. User types "stale", then before 80ms debounce fires, VM resets Query = "reset-by-vm"
+                queryBox.Text = "stale";
+                vm.Query = "reset-by-vm";
+                PumpDispatcher(130);
+                // Pending timer was cancelled -> VM must NOT be overwritten with "stale"!
+                Assert.Equal("reset-by-vm", (string)vm.Query);
+                Assert.Equal("reset-by-vm", queryBox.Text);
+
+                // 2. Implicit DataTemplate in Resources renders live and updates via __TxDirectTemplate_*
+                var host = (ContentControl)view.FindName("CustomerHost")!;
+                host.ApplyTemplate();
+                var presenter = (ContentPresenter)System.Windows.Media.VisualTreeHelper.GetChild(host, 0);
+                presenter.ApplyTemplate();
+                var row = (TextBlock)System.Windows.Media.VisualTreeHelper.GetChild(presenter, 0);
+                Assert.Equal("ImplicitAda", row.Text);
+                c.Name = "ImplicitGrace";
+                Assert.Equal("ImplicitGrace", row.Text);
+            }
+            finally
+            {
+                window.Close();
+                PumpDispatcher(20);
+            }
+        });
+    }
+
+    [Fact]
     public void Live_Wpf_OneWay_MultiHop_TwoWay_Debounce_and_DataTemplate_update_end_to_end()
     {
         var fixture = PrepareDirect("""

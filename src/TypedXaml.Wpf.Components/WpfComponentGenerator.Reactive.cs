@@ -36,7 +36,14 @@ public sealed partial class WpfComponentGenerator
             SymbolEqualityComparer.Default.Equals(owner, inpcSymbol) ||
             owner.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, inpcSymbol)));
         var hasPropertyChangedEvent = HasMemberInHierarchy(owner, "PropertyChanged");
-        var hasOnPropertyChanged = HasMethodInHierarchy(owner, "OnPropertyChanged", 1);
+        var hasOwnPropertyChangedEvent = owner.GetMembers("PropertyChanged").Length > 0;
+        var hasOnPropertyChanged = HasAccessibleOnPropertyChanged(owner, compilation);
+        if (hasPropertyChangedEvent && !hasOwnPropertyChangedEvent && !hasOnPropertyChanged)
+        {
+            output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, owner.Locations.FirstOrDefault() ?? Location.None,
+                $"Base type of '{owner.Name}' declares 'PropertyChanged' without an accessible 'OnPropertyChanged(string?)' method."));
+            return;
+        }
 
         // Collect [Observable] / [State] fields
         var stateFields = new List<(IFieldSymbol Field, string PropertyName)>();
@@ -620,12 +627,23 @@ public sealed partial class WpfComponentGenerator
         return false;
     }
 
-    private static bool HasMethodInHierarchy(INamedTypeSymbol type, string name, int paramCount)
+    private static bool HasAccessibleOnPropertyChanged(INamedTypeSymbol type, Compilation compilation)
     {
         for (var cur = type; cur is not null; cur = cur.BaseType)
-            if (cur.GetMembers(name).OfType<IMethodSymbol>().Any(m => !m.IsStatic && m.Parameters.Length == paramCount &&
-                    (paramCount != 1 || m.Parameters[0].Type.SpecialType == SpecialType.System_String)))
-                return true;
+        {
+            var isSelf = SymbolEqualityComparer.Default.Equals(cur, type);
+            var sameAssembly = SymbolEqualityComparer.Default.Equals(cur.ContainingAssembly, compilation.Assembly);
+            foreach (var m in cur.GetMembers("OnPropertyChanged").OfType<IMethodSymbol>())
+            {
+                if (m.IsStatic || m.Parameters.Length != 1 || m.Parameters[0].Type.SpecialType != SpecialType.System_String)
+                    continue;
+                if (isSelf) return true;
+                if (m.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal)
+                    return true;
+                if (sameAssembly && m.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedAndInternal)
+                    return true;
+            }
+        }
         return false;
     }
 

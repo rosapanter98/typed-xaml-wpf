@@ -331,6 +331,8 @@ internal static class WpfNativeDirectBindingEmitter
 
             if (entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None)
             {
+                if (entry.DebounceMilliseconds > 0)
+                    sb.Append(indent).Append("            _debounce_").Append(i).AppendLine("?.Stop();");
                 sb.Append(indent).AppendLine("            _writing = true;");
                 sb.Append(indent).AppendLine("            try");
                 sb.Append(indent).AppendLine("            {");

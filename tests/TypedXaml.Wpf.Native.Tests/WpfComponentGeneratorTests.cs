@@ -895,6 +895,54 @@ public sealed class WpfComponentGeneratorTests
     }
 
     [Fact]
+    public void Reactive_derived_class_respects_base_OnPropertyChanged_accessibility_and_diagnoses_inaccessible_base()
+    {
+        // 1. Base class with protected OnPropertyChanged(string?) works cleanly
+        var (okComp, okRes) = Compile("""
+            using System.ComponentModel;
+            using TypedXaml.Wpf;
+
+            namespace ReactiveFixture;
+
+            public class GoodBaseVm : INotifyPropertyChanged
+            {
+                public event PropertyChangedEventHandler? PropertyChanged;
+                protected void OnPropertyChanged(string? name) => PropertyChanged?.Invoke(this, new(name));
+            }
+
+            public partial class GoodDerivedVm : GoodBaseVm
+            {
+                [Observable] private int extra;
+            }
+            """);
+
+        Assert.Empty(okRes.Diagnostics);
+        Assert.DoesNotContain(okComp.GetDiagnostics(TestContext.Current.CancellationToken),
+            d => d.Severity == DiagnosticSeverity.Error);
+
+        // 2. Base class with private OnPropertyChanged(string?) emits TX2507 instead of broken CS0122/CS0070
+        var (_, badRes) = Compile("""
+            using System.ComponentModel;
+            using TypedXaml.Wpf;
+
+            namespace ReactiveFixture;
+
+            public class PrivateBaseVm : INotifyPropertyChanged
+            {
+                public event PropertyChangedEventHandler? PropertyChanged;
+                private void OnPropertyChanged(string? name) => PropertyChanged?.Invoke(this, new(name));
+            }
+
+            public partial class BadDerivedVm : PrivateBaseVm
+            {
+                [Observable] private int extra;
+            }
+            """);
+
+        Assert.Contains(badRes.Diagnostics, d => d.Id == "TX2507");
+    }
+
+    [Fact]
     public void Does_not_emit_helpers_for_unrelated_attributes()
     {
         var (_, result) = Compile("""

@@ -38,8 +38,14 @@ internal sealed class WpfNativeInlineStateSetters
             foreach (var attribute in element.Attributes())
             {
                 if (!TryParseStateAttribute(attribute.Name.NamespaceName, attribute.Name.LocalName, implicitProperties,
-                        out var triggerProp, out var triggerVal, out var targetProp))
+                        out var stateName, out var triggerProp, out var triggerVal, out var targetProp))
                     continue;
+                if (context.NativePathQuery is { Members: { } members, ProbeMember: { } marker } query &&
+                    targetProp == marker)
+                {
+                    CollectStateProperties(element, attribute.Name.Namespace, stateName, context, query, members);
+                    continue;
+                }
                 entries ??= new List<StateEntry>();
                 entries.Add(new StateEntry(attribute, triggerProp, triggerVal, targetProp));
             }
@@ -67,11 +73,15 @@ internal sealed class WpfNativeInlineStateSetters
     }
 
     internal static bool IsDeclaration(string xmlNamespace, string propertyName, bool implicitProperties = true) =>
-        TryParseStateAttribute(xmlNamespace, propertyName, implicitProperties, out _, out _, out _);
+        TryParseStateAttribute(xmlNamespace, propertyName, implicitProperties, out _, out _, out _, out _);
 
-    private static bool TryParseStateAttribute(string xmlNamespace, string localName, bool implicitProperties,
-        out string triggerProperty, out string triggerValue, out string targetProperty)
+    internal static bool IsStatePrefix(string stateName) =>
+        stateName is "Hover" or "Focus" or "Pressed" or "Disabled" or "Checked" or "Selected";
+
+    internal static bool TryParseStateAttribute(string xmlNamespace, string localName, bool implicitProperties,
+        out string stateName, out string triggerProperty, out string triggerValue, out string targetProperty)
     {
+        stateName = string.Empty;
         triggerProperty = string.Empty;
         triggerValue = string.Empty;
         targetProperty = string.Empty;
@@ -121,8 +131,33 @@ internal sealed class WpfNativeInlineStateSetters
                 return false;
         }
 
+        stateName = state;
         targetProperty = prop;
         return true;
+    }
+
+    private static void CollectStateProperties(XElement element, XNamespace attributeNamespace, string stateName,
+        BindingContext context, WpfNativePathQuery query, ImmutableSortedSet<string>.Builder members)
+    {
+        var target = TypeResolver.ResolveTypeSymbol(element.Name.NamespaceName, element.Name.LocalName,
+            ImmutableArray<string>.Empty, context);
+        if (target is null) return;
+        foreach (var type in TypeMemberFinder.EnumerateInstanceMemberLookupTypes(target))
+        foreach (var property in type.GetMembers().OfType<IPropertySymbol>())
+        {
+            if (property.IsStatic || !property.CanBeReferencedByName ||
+                property.GetMethod?.DeclaredAccessibility != Accessibility.Public ||
+                property.Name == "DataContext" ||
+                !property.Name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (stateName == "Focus" && property.Name == "When") continue;
+            var existingName = stateName + "." + property.Name;
+            if (element.Attribute(attributeNamespace + existingName) is not null ||
+                element.Attribute(existingName) is not null)
+                continue;
+            if (WpfNativeCompactStyles.CanSet(target, property.Name, context))
+                members.Add(property.Name);
+        }
     }
 
     internal void Apply()

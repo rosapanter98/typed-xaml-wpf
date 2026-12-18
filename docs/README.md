@@ -19,7 +19,7 @@ forms below still work.
 | Debug Hot Reload & CLI health (2.9) | [`<TypedXamlHotReload>true</TypedXamlHotReload>` Debug-only `{tx:Bind}`/`{tx:Visible}`/`{tx:Call}` shims](NativeDevelopment.md#editor-and-hot-reload-coverage) · [`dotnet typed-xaml doctor` & `analyze --broken-only --fail-on-broken --json`](Migration.md) |
 | Work with data | [Edit compact columns](SimpleXaml.md#edit-compact-columns) · [Synchronize selection](Upgrade2.md#try-a-compact-view) · [Write back using a method](ControlFlow.md#two-way-function-bindings) |
 | Build a reusable control | [Generate WPF properties](Components.md) · [Wire templates and events](Components.md#wire-a-template-and-raise-a-routed-event) · [Register a view by model type](Components.md#register-a-view-by-model-type) |
-| Defer or repeat content | [Experimental tx:Load, tx:If and tx:For](ControlFlow.md) |
+| Defer or repeat content | [tx:Load, tx:If / tx:Else, and tx:For](ControlFlow.md) |
 
 ## Start a view
 

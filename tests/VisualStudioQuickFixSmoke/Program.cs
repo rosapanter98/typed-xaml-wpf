@@ -697,6 +697,16 @@ internal static partial class Program
             "f:Grid.MinColumnWidth", "tx:Grid.MinColumnWidth");
         await CheckFormHover(implicitContext, """<Grid xmlns:f="urn:other" f:Grid.MinColumnWidth="220" />""",
             "f:Grid.MinColumnWidth", null);
+        await CheckFormHover(implicitContext, """<Button Hover.Background="Red" />""",
+            "Hover.Background", "IsMouseOver");
+        await CheckFormHover(typedContext, """<Button Hover.Background="Red" />""",
+            "Hover.Background", null);
+        await CheckFormHover(typedContext, """<Button tx:Focus.BorderBrush="Blue" />""",
+            "tx:Focus.BorderBrush", "IsKeyboardFocusWithin");
+        await CheckAttribute(implicitContext, """<Button Hover.Back| />""", "Background");
+        await CheckAttribute(typedContext, """<Button tx:Focus.Border| />""", "BorderBrush", "BorderThickness");
+        Require(XamlBindingMemberCompletionProvider.TryGetTrigger("Button Hover.", typedCharacter: true, out var stateAttr) && stateAttr,
+            "Typing a dot after an inline state prefix should trigger property completion.");
         await CheckAttribute(implicitContext, """<Grid RowSpacing="4" Spa| />""");
         await CheckAttribute(implicitContext, """<Grid Rows="Auto" Stack| />""");
         await CheckAttribute(implicitContext, "<Button Shor| />", "Shortcut");

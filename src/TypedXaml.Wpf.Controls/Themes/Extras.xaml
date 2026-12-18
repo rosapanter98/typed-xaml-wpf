@@ -512,4 +512,153 @@
             </Setter.Value>
         </Setter>
     </Style>
+
+    <Style TargetType="{x:Type ui:FileDropZone}">
+        <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey SurfaceAlt}}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Border}}" />
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}" />
+        <Setter Property="Padding" Value="20,16" />
+        <Setter Property="MinHeight" Value="96" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:FileDropZone}">
+                    <Grid>
+                        <Border x:Name="RootBorder"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <TextBlock Text="&#xE898;"
+                                           FontFamily="Segoe MDL2 Assets"
+                                           FontSize="22"
+                                           HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource {ui:ThemeKey Accent}}"
+                                           Margin="0,0,0,6" />
+                                <TextBlock Text="{TemplateBinding Title}"
+                                           FontWeight="SemiBold"
+                                           HorizontalAlignment="Center"
+                                           TextAlignment="Center" />
+                                <TextBlock x:Name="SubtitleText"
+                                           Text="{TemplateBinding Subtitle}"
+                                           Foreground="{DynamicResource {ui:ThemeKey Muted}}"
+                                           FontSize="12"
+                                           HorizontalAlignment="Center"
+                                           TextAlignment="Center"
+                                           Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Border>
+                        <Rectangle x:Name="DashedFrame"
+                                   RadiusX="8" RadiusY="8"
+                                   Stroke="{TemplateBinding BorderBrush}"
+                                   StrokeThickness="1.5"
+                                   StrokeDashArray="4 3"
+                                   IsHitTestVisible="False" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Subtitle" Value="{x:Null}">
+                            <Setter TargetName="SubtitleText" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="Subtitle" Value="">
+                            <Setter TargetName="SubtitleText" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="RootBorder" Property="Background" Value="{DynamicResource {ui:ThemeKey Hover}}" />
+                            <Setter TargetName="DashedFrame" Property="Stroke" Value="{DynamicResource {ui:ThemeKey Accent}}" />
+                        </Trigger>
+                        <Trigger Property="IsDragOver" Value="True">
+                            <Setter TargetName="RootBorder" Property="Background" Value="{DynamicResource {ui:ThemeKey Hover}}" />
+                            <Setter TargetName="DashedFrame" Property="Stroke" Value="{DynamicResource {ui:ThemeKey Accent}}" />
+                            <Setter TargetName="DashedFrame" Property="StrokeThickness" Value="2" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.55" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="{x:Type ui:HotkeyBox}">
+        <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Border}}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}" />
+        <Setter Property="Padding" Value="10,6" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:HotkeyBox}">
+                    <Border x:Name="Frame"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="6"
+                            Padding="{TemplateBinding Padding}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="PlaceholderText"
+                                       Visibility="Collapsed"
+                                       Text="{TemplateBinding Placeholder}"
+                                       Foreground="{DynamicResource {ui:ThemeKey Muted}}"
+                                       VerticalAlignment="Center" />
+                            <Border x:Name="Keycap"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Center"
+                                    Background="{DynamicResource {ui:ThemeKey SurfaceAlt}}"
+                                    BorderBrush="{DynamicResource {ui:ThemeKey Border}}"
+                                    BorderThickness="1"
+                                    CornerRadius="4"
+                                    Padding="6,2">
+                                <TextBlock Text="{TemplateBinding DisplayText}"
+                                           FontFamily="Cascadia Mono, Consolas, Courier New"
+                                           FontSize="12"
+                                           FontWeight="SemiBold"
+                                           Foreground="{TemplateBinding Foreground}" />
+                            </Border>
+                            <Button x:Name="PART_ClearButton"
+                                    Grid.Column="1"
+                                    Content="&#x2715;"
+                                    FontSize="10"
+                                    Padding="6,2"
+                                    Margin="6,0,0,0"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Foreground="{DynamicResource {ui:ThemeKey Muted}}"
+                                    Focusable="False"
+                                    Visibility="Collapsed"
+                                    ToolTip="Clear shortcut" />
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsRecording" Value="True">
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Accent}}" />
+                            <Setter TargetName="Frame" Property="BorderThickness" Value="1.5" />
+                        </Trigger>
+                        <Trigger Property="DisplayText" Value="">
+                            <Setter TargetName="PlaceholderText" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="Keycap" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="PART_ClearButton" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="ShowClearButton" Value="True" />
+                                <Condition Property="IsEnabled" Value="True" />
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="PART_ClearButton" Property="Visibility" Value="Visible" />
+                        </MultiTrigger>
+                        <Trigger Property="DisplayText" Value="">
+                            <Setter TargetName="PART_ClearButton" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.55" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 </ResourceDictionary>

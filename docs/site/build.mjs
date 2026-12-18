@@ -41,7 +41,7 @@ const tutorials = [
   { source: 'docs/Components.md', file: 'components.html', label: 'WPF components',
     description: 'Generate WPF dependency properties, attached properties and view templates in the application assembly.' },
   { source: 'docs/ControlFlow.md', file: 'control-flow.html', label: 'Conditional and repeated content',
-    description: 'Try experimental tx:Load, tx:If and tx:For with WPF template name scopes. Use BindBack for two-way edits.' },
+    description: 'Conditional tx:Load, tx:If / tx:Else, and tx:For with WPF template name scopes. Use BindBack for two-way edits.' },
   { source: 'docs/StronglyTypedBindings.md', file: 'strongly-typed-bindings-wpf.html', label: 'Strongly typed bindings in WPF',
     description: 'Catch a misspelled WPF binding path with TX0215 and fix it before launching the window.' },
   { source: 'docs/DataType.md', file: 'x-datatype-wpf.html', label: 'Using x:DataType in WPF',

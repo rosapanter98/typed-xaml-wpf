@@ -135,4 +135,55 @@ public sealed class NativeControlFlowTests
         fixture.AssertFailure("TX0215");
         Assert.Contains(fixture.Result.Diagnostics, d => d.Id == "TX0215" && d.Line == 3);
     }
+
+    [Fact]
+    public void If_with_Else_compiles_both_branches_as_typed_templates()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:If When="{Bind Flag}">
+                <TextBlock Text="{Bind Name}" />
+                <wx:Else>
+                    <Border><TextBlock Text="{Bind Name}" /></Border>
+                </wx:Else>
+            </wx:If>
+            """, implicitExtensions: true);
+        fixture.AssertSuccess(3);
+        var view = XDocument.Parse(fixture.Result.PreparedXaml);
+        var host = Assert.Single(view.Descendants(Wpf + "ContentControl"));
+        var style = Assert.Single(host.Descendants(Wpf + "Style"));
+        // Base template is the Else branch (Border) with no Collapsed visibility setter
+        var baseSetter = style.Elements(Wpf + "Setter").Single(s => (string?)s.Attribute("Property") == "Template");
+        Assert.Single(baseSetter.Descendants(Wpf + "Border"));
+        Assert.DoesNotContain(style.Elements(Wpf + "Setter"), s => (string?)s.Attribute("Property") == "Visibility");
+        // DataTrigger swaps to the Then branch when Flag is True
+        var trigger = Assert.Single(style.Descendants(Wpf + "DataTrigger"));
+        Assert.Equal("True", (string?)trigger.Attribute("Value"));
+        Assert.Empty(trigger.Descendants(Wpf + "Border"));
+        Assert.Single(trigger.Descendants(Wpf + "TextBlock"));
+        Assert.DoesNotContain(view.Descendants(), e => e.Name.Namespace == Tx);
+    }
+
+    [Theory]
+    [InlineData("""<wx:If When="{wx:Bind Flag}"><TextBlock/><wx:Else/><wx:Else><TextBlock/></wx:Else></wx:If>""")]
+    [InlineData("""<wx:If When="{wx:Bind Flag}"><TextBlock/><wx:Else></wx:Else></wx:If>""")]
+    [InlineData("""<wx:If When="{wx:Bind Flag}"><TextBlock/><wx:Else Tag="x"><TextBlock/></wx:Else></wx:If>""")]
+    public void Invalid_Else_declarations_fail_with_TX0218(string body)
+    {
+        var fixture = NativeTestSchema.Prepare(body);
+        fixture.AssertFailure("TX0218");
+    }
+
+    [Fact]
+    public void Invalid_binding_inside_Else_reports_TX0215()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:If When="{wx:Bind Flag}">
+                <TextBlock Text="{wx:Bind Name}" />
+                <wx:Else>
+                    <TextBlock Text="{wx:Bind MissingMember}" />
+                </wx:Else>
+            </wx:If>
+            """);
+        fixture.AssertFailure("TX0215");
+    }
 }

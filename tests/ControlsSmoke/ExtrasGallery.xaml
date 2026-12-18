@@ -97,6 +97,14 @@
                         </DataGrid.Columns>
                     </DataGrid>
                 </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="FileDropZone &amp; HotkeyBox" Style="{StaticResource Caption}"/>
+                    <ui:FileDropZone Title="Drop images or click to browse"
+                                     Subtitle="Accepts .png and .jpg"
+                                     Accept=".png,.jpg"
+                                     Margin="0,0,0,10"/>
+                    <ui:HotkeyBox Placeholder="Focus and press a shortcut (e.g. Ctrl+K)..."/>
+                </StackPanel>
             </StackPanel>
         </Grid>
     </DockPanel>

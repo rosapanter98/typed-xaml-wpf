@@ -25,6 +25,7 @@ using Microsoft.VisualStudio.Utilities;
 using TypedXaml.Wpf.Generator;
 using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Core.Framework;
+using TypedXaml.Wpf.Core.Native;
 
 namespace TypedXaml.Wpf.VisualStudio;
 
@@ -61,7 +62,8 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         {
             token.ThrowIfCancellationRequested();
             var implicitProperties = XamlBindingQuickFixProvider.UsesImplicitProperties(project);
-            if (attributeName && !implicitProperties && !IsStyleTag(text, caret) &&
+            var inlineState = attributeName && IsInlineStateAttribute(text, caret);
+            if (attributeName && !implicitProperties && !IsStyleTag(text, caret) && !inlineState &&
                 TagAt(text, caret) != "Column") return null;
             var scope = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, text, token).ConfigureAwait(false);
             if (scope is not { } s) return null;
@@ -91,7 +93,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                 caret, token, implicitProperties, attributeName, XamlBindingQuickFixProvider.UsesImplicitExtensions(project));
             // The VSIX can be newer than the project's compiler. Keep older
             // StackPanel spacing, style setters and model members available.
-            if (attributeName && current is not null && !IsStyleTag(text, caret))
+            if (attributeName && current is not null && !IsStyleTag(text, caret) && !inlineState)
             {
                 var available = current.Members;
                 if (!XamlBindingQuickFixProvider.SupportsSelectionShorthand(project))
@@ -158,6 +160,27 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
     // The compiler still verifies the actual XML namespace and template namescope.
     private static bool IsStyleTag(string text, int caret) =>
         TagAt(text, caret) is "Style" or "Template" or "When" or "Set";
+
+    private static bool IsInlineStateAttribute(string text, int caret)
+    {
+        if (caret <= 0 || caret > text.Length) return false;
+        var word = caret;
+        while (word > 0 && char.IsLetterOrDigit(text[word - 1])) word--;
+        if (word <= 1 || text[word - 1] != '.') return false;
+        var stateEnd = word - 1;
+        var stateStart = stateEnd;
+        while (stateStart > 0 && char.IsLetter(text[stateStart - 1])) stateStart--;
+        if (stateStart == stateEnd) return false;
+        var state = text.Substring(stateStart, stateEnd - stateStart);
+        if (!WpfNativeInlineStateSetters.IsStatePrefix(state)) return false;
+        if (stateStart == 0) return false;
+        if (char.IsWhiteSpace(text[stateStart - 1])) return true;
+        if (text[stateStart - 1] != ':') return false;
+        var prefixStart = stateStart - 1;
+        while (prefixStart > 0 && (char.IsLetterOrDigit(text[prefixStart - 1]) || text[prefixStart - 1] is '_' or '-'))
+            prefixStart--;
+        return prefixStart > 0 && prefixStart < stateStart - 1 && char.IsWhiteSpace(text[prefixStart - 1]);
+    }
 
     private static string? TagAt(string text, int caret)
     {
@@ -238,6 +261,11 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
         }
         if (start < 0)
         {
+            if (IsInlineStateAttribute(tag, tag.Length))
+            {
+                attributeName = !typedCharacter || tag.EndsWith(".", StringComparison.Ordinal);
+                return attributeName;
+            }
             // Only explicit List Members or continued filtering may request property names.
             // Never take over normal stock WPF completion when a space is typed.
             if (typedCharacter) return false;

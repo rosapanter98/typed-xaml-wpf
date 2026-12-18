@@ -15,6 +15,7 @@ internal static class Program
                     ViewLifetimeProbe.Run();
                     TypedCollectionView.Verify();
                     TypedImagePhaseView.Verify();
+                    TypedControlFlowView.Verify();
                     Console.WriteLine("WPF view binding lifetime checks passed.");
                     return 0;
                 case ["recycling"]:

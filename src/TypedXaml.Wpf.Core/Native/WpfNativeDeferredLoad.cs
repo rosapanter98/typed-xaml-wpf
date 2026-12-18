@@ -38,7 +38,7 @@ internal sealed class WpfNativeDeferredLoad
             if (flow is not null && element.Annotation<WpfNativeControlFlow.Conditional>() is { } conditional)
             {
                 pending.Add((conditional.Line, conditional.Column), new Load(conditional.Guard,
-                    element.Element(Wpf + "ContentControl.Template")!));
+                    element.Element(Wpf + "ContentControl.Template")!, conditional.ElseContainer));
                 continue;
             }
             if (IsDeclaration(element.Name.NamespaceName, element.Name.LocalName))
@@ -146,13 +146,28 @@ internal sealed class WpfNativeDeferredLoad
             var binding = new XAttribute("Binding", load.Directive.Value);
             NativeXamlSourceMap.CopyOrigin(load.Directive, binding);
             var templateSetter = new XElement(Wpf + "Setter", new XAttribute("Property", "Template"));
-            var trigger = new XElement(Wpf + "DataTrigger", binding, new XAttribute("Value", "True"),
-                VisibilitySetter("Visible"), templateSetter);
-            var style = new XElement(Wpf + "Style", new XAttribute("TargetType", hostType),
-                new XElement(Wpf + "Setter", new XAttribute("Property", "Template"),
-                    new XElement(Wpf + "Setter.Value", new XElement(Xaml + "Null"))),
-                VisibilitySetter("Collapsed"),
-                new XElement(Wpf + "Style.Triggers", trigger));
+            var trigger = new XElement(Wpf + "DataTrigger", binding, new XAttribute("Value", "True"));
+            if (load.ElseContainer is null)
+                trigger.Add(VisibilitySetter("Visible"));
+            trigger.Add(templateSetter);
+
+            var baseTemplateSetter = new XElement(Wpf + "Setter", new XAttribute("Property", "Template"));
+            if (load.ElseContainer is not null)
+            {
+                var elseTemplate = load.ElseContainer.Elements().Single();
+                elseTemplate.Remove();
+                load.ElseContainer.Remove();
+                baseTemplateSetter.Add(new XElement(Wpf + "Setter.Value", elseTemplate));
+            }
+            else
+            {
+                baseTemplateSetter.Add(new XElement(Wpf + "Setter.Value", new XElement(Xaml + "Null")));
+            }
+
+            var style = new XElement(Wpf + "Style", new XAttribute("TargetType", hostType), baseTemplateSetter);
+            if (load.ElseContainer is null)
+                style.Add(VisibilitySetter("Collapsed"));
+            style.Add(new XElement(Wpf + "Style.Triggers", trigger));
 
             // Detach the original element before adding it to the setter. This
             // keeps its XML namespace declarations and authored line information.
@@ -202,5 +217,5 @@ internal sealed class WpfNativeDeferredLoad
         return info.HasLineInfo() ? (info.LineNumber, info.LinePosition) : (1, 1);
     }
 
-    private sealed record Load(XAttribute Directive, XElement Template);
+    private sealed record Load(XAttribute Directive, XElement Template, XElement? ElseContainer = null);
 }

@@ -162,6 +162,15 @@ internal static class GallerySnippets
             """),
         new("Rating", """
             <ui:Rating Value="{Bind Stars}" Maximum="5" />
+            """),
+        new("FileDropZone", """
+            <ui:FileDropZone Title="Drop attachments here"
+                             Subtitle="PNG, JPG, or PDF"
+                             Accept=".png,.jpg,.pdf"
+                             FilesDroppedCommand="{Call ImportFiles}" />
+            """),
+        new("HotkeyBox", """
+            <ui:HotkeyBox Gesture="{Bind SaveShortcut}" Placeholder="Press shortcut..." />
             """)
     ];
 

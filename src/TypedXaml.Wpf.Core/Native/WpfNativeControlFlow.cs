@@ -19,10 +19,10 @@ internal sealed class WpfNativeControlFlow
     private static readonly XNamespace Tx = WpfXmlNamespaces.TypedXaml;
     private static readonly XNamespace Wpf = WpfXmlNamespaces.Presentation;
     private readonly List<XAttribute> collections = new();
-    private readonly List<(XElement Host, XElement Template)> conditionals = new();
+    private readonly List<(XElement Host, XElement Template, XElement? ElseTemplate)> conditionals = new();
     private readonly HashSet<(int, int)> inheritedTemplates = new();
 
-    internal sealed record Conditional(XAttribute Guard, int Line, int Column);
+    internal sealed record Conditional(XAttribute Guard, int Line, int Column, XElement? ElseContainer = null);
 
     internal bool InheritsSource(XamlObjectNode node) => inheritedTemplates.Contains((node.Line, node.Column));
 
@@ -71,8 +71,30 @@ internal sealed class WpfNativeControlFlow
             if (element.Attribute(directive) is not { } source || !source.Value.StartsWith("{", StringComparison.Ordinal) ||
                 source.Value.StartsWith("{}", StringComparison.Ordinal))
                 return Fail("Supply a binding for " + directive.LocalName + ".");
-            if (!wrap && (node.ChildObjects.Length != 1 || !node.PropertyElements.IsEmpty ||
-                element.Elements().Count() != 1 || element.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value))))
+            XElement? elseElement = null;
+            XamlObjectNode? elseNode = null;
+            if (!wrap && !repeat)
+            {
+                var elseElements = element.Elements(Tx + "Else").ToArray();
+                if (elseElements.Length > 1)
+                    return Fail("Specify at most one tx:Else branch.");
+                if (elseElements.Length == 1)
+                {
+                    elseElement = elseElements[0];
+                    if (elseElement.Attributes().Any(a => !a.IsNamespaceDeclaration) ||
+                        elseElement.Elements().Count() != 1 ||
+                        elseElement.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)))
+                        return Fail("tx:Else requires exactly one visual child and no attributes.");
+                    var elsePos = WpfBindingMigrationEdits.Position(elseElement);
+                    elseNode = node.ChildObjects.FirstOrDefault(c => (c.Line, c.Column) == elsePos);
+                    if (elseNode is null || elseNode.ChildObjects.Length != 1 || !elseNode.PropertyElements.IsEmpty)
+                        return Fail("tx:Else requires exactly one visual child.");
+                }
+            }
+
+            var expectedChildren = elseElement is null ? 1 : 2;
+            if (!wrap && (node.ChildObjects.Length != expectedChildren || !node.PropertyElements.IsEmpty ||
+                element.Elements().Count() != expectedChildren || element.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value))))
                 return Fail("Supply exactly one visual child. Wrap multiple children in a panel.");
             if (!wrap && element.Attributes().Any(a => !a.IsNamespaceDeclaration && a != source &&
                 (WpfNativeDeferredLoad.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
@@ -85,10 +107,18 @@ internal sealed class WpfNativeControlFlow
             var hostName = repeat ? "ItemsControl" : "ContentControl";
             var templateName = repeat ? "DataTemplate" : "ControlTemplate";
             var property = hostName + (repeat ? ".ItemTemplate" : ".Template");
-            var body = wrap ? node : node.ChildObjects[0];
-            var visual = wrap ? element : element.Elements().Single();
+            var body = wrap ? node : node.ChildObjects.First(c => !ReferenceEquals(c, elseNode));
+            var visual = wrap ? element : element.Elements().First(e => e != elseElement);
             var host = element;
             var hostNode = node;
+            XElement? elseTemplate = null;
+            if (elseElement is not null)
+            {
+                var elseVisual = elseElement.Elements().Single();
+                elseVisual.Remove();
+                elseTemplate = new XElement(Wpf + templateName, elseVisual);
+                elseElement.Add(elseTemplate);
+            }
             if (wrap)
             {
                 host = new XElement(Wpf + hostName);
@@ -137,15 +167,18 @@ internal sealed class WpfNativeControlFlow
             else
             {
                 inheritedTemplates.Add((line, column));
-                host.AddAnnotation(new Conditional(source, hostNode.Line, hostNode.Column));
-                conditionals.Add((host, template));
+                host.AddAnnotation(new Conditional(source, hostNode.Line, hostNode.Column, elseElement));
+                conditionals.Add((host, template, elseTemplate));
             }
             host.Add(new XElement(Wpf + property, template));
             var model = Synthetic(templateName) with { ChildObjects = ImmutableArray.Create(body) };
+            var templates = elseNode is not null
+                ? ImmutableArray.Create(model, Synthetic(templateName) with { ChildObjects = ImmutableArray.Create(elseNode.ChildObjects[0]) })
+                : ImmutableArray.Create(model);
             return hostNode with
             {
                 PropertyElements = ImmutableArray.Create(new XamlPropertyElement(property, WpfXmlNamespaces.Presentation,
-                    ImmutableArray.Create(model), line, column))
+                    templates, line, column))
             };
 
             bool IsPlacement(XName name)
@@ -178,10 +211,12 @@ internal sealed class WpfNativeControlFlow
     {
         // Synthetic attributes have no authored line number. Add them only after
         // source mapping and diagnostics have consumed the original locations.
-        foreach (var (host, template) in conditionals)
+        foreach (var (host, template, elseTemplate) in conditionals)
         {
             var prefix = host.GetPrefixOfNamespace(Wpf);
-            template.SetAttributeValue("TargetType", string.IsNullOrEmpty(prefix) ? "ContentControl" : prefix + ":ContentControl");
+            var targetType = string.IsNullOrEmpty(prefix) ? "ContentControl" : prefix + ":ContentControl";
+            template.SetAttributeValue("TargetType", targetType);
+            elseTemplate?.SetAttributeValue("TargetType", targetType);
             if (host.Attribute("Focusable") is null) host.SetAttributeValue("Focusable", "False");
         }
         // Preserve the original Each attribute coordinates until its binding is emitted.

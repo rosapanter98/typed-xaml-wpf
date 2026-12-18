@@ -1,6 +1,6 @@
 # Conditional and repeated content
 
-These experimental 2.0 forms require a class-backed WPF view. Use the
+These control-flow forms require a class-backed WPF view. Use the
 `urn:typed-xaml` namespace for `tx`. The examples keep explicit prefixes so
 they also work when compact syntax is off.
 
@@ -11,8 +11,15 @@ they also work when compact syntax is off.
     <Border Padding="8">
         <TextBlock Text="{tx:Bind Name}" />
     </Border>
+    <tx:Else>
+        <TextBlock Text="Select an item to inspect." Opacity="0.6" />
+    </tx:Else>
 </tx:If>
 ```
+
+`<tx:Else>` is optional. When omitted, the host collapses and destroys its
+template while the condition is false. When `<tx:Else>` is present, the host
+stays visible and swaps cleanly between the two typed `ControlTemplate`s.
 
 Use one public Boolean property on a notifying model. The condition stays
 live even if the view defaults to one-time bindings. The child inherits

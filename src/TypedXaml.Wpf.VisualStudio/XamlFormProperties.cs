@@ -105,7 +105,12 @@ internal static class XamlFormProperties
         if (equals == text.Length || text[equals] != '=') return null;
         var name = text.Substring(start, end - start);
         var colon = name.IndexOf(':');
-        var canonical = colon < 0 ? WpfImplicitPropertyAliases.GetCanonicalName(name) : name.Substring(colon + 1);
+        var local = colon < 0 ? name : name.Substring(colon + 1);
+        if (WpfNativeInlineStateSetters.TryParseStateAttribute(
+                colon < 0 ? string.Empty : WpfXmlNamespaces.TypedXaml, local, implicitProperties: true,
+                out _, out _, out _, out _))
+            return TextSpan.FromBounds(start, end);
+        var canonical = colon < 0 ? WpfImplicitPropertyAliases.GetCanonicalName(name) : local;
         return name is "Spacing" or "EmptyText" || IsColumnOption(name) || WpfImplicitPropertyAliases.OptionalNames.Contains(name) || Description(canonical) is not null ? TextSpan.FromBounds(start, end) : null;
     }
 
@@ -120,6 +125,16 @@ internal static class XamlFormProperties
             WpfBindingMigrationEdits.Position(a) == (point.Line + 1, point.Character + 1));
         if (attribute?.Parent is not { } element) return null;
         var name = attribute.Name;
+        if (WpfNativeInlineStateSetters.TryParseStateAttribute(name.NamespaceName, name.LocalName,
+                XamlBindingQuickFixProvider.UsesImplicitProperties(project),
+                out var stateName, out var triggerProp, out var triggerVal, out var targetProp))
+        {
+            var header = WpfXmlNamespaces.IsTypedXaml(name.NamespaceName)
+                ? "tx:" + stateName + "." + targetProp
+                : stateName + "." + targetProp;
+            return (span, header + Environment.NewLine +
+                $"Inline {stateName} state setter. Sets {targetProp} while {triggerProp} is {triggerVal} (expands to Style.Triggers).");
+        }
         var optionalNamespace = name.NamespaceName == WpfNativeImplicitProperties.ControlsNamespace;
         var qualified = name.NamespaceName == WpfXmlNamespaces.TypedXaml || optionalNamespace;
         var columnOption = name.Namespace == XNamespace.None && IsColumnOption(name.LocalName) && element.Name.LocalName == "Column";

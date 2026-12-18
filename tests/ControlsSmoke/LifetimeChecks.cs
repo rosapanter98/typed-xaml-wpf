@@ -52,6 +52,8 @@ internal static class LifetimeChecks
         panel.Children.Add(new Skeleton { Width = 120, Height = 16, IsAnimating = true });
         panel.Children.Add(new ProgressRing { Width = 24, Height = 24, IsActive = true });
         panel.Children.Add(new CopyButton { Value = "sample" });
+        panel.Children.Add(new FileDropZone { Accept = ".png" });
+        panel.Children.Add(new HotkeyBox());
         var window = new Window { Content = panel, Width = 300, Height = 200, ShowInTaskbar = false };
         window.Resources.MergedDictionaries.Add(new Theme());
         new WindowInteropHelper(window).EnsureHandle();

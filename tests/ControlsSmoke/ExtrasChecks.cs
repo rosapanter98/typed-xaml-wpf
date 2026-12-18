@@ -139,6 +139,26 @@ internal static class ExtrasChecks
                 highlighted.Inlines.OfType<System.Windows.Documents.Run>().ElementAt(1).FontWeight == FontWeights.SemiBold,
             "TextHighlight splits matching substring into bold highlighted Run");
 
+        var dropZone = new FileDropZone { Accept = ".png, .jpg", AllowMultiple = true };
+        IReadOnlyList<string>? droppedEvent = null;
+        dropZone.FilesDropped += (_, files) => droppedEvent = files;
+        dropZone.AcceptFiles(["a.png", "b.txt", "c.JPG"]);
+        Require(dropZone.SelectedFiles is { Count: 2 } && droppedEvent is { Count: 2 } &&
+                dropZone.SelectedFiles[0] == "a.png" && dropZone.SelectedFiles[1] == "c.JPG",
+            "FileDropZone filters accepted extensions case-insensitively and raises FilesDropped");
+        dropZone.AllowMultiple = false;
+        dropZone.AcceptFiles(["first.png", "second.png"]);
+        Require(dropZone.SelectedFiles is { Count: 1 } && dropZone.SelectedFiles[0] == "first.png",
+            "FileDropZone enforces AllowMultiple=false");
+
+        var hotkey = new HotkeyBox();
+        hotkey.Gesture = new System.Windows.Input.KeyGesture(
+            System.Windows.Input.Key.K,
+            System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift);
+        Require(hotkey.DisplayText == "Ctrl + Shift + K", "HotkeyBox formats KeyGesture into DisplayText");
+        hotkey.Gesture = null;
+        Require(hotkey.DisplayText == "", "HotkeyBox clears DisplayText when Gesture is null");
+
         window.Close();
     }
 

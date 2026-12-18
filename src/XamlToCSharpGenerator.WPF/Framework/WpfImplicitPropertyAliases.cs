@@ -108,6 +108,7 @@ internal static class WpfImplicitPropertyAliases
         {
             "EmptyText" when element == "ContentControl" => "ContentControl.EmptyText",
             "Spacing" when element == "Grid" => "Grid.Spacing",
+            "Spacing" when element == "WrapPanel" => "WrapPanel.Spacing",
             "LiveEditing" when element is "Window" or "UserControl" => "Scope.LiveEditing",
             "Label" or "ShowValidation" or "Required" when element is "ComboBox" or "DatePicker" => element + "." + name,
             "Shortcut" when element == "MenuItem" => "MenuItem.Shortcut",

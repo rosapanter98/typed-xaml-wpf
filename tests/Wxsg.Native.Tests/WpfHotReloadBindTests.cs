@@ -24,6 +24,21 @@ public sealed class WpfHotReloadBindTests
             .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToArray();
 
     [Fact]
+    public void WrapPanel_spacing_expands_child_margins()
+    {
+        var compiled = NativeTestSchema.Prepare("""
+            <WrapPanel Spacing="8">
+              <Button Content="One" />
+              <Button Content="Two" Margin="2,0,4,0" />
+            </WrapPanel>
+            """, implicitProperties: true);
+        Assert.True(compiled.Result.Success, string.Join(Environment.NewLine, compiled.Result.Diagnostics));
+        Assert.Contains("Margin=\"0,0,8,8\"", compiled.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.Contains("Margin=\"2,0,12,8\"", compiled.Result.PreparedXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("Spacing=", compiled.Result.PreparedXaml, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MenuItem_shortcut_emits_gesture_and_detects_duplicates()
     {
         var compiled = NativeTestSchema.Prepare("""

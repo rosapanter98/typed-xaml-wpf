@@ -129,6 +129,14 @@ internal static class ExtrasChecks
         Rating.SelectStarCommand.Execute(5, rating);
         Require(rating.Value == 0, "Rating AllowClear resets Value to 0 when clicking the current star");
 
+        var highlighted = new TextBlock();
+        TextHighlight.SetText(highlighted, "Thermal camera and Laser level");
+        TextHighlight.SetQuery(highlighted, "laser");
+        Require(highlighted.Inlines.Count == 3 &&
+                highlighted.Inlines.OfType<System.Windows.Documents.Run>().ElementAt(1).Text == "Laser" &&
+                highlighted.Inlines.OfType<System.Windows.Documents.Run>().ElementAt(1).FontWeight == FontWeights.SemiBold,
+            "TextHighlight splits matching substring into bold highlighted Run");
+
         window.Close();
     }
 

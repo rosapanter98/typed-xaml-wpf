@@ -65,6 +65,18 @@ public static class DataGridBehaviors
             };
             menu.Items.Add(item);
         }
+
+        if (menu.Items.Count > 0 && visibleCount < grid.Columns.Count)
+        {
+            menu.Items.Add(new Separator());
+            var reset = new MenuItem { Header = "Show all columns" };
+            reset.Click += (_, _) =>
+            {
+                foreach (var column in grid.Columns)
+                    column.Visibility = Visibility.Visible;
+            };
+            menu.Items.Add(reset);
+        }
         return menu;
     }
 

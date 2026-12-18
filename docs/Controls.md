@@ -235,7 +235,8 @@ Call this from a visible owner window with an unparented dialog. Provide a WPF e
 - **`Pagination`**: keyboard-accessible page navigator (`Page`, `TotalPages`, `PageChanged`).
 - **`StepBar`**: horizontal multi-step wizard progress bar (`ItemsSource`, `StepIndex`) tracking `Completed`, `Active`, and `Pending` states.
 - **`Avatar`**: circular user photo or automatic initials (`DisplayName`, `Source`, `Initials`).
-- **`Rating`**: keyboard-accessible star rating (`Value`, `Maximum`, `IsReadOnly`, `ValueChanged`).
+- **`Rating`**: keyboard-accessible star rating (`Value`, `Maximum`, `IsReadOnly`, `AllowClear`, `ValueChanged`).
+- **`TextHighlight`**: attached behavior on stock `TextBlock` (`ui:TextHighlight.Text="{Bind Name}" ui:TextHighlight.Query="{Bind Query}"`) that highlights matching search substrings automatically.
 
 ~~~xml
 <ui:TagInput Tags="{Bind Tags}" Placeholder="Add tag..." MaxTags="8" />

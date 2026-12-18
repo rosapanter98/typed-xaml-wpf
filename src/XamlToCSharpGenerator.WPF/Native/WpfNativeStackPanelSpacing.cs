@@ -25,6 +25,7 @@ internal sealed class WpfNativeStackPanelSpacing
     private readonly BindingContext context;
     private readonly ImmutableHashSet<string> ignoredNamespaces;
     private readonly INamedTypeSymbol? stackPanel;
+    private readonly INamedTypeSymbol? wrapPanel;
     private readonly INamedTypeSymbol? frameworkElement;
     private readonly INamedTypeSymbol? uiElement;
     private readonly IPropertySymbol? children;
@@ -55,6 +56,7 @@ internal sealed class WpfNativeStackPanelSpacing
         if (spacingAttributes.Length == 0) return;
 
         WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "StackPanel", context.Compilation, out stackPanel);
+        WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "WrapPanel", context.Compilation, out wrapPanel);
         WpfKnownTypeResolver.TryResolve("System.Windows", "FrameworkElement", context.Compilation, out frameworkElement);
         WpfKnownTypeResolver.TryResolve("System.Windows", "UIElement", context.Compilation, out uiElement);
         children = TypeMemberFinder.FindProperty(stackPanel, "Children");
@@ -87,9 +89,16 @@ internal sealed class WpfNativeStackPanelSpacing
     private void Queue(XAttribute attribute, CancellationToken cancellationToken)
     {
         var panel = attribute.Parent!;
-        if (stackPanel is null || !SymbolEqualityComparer.Default.Equals(ResolveObjectType(panel), stackPanel))
+        var panelType = ResolveObjectType(panel);
+        var isWrap = wrapPanel is not null && SymbolEqualityComparer.Default.Equals(panelType, wrapPanel) &&
+            attribute.Name.LocalName != "StackPanel.Spacing";
+        var isStack = stackPanel is not null && SymbolEqualityComparer.Default.Equals(panelType, stackPanel) &&
+            attribute.Name.LocalName != "WrapPanel.Spacing";
+        if (!isStack && !isWrap)
         {
-            Report(attribute, "tx:StackPanel.Spacing is supported on the stock WPF StackPanel.");
+            Report(attribute, attribute.Name.LocalName == "WrapPanel.Spacing"
+                ? "tx:WrapPanel.Spacing is supported on the stock WPF WrapPanel."
+                : "tx:StackPanel.Spacing is supported on the stock WPF StackPanel.");
             return;
         }
         if (!WpfLayoutLength.TryParse(attribute.Value, out var spacing) || spacing < 0)
@@ -100,18 +109,22 @@ internal sealed class WpfNativeStackPanelSpacing
         annotations.Add(attribute);
         if (spacing == 0) return;
 
-        var orientations = FindAssignments(panel, stackPanel, orientation).ToArray();
-        var orientationText = orientations.Length == 0 ? "Vertical" : LiteralText(orientations[0]);
-        var horizontal = string.Equals(orientationText, "Horizontal", StringComparison.OrdinalIgnoreCase);
-        if (orientations.Length > 1 || !horizontal &&
-            !string.Equals(orientationText, "Vertical", StringComparison.OrdinalIgnoreCase))
+        var horizontal = false;
+        if (isStack)
         {
-            Report(orientations[0], "tx:StackPanel.Spacing requires a literal Horizontal or Vertical StackPanel Orientation.");
-            return;
+            var orientations = FindAssignments(panel, stackPanel!, orientation).ToArray();
+            var orientationText = orientations.Length == 0 ? "Vertical" : LiteralText(orientations[0]);
+            horizontal = string.Equals(orientationText, "Horizontal", StringComparison.OrdinalIgnoreCase);
+            if (orientations.Length > 1 || !horizontal &&
+                !string.Equals(orientationText, "Vertical", StringComparison.OrdinalIgnoreCase))
+            {
+                Report(orientations[0], "tx:StackPanel.Spacing requires a literal Horizontal or Vertical StackPanel Orientation.");
+                return;
+            }
         }
 
         var hasPreviousChild = false;
-        var panelChildren = LayoutElements(panel).SelectMany(element => IsProperty(element, panel, stackPanel, children)
+        var panelChildren = LayoutElements(panel).SelectMany(element => IsProperty(element, panel, panelType!, children)
             ? LayoutElements(element)
             : element.Name.LocalName.Contains(".") ? Enumerable.Empty<XElement>() : new[] { element });
         foreach (var child in panelChildren)
@@ -128,7 +141,7 @@ internal sealed class WpfNativeStackPanelSpacing
             if (visibilities.Length == 1 &&
                 string.Equals(LiteralText(visibilities[0]), "Collapsed", StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (!hasPreviousChild)
+            if (isStack && !hasPreviousChild)
             {
                 hasPreviousChild = true;
                 continue;
@@ -150,12 +163,25 @@ internal sealed class WpfNativeStackPanelSpacing
                 continue;
             }
 
-            var leadingEdge = horizontal ? 0 : 1;
-            lengths[leadingEdge] += spacing;
-            if (double.IsInfinity(lengths[leadingEdge]))
+            if (isWrap)
             {
-                Report(authoredMargin ?? attribute, "tx:StackPanel.Spacing and Margin together must produce a finite length.");
-                continue;
+                lengths[2] += spacing;
+                lengths[3] += spacing;
+                if (double.IsInfinity(lengths[2]) || double.IsInfinity(lengths[3]))
+                {
+                    Report(authoredMargin ?? attribute, "tx:WrapPanel.Spacing and Margin together must produce a finite length.");
+                    continue;
+                }
+            }
+            else
+            {
+                var leadingEdge = horizontal ? 0 : 1;
+                lengths[leadingEdge] += spacing;
+                if (double.IsInfinity(lengths[leadingEdge]))
+                {
+                    Report(authoredMargin ?? attribute, "tx:StackPanel.Spacing and Margin together must produce a finite length.");
+                    continue;
+                }
             }
             adjustments.Add((child, (XAttribute?)authoredMargin,
                 string.Join(",", lengths.Select(length => length.ToString("R", CultureInfo.InvariantCulture)))));
@@ -257,7 +283,7 @@ internal sealed class WpfNativeStackPanelSpacing
         element.AncestorsAndSelf().Any(node => ignoredNamespaces.Contains(node.Name.NamespaceName));
 
     internal static bool IsDeclaration(string xmlNamespace, string name) =>
-        WpfXmlNamespaces.IsTypedXaml(xmlNamespace) && name is "Spacing" or "StackPanel.Spacing";
+        WpfXmlNamespaces.IsTypedXaml(xmlNamespace) && name is "Spacing" or "StackPanel.Spacing" or "WrapPanel.Spacing";
 
     private static string? LiteralText(XObject assignment) => assignment switch
     {

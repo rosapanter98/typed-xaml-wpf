@@ -129,6 +129,18 @@ internal sealed class WpfNativeDeferredLoad
             var enumMembers = enumType?.TypeKind == TypeKind.Enum
                 ? new HashSet<string>(enumType.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).Select(f => f.Name), StringComparer.Ordinal)
                 : null;
+            if (scope.NativePathQuery is { Members: { } queryMembers, ProbeMember: { } marker } query &&
+                load.SwitchCases.Any(branch => branch.Value == marker))
+            {
+                if (enumMembers is not null)
+                {
+                    var used = new HashSet<string>(load.SwitchCases.Where(b => b.Value != marker).Select(b => b.Value), StringComparer.Ordinal);
+                    foreach (var member in enumMembers)
+                        if (!used.Contains(member) && member.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
+                            queryMembers.Add(member);
+                }
+                return null;
+            }
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var branch in load.SwitchCases)
             {

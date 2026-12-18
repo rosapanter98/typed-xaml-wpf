@@ -169,6 +169,23 @@ internal static class ExtrasChecks
         transition.Content = "Second";
         Require(Equals(transition.Content, "Second"), "TransitionContentControl updates Content cleanly");
 
+        var clipped = new Border { Width = 60, Height = 40 };
+        Clip.SetRadius(clipped, 10);
+        clipped.Measure(new Size(60, 40));
+        clipped.Arrange(new Rect(0, 0, 60, 40));
+        clipped.UpdateLayout();
+        Require(clipped.Clip is System.Windows.Media.RectangleGeometry { RadiusX: 10, RadiusY: 10, IsFrozen: true },
+            "Clip.Radius applies a frozen rounded RectangleGeometry matching element size");
+        Clip.SetRadius(clipped, 0);
+        Require(clipped.Clip is null, "Clip.Radius=0 clears Clip geometry");
+
+        var empty = new EmptyState { Title = "No items", Description = "Try another filter.", ActionText = "Reset" };
+        Require(empty.Title == "No items" && empty.ActionText == "Reset", "EmptyState stores properties");
+
+        var split = new SplitContainer { Orientation = Orientation.Horizontal, Pane1 = "Left", Pane2 = "Right" };
+        split.IsPane1Collapsed = true;
+        Require(split.IsPane1Collapsed, "SplitContainer supports collapsing panes");
+
         window.Close();
     }
 

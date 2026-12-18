@@ -177,6 +177,25 @@ internal static class GallerySnippets
             """),
         new("TransitionContentControl", """
             <ui:TransitionContentControl Content="{Bind ActiveView}" Transition="SlideUp" DurationMilliseconds="180" />
+            """),
+        new("EmptyState", """
+            <ui:EmptyState Title="No matching items"
+                           Description="Try clearing your search filter or adding a new record."
+                           ActionText="Clear filters"
+                           ActionCommand="{Call ClearFilters}" />
+            """),
+        new("SplitContainer", """
+            <ui:SplitContainer Orientation="Horizontal" Pane1Length="260" MinPane1Length="160">
+                <ui:SplitContainer.Pane1>
+                    <ListBox ItemsSource="{Bind Items}" />
+                </ui:SplitContainer.Pane1>
+                <ui:SplitContainer.Pane2>
+                    <TextBlock Text="Detail pane" Margin="12" />
+                </ui:SplitContainer.Pane2>
+            </ui:SplitContainer>
+            """),
+        new("Clip.Radius", """
+            <Image Source="{Bind PhotoUrl}" ui:Clip.Radius="12" Width="120" Height="120" Stretch="UniformToFill" />
             """)
     ];
 

@@ -56,6 +56,11 @@ internal static class LifetimeChecks
         panel.Children.Add(new HotkeyBox());
         panel.Children.Add(new PinCodeBox { Length = 4, Code = "1234" });
         panel.Children.Add(new TransitionContentControl { Transition = ContentTransition.Fade, Content = "Hello" });
+        var clipped = new Border { Width = 40, Height = 40 };
+        Clip.SetRadius(clipped, 8);
+        panel.Children.Add(clipped);
+        panel.Children.Add(new EmptyState { Title = "Empty", Description = "Nothing here" });
+        panel.Children.Add(new SplitContainer { Height = 80, Pane1 = "A", Pane2 = "B" });
         var window = new Window { Content = panel, Width = 300, Height = 200, ShowInTaskbar = false };
         window.Resources.MergedDictionaries.Add(new Theme());
         new WindowInteropHelper(window).EnsureHandle();

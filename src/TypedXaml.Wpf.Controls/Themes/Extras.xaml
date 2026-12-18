@@ -688,4 +688,111 @@
             </Setter.Value>
         </Setter>
     </Style>
+
+    <Style TargetType="{x:Type ui:EmptyState}">
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Padding" Value="24,20" />
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:EmptyState}">
+                    <StackPanel HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Margin="{TemplateBinding Padding}">
+                        <TextBlock x:Name="GlyphText"
+                                   Text="{TemplateBinding Glyph}"
+                                   FontFamily="Segoe MDL2 Assets"
+                                   FontSize="32"
+                                   HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource {ui:ThemeKey Muted}}"
+                                   Margin="0,0,0,10" />
+                        <TextBlock Text="{TemplateBinding Title}"
+                                   FontSize="15"
+                                   FontWeight="SemiBold"
+                                   HorizontalAlignment="Center"
+                                   TextAlignment="Center"
+                                   Foreground="{TemplateBinding Foreground}" />
+                        <TextBlock x:Name="DescriptionText"
+                                   Text="{TemplateBinding Description}"
+                                   Foreground="{DynamicResource {ui:ThemeKey Muted}}"
+                                   FontSize="12.5"
+                                   TextWrapping="Wrap"
+                                   MaxWidth="340"
+                                   HorizontalAlignment="Center"
+                                   TextAlignment="Center"
+                                   Margin="0,6,0,0" />
+                        <Button x:Name="ActionButton"
+                                Content="{TemplateBinding ActionText}"
+                                Command="{TemplateBinding ActionCommand}"
+                                CommandParameter="{TemplateBinding ActionCommandParameter}"
+                                HorizontalAlignment="Center"
+                                Margin="0,14,0,0"
+                                Style="{DynamicResource Tx.Button}" />
+                        <ContentPresenter x:Name="ExtraContent"
+                                          HorizontalAlignment="Center"
+                                          Margin="0,12,0,0" />
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Glyph" Value="{x:Null}">
+                            <Setter TargetName="GlyphText" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="Glyph" Value="">
+                            <Setter TargetName="GlyphText" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="Description" Value="{x:Null}">
+                            <Setter TargetName="DescriptionText" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="Description" Value="">
+                            <Setter TargetName="DescriptionText" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="ActionText" Value="{x:Null}">
+                            <Setter TargetName="ActionButton" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="ActionText" Value="">
+                            <Setter TargetName="ActionButton" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                        <Trigger Property="Content" Value="{x:Null}">
+                            <Setter TargetName="ExtraContent" Property="Visibility" Value="Collapsed" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType="{x:Type ui:SplitContainer}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ui:SplitContainer}">
+                    <Grid x:Name="PART_LayoutGrid">
+                        <ContentPresenter x:Name="PART_Pane1Host" Content="{TemplateBinding Pane1}" />
+                        <GridSplitter x:Name="PART_Splitter"
+                                      Background="Transparent"
+                                      ShowsPreview="False">
+                            <GridSplitter.Template>
+                                <ControlTemplate TargetType="{x:Type GridSplitter}">
+                                    <Border x:Name="Track" Background="Transparent">
+                                        <Border x:Name="Bar"
+                                                Background="{DynamicResource {ui:ThemeKey Border}}"
+                                                Margin="2"
+                                                CornerRadius="1" />
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Bar" Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}" />
+                                        </Trigger>
+                                        <Trigger Property="IsDragging" Value="True">
+                                            <Setter TargetName="Bar" Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </GridSplitter.Template>
+                        </GridSplitter>
+                        <ContentPresenter x:Name="PART_Pane2Host" Content="{TemplateBinding Pane2}" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 </ResourceDictionary>

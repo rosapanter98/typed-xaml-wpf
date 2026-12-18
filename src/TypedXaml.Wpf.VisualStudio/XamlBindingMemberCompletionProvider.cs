@@ -283,6 +283,9 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
             if (name.EndsWith("TargetName", StringComparison.Ordinal) &&
                 name.Length > 10 && char.IsWhiteSpace(name[name.Length - 11]) && TagName(name, 0, name.Length) == "Set")
                 return !typedCharacter || start == tag.Length - 1;
+            if (name.EndsWith("Is", StringComparison.Ordinal) &&
+                name.Length > 2 && char.IsWhiteSpace(name[name.Length - 3]) && TagName(name, 0, name.Length) == "Case")
+                return !typedCharacter || start == tag.Length - 1;
             if (DetailTarget(attribute) || FormTarget(attribute) || name.EndsWith(":Label.For", StringComparison.Ordinal) ||
                 name.EndsWith("For", StringComparison.Ordinal) && name.Length > 3 && char.IsWhiteSpace(name[name.Length - 4]))
                 return !typedCharacter || start == tag.Length - 1;

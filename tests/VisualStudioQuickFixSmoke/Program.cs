@@ -137,8 +137,11 @@ internal static partial class Program
                 public event PropertyChangedEventHandler PropertyChanged;
             }
 
+            public enum RecordStatus { Active, Draft, Retired }
+
             public sealed class ViewModel : INotifyPropertyChanged
             {
+                public RecordStatus Status { get; set; }
         #if ALTERNATE_FRAMEWORK
                 public int Name { get; set; } = 3;
         #else
@@ -707,6 +710,10 @@ internal static partial class Program
         await CheckAttribute(typedContext, """<Button tx:Focus.Border| />""", "BorderBrush", "BorderThickness");
         Require(XamlBindingMemberCompletionProvider.TryGetTrigger("Button Hover.", typedCharacter: true, out var stateAttr) && stateAttr,
             "Typing a dot after an inline state prefix should trigger property completion.");
+        Require(XamlBindingMemberCompletionProvider.InTypedAttribute("tx:Case Is=\"", typedCharacter: true),
+            "Typing the opening quote of tx:Case Is should trigger enum completion.");
+        await CheckAttribute(compact, """<tx:Switch Value="{Bind Status}"><tx:Case Is="Active"><Border/></tx:Case><tx:Case Is="|"><Border/></tx:Case></tx:Switch>""",
+            "Draft", "Retired");
         await CheckAttribute(implicitContext, """<Grid RowSpacing="4" Spa| />""");
         await CheckAttribute(implicitContext, """<Grid Rows="Auto" Stack| />""");
         await CheckAttribute(implicitContext, "<Button Shor| />", "Shortcut");

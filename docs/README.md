@@ -87,7 +87,8 @@ forms below still work.
 | [Declare a Grid](SimpleXaml.md#shorten-grid-layout) | `tx:Grid.Rows="Auto,*" tx:Grid.Columns="Auto,*" tx:Grid.ColumnSpacing="12"` |
 | [Span two columns](SimpleXaml.md#shorten-grid-layout) | `tx:Grid.Cell="1,0,1,2"` on a direct child |
 | [Build a responsive form](SimpleXaml.md#build-a-responsive-form) (2.3) | `MinColumnWidth`, `StackBelow`, `Spacing`, `LabelPosition`, `Required`, `LiveEditing`, `ShowValidation`, `ValidationSummary`, `FocusFirstError` and `Shortcut` |
-| [Space children](SimpleXaml.md#add-spacing-between-stackpanel-children) | `tx:StackPanel.Spacing="8"` |
+| [Add spacing to a WrapPanel](SimpleXaml.md#add-spacing-between-stackpanel-children) | `<WrapPanel Spacing="8">` |
+| Inline state setters (2.10) | `Hover.Background="..."`, `Focus.BorderBrush="..."`, `Pressed.Opacity="..."`, `Disabled.Opacity="..."`, `Checked.*`, `Selected.*` — compiled into native WPF `Style` triggers (moves matching base attributes into base `Setter`s and preserves `Style="..."` via `BasedOn`) |
 | [Show an empty list template](SimpleXaml.md#show-a-placeholder-and-an-empty-list) | `tx:Items.EmptyTemplate="{StaticResource Empty}"` |
 | [Generate read-only columns](SimpleXaml.md#infer-a-row-type-from-itemssource) | `<DataGrid ItemsSource="{tx:Bind Loans}" IsReadOnly="True" tx:DataGrid.Columns="Equipment,Borrower" />` |
 | [Type explicit DataGrid columns](SimpleXaml.md#type-templates-styles-and-grid-columns) | `tx:DataGrid.RowType="vm:Loan"` |

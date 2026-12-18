@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+- **Inline state setters (`TypedXaml.Wpf`):** Added compile-time `Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, and `Selected.*` attributes (zero runtime DLLs). Expands into native WPF `Style` triggers, automatically moves matching local base attributes into base `Setter`s so WPF trigger precedence works, and preserves any existing `Style="..."` via `BasedOn`.
+- **Visual Studio Extension & Publishing:** Added depth-aware nested brace coloring, customizable `Typed XAML binding options` classification (`Debounce`, `Mode`, `When`, etc.), Visual Studio Marketplace showcase graphic, and OIDC Trusted Publishing (`publish-vsix`) in `publish-nuget.yml`.
+- **CI & Docs:** Refreshed the `TypedXaml.Wpf` NuGet README and slimmed `windows-ci.yml` push triggers.
+
 ## [2.9.0]
 
 - **Windows 11 window chrome & stock control theming (`TypedXaml.Wpf.Controls`):** Added opt-in `WindowAppearance.SyncTitleBar` (auto-syncs dark/light DWM title bar with `Theme.EffectiveModeChanged`), `WindowAppearance.Backdrop` (`None | Mica | Acrylic | Tabbed`), `<ui:Theme ApplyToStockControls="True" />`, and keyed styles `Tx.DataGrid`, `Tx.TabControl`, `Tx.TabItem`, `Tx.CheckBox`, `Tx.RadioButton`, `Tx.ScrollBar`, `Tx.H1`, `Tx.H2`, `Tx.MutedText`, and `Tx.Mono`.

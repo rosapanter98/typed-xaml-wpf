@@ -24,6 +24,52 @@ public sealed class WpfHotReloadBindTests
             .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)).ToArray();
 
     [Fact]
+    public void Inline_state_setters_expand_to_wpf_style_triggers_and_work_at_runtime()
+    {
+        var compiled = NativeTestSchema.Prepare("""
+            <Border Background="White" Opacity="1"
+                    Hover.Background="LightBlue"
+                    Hover.BorderBrush="SteelBlue"
+                    Disabled.Opacity="0.4"
+                    Focus.BorderBrush="Navy" />
+            """, implicitProperties: true);
+        Assert.True(compiled.Result.Success, string.Join(Environment.NewLine, compiled.Result.Diagnostics));
+        var xaml = compiled.Result.PreparedXaml;
+        Assert.Contains("<Border.Style>", xaml, StringComparison.Ordinal);
+        Assert.Contains("Property=\"IsMouseOver\" Value=\"True\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("Property=\"IsEnabled\" Value=\"False\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("Property=\"IsKeyboardFocusWithin\" Value=\"True\"", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("Hover.Background", xaml, StringComparison.Ordinal);
+
+        // Verify the expanded Border XAML actually loads in WPF and triggers override base setters!
+        var borderMarkup = System.Xml.Linq.XDocument.Parse(xaml).Descendants()
+            .First(e => e.Name.LocalName == "Border").ToString();
+        RunSta(() =>
+        {
+            var border = (Border)XamlReader.Parse(borderMarkup);
+            Assert.Equal(1.0, border.Opacity);
+            border.IsEnabled = false;
+            Assert.Equal(0.4, border.Opacity);
+        });
+
+        // Explicit Style attribute is preserved via BasedOn.
+        var withStyle = NativeTestSchema.Prepare("""
+            <Button Style="{StaticResource MyButton}" Content="Go" Pressed.Opacity="0.8" />
+            """, implicitProperties: true);
+        Assert.True(withStyle.Result.Success, string.Join(Environment.NewLine, withStyle.Result.Diagnostics));
+        Assert.Contains("BasedOn=\"{StaticResource MyButton}\"", withStyle.Result.PreparedXaml, StringComparison.Ordinal);
+
+        // Explicit Style property element reports TX0226 conflict.
+        NativeTestSchema.Prepare("""
+            <Border Hover.Background="Red">
+              <Border.Style>
+                <Style TargetType="Border" />
+              </Border.Style>
+            </Border>
+            """, implicitProperties: true).AssertFailure("TX0226");
+    }
+
+    [Fact]
     public void WrapPanel_spacing_expands_child_margins()
     {
         var compiled = NativeTestSchema.Prepare("""

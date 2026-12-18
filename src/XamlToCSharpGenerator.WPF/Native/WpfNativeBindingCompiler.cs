@@ -353,6 +353,7 @@ public sealed class WpfNativeBindingCompiler
         var previewNeedsColumns = CompactPreviewLine is { } line && !compactStyles.HasDeclarationAt(line) && details?.HasDeclarationAt(line) != true &&
             (namespaceOnly || !gridShorthand.HasDeclarationAt(line));
         var spacing = new WpfNativeStackPanelSpacing(capture.Document.Root, capture.IgnoredNamespaces, context, cancellationToken, aliases);
+        var inlineStates = new WpfNativeInlineStateSetters(capture.Document.Root, capture.IgnoredNamespaces, context, implicitProperties, cancellationToken);
         // Every authored form contains the case-sensitive XML name Load, including
         // invalid property elements. tx:If can synthesize a host without that token.
         var deferredLoad = flow is not null || input.Text.IndexOf("Load", StringComparison.Ordinal) >= 0
@@ -628,6 +629,7 @@ public sealed class WpfNativeBindingCompiler
         }
 
         spacing.Apply();
+        inlineStates.Apply();
         nativeMarkup.ApplyPropertyAttributeNames();
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
 
@@ -1279,6 +1281,7 @@ public sealed class WpfNativeBindingCompiler
                 }
                 if (WpfNativeGridShorthand.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
                     WpfNativeStackPanelSpacing.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
+                    WpfNativeInlineStateSetters.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
                     WpfNativeDeferredLoad.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
                     WpfNativeFocus.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
                     assignment.PropertyName is (WpfNativeTypeScopeEnricher.DefaultBindModeName or WpfNativeTypeScopeEnricher.DefaultUpdateSourceTriggerName or "Scope.LiveEditing" or "Grid.LiveEditing") &&

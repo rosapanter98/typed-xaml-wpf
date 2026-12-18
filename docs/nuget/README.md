@@ -1,14 +1,25 @@
 # Typed XAML for WPF
 
-Add compile-time checked bindings, inline C# expressions, and shorter XAML to
-a WPF app. The Native backend uses WPF to compile and load the views and adds
-no app runtime DLLs.
+**Compile-time checked bindings, inline C# expressions, and cleaner XAML for WPF — with zero runtime DLLs.**
 
-**Upgrading from 1.x?** Version 2.0 enables compact XAML by default.
-Existing `tx:` markup still works. To keep the previous defaults, set
-`<TypedXamlCompact>false</TypedXamlCompact>` in a project property group.
-The [upgrade guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade2.md)
-covers name conflicts and narrower settings.
+Keep your WPF controls, styles, and ordinary `{Binding}` expressions. **TypedXaml.Wpf** compiles typed bindings, inline expressions, and compact layout shorthand straight into native WPF BAML and C# at build time — catching typos as build errors (`TX0215`) instead of silent blank text at runtime.
+
+~~~xml
+<Grid Rows="Auto,*" Columns="*,Auto" RowSpacing="10" ColumnSpacing="8">
+    <TextBox Text="{Bind Query, Debounce=250}" Placeholder="Search..." />
+    <Button Column="1" Content="Clear" Command="{Call Clear(), When='HasFilter'}" Shortcut="Escape" />
+    <TextBlock Row="1" ColumnSpan="2"
+               Text='{= Count > 0 ? $"{Count} active loans" : "No matches"}' />
+</Grid>
+~~~
+
+## Companion Packages & Tooling
+
+| Package / Tool | Purpose |
+| --- | --- |
+| **[TypedXaml.Wpf.Controls](https://www.nuget.org/packages/TypedXaml.Wpf.Controls)** | Optional 35+ modern WPF controls, Light/Dark/High-Contrast themes (`ApplyToStockControls="True"`), and Windows 11 `Mica`/`Acrylic` + dark title bar. |
+| **[TypedXaml.Wpf.Tool](https://www.nuget.org/packages/TypedXaml.Wpf.Tool)** | CLI (`dotnet typed-xaml doctor`, `analyze --broken-only --fail-on-broken`, `migrate`, `fix`, `expand`, `eject`). |
+| **[Visual Studio Extension](https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf)** | Go to Definition, Rename across C# & XAML, member completion, live diagnostics, and Quick Actions for VS 2022 (`17.8+`) & VS 2026. |
 
 ## Start with one typed view
 
@@ -89,12 +100,10 @@ accepts the quoted `tx:Expression` spelling used above.
 - Optional [TypedXaml.Wpf.Controls](https://www.nuget.org/packages/TypedXaml.Wpf.Controls) adds Windows 11 `WindowAppearance` (`SyncTitleBar` + `Mica`/`Acrylic`), `<ui:Theme ApplyToStockControls="True" />` with full Dark Mode stock controls, and 14 new controls (`Skeleton`, `ProgressRing`, `Drawer`, `TagInput`, `FilePathBox`, `CopyButton`, `SegmentedControl`, `Badge`, `Pagination`, `StepBar`, `Avatar`, `Rating`, `TextHighlight`, `DataGridBehaviors.ColumnChooser`).
 - Install the companion [Visual Studio Extension](https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf) for Go to Definition, Rename, completion, and Quick Actions in VS 2022 (`17.8+`) & VS 2026.
 
-## Compatibility
+## Upgrading & Compatibility
 
-This package uses the Native compiler exclusively. If your project requires
-SourceGen, stay on [0.9.0](https://www.nuget.org/packages/TypedXaml.Wpf/0.9.0).
-Visual Basic projects that need Typed XAML should stay on
-[0.7.0](https://www.nuget.org/packages/TypedXaml.Wpf/0.7.0).
+- **Upgrading from 1.x:** Version 2.0 enables compact XAML by default (existing `tx:` markup still works). Set `<TypedXamlCompact>false</TypedXamlCompact>` to keep 1.x defaults, or see the [upgrade guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade2.md).
+- **Native compiler only:** If your project requires SourceGen, stay on [0.9.0](https://www.nuget.org/packages/TypedXaml.Wpf/0.9.0). Visual Basic projects should stay on [0.7.0](https://www.nuget.org/packages/TypedXaml.Wpf/0.7.0).
 
 [Before-and-after gallery](https://rosapanter98.github.io/typed-xaml-wpf/) · [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf) · [XAML syntax guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/SimpleXaml.md) ·
 [Controls library](https://www.nuget.org/packages/TypedXaml.Wpf.Controls) · [CLI tool](https://www.nuget.org/packages/TypedXaml.Wpf.Tool) ·

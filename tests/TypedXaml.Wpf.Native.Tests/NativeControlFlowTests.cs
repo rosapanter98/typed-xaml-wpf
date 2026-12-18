@@ -16,6 +16,7 @@ public sealed class NativeControlFlowTests
         {
             public Line[] Lines { get; } = [];
             public LoadState State { get; set; } = LoadState.Idle;
+            public LoadState? NullableState { get; set; }
             public string EmptyMessage => "Nothing here";
             public System.Threading.Tasks.Task<OrderResult>? LoadOrderTask { get; set; }
         }
@@ -297,5 +298,57 @@ public sealed class NativeControlFlowTests
             </wx:Await>
             """, dataType: "local:ViewModel", extraSource: Model);
         fixture.AssertFailure("TX0218");
+    }
+
+    [Fact]
+    public void Nested_Switch_Await_IfElse_and_Transition_compose_cleanly()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:Switch Value="{Bind NullableState}">
+                <wx:Case Is="Ready">
+                    <wx:Await Task="LoadOrderTask">
+                        <wx:Loading>
+                            <TextBlock Text="{Bind EmptyMessage}" />
+                        </wx:Loading>
+                        <wx:Loaded>
+                            <Border Background="#111111" Hover.Background="#222222" Pressed.Background="#333333" Transition="120ms">
+                                <wx:If When="{Bind Flag}">
+                                    <TextBlock Text="{Bind CustomerName}" />
+                                    <wx:Else>
+                                        <TextBlock Text="Hidden" />
+                                    </wx:Else>
+                                </wx:If>
+                            </Border>
+                        </wx:Loaded>
+                    </wx:Await>
+                </wx:Case>
+            </wx:Switch>
+            """, dataType: "local:ViewModel", extraSource: Model, implicitProperties: true, implicitExtensions: true);
+        fixture.AssertSuccess(6);
+        var xml = XDocument.Parse(fixture.Result.PreparedXaml);
+        Assert.DoesNotContain(xml.Descendants(), e => e.Name.Namespace == Tx);
+        Assert.Contains("ColorAnimation", fixture.Result.PreparedXaml);
+        Assert.Contains("RanToCompletion", fixture.Result.PreparedXaml);
+    }
+
+    [Fact]
+    public void For_with_Empty_and_nested_IfElse_inside_row_preserves_both_scopes()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:For Each="{Bind Lines}">
+                <wx:If When="{Bind Flag}">
+                    <TextBlock Text="{Bind ItemText}" />
+                    <wx:Else>
+                        <TextBlock Text="Inactive" />
+                    </wx:Else>
+                </wx:If>
+                <wx:Empty>
+                    <TextBlock Text="{Bind EmptyMessage}" />
+                </wx:Empty>
+            </wx:For>
+            """, dataType: "local:ViewModel", extraSource: Model, implicitExtensions: true);
+        fixture.AssertSuccess(4);
+        var xml = XDocument.Parse(fixture.Result.PreparedXaml);
+        Assert.DoesNotContain(xml.Descendants(), e => e.Name.Namespace == Tx);
     }
 }

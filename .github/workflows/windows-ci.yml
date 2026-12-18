@@ -2,11 +2,25 @@ name: Windows CI
 
 on:
   pull_request:
+    paths-ignore:
+      - 'docs/site/**'
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'LICENSE'
   push:
     branches:
       - main
+    paths-ignore:
+      - 'docs/site/**'
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'LICENSE'
   workflow_dispatch:
     inputs:
+      full-matrix:
+        description: Run the full multi-SDK, migration tool, VSIX, and ARM64 matrix
+        type: boolean
+        default: true
       live-editor:
         description: Optionally run the live XAML editor and Designer smoke
         type: choice
@@ -15,7 +29,7 @@ on:
 
 concurrency:
   group: windows-ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -307,6 +321,7 @@ jobs:
 
   native-sdk-matrix:
     name: Native consumer SDK ${{ matrix.label }}
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.full-matrix)
     needs: native-package
     runs-on: windows-latest
     strategy:
@@ -372,6 +387,7 @@ jobs:
 
   native-migration-and-vsix:
     name: WPF migration tool and Visual Studio Quick Action
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.full-matrix || inputs.live-editor != 'skip'))
     needs: native-package
     runs-on: windows-latest
     outputs:
@@ -464,6 +480,7 @@ jobs:
       verify-release-actions: ${{ inputs.live-editor == '2026' }}
 
   native-package-arm64:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.full-matrix)
     needs: native-package
     uses: ./.github/workflows/verify-native-arm64.yml
     with:

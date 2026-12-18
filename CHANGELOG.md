@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.10.0]
 
 - **Inline state setters & CSS-style `Transition` (`TypedXaml.Wpf`):** Added compile-time `Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, and `Selected.*` attributes (zero runtime DLLs) plus optional `Transition="150ms"` (`0.2s`, `0:0:0.15`) smooth easing animations (`ColorAnimation` + `DoubleAnimation` with `CubicEase`, automatically emitting mutable `SolidColorBrush` base setters). Expands into native WPF `Style` triggers, promotes matching local base attributes into base `Setter`s, preserves existing `Style="..."` via `BasedOn`, and reports `TX0226` with attribute spans on conflicts or invalid durations.
 - **Control flow, `<tx:Await>` & graduation (`TypedXaml.Wpf`):** Added `<tx:Else>` inside `<tx:If>`, `<tx:Switch Value="...">` / `<tx:Case Is="...">` / `<tx:Default>` with compile-time enum member and duplicate-case validation (`TX0218`), `<tx:Empty>` inside `<tx:For>`, and `<tx:Await Task="...">` with `<tx:Loading>`, `<tx:Error>`, and `<tx:Loaded>` (automatically inferring `T` from `Task<T>` as the `DataContext` of `<tx:Loaded>`). Graduated control flow out of experimental with real WPF runtime & GC lifetime verification.

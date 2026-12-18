@@ -2,9 +2,11 @@
 
 ## [Unreleased]
 
-- **Inline state setters (`TypedXaml.Wpf`):** Added compile-time `Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, and `Selected.*` attributes (zero runtime DLLs). Expands into native WPF `Style` triggers, automatically moves matching local base attributes into base `Setter`s so WPF trigger precedence works, and preserves any existing `Style="..."` via `BasedOn`.
-- **Visual Studio Extension & Publishing:** Added depth-aware nested brace coloring, customizable `Typed XAML binding options` classification (`Debounce`, `Mode`, `When`, etc.), Visual Studio Marketplace showcase graphic, and OIDC Trusted Publishing (`publish-vsix`) in `publish-nuget.yml`.
-- **CI & Docs:** Refreshed the `TypedXaml.Wpf` NuGet README and slimmed `windows-ci.yml` push triggers.
+- **Inline state setters (`TypedXaml.Wpf`):** Added compile-time `Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, and `Selected.*` attributes (zero runtime DLLs). Expands into native WPF `Style` triggers, automatically promotes matching local base attributes into base `Setter`s for WPF trigger precedence, preserves existing `Style="..."` via `BasedOn`, and reports `TX0226` with attribute spans on conflicts or unsupported typed bindings.
+- **Control flow & graduation (`TypedXaml.Wpf`):** Added `<tx:Else>` inside `<tx:If>`, `<tx:Switch Value="...">` / `<tx:Case Is="...">` / `<tx:Default>` with compile-time enum member and duplicate-case validation (`TX0218`), and `<tx:Empty>` inside `<tx:For>`. Graduated `tx:If`, `tx:Else`, `tx:For`, `tx:Switch`, and `tx:Load` out of experimental with real WPF runtime & GC lifetime verification.
+- **New controls & behaviors (`TypedXaml.Wpf.Controls`):** Added `FileDropZone`, `HotkeyBox`, `TransitionContentControl` (`Fade`, `SlideUp`, `SlideLeft`, `Scale`), `PinCodeBox`, `EmptyState`, `SplitContainer`, and `Clip.Radius` (frozen resize-tracking rounded clipping for any `FrameworkElement`), all with Light/Dark theme support, Controls Gallery integration, and GC lifetime verification.
+- **Visual Studio Extension & Publishing (`TypedXaml.Wpf.VisualStudio`):** Added depth-aware nested brace coloring, customizable `Typed XAML binding options` classification (`Debounce`, `Mode`, `When`, etc.), IntelliSense & QuickInfo for inline state setters (`Hover.*`, `Focus.*`, etc.), enum member completion for `<tx:Case Is="...">`, Marketplace showcase graphic, and automated OIDC Trusted Publishing (`publish-vsix`) in `publish-nuget.yml`.
+- **Architecture, Performance & CI:** Mechanically renamed internal solution, compiler/build/test projects, and namespaces to `TypedXaml.Wpf.*` (`src/TypedXaml.Wpf.slnx`); added O(n) compiler fast-path guards for `WpfNativeInlineStateSetters`, `WpfNativeStackPanelSpacing`, and `WpfNativeFocus`; refreshed the `TypedXaml.Wpf` NuGet README; and slimmed `windows-ci.yml` push triggers.
 
 ## [2.9.0]
 

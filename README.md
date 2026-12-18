@@ -69,14 +69,36 @@ Add `DataType="local:MyViewModel"` on a `Window` or `UserControl` — no extra `
 
 | Package / Tool | Install | What it adds |
 | --- | --- | --- |
-| **TypedXaml.Wpf** | `dotnet add package TypedXaml.Wpf` | Compile-time bindings, `{= ...}` expressions, `{Call ...}`, compact Grid/StackPanel/DataGrid, `[DependencyProperty]` / `[TemplatedControl]` generators. **Zero runtime DLLs.** |
-| **TypedXaml.Wpf.Controls** | `dotnet add package TypedXaml.Wpf.Controls` | Optional library of 35+ themed WPF controls (editors, forms, dialogs, navigation, `ProgressRing`, `Skeleton`, `Drawer`, `TagInput`, `FilePathBox`, `WindowAppearance` Mica/Acrylic + dark title bar). Adds 1 assembly. |
+| **TypedXaml.Wpf** | `dotnet add package TypedXaml.Wpf` | Compile-time bindings, `{= ...}` expressions, `{Call ...}`, inline state setters (`Hover.*`/`Focus.*`), `<tx:If>`/`<tx:Else>`, `<tx:Switch>`, `<tx:For>`/`<tx:Empty>`, compact Grid/StackPanel/DataGrid, `[DependencyProperty]` / `[TemplatedControl]` generators. **Zero runtime DLLs.** |
+| **TypedXaml.Wpf.Controls** | `dotnet add package TypedXaml.Wpf.Controls` | Optional library of 40+ themed WPF controls (editors, forms, dialogs, navigation, `FileDropZone`, `HotkeyBox`, `PinCodeBox`, `TransitionContentControl`, `EmptyState`, `SplitContainer`, `Clip.Radius`, `ProgressRing`, `Skeleton`, `Drawer`, `TagInput`, `WindowAppearance` Mica/Acrylic + dark title bar). Adds 1 assembly. |
 | **TypedXaml.Wpf.Tool** | `dotnet tool install -g TypedXaml.Wpf.Tool` | Audit existing WPF apps (`dotnet typed-xaml analyze --broken-only --fail-on-broken`), preview migrations, inspect expanded XAML/C#, or eject cleanly. |
 | **Visual Studio Extension** | [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf) | Go to Definition, Rename across C# & XAML, member completion, live diagnostics, and Quick Actions for VS 2022 (`17.8+`) & VS 2026. |
 
 ---
 
 ## Highlights
+
+### Inline State Setters & Typed Control Flow
+Style interactive states without 20-line `Style.Triggers` blocks, and switch or repeat views with compile-time checked branches:
+
+```xml
+<Button Content="Save"
+        Background="#2563EB"
+        Hover.Background="#1D4ED8"
+        Pressed.Opacity="0.9"
+        Command="{Call SaveAsync()}" />
+
+<tx:Switch Value="{Bind Status}">
+    <tx:Case Is="Loading"><ui:ProgressRing IsActive="True" /></tx:Case>
+    <tx:Case Is="Error"><ui:EmptyState Title="Load failed" ActionText="Retry" ActionCommand="{Call Reload()}" /></tx:Case>
+    <tx:Default>
+        <tx:For Each="{Bind Loans}">
+            <TextBlock Text="{Bind Borrower}" />
+            <tx:Empty><ui:EmptyState Title="No active loans" /></tx:Empty>
+        </tx:For>
+    </tx:Default>
+</tx:Switch>
+```
 
 ### Checked `DataGrid` Columns & Multi-Selection
 The compiler validates every column path against the row type — no runtime binding errors:

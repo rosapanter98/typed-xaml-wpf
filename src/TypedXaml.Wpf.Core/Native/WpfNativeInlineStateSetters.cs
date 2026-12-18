@@ -46,6 +46,11 @@ internal sealed class WpfNativeInlineStateSetters
                     CollectStateProperties(element, attribute.Name.Namespace, stateName, context, query, members);
                     continue;
                 }
+                if (IsTypedMarkupValue(attribute.Value))
+                {
+                    Report(attribute, "Inline state setter values must be literals or WPF resource references; use <tx:When> for bound state triggers.");
+                    continue;
+                }
                 entries ??= new List<StateEntry>();
                 entries.Add(new StateEntry(attribute, triggerProp, triggerVal, targetProp));
             }
@@ -85,6 +90,21 @@ internal sealed class WpfNativeInlineStateSetters
 
     internal static bool IsStatePrefix(string stateName) =>
         stateName is "Hover" or "Focus" or "Pressed" or "Disabled" or "Checked" or "Selected";
+
+    private static bool IsTypedMarkupValue(string raw)
+    {
+        var trimmed = raw.TrimStart();
+        if (trimmed.Length < 3 || trimmed[0] != '{' || trimmed[1] == '}') return false;
+        var i = 1;
+        while (i < trimmed.Length && char.IsWhiteSpace(trimmed[i])) i++;
+        var start = i;
+        while (i < trimmed.Length && !char.IsWhiteSpace(trimmed[i]) && trimmed[i] != '}') i++;
+        if (i <= start) return false;
+        var head = trimmed.Substring(start, i - start);
+        if (head.StartsWith("tx:", StringComparison.Ordinal) || head.StartsWith("wx:", StringComparison.Ordinal))
+            return true;
+        return head is "=" or "Bind" or "Expression" or "Visible" or "Not" or "Call" or "Format" or "Async" or "Resource" or "TemplateBind" or "Control" or "Error";
+    }
 
     internal static bool TryParseStateAttribute(string xmlNamespace, string localName, bool implicitProperties,
         out string stateName, out string triggerProperty, out string triggerValue, out string targetProperty)

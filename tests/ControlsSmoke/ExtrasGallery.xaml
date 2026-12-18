@@ -106,6 +106,22 @@
                     <ui:HotkeyBox Placeholder="Focus and press a shortcut (e.g. Ctrl+K)..."/>
                     <ui:PinCodeBox Length="6" Margin="0,12,0,0"/>
                 </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="SplitContainer &amp; EmptyState" Style="{StaticResource Caption}"/>
+                    <Border BorderBrush="{DynamicResource {ui:ThemeKey Border}}" BorderThickness="1" CornerRadius="6" Height="130">
+                        <ui:SplitContainer Orientation="Horizontal" Pane1Length="130" MinPane1Length="80" MinPane2Length="100">
+                            <ui:SplitContainer.Pane1>
+                                <Border Background="{DynamicResource {ui:ThemeKey SurfaceAlt}}" Padding="10">
+                                    <TextBlock Text="Drag splitter →" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                               Foreground="{DynamicResource {ui:ThemeKey Muted}}" FontSize="12"/>
+                                </Border>
+                            </ui:SplitContainer.Pane1>
+                            <ui:SplitContainer.Pane2>
+                                <ui:EmptyState Glyph="" Title="No selection" Description="Pick an item to inspect." Padding="10,8"/>
+                            </ui:SplitContainer.Pane2>
+                        </ui:SplitContainer>
+                    </Border>
+                </StackPanel>
             </StackPanel>
         </Grid>
     </DockPanel>

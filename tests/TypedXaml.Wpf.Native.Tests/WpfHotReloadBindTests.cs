@@ -223,6 +223,15 @@ public sealed class WpfHotReloadBindTests
         if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
+    [Fact]
+    public void Inline_state_setter_rejects_typed_binding_value_with_TX0226()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <Button Hover.Background="{tx:Bind Name}" />
+            """, implicitProperties: true);
+        fixture.AssertFailure("TX0226");
+    }
+
     public sealed class HotReloadModel : INotifyPropertyChanged
     {
         private string title = string.Empty;

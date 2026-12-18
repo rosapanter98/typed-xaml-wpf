@@ -544,6 +544,135 @@ public sealed class WpfComponentGeneratorTests
     }
 
     [Fact]
+    public void Reactive_Component_nullable_value_Prop_custom_OnInitialized_and_tab_resync_work_without_leaks()
+    {
+        var (compilation, result) = Compile("""
+            using System;
+            using System.Collections.Generic;
+            using System.Windows.Controls;
+            using TypedXaml.Wpf;
+
+            namespace ReactiveFixture;
+
+            [Component]
+            public partial class CustomInitComponent : UserControl
+            {
+                [Prop] public partial int? MaxCount { get; set; }
+                [Prop] public partial IReadOnlyList<string>? Items { get; set; }
+                public int ItemCount => Items?.Count ?? 0;
+
+                protected override void OnInitialized(EventArgs e)
+                {
+                    base.OnInitialized(e);
+                    if (DataContext is null) DataContext = this;
+                }
+            }
+            """);
+
+        Assert.Empty(result.Diagnostics);
+        using var pe = new MemoryStream();
+        var emit = compilation.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emit.Success, string.Join("\n", emit.Diagnostics));
+        var asm = System.Reflection.Assembly.Load(pe.ToArray());
+
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                var shared = new System.Collections.ObjectModel.ObservableCollection<string>();
+                var weakComp = RunTabAndClose(asm, shared);
+
+                for (var i = 0; i < 6 && weakComp.IsAlive; i++)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    PumpSta(10);
+                }
+
+                Assert.False(weakComp.IsAlive, "[Component] with custom OnInitialized leaked via ObservableCollection [Prop].");
+                GC.KeepAlive(shared);
+            }
+            catch (Exception ex)
+            {
+                failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+            }
+            finally
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                if (!dispatcher.HasShutdownStarted) dispatcher.InvokeShutdown();
+            }
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(20)));
+        failure?.Throw();
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static WeakReference RunTabAndClose(System.Reflection.Assembly assembly, System.Collections.ObjectModel.ObservableCollection<string> shared)
+        {
+            dynamic comp = Activator.CreateInstance(assembly.GetType("ReactiveFixture.CustomInitComponent", throwOnError: true)!)!;
+
+            // 1. Nullable value-type [Prop] int? works with null, 10, null without ArgumentException
+            Assert.Null((int?)comp.MaxCount);
+            comp.MaxCount = 10;
+            Assert.Equal(10, (int?)comp.MaxCount);
+            comp.MaxCount = null;
+            Assert.Null((int?)comp.MaxCount);
+
+            comp.Items = shared;
+            var changed = new System.Collections.Generic.List<string?>();
+            ((System.ComponentModel.INotifyPropertyChanged)comp).PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+            var tabs = new System.Windows.Controls.TabControl();
+            tabs.Items.Add(new System.Windows.Controls.TabItem { Header = "A", Content = (System.Windows.UIElement)comp });
+            tabs.Items.Add(new System.Windows.Controls.TabItem { Header = "B", Content = new System.Windows.Controls.TextBlock { Text = "Other" } });
+
+            var window = new System.Windows.Window
+            {
+                Content = tabs,
+                Width = 120,
+                Height = 120,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = System.Windows.WindowStyle.None,
+                ShowActivated = false
+            };
+            window.Show();
+            PumpSta(20);
+
+            // Switch away -> hidden; add item while detached; switch back -> must re-sync ItemCount!
+            tabs.SelectedIndex = 1;
+            PumpSta(20);
+            changed.Clear();
+            shared.Add("AddedWhileHidden");
+            Assert.DoesNotContain("ItemCount", changed);
+
+            tabs.SelectedIndex = 0;
+            PumpSta(20);
+            Assert.Contains("ItemCount", changed);
+            Assert.Equal(1, (int)comp.ItemCount);
+
+            window.Close();
+            window.Content = null;
+            tabs.Items.Clear();
+            PumpSta(20);
+            return new WeakReference((object)comp);
+        }
+
+        static void PumpSta(int ms)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+            timer.Start();
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+        }
+    }
+
+    [Fact]
     public void Does_not_emit_helpers_for_unrelated_attributes()
     {
         var (_, result) = Compile("""

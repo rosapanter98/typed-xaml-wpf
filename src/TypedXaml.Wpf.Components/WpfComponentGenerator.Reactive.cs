@@ -280,15 +280,15 @@ public sealed partial class WpfComponentGenerator
         }
 
         var isFrameworkElement = Inherits(owner, feSymbol);
-        var trackedCollections = new List<(string MemberName, string HandlerName, bool IsField)>();
+        var trackedCollections = new List<(string MemberName, string PropKey, string HandlerName, bool IsField)>();
         foreach (var (field, propName) in stateFields)
             if (MayNotifyCollection(field.Type) && (dependents[propName].Count > 0 || dependentCommands[propName].Count > 0))
-                trackedCollections.Add((field.Name, "__On" + propName + "CollectionChanged", true));
+                trackedCollections.Add((field.Name, propName, "__On" + propName + "CollectionChanged", true));
         foreach (var (prop, _) in propSymbols)
             if (MayNotifyCollection(prop.Type) && (dependents[prop.Name].Count > 0 || dependentCommands[prop.Name].Count > 0))
-                trackedCollections.Add((prop.Name, "__On" + prop.Name + "CollectionChanged", false));
+                trackedCollections.Add((prop.Name, prop.Name, "__On" + prop.Name + "CollectionChanged", false));
 
-        // Auto-wire DataContext = this and leak-free collection detach on [Component] FrameworkElements
+        // Auto-wire DataContext = this on [Component] FrameworkElements if OnInitialized isn't already overridden
         if (isComponent && isFrameworkElement &&
             !owner.GetMembers("OnInitialized").OfType<IMethodSymbol>().Any(m => !m.IsStatic && m.Parameters.Length == 1))
         {
@@ -297,31 +297,44 @@ public sealed partial class WpfComponentGenerator
             sb.AppendLine("        base.OnInitialized(e);");
             sb.AppendLine("        if (DataContext is null) DataContext = this;");
             if (trackedCollections.Count > 0)
-            {
-                sb.AppendLine("        global::System.Windows.PresentationSource.AddSourceChangedHandler(this, __OnReactiveSourceChanged);");
-            }
+                sb.AppendLine("        __EnsureReactiveSourceHook();");
             sb.AppendLine("    }");
-            if (trackedCollections.Count > 0)
+        }
+        if (isFrameworkElement && trackedCollections.Count > 0)
+        {
+            sb.AppendLine("    private bool __reactiveSourceHooked;");
+            sb.AppendLine("    private void __EnsureReactiveSourceHook()");
+            sb.AppendLine("    {");
+            sb.AppendLine("        if (__reactiveSourceHooked) return;");
+            sb.AppendLine("        __reactiveSourceHooked = true;");
+            sb.AppendLine("        global::System.Windows.PresentationSource.AddSourceChangedHandler(this, __OnReactiveSourceChanged);");
+            sb.AppendLine("    }");
+            sb.AppendLine("    private void __OnReactiveSourceChanged(object? sender, global::System.Windows.SourceChangedEventArgs e)");
+            sb.AppendLine("    {");
+            sb.AppendLine("        if (e.NewSource is null)");
+            sb.AppendLine("        {");
+            foreach (var tc in trackedCollections)
+                sb.Append("            if (this.@").Append(tc.MemberName).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __dc_").Append(tc.MemberName)
+                    .Append(") __dc_").Append(tc.MemberName).Append(".CollectionChanged -= ").Append(tc.HandlerName).AppendLine(";");
+            sb.AppendLine("        }");
+            sb.AppendLine("        else");
+            sb.AppendLine("        {");
+            var reattachNotifiedProps = new HashSet<string>(StringComparer.Ordinal);
+            var reattachNotifiedCmds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var tc in trackedCollections)
             {
-                sb.AppendLine("    private void __OnReactiveSourceChanged(object? sender, global::System.Windows.SourceChangedEventArgs e)");
-                sb.AppendLine("    {");
-                sb.AppendLine("        if (e.NewSource is null)");
-                sb.AppendLine("        {");
-                foreach (var tc in trackedCollections)
-                    sb.Append("            if (this.@").Append(tc.MemberName).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __dc_").Append(tc.MemberName)
-                        .Append(") __dc_").Append(tc.MemberName).Append(".CollectionChanged -= ").Append(tc.HandlerName).AppendLine(";");
-                sb.AppendLine("        }");
-                sb.AppendLine("        else");
-                sb.AppendLine("        {");
-                foreach (var tc in trackedCollections)
-                {
-                    sb.Append("            if (this.@").Append(tc.MemberName).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __rc_").Append(tc.MemberName)
-                        .Append(") { __rc_").Append(tc.MemberName).Append(".CollectionChanged -= ").Append(tc.HandlerName)
-                        .Append("; __rc_").Append(tc.MemberName).Append(".CollectionChanged += ").Append(tc.HandlerName).AppendLine("; }");
-                }
-                sb.AppendLine("        }");
-                sb.AppendLine("    }");
+                sb.Append("            if (this.@").Append(tc.MemberName).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __rc_").Append(tc.MemberName)
+                    .Append(") { __rc_").Append(tc.MemberName).Append(".CollectionChanged -= ").Append(tc.HandlerName)
+                    .Append("; __rc_").Append(tc.MemberName).Append(".CollectionChanged += ").Append(tc.HandlerName).AppendLine("; }");
+                foreach (var dep in dependents[tc.PropKey])
+                    if (reattachNotifiedProps.Add(dep))
+                        sb.Append("            OnPropertyChanged(nameof(@").Append(dep).AppendLine("));");
+                foreach (var cmd in dependentCommands[tc.PropKey])
+                    if (reattachNotifiedCmds.Add(cmd.PropertyName))
+                        sb.Append("            __cmd_").Append(cmd.PropertyName).AppendLine("?.RaiseCanExecuteChanged();");
             }
+            sb.AppendLine("        }");
+            sb.AppendLine("    }");
         }
 
         // Emit [Observable] / [State] properties
@@ -343,6 +356,8 @@ public sealed partial class WpfComponentGenerator
                 sb.AppendLine("            {");
                 sb.Append("                __colInit_").Append(propName).AppendLine(" = true;");
                 sb.Append("                if (this.@").Append(field.Name).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __initCol) __initCol.CollectionChanged += __On").Append(propName).AppendLine("CollectionChanged;");
+                if (isFrameworkElement)
+                    sb.AppendLine("                __EnsureReactiveSourceHook();");
                 sb.AppendLine("            }");
                 sb.Append("            return this.@").Append(field.Name).AppendLine(";");
                 sb.AppendLine("        }");
@@ -363,7 +378,11 @@ public sealed partial class WpfComponentGenerator
             sb.Append("            On").Append(propName).AppendLine("Changing(value);");
             sb.Append("            this.@").Append(field.Name).AppendLine(" = value;");
             if (trackCollection)
+            {
                 sb.Append("            if (value is global::System.Collections.Specialized.INotifyCollectionChanged __newCol) __newCol.CollectionChanged += __On").Append(propName).AppendLine("CollectionChanged;");
+                if (isFrameworkElement)
+                    sb.AppendLine("            __EnsureReactiveSourceHook();");
+            }
             sb.Append("            On").Append(propName).AppendLine("Changed(value);");
             sb.Append("            OnPropertyChanged(nameof(@").Append(propName).AppendLine("));");
             foreach (var dep in deps)
@@ -404,9 +423,10 @@ public sealed partial class WpfComponentGenerator
                 ? $"new global::System.Windows.FrameworkPropertyMetadata({defaultExpr}, global::System.Windows.FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, __On{prop.Name}PropChanged)"
                 : $"new global::System.Windows.PropertyMetadata({defaultExpr}, __On{prop.Name}PropChanged)";
 
+            var dpTypeName = prop.Type.IsValueType ? typeName : typeName.TrimEnd('?');
             sb.Append("    public static readonly global::System.Windows.DependencyProperty @").Append(prop.Name).AppendLine("Property =");
             sb.Append("        global::System.Windows.DependencyProperty.Register(nameof(@").Append(prop.Name).Append("), typeof(")
-                .Append(typeName.TrimEnd('?')).Append("), typeof(@").Append(owner.Name).Append("), ").Append(metadataExpr).AppendLine(");");
+                .Append(dpTypeName).Append("), typeof(@").Append(owner.Name).Append(typeParams).Append("), ").Append(metadataExpr).AppendLine(");");
             sb.Append("    public partial ").Append(typeName).Append(" @").Append(prop.Name).AppendLine();
             sb.AppendLine("    {");
             sb.Append("        get => (").Append(typeName).Append(")GetValue(@").Append(prop.Name).AppendLine("Property);");
@@ -415,11 +435,13 @@ public sealed partial class WpfComponentGenerator
             sb.Append("    private static void __On").Append(prop.Name)
                 .AppendLine("PropChanged(global::System.Windows.DependencyObject d, global::System.Windows.DependencyPropertyChangedEventArgs e)");
             sb.AppendLine("    {");
-            sb.Append("        if (d is not @").Append(owner.Name).AppendLine(" owner) return;");
+            sb.Append("        if (d is not @").Append(owner.Name).Append(typeParams).AppendLine(" owner) return;");
             if (trackCollection)
             {
                 sb.Append("        if (e.OldValue is global::System.Collections.Specialized.INotifyCollectionChanged __oldCol) __oldCol.CollectionChanged -= owner.__On").Append(prop.Name).AppendLine("CollectionChanged;");
                 sb.Append("        if (e.NewValue is global::System.Collections.Specialized.INotifyCollectionChanged __newCol) __newCol.CollectionChanged += owner.__On").Append(prop.Name).AppendLine("CollectionChanged;");
+                if (isFrameworkElement)
+                    sb.AppendLine("        owner.__EnsureReactiveSourceHook();");
             }
             sb.Append("        owner.On").Append(prop.Name).Append("Changed((").Append(typeName).AppendLine(")e.NewValue);");
             sb.Append("        owner.OnPropertyChanged(nameof(@").Append(prop.Name).AppendLine("));");

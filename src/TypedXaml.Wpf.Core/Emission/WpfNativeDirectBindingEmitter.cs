@@ -258,8 +258,13 @@ internal static class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("        private void UpdateAll()");
         sb.Append(indent).AppendLine("        {");
         sb.Append(indent).AppendLine("            if (source is null) return;");
+        // Apply ItemsSource before SelectedItem/SelectedIndex/SelectedValue so Selector selection is never clobbered
         for (var i = 0; i < entries.Count; i++)
-            sb.Append(indent).Append("            Update_").Append(i).AppendLine("();");
+            if (entries[i].TargetPropertyName == "ItemsSource")
+                sb.Append(indent).Append("            Update_").Append(i).AppendLine("();");
+        for (var i = 0; i < entries.Count; i++)
+            if (entries[i].TargetPropertyName != "ItemsSource")
+                sb.Append(indent).Append("            Update_").Append(i).AppendLine("();");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
 
@@ -329,9 +334,11 @@ internal static class WpfNativeDirectBindingEmitter
             sb.Append(indent).Append("            var __target = ").Append(targetField).AppendLine(";");
             sb.Append(indent).AppendLine("            if (__target is null) return;");
 
-            if (entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None)
+            var guardWriting = entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None ||
+                (hasAnyTwoWay && entry.TargetPropertyName == "ItemsSource");
+            if (guardWriting)
             {
-                if (entry.DebounceMilliseconds > 0)
+                if (entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entry.DebounceMilliseconds > 0)
                     sb.Append(indent).Append("            _debounce_").Append(i).AppendLine("?.Stop();");
                 sb.Append(indent).AppendLine("            _writing = true;");
                 sb.Append(indent).AppendLine("            try");

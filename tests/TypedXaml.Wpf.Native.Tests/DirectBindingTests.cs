@@ -948,6 +948,59 @@ public sealed class DirectBindingTests
     }
 
     [Fact]
+    public void Adversarial_ComboBox_SelectedItem_before_ItemsSource_preserves_initial_selection()
+    {
+        var fixture = PrepareDirect("""
+            <ComboBox x:Name="CustomerCombo" SelectedItem="{Bind SelectedCustomer}" ItemsSource="{Bind Customers}" />
+            """);
+
+        fixture.AssertSuccess(2);
+        Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
+            var customerType = asm.GetType("NativePrepareFixture.Customer", throwOnError: true)!;
+            dynamic vm = Activator.CreateInstance(vmType)!;
+            dynamic c1 = Activator.CreateInstance(customerType)!;
+            c1.Name = "Ada";
+            dynamic c2 = Activator.CreateInstance(customerType)!;
+            c2.Name = "Grace";
+            vm.Customers.Add(c1);
+            vm.Customers.Add(c2);
+            vm.SelectedCustomer = c2;
+            view.DataContext = vm;
+
+            var window = new Window
+            {
+                Content = view,
+                Width = 200,
+                Height = 100,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false
+            };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+
+                var combo = (ComboBox)view.FindName("CustomerCombo")!;
+                Assert.Same((object)c2, combo.SelectedItem);
+                Assert.Same((object)c2, (object?)vm.SelectedCustomer);
+            }
+            finally
+            {
+                window.Close();
+                PumpDispatcher(20);
+            }
+        });
+    }
+
+    [Fact]
     public void Live_Wpf_OneWay_MultiHop_TwoWay_Debounce_and_DataTemplate_update_end_to_end()
     {
         var fixture = PrepareDirect("""

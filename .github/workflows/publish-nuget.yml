@@ -11,6 +11,10 @@ on:
         description: Verify the optional controls package and include it when publishing (requires NuGet policy for TypedXaml.Wpf.Controls)
         type: boolean
         default: false
+      publish-vsix:
+        description: Publish the verified Visual Studio extension to Visual Studio Marketplace using Trusted Publishing (OIDC)
+        type: boolean
+        default: false
       retry-tag-commit:
         description: Full tagged commit to rebuild from main after a release harness fix
         type: string
@@ -975,3 +979,42 @@ jobs:
           VSIX_HASH: ${{ needs.verify.outputs.vsix-sha256 }}
         run: |
           & ./eng/Publish-TypedXamlReleaseAssets.ps1 -Version $env:PACKAGE_VERSION -PackageDirectory package -PackageHash $env:PACKAGE_HASH -SymbolsHash $env:SYMBOLS_HASH -ToolingDirectory tooling -VsixHash $env:VSIX_HASH
+
+  publish-vsix:
+    needs: [verify]
+    if: >-
+      !cancelled() &&
+      inputs.publish &&
+      inputs.publish-vsix &&
+      inputs.recover-symbols-run == '' &&
+      needs.verify.result == 'success'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.tooling-artifact-id }}
+          path: tooling
+
+      - name: Publish verified VSIX to Visual Studio Marketplace
+        shell: pwsh
+        env:
+          VSIX_HASH: ${{ needs.verify.outputs.vsix-sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vsix = Join-Path tooling 'TypedXaml.Wpf.VisualStudio.vsix'
+          if (!(Test-Path -LiteralPath $vsix)) { throw "Missing verified VSIX at $vsix." }
+          if ((Get-FileHash -LiteralPath $vsix).Hash -cne $env:VSIX_HASH) {
+              throw 'The downloaded VSIX does not match the verified archive.'
+          }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $publisher = & $vswhere -latest -products '*' -find 'VSSDK\VisualStudioIntegration\Tools\Bin\VsixPublisher.exe' | Select-Object -First 1
+          if (!$publisher) { throw 'VsixPublisher.exe was not found on the Windows runner.' }
+          & $publisher publish -payload $vsix -publishManifest src/TypedXaml.Wpf.VisualStudio/publishManifest.json -oidc
+          exit $LASTEXITCODE

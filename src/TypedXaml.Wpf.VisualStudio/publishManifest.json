@@ -1,0 +1,13 @@
+{
+  "$schema": "http://json.schemastore.org/vsix-publish",
+  "categories": [ "coding" ],
+  "identity": {
+    "internalName": "TypedXamlWpf"
+  },
+  "overview": "../../docs/nuget/VsixOverview.md",
+  "priceCategory": "free",
+  "publisher": "rosapanter98",
+  "private": false,
+  "qna": true,
+  "repo": "https://github.com/rosapanter98/typed-xaml-wpf"
+}

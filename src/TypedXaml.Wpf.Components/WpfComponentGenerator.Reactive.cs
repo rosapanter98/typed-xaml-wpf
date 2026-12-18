@@ -282,8 +282,9 @@ public sealed partial class WpfComponentGenerator
         var isFrameworkElement = Inherits(owner, feSymbol);
         var windowSymbol = compilation.GetTypeByMetadataName("System.Windows.Window");
         var contentControlSymbol = compilation.GetTypeByMetadataName("System.Windows.Controls.ContentControl");
+        var pageSymbol = compilation.GetTypeByMetadataName("System.Windows.Controls.Page");
         var isWindow = Inherits(owner, windowSymbol);
-        var isContentControl = Inherits(owner, contentControlSymbol);
+        var isContentHost = Inherits(owner, contentControlSymbol) || Inherits(owner, pageSymbol);
         var trackedCollections = new List<(string MemberName, string PropKey, string HandlerName, bool IsField)>();
         foreach (var (field, propName) in stateFields)
             if (MayNotifyCollection(field.Type) && (dependents[propName].Count > 0 || dependentCommands[propName].Count > 0))
@@ -306,7 +307,7 @@ public sealed partial class WpfComponentGenerator
             {
                 sb.AppendLine("        if (ReadLocalValue(global::System.Windows.FrameworkElement.DataContextProperty) == global::System.Windows.DependencyProperty.UnsetValue) DataContext = this;");
             }
-            else if (isContentControl)
+            else if (isContentHost)
             {
                 sb.AppendLine("        if (Content is global::System.Windows.FrameworkElement __rc && __rc.ReadLocalValue(global::System.Windows.FrameworkElement.DataContextProperty) == global::System.Windows.DependencyProperty.UnsetValue) __rc.DataContext = this;");
             }
@@ -652,6 +653,13 @@ public sealed partial class WpfComponentGenerator
             : double.IsNegativeInfinity(d) ? "double.NegativeInfinity"
             : d.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "d",
         TypedConstantKind.Primitive when constant.Value is decimal m => m.ToString(System.Globalization.CultureInfo.InvariantCulture) + "m",
+        TypedConstantKind.Primitive when constant.Value is long l => l.ToString(System.Globalization.CultureInfo.InvariantCulture) + "L",
+        TypedConstantKind.Primitive when constant.Value is ulong ul => ul.ToString(System.Globalization.CultureInfo.InvariantCulture) + "UL",
+        TypedConstantKind.Primitive when constant.Value is uint ui => ui.ToString(System.Globalization.CultureInfo.InvariantCulture) + "U",
+        TypedConstantKind.Primitive when constant.Value is byte by => "(byte)" + by.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        TypedConstantKind.Primitive when constant.Value is sbyte sb => "(sbyte)" + sb.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        TypedConstantKind.Primitive when constant.Value is short sh => "(short)" + sh.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        TypedConstantKind.Primitive when constant.Value is ushort ush => "(ushort)" + ush.ToString(System.Globalization.CultureInfo.InvariantCulture),
         TypedConstantKind.Primitive when constant.Value is not null => Convert.ToString(constant.Value, System.Globalization.CultureInfo.InvariantCulture)!,
         TypedConstantKind.Enum when constant.Type is not null => $"({TypeName(constant.Type)}){Convert.ToString(constant.Value, System.Globalization.CultureInfo.InvariantCulture)}",
         _ => "default!"

@@ -378,7 +378,7 @@ internal sealed class WpfNativeDirectBindingPlanner
         var current = element;
         while (current.Parent is { } parent)
         {
-            if (parent.Name == Presentation + "DataTemplate")
+            if (parent.Name == Presentation + "DataTemplate" || parent.Name == Presentation + "HierarchicalDataTemplate")
                 return current;
             if (parent.Name == Presentation + "ControlTemplate" || parent.Name == Presentation + "Style")
                 return null;

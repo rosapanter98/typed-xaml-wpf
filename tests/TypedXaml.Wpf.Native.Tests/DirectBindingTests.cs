@@ -856,6 +856,25 @@ public sealed class DirectBindingTests
     }
 
     [Fact]
+    public void Adversarial_HierarchicalDataTemplate_direct_binder_emits_and_runs_in_TreeView()
+    {
+        var fixture = PrepareDirect("""
+            <TreeView ItemsSource="{Bind Customers}">
+                <TreeView.ItemTemplate>
+                    <HierarchicalDataTemplate DataType="{x:Type local:Customer}">
+                        <TextBlock Text="{Bind Name}" />
+                    </HierarchicalDataTemplate>
+                </TreeView.ItemTemplate>
+            </TreeView>
+            """);
+
+        fixture.AssertSuccess(2);
+        Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
+        Assert.Contains("__TxDirectTemplate_", fixture.Result.PreparedXaml);
+        Assert.Contains("case \"Name\":", fixture.Result.GeneratedSource);
+    }
+
+    [Fact]
     public void Live_Wpf_OneWay_MultiHop_TwoWay_Debounce_and_DataTemplate_update_end_to_end()
     {
         var fixture = PrepareDirect("""

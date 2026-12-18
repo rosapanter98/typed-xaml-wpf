@@ -63,6 +63,7 @@ internal static class WpfNativeDirectBindingEmitter
     {
         var sourceType = entries[0].SourceType;
         var sourceTypeName = sourceType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var isSelfComponent = !isTemplate && sourceType.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.ComponentAttribute");
         var hasAnyOneWay = entries.Any(e => !e.OneTime);
         var hasAnyTwoWay = entries.Any(e => e.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None);
 
@@ -138,7 +139,10 @@ internal static class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("            view.DataContextChanged += OnDataContextChanged;");
         sb.Append(indent).AppendLine("            view.Loaded += OnLoaded;");
         sb.Append(indent).AppendLine("            global::System.Windows.PresentationSource.AddSourceChangedHandler(view, OnSourceChanged);");
-        sb.Append(indent).AppendLine("            BindSource(view.DataContext);");
+        if (isSelfComponent)
+            sb.Append(indent).Append("            BindSource(view is ").Append(sourceTypeName).AppendLine(" ? view : view.DataContext);");
+        else
+            sb.Append(indent).AppendLine("            BindSource(view.DataContext);");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
 
@@ -176,7 +180,10 @@ internal static class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
 
-        sb.Append(indent).AppendLine("        private void OnDataContextChanged(object sender, global::System.Windows.DependencyPropertyChangedEventArgs e) => BindSource(e.NewValue);");
+        if (isSelfComponent)
+            sb.Append(indent).Append("        private void OnDataContextChanged(object sender, global::System.Windows.DependencyPropertyChangedEventArgs e) { if (view is not ").Append(sourceTypeName).AppendLine(") BindSource(e.NewValue); }");
+        else
+            sb.Append(indent).AppendLine("        private void OnDataContextChanged(object sender, global::System.Windows.DependencyPropertyChangedEventArgs e) => BindSource(e.NewValue);");
         sb.AppendLine();
         sb.Append(indent).AppendLine("        private void OnSourceChanged(object? sender, global::System.Windows.SourceChangedEventArgs e)");
         sb.Append(indent).AppendLine("        {");
@@ -188,7 +195,10 @@ internal static class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("            else if (!attached)");
         sb.Append(indent).AppendLine("            {");
         sb.Append(indent).AppendLine("                attached = true;");
-        sb.Append(indent).AppendLine("                BindSource(view.DataContext);");
+        if (isSelfComponent)
+            sb.Append(indent).Append("                BindSource(view is ").Append(sourceTypeName).AppendLine(" ? view : view.DataContext);");
+        else
+            sb.Append(indent).AppendLine("                BindSource(view.DataContext);");
         sb.Append(indent).AppendLine("            }");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();

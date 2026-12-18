@@ -235,6 +235,7 @@ public sealed class DirectBindingTests
         fixture.AssertSuccess(1);
         Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
         Assert.Contains("case \"Heading\":", fixture.Result.GeneratedSource);
+        Assert.Contains("view is global::NativePrepareFixture.View ? view : view.DataContext", fixture.Result.GeneratedSource);
     }
 
     [Fact]

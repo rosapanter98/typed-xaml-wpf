@@ -728,6 +728,118 @@ public sealed class WpfComponentGeneratorTests
     }
 
     [Fact]
+    public void Hosted_Component_UserControl_preserves_parent_DataContext_for_outer_Prop_and_binds_inner_Content_to_self()
+    {
+        var (compilation, result) = Compile("""
+            using System.ComponentModel;
+            using System.Windows.Controls;
+            using System.Windows.Data;
+            using TypedXaml.Wpf;
+
+            namespace ReactiveFixture;
+
+            public sealed class ParentVm : INotifyPropertyChanged
+            {
+                private string parentLabel = "FromParent";
+                public string ParentLabel
+                {
+                    get => parentLabel;
+                    set { parentLabel = value; PropertyChanged?.Invoke(this, new(nameof(ParentLabel))); }
+                }
+                public event PropertyChangedEventHandler? PropertyChanged;
+            }
+
+            [Component]
+            public partial class HostedBadge : UserControl
+            {
+                [Prop] public partial string? Label { get; set; }
+                [Observable] private int clicks;
+                public string Display => $"[{Label}] ({Clicks})";
+
+                public TextBlock InnerText { get; }
+
+                public HostedBadge()
+                {
+                    BeginInit();
+                    InnerText = new TextBlock();
+                    InnerText.SetBinding(TextBlock.TextProperty, new Binding(nameof(Display)));
+                    Content = InnerText;
+                    EndInit();
+                }
+            }
+            """);
+
+        Assert.Empty(result.Diagnostics);
+        using var pe = new MemoryStream();
+        var emit = compilation.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emit.Success, string.Join("\n", emit.Diagnostics));
+        var asm = System.Reflection.Assembly.Load(pe.ToArray());
+
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                dynamic parentVm = Activator.CreateInstance(asm.GetType("ReactiveFixture.ParentVm", throwOnError: true)!)!;
+                var badgeType = asm.GetType("ReactiveFixture.HostedBadge", throwOnError: true)!;
+                dynamic badge = Activator.CreateInstance(badgeType)!;
+                var labelDp = (System.Windows.DependencyProperty)badgeType.GetField("LabelProperty")!.GetValue(null)!;
+                ((System.Windows.FrameworkElement)badge).SetBinding(labelDp, new System.Windows.Data.Binding("ParentLabel"));
+
+                var window = new System.Windows.Window
+                {
+                    DataContext = (object)parentVm,
+                    Content = (System.Windows.UIElement)badge,
+                    Width = 150,
+                    Height = 100,
+                    Left = -10000,
+                    Top = -10000,
+                    ShowInTaskbar = false,
+                    WindowStyle = System.Windows.WindowStyle.None,
+                    ShowActivated = false
+                };
+                try
+                {
+                    window.Show();
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+                    timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+                    timer.Start();
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+
+                    var inner = (System.Windows.Controls.TextBlock)badge.InnerText;
+                    Assert.Equal("FromParent", (string?)badge.Label);
+                    Assert.Equal("[FromParent] (0)", inner.Text);
+
+                    parentVm.ParentLabel = "Updated";
+                    Assert.Equal("Updated", (string?)badge.Label);
+                    Assert.Equal("[Updated] (0)", inner.Text);
+
+                    badge.Clicks = 3;
+                    Assert.Equal("[Updated] (3)", inner.Text);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+            }
+            finally
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                if (!dispatcher.HasShutdownStarted) dispatcher.InvokeShutdown();
+            }
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(20)));
+        failure?.Throw();
+    }
+
+    [Fact]
     public void Does_not_emit_helpers_for_unrelated_attributes()
     {
         var (_, result) = Compile("""

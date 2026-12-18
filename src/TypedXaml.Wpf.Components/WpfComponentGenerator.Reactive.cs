@@ -280,6 +280,10 @@ public sealed partial class WpfComponentGenerator
         }
 
         var isFrameworkElement = Inherits(owner, feSymbol);
+        var windowSymbol = compilation.GetTypeByMetadataName("System.Windows.Window");
+        var contentControlSymbol = compilation.GetTypeByMetadataName("System.Windows.Controls.ContentControl");
+        var isWindow = Inherits(owner, windowSymbol);
+        var isContentControl = Inherits(owner, contentControlSymbol);
         var trackedCollections = new List<(string MemberName, string PropKey, string HandlerName, bool IsField)>();
         foreach (var (field, propName) in stateFields)
             if (MayNotifyCollection(field.Type) && (dependents[propName].Count > 0 || dependentCommands[propName].Count > 0))
@@ -288,14 +292,28 @@ public sealed partial class WpfComponentGenerator
             if (MayNotifyCollection(prop.Type) && (dependents[prop.Name].Count > 0 || dependentCommands[prop.Name].Count > 0))
                 trackedCollections.Add((prop.Name, prop.Name, "__On" + prop.Name + "CollectionChanged", false));
 
-        // Auto-wire DataContext = this on [Component] FrameworkElements if OnInitialized isn't already overridden
+        // Auto-wire DataContext on [Component] FrameworkElements without breaking parent [Prop] bindings:
+        // - Window: set Window.DataContext = this when unset.
+        // - UserControl/ContentControl: set Content.DataContext = this so outer <local:MyControl Prop="{Bind ...}"/>
+        //   still evaluates against the parent's inherited DataContext!
         if (isComponent && isFrameworkElement &&
             !owner.GetMembers("OnInitialized").OfType<IMethodSymbol>().Any(m => !m.IsStatic && m.Parameters.Length == 1))
         {
             sb.AppendLine("    protected override void OnInitialized(global::System.EventArgs e)");
             sb.AppendLine("    {");
             sb.AppendLine("        base.OnInitialized(e);");
-            sb.AppendLine("        if (DataContext is null) DataContext = this;");
+            if (isWindow)
+            {
+                sb.AppendLine("        if (ReadLocalValue(global::System.Windows.FrameworkElement.DataContextProperty) == global::System.Windows.DependencyProperty.UnsetValue) DataContext = this;");
+            }
+            else if (isContentControl)
+            {
+                sb.AppendLine("        if (Content is global::System.Windows.FrameworkElement __rc && __rc.ReadLocalValue(global::System.Windows.FrameworkElement.DataContextProperty) == global::System.Windows.DependencyProperty.UnsetValue) __rc.DataContext = this;");
+            }
+            else
+            {
+                sb.AppendLine("        if (DataContext is null) DataContext = this;");
+            }
             if (trackedCollections.Count > 0)
                 sb.AppendLine("        __EnsureReactiveSourceHook();");
             sb.AppendLine("    }");

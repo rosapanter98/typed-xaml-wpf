@@ -69,6 +69,49 @@ public sealed partial class WpfComponentGenerator
             propSymbols.Add((prop, attr));
         }
 
+        // Collect [Command] methods
+        var taskSymbol = compilation.GetTypeByMetadataName("System.Threading.Tasks.Task");
+        var commands = new List<CommandInfo>();
+        foreach (var method in owner.GetMembers().OfType<IMethodSymbol>())
+        {
+            if (method.IsStatic || method.MethodKind != MethodKind.Ordinary) continue;
+            var attr = method.GetAttributes().FirstOrDefault(a =>
+                a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.CommandAttribute");
+            if (attr is null) continue;
+            var isAsync = taskSymbol is not null && SymbolEqualityComparer.Default.Equals(method.ReturnType, taskSymbol);
+            if (!method.ReturnsVoid && !isAsync)
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, method.Locations.FirstOrDefault() ?? Location.None,
+                    $"[Command] method '{method.Name}' must return void or Task."));
+                continue;
+            }
+            if (method.Parameters.Length > 1)
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, method.Locations.FirstOrDefault() ?? Location.None,
+                    $"[Command] method '{method.Name}' can accept at most one parameter."));
+                continue;
+            }
+            var baseName = method.Name.EndsWith("Async", StringComparison.Ordinal) && method.Name.Length > 5
+                ? method.Name.Substring(0, method.Name.Length - 5)
+                : method.Name;
+            var cmdPropName = baseName + "Command";
+            string? canExecuteName = attr.NamedArguments.FirstOrDefault(kv => kv.Key == "CanExecute").Value.Value as string;
+            var allowConcurrent = attr.NamedArguments.Any(kv => kv.Key == "AllowConcurrentExecutions" && kv.Value.Value is true);
+            var canExecuteIsMethod = false;
+            var canExecuteTakesParam = false;
+            if (!string.IsNullOrEmpty(canExecuteName))
+            {
+                var ceMethod = owner.GetMembers(canExecuteName!).OfType<IMethodSymbol>()
+                    .FirstOrDefault(m => !m.IsStatic && m.ReturnType.SpecialType == SpecialType.System_Boolean && m.Parameters.Length <= 1);
+                if (ceMethod is not null)
+                {
+                    canExecuteIsMethod = true;
+                    canExecuteTakesParam = ceMethod.Parameters.Length == 1;
+                }
+            }
+            commands.Add(new CommandInfo(method, cmdPropName, isAsync, canExecuteName, canExecuteIsMethod, canExecuteTakesParam, allowConcurrent));
+        }
+
         // Build static dependency graph for get-only / expression-bodied computed properties
         var knownSources = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (f, p) in stateFields) { knownSources.Add(f.Name); knownSources.Add(p); }
@@ -121,6 +164,21 @@ public sealed partial class WpfComponentGenerator
             dependents[sourceName] = ordered;
         }
 
+        // Map each source property -> commands whose CanExecute depends on it (directly or transitively)
+        Dictionary<string, List<CommandInfo>> dependentCommands = new(StringComparer.Ordinal);
+        foreach (var sourceName in dependents.Keys)
+        {
+            var affected = new HashSet<string>(dependents[sourceName], StringComparer.Ordinal) { sourceName };
+            var cmds = commands.Where(c => !string.IsNullOrEmpty(c.CanExecuteName) && affected.Contains(c.CanExecuteName!)).ToList();
+            dependentCommands[sourceName] = cmds;
+        }
+
+        var enumerableSymbol = compilation.GetTypeByMetadataName("System.Collections.IEnumerable");
+        bool MayNotifyCollection(ITypeSymbol t) =>
+            t.SpecialType != SpecialType.System_String && !t.IsValueType && enumerableSymbol is not null &&
+            (SymbolEqualityComparer.Default.Equals(t, enumerableSymbol) ||
+             t.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, enumerableSymbol)));
+
         var sb = new StringBuilder(1024);
         sb.Append(Header);
         var ns = owner.ContainingNamespace.IsGlobalNamespace ? "" : owner.ContainingNamespace.ToDisplayString();
@@ -152,6 +210,9 @@ public sealed partial class WpfComponentGenerator
         foreach (var (field, propName) in stateFields)
         {
             var typeName = TypeName(field.Type);
+            var deps = dependents[propName];
+            var cmds = dependentCommands[propName];
+            var trackCollection = MayNotifyCollection(field.Type) && (deps.Count > 0 || cmds.Count > 0);
             sb.Append("    public ").Append(typeName).Append(" @").Append(propName).AppendLine();
             sb.AppendLine("    {");
             sb.Append("        get => this.@").Append(field.Name).AppendLine(";");
@@ -159,22 +220,41 @@ public sealed partial class WpfComponentGenerator
             sb.AppendLine("        {");
             sb.Append("            if (global::System.Collections.Generic.EqualityComparer<").Append(typeName)
                 .Append(">.Default.Equals(this.@").Append(field.Name).AppendLine(", value)) return;");
+            if (trackCollection)
+                sb.Append("            if (this.@").Append(field.Name).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __oldCol) __oldCol.CollectionChanged -= __On").Append(propName).AppendLine("CollectionChanged;");
             sb.Append("            On").Append(propName).AppendLine("Changing(value);");
             sb.Append("            this.@").Append(field.Name).AppendLine(" = value;");
+            if (trackCollection)
+                sb.Append("            if (value is global::System.Collections.Specialized.INotifyCollectionChanged __newCol) __newCol.CollectionChanged += __On").Append(propName).AppendLine("CollectionChanged;");
             sb.Append("            On").Append(propName).AppendLine("Changed(value);");
             sb.Append("            OnPropertyChanged(nameof(@").Append(propName).AppendLine("));");
-            foreach (var dep in dependents[propName])
+            foreach (var dep in deps)
                 sb.Append("            OnPropertyChanged(nameof(@").Append(dep).AppendLine("));");
+            foreach (var cmd in cmds)
+                sb.Append("            __cmd_").Append(cmd.PropertyName).AppendLine("?.RaiseCanExecuteChanged();");
             sb.AppendLine("        }");
             sb.AppendLine("    }");
             sb.Append("    partial void On").Append(propName).Append("Changing(").Append(typeName).AppendLine(" value);");
             sb.Append("    partial void On").Append(propName).Append("Changed(").Append(typeName).AppendLine(" value);");
+            if (trackCollection)
+            {
+                sb.Append("    private void __On").Append(propName).AppendLine("CollectionChanged(object? sender, global::System.Collections.Specialized.NotifyCollectionChangedEventArgs e)");
+                sb.AppendLine("    {");
+                foreach (var dep in deps)
+                    sb.Append("        OnPropertyChanged(nameof(@").Append(dep).AppendLine("));");
+                foreach (var cmd in cmds)
+                    sb.Append("        __cmd_").Append(cmd.PropertyName).AppendLine("?.RaiseCanExecuteChanged();");
+                sb.AppendLine("    }");
+            }
         }
 
         // Emit [Prop] DependencyProperties that also notify computed properties
         foreach (var (prop, attr) in propSymbols)
         {
             var typeName = TypeName(prop.Type);
+            var deps = dependents[prop.Name];
+            var cmds = dependentCommands[prop.Name];
+            var trackCollection = MayNotifyCollection(prop.Type) && (deps.Count > 0 || cmds.Count > 0);
             var defaultExpr = $"default({typeName})";
             if (attr.ConstructorArguments.Length == 1 && !attr.ConstructorArguments[0].IsNull)
                 defaultExpr = FormatTypedConstant(attr.ConstructorArguments[0]);
@@ -198,18 +278,150 @@ public sealed partial class WpfComponentGenerator
                 .AppendLine("PropChanged(global::System.Windows.DependencyObject d, global::System.Windows.DependencyPropertyChangedEventArgs e)");
             sb.AppendLine("    {");
             sb.Append("        if (d is not @").Append(owner.Name).AppendLine(" owner) return;");
+            if (trackCollection)
+            {
+                sb.Append("        if (e.OldValue is global::System.Collections.Specialized.INotifyCollectionChanged __oldCol) __oldCol.CollectionChanged -= owner.__On").Append(prop.Name).AppendLine("CollectionChanged;");
+                sb.Append("        if (e.NewValue is global::System.Collections.Specialized.INotifyCollectionChanged __newCol) __newCol.CollectionChanged += owner.__On").Append(prop.Name).AppendLine("CollectionChanged;");
+            }
             sb.Append("        owner.On").Append(prop.Name).Append("Changed((").Append(typeName).AppendLine(")e.NewValue);");
             sb.Append("        owner.OnPropertyChanged(nameof(@").Append(prop.Name).AppendLine("));");
-            foreach (var dep in dependents[prop.Name])
+            foreach (var dep in deps)
                 sb.Append("        owner.OnPropertyChanged(nameof(@").Append(dep).AppendLine("));");
+            foreach (var cmd in cmds)
+                sb.Append("        owner.__cmd_").Append(cmd.PropertyName).AppendLine("?.RaiseCanExecuteChanged();");
             sb.AppendLine("    }");
             sb.Append("    partial void On").Append(prop.Name).Append("Changed(").Append(typeName).AppendLine(" value);");
+            if (trackCollection)
+            {
+                sb.Append("    private void __On").Append(prop.Name).AppendLine("CollectionChanged(object? sender, global::System.Collections.Specialized.NotifyCollectionChangedEventArgs e)");
+                sb.AppendLine("    {");
+                foreach (var dep in deps)
+                    sb.Append("        OnPropertyChanged(nameof(@").Append(dep).AppendLine("));");
+                foreach (var cmd in cmds)
+                    sb.Append("        __cmd_").Append(cmd.PropertyName).AppendLine("?.RaiseCanExecuteChanged();");
+                sb.AppendLine("    }");
+            }
+        }
+
+        // Emit [Command] properties and lightweight zero-dependency ICommand implementation
+        if (commands.Count > 0)
+        {
+            foreach (var cmd in commands)
+            {
+                var fieldName = "__cmd_" + cmd.PropertyName;
+                sb.Append("    private __TxCommand? ").Append(fieldName).AppendLine(";");
+                sb.Append("    public global::System.Windows.Input.ICommand @").Append(cmd.PropertyName).Append(" => ").Append(fieldName).Append(" ??= new __TxCommand(");
+                if (cmd.IsAsync)
+                {
+                    if (cmd.Method.Parameters.Length == 0)
+                        sb.Append("null, _ => this.@").Append(cmd.Method.Name).Append("()");
+                    else
+                    {
+                        var pType = TypeName(cmd.Method.Parameters[0].Type);
+                        sb.Append("null, __p => this.@").Append(cmd.Method.Name).Append("(__p is ").Append(pType.TrimEnd('?')).Append(" __v ? __v : default!)");
+                    }
+                }
+                else
+                {
+                    if (cmd.Method.Parameters.Length == 0)
+                        sb.Append("_ => this.@").Append(cmd.Method.Name).Append("(), null");
+                    else
+                    {
+                        var pType = TypeName(cmd.Method.Parameters[0].Type);
+                        sb.Append("__p => this.@").Append(cmd.Method.Name).Append("(__p is ").Append(pType.TrimEnd('?')).Append(" __v ? __v : default!), null");
+                    }
+                }
+                if (string.IsNullOrEmpty(cmd.CanExecuteName))
+                {
+                    sb.Append(", null");
+                }
+                else if (cmd.CanExecuteIsMethod)
+                {
+                    if (cmd.CanExecuteTakesParam && cmd.Method.Parameters.Length == 1)
+                    {
+                        var pType = TypeName(cmd.Method.Parameters[0].Type);
+                        sb.Append(", __p => this.@").Append(cmd.CanExecuteName).Append("(__p is ").Append(pType.TrimEnd('?')).Append(" __v ? __v : default!)");
+                    }
+                    else
+                    {
+                        sb.Append(", _ => this.@").Append(cmd.CanExecuteName).Append("()");
+                    }
+                }
+                else
+                {
+                    sb.Append(", _ => this.@").Append(cmd.CanExecuteName);
+                }
+                sb.Append(", ").Append(cmd.AllowConcurrent ? "true" : "false").AppendLine(");");
+            }
+
+            sb.AppendLine("""
+    private sealed class __TxCommand : global::System.Windows.Input.ICommand
+    {
+        private readonly global::System.Action<object?>? _sync;
+        private readonly global::System.Func<object?, global::System.Threading.Tasks.Task>? _async;
+        private readonly global::System.Func<object?, bool>? _canExecute;
+        private readonly bool _allowConcurrent;
+        private bool _isRunning;
+
+        public __TxCommand(global::System.Action<object?>? sync, global::System.Func<object?, global::System.Threading.Tasks.Task>? asyncExec,
+            global::System.Func<object?, bool>? canExecute, bool allowConcurrent)
+        {
+            _sync = sync;
+            _async = asyncExec;
+            _canExecute = canExecute;
+            _allowConcurrent = allowConcurrent;
+        }
+
+        public event global::System.EventHandler? CanExecuteChanged;
+        public void RaiseCanExecuteChanged() => CanExecuteChanged?.Invoke(this, global::System.EventArgs.Empty);
+
+        public bool CanExecute(object? parameter) =>
+            (_allowConcurrent || !_isRunning) && (_canExecute is null || _canExecute(parameter));
+
+        public async void Execute(object? parameter)
+        {
+            if (!CanExecute(parameter)) return;
+            if (_sync is not null)
+            {
+                _sync(parameter);
+                return;
+            }
+            if (_async is null) return;
+            _isRunning = true;
+            RaiseCanExecuteChanged();
+            try { await _async(parameter); }
+            finally
+            {
+                _isRunning = false;
+                RaiseCanExecuteChanged();
+            }
+        }
+    }
+""");
         }
 
         sb.AppendLine("}");
         if (ns.Length != 0) sb.AppendLine("}");
 
         output.AddSource("TypedXaml.Reactive." + owner.ToDisplayString() + ".g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
+    }
+
+    private sealed class CommandInfo(
+        IMethodSymbol method,
+        string propertyName,
+        bool isAsync,
+        string? canExecuteName,
+        bool canExecuteIsMethod,
+        bool canExecuteTakesParam,
+        bool allowConcurrent)
+    {
+        public IMethodSymbol Method { get; } = method;
+        public string PropertyName { get; } = propertyName;
+        public bool IsAsync { get; } = isAsync;
+        public string? CanExecuteName { get; } = canExecuteName;
+        public bool CanExecuteIsMethod { get; } = canExecuteIsMethod;
+        public bool CanExecuteTakesParam { get; } = canExecuteTakesParam;
+        public bool AllowConcurrent { get; } = allowConcurrent;
     }
 
     private static bool IsPartialClass(INamedTypeSymbol owner) =>

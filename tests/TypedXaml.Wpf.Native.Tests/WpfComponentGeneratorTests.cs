@@ -74,6 +74,118 @@ public sealed class WpfComponentGeneratorTests
         failure?.Throw();
     }
 
+    [Fact]
+    public void Reactive_Component_supports_Command_auto_CanExecute_and_collection_aware_computed_properties()
+    {
+        var (compilation, result) = Compile("""
+            using System.Collections.Generic;
+            using System.Collections.ObjectModel;
+            using System.Threading.Tasks;
+            using System.Windows.Controls;
+            using TypedXaml.Wpf;
+
+            namespace ReactiveFixture;
+
+            [Component]
+            public partial class CartComponent : UserControl
+            {
+                [Prop] public partial IReadOnlyList<string>? Items { get; set; }
+                [Observable] private string note = "";
+
+                public int ItemCount => Items?.Count ?? 0;
+                public bool HasItems => ItemCount > 0;
+                public bool CanCheckout => HasItems && note.Length > 0;
+
+                public int ClearedCount { get; private set; }
+                public int SavedCount { get; private set; }
+                public TaskCompletionSource<bool>? Gate { get; set; }
+
+                [Command(CanExecute = nameof(HasItems))]
+                public void Clear() => ClearedCount++;
+
+                [Command(CanExecute = nameof(CanCheckout))]
+                public async Task SaveAsync()
+                {
+                    if (Gate is not null) await Gate.Task;
+                    SavedCount++;
+                }
+            }
+            """);
+
+        Assert.Empty(result.Diagnostics);
+        Assert.DoesNotContain(compilation.GetDiagnostics(TestContext.Current.CancellationToken),
+            d => d.Severity == DiagnosticSeverity.Error);
+
+        using var pe = new MemoryStream();
+        var emit = compilation.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emit.Success, string.Join("\n", emit.Diagnostics));
+        var asm = System.Reflection.Assembly.Load(pe.ToArray());
+
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                dynamic cart = Activator.CreateInstance(asm.GetType("ReactiveFixture.CartComponent", throwOnError: true)!)!;
+                var changed = new System.Collections.Generic.List<string?>();
+                ((System.ComponentModel.INotifyPropertyChanged)cart).PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+
+                var clearCmd = (System.Windows.Input.ICommand)cart.ClearCommand;
+                var saveCmd = (System.Windows.Input.ICommand)cart.SaveCommand;
+                var clearCanExecRaised = 0;
+                var saveCanExecRaised = 0;
+                clearCmd.CanExecuteChanged += (_, _) => clearCanExecRaised++;
+                saveCmd.CanExecuteChanged += (_, _) => saveCanExecRaised++;
+
+                Assert.False(clearCmd.CanExecute(null));
+                Assert.False(saveCmd.CanExecute(null));
+
+                // Assign ObservableCollection -> collection mutations auto-notify computed props & CanExecute!
+                var list = new System.Collections.ObjectModel.ObservableCollection<string>();
+                cart.Items = list;
+                changed.Clear();
+                clearCanExecRaised = 0;
+                saveCanExecRaised = 0;
+
+                list.Add("Keyboard");
+                Assert.Contains("ItemCount", changed);
+                Assert.Contains("HasItems", changed);
+                Assert.Contains("CanCheckout", changed);
+                Assert.Equal(1, clearCanExecRaised);
+                Assert.Equal(1, saveCanExecRaised);
+                Assert.True(clearCmd.CanExecute(null));
+                Assert.False(saveCmd.CanExecute(null));
+
+                // Sync command executes
+                clearCmd.Execute(null);
+                Assert.Equal(1, (int)cart.ClearedCount);
+
+                // Setting [Observable] Note enables SaveCommand automatically
+                cart.Note = "Urgent";
+                Assert.True(saveCmd.CanExecute(null));
+
+                // Async command blocks re-entrancy while running
+                var tcs = new System.Threading.Tasks.TaskCompletionSource<bool>();
+                cart.Gate = tcs;
+                saveCmd.Execute(null);
+                Assert.False(saveCmd.CanExecute(null));
+                tcs.SetResult(true);
+                // Pump micro-continuations
+                System.Threading.Thread.Sleep(30);
+                Assert.True(saveCmd.CanExecute(null));
+                Assert.Equal(1, (int)cart.SavedCount);
+            }
+            catch (Exception ex)
+            {
+                failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+            }
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(20)));
+        failure?.Throw();
+    }
+
     [Theory]
     [InlineData("public partial class A : DependencyObject { [DependencyProperty] public partial int Id {get;init;} }", "TX2500")]
     [InlineData("public static partial class A { [AttachedProperty] public static partial int Read(DependencyObject value); }", "TX2501")]

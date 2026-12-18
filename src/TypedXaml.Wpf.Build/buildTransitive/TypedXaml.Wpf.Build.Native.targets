@@ -417,6 +417,7 @@
         ImplicitExtensions="$(TypedXamlImplicitExtensions)"
         HotReload="$(TypedXamlHotReload)"
         DirectBindings="$(TypedXamlDirectBindings)"
+        DirectBindingsReport="$(TypedXamlDirectBindingsReport)"
         LangVersion="$(LangVersion)" DefineConstants="$(DefineConstants)" Nullable="$(Nullable)"
         AllowUnsafeBlocks="$(AllowUnsafeBlocks)" CheckForOverflowUnderflow="$(CheckForOverflowUnderflow)"
         PlatformTarget="$(PlatformTarget)" OutputType="$(OutputType)"

@@ -134,6 +134,13 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                 public object? Default { get; set; }
                 public bool TwoWay { get; set; }
             }
+
+            [global::System.AttributeUsage(global::System.AttributeTargets.Method)]
+            internal sealed class CommandAttribute : global::System.Attribute
+            {
+                public string? CanExecute { get; set; }
+                public bool AllowConcurrentExecutions { get; set; }
+            }
         }
         """;
 
@@ -162,7 +169,8 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                 or "OnClick" or "OnClickAttribute" or "OnTextChanged" or "OnTextChangedAttribute"
                 or "OnKeyDown" or "OnKeyDownAttribute" or "VisualState" or "VisualStateAttribute"
                 or "Component" or "ComponentAttribute" or "Observable" or "ObservableAttribute"
-                or "State" or "StateAttribute" or "Prop" or "PropAttribute",
+                or "State" or "StateAttribute" or "Prop" or "PropAttribute"
+                or "Command" or "CommandAttribute",
             static (syntax, _) => (AttributeSyntax)syntax.Node);
         var register = context.AnalyzerConfigOptionsProvider.Select(static (options, _) =>
             !options.GlobalOptions.TryGetValue("build_property.TypedXamlAutoRegisterViews", out var value) ||
@@ -269,6 +277,12 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                         if (declaration is PropertyDeclarationSyntax propDecl &&
                             semantic.GetDeclaredSymbol(propDecl, token)?.ContainingType is { } propOwner)
                             reactiveOwners.Add(propOwner);
+                        break;
+                    case "CommandAttribute":
+                        emitReactive = true;
+                        if (declaration is MethodDeclarationSyntax cmdDecl &&
+                            semantic.GetDeclaredSymbol(cmdDecl, token)?.ContainingType is { } cmdOwner)
+                            reactiveOwners.Add(cmdOwner);
                         break;
                     case "TypedViewAttribute":
                         if (declaration is ClassDeclarationSyntax view &&

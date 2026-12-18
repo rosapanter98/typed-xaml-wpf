@@ -367,7 +367,20 @@ internal static class WpfNativeDirectBindingEmitter
                     sb.Append(indent).Append("            if (").Append(field).Append(" is not null) ").Append(field).Append(".ValueChanged += (_, _) => OnWrite_").Append(i).AppendLine("();");
                     break;
                 case WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedItem:
+                case WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedIndex:
+                case WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedValue:
                     sb.Append(indent).Append("            if (").Append(field).Append(" is not null) ").Append(field).Append(".SelectionChanged += (_, _) => OnWrite_").Append(i).AppendLine("();");
+                    break;
+                case WpfNativeDirectBindingPlanner.TwoWayKind.DatePickerSelectedDate:
+                    sb.Append(indent).Append("            if (").Append(field).Append(" is not null) ").Append(field).Append(".SelectedDateChanged += (_, _) => OnWrite_").Append(i).AppendLine("();");
+                    break;
+                case WpfNativeDirectBindingPlanner.TwoWayKind.ExpanderExpanded:
+                    sb.Append(indent).Append("            if (").Append(field).Append(" is not null) { ").Append(field).Append(".Expanded += (_, _) => OnWrite_").Append(i).Append("(); ")
+                        .Append(field).Append(".Collapsed += (_, _) => OnWrite_").Append(i).AppendLine("(); }");
+                    break;
+                case WpfNativeDirectBindingPlanner.TwoWayKind.PopupOpen:
+                    sb.Append(indent).Append("            if (").Append(field).Append(" is not null) { ").Append(field).Append(".Opened += (_, _) => OnWrite_").Append(i).Append("(); ")
+                        .Append(field).Append(".Closed += (_, _) => OnWrite_").Append(i).AppendLine("(); }");
                     break;
             }
         }
@@ -422,6 +435,11 @@ internal static class WpfNativeDirectBindingEmitter
                 WpfNativeDirectBindingPlanner.TwoWayKind.ToggleButtonChecked => leaf.PropertyType.SpecialType == SpecialType.System_Boolean ? $"({field}.IsChecked == true)" : $"{field}.IsChecked",
                 WpfNativeDirectBindingPlanner.TwoWayKind.RangeBaseValue => field + ".Value",
                 WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedItem => $"({leaf.PropertyType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}){field}.SelectedItem",
+                WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedIndex => field + ".SelectedIndex",
+                WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedValue => $"({leaf.PropertyType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}){field}.SelectedValue",
+                WpfNativeDirectBindingPlanner.TwoWayKind.DatePickerSelectedDate => field + ".SelectedDate",
+                WpfNativeDirectBindingPlanner.TwoWayKind.ExpanderExpanded => field + ".IsExpanded",
+                WpfNativeDirectBindingPlanner.TwoWayKind.PopupOpen => field + ".IsOpen",
                 _ => "default!"
             };
             sb.Append(indent).Append("                ").Append(ownerExpr).Append('.').Append(leaf.PropertyName).Append(" = ").Append(readExpr).AppendLine(";");

@@ -21,6 +21,7 @@ internal sealed class WpfNativeDirectBindingPlanner
     private readonly Dictionary<(int Line, int Column), XElement> elementsByLocation;
     private readonly Dictionary<(int Line, int Column), XAttribute> attributesByLocation;
     private readonly HashSet<string> usedNames = new(StringComparer.Ordinal);
+    private readonly HashSet<XAttribute> registeredAttributes = new();
     private readonly List<DirectEntry> rootEntries = new();
     private readonly Dictionary<XElement, TemplateGroup> templateGroups = new();
     private readonly List<TemplateGroup> orderedTemplateGroups = new();
@@ -33,7 +34,12 @@ internal sealed class WpfNativeDirectBindingPlanner
         TextBoxPropertyChanged,
         ToggleButtonChecked,
         RangeBaseValue,
-        SelectorSelectedItem
+        SelectorSelectedItem,
+        SelectorSelectedIndex,
+        SelectorSelectedValue,
+        DatePickerSelectedDate,
+        ExpanderExpanded,
+        PopupOpen
     }
 
     internal sealed record DirectStep(string PropertyName, ITypeSymbol PropertyType, bool IsValueType, bool Notifies, bool HasPublicSetter);
@@ -109,9 +115,14 @@ internal sealed class WpfNativeDirectBindingPlanner
             return false;
         if (context.NativePathQuery is not null)
             return false;
-        if (!elementsByLocation.TryGetValue((node.Line, node.Column), out var element) ||
-            !attributesByLocation.TryGetValue((assignment.Line, assignment.Column), out var attribute))
+        if (!elementsByLocation.TryGetValue((node.Line, node.Column), out var element) || element.Document is null)
             return false;
+        if (!attributesByLocation.TryGetValue((assignment.Line, assignment.Column), out var attribute) || attribute.Parent is null)
+        {
+            attribute = element.Attribute(assignment.PropertyName);
+            if (attribute is null || attribute.Parent is null)
+                return false;
+        }
         if (element.Parent is null)
             return false;
 
@@ -126,6 +137,9 @@ internal sealed class WpfNativeDirectBindingPlanner
 
         var targetProp = TypeMemberFinder.FindProperty(targetOwner, assignment.PropertyName);
         if (targetProp is null || targetProp.IsStatic || targetProp.SetMethod?.DeclaredAccessibility != Accessibility.Public)
+            return false;
+        // Let WpfNativeCollectionQueries own ItemsSource when Items.Search/Filter/SortBy/GroupBy is present.
+        if (targetProp.Name == "ItemsSource" && HasCollectionQueryFeature(element))
             return false;
 
         var effectiveMode = mode ?? context.NativeBindingDefaults.Mode;
@@ -204,9 +218,14 @@ internal sealed class WpfNativeDirectBindingPlanner
         if (!WpfExpressionBinding.IsCandidate(assignment, context) &&
             !WpfExpressionOptions.ContainsMarker(assignment.Value, context))
             return false;
-        if (!elementsByLocation.TryGetValue((node.Line, node.Column), out var element) ||
-            !attributesByLocation.TryGetValue((assignment.Line, assignment.Column), out var attribute))
+        if (!elementsByLocation.TryGetValue((node.Line, node.Column), out var element) || element.Document is null)
             return false;
+        if (!attributesByLocation.TryGetValue((assignment.Line, assignment.Column), out var attribute) || attribute.Parent is null)
+        {
+            attribute = element.Attribute(assignment.PropertyName);
+            if (attribute is null || attribute.Parent is null)
+                return false;
+        }
         if (element.Parent is null)
             return false;
 
@@ -216,6 +235,9 @@ internal sealed class WpfNativeDirectBindingPlanner
 
         var targetProp = TypeMemberFinder.FindProperty(targetOwner, assignment.PropertyName);
         if (targetProp is null || targetProp.IsStatic || targetProp.SetMethod?.DeclaredAccessibility != Accessibility.Public)
+            return false;
+        // Let WpfNativeCollectionQueries own ItemsSource when Items.Search/Filter/SortBy/GroupBy is present.
+        if (targetProp.Name == "ItemsSource" && HasCollectionQueryFeature(element))
             return false;
 
         if (!WpfExpressionBinding.TryAnalyzeForDirectBinding(assignment, targetProp.Type, context,
@@ -247,6 +269,8 @@ internal sealed class WpfNativeDirectBindingPlanner
 
     private bool RegisterEntry(DirectEntry entry, XElement? dataTemplateRoot, INamedTypeSymbol sourceType)
     {
+        if (!registeredAttributes.Add(entry.Attribute))
+            return true;
         if (dataTemplateRoot is not null)
         {
             if (!templateGroups.TryGetValue(dataTemplateRoot, out var group))
@@ -314,7 +338,10 @@ internal sealed class WpfNativeDirectBindingPlanner
         if (rootEntries.Count > 0)
         {
             foreach (var entry in rootEntries)
-                entry.Attribute.Remove();
+            {
+                if (entry.Attribute.Parent is not null) entry.Attribute.Remove();
+                else if (entry.Element.Attribute(entry.TargetPropertyName) is { } rewritten) rewritten.Remove();
+            }
             if (attachNs is not null)
                 root.SetAttributeValue(attachNs + (rootBinderClassName + ".Attach"), "True");
         }
@@ -323,8 +350,11 @@ internal sealed class WpfNativeDirectBindingPlanner
         {
             var group = orderedTemplateGroups[i];
             foreach (var entry in group.Entries)
-                entry.Attribute.Remove();
-            if (attachNs is not null)
+            {
+                if (entry.Attribute.Parent is not null) entry.Attribute.Remove();
+                else if (entry.Element.Attribute(entry.TargetPropertyName) is { } rewritten) rewritten.Remove();
+            }
+            if (attachNs is not null && group.RootElement.Parent is not null)
                 group.RootElement.SetAttributeValue(attachNs + (templateBinderClassName(i) + ".Attach"), "True");
         }
     }
@@ -392,6 +422,27 @@ internal sealed class WpfNativeDirectBindingPlanner
         if (targetProp.Name == "SelectedItem" && InheritsFrom(targetOwner, "System.Windows.Controls.Primitives.Selector") &&
             !sourceLeafType.IsValueType)
             return TwoWayKind.SelectorSelectedItem;
+
+        if (targetProp.Name == "SelectedIndex" && InheritsFrom(targetOwner, "System.Windows.Controls.Primitives.Selector") &&
+            sourceLeafType.SpecialType == SpecialType.System_Int32)
+            return TwoWayKind.SelectorSelectedIndex;
+
+        if (targetProp.Name == "SelectedValue" && InheritsFrom(targetOwner, "System.Windows.Controls.Primitives.Selector") &&
+            !sourceLeafType.IsValueType)
+            return TwoWayKind.SelectorSelectedValue;
+
+        if (targetProp.Name == "SelectedDate" && InheritsFrom(targetOwner, "System.Windows.Controls.DatePicker") &&
+            sourceLeafType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nd &&
+            nd.TypeArguments[0].ToDisplayString() == "System.DateTime")
+            return TwoWayKind.DatePickerSelectedDate;
+
+        if (targetProp.Name == "IsExpanded" && InheritsFrom(targetOwner, "System.Windows.Controls.Expander") &&
+            sourceLeafType.SpecialType == SpecialType.System_Boolean)
+            return TwoWayKind.ExpanderExpanded;
+
+        if (targetProp.Name == "IsOpen" && InheritsFrom(targetOwner, "System.Windows.Controls.Primitives.Popup") &&
+            sourceLeafType.SpecialType == SpecialType.System_Boolean)
+            return TwoWayKind.PopupOpen;
 
         return TwoWayKind.None;
     }
@@ -546,8 +597,23 @@ internal sealed class WpfNativeDirectBindingPlanner
         (propertyName == "IsChecked" && InheritsFrom(owner, "System.Windows.Controls.Primitives.ToggleButton")) ||
         (propertyName is "SelectedItem" or "SelectedValue" or "SelectedIndex" && InheritsFrom(owner, "System.Windows.Controls.Primitives.Selector")) ||
         (propertyName == "SelectedDate" && InheritsFrom(owner, "System.Windows.Controls.DatePicker")) ||
+        (propertyName == "IsExpanded" && InheritsFrom(owner, "System.Windows.Controls.Expander")) ||
+        (propertyName == "IsOpen" && InheritsFrom(owner, "System.Windows.Controls.Primitives.Popup")) ||
         (propertyName == "Value" && (InheritsFrom(owner, "System.Windows.Controls.Slider") ||
                                      InheritsFrom(owner, "System.Windows.Controls.Primitives.ScrollBar")));
+
+    private static bool HasCollectionQueryFeature(XElement element)
+    {
+        foreach (var attr in element.Attributes())
+        {
+            if (attr.IsNamespaceDeclaration) continue;
+            var local = attr.Name.LocalName;
+            if (local.StartsWith("Items.", StringComparison.Ordinal) ||
+                local is "Search" or "Filter" or "SortBy" or "GroupBy" or "QuerySource" or "QueryPlan")
+                return true;
+        }
+        return false;
+    }
 
     private static bool InheritsFrom(INamedTypeSymbol type, string fullName)
     {

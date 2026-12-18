@@ -48,6 +48,10 @@ public sealed class DirectBindingTests
             private Visibility bannerVisibility = Visibility.Visible;
             private Order? currentOrder = new();
             private Customer? selectedCustomer;
+            private int selectedIndex;
+            private System.DateTime? dueDate = new System.DateTime(2026, 6, 1);
+            private bool isExpanded = true;
+            private bool isDropdownOpen;
 
             public string Title { get => title; set { title = value; Raise(nameof(Title)); } }
             public string Query { get => query; set { query = value; Raise(nameof(Query)); } }
@@ -59,6 +63,10 @@ public sealed class DirectBindingTests
             public Order? CurrentOrder { get => currentOrder; set { currentOrder = value; Raise(nameof(CurrentOrder)); } }
             public ObservableCollection<Customer> Customers { get; } = new();
             public Customer? SelectedCustomer { get => selectedCustomer; set { selectedCustomer = value; Raise(nameof(SelectedCustomer)); } }
+            public int SelectedIndex { get => selectedIndex; set { selectedIndex = value; Raise(nameof(SelectedIndex)); } }
+            public System.DateTime? DueDate { get => dueDate; set { dueDate = value; Raise(nameof(DueDate)); } }
+            public bool IsExpanded { get => isExpanded; set { isExpanded = value; Raise(nameof(IsExpanded)); } }
+            public bool IsDropdownOpen { get => isDropdownOpen; set { isDropdownOpen = value; Raise(nameof(IsDropdownOpen)); } }
             public event PropertyChangedEventHandler? PropertyChanged;
             private void Raise(string name) => PropertyChanged?.Invoke(this, new(name));
         }
@@ -328,6 +336,135 @@ public sealed class DirectBindingTests
         Assert.NotNull(completion);
         Assert.Contains("Heading", completion.Members);
         Assert.Contains("Counter", completion.Members);
+    }
+
+    [Fact]
+    public void Extended_TwoWay_controls_and_coverage_report_TX0304_work_end_to_end()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <StackPanel>
+                <DatePicker x:Name="Picker" SelectedDate="{Bind DueDate}" />
+                <ComboBox x:Name="Combo" ItemsSource="{Bind Customers}" SelectedIndex="{Bind SelectedIndex}" />
+                <Expander x:Name="DetailsExpander" IsExpanded="{Bind IsExpanded}" />
+                <Popup x:Name="DropPopup" IsOpen="{Bind IsDropdownOpen}" />
+                <TextBox Text="{Bind Title, ValidatesOnDataErrors=True}" />
+            </StackPanel>
+            """, dataType: "local:DirectVm", extraSource: ModelSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true, directBindingsReport: true);
+
+        fixture.AssertSuccess(6);
+        var report = Assert.Single(fixture.Result.Diagnostics, d => d.Id == "TX0304");
+        Assert.False(report.IsError);
+        Assert.Contains("5/6", report.Message);
+        Assert.Contains("1 fell back", report.Message);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
+            var customerType = asm.GetType("NativePrepareFixture.Customer", throwOnError: true)!;
+            dynamic vm = Activator.CreateInstance(vmType)!;
+            vm.Customers.Add((dynamic)Activator.CreateInstance(customerType)!);
+            vm.Customers.Add((dynamic)Activator.CreateInstance(customerType)!);
+
+            view.DataContext = vm;
+            var window = new Window
+            {
+                Content = view,
+                Width = 300,
+                Height = 300,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false
+            };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+
+                var picker = (DatePicker)view.FindName("Picker")!;
+                var combo = (ComboBox)view.FindName("Combo")!;
+                var expander = (Expander)view.FindName("DetailsExpander")!;
+
+                Assert.Equal(new DateTime(2026, 6, 1), picker.SelectedDate);
+                Assert.True(expander.IsExpanded);
+
+                picker.SelectedDate = new DateTime(2026, 12, 25);
+                Assert.Equal(new DateTime(2026, 12, 25), (DateTime?)vm.DueDate);
+
+                combo.SelectedIndex = 1;
+                Assert.Equal(1, (int)vm.SelectedIndex);
+
+                expander.IsExpanded = false;
+                Assert.False((bool)vm.IsExpanded);
+            }
+            finally
+            {
+                window.Close();
+                PumpDispatcher(20);
+            }
+        });
+    }
+
+    [Fact]
+    public void TabControl_switch_detaches_and_reattaches_direct_binder_cleanly()
+    {
+        var fixture = PrepareDirect("""
+            <TextBlock x:Name="TitleBlock" Text="{Bind Title}" />
+            """);
+
+        fixture.AssertSuccess(1);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
+            dynamic vm = Activator.CreateInstance(vmType)!;
+            view.DataContext = vm;
+
+            var tabs = new TabControl();
+            tabs.Items.Add(new TabItem { Header = "One", Content = view });
+            tabs.Items.Add(new TabItem { Header = "Two", Content = new TextBlock { Text = "Other" } });
+
+            var window = new Window
+            {
+                Content = tabs,
+                Width = 200,
+                Height = 200,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false
+            };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+                var titleBlock = (TextBlock)view.FindName("TitleBlock")!;
+                Assert.Equal("Hello", titleBlock.Text);
+
+                // Switch away -> PresentationSource detaches
+                tabs.SelectedIndex = 1;
+                PumpDispatcher(20);
+                vm.Title = "ChangedWhileHidden";
+
+                // Switch back -> PresentationSource re-attaches & syncs immediately
+                tabs.SelectedIndex = 0;
+                PumpDispatcher(20);
+                Assert.Equal("ChangedWhileHidden", titleBlock.Text);
+
+                vm.Title = "LiveAgain";
+                Assert.Equal("LiveAgain", titleBlock.Text);
+            }
+            finally
+            {
+                window.Close();
+                PumpDispatcher(20);
+            }
+        });
     }
 
     [Fact]

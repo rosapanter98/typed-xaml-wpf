@@ -48,6 +48,7 @@ public sealed class WpfNativeBindingCompiler
     internal int? CompactPreviewLine { get; init; }
     internal bool CaptureValidationDocument { get; init; }
     internal bool DirectBindings { get; init; }
+    internal bool DirectBindingsReport { get; init; }
     private readonly bool implicitProperties;
     private readonly bool implicitExtensions;
     private readonly string? sharedSupportOwner;
@@ -715,6 +716,21 @@ public sealed class WpfNativeBindingCompiler
                 WpfNativeDirectBindingEmitter.RootClassName(identity),
                 idx => WpfNativeDirectBindingEmitter.TemplateClassName(identity, idx));
             directGenerated = WpfNativeDirectBindingEmitter.Emit(document, identity, directPlanner);
+        }
+
+        if (DirectBindingsReport && directPlanner is not null)
+        {
+            var directCount = directPlanner.TotalEntryCount;
+            var fallbackCount = ordered.Length;
+            var totalCount = directCount + fallbackCount;
+            if (totalCount > 0)
+            {
+                var pct = (int)Math.Round(100.0 * directCount / totalCount);
+                diagnostics.Add(new DiagnosticInfo("TX0304",
+                    $"Direct bindings: {directCount}/{totalCount} ({pct}%)" +
+                    (fallbackCount > 0 ? $" — {fallbackCount} fell back to stock WPF Binding." : "."),
+                    input.FilePath, 1, 1, false));
+            }
         }
 
         if (adapters.Length == 0 && directPlanner is not { HasEntries: true } && CompactPreviewLine is null)

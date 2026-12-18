@@ -16,7 +16,7 @@ internal static class AiRules
         - `{Visible BoolProp}` / `{Not BoolProp}` — Boolean-to-Visibility / negated Boolean without converters.
         - `{Call Method(arg), When='CanRun'}` — typed `ICommand` / event call directly to ViewModel methods (`Parent.Method(Item)` inside templates).
         - `{Resource Key}` — compile-time verified resource lookup (`TX0227`).
-        - Opt-in 3.0 direct zero-boxing bindings: `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` in `.csproj`.
+        - Opt-in 3.0 direct zero-boxing bindings: `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` in `.csproj` (optional coverage report: `<TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>`). Supports `OneWay`, `OneTime`, multi-hop paths, `{= expr}`, `{Visible}`, `{tx:Not}`, `DataTemplate`s, and `TwoWay` (`TextBox` + `Debounce`, `CheckBox`/`ToggleButton`, `Slider`, `Selector` `SelectedItem`/`SelectedIndex`/`SelectedValue`, `DatePicker.SelectedDate`, `Expander.IsExpanded`, `Popup.IsOpen`).
 
         ## Layout, Forms & Inline State Setters
         - `<Grid Rows="Auto,*" Columns="*,Auto" Spacing="10">` and child `Row="1" Column="0" ColumnSpan="2"`.
@@ -30,10 +30,12 @@ internal static class AiRules
         - `<tx:For Each="{Bind Items}"><Row/><tx:Empty><EmptyView/></tx:Empty></tx:For>`.
         - `<tx:Await Task="{Bind LoadTask}"><tx:Loading>...</tx:Loading><tx:Error>...</tx:Error><tx:Loaded><TextBlock Text="{Bind ResultProp}"/></tx:Loaded></tx:Await>` (`<tx:Loaded>` infers `T` from `Task<T>`).
 
-        ## Component Authoring (`[Component]`, `[Observable]` / `[State]`, `[Prop]`)
-        - `[Component]` on `partial class MyCard : UserControl` auto-implements `INotifyPropertyChanged` and wires `DataContext = this`.
+        ## Component Authoring (`[Component]`, `[Observable]` / `[State]`, `[Prop]`, `[Command]`)
+        - `[Component]` on `partial class MyCard : UserControl` auto-implements `INotifyPropertyChanged`, wires `DataContext = this`, and auto-infers root XAML `DataType` (no `DataType="..."` attribute needed).
         - `[Observable]` (or `[State]`) on private fields generates notifying properties and **auto-tracks** get-only computed properties (`public string Summary => $"{Count}";`) without `[NotifyPropertyChangedFor]`.
         - `[Prop]` on `partial` properties generates WPF `DependencyProperty` + computed-property notifications.
+        - Collection-aware: `[Observable]`/`[Prop]` collections implementing `INotifyCollectionChanged` automatically notify dependent computed properties & command `CanExecute` when items are added/removed.
+        - `[Command(CanExecute = nameof(CanSave))]` on `void` or `async Task` methods generates a zero-dependency `ICommand` (`SaveCommand`) with automatic `CanExecuteChanged` and async re-entrancy protection.
         - `[TemplatedControl]`, `[DependencyProperty]`, `[Part]`, `[OnClick(nameof(Part))]` for custom templated controls.
 
         ## Optional Controls (`TypedXaml.Wpf.Controls`, `xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"`)

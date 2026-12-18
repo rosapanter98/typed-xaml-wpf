@@ -279,15 +279,49 @@ public sealed partial class WpfComponentGenerator
             sb.AppendLine("        PropertyChanged?.Invoke(this, new global::System.ComponentModel.PropertyChangedEventArgs(propertyName));");
         }
 
-        // Auto-wire DataContext = this on [Component] FrameworkElements if OnInitialized isn't already overridden
-        if (isComponent && Inherits(owner, feSymbol) &&
+        var isFrameworkElement = Inherits(owner, feSymbol);
+        var trackedCollections = new List<(string MemberName, string HandlerName, bool IsField)>();
+        foreach (var (field, propName) in stateFields)
+            if (MayNotifyCollection(field.Type) && (dependents[propName].Count > 0 || dependentCommands[propName].Count > 0))
+                trackedCollections.Add((field.Name, "__On" + propName + "CollectionChanged", true));
+        foreach (var (prop, _) in propSymbols)
+            if (MayNotifyCollection(prop.Type) && (dependents[prop.Name].Count > 0 || dependentCommands[prop.Name].Count > 0))
+                trackedCollections.Add((prop.Name, "__On" + prop.Name + "CollectionChanged", false));
+
+        // Auto-wire DataContext = this and leak-free collection detach on [Component] FrameworkElements
+        if (isComponent && isFrameworkElement &&
             !owner.GetMembers("OnInitialized").OfType<IMethodSymbol>().Any(m => !m.IsStatic && m.Parameters.Length == 1))
         {
             sb.AppendLine("    protected override void OnInitialized(global::System.EventArgs e)");
             sb.AppendLine("    {");
             sb.AppendLine("        base.OnInitialized(e);");
             sb.AppendLine("        if (DataContext is null) DataContext = this;");
+            if (trackedCollections.Count > 0)
+            {
+                sb.AppendLine("        global::System.Windows.PresentationSource.AddSourceChangedHandler(this, __OnReactiveSourceChanged);");
+            }
             sb.AppendLine("    }");
+            if (trackedCollections.Count > 0)
+            {
+                sb.AppendLine("    private void __OnReactiveSourceChanged(object? sender, global::System.Windows.SourceChangedEventArgs e)");
+                sb.AppendLine("    {");
+                sb.AppendLine("        if (e.NewSource is null)");
+                sb.AppendLine("        {");
+                foreach (var tc in trackedCollections)
+                    sb.Append("            if (this.@").Append(tc.MemberName).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __dc_").Append(tc.MemberName)
+                        .Append(") __dc_").Append(tc.MemberName).Append(".CollectionChanged -= ").Append(tc.HandlerName).AppendLine(";");
+                sb.AppendLine("        }");
+                sb.AppendLine("        else");
+                sb.AppendLine("        {");
+                foreach (var tc in trackedCollections)
+                {
+                    sb.Append("            if (this.@").Append(tc.MemberName).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __rc_").Append(tc.MemberName)
+                        .Append(") { __rc_").Append(tc.MemberName).Append(".CollectionChanged -= ").Append(tc.HandlerName)
+                        .Append("; __rc_").Append(tc.MemberName).Append(".CollectionChanged += ").Append(tc.HandlerName).AppendLine("; }");
+                }
+                sb.AppendLine("        }");
+                sb.AppendLine("    }");
+            }
         }
 
         // Emit [Observable] / [State] properties
@@ -422,7 +456,7 @@ public sealed partial class WpfComponentGenerator
                     else
                     {
                         var pType = TypeName(cmd.Method.Parameters[0].Type);
-                        sb.Append("null, __p => this.@").Append(cmd.Method.Name).Append("(__p is ").Append(pType.TrimEnd('?')).Append(" __v ? __v : default!)");
+                        sb.Append("null, __p => this.@").Append(cmd.Method.Name).Append("(__p is ").Append(pType.TrimEnd('?')).Append(" __v ? (").Append(pType).Append(")__v : default(").Append(pType).Append(")!)");
                     }
                 }
                 else
@@ -432,7 +466,7 @@ public sealed partial class WpfComponentGenerator
                     else
                     {
                         var pType = TypeName(cmd.Method.Parameters[0].Type);
-                        sb.Append("__p => this.@").Append(cmd.Method.Name).Append("(__p is ").Append(pType.TrimEnd('?')).Append(" __v ? __v : default!), null");
+                        sb.Append("__p => this.@").Append(cmd.Method.Name).Append("(__p is ").Append(pType.TrimEnd('?')).Append(" __v ? (").Append(pType).Append(")__v : default(").Append(pType).Append(")!), null");
                     }
                 }
                 if (string.IsNullOrEmpty(cmd.CanExecuteName))
@@ -444,7 +478,7 @@ public sealed partial class WpfComponentGenerator
                     if (cmd.CanExecuteTakesParam && cmd.Method.Parameters.Length == 1)
                     {
                         var pType = TypeName(cmd.Method.Parameters[0].Type);
-                        sb.Append(", __p => this.@").Append(cmd.CanExecuteName).Append("(__p is ").Append(pType.TrimEnd('?')).Append(" __v ? __v : default!)");
+                        sb.Append(", __p => this.@").Append(cmd.CanExecuteName).Append("(__p is ").Append(pType.TrimEnd('?')).Append(" __v ? (").Append(pType).Append(")__v : default(").Append(pType).Append(")!)");
                     }
                     else
                     {

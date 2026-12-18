@@ -315,7 +315,7 @@ internal static class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("        {");
             if (entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None)
                 sb.Append(indent).AppendLine("            if (_writing) return;");
-            sb.Append(indent).AppendLine("            if (source is null) return;");
+            sb.Append(indent).AppendLine("            if (source is not { } __src) return;");
             sb.Append(indent).Append("            var __target = ").Append(targetField).AppendLine(";");
             sb.Append(indent).AppendLine("            if (__target is null) return;");
 
@@ -417,11 +417,11 @@ internal static class WpfNativeDirectBindingEmitter
                 sb.Append(indent).Append("        private void OnWrite_").Append(i).AppendLine("()");
             }
             sb.Append(indent).AppendLine("        {");
-            sb.Append(indent).Append("            if (_writing || source is null || ").Append(field).AppendLine(" is null) return;");
+            sb.Append(indent).Append("            if (_writing || source is not { } __src || ").Append(field).AppendLine(" is null) return;");
             sb.Append(indent).AppendLine("            _writing = true;");
             sb.Append(indent).AppendLine("            try");
             sb.Append(indent).AppendLine("            {");
-            var ownerExpr = "source";
+            var ownerExpr = "__src";
             for (var h = 0; h < entry.Steps.Length - 1; h++)
             {
                 var step = entry.Steps[h];
@@ -466,7 +466,7 @@ internal static class WpfNativeDirectBindingEmitter
     {
         if (entry.IsExpression)
         {
-            sb.Append(indent).AppendLine("var __context = source;");
+            sb.Append(indent).AppendLine("var __context = __src;");
             var expr = "(" + entry.ExpressionCode + ")";
             if (entry.TargetPropertyType.SpecialType == SpecialType.System_String)
             {
@@ -488,10 +488,10 @@ internal static class WpfNativeDirectBindingEmitter
         }
         if (entry.Steps.Length == 1)
         {
-            EmitAssignment(sb, indent, entry, "source." + Id(entry.Steps[0].PropertyName));
+            EmitAssignment(sb, indent, entry, "__src." + Id(entry.Steps[0].PropertyName));
             return;
         }
-        var curExpr = "source";
+        var curExpr = "__src";
         for (var h = 0; h < entry.Steps.Length - 1; h++)
         {
             var step = entry.Steps[h];

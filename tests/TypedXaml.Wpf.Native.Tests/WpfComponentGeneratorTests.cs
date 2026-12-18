@@ -438,6 +438,112 @@ public sealed class WpfComponentGeneratorTests
     }
 
     [Fact]
+    public void Reactive_Component_collection_Prop_releases_for_GC_after_window_close_and_nullable_Command_param_preserves_null()
+    {
+        var (compilation, result) = Compile("""
+            using System.Collections.Generic;
+            using System.Windows.Controls;
+            using TypedXaml.Wpf;
+
+            namespace ReactiveFixture;
+
+            [Component]
+            public partial class SharedListComponent : UserControl
+            {
+                [Prop] public partial IReadOnlyList<string>? Items { get; set; }
+                public int ItemCount => Items?.Count ?? 0;
+                public int? LastSelected { get; private set; } = -1;
+
+                [Command]
+                public void Select(int? id) => LastSelected = id;
+            }
+            """);
+
+        Assert.Empty(result.Diagnostics);
+        using var pe = new MemoryStream();
+        var emit = compilation.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emit.Success, string.Join("\n", emit.Diagnostics));
+        var asm = System.Reflection.Assembly.Load(pe.ToArray());
+
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                var longLived = new System.Collections.ObjectModel.ObservableCollection<string>();
+                var weakComp = CreateShowAndCloseComponent(asm, longLived);
+
+                for (var i = 0; i < 6 && weakComp.IsAlive; i++)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                    PumpSta(10);
+                }
+
+                Assert.False(weakComp.IsAlive, "[Component] leaked via long-lived ObservableCollection [Prop] after Window.Close().");
+                GC.KeepAlive(longLived);
+            }
+            catch (Exception ex)
+            {
+                failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+            }
+            finally
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                if (!dispatcher.HasShutdownStarted) dispatcher.InvokeShutdown();
+            }
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(20)));
+        failure?.Throw();
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static WeakReference CreateShowAndCloseComponent(System.Reflection.Assembly assembly, System.Collections.ObjectModel.ObservableCollection<string> shared)
+        {
+            dynamic comp = Activator.CreateInstance(assembly.GetType("ReactiveFixture.SharedListComponent", throwOnError: true)!)!;
+            comp.Items = shared;
+
+            // Verify nullable value-type Command param preserves null vs 42
+            var cmd = (System.Windows.Input.ICommand)comp.SelectCommand;
+            cmd.Execute(null);
+            Assert.Null((int?)comp.LastSelected);
+            cmd.Execute(42);
+            Assert.Equal(42, (int?)comp.LastSelected);
+
+            var window = new System.Windows.Window
+            {
+                Content = (System.Windows.UIElement)comp,
+                Width = 100,
+                Height = 100,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = System.Windows.WindowStyle.None,
+                ShowActivated = false
+            };
+            window.Show();
+            PumpSta(20);
+            shared.Add("LiveItem");
+            Assert.Equal(1, (int)comp.ItemCount);
+            window.Close();
+            window.Content = null;
+            PumpSta(20);
+            return new WeakReference((object)comp);
+        }
+
+        static void PumpSta(int ms)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+            timer.Start();
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+        }
+    }
+
+    [Fact]
     public void Does_not_emit_helpers_for_unrelated_attributes()
     {
         var (_, result) = Compile("""

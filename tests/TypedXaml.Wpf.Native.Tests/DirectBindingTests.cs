@@ -21,6 +21,7 @@ public sealed class DirectBindingTests
         using System.ComponentModel;
         using System.Windows;
         namespace NativePrepareFixture;
+        public readonly record struct MetricPoint(string Label, double Value);
         public sealed class Customer : INotifyPropertyChanged
         {
             private string name = "Ada";
@@ -66,6 +67,7 @@ public sealed class DirectBindingTests
             public Visibility BannerVisibility { get => bannerVisibility; set { bannerVisibility = value; Raise(nameof(BannerVisibility)); } }
             public Order? CurrentOrder { get => currentOrder; set { currentOrder = value; Raise(nameof(CurrentOrder)); } }
             public ObservableCollection<Customer> Customers { get; } = new();
+            public ObservableCollection<MetricPoint> Metrics { get; } = new();
             public Customer? SelectedCustomer { get => selectedCustomer; set { selectedCustomer = value; Raise(nameof(SelectedCustomer)); } }
             public int SelectedIndex { get => selectedIndex; set { selectedIndex = value; Raise(nameof(SelectedIndex)); } }
             public System.DateTime? DueDate { get => dueDate; set { dueDate = value; Raise(nameof(DueDate)); } }
@@ -97,9 +99,9 @@ public sealed class DirectBindingTests
         Assert.Contains("Attach=\"True\"", fixture.Result.PreparedXaml);
         Assert.Contains("case \"Title\":", fixture.Result.GeneratedSource);
         Assert.Contains("case \"Progress\":", fixture.Result.GeneratedSource);
-        Assert.Contains("__target.Value = source.Progress;", fixture.Result.GeneratedSource);
-        Assert.Contains("__target.IsEnabled = source.CanSave;", fixture.Result.GeneratedSource);
-        Assert.Contains("__target.Visibility = source.BannerVisibility;", fixture.Result.GeneratedSource);
+        Assert.Contains("__target.Value = __src.Progress;", fixture.Result.GeneratedSource);
+        Assert.Contains("__target.IsEnabled = __src.CanSave;", fixture.Result.GeneratedSource);
+        Assert.Contains("__target.Visibility = __src.BannerVisibility;", fixture.Result.GeneratedSource);
     }
 
     [Fact]
@@ -631,7 +633,7 @@ public sealed class DirectBindingTests
 
         fixture.AssertSuccess(3);
         Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
-        Assert.Contains("source.@event", fixture.Result.GeneratedSource);
+        Assert.Contains("__src.@event", fixture.Result.GeneratedSource);
 
         RunOnSta(() =>
         {
@@ -668,6 +670,66 @@ public sealed class DirectBindingTests
 
                 vm.Title = "UpdatedRun";
                 Assert.Equal("UpdatedRun", run.Text);
+            }
+            finally
+            {
+                window.Close();
+                PumpDispatcher(20);
+            }
+        });
+    }
+
+    [Fact]
+    public void Adversarial_record_struct_DataTemplate_renders_live_without_CS1061()
+    {
+        var fixture = PrepareDirect("""
+            <ItemsControl x:Name="MetricList" ItemsSource="{Bind Metrics}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:MetricPoint}">
+                        <StackPanel>
+                            <TextBlock x:Name="MetricLabel" Text="{Bind Label, Mode=OneTime}" />
+                            <ProgressBar x:Name="MetricBar" Value="{Bind Value, Mode=OneTime}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """);
+
+        fixture.AssertSuccess(3);
+        Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
+            var metricType = asm.GetType("NativePrepareFixture.MetricPoint", throwOnError: true)!;
+            dynamic vm = Activator.CreateInstance(vmType)!;
+            vm.Metrics.Add((dynamic)Activator.CreateInstance(metricType, "CPU", 73.5)!);
+
+            view.DataContext = vm;
+            var window = new Window
+            {
+                Content = view,
+                Width = 200,
+                Height = 200,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false
+            };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+
+                var list = (ItemsControl)view.FindName("MetricList")!;
+                var container = (ContentPresenter)list.ItemContainerGenerator.ContainerFromIndex(0);
+                container.ApplyTemplate();
+                var label = (TextBlock)list.ItemTemplate.FindName("MetricLabel", container)!;
+                var bar = (ProgressBar)list.ItemTemplate.FindName("MetricBar", container)!;
+                Assert.Equal("CPU", label.Text);
+                Assert.Equal(73.5, bar.Value);
             }
             finally
             {

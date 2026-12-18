@@ -104,6 +104,7 @@
                                      Accept=".png,.jpg"
                                      Margin="0,0,0,10"/>
                     <ui:HotkeyBox Placeholder="Focus and press a shortcut (e.g. Ctrl+K)..."/>
+                    <ui:PinCodeBox Length="6" Margin="0,12,0,0"/>
                 </StackPanel>
             </StackPanel>
         </Grid>

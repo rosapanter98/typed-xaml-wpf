@@ -294,6 +294,17 @@ internal static class WpfCompiledBinding
         => TryBindCore(assignment, owner, "Binding", false, owner, context,
             requiresDependencyPropertyTarget: false, allowTwoWay: false, out expression, out _, out _);
 
+    internal static bool TryBindNativeTrigger(XamlPropertyAssignment assignment, INamedTypeSymbol owner,
+        BindingContext context, out string expression, out ITypeSymbol? valueType)
+    {
+        ITypeSymbol? captured = null;
+        var ok = TryBindCore(assignment, owner, "Binding", false, owner, context,
+            requiresDependencyPropertyTarget: false, allowTwoWay: false, out expression, out _, out _,
+            captureValueType: bound => captured = bound.Type);
+        valueType = captured;
+        return ok;
+    }
+
     internal static bool TryBindNativeDeferredRead(XamlPropertyAssignment assignment, XamlObjectNode node,
         INamedTypeSymbol owner, string propertyName, ITypeSymbol propertyType, INamedTypeSymbol? lookupType,
         BindingContext context, INamedTypeSymbol? inferredGridViewRowType, out string expression)
@@ -742,8 +753,8 @@ internal static class WpfCompiledBinding
                     recordPathProperty(assignment, index, steps.Count, property);
         }
 
-        if (captureValueType is not null && requiresDependencyPropertyTarget && !objectForm && !attached &&
-            mode != "OneWayToSource" && CanCaptureValueType())
+        if (captureValueType is not null && !objectForm && !attached &&
+            mode != "OneWayToSource" && (requiresDependencyPropertyTarget ? CanCaptureValueType() : steps.Count > 0))
             captureValueType(new BoundValueType(steps[steps.Count - 1].ValueType, (CSharpCompilation)pathCompilation));
         if (nativeArguments is not null)
             context.NativeBindingArguments![(assignment.Line, assignment.Column)] = nativeArguments

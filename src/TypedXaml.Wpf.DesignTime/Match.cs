@@ -38,11 +38,14 @@ public abstract class MatchBranch
     public DataTemplate? Template { get; set; }
 }
 
-/// <summary>A template branch selected when its condition is true.</summary>
+/// <summary>A template branch selected when its condition is true or its switch value matches.</summary>
 public sealed class Case : MatchBranch
 {
     /// <summary>Gets or sets the Boolean condition compiled by Typed XAML.</summary>
     public string When { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the value matched against <see cref="Switch.Value"/>.</summary>
+    public string Is { get; set; } = string.Empty;
 }
 
 /// <summary>The unconditional fallback template branch.</summary>

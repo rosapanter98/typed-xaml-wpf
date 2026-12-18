@@ -171,6 +171,12 @@ internal static class GallerySnippets
             """),
         new("HotkeyBox", """
             <ui:HotkeyBox Gesture="{Bind SaveShortcut}" Placeholder="Press shortcut..." />
+            """),
+        new("PinCodeBox", """
+            <ui:PinCodeBox Length="6" Code="{Bind OtpCode}" CompletedCommand="{Call VerifyOtp}" />
+            """),
+        new("TransitionContentControl", """
+            <ui:TransitionContentControl Content="{Bind ActiveView}" Transition="SlideUp" DurationMilliseconds="180" />
             """)
     ];
 

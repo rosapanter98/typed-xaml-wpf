@@ -56,9 +56,32 @@ hiding. Restore keyboard focus separately.
 <tx:If When="{tx:Bind ShowLoans}">
     <tx:For Each="{tx:Bind Loans}">
         <TextBlock Text="{tx:Bind Borrower}" />
+        <tx:Empty>
+            <TextBlock Text="No active loans." Opacity="0.6" />
+        </tx:Empty>
     </tx:For>
 </tx:If>
 ```
+
+`<tx:Empty>` is optional and binds to the outer model when the collection has no items.
+
+## Switch on an enum, string, or value
+
+```xml
+<tx:Switch Value="{tx:Bind Status}">
+    <tx:Case Is="Loading">
+        <TextBlock Text="Loading..." />
+    </tx:Case>
+    <tx:Case Is="Error">
+        <TextBlock Text="{tx:Bind ErrorMessage}" />
+    </tx:Case>
+    <tx:Default>
+        <TextBlock Text="{tx:Bind Summary}" />
+    </tx:Default>
+</tx:Switch>
+```
+
+When `Value` binds to an enum, every `<tx:Case Is="...">` is validated against the enum's members at compile time (`TX0218`). `<tx:Default>` is optional; without it, unmatched values collapse the host.
 
 `Loans` belongs to the outer model. `Borrower` belongs to each loan.
 The compiler uses the same item type inference as a WPF `ItemsControl`

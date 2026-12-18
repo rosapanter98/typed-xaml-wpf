@@ -54,6 +54,8 @@ internal static class LifetimeChecks
         panel.Children.Add(new CopyButton { Value = "sample" });
         panel.Children.Add(new FileDropZone { Accept = ".png" });
         panel.Children.Add(new HotkeyBox());
+        panel.Children.Add(new PinCodeBox { Length = 4, Code = "1234" });
+        panel.Children.Add(new TransitionContentControl { Transition = ContentTransition.Fade, Content = "Hello" });
         var window = new Window { Content = panel, Width = 300, Height = 200, ShowInTaskbar = false };
         window.Resources.MergedDictionaries.Add(new Theme());
         new WindowInteropHelper(window).EnsureHandle();

@@ -20,17 +20,21 @@ public sealed class ControlFlowRow(string label) : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
+public enum ControlFlowPhase { Idle, Running, Done }
+
 public sealed class ControlFlowModel : INotifyPropertyChanged
 {
     private bool showMain;
     private bool showExtra;
     private string title = "Loaded";
     private string emptyText = "Empty";
+    private ControlFlowPhase phase = ControlFlowPhase.Idle;
 
     public bool ShowMain { get => showMain; set => Set(ref showMain, value); }
     public bool ShowExtra { get => showExtra; set => Set(ref showExtra, value); }
     public string Title { get => title; set => Set(ref title, value); }
     public string EmptyText { get => emptyText; set => Set(ref emptyText, value); }
+    public ControlFlowPhase Phase { get => phase; set => Set(ref phase, value); }
     public ObservableCollection<ControlFlowRow> Items { get; } = [new("First"), new("Second")];
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -98,6 +102,27 @@ public partial class TypedControlFlowView : UserControl
         Layout(view);
         var resetElse = FindByTag<TextBlock>(view.IfElseHost, "else");
         Check(resetElse is not null && resetElse.Text == "Reset", "tx:Else should remount cleanly when When returns to false.");
+
+        // Verify tx:Switch swaps from Default -> Running -> Default
+        var defaultCase = FindByTag<TextBlock>(view.SwitchHost, "case-default");
+        Check(defaultCase is not null && defaultCase.Text == "Reset", "tx:Switch should render tx:Default when unmatched.");
+        model.Phase = ControlFlowPhase.Running;
+        Layout(view);
+        var runningCase = FindByTag<TextBlock>(view.SwitchHost, "case-running");
+        Check(runningCase is not null && runningCase.Text == "Active", "tx:Switch should mount matching tx:Case.");
+        model.Phase = ControlFlowPhase.Done;
+        Layout(view);
+        Check(FindByTag<TextBlock>(view.SwitchHost, "case-default") is not null, "tx:Switch should return to tx:Default for unmatched enum value.");
+
+        // Verify tx:For + tx:Empty when Items is cleared and repopulated
+        model.Items.Clear();
+        Layout(view);
+        var emptyList = FindByTag<TextBlock>(view.ForHost, "empty-list");
+        Check(emptyList is not null && emptyList.Text == "Reset", "tx:For should show tx:Empty when collection becomes empty.");
+        model.Items.Add(new("Back"));
+        Layout(view);
+        var restoredRows = FindAllByTag<TextBlock>(view.ForHost, "row");
+        Check(restoredRows.Count == 1 && restoredRows[0].Text == "Back", "tx:For should restore item rows when collection is repopulated.");
 
         host.RootVisual = null;
         return new WeakReference(view);

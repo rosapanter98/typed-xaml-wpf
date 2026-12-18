@@ -41,6 +41,11 @@ internal sealed class WpfNativeDeferredLoad
                     element.Element(Wpf + "ContentControl.Template")!, conditional.ElseContainer));
                 continue;
             }
+            if (flow is not null && element.Annotation<WpfNativeControlFlow.SwitchPlan>() is { } switchPlan)
+            {
+                pending.Add((switchPlan.Line, switchPlan.Column), new Load(switchPlan.Selector, null, switchPlan.DefaultContainer, switchPlan.Cases));
+                continue;
+            }
             if (IsDeclaration(element.Name.NamespaceName, element.Name.LocalName))
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -109,13 +114,45 @@ internal sealed class WpfNativeDeferredLoad
         }
 
         var value = load.Directive.Value.Trim();
+        var (line, column) = Position(load.Directive);
+        if (load.SwitchCases is not null)
+        {
+            var switchAssignment = new XamlPropertyAssignment("Binding", "", value, false, line, column);
+            if (!WpfCompiledBinding.TryBindNativeTrigger(switchAssignment, host, scope, out var switchExpr, out var valueType))
+            {
+                Report(load.Directive, "tx:Switch Value requires a valid typed binding on a typed DataContext.");
+                return null;
+            }
+            var enumType = valueType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+                ? nullable.TypeArguments[0]
+                : valueType;
+            var enumMembers = enumType?.TypeKind == TypeKind.Enum
+                ? new HashSet<string>(enumType.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).Select(f => f.Name), StringComparer.Ordinal)
+                : null;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var branch in load.SwitchCases)
+            {
+                if (!seen.Add(branch.Value))
+                {
+                    Report(branch.IsAttribute, $"Duplicate tx:Case Is=\"{branch.Value}\" inside tx:Switch.");
+                    return null;
+                }
+                if (enumMembers is not null && !enumMembers.Contains(branch.Value))
+                {
+                    Report(branch.IsAttribute, $"tx:Case Is=\"{branch.Value}\" is not a valid member of enum {enumType!.Name}.");
+                    return null;
+                }
+            }
+            admitted.Add(load);
+            return new ResolvedPropertyAssignment("Binding", switchExpr, null, null, line, column);
+        }
+
         if (!WpfNativeBooleanGuard.TryRead(value, scope, out var compiledMarkup, out var property))
         {
             ReportGuard(load.Directive);
             return null;
         }
 
-        var (line, column) = Position(load.Directive);
         var assignment = new XamlPropertyAssignment("Binding", "", compiledMarkup, false, line, column);
         if (!WpfCompiledBinding.TryBindNativeTrigger(assignment, host, scope, out var expression))
         {
@@ -143,6 +180,47 @@ internal sealed class WpfNativeDeferredLoad
             var host = load.Directive.Parent!;
             var prefix = host.GetPrefixOfNamespace(Wpf);
             var hostType = string.IsNullOrEmpty(prefix) ? "ContentControl" : prefix + ":ContentControl";
+
+            if (load.SwitchCases is not null)
+            {
+                var switchBaseSetter = new XElement(Wpf + "Setter", new XAttribute("Property", "Template"));
+                if (load.ElseContainer is not null)
+                {
+                    var defaultTemplate = load.ElseContainer.Elements().Single();
+                    defaultTemplate.Remove();
+                    load.ElseContainer.Remove();
+                    switchBaseSetter.Add(new XElement(Wpf + "Setter.Value", defaultTemplate));
+                }
+                else
+                {
+                    switchBaseSetter.Add(new XElement(Wpf + "Setter.Value", new XElement(Xaml + "Null")));
+                }
+
+                var switchStyle = new XElement(Wpf + "Style", new XAttribute("TargetType", hostType), switchBaseSetter);
+                if (load.ElseContainer is null)
+                    switchStyle.Add(VisibilitySetter("Collapsed"));
+
+                var triggers = new XElement(Wpf + "Style.Triggers");
+                foreach (var branch in load.SwitchCases)
+                {
+                    var caseTemplate = branch.Container.Elements().Single();
+                    caseTemplate.Remove();
+                    branch.Container.Remove();
+                    var caseTrigger = new XElement(Wpf + "DataTrigger",
+                        new XAttribute("Binding", load.Directive.Value),
+                        new XAttribute("Value", branch.Value));
+                    if (load.ElseContainer is null)
+                        caseTrigger.Add(VisibilitySetter("Visible"));
+                    caseTrigger.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Template"),
+                        new XElement(Wpf + "Setter.Value", caseTemplate)));
+                    triggers.Add(caseTrigger);
+                }
+                switchStyle.Add(triggers);
+                host.AddFirst(new XElement(Wpf + "ContentControl.Style", switchStyle));
+                load.Directive.Remove();
+                continue;
+            }
+
             var binding = new XAttribute("Binding", load.Directive.Value);
             NativeXamlSourceMap.CopyOrigin(load.Directive, binding);
             var templateSetter = new XElement(Wpf + "Setter", new XAttribute("Property", "Template"));
@@ -171,7 +249,7 @@ internal sealed class WpfNativeDeferredLoad
 
             // Detach the original element before adding it to the setter. This
             // keeps its XML namespace declarations and authored line information.
-            load.Template.ReplaceWith(new XElement(Wpf + "ContentControl.Style", style));
+            load.Template!.ReplaceWith(new XElement(Wpf + "ContentControl.Style", style));
             load.Template.Name = Wpf + "Setter.Value";
             templateSetter.Add(load.Template);
             load.Directive.Remove();
@@ -217,5 +295,6 @@ internal sealed class WpfNativeDeferredLoad
         return info.HasLineInfo() ? (info.LineNumber, info.LinePosition) : (1, 1);
     }
 
-    private sealed record Load(XAttribute Directive, XElement Template, XElement? ElseContainer = null);
+    private sealed record Load(XAttribute Directive, XElement? Template, XElement? ElseContainer = null,
+        List<WpfNativeControlFlow.SwitchCase>? SwitchCases = null);
 }

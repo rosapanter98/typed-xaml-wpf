@@ -20,7 +20,7 @@ public sealed class Else : System.Windows.Controls.ContentControl
 }
 
 /// <summary>Editor shape for a Native item template.</summary>
-public sealed class For : System.Windows.Controls.ContentControl
+public sealed class For : System.Windows.Controls.ItemsControl
 {
     /// <summary>Identifies the collection.</summary>
     public static readonly DependencyProperty EachProperty =
@@ -28,4 +28,20 @@ public sealed class For : System.Windows.Controls.ContentControl
 
     /// <summary>Gets or sets the collection whose items supply the template's DataContext.</summary>
     public IEnumerable? Each { get => (IEnumerable?)GetValue(EachProperty); set => SetValue(EachProperty, value); }
+}
+
+/// <summary>Editor shape for the optional empty-state branch inside <see cref="For"/>.</summary>
+public sealed class Empty : System.Windows.Controls.ContentControl
+{
+}
+
+/// <summary>Editor shape for multi-branch conditional content in a Native view.</summary>
+public sealed class Switch : System.Windows.Controls.ItemsControl
+{
+    /// <summary>Identifies the selector value.</summary>
+    public static readonly DependencyProperty ValueProperty =
+        DependencyProperty.Register(nameof(Value), typeof(object), typeof(Switch));
+
+    /// <summary>Gets or sets the value matched against each <see cref="Case"/>.</summary>
+    public object? Value { get => GetValue(ValueProperty); set => SetValue(ValueProperty, value); }
 }

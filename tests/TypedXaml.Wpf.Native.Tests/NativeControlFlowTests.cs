@@ -10,9 +10,12 @@ public sealed class NativeControlFlowTests
     private static readonly XNamespace Tx = "urn:typed-xaml";
     private const string Model = """
         namespace NativePrepareFixture;
+        public enum LoadState { Idle, Loading, Ready }
         public class ViewModel : Model
         {
             public Line[] Lines { get; } = [];
+            public LoadState State { get; set; } = LoadState.Idle;
+            public string EmptyMessage => "Nothing here";
         }
         public class Line : Model
         {
@@ -185,5 +188,62 @@ public sealed class NativeControlFlowTests
             </wx:If>
             """);
         fixture.AssertFailure("TX0215");
+    }
+
+    [Fact]
+    public void Switch_compiles_enum_cases_and_default_into_data_triggers()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:Switch Value="{Bind State}">
+                <wx:Case Is="Loading">
+                    <TextBlock Text="Loading..." />
+                </wx:Case>
+                <wx:Case Is="Ready">
+                    <TextBlock Text="{Bind Name}" />
+                </wx:Case>
+                <wx:Default>
+                    <TextBlock Text="{Bind EmptyMessage}" />
+                </wx:Default>
+            </wx:Switch>
+            """, dataType: "local:ViewModel", extraSource: Model, implicitExtensions: true);
+        fixture.AssertSuccess(3);
+        var view = XDocument.Parse(fixture.Result.PreparedXaml);
+        var host = Assert.Single(view.Descendants(Wpf + "ContentControl"));
+        var style = Assert.Single(host.Descendants(Wpf + "Style"));
+        var triggers = style.Descendants(Wpf + "DataTrigger").ToArray();
+        Assert.Equal(2, triggers.Length);
+        Assert.Equal("Loading", (string?)triggers[0].Attribute("Value"));
+        Assert.Equal("Ready", (string?)triggers[1].Attribute("Value"));
+        Assert.DoesNotContain(view.Descendants(), e => e.Name.Namespace == Tx);
+    }
+
+    [Theory]
+    [InlineData("""<wx:Switch Value="{wx:Bind State}"><wx:Case Is="Loadng"><TextBlock/></wx:Case></wx:Switch>""")]
+    [InlineData("""<wx:Switch Value="{wx:Bind State}"><wx:Case Is="Ready"><TextBlock/></wx:Case><wx:Case Is="Ready"><Border/></wx:Case></wx:Switch>""")]
+    [InlineData("""<wx:Switch Value="{wx:Bind State}"></wx:Switch>""")]
+    public void Invalid_Switch_cases_fail_with_TX0218(string body)
+    {
+        var fixture = NativeTestSchema.Prepare(body, dataType: "local:ViewModel", extraSource: Model);
+        fixture.AssertFailure("TX0218");
+    }
+
+    [Fact]
+    public void For_with_Empty_binds_outer_scope_and_emits_HasItems_trigger()
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <wx:For Each="{Bind Lines}">
+                <TextBlock Text="{Bind ItemText}" />
+                <wx:Empty>
+                    <TextBlock Text="{Bind EmptyMessage}" />
+                </wx:Empty>
+            </wx:For>
+            """, dataType: "local:ViewModel", extraSource: Model, implicitExtensions: true);
+        fixture.AssertSuccess(3);
+        var view = XDocument.Parse(fixture.Result.PreparedXaml);
+        var items = Assert.Single(view.Descendants(Wpf + "ItemsControl"));
+        var trigger = Assert.Single(items.Descendants(Wpf + "DataTrigger"));
+        Assert.Equal("False", (string?)trigger.Attribute("Value"));
+        Assert.Contains("HasItems", (string?)trigger.Attribute("Binding"));
+        Assert.DoesNotContain(view.Descendants(), e => e.Name.Namespace == Tx);
     }
 }

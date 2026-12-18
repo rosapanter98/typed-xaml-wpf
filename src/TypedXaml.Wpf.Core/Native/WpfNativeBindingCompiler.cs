@@ -295,7 +295,7 @@ public sealed class WpfNativeBindingCompiler
         document = stateMatches.Normalize(document, cancellationToken);
         WpfNativeControlFlow? flow = null;
         if (controlFlow || namespaceOnly && capture.Document.Root.Descendants().Any(e =>
-                e.Name.NamespaceName == WpfXmlNamespaces.TypedXaml && e.Name.LocalName is "If" or "For"))
+                e.Name.NamespaceName == WpfXmlNamespaces.TypedXaml && e.Name.LocalName is "If" or "For" or "Switch"))
         {
             flow = new WpfNativeControlFlow();
             document = flow.Normalize(document, capture.Document.Root, capture.IgnoredNamespaces,

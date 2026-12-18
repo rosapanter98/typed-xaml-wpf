@@ -16,6 +16,17 @@
         </Border>
         <tx:For x:Name="ForHost" Each="{tx:Bind Items}">
             <TextBlock Tag="row" Text="{tx:Bind Label}" />
+            <tx:Empty>
+                <TextBlock Tag="empty-list" Text="{tx:Bind EmptyText}" />
+            </tx:Empty>
         </tx:For>
+        <tx:Switch x:Name="SwitchHost" Value="{tx:Bind Phase}">
+            <tx:Case Is="Running">
+                <TextBlock Tag="case-running" Text="{tx:Bind Title}" />
+            </tx:Case>
+            <tx:Default>
+                <TextBlock Tag="case-default" Text="{tx:Bind EmptyText}" />
+            </tx:Default>
+        </tx:Switch>
     </StackPanel>
 </UserControl>

@@ -159,6 +159,16 @@ internal static class ExtrasChecks
         hotkey.Gesture = null;
         Require(hotkey.DisplayText == "", "HotkeyBox clears DisplayText when Gesture is null");
 
+        var pin = new PinCodeBox { Length = 4 };
+        string? completedPin = null;
+        pin.Completed += (_, code) => completedPin = code;
+        pin.PasteCode("12ab34");
+        Require(pin.Code == "1234" && completedPin == "1234", "PinCodeBox filters non-digits on paste and raises Completed");
+
+        var transition = new TransitionContentControl { Transition = ContentTransition.SlideUp, Content = "First" };
+        transition.Content = "Second";
+        Require(Equals(transition.Content, "Second"), "TransitionContentControl updates Content cleanly");
+
         window.Close();
     }
 

@@ -52,7 +52,7 @@ jobs:
           dotnet-version: '10.0.4xx'
 
       - name: Test Native MSBuild tasks
-        run: dotnet run --project tests/Wxsg.Tests/Wxsg.Tests.csproj
+        run: dotnet run --project tests/TypedXaml.Wpf.Build.Tests/TypedXaml.Wpf.Build.Tests.csproj
 
   native-package:
     name: Native package build and verify

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <RollForward>Major</RollForward>
+    <!-- Fresh launches remain the default. Avoid collecting optimization profiles
+         that disappear when a short-lived compiler exits. -->
+    <TieredPGO>false</TieredPGO>
+    <IsPackable>false</IsPackable>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativeInputFile.cs" Link="NativeInputFile.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativeFileBatch.cs"
+             Link="NativeFileBatch.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativePublicationStore.cs"
+             Link="NativePublicationStore.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativeCSharpLineEdits.cs" Link="NativeCSharpLineEdits.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TypedXaml.Wpf.Core\TypedXaml.Wpf.Core.csproj" />
+    <ProjectReference Include="..\..\external\XamlToCSharpGenerator\src\XamlToCSharpGenerator.Compiler\XamlToCSharpGenerator.Compiler.csproj" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" PrivateAssets="all" Publish="true" />
+  </ItemGroup>
+</Project>

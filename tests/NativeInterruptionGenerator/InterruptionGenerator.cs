@@ -12,7 +12,7 @@ public sealed class InterruptionGenerator : ISourceGenerator
 
     public void Execute(GeneratorExecutionContext context)
     {
-        const string compilerName = "XamlToCSharpGenerator.Native.WPF.Compiler.dll";
+        const string compilerName = "TypedXaml.Wpf.Compiler.dll";
         var compiler = Environment.GetCommandLineArgs().FirstOrDefault(argument =>
             Path.GetFileName(argument).Equals(compilerName, StringComparison.OrdinalIgnoreCase));
         // Csc also discovers this peer. Never pause ordinary compilation or a compiler server.

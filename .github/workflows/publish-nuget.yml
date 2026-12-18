@@ -109,7 +109,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Failed to check out the tagged source.' }
 
       - name: Test Native MSBuild tasks
-        run: dotnet run --project tests/Wxsg.Tests/Wxsg.Tests.csproj
+        run: dotnet run --project tests/TypedXaml.Wpf.Build.Tests/TypedXaml.Wpf.Build.Tests.csproj
 
       - name: Build and verify the package
         id: verify
@@ -118,7 +118,7 @@ jobs:
           PUBLISH_REQUESTED: ${{ inputs.publish }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $project = 'src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj'
+          $project = 'src/TypedXaml.Wpf.Generator/TypedXaml.Wpf.Generator.csproj'
           $version = dotnet msbuild $project -getProperty:PackageVersion
           if ($LASTEXITCODE -ne 0 -or $version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
               throw 'Could not determine the package version.'

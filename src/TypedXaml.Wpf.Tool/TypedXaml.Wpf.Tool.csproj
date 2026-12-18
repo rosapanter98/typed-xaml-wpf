@@ -21,7 +21,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\XamlToCSharpGenerator.Generator.WPF\XamlToCSharpGenerator.Generator.WPF.csproj"
+    <ProjectReference Include="..\TypedXaml.Wpf.Generator\TypedXaml.Wpf.Generator.csproj"
                       ReferenceOutputAssembly="false" OutputItemType="TypedXamlAnalyzerOutput" PrivateAssets="all" />
     <PackageReference Include="System.Text.Json" Version="$(XamlToCSharpGeneratorJsonVersion)" PrivateAssets="all"
                       ExcludeAssets="all" GeneratePathProperty="true" />
@@ -30,7 +30,7 @@
     <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="8.0.0" PrivateAssets="all"
                       ExcludeAssets="all" GeneratePathProperty="true" />
     <None Include="..\..\docs\nuget\Tool.md" Pack="true" PackagePath="README.md" />
-    <None Include="..\XamlToCSharpGenerator.Generator.WPF\package-icon.png" Pack="true" PackagePath="package-icon.png" />
+    <None Include="..\TypedXaml.Wpf.Generator\package-icon.png" Pack="true" PackagePath="package-icon.png" />
     <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
     <None Include="..\..\external\XamlToCSharpGenerator\LICENSE" Pack="true" PackagePath="notices/XamlToCSharpGenerator/" />
     <None Include="..\..\notices\dotnet-wpf-LICENSE.txt" Pack="true" PackagePath="notices/dotnet-wpf-LICENSE.txt" />
@@ -43,11 +43,11 @@
     <!-- The SDK hosts our build logger. Do not ship MSBuild with the tool. -->
     <PackageReference Include="Microsoft.Build.Framework" Version="17.8.43" PrivateAssets="all" ExcludeAssets="runtime" />
     <Compile Include="..\Shared\CompactProjectEdit.cs" Link="CompactProjectEdit.cs" />
-    <Compile Include="..\XamlToCSharpGenerator.Native.WPF.Compiler\BindingRepairReport.cs" Link="BindingRepairReport.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Compiler\BindingRepairReport.cs" Link="BindingRepairReport.cs" />
     <None Update="Analyze.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativeFileBatch.cs" Link="NativeFileBatch.cs" />
-    <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativePublicationStore.cs" Link="NativePublicationStore.cs" />
-    <Compile Include="..\XamlToCSharpGenerator.Build.Tasks\NativeXamlSourceMap.cs" Link="NativeXamlSourceMap.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativeFileBatch.cs" Link="NativeFileBatch.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativePublicationStore.cs" Link="NativePublicationStore.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativeXamlSourceMap.cs" Link="NativeXamlSourceMap.cs" />
     <None Update="Eject.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

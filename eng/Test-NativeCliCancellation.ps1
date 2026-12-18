@@ -43,7 +43,7 @@ foreach ($path in @($archive,$cached)) {
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $verified.PackageSHA256) { throw 'Exact verified archive required.' }
 }
 $cacheRoot = Split-Path $cached
-$cli = Join-Path $cacheRoot 'buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll'
+$cli = Join-Path $cacheRoot 'buildTransitive/native/net8.0/TypedXaml.Wpf.Compiler.dll'
 $fixture = Join-Path $repo 'tests/NativePackageSmoke'
 $fixtureFiles = @('NativePackageSmoke.csproj','NativeView.xaml','NativeView.xaml.cs','Program.cs',
     'Resources.xaml','SelectedView.xaml','SelectedView.xaml.cs','SmokeModel.cs','ColumnReadProbe.cs', 'DataTriggerReadProbe.cs')

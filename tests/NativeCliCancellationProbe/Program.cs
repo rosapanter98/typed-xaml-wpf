@@ -13,7 +13,7 @@ namespace NativeCliCancellationProbe;
 
 internal static class Program
 {
-    private const string CompilerName = "XamlToCSharpGenerator.Native.WPF.Compiler.dll";
+    private const string CompilerName = "TypedXaml.Wpf.Compiler.dll";
     private const uint WaitTimeout = 258;
     private static int receivedBreaks;
     private static readonly Native.Handler ConsumeSignal = kind =>

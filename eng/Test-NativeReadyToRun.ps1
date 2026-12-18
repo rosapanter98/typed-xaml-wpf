@@ -42,7 +42,7 @@ if ($packageHash -cne $verified.PackageSHA256 -or -not (Test-Path -LiteralPath $
     throw 'The exact sealed archive and restored package are required.'
 }
 $dotnet = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
-$compilerName = 'XamlToCSharpGenerator.Native.WPF.Compiler'
+$compilerName = 'TypedXaml.Wpf.Compiler'
 $portable = Join-Path $packageRoot 'buildTransitive/native/net8.0'
 $readyToRun = Join-Path $packageRoot 'buildTransitive/native/win-x64/net8.0'
 $fixture = Join-Path $repo 'tests/NativePackageSmoke'

@@ -11,7 +11,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.FindSymbols;
 using Microsoft.CodeAnalysis.Rename;
 using Microsoft.CodeAnalysis.Text;
-using XamlToCSharpGenerator.WPF.Binding;
+using TypedXaml.Wpf.Core.Binding;
 
 namespace TypedXaml.Wpf.VisualStudio;
 

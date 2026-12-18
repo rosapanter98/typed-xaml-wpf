@@ -863,7 +863,7 @@ function Test-PackageIsolation {
 
     $direct = Get-Content -LiteralPath (Join-Path $OutputRoot 'package-isolation-direct.log') -Raw | ConvertFrom-Json
     $indirect = Get-Content -LiteralPath (Join-Path $OutputRoot 'package-isolation-dependent.log') -Raw | ConvertFrom-Json
-    $generatorPattern = '*XamlToCSharpGenerator.Generator.WPF.dll'
+    $generatorPattern = '*TypedXaml.Wpf.Generator.dll'
     $directAnalyzers = @($direct.Items.Analyzer) + @($direct.Items.ResolvedAnalyzers)
     $indirectAnalyzers = @($indirect.Items.Analyzer) + @($indirect.Items.ResolvedAnalyzers)
     if ($direct.Properties.TypedXamlEnabled -cne 'true' -or
@@ -916,7 +916,7 @@ try {
         }
     }
     if ($ExpectedHostArchitecture) {
-        $portableCompiler = Join-Path $installedPackage 'buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll'
+        $portableCompiler = Join-Path $installedPackage 'buildTransitive/native/net8.0/TypedXaml.Wpf.Compiler.dll'
         $hostOptions = @("-p:DotNetHostPath=$dotnetHost","-p:ExpectedPortableCompiler=$portableCompiler")
         $common += $hostOptions
     }

@@ -7,8 +7,8 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 using TypedXaml.Wpf.VisualStudio;
 using XamlToCSharpGenerator.Core.Models;
-using XamlToCSharpGenerator.WPF.Binding;
-using XamlToCSharpGenerator.WPF.Native;
+using TypedXaml.Wpf.Core.Binding;
+using TypedXaml.Wpf.Core.Native;
 
 internal static partial class Program
 {

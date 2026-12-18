@@ -50,7 +50,7 @@ public sealed class CancellationLogger : ILogger
 
     private void OnTaskStarted(object sender, TaskStartedEventArgs args)
     {
-        if (args.TaskName is not ("WxsgPrepareNativeXaml" or "XamlToCSharpGenerator.Build.Tasks.WxsgPrepareNativeXaml")) return;
+        if (args.TaskName is not ("WxsgPrepareNativeXaml" or "TypedXaml.Wpf.Build.Tasks.WxsgPrepareNativeXaml")) return;
         WriteReceipt(".task-started.json", new
         {
             args.TaskName, ProcessId = Environment.ProcessId,
@@ -63,7 +63,7 @@ public sealed class CancellationLogger : ILogger
 
     private void OnTaskFinished(object sender, TaskFinishedEventArgs args)
     {
-        if (args.TaskName is not ("WxsgPrepareNativeXaml" or "XamlToCSharpGenerator.Build.Tasks.WxsgPrepareNativeXaml")) return;
+        if (args.TaskName is not ("WxsgPrepareNativeXaml" or "TypedXaml.Wpf.Build.Tasks.WxsgPrepareNativeXaml")) return;
         WriteReceipt(".task-finished.json", new
         {
             args.TaskName, args.Succeeded, ProcessId = Environment.ProcessId,

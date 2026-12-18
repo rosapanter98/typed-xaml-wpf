@@ -15,8 +15,8 @@ using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Operations;
 using TypedXaml.Wpf.Shared;
-using XamlToCSharpGenerator.Generator.WPF;
-using XamlToCSharpGenerator.WPF.Framework;
+using TypedXaml.Wpf.Generator;
+using TypedXaml.Wpf.Core.Framework;
 
 namespace TypedXaml.Wpf.VisualStudio;
 

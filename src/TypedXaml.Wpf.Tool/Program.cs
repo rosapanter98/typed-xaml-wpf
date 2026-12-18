@@ -362,7 +362,7 @@ internal static partial class Program
             await hookChecks.CheckGraphAsync(token);
 
             var analyzerPath = Path.Combine(AppContext.BaseDirectory, "analyzers");
-            if (!File.Exists(Path.Combine(analyzerPath, "XamlToCSharpGenerator.Generator.WPF.dll")))
+            if (!File.Exists(Path.Combine(analyzerPath, "TypedXaml.Wpf.Generator.dll")))
                 throw new IOException("The Typed XAML tool is missing its compiler analyzer payload.");
 
             var analyzerDestination = Directory.CreateDirectory(Path.Combine(workspace, "analyzers")).FullName;

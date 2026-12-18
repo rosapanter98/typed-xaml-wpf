@@ -16,7 +16,7 @@ using Microsoft.VisualStudio.LanguageServices;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
-using XamlToCSharpGenerator.WPF.Native;
+using TypedXaml.Wpf.Core.Native;
 
 namespace TypedXaml.Wpf.VisualStudio;
 

@@ -148,7 +148,7 @@ function Test-ResourceAuditAnalyzerReuse {
     })
     if ($originalPeer.Count -ne 1) { throw 'Expected the built peer generator in the real compilation.' }
     Copy-Item -LiteralPath $originalPeer[0].GetAttribute('Path') -Destination $peer
-    $task = Join-Path (Split-Path -Parent $cached) 'buildTransitive/tasks/net8.0/XamlToCSharpGenerator.Build.Tasks.dll'
+    $task = Join-Path (Split-Path -Parent $cached) 'buildTransitive/tasks/net8.0/TypedXaml.Wpf.Build.Tasks.dll'
     $references = $manifest.SelectNodes('/NativeCompilation/References/Item').GetAttribute('Path') -join ';'
     @'
 <Project>

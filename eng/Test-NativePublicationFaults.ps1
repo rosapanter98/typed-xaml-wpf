@@ -271,7 +271,7 @@ function Get-VerifiedRetirementPackage([string]$VerificationRoot) {
     $id = $packageId.ToLowerInvariant()
     $package = Join-Path $cache "$id/$($version.ToLowerInvariant())"
     $cachedArchive = Join-Path $package "$id.$($version.ToLowerInvariant()).nupkg"
-    $taskEntry = 'buildTransitive/tasks/net8.0/XamlToCSharpGenerator.Build.Tasks.dll'
+    $taskEntry = 'buildTransitive/tasks/net8.0/TypedXaml.Wpf.Build.Tasks.dll'
     $taskAssembly = Join-Path $package $taskEntry
     foreach ($path in @($archive,$cachedArchive)) {
         if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne [string]$verified.PackageSHA256) {
@@ -320,7 +320,7 @@ function Invoke-InstalledRetirement([string]$CaseRoot, [string]$Name, [string]$T
     $document = [Xml.XmlDocument]::new()
     $projectNode = $document.CreateElement('Project')
     [void]$document.AppendChild($projectNode)
-    $taskName = 'XamlToCSharpGenerator.Build.Tasks.WxsgRetireNativePublication'
+    $taskName = 'TypedXaml.Wpf.Build.Tasks.WxsgRetireNativePublication'
     $using = $document.CreateElement('UsingTask')
     $using.SetAttribute('TaskName', $taskName)
     $using.SetAttribute('AssemblyFile', $TaskAssembly)
@@ -387,8 +387,8 @@ try {
         [void][IO.Directory]::CreateDirectory($path)
     }
     $sourcePaths = @($project, (Join-Path $repo 'tests/NativePublicationHarness/Program.cs'),
-        (Join-Path $repo 'src/XamlToCSharpGenerator.Build.Tasks/NativeFileBatch.cs'),
-        (Join-Path $repo 'src/XamlToCSharpGenerator.Build.Tasks/NativePublicationStore.cs'),
+        (Join-Path $repo 'src/TypedXaml.Wpf.Build.Tasks/NativeFileBatch.cs'),
+        (Join-Path $repo 'src/TypedXaml.Wpf.Build.Tasks/NativePublicationStore.cs'),
         (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1'), $PSCommandPath, $config)
     $result.SourceInputs = @(Snapshot-Files $sourcePaths $repo)
     if ($PackageVerificationRoot) {

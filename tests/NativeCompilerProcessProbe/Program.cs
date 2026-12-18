@@ -8,7 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
-using XamlToCSharpGenerator.Build.Tasks;
+using TypedXaml.Wpf.Build.Tasks;
 
 namespace Wxsg.NativeCompilerProcessProbe;
 

@@ -66,7 +66,7 @@ $common = @("-p:WxsgPackageId=$packageId", "-p:RestorePackagesPath=$packages",
 function Test-PortableCompilerArchive([string]$Path) {
     $root = 'buildTransitive/native/'
     $portable = $root + 'net8.0/'
-    $compiler = 'XamlToCSharpGenerator.Native.WPF.Compiler'
+    $compiler = 'TypedXaml.Wpf.Compiler'
     $nonPortableFlags = [Reflection.PortableExecutable.CorFlags]::Requires32Bit -bor
         [Reflection.PortableExecutable.CorFlags]::Prefers32Bit -bor
         [Reflection.PortableExecutable.CorFlags]::NativeEntryPoint
@@ -172,7 +172,7 @@ try {
             # Keep the project's explicit public URL, but do not infer a branch from the checkout's HEAD.
             $releasePackOptions += '-p:PublishRepositoryUrl=false'
         }
-        Run-DotNet 'pack' (@('pack', 'src/XamlToCSharpGenerator.Generator.WPF/XamlToCSharpGenerator.Generator.WPF.csproj',
+        Run-DotNet 'pack' (@('pack', 'src/TypedXaml.Wpf.Generator/TypedXaml.Wpf.Generator.csproj',
             "-p:CustomAfterMicrosoftCommonTargets=$normalizeDebugPaths",
             '-c', 'Release', '--artifacts-path', (Join-Path $OutputRoot 'pack'), '-o', $feed,
             "-p:Version=$PackageVersion", "-p:PackageVersion=$PackageVersion", "-p:RestoreConfigFile=$repoConfig") + $common + $releasePackOptions)
@@ -213,10 +213,10 @@ try {
     }
 
     $testArtifacts = Join-Path $OutputRoot 'tests'
-    Run-DotNet 'build-native-tests' (@('build', 'tests/Wxsg.Native.Tests/Wxsg.Native.Tests.csproj',
+    Run-DotNet 'build-native-tests' (@('build', 'tests/TypedXaml.Wpf.Native.Tests/TypedXaml.Wpf.Native.Tests.csproj',
         '-c', 'Release', '-f', 'net10.0-windows', '--artifacts-path', $testArtifacts,
         "-p:RestoreConfigFile=$repoConfig") + $common)
-    $testDll = Join-Path $testArtifacts 'bin/Wxsg.Native.Tests/release/Wxsg.Native.Tests.dll'
+    $testDll = Join-Path $testArtifacts 'bin/TypedXaml.Wpf.Native.Tests/release/TypedXaml.Wpf.Native.Tests.dll'
     $testResult = Join-Path $OutputRoot 'native-tests.xml'
     Run-DotNet 'native-tests' @($testDll, '-noLogo', '-noColor', '-parallel', 'none', '-xml', $testResult)
     [xml]$result = Get-Content -LiteralPath $testResult -Raw
@@ -508,7 +508,7 @@ try {
     $compilerFolderPublish = $null
     if (!$ExistingPackage) {
         $compilerPublish = Join-Path $OutputRoot 'compiler-publish'
-        $compilerName = 'XamlToCSharpGenerator.Native.WPF.Compiler'
+        $compilerName = 'TypedXaml.Wpf.Compiler'
         Run-DotNet 'publish-native-compiler' (@('publish', "src/$compilerName/$compilerName.csproj",
             '-c', 'Release', '-f', 'net8.0', '--no-build', '--no-restore', '--artifacts-path', (Join-Path $OutputRoot 'pack'),
             '-o', $compilerPublish, "-p:Version=$PackageVersion", "-p:PackageVersion=$PackageVersion", "-p:RestoreConfigFile=$repoConfig") + $common)

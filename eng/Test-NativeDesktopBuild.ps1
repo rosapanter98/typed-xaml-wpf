@@ -217,7 +217,7 @@ function Test-DesktopToolkitPeer([string[]]$BuildOptions, [string]$CompilerVersi
         }
         $allAnalyzers = @([regex]::Matches($invocation.Line, '/analyzer:(?:"(?<path>[^"]+)"|(?<path>[^\s"]+))') |
             ForEach-Object { $_.Groups['path'].Value })
-        $packageAnalyzer = @($allAnalyzers | Where-Object { [IO.Path]::GetFileName($_) -eq 'XamlToCSharpGenerator.Generator.WPF.dll' })
+        $packageAnalyzer = @($allAnalyzers | Where-Object { [IO.Path]::GetFileName($_) -eq 'TypedXaml.Wpf.Generator.dll' })
         if ($packageAnalyzer.Count -ne [int]($invocation.LineNumber -gt $temporaryEnd[0].LineNumber)) {
             throw 'Only the final Csc invocation should receive the Typed XAML analyzer, exactly once.'
         }

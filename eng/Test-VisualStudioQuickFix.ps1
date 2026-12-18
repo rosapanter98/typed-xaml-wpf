@@ -81,7 +81,7 @@ try {
     $zip = [IO.Compression.ZipFile]::OpenRead($archive)
     try {
         $required = @('extension.vsixmanifest','[Content_Types].xml','TypedXaml.Wpf.VisualStudio.dll',
-            'XamlToCSharpGenerator.WPF.VisualStudio.dll','XamlToCSharpGenerator.Compiler.VisualStudio.dll','XamlToCSharpGenerator.Core.VisualStudio.dll',
+            'TypedXaml.Wpf.Core.VisualStudio.dll','XamlToCSharpGenerator.Compiler.VisualStudio.dll','XamlToCSharpGenerator.Core.VisualStudio.dll',
             'XamlToCSharpGenerator.ExpressionSemantics.VisualStudio.dll','XamlToCSharpGenerator.Framework.Abstractions.VisualStudio.dll',
             'XamlToCSharpGenerator.MiniLanguageParsing.VisualStudio.dll','System.Text.Json.dll','System.Text.Encodings.Web.dll',
             'Microsoft.Bcl.AsyncInterfaces.dll','LICENSE','package-icon.png','notices/LICENSE')
@@ -98,7 +98,7 @@ try {
         }
         $hostFiles = @($zip.Entries | Where-Object {
             $_.Name -match '^Microsoft\.(?:CodeAnalysis|VisualStudio)(?:\..+)?\.dll$' -or
-            $_.Name -match '^XamlToCSharpGenerator\..*(?<!\.VisualStudio)\.dll$'
+            $_.Name -match '^(?:XamlToCSharpGenerator|TypedXaml\.Wpf\.Core)\..*(?<!\.VisualStudio)\.dll$'
         })
         if ($hostFiles.Count -gt 0) {
             throw "The VSIX contains host or app build binaries. $($hostFiles.FullName -join ', ')"
@@ -129,7 +129,7 @@ try {
 
     $probe = Join-Path $build 'bin/VisualStudioQuickFixSmoke/release/VisualStudioQuickFixSmoke.exe'
     $probeLog = Join-Path $OutputRoot 'editor-probe.log'
-    $analyzer = Join-Path $build 'bin/XamlToCSharpGenerator.Generator.WPF/release/XamlToCSharpGenerator.Generator.WPF.dll'
+    $analyzer = Join-Path $build 'bin/TypedXaml.Wpf.Generator/release/TypedXaml.Wpf.Generator.dll'
     & $probe $analyzer *> $probeLog
     if ($LASTEXITCODE -ne 0) {
         Get-Content -LiteralPath $probeLog -Tail 35 | Write-Host
@@ -138,14 +138,14 @@ try {
     Get-Content -LiteralPath $probeLog | Write-Host
 
     $taskBuild = Join-Path $OutputRoot 'selection-task'
-    $taskProject = 'src/XamlToCSharpGenerator.Build.Tasks/XamlToCSharpGenerator.Build.Tasks.csproj'
+    $taskProject = 'src/TypedXaml.Wpf.Build.Tasks/TypedXaml.Wpf.Build.Tasks.csproj'
     $taskLog = Join-Path $OutputRoot 'build-selection-task.log'
     & dotnet build $taskProject -c Release -f net8.0 --artifacts-path $taskBuild --disable-build-servers -m:1 -nr:false -p:UseSharedCompilation=false *> $taskLog
     if ($LASTEXITCODE -ne 0) {
         Get-Content -LiteralPath $taskLog -Tail 35 | Write-Host
         throw "The Native design-time selection task did not build. See $taskLog."
     }
-    $tasks = @(Get-ChildItem -LiteralPath (Join-Path $taskBuild 'bin') -Recurse -File -Filter 'XamlToCSharpGenerator.Build.Tasks.dll')
+    $tasks = @(Get-ChildItem -LiteralPath (Join-Path $taskBuild 'bin') -Recurse -File -Filter 'TypedXaml.Wpf.Build.Tasks.dll')
     if ($tasks.Count -ne 1) { throw 'Expected one .NET 8 Native selection task.' }
 
     $fixture = Join-Path $OutputRoot 'design-time fixture'
@@ -159,7 +159,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $fixture 'StockDictionary.xaml'), @(
         '<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" />'
     ) -join "`n")
-    $nativeTargets = (Resolve-Path -LiteralPath 'src/XamlToCSharpGenerator.Build.WPF/buildTransitive/XamlToCSharpGenerator.Build.WPF.Native.targets').Path
+    $nativeTargets = (Resolve-Path -LiteralPath 'src/TypedXaml.Wpf.Build/buildTransitive/TypedXaml.Wpf.Build.Native.targets').Path
     $metadataLog = Join-Path $OutputRoot 'design-time-msbuild.json'
     $arguments = @('msbuild',$fixtureProject,'-t:GenerateMSBuildEditorConfigFile','-nologo','-v:q','-nr:false',
         '-p:TargetFramework=net8.0-windows','-p:DesignTimeBuild=true','-p:SkipCompilerExecution=true',

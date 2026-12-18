@@ -7,9 +7,9 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
-using XamlToCSharpGenerator.WPF.Binding;
-using XamlToCSharpGenerator.WPF.Framework;
-using XamlToCSharpGenerator.WPF.Native;
+using TypedXaml.Wpf.Core.Binding;
+using TypedXaml.Wpf.Core.Framework;
+using TypedXaml.Wpf.Core.Native;
 
 namespace TypedXaml.Wpf.VisualStudio;
 

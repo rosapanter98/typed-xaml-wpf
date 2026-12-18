@@ -3,7 +3,7 @@
     <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="$(MSBuildThisFileDirectory)..\XamlToCSharpGenerator.WPF\XamlToCSharpGenerator.WPF.csproj;
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\TypedXaml.Wpf.Core\TypedXaml.Wpf.Core.csproj;
         $(MSBuildThisFileDirectory)..\..\external\XamlToCSharpGenerator\src\XamlToCSharpGenerator.Compiler\XamlToCSharpGenerator.Compiler.csproj;
         $(MSBuildThisFileDirectory)..\..\external\XamlToCSharpGenerator\src\XamlToCSharpGenerator.Core\XamlToCSharpGenerator.Core.csproj;
         $(MSBuildThisFileDirectory)..\..\external\XamlToCSharpGenerator\src\XamlToCSharpGenerator.ExpressionSemantics\XamlToCSharpGenerator.ExpressionSemantics.csproj;

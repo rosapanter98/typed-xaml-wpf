@@ -9,8 +9,8 @@ using System.Xml;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
-using XamlToCSharpGenerator.WPF.Binding;
-using XamlToCSharpGenerator.WPF.Framework;
+using TypedXaml.Wpf.Core.Binding;
+using TypedXaml.Wpf.Core.Framework;
 using Colors = TypedXaml.Wpf.VisualStudio.XamlExpressionFormats;
 
 namespace TypedXaml.Wpf.VisualStudio;

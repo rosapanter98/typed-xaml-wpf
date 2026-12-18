@@ -23,10 +23,10 @@
     <Reference Include="WindowsBase" />
     <InternalsVisibleTo Include="VisualStudioQuickFixSmoke" />
     <Compile Include="..\Shared\CompactProjectEdit.cs" Link="CompactProjectEdit.cs" />
-    <Compile Include="..\XamlToCSharpGenerator.Generator.WPF\WpfCompilerCallback.cs" Link="WpfCompilerCallback.cs" />
-    <Compile Include="..\XamlToCSharpGenerator.Generator.WPF\WpfNativeDesignTimeSupport.cs" Link="WpfNativeDesignTimeSupport.cs" />
-    <Compile Include="..\XamlToCSharpGenerator.Generator.WPF\WpfNativeDesignTimeItem.cs" Link="WpfNativeDesignTimeItem.cs" />
-    <Compile Include="..\XamlToCSharpGenerator.Generator.WPF\WpfNativeDesignTimeOptions.cs" Link="WpfNativeDesignTimeOptions.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Generator\WpfCompilerCallback.cs" Link="WpfCompilerCallback.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Generator\WpfNativeDesignTimeSupport.cs" Link="WpfNativeDesignTimeSupport.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Generator\WpfNativeDesignTimeItem.cs" Link="WpfNativeDesignTimeItem.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Generator\WpfNativeDesignTimeOptions.cs" Link="WpfNativeDesignTimeOptions.cs" />
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.8.37222" ExcludeAssets="runtime" />
     <!-- The editor supplies Roslyn. Tokenize only the embedded XAML expression. -->
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="$(MicrosoftCodeAnalysisVersion)" PrivateAssets="all" ExcludeAssets="runtime" />
@@ -40,7 +40,7 @@
 
   <ItemGroup>
     <Content Include="..\..\LICENSE" Link="LICENSE" TargetPath="LICENSE" IncludeInVSIX="true" />
-    <Content Include="..\XamlToCSharpGenerator.Generator.WPF\package-icon.png" Link="package-icon.png" TargetPath="package-icon.png" IncludeInVSIX="true" />
+    <Content Include="..\TypedXaml.Wpf.Generator\package-icon.png" Link="package-icon.png" TargetPath="package-icon.png" IncludeInVSIX="true" />
     <Content Include="..\..\external\XamlToCSharpGenerator\LICENSE" Link="notices\LICENSE" IncludeInVSIX="true" />
   </ItemGroup>
   <Target Name="GetVsixVersion" Outputs="$(_TypedXamlVsixVersion)">

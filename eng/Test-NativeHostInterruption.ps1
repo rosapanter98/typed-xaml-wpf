@@ -441,7 +441,7 @@ function Cancel-Build([string]$Name,$Previous,$PreviousSources,[switch]$WaitAfte
             [Reflection.AssemblyName]::GetAssemblyName([string]$initialized.BuildAssemblyPath).Name -cne 'Microsoft.Build' -or
             (Get-FileHash -LiteralPath $loggerDll).Hash -cne $loggerHash) { throw 'Logger identity, build identity or same-engine BuildManager proof failed.' }
         $taskStarted = Get-Content -LiteralPath $taskStartedPath -Raw | ConvertFrom-Json
-        if ($taskStarted.TaskName -cnotin @('WxsgPrepareNativeXaml','XamlToCSharpGenerator.Build.Tasks.WxsgPrepareNativeXaml') -or [int]$taskStarted.ProcessId -ne $build.Summary.ProcessId -or [long]$taskStarted.TimestampUtcTicks -le 0) { throw 'The actual Native MSBuild task did not provide its start receipt.' }
+        if ($taskStarted.TaskName -cnotin @('WxsgPrepareNativeXaml','TypedXaml.Wpf.Build.Tasks.WxsgPrepareNativeXaml') -or [int]$taskStarted.ProcessId -ne $build.Summary.ProcessId -or [long]$taskStarted.TimestampUtcTicks -le 0) { throw 'The actual Native MSBuild task did not provide its start receipt.' }
         $atPause = Publication-Snapshot @('SelectedView.xaml','Resources.xaml')
         Assert-Same $Previous $atPause 'The paused request published before scheduler cancellation.'
         $cancellationMode = if ($WaitAfterCancellation) { 'JobFallback' } else { 'Cooperative' }
@@ -573,17 +573,17 @@ try {
     New-Item -ItemType Directory -Path $env:TEMP,$env:NUGET_HTTP_CACHE_PATH,$env:NUGET_PLUGINS_CACHE_PATH,$env:NUGET_SCRATCH,$env:DOTNET_CLI_HOME | Out-Null
     $project = Join-Path $source 'NativePackageSmoke.csproj'
     $dotnet = (Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    $nativeCli = Join-Path (Split-Path $cachedArchive) 'buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll'
+    $nativeCli = Join-Path (Split-Path $cachedArchive) 'buildTransitive/native/net8.0/TypedXaml.Wpf.Compiler.dll'
     $zip = [IO.Compression.ZipFile]::OpenRead($archive); $packageProof = @()
     try {
-        $buildFiles = if ($zip.GetEntry('build/XamlToCSharpGenerator.Build.WPF.targets')) {
-            @("build/$packageId.targets", 'build/XamlToCSharpGenerator.Build.WPF.targets',
-                'build/XamlToCSharpGenerator.Build.WPF.Native.targets')
+        $buildFiles = if ($zip.GetEntry('build/TypedXaml.Wpf.Build.targets')) {
+            @("build/$packageId.targets", 'build/TypedXaml.Wpf.Build.targets',
+                'build/TypedXaml.Wpf.Build.Native.targets')
         } else {
-            @("buildTransitive/$packageId.targets", 'buildTransitive/XamlToCSharpGenerator.Build.WPF.Native.targets')
+            @("buildTransitive/$packageId.targets", 'buildTransitive/TypedXaml.Wpf.Build.Native.targets')
         }
-        $toolFiles = @('buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll',
-            'buildTransitive/tasks/net8.0/XamlToCSharpGenerator.Build.Tasks.dll')
+        $toolFiles = @('buildTransitive/native/net8.0/TypedXaml.Wpf.Compiler.dll',
+            'buildTransitive/tasks/net8.0/TypedXaml.Wpf.Build.Tasks.dll')
         foreach ($relative in ($toolFiles + $buildFiles)) {
             $entry = $zip.GetEntry($relative); if (-not $entry) { throw "Verified archive lacks $relative." }
             $stream = $entry.Open(); $algorithm = [Security.Cryptography.SHA256]::Create()
@@ -596,7 +596,7 @@ try {
     $protected += @(Snapshot-Files @($packageProof.Path + @($PSCommandPath,(Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1'))) $VerificationRoot)
     $result.ProtectedInputs = $protected
     $nativeHash = @($packageProof | Where-Object Path -eq $nativeCli)[0].SHA256
-    if ([Reflection.AssemblyName]::GetAssemblyName($nativeCli).Name -cne 'XamlToCSharpGenerator.Native.WPF.Compiler') { throw 'Unexpected installed Native host assembly identity.' }
+    if ([Reflection.AssemblyName]::GetAssemblyName($nativeCli).Name -cne 'TypedXaml.Wpf.Compiler') { throw 'Unexpected installed Native host assembly identity.' }
     $result.VerifiedPackageEntries = $packageProof
     if ($Mode -ne 'Boundary') {
         $generatorProject = Join-Path $repo 'tests/NativeInterruptionGenerator/NativeInterruptionGenerator.csproj'

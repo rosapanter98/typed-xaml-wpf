@@ -22,9 +22,9 @@ using Microsoft.VisualStudio.Text.Editor;
 using Microsoft.VisualStudio.Text.Operations;
 using Microsoft.VisualStudio.TextManager.Interop;
 using Microsoft.VisualStudio.Utilities;
-using XamlToCSharpGenerator.Generator.WPF;
-using XamlToCSharpGenerator.WPF.Binding;
-using XamlToCSharpGenerator.WPF.Framework;
+using TypedXaml.Wpf.Generator;
+using TypedXaml.Wpf.Core.Binding;
+using TypedXaml.Wpf.Core.Framework;
 
 namespace TypedXaml.Wpf.VisualStudio;
 

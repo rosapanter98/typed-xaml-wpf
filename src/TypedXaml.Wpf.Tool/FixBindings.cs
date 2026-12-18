@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using XamlToCSharpGenerator.Native.WPF.Compiler;
+using TypedXaml.Wpf.Compiler;
 
 namespace TypedXaml.Wpf.Tool;
 

@@ -337,7 +337,7 @@ try {
         $savedInputs.SelectNodes('//@*[local-name()="ResourceConstantFingerprints"]').Count) {
         throw 'Saved inputs must retain only a digest of the direct project resource constants.'
     }
-    $compiler = Join-Path $packages "$cacheId/$cacheVersion/buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll"
+    $compiler = Join-Path $packages "$cacheId/$cacheVersion/buildTransitive/native/net8.0/TypedXaml.Wpf.Compiler.dll"
     $replay = Join-Path $publicationRoot 'native-staging/standalone-resource-replay/candidate'
     $replayLog = Join-Path $OutputRoot 'standalone-resource-replay.log'
     & dotnet $compiler $publication.InputsPath --candidate $replay *> $replayLog

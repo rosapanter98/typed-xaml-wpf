@@ -23,9 +23,9 @@ using Microsoft.VisualStudio.Utilities;
 using XamlToCSharpGenerator.Compiler;
 using XamlToCSharpGenerator.Core.Configuration;
 using XamlToCSharpGenerator.Core.Models;
-using XamlToCSharpGenerator.WPF.Binding;
-using XamlToCSharpGenerator.Generator.WPF;
-using XamlToCSharpGenerator.WPF.Framework;
+using TypedXaml.Wpf.Core.Binding;
+using TypedXaml.Wpf.Generator;
+using TypedXaml.Wpf.Core.Framework;
 
 namespace TypedXaml.Wpf.VisualStudio;
 

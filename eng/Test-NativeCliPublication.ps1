@@ -223,7 +223,7 @@ try {
     # Confirm the actual installed tool payload, not merely the cached archive filename.
     $cacheRoot = Split-Path $cachedArchive
     $toolRoot = Join-Path $cacheRoot 'buildTransitive/native/net8.0'
-    $cli = Join-Path $toolRoot 'XamlToCSharpGenerator.Native.WPF.Compiler.dll'
+    $cli = Join-Path $toolRoot 'TypedXaml.Wpf.Compiler.dll'
     $zip = [IO.Compression.ZipFile]::OpenRead($archive); $toolProof = @()
     try {
         foreach ($entry in $zip.Entries) {

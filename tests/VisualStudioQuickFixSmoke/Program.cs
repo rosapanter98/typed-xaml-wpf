@@ -20,7 +20,7 @@ using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Language.Intellisense;
 using TypedXaml.Wpf.VisualStudio;
 
-using XamlToCSharpGenerator.WPF.Binding;
+using TypedXaml.Wpf.Core.Binding;
 
 internal static partial class Program
 {
@@ -174,7 +174,7 @@ internal static partial class Program
         try
         {
             var analyzerType = Assembly.LoadFrom(args.Single())
-                .GetType("XamlToCSharpGenerator.Generator.WPF.WpfNativeDesignTimeAnalyzer", throwOnError: true)!;
+                .GetType("TypedXaml.Wpf.Generator.WpfNativeDesignTimeAnalyzer", throwOnError: true)!;
             var analyzer = (DiagnosticAnalyzer)Activator.CreateInstance(analyzerType)!;
             var reference = new AnalyzerImageReference(ImmutableArray.Create(analyzer));
             VerifyCompletionCommitOwnership();

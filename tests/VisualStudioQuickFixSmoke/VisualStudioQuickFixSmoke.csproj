@@ -20,7 +20,7 @@
     <PackageReference Include="Microsoft.VisualStudio.LanguageServices" Version="$(MicrosoftCodeAnalysisVersion)" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="$(MicrosoftCodeAnalysisVersion)" />
     <ProjectReference Include="..\..\src\TypedXaml.Wpf.VisualStudio\TypedXaml.Wpf.VisualStudio.csproj" />
-    <ProjectReference Include="..\..\src\XamlToCSharpGenerator.Generator.WPF\XamlToCSharpGenerator.Generator.WPF.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\src\TypedXaml.Wpf.Generator\TypedXaml.Wpf.Generator.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
   <Import Project="..\..\src\TypedXaml.Wpf.VisualStudio\IsolatedCompilerReferences.props" />
 </Project>

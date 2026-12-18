@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Xml;
-using XamlToCSharpGenerator.Build.Tasks;
+using TypedXaml.Wpf.Build.Tasks;
 
 namespace TypedXaml.Wpf.Tool;
 

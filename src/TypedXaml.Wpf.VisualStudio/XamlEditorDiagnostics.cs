@@ -27,8 +27,8 @@ internal readonly struct XamlEditorDiagnostic
 
 internal static class XamlEditorDiagnostics
 {
-    private const string AnalyzerType = "XamlToCSharpGenerator.Generator.WPF.WpfNativeDesignTimeAnalyzer";
-    private const string AnalyzerAssembly = "XamlToCSharpGenerator.Generator.WPF";
+    private const string AnalyzerType = "TypedXaml.Wpf.Generator.WpfNativeDesignTimeAnalyzer";
+    private const string AnalyzerAssembly = "TypedXaml.Wpf.Generator";
     private const string ActiveFrameworkProperty = "build_property.TypedXamlDesignTimeTargetFramework";
     private const string DeclaredFrameworksProperty = "build_property.TypedXamlDesignTimeTargetFrameworks";
 

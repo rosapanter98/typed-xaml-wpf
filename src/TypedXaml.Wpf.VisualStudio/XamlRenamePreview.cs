@@ -8,8 +8,8 @@ using System.Threading;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis.Text;
 using XamlToCSharpGenerator.Core.Models;
-using XamlToCSharpGenerator.Generator.WPF;
-using XamlToCSharpGenerator.WPF.Binding;
+using TypedXaml.Wpf.Generator;
+using TypedXaml.Wpf.Core.Binding;
 
 namespace TypedXaml.Wpf.VisualStudio;
 

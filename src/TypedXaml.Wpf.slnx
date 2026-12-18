@@ -1,0 +1,13 @@
+<Solution>
+  <Project Path="../external/XamlToCSharpGenerator/src/XamlToCSharpGenerator.Compiler/XamlToCSharpGenerator.Compiler.csproj" />
+  <Project Path="../external/XamlToCSharpGenerator/src/XamlToCSharpGenerator.Core/XamlToCSharpGenerator.Core.csproj" />
+  <Project Path="../external/XamlToCSharpGenerator/src/XamlToCSharpGenerator.ExpressionSemantics/XamlToCSharpGenerator.ExpressionSemantics.csproj" />
+  <Project Path="../external/XamlToCSharpGenerator/src/XamlToCSharpGenerator.Framework.Abstractions/XamlToCSharpGenerator.Framework.Abstractions.csproj" />
+  <Project Path="../external/XamlToCSharpGenerator/src/XamlToCSharpGenerator.MiniLanguageParsing/XamlToCSharpGenerator.MiniLanguageParsing.csproj" />
+  <Project Path="TypedXaml.Wpf.Generator/TypedXaml.Wpf.Generator.csproj" />
+  <Project Path="TypedXaml.Wpf.Build.Tasks/TypedXaml.Wpf.Build.Tasks.csproj" />
+  <Project Path="TypedXaml.Wpf.Build/TypedXaml.Wpf.Build.csproj" />
+  <Project Path="TypedXaml.Wpf.Core/TypedXaml.Wpf.Core.csproj" />
+  <Project Path="TypedXaml.Wpf.Components/TypedXaml.Wpf.Components.csproj" />
+  <Project Path="../tests/TypedXaml.Wpf.Build.Tests/TypedXaml.Wpf.Build.Tests.csproj" />
+</Solution>

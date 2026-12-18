@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <PackageId>TypedXaml.Wpf.Build</PackageId>
+    <Description>MSBuild props/targets that wire WXSG (WPF XAML Source Generator) into WPF projects.</Description>
+  </PropertyGroup>
+
+  <!--
+    Include the buildTransitive props/targets in the NuGet package layout.
+    When this package is referenced by a project (directly or transitively),
+    MSBuild will automatically import these files.
+  -->
+  <ItemGroup>
+    <None Include="buildTransitive\**\*"
+          Pack="true"
+          PackagePath="buildTransitive\" />
+  </ItemGroup>
+
+  <!-- Bundle task binaries under buildTransitive/tasks/<TFM>; targets select by MSBuildRuntimeType. -->
+  <ItemGroup>
+    <None Include="..\TypedXaml.Wpf.Build.Tasks\bin\$(Configuration)\net8.0\*"
+          Exclude="..\TypedXaml.Wpf.Build.Tasks\bin\$(Configuration)\net8.0\Microsoft.Build.*;..\TypedXaml.Wpf.Build.Tasks\bin\$(Configuration)\net8.0\Microsoft.NET.StringTools.*"
+          Pack="true"
+          PackagePath="buildTransitive\tasks\net8.0"
+          Visible="false"
+          Condition="Exists('..\\TypedXaml.Wpf.Build.Tasks\\bin\\$(Configuration)\\net8.0\\TypedXaml.Wpf.Build.Tasks.dll')" />
+    <None Include="..\TypedXaml.Wpf.Build.Tasks\bin\$(Configuration)\net48\*"
+          Exclude="..\TypedXaml.Wpf.Build.Tasks\bin\$(Configuration)\net48\Microsoft.Build.*;..\TypedXaml.Wpf.Build.Tasks\bin\$(Configuration)\net48\Microsoft.NET.StringTools.*"
+          Pack="true"
+          PackagePath="buildTransitive\tasks\net48"
+          Visible="false"
+          Condition="Exists('..\\TypedXaml.Wpf.Build.Tasks\\bin\\$(Configuration)\\net48\\TypedXaml.Wpf.Build.Tasks.dll')" />
+  </ItemGroup>
+
+  <Target Name="BuildXamlToCSharpGeneratorBuildTasks" BeforeTargets="Pack"
+          Condition="Exists('..\\TypedXaml.Wpf.Build.Tasks\\TypedXaml.Wpf.Build.Tasks.csproj')">
+    <MSBuild Projects="..\TypedXaml.Wpf.Build.Tasks\TypedXaml.Wpf.Build.Tasks.csproj"
+             Targets="Build"
+             Properties="Configuration=$(Configuration);TargetFramework=net8.0"
+             StopOnFirstFailure="true" />
+    <MSBuild Projects="..\TypedXaml.Wpf.Build.Tasks\TypedXaml.Wpf.Build.Tasks.csproj"
+             Targets="Build"
+             Properties="Configuration=$(Configuration);TargetFramework=net48"
+             StopOnFirstFailure="true" />
+  </Target>
+</Project>

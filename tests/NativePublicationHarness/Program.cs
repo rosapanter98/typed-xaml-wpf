@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml;
-using XamlToCSharpGenerator.Build.Tasks;
+using TypedXaml.Wpf.Build.Tasks;
 
 namespace Wxsg.NativePublicationHarness;
 

@@ -369,7 +369,7 @@ try {
     if ((Get-FileHash -LiteralPath $restoredArchive -Algorithm SHA256).Hash -cne $hash) {
         throw 'The standalone CLI contender must use the verified package.'
     }
-    $cli = Join-Path $restoredPackage 'buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll'
+    $cli = Join-Path $restoredPackage 'buildTransitive/native/net8.0/TypedXaml.Wpf.Compiler.dll'
     $cleanBarrier = Join-Path $OutputRoot 'active-clean'
     $heldClean = @('clean', $project, '-f', $sibling, "-p:NativeMultiTargetCleanBarrier=$cleanBarrier") + $common
     Invoke-HeldOperation '06-held-clean-net10' $heldClean $cleanBarrier $sibling $cleaned {

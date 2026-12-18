@@ -1,0 +1,16 @@
+<Project>
+  <!-- Project-defined options are resolved in the .targets import. -->
+
+  <!--
+    Source-tree development: ensure the local MSBuild task assembly is built
+    before targets try to load it from TypedXaml.Wpf.Build.Tasks/bin.
+    In a NuGet package this relative project path does not exist, so package
+    consumers are unaffected.
+  -->
+  <ItemGroup Condition="'$(TypedXamlBuildSourceTasks)' != 'false' and Exists('$(MSBuildThisFileDirectory)..\..\TypedXaml.Wpf.Build.Tasks\TypedXaml.Wpf.Build.Tasks.csproj')">
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\..\TypedXaml.Wpf.Build.Tasks\TypedXaml.Wpf.Build.Tasks.csproj"
+                      ReferenceOutputAssembly="false"
+                      PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,112 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Linq;
+using System.Threading;
+using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
+using XamlToCSharpGenerator.Core.Models;
+using TypedXaml.Wpf.Core.Framework;
+using TypedXaml.Wpf.Core.Native;
+
+namespace TypedXaml.Wpf.Core.Binding;
+
+/// <summary>A property declaration in the caller's compilation and its exact token in the authored XAML.</summary>
+public sealed record WpfBindingPropertyReference(TextSpan Span, IPropertySymbol Property)
+{
+    internal bool IsEscaped { get; init; }
+}
+
+/// <summary>Resolves property references in Native typed binding paths and reactive expressions.</summary>
+public static class WpfBindingReferenceService
+{
+    /// <summary>Returns verified source property references in this XAML snapshot, in document order.</summary>
+    public static ImmutableArray<WpfBindingPropertyReference> FindPropertyReferences(XamlFileInput input,
+        Compilation compilation, GeneratorOptions options, CancellationToken cancellationToken) =>
+        FindPropertyReferences(input, compilation, options, cancellationToken, directOnly: false);
+
+    /// <summary>Returns references in an editor snapshot using the project's markup extension setting.</summary>
+    public static ImmutableArray<WpfBindingPropertyReference> FindPropertyReferences(XamlFileInput input,
+        Compilation compilation, GeneratorOptions options, bool implicitExtensions, CancellationToken cancellationToken) =>
+        FindPropertyReferences(input, compilation, options, cancellationToken, directOnly: false, implicitExtensions);
+
+    internal static ImmutableArray<WpfBindingPropertyReference> FindPropertyReferences(XamlFileInput input,
+        Compilation compilation, GeneratorOptions options, CancellationToken cancellationToken, bool directOnly,
+        bool implicitExtensions = false, bool includeProjectReferences = false, bool implicitProperties = false,
+        bool includeDeferredImages = false)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (compilation.Language != LanguageNames.CSharp || input.SourceItemGroup is not ("Page" or "ApplicationDefinition"))
+            return ImmutableArray<WpfBindingPropertyReference>.Empty;
+
+        var settings = WpfFrameworkProfile.Instance.BuildParserSettings(compilation, options);
+        if (WpfBindingMigrationEdits.TryRead(input.Text, settings.GlobalXmlnsPrefixes) is not { } authored)
+            return ImmutableArray<WpfBindingPropertyReference>.Empty;
+
+        var dictionary = !directOnly && authored.Root.Name == XName.Get("ResourceDictionary", WpfXmlNamespaces.Presentation) &&
+            authored.Root.Attribute(XName.Get("Class", WpfXmlNamespaces.Xaml)) is null;
+        var references = ImmutableArray.CreateBuilder<WpfBindingPropertyReference>();
+        var models = new Dictionary<SyntaxTree, SemanticModel>();
+        var query = new WpfNativePathQuery
+        {
+            RecordPathProperty = RecordPath,
+            // Keep WPF paths out of typed rename edits. Stock Binding has its own rename checks.
+            RecordImageProperty = includeDeferredImages ? RecordImage : null,
+            RecordExpressionProperty = directOnly ? null : RecordExpression
+        };
+        WpfNativeBindingCompiler.CollectPathMembers(input, compilation, options, dictionary, query, cancellationToken,
+            implicitProperties: implicitProperties, implicitExtensions: implicitExtensions);
+        return references.Distinct().OrderBy(reference => reference.Span.Start).ToImmutableArray();
+
+        void RecordPath(XamlPropertyAssignment assignment, int index, int count, IPropertySymbol property)
+        {
+            if ((!directOnly || count == 1) && authored.TryGetVerifiedPathMember(assignment.Line, assignment.Column,
+                    assignment.Value, index, property.Name, out var span, out _, out var token))
+                Record(span, property, token.Text.StartsWith("@", StringComparison.Ordinal));
+        }
+
+        void RecordImage(XamlPropertyAssignment source, IPropertySymbol property)
+        {
+            if (authored.FindOrdinaryPathMemberSpan(source.Line, source.Column, source.Value, 0, property.Name) is { } span)
+                Record(span, property, escaped: false);
+        }
+
+        void RecordExpression(XamlPropertyAssignment assignment, TextSpan decodedSpan, IPropertySymbol property)
+        {
+            if (authored.FindAttributeValueSpan(assignment, decodedSpan) is { } span)
+                Record(span, property, assignment.Value[decodedSpan.Start] == '@');
+        }
+
+        void Record(TextSpan span, IPropertySymbol property, bool escaped)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Linked files can share syntax trees across assemblies. An external property
+            // must never be rebound against a local declaration with the same source tree.
+            property = property.OriginalDefinition;
+            if (!property.ContainingAssembly.Identity.Equals(compilation.Assembly.Identity))
+            {
+                if (includeProjectReferences && !property.IsStatic && !property.IsIndexer &&
+                    property.DeclaringSyntaxReferences.Length == 1 &&
+                    compilation.SourceModule.ReferencedAssemblySymbols.Any(assembly =>
+                        SymbolEqualityComparer.Default.Equals(assembly, property.ContainingAssembly)))
+                    references.Add(new WpfBindingPropertyReference(span, property) { IsEscaped = escaped });
+                return;
+            }
+
+            // Strip the compiler's synthetic accessors from local declarations.
+            var declarations = property.DeclaringSyntaxReferences;
+            if (property.IsStatic || property.IsIndexer || declarations.Length != 1 ||
+                !compilation.ContainsSyntaxTree(declarations[0].SyntaxTree) ||
+                declarations[0].GetSyntax(cancellationToken) is not PropertyDeclarationSyntax declaration)
+                return;
+
+            if (!models.TryGetValue(declaration.SyntaxTree, out var model))
+                models.Add(declaration.SyntaxTree, model = compilation.GetSemanticModel(declaration.SyntaxTree));
+            if (model.GetDeclaredSymbol(declaration, cancellationToken) is { } sourceProperty)
+                references.Add(new WpfBindingPropertyReference(span, sourceProperty) { IsEscaped = escaped });
+        }
+    }
+}

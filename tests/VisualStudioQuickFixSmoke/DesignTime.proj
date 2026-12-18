@@ -18,6 +18,6 @@
     <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="SourceItemGroup" />
     <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="TargetPath" />
   </ItemGroup>
-  <UsingTask TaskName="XamlToCSharpGenerator.Build.Tasks.WxsgSelectXaml" AssemblyFile="$(SelectionTaskPath)" />
+  <UsingTask TaskName="TypedXaml.Wpf.Build.Tasks.WxsgSelectXaml" AssemblyFile="$(SelectionTaskPath)" />
   <Import Project="$(NativeTargetsPath)" />
 </Project>

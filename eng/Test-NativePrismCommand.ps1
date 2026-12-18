@@ -121,7 +121,7 @@ try {
         $wxsg = Join-Path $artifacts "obj/$fixture/release/wxsg"
         $publication = Read-WxsgPublication $wxsg
         $publicationHash = (Get-FileHash -LiteralPath $publication.ManifestPath).Hash
-        $compiler = Join-Path $packages "$cacheId/$cacheVersion/buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll"
+        $compiler = Join-Path $packages "$cacheId/$cacheVersion/buildTransitive/native/net8.0/TypedXaml.Wpf.Compiler.dll"
         $candidate = Join-Path $wxsg 'native-staging/prism-timing/candidate'
         & dotnet $compiler $publication.InputsPath '--timings' '--candidate' $candidate *> "$OutputRoot/native-peer-timing.log"
         if ($LASTEXITCODE -ne 0) {

@@ -40,8 +40,8 @@ internal static partial class Program
             throw new InvalidDataException($"{project}: Ejection requires an SDK declared in the C# project.");
 
         var references = root.Descendants(ns + "PackageReference").ToArray();
-        if (references.Any(reference => HasPackageId(reference, "XamlToCSharpGenerator.Generator.WPF") ||
-                                        HasPackageId(reference, "XamlToCSharpGenerator.Build.WPF")))
+        if (references.Any(reference => HasPackageId(reference, "TypedXaml.Wpf.Generator") ||
+                                        HasPackageId(reference, "TypedXaml.Wpf.Build")))
             throw new InvalidDataException($"{project}: Ejection requires TypedXaml.Wpf. Remove or migrate the legacy WPF generator reference first.");
 
         var matching = references.Where(reference => HasPackageId(reference, packageId)).ToArray();

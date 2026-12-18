@@ -169,14 +169,14 @@ try {
         @($names | ForEach-Object { Join-Path $fixture $_ }) + @(Get-ChildItem -LiteralPath (Split-Path $loggerProject) -File | ForEach-Object FullName)
     $zip = [IO.Compression.ZipFile]::OpenRead($archive); $payload = @()
     try {
-        $buildFiles = if ($zip.GetEntry('build/XamlToCSharpGenerator.Build.WPF.targets')) {
-            @("build/$packageId.targets", 'build/XamlToCSharpGenerator.Build.WPF.targets',
-                'build/XamlToCSharpGenerator.Build.WPF.Native.targets')
+        $buildFiles = if ($zip.GetEntry('build/TypedXaml.Wpf.Build.targets')) {
+            @("build/$packageId.targets", 'build/TypedXaml.Wpf.Build.targets',
+                'build/TypedXaml.Wpf.Build.Native.targets')
         } else {
-            @("buildTransitive/$packageId.targets", 'buildTransitive/XamlToCSharpGenerator.Build.WPF.Native.targets')
+            @("buildTransitive/$packageId.targets", 'buildTransitive/TypedXaml.Wpf.Build.Native.targets')
         }
-        $toolFiles = @('buildTransitive/native/net8.0/XamlToCSharpGenerator.Native.WPF.Compiler.dll',
-            'buildTransitive/tasks/net8.0/XamlToCSharpGenerator.Build.Tasks.dll')
+        $toolFiles = @('buildTransitive/native/net8.0/TypedXaml.Wpf.Compiler.dll',
+            'buildTransitive/tasks/net8.0/TypedXaml.Wpf.Build.Tasks.dll')
         foreach ($relative in ($toolFiles + $buildFiles)) {
             $entry = $zip.GetEntry($relative); if (-not $entry) { throw "Missing package entry $relative." }
             $stream = $entry.Open(); $algorithm = [Security.Cryptography.SHA256]::Create()

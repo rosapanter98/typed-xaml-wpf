@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net48</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>TypedXaml.Wpf.Build.Tasks</RootNamespace>
+    <AssemblyName>TypedXaml.Wpf.Build.Tasks</AssemblyName>
+    <!-- Task assemblies must not copy themselves to output since MSBuild loads them directly -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\TypedXaml.Wpf.Core\Framework\WpfBamlResourceMetadata.cs" Link="WpfBamlResourceMetadata.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Core\Framework\WpfResourceConstantFingerprint.cs" Link="WpfResourceConstantFingerprint.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Core\Framework\WpfGlobalXmlnsPrefixes.cs" Link="WpfGlobalXmlnsPrefixes.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Core\Framework\WpfImplicitPropertyAliases.cs" Link="WpfImplicitPropertyAliases.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Core\Framework\WpfNativeXamlDiscovery.cs" Link="WpfNativeXamlDiscovery.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Build.Framework" Version="17.8.43" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Build.Utilities.Core" Version="17.8.43" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <!-- Keep the patched redist in the desktop MSBuild task payload. -->
+    <PackageReference Include="Microsoft.IO.Redist" Version="6.1.0" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

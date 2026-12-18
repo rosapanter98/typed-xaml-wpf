@@ -95,7 +95,7 @@ internal static partial class Program
             "Preview and apply the same insertion without touching existing children or comments.");
         var selected = await XamlBindingQuickFixProvider.GetEditorInputAsync(project, path, applied, token)
             ?? throw new InvalidOperationException("No resource dictionary context.");
-        var compiler = new XamlToCSharpGenerator.WPF.Native.WpfNativeBindingCompiler(false);
+        var compiler = new TypedXaml.Wpf.Core.Native.WpfNativeBindingCompiler(false);
         Require(compiler.PrepareResourceDictionary(selected.Input with { Text = missing }, selected.Compilation,
                 selected.Options, token).Diagnostics.Any(d => d.Id == "TX0238") &&
             compiler.PrepareResourceDictionary(selected.Input, selected.Compilation, selected.Options, token).Success,

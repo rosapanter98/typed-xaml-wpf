@@ -27,7 +27,7 @@ try
 
     const string product = "rosapanter98/typed-xaml-wpf";
     const string sharedCompiler = "rosapanter98/XamlToCSharpGenerator";
-    const string bindingEngine = "XamlToCSharpGenerator.WPF.dll";
+    const string bindingEngine = "TypedXaml.Wpf.Core.dll";
     (string Assembly, string SourcePath)[] sharedAssemblies =
     [
         ("XamlToCSharpGenerator.Compiler.dll",
@@ -50,18 +50,18 @@ try
             throw new InvalidDataException($"{nativePath} does not match {toolPath} byte for byte.");
     }
 
-    Verify(toolDirectory + "XamlToCSharpGenerator.Generator.WPF.dll", product, args[2],
-        "src/XamlToCSharpGenerator.Generator.WPF/WpfXamlSourceGenerator.cs", checkout);
+    Verify(toolDirectory + "TypedXaml.Wpf.Generator.dll", product, args[2],
+        "src/TypedXaml.Wpf.Generator/WpfXamlSourceGenerator.cs", checkout);
     Verify(toolDirectory + bindingEngine, product, args[2],
-        "src/XamlToCSharpGenerator.WPF/Native/WpfNativeBindingCompiler.cs", checkout);
+        "src/TypedXaml.Wpf.Core/Native/WpfNativeBindingCompiler.cs", checkout);
     var compilerCheckout = checkout is null ? null : Path.Combine(checkout, "external", "XamlToCSharpGenerator");
     foreach (var (assembly, sourcePath) in sharedAssemblies)
         Verify(toolDirectory + assembly, sharedCompiler, args[3], sourcePath, compilerCheckout);
-    Verify(nativeDirectory + "XamlToCSharpGenerator.Native.WPF.Compiler.dll", product, args[2],
-        "src/XamlToCSharpGenerator.Native.WPF.Compiler/Program.cs", checkout);
+    Verify(nativeDirectory + "TypedXaml.Wpf.Compiler.dll", product, args[2],
+        "src/TypedXaml.Wpf.Compiler/Program.cs", checkout);
     foreach (var target in new[] { "net8.0", "net48" })
-        Verify($"buildTransitive/tasks/{target}/XamlToCSharpGenerator.Build.Tasks.dll", product, args[2],
-            "src/XamlToCSharpGenerator.Build.Tasks/WxsgPrepareNativeXaml.cs", checkout);
+        Verify($"buildTransitive/tasks/{target}/TypedXaml.Wpf.Build.Tasks.dll", product, args[2],
+            "src/TypedXaml.Wpf.Build.Tasks/WxsgPrepareNativeXaml.cs", checkout);
     foreach (var target in new[] { "net8.0-windows", "net48" })
         Verify($"tools/design-time/{target}/TypedXaml.Wpf.DesignTime.dll", product, args[2],
             "src/TypedXaml.Wpf.DesignTime/BindExtension.cs", checkout);

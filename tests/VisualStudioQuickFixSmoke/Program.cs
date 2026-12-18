@@ -359,7 +359,7 @@ internal static partial class Program
             colored.Any(t => t.Kind == XamlExpressionFormats.Identifier) &&
             colored.Any(t => t.Kind == XamlExpressionFormats.String) &&
             typeof(XamlExpressionFormats).GetNestedTypes(BindingFlags.NonPublic)
-                .Count(t => t.BaseType?.Name == "ClassificationFormatDefinition") == 7,
+                .Count(t => t.BaseType?.Name == "ClassificationFormatDefinition") == 8,
             "Typed expression tokens should use their own customizable XAML classifications.");
         var pieces = colored.Select(c => example.Substring(c.Span.Start, c.Span.Length)).ToArray();
         Require(pieces.SequenceEqual(new[] { "{", "tx:Format", "{", "Owner", "DisplayText", "}", "}",

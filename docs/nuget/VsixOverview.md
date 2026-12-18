@@ -2,6 +2,8 @@
 
 Visual Studio editor support for [TypedXaml.Wpf](https://rosapanter98.github.io/typed-xaml-wpf/) — compile-time checked bindings, inline expressions, and compact XAML for WPF.
 
+![Typed XAML for WPF in Visual Studio](https://rosapanter98.github.io/typed-xaml-wpf/vsix-showcase.jpg)
+
 ## Features
 
 - **Go to Definition & Rename** between typed XAML bindings (`{tx:Bind ...}`, `{= ...}`) and C# ViewModel members

@@ -13,6 +13,7 @@ internal static class XamlExpressionFormats
     internal const string Identifier = "TypedXaml.Identifier";
     internal const string String = "TypedXaml.String";
     internal const string Number = "TypedXaml.Number";
+    internal const string Option = "TypedXaml.Option";
     internal const string BracePairLevelOne = "TypedXaml.BracePairLevelOne";
     internal const string BracePairLevelTwo = "TypedXaml.BracePairLevelTwo";
     internal const string BracePairLevelThree = "TypedXaml.BracePairLevelThree";
@@ -55,6 +56,16 @@ internal static class XamlExpressionFormats
     internal sealed class NumberFormat : ClassificationFormatDefinition
     {
         public NumberFormat() => DisplayName = "Typed XAML numbers";
+    }
+
+    [Export(typeof(ClassificationTypeDefinition)), Name(Option), BaseDefinition(Colors.SymbolReference)]
+    internal static ClassificationTypeDefinition OptionType = null!;
+
+    [Export(typeof(EditorFormatDefinition)), Name(Option), ClassificationType(ClassificationTypeNames = Option)]
+    [UserVisible(true), Order(After = Priority.Default)]
+    internal sealed class OptionFormat : ClassificationFormatDefinition
+    {
+        public OptionFormat() => DisplayName = "Typed XAML binding options";
     }
 
     [Export(typeof(ClassificationTypeDefinition)), Name(BracePairLevelOne), BaseDefinition(Colors.BracePairLevelOne)]

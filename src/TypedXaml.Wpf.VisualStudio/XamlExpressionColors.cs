@@ -105,10 +105,12 @@ internal static class XamlExpressionColors
                         if (start >= 0 && stop <= value.Length && stop > start && offsets[stop] > offsets[start])
                             colors.Add((TextSpan.FromBounds(offsets[start], offsets[stop]), kind));
                     }
-                    Add(0, 1, Colors.BracePairLevelOne);
+                    var outerDepth = Math.Max(0, reader.Depth);
+                    var outerBrace = Pair(outerDepth);
+                    Add(0, 1, outerBrace);
                     Add(1, end, Colors.Keyword);
                     var last = value.Length;
-                    if (value[last - 1] == '}') Add(--last, value.Length, Colors.BracePairLevelOne);
+                    if (value[last - 1] == '}') Add(--last, value.Length, outerBrace);
                     var code = value.Substring(end, last - end).TrimStart();
                     var option = name switch { "Format" => "Pattern", "Bind" => "Path",
                         "TemplateBind" when code.StartsWith("Path", StringComparison.Ordinal) => "Path", _ => "Code" };
@@ -119,10 +121,12 @@ internal static class XamlExpressionColors
                             code = tail.Substring(1).TrimStart();
                     }
                     var start = last - code.Length;
+                    var trailingStart = -1;
                     if (name != "=" && code.Length > 0 && code[0] is '\'' or '"')
                     {
                         var close = code.IndexOf(code[0], 1);
                         if (close < 0) continue;
+                        trailingStart = start + close + 1;
                         code = code.Substring(1, close - 1);
                         start++;
                     }
@@ -131,8 +135,9 @@ internal static class XamlExpressionColors
                         code = "$\"" + code + "\"";
                         start -= 2;
                     }
-                    var depth = 1;
-                    foreach (var part in SyntaxFactory.ParseExpression(code, consumeFullText: false).DescendantTokens())
+                    var depth = outerDepth + 1;
+                    var parsed = SyntaxFactory.ParseExpression(code, consumeFullText: false);
+                    foreach (var part in parsed.DescendantTokens())
                     {
                         if (part.IsMissing) continue;
                         var kind = part.Kind();
@@ -148,6 +153,11 @@ internal static class XamlExpressionColors
                         };
                         if (color is not null) Add(start + part.SpanStart, start + part.Span.End, color);
                     }
+                    if (name != "=")
+                    {
+                        var scan = trailingStart >= 0 ? trailingStart : start + parsed.FullSpan.End;
+                        ColorTrailingOptions(value, scan, last, Add);
+                    }
                 }
                 reader.MoveToElement();
             }
@@ -156,6 +166,62 @@ internal static class XamlExpressionColors
         // Add emits the outer pair before the inner tokens. Publish in source order.
         colors.Sort((left, right) => left.Item1.Start.CompareTo(right.Item1.Start));
         return colors.ToImmutable();
+    }
+
+    private static void ColorTrailingOptions(string value, int start, int end, Action<int, int, string> add)
+    {
+        var i = start;
+        while (i < end)
+        {
+            while (i < end && (char.IsWhiteSpace(value[i]) || value[i] == ',')) i++;
+            if (i >= end) break;
+            var nameStart = i;
+            while (i < end && (char.IsLetterOrDigit(value[i]) || value[i] == '_')) i++;
+            var nameEnd = i;
+            while (i < end && char.IsWhiteSpace(value[i])) i++;
+            if (nameEnd <= nameStart || i >= end || value[i] != '=')
+            {
+                while (i < end && value[i] != ',') i++;
+                continue;
+            }
+            add(nameStart, nameEnd, Colors.Option);
+            i++; // skip '='
+            while (i < end && char.IsWhiteSpace(value[i])) i++;
+            if (i >= end) break;
+            if (value[i] is '\'' or '"')
+            {
+                var quote = value[i];
+                var valStart = i;
+                var close = value.IndexOf(quote, i + 1);
+                if (close < 0 || close >= end) break;
+                add(valStart, close + 1, Colors.String);
+                i = close + 1;
+            }
+            else if (value[i] == '{')
+            {
+                var braceDepth = 1;
+                i++;
+                while (i < end && braceDepth > 0)
+                {
+                    if (value[i] == '{') braceDepth++;
+                    else if (value[i] == '}') braceDepth--;
+                    i++;
+                }
+            }
+            else
+            {
+                var valStart = i;
+                while (i < end && value[i] != ',' && !char.IsWhiteSpace(value[i])) i++;
+                var token = value.Substring(valStart, i - valStart);
+                if (token.Length > 0)
+                {
+                    var isNum = true;
+                    foreach (var ch in token)
+                        if (!char.IsDigit(ch) && ch != '.') { isNum = false; break; }
+                    add(valStart, i, isNum ? Colors.Number : Colors.Identifier);
+                }
+            }
+        }
     }
 
     private static string Pair(int depth) => (depth % 3) switch

@@ -499,6 +499,17 @@ internal static class WpfNativeDirectBindingEmitter
             {
                 sb.Append(indent).Append("if (").Append(hopVar).AppendLine(" is null)");
                 sb.Append(indent).AppendLine("{");
+                if (!entry.OneTime)
+                {
+                    for (var d = h + 1; d < entry.Steps.Length - 1; d++)
+                    {
+                        var downField = $"_hop_{entryIndex}_{d}";
+                        var downHandler = $"OnHop_{entryIndex}_{d}";
+                        sb.Append(indent).Append("    if (").Append(downField).Append(" is not null) { ")
+                            .Append(downField).Append(".PropertyChanged -= ").Append(downHandler)
+                            .Append("; ").Append(downField).AppendLine(" = null; }");
+                    }
+                }
                 EmitNullFallback(sb, indent + "    ", entry);
                 sb.Append(indent).AppendLine("    return;");
                 sb.Append(indent).AppendLine("}");
@@ -511,32 +522,42 @@ internal static class WpfNativeDirectBindingEmitter
     private static void EmitAssignment(StringBuilder sb, string indent, WpfNativeDirectBindingPlanner.DirectEntry entry, string valueExpr)
     {
         var leafType = entry.Steps[entry.Steps.Length - 1].PropertyType;
+        var isNullableValueType = leafType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T };
+        var canBeNull = !leafType.IsValueType || isNullableValueType;
         var targetIsString = entry.TargetPropertyType.SpecialType == SpecialType.System_String;
         if (targetIsString)
         {
+            var nullVal = entry.TargetNullValue is not null ? SymbolDisplay.FormatLiteral(entry.TargetNullValue, true) : "\"\"";
             if (entry.StringFormat is not null)
             {
                 var fmt = entry.StringFormat.Contains("{0", StringComparison.Ordinal) ? entry.StringFormat : "{0:" + entry.StringFormat + "}";
-                sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
-                    .Append(" = string.Format(global::System.Globalization.CultureInfo.CurrentCulture, ")
-                    .Append(SymbolDisplay.FormatLiteral(fmt, true)).Append(", ").Append(valueExpr).AppendLine(");");
+                if (canBeNull && entry.TargetNullValue is not null)
+                {
+                    sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
+                        .Append(" = (").Append(valueExpr).Append(") is { } __fmtVal ? string.Format(global::System.Globalization.CultureInfo.CurrentCulture, ")
+                        .Append(SymbolDisplay.FormatLiteral(fmt, true)).Append(", __fmtVal) : ").Append(nullVal).AppendLine(";");
+                }
+                else
+                {
+                    sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
+                        .Append(" = string.Format(global::System.Globalization.CultureInfo.CurrentCulture, ")
+                        .Append(SymbolDisplay.FormatLiteral(fmt, true)).Append(", ").Append(valueExpr).AppendLine(");");
+                }
             }
             else if (leafType.SpecialType == SpecialType.System_String)
             {
-                var nullVal = entry.TargetNullValue is not null ? SymbolDisplay.FormatLiteral(entry.TargetNullValue, true) : "\"\"";
                 sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
                     .Append(" = ").Append(valueExpr).Append(" ?? ").Append(nullVal).AppendLine(";");
             }
-            else if (leafType.IsValueType)
+            else if (!canBeNull)
             {
                 sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
                     .Append(" = ").Append(valueExpr).AppendLine(".ToString();");
             }
             else
             {
-                var nullVal = entry.TargetNullValue is not null ? SymbolDisplay.FormatLiteral(entry.TargetNullValue, true) : "\"\"";
                 sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
-                    .Append(" = ").Append(valueExpr).Append("?.ToString() ?? ").Append(nullVal).AppendLine(";");
+                    .Append(" = (").Append(valueExpr).Append(")?.ToString() ?? ").Append(nullVal).AppendLine(";");
             }
         }
         else

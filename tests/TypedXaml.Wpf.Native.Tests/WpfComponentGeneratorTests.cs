@@ -295,6 +295,53 @@ public sealed class WpfComponentGeneratorTests
     }
 
     [Fact]
+    public void Reactive_inline_initialized_ObservableCollection_notifies_and_invalid_usages_emit_TX2507()
+    {
+        // 1. Inline-initialized ObservableCollection field notifies computed props without setter ever running
+        var (okComp, okRes) = Compile("""
+            using System.Collections.ObjectModel;
+            using TypedXaml.Wpf;
+
+            namespace ReactiveFixture;
+
+            public partial class InlineCollectionVm
+            {
+                [Observable] private ObservableCollection<string> tags = new();
+                public int TagCount => Tags.Count;
+            }
+            """);
+
+        Assert.Empty(okRes.Diagnostics);
+        using var pe = new MemoryStream();
+        var emit = okComp.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.True(emit.Success, string.Join("\n", emit.Diagnostics));
+        var asm = System.Reflection.Assembly.Load(pe.ToArray());
+        dynamic vm = Activator.CreateInstance(asm.GetType("ReactiveFixture.InlineCollectionVm", throwOnError: true)!)!;
+        var changed = new System.Collections.Generic.List<string?>();
+        ((System.ComponentModel.INotifyPropertyChanged)vm).PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+        vm.Tags.Add("wpf");
+        Assert.Contains("TagCount", changed);
+        Assert.Equal(1, (int)vm.TagCount);
+
+        // 2. Readonly [Observable] field and missing [Command(CanExecute = "...")] both emit TX2507
+        var (_, badRes) = Compile("""
+            using TypedXaml.Wpf;
+
+            namespace ReactiveFixture;
+
+            public partial class BadReactiveVm
+            {
+                [Observable] private readonly int locked = 1;
+
+                [Command(CanExecute = "DoesNotExist")]
+                public void Run() { }
+            }
+            """);
+
+        Assert.Equal(2, badRes.Diagnostics.Count(d => d.Id == "TX2507"));
+    }
+
+    [Fact]
     public void Does_not_emit_helpers_for_unrelated_attributes()
     {
         var (_, result) = Compile("""

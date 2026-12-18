@@ -52,6 +52,9 @@ public sealed class DirectBindingTests
             private System.DateTime? dueDate = new System.DateTime(2026, 6, 1);
             private bool isExpanded = true;
             private bool isDropdownOpen;
+            private int? optionalRank;
+            private double? optionalScore;
+            public string InitOnlyCode { get; init; } = "INIT";
 
             public string Title { get => title; set { title = value; Raise(nameof(Title)); } }
             public string Query { get => query; set { query = value; Raise(nameof(Query)); } }
@@ -67,6 +70,8 @@ public sealed class DirectBindingTests
             public System.DateTime? DueDate { get => dueDate; set { dueDate = value; Raise(nameof(DueDate)); } }
             public bool IsExpanded { get => isExpanded; set { isExpanded = value; Raise(nameof(IsExpanded)); } }
             public bool IsDropdownOpen { get => isDropdownOpen; set { isDropdownOpen = value; Raise(nameof(IsDropdownOpen)); } }
+            public int? OptionalRank { get => optionalRank; set { optionalRank = value; Raise(nameof(OptionalRank)); } }
+            public double? OptionalScore { get => optionalScore; set { optionalScore = value; Raise(nameof(OptionalScore)); } }
             public event PropertyChangedEventHandler? PropertyChanged;
             private void Raise(string name) => PropertyChanged?.Invoke(this, new(name));
         }
@@ -458,6 +463,77 @@ public sealed class DirectBindingTests
 
                 vm.Title = "LiveAgain";
                 Assert.Equal("LiveAgain", titleBlock.Text);
+            }
+            finally
+            {
+                window.Close();
+                PumpDispatcher(20);
+            }
+        });
+    }
+
+    [Fact]
+    public void Adversarial_nullable_TargetNullValue_init_only_xNull_and_multihop_downstream_unsubscribe()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBlock x:Name="RankBlock" Text="{Bind OptionalRank, TargetNullValue='N/A'}" />
+                <TextBlock x:Name="ScoreBlock" Text="{Bind OptionalScore, StringFormat='N1', TargetNullValue='None'}" />
+                <TextBlock x:Name="HopBlock" Text="{Bind CurrentOrder.Customer.Name, FallbackValue='Unknown'}" />
+                <TextBox x:Name="InitBox" Text="{Bind InitOnlyCode, Mode=OneWay}" />
+                <TextBlock x:Name="XNullBlock" Text="{Bind Title, TargetNullValue={x:Null}}" />
+            </StackPanel>
+            """);
+
+        fixture.AssertSuccess(5);
+        Assert.DoesNotContain("\"{x:Null}\"", fixture.Result.GeneratedSource);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
+            dynamic vm = Activator.CreateInstance(vmType)!;
+            view.DataContext = vm;
+
+            var window = new Window
+            {
+                Content = view,
+                Width = 200,
+                Height = 200,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false
+            };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+
+                var rankBlock = (TextBlock)view.FindName("RankBlock")!;
+                var scoreBlock = (TextBlock)view.FindName("ScoreBlock")!;
+                var hopBlock = (TextBlock)view.FindName("HopBlock")!;
+
+                // Nullable<T> + TargetNullValue & StringFormat + TargetNullValue
+                Assert.Equal("N/A", rankBlock.Text);
+                Assert.Equal("None", scoreBlock.Text);
+                vm.OptionalRank = 7;
+                vm.OptionalScore = 4.5;
+                Assert.Equal("7", rankBlock.Text);
+                Assert.Contains("4", scoreBlock.Text);
+                vm.OptionalRank = null;
+                vm.OptionalScore = null;
+                Assert.Equal("N/A", rankBlock.Text);
+                Assert.Equal("None", scoreBlock.Text);
+
+                // Multi-hop null must unsubscribe downstream Customer so later mutations do NOT overwrite FallbackValue
+                dynamic oldCustomer = vm.CurrentOrder.Customer;
+                Assert.Equal("Ada", hopBlock.Text);
+                vm.CurrentOrder = null;
+                Assert.Equal("Unknown", hopBlock.Text);
+                oldCustomer.Name = "StaleGhost";
+                Assert.Equal("Unknown", hopBlock.Text);
             }
             finally
             {

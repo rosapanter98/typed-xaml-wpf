@@ -42,6 +42,12 @@ public sealed partial class WpfComponentGenerator
                 a.AttributeClass?.ToDisplayString() is "TypedXaml.Wpf.ObservableAttribute" or "TypedXaml.Wpf.StateAttribute");
             if (!isReactiveField) continue;
 
+            if (field.IsReadOnly)
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, field.Locations.FirstOrDefault() ?? Location.None,
+                    $"Field '{field.Name}' cannot be readonly when annotated with [Observable] or [State]."));
+                continue;
+            }
             var propName = DerivePropertyName(field.Name);
             if (string.IsNullOrEmpty(propName) || propName == field.Name)
             {
@@ -107,6 +113,18 @@ public sealed partial class WpfComponentGenerator
                 {
                     canExecuteIsMethod = true;
                     canExecuteTakesParam = ceMethod.Parameters.Length == 1;
+                }
+                else
+                {
+                    var ceProp = owner.GetMembers(canExecuteName!).OfType<IPropertySymbol>()
+                        .FirstOrDefault(p => !p.IsStatic && p.GetMethod is not null && p.Type.SpecialType == SpecialType.System_Boolean);
+                    var ceGenerated = stateFields.Any(s => s.PropertyName == canExecuteName && s.Field.Type.SpecialType == SpecialType.System_Boolean);
+                    if (ceProp is null && !ceGenerated)
+                    {
+                        output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, method.Locations.FirstOrDefault() ?? Location.None,
+                            $"CanExecute member '{canExecuteName}' on [Command] '{method.Name}' must be a boolean property or method on '{owner.Name}'."));
+                        continue;
+                    }
                 }
             }
             commands.Add(new CommandInfo(method, cmdPropName, isAsync, canExecuteName, canExecuteIsMethod, canExecuteTakesParam, allowConcurrent));
@@ -213,15 +231,35 @@ public sealed partial class WpfComponentGenerator
             var deps = dependents[propName];
             var cmds = dependentCommands[propName];
             var trackCollection = MayNotifyCollection(field.Type) && (deps.Count > 0 || cmds.Count > 0);
+            if (trackCollection)
+                sb.Append("    private bool __colInit_").Append(propName).AppendLine(";");
             sb.Append("    public ").Append(typeName).Append(" @").Append(propName).AppendLine();
             sb.AppendLine("    {");
-            sb.Append("        get => this.@").Append(field.Name).AppendLine(";");
+            if (trackCollection)
+            {
+                sb.AppendLine("        get");
+                sb.AppendLine("        {");
+                sb.Append("            if (!__colInit_").Append(propName).AppendLine(")");
+                sb.AppendLine("            {");
+                sb.Append("                __colInit_").Append(propName).AppendLine(" = true;");
+                sb.Append("                if (this.@").Append(field.Name).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __initCol) __initCol.CollectionChanged += __On").Append(propName).AppendLine("CollectionChanged;");
+                sb.AppendLine("            }");
+                sb.Append("            return this.@").Append(field.Name).AppendLine(";");
+                sb.AppendLine("        }");
+            }
+            else
+            {
+                sb.Append("        get => this.@").Append(field.Name).AppendLine(";");
+            }
             sb.AppendLine("        set");
             sb.AppendLine("        {");
             sb.Append("            if (global::System.Collections.Generic.EqualityComparer<").Append(typeName)
                 .Append(">.Default.Equals(this.@").Append(field.Name).AppendLine(", value)) return;");
             if (trackCollection)
-                sb.Append("            if (this.@").Append(field.Name).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __oldCol) __oldCol.CollectionChanged -= __On").Append(propName).AppendLine("CollectionChanged;");
+            {
+                sb.Append("            if (__colInit_").Append(propName).Append(" && this.@").Append(field.Name).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __oldCol) __oldCol.CollectionChanged -= __On").Append(propName).AppendLine("CollectionChanged;");
+                sb.Append("            __colInit_").Append(propName).AppendLine(" = true;");
+            }
             sb.Append("            On").Append(propName).AppendLine("Changing(value);");
             sb.Append("            this.@").Append(field.Name).AppendLine(" = value;");
             if (trackCollection)

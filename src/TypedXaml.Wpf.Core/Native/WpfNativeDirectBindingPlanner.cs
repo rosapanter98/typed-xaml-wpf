@@ -525,12 +525,15 @@ internal sealed class WpfNativeDirectBindingPlanner
                         return false;
                     break;
                 case "StringFormat":
+                    if (val.StartsWith("{", StringComparison.Ordinal)) return false;
                     stringFormat = val;
                     break;
                 case "TargetNullValue":
+                    if (val.StartsWith("{", StringComparison.Ordinal)) return false;
                     targetNull = val;
                     break;
                 case "FallbackValue":
+                    if (val.StartsWith("{", StringComparison.Ordinal)) return false;
                     fallback = val;
                     break;
                 default:
@@ -567,7 +570,7 @@ internal sealed class WpfNativeDirectBindingPlanner
             if (prop is null || prop.IsStatic || prop.IsIndexer || prop.GetMethod?.DeclaredAccessibility != Accessibility.Public)
                 return false;
             var notifies = inpc is not null && Implements(current, inpc);
-            var hasSetter = prop.SetMethod?.DeclaredAccessibility == Accessibility.Public;
+            var hasSetter = prop.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false };
             builder.Add(new DirectStep(prop.Name, prop.Type, prop.Type.IsValueType, notifies, hasSetter));
             current = prop.Type;
         }

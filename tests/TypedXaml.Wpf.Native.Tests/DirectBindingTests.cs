@@ -740,6 +740,63 @@ public sealed class DirectBindingTests
     }
 
     [Fact]
+    public void Adversarial_nullable_non_string_TargetNullValue_and_explicit_Default_mode_and_trigger()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <CheckBox x:Name="NullCheck" IsChecked="{Bind IsPinned, Mode=OneWay, TargetNullValue=False}" />
+                <TextBlock x:Name="DefaultModeText" Text="{Bind Title, Mode=Default}" />
+                <TextBox x:Name="DefaultTriggerBox" Text="{Bind Title, Mode=Default, UpdateSourceTrigger=Default}" />
+            </StackPanel>
+            """);
+
+        fixture.AssertSuccess(3);
+        Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
+        Assert.Contains("LostFocus +=", fixture.Result.GeneratedSource);
+
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
+            dynamic vm = Activator.CreateInstance(vmType)!;
+            vm.IsPinned = null;
+            view.DataContext = vm;
+
+            var window = new Window
+            {
+                Content = view,
+                Width = 200,
+                Height = 200,
+                Left = -10000,
+                Top = -10000,
+                ShowInTaskbar = false,
+                WindowStyle = WindowStyle.None,
+                ShowActivated = false
+            };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+
+                var check = (CheckBox)view.FindName("NullCheck")!;
+                var text = (TextBlock)view.FindName("DefaultModeText")!;
+                Assert.Equal(false, check.IsChecked);
+                Assert.Equal("Hello", text.Text);
+
+                vm.IsPinned = true;
+                Assert.Equal(true, check.IsChecked);
+                vm.IsPinned = null;
+                Assert.Equal(false, check.IsChecked);
+            }
+            finally
+            {
+                window.Close();
+                PumpDispatcher(20);
+            }
+        });
+    }
+
+    [Fact]
     public void Live_Wpf_OneWay_MultiHop_TwoWay_Debounce_and_DataTemplate_update_end_to_end()
     {
         var fixture = PrepareDirect("""

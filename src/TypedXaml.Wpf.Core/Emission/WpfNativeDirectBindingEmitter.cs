@@ -587,9 +587,15 @@ internal static class WpfNativeDirectBindingEmitter
                     .Append(" = (").Append(valueExpr).Append(")?.ToString() ?? ").Append(nullVal).AppendLine(";");
             }
         }
+        else if (canBeNull && entry.TargetNullValue is { } tnv &&
+            WpfNativeDirectBindingPlanner.TryFormatTypedLiteral(tnv, entry.TargetPropertyType, out var tnvLiteral))
+        {
+            sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName))
+                .Append(" = (").Append(valueExpr).Append(") ?? ").Append(tnvLiteral).AppendLine(";");
+        }
         else
         {
-            sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
+            sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName))
                 .Append(" = ").Append(valueExpr).AppendLine(";");
         }
     }

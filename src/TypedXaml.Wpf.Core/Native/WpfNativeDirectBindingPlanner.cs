@@ -144,7 +144,7 @@ internal sealed class WpfNativeDirectBindingPlanner
 
         var effectiveMode = mode ?? context.NativeBindingDefaults.Mode;
         var defaultTwoWay = IsDefaultTwoWayProperty(targetOwner, targetProp.Name);
-        if (string.IsNullOrEmpty(effectiveMode))
+        if (string.IsNullOrEmpty(effectiveMode) || effectiveMode == "Default")
             effectiveMode = defaultTwoWay ? "TwoWay" : "OneWay";
 
         if (effectiveMode is not ("OneWay" or "OneTime" or "TwoWay"))
@@ -294,6 +294,8 @@ internal sealed class WpfNativeDirectBindingPlanner
     {
         var trimmed = raw.Trim();
         csharpExpr = string.Empty;
+        if (targetType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+            targetType = nullable.TypeArguments[0];
         switch (targetType.SpecialType)
         {
             case SpecialType.System_Boolean:
@@ -402,7 +404,9 @@ internal sealed class WpfNativeDirectBindingPlanner
         {
             if (debounceMs > 0 || string.Equals(updateTrigger, "PropertyChanged", StringComparison.Ordinal))
                 return TwoWayKind.TextBoxPropertyChanged;
-            if (string.IsNullOrEmpty(updateTrigger) || string.Equals(updateTrigger, "LostFocus", StringComparison.Ordinal))
+            if (string.IsNullOrEmpty(updateTrigger) ||
+                string.Equals(updateTrigger, "Default", StringComparison.Ordinal) ||
+                string.Equals(updateTrigger, "LostFocus", StringComparison.Ordinal))
                 return TwoWayKind.TextBoxLostFocus;
             return TwoWayKind.None;
         }

@@ -128,8 +128,13 @@ jobs:
                   throw "Select the release tag v$version when publishing."
               }
               git merge-base --is-ancestor $env:RELEASE_SOURCE_SHA refs/remotes/origin/main
-              if ($LASTEXITCODE -ne 0) {
-                  throw 'The release tag must point to a commit on main.'
+              $onAllowedBranch = $LASTEXITCODE -eq 0
+              if (!$onAllowedBranch -and $version.Contains('-')) {
+                  git merge-base --is-ancestor $env:RELEASE_SOURCE_SHA refs/remotes/origin/v3
+                  $onAllowedBranch = $LASTEXITCODE -eq 0
+              }
+              if (!$onAllowedBranch) {
+                  throw 'The release tag must point to a commit on main (or v3 for prereleases).'
               }
           }
 

@@ -12,13 +12,13 @@ namespace TypedXaml.Wpf.Components;
 public sealed partial class WpfComponentGenerator
 {
     private static void EmitReactiveComponent(SourceProductionContext output, Compilation compilation, INamedTypeSymbol owner,
-        HashSet<INamedTypeSymbol> reactiveOwners)
+        HashSet<INamedTypeSymbol> reactiveOwners, Dictionary<INamedTypeSymbol, HashSet<string>> generatedMembers)
     {
         var token = output.CancellationToken;
-        if (owner.ContainingType is not null)
+        if (owner.ContainingType is not null || owner.IsFileLocal)
         {
             output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, owner.Locations.FirstOrDefault() ?? Location.None,
-                $"Nested class '{owner.Name}' is not supported for [Component], [Observable], [State], [Prop], or [Command]; declare it at namespace scope."));
+                $"Nested or file-local class '{owner.Name}' is not supported for [Component], [Observable], [State], [Prop], or [Command]; declare it at namespace scope."));
             return;
         }
         if (!IsPartialClass(owner))
@@ -39,6 +39,7 @@ public sealed partial class WpfComponentGenerator
         while (reactiveBase is not null && !reactiveOwners.Contains(reactiveBase.OriginalDefinition))
             reactiveBase = reactiveBase.BaseType;
         var baseWillEmitInpc = reactiveBase is not null && reactiveBase.ContainingType is null &&
+            !reactiveBase.OriginalDefinition.IsFileLocal &&
             IsPartialClass(reactiveBase.OriginalDefinition) &&
             !HasMemberInHierarchy(reactiveBase.OriginalDefinition, "PropertyChanged");
         var baseWillEmitOnPropertyChanged = baseWillEmitInpc &&
@@ -55,6 +56,9 @@ public sealed partial class WpfComponentGenerator
                 $"Base type of '{owner.Name}' declares 'PropertyChanged' without an accessible 'OnPropertyChanged(string?)' method."));
             return;
         }
+
+        if (!generatedMembers.TryGetValue(owner, out var ownerGenerated))
+            generatedMembers.Add(owner, ownerGenerated = new HashSet<string>(StringComparer.OrdinalIgnoreCase));
 
         // Collect [Observable] / [State] fields
         var stateFields = new List<(IFieldSymbol Field, string PropertyName)>();
@@ -79,12 +83,14 @@ public sealed partial class WpfComponentGenerator
                     $"Field '{field.Name}' must be lowercase or underscore-prefixed so a distinct PascalCase property can be generated."));
                 continue;
             }
-            if (!seenStateProps.Add(propName))
+            if (propName == owner.Name || !owner.GetMembers(propName).IsEmpty ||
+                ownerGenerated.Contains(propName) || !seenStateProps.Add(propName))
             {
                 output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, field.Locations.FirstOrDefault() ?? Location.None,
-                    $"Duplicate generated reactive property '{propName}' from field '{field.Name}'."));
+                    $"Generated reactive property '{propName}' from field '{field.Name}' collides with an existing member or type name."));
                 continue;
             }
+            ownerGenerated.Add(propName);
             stateFields.Add((field, propName));
         }
 
@@ -101,10 +107,18 @@ public sealed partial class WpfComponentGenerator
                     $"[Prop] on '{prop.Name}' cannot be static."));
                 continue;
             }
-            if (!IsPartialProperty(prop, token))
+            if (!IsPartialProperty(prop, token) || prop.IsIndexer ||
+                prop.IsVirtual || prop.IsOverride || prop.IsAbstract || prop.IsRequired || prop.ReturnsByRef ||
+                prop.DeclaredAccessibility != Accessibility.Public ||
+                prop.GetMethod?.DeclaredAccessibility != Accessibility.Public ||
+                prop.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } ||
+                !ValidType(prop.Type) ||
+                prop.DeclaringSyntaxReferences.Any(r => r.GetSyntax(token) is PropertyDeclarationSyntax ps &&
+                    (ps.Initializer is not null || ps.AccessorList is null ||
+                     ps.AccessorList.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null))))
             {
                 output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, prop.Locations.FirstOrDefault() ?? Location.None,
-                    $"[Prop] on '{prop.Name}' must be declared as a partial property."));
+                    $"[Prop] on '{prop.Name}' must be a public partial instance property with get; set; and a valid WPF type."));
                 continue;
             }
             if (!Inherits(owner, dpObjectSymbol))
@@ -113,6 +127,14 @@ public sealed partial class WpfComponentGenerator
                     $"[Prop] on '{prop.Name}' requires a DependencyObject owner."));
                 continue;
             }
+            var dpFieldName = prop.Name + "Property";
+            if (!owner.GetMembers(dpFieldName).IsEmpty || ownerGenerated.Contains(dpFieldName))
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, prop.Locations.FirstOrDefault() ?? Location.None,
+                    $"'{owner.Name}' already declares '{dpFieldName}'."));
+                continue;
+            }
+            ownerGenerated.Add(dpFieldName);
             propSymbols.Add((prop, attr));
         }
 
@@ -144,12 +166,14 @@ public sealed partial class WpfComponentGenerator
                 ? method.Name.Substring(0, method.Name.Length - 5)
                 : method.Name;
             var cmdPropName = baseName + "Command";
-            if (!seenCommandProps.Add(cmdPropName))
+            if (cmdPropName == owner.Name || !owner.GetMembers(cmdPropName).IsEmpty ||
+                ownerGenerated.Contains(cmdPropName) || !seenCommandProps.Add(cmdPropName))
             {
                 output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, method.Locations.FirstOrDefault() ?? Location.None,
-                    $"Duplicate generated command property '{cmdPropName}' from method '{method.Name}'."));
+                    $"Generated command property '{cmdPropName}' from method '{method.Name}' collides with an existing member or type name."));
                 continue;
             }
+            ownerGenerated.Add(cmdPropName);
             string? canExecuteName = attr.NamedArguments.FirstOrDefault(kv => kv.Key == "CanExecute").Value.Value as string;
             var allowConcurrent = attr.NamedArguments.Any(kv => kv.Key == "AllowConcurrentExecutions" && kv.Value.Value is true);
             IMethodSymbol? guard = null;
@@ -286,7 +310,9 @@ public sealed partial class WpfComponentGenerator
 
         var sb = new StringBuilder(1024);
         sb.Append(Header);
-        var ns = owner.ContainingNamespace.IsGlobalNamespace ? "" : owner.ContainingNamespace.ToDisplayString();
+        var ns = owner.ContainingNamespace.IsGlobalNamespace
+            ? ""
+            : owner.ContainingNamespace.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Substring("global::".Length);
         if (ns.Length != 0) sb.Append("namespace ").Append(ns).Append("\n{\n");
 
         var typeParams = owner.TypeParameters.Length > 0
@@ -321,8 +347,11 @@ public sealed partial class WpfComponentGenerator
         // - Window: set Window.DataContext = this when unset.
         // - UserControl/ContentControl: set Content.DataContext = this so outer <local:MyControl Prop="{Bind ...}"/>
         //   still evaluates against the parent's inherited DataContext!
+        var eventArgsSymbol = compilation.GetTypeByMetadataName("System.EventArgs");
         if (isComponent && isFrameworkElement &&
-            !owner.GetMembers("OnInitialized").OfType<IMethodSymbol>().Any(m => !m.IsStatic && m.Parameters.Length == 1))
+            !owner.GetMembers("OnInitialized").OfType<IMethodSymbol>().Any(m =>
+                !m.IsStatic && m.MethodKind == MethodKind.Ordinary && !m.IsGenericMethod &&
+                m.Parameters.Length == 1 && SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, eventArgsSymbol)))
         {
             sb.AppendLine("    protected override void OnInitialized(global::System.EventArgs e)");
             sb.AppendLine("    {");
@@ -658,7 +687,9 @@ public sealed partial class WpfComponentGenerator
             var sameAssembly = SymbolEqualityComparer.Default.Equals(cur.ContainingAssembly, compilation.Assembly);
             foreach (var m in cur.GetMembers("OnPropertyChanged").OfType<IMethodSymbol>())
             {
-                if (m.IsStatic || m.Parameters.Length != 1 || m.Parameters[0].Type.SpecialType != SpecialType.System_String)
+                if (m.IsStatic || m.MethodKind != MethodKind.Ordinary || m.IsGenericMethod ||
+                    m.Parameters.Length != 1 || m.Parameters[0].RefKind != RefKind.None ||
+                    m.Parameters[0].Type.SpecialType != SpecialType.System_String)
                     continue;
                 if (isSelf) return true;
                 if (m.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal)

@@ -70,18 +70,30 @@ public sealed partial class MaskedTextBox : TextBox
 
     private static string StripLiterals(MaskedTextProvider provider, string input)
     {
-        HashSet<char>? literals = null;
+        HashSet<char>? delimiters = null;
         for (int i = 0; i < provider.Length; i++)
         {
-            if (!provider.IsEditPosition(i))
-                (literals ??= []).Add(provider[i]);
+            if (provider.IsEditPosition(i)) continue;
+            char ch = provider[i];
+            if (delimiters?.Contains(ch) == true) continue;
+            bool acceptedByAnyEdit = false;
+            for (int pos = 0; pos < provider.Length; pos++)
+            {
+                if (provider.IsEditPosition(pos) && provider.VerifyChar(ch, pos, out _))
+                {
+                    acceptedByAnyEdit = true;
+                    break;
+                }
+            }
+            if (!acceptedByAnyEdit)
+                (delimiters ??= []).Add(ch);
         }
-        if (literals is null || literals.Count == 0) return input;
+        if (delimiters is null || delimiters.Count == 0) return input;
         var buffer = new char[input.Length];
         int count = 0;
         foreach (char c in input)
         {
-            if (!literals.Contains(c))
+            if (!delimiters.Contains(c))
                 buffer[count++] = c;
         }
         return count == input.Length ? input : new string(buffer, 0, count);

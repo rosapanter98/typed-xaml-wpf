@@ -10,6 +10,7 @@ public sealed partial class CopyButton : Button
 {
     private readonly DispatcherTimer resetTimer;
     private object? originalContent;
+    private bool originalContentWasLocal;
 
     [DependencyProperty] public partial string? Value { get; set; }
     [DependencyProperty("Copied")] public partial string CopiedText { get; set; }
@@ -41,7 +42,11 @@ public sealed partial class CopyButton : Button
 
         if (!TryCopyToClipboard(Value)) return;
 
-        if (!IsCopied) originalContent = Content;
+        if (!IsCopied)
+        {
+            originalContent = Content;
+            originalContentWasLocal = DependencyPropertyHelper.GetValueSource(this, ContentProperty).BaseValueSource == BaseValueSource.Local;
+        }
         SetCurrentValue(IsCopiedProperty, true);
         SetCurrentValue(ContentProperty, CopiedText);
         Copied?.Invoke(this, Value);
@@ -59,20 +64,16 @@ public sealed partial class CopyButton : Button
         resetTimer.Stop();
         if (!IsCopied) return;
         SetCurrentValue(IsCopiedProperty, false);
-        if (GetBindingExpression(ContentProperty) is { } binding)
-        {
-            originalContent = null;
+        var wasLocal = originalContentWasLocal;
+        var saved = originalContent;
+        originalContent = null;
+        originalContentWasLocal = false;
+        if (System.Windows.Data.BindingOperations.GetBindingExpressionBase(this, ContentProperty) is { } binding)
             binding.UpdateTarget();
-        }
-        else if (originalContent is not null)
-        {
-            SetCurrentValue(ContentProperty, originalContent);
-            originalContent = null;
-        }
+        else if (wasLocal)
+            SetCurrentValue(ContentProperty, saved);
         else
-        {
             InvalidateProperty(ContentProperty);
-        }
     }
 
     private static bool TryCopyToClipboard(string text)

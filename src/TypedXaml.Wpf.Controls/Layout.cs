@@ -62,7 +62,7 @@ public static class Layout
 
         private void ChildSizeChanged(object sender, SizeChangedEventArgs args)
         {
-            if (parent is null) TrackParent();
+            if (!ReferenceEquals(parent, VisualTreeHelper.GetParent(child))) TrackParent();
             Update();
         }
 

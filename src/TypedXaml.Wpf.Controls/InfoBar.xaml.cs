@@ -24,12 +24,26 @@ public partial class InfoBar : Control
     public static readonly DependencyProperty SeverityProperty = StatusBadge.SeverityProperty.AddOwner(typeof(InfoBar));
     public Severity Severity { get => (Severity)GetValue(SeverityProperty); set => SetValue(SeverityProperty, value); }
 
+    private bool initializing;
+
+    public override void BeginInit()
+    {
+        initializing = true;
+        base.BeginInit();
+    }
+
+    public override void EndInit()
+    {
+        base.EndInit();
+        initializing = false;
+    }
+
     public void Dismiss() => SetCurrentValue(IsOpenProperty, false);
 
     partial void OnIsOpenChanged(bool value)
     {
         // Notify listeners while the closing message is still current, skipping initial XAML load.
-        if (!value && IsInitialized) RaiseDismissed();
+        if (!value && !initializing) RaiseDismissed();
     }
 
     [OnClick(nameof(DismissButton))]

@@ -301,6 +301,8 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                 ownerStates.Contains(propertySymbol.Name);
             AddProperty(output, compilation, properties, generatedMembers, propertySyntax, propertySymbol, hasAcceptedState);
         }
+        foreach (var owner in reactiveOwners)
+            EmitReactiveComponent(output, compilation, owner, reactiveOwners, generatedMembers);
         foreach (var (eventOwner, eventAttr) in pendingEvents)
         {
             if (!events.TryGetValue(eventOwner, out var names))
@@ -325,8 +327,6 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
             var members = string.Join("\n", owner.Value.OrderBy(item => item.Key, StringComparer.Ordinal).Select(item => item.Value));
             EmitPartial(output, owner.Key, "Properties", members);
         }
-        foreach (var owner in reactiveOwners)
-            EmitReactiveComponent(output, compilation, owner, reactiveOwners);
         if (views.Count != 0) EmitViews(output, compilation, views, autoRegister);
     }
 

@@ -13,7 +13,7 @@ public sealed partial class WpfComponentGenerator
         List<(string Property, string WhenTrue, string WhenFalse, int Duration)> states)
     {
         var location = state.ApplicationSyntaxReference?.GetSyntax(output.CancellationToken).GetLocation() ?? property.Locations[0];
-        if (property.Type.SpecialType != SpecialType.System_Boolean ||
+        if (property.IsStatic || property.Type.SpecialType != SpecialType.System_Boolean ||
             !property.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.DependencyPropertyAttribute"))
             output.ReportDiagnostic(Diagnostic.Create(Template, location, "Use [VisualState] on a bool [DependencyProperty]."));
         else if (state.ConstructorArguments.Length != 2 ||

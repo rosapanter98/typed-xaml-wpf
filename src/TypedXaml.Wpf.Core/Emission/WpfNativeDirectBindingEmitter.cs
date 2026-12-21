@@ -713,7 +713,7 @@ internal static class WpfNativeDirectBindingEmitter
                     if (entry.DebounceMilliseconds > 0)
                     {
                         sb.Append(indent).Append("            if (").Append(field).Append(" is not null) WireEditor(").Append(field).Append(", OnWrite_").Append(i).Append(", () => _debounce_").Append(i).AppendLine("?.Stop());");
-                        OnRouted("UIElement.LostFocusEvent", $"if (_debounce_{i}?.IsEnabled == true) {{ _debounce_{i}.Stop(); CommitWrite_{i}(); }}", handledEventsToo: false);
+                        OnRouted("UIElement.LostFocusEvent", $"if (_debounce_{i} is {{ IsEnabled: true }} __pending) {{ __pending.Stop(); CommitWrite_{i}(); }}", handledEventsToo: false);
                     }
                     else
                     {
@@ -765,15 +765,15 @@ internal static class WpfNativeDirectBindingEmitter
                 sb.Append(indent).Append("        private void OnWrite_").Append(i).AppendLine("()");
                 sb.Append(indent).AppendLine("        {");
                 sb.Append(indent).Append("            if (_writing").Append(field).AppendLine(" || source is null) return;");
-                sb.Append(indent).Append("            if (_debounce_").Append(i).AppendLine(" is null)");
+                sb.Append(indent).Append("            if (_debounce_").Append(i).AppendLine(" is not { } __timer)");
                 sb.Append(indent).AppendLine("            {");
-                sb.Append(indent).Append("                _debounce_").Append(i)
-                    .Append(" = new global::System.Windows.Threading.DispatcherTimer { Interval = global::System.TimeSpan.FromMilliseconds(")
+                sb.Append(indent).Append("                __timer = new global::System.Windows.Threading.DispatcherTimer { Interval = global::System.TimeSpan.FromMilliseconds(")
                     .Append(entry.DebounceMilliseconds).AppendLine(") };");
-                sb.Append(indent).Append("                _debounce_").Append(i).Append(".Tick += (_, _) => { _debounce_").Append(i).Append(".Stop(); CommitWrite_").Append(i).AppendLine("(); };");
+                sb.Append(indent).Append("                __timer.Tick += (_, _) => { __timer.Stop(); CommitWrite_").Append(i).AppendLine("(); };");
+                sb.Append(indent).Append("                _debounce_").Append(i).AppendLine(" = __timer;");
                 sb.Append(indent).AppendLine("            }");
-                sb.Append(indent).Append("            _debounce_").Append(i).AppendLine(".Stop();");
-                sb.Append(indent).Append("            _debounce_").Append(i).AppendLine(".Start();");
+                sb.Append(indent).AppendLine("            __timer.Stop();");
+                sb.Append(indent).AppendLine("            __timer.Start();");
                 sb.Append(indent).AppendLine("        }");
                 sb.Append(indent).Append("        private void CommitWrite_").Append(i).AppendLine("()");
             }
@@ -850,21 +850,50 @@ internal static class WpfNativeDirectBindingEmitter
         {
             sb.Append(indent).AppendLine("var __context = __src;");
             var expr = "(" + entry.ExpressionCode + ")";
+            var exprTargetType = entry.TargetPropertyType.SpecialType == SpecialType.System_String
+                ? "string"
+                : entry.TargetPropertyType.ToDisplayString(NullableType);
+            sb.Append(indent).Append(exprTargetType).AppendLine(" __exprValue;");
+            sb.Append(indent).AppendLine("try");
+            sb.Append(indent).AppendLine("{");
             if (entry.TargetPropertyType.SpecialType == SpecialType.System_String)
             {
                 var rt = entry.ExpressionResultType;
                 if (rt?.SpecialType == SpecialType.System_String)
-                    sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).Append(" = ").Append(expr).AppendLine(" ?? \"\";");
+                    sb.Append(indent).Append("    __exprValue = ").Append(expr).AppendLine(" ?? \"\";");
                 else if (rt is { IsValueType: true })
-                    sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).Append(" = ").Append(expr).AppendLine(".ToString();");
+                    sb.Append(indent).Append("    __exprValue = ").Append(expr).AppendLine(".ToString() ?? \"\";");
                 else if (rt is null)
-                    sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).Append(" = ((object?)").Append(expr).AppendLine(")?.ToString() ?? \"\";");
+                    sb.Append(indent).Append("    __exprValue = ((object?)").Append(expr).AppendLine(")?.ToString() ?? \"\";");
                 else
-                    sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).Append(" = ").Append(expr).AppendLine("?.ToString() ?? \"\";");
+                    sb.Append(indent).Append("    __exprValue = ").Append(expr).AppendLine("?.ToString() ?? \"\";");
             }
             else
             {
-                sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).Append(" = ").Append(expr).AppendLine(";");
+                sb.Append(indent).Append("    __exprValue = ").Append(expr).AppendLine(";");
+            }
+            sb.Append(indent).AppendLine("}");
+            sb.Append(indent).AppendLine("catch (global::System.Exception error) when (error is global::System.Runtime.CompilerServices.SwitchExpressionException or global::System.NullReferenceException or global::System.IndexOutOfRangeException or global::System.ArgumentOutOfRangeException or global::System.Collections.Generic.KeyNotFoundException or global::System.InvalidCastException or global::System.DivideByZeroException or global::System.OverflowException or global::System.FormatException)");
+            sb.Append(indent).AppendLine("{");
+            sb.Append(indent).AppendLine("    global::System.Diagnostics.Trace.TraceWarning(\"TX0401: Direct expression failed: {0}\", error.Message);");
+            EmitMissingSource(sb, indent + "    ", entry);
+            sb.Append(indent).AppendLine("    return;");
+            sb.Append(indent).AppendLine("}");
+            if (entry.TargetPropertyType.IsValueType && DependencyProperty(entry) is { } exprDp)
+            {
+                sb.Append(indent).AppendLine("try");
+                sb.Append(indent).AppendLine("{");
+                sb.Append(indent).Append("    __target.").Append(Id(entry.TargetPropertyName)).AppendLine(" = __exprValue;");
+                sb.Append(indent).AppendLine("}");
+                sb.Append(indent).Append("catch (global::System.ArgumentException) when (!").Append(exprDp)
+                    .AppendLine(".IsValidValue(__exprValue))");
+                sb.Append(indent).AppendLine("{");
+                EmitMissingSource(sb, indent + "    ", entry);
+                sb.Append(indent).AppendLine("}");
+            }
+            else
+            {
+                sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).AppendLine(" = __exprValue;");
             }
             return;
         }

@@ -73,7 +73,7 @@ public sealed partial class TagInput : Control
     {
         if (Input is not { } input) return;
 
-        if (e.Key is Key.Enter or Key.OemComma)
+        if (Keyboard.Modifiers == ModifierKeys.None && e.Key is Key.Enter or Key.OemComma)
         {
             var raw = input.Text.Trim();
             if (raw.Length > 0)

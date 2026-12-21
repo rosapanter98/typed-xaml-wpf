@@ -82,6 +82,9 @@
                         <Trigger Property="IsKeyboardFocusWithin" Value="True">
                             <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource {local:ThemeKey Focus}}"/>
                         </Trigger>
+                        <Trigger Property="IsDropDownOpen" Value="True">
+                            <Setter TargetName="PART_Arrow" Property="IsHitTestVisible" Value="False"/>
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>

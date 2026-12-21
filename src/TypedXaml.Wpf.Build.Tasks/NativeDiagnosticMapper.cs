@@ -107,7 +107,7 @@ internal sealed class NativeDiagnosticMapper
 
     private static bool IsObjectId(string value)
     {
-        if (value.Length is not (24 or 57)) return false;
+        if (value.Length is not (1 or 24 or 57)) return false;
         if (value.Length == 57 && value[24] != '_') return false;
         for (var index = 0; index < value.Length; index++)
             if (index != 24 && !Uri.IsHexDigit(value[index])) return false;

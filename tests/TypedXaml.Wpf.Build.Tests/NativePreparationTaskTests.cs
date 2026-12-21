@@ -162,14 +162,22 @@ public sealed class NativePreparationTaskTests
             var first = await Prepare(reused: false);
             Assert.Equal(first, await Prepare(reused: true));
 
-            ReplaceWithoutTouchingTime(paths[^1], "Blue");
+            // Force a second revision of the same logical page into the same bucket.
+            // Keep the input length unchanged even with different checkout line endings.
+            var bucket = SHA256.HashData(File.ReadAllBytes(paths[^1]))[0] >> 4;
+            var color = Enumerable.Range(0, 4096).Select(i => $"#{i:X3}").First(value =>
+                SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Dictionary("Accent", value)))[0] >> 4 == bucket);
+            ReplaceWithoutTouchingTime(paths[^1], color);
             var edited = await Prepare(reused: false);
             Assert.Equal(first[0], edited[0]);
-            Assert.Equal(Dictionary("Accent", "Blue"), File.ReadAllText(edited[^1]));
+            Assert.Equal(Dictionary("Accent", "Gold"), File.ReadAllText(first[^1]));
+            Assert.Equal(Dictionary("Accent", color), File.ReadAllText(edited[^1]));
 
             ReplaceWithoutTouchingTime(edited[^1], "Pink");
             var repaired = await Prepare(reused: false);
-            Assert.Equal(Dictionary("Accent", "Blue"), File.ReadAllText(repaired[^1]));
+            Assert.Equal(Dictionary("Accent", "Gold"), File.ReadAllText(first[^1]));
+            Assert.Equal(Dictionary("Accent", "Pink"), File.ReadAllText(edited[^1]));
+            Assert.Equal(Dictionary("Accent", color), File.ReadAllText(repaired[^1]));
             Assert.Equal(repaired, await Prepare(reused: true));
 
             async Task<string[]> Prepare(bool reused)

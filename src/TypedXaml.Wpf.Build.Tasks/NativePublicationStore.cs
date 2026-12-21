@@ -582,24 +582,37 @@ internal sealed class NativePublicationStore
         catch (DirectoryNotFoundException) { return false; }
     }
 
+    // Distinct logical names share sixteen buckets instead of creating a tree per file.
+    // Different revisions of one name can land in the same bucket. The longer prefix
+    // is both the overflow location and the layout used by older publications.
+    internal static IEnumerable<string> ObjectDirectories(string contentRoot, string digest)
+    {
+        yield return Path.Combine(contentRoot, "objects", digest.Substring(0, 1));
+        yield return Path.Combine(contentRoot, "objects", digest.Substring(0, 24));
+    }
+
     private string InstallObject(string relative, byte[] bytes, out string digest)
     {
         digest = HashBytes(bytes);
-        var directory = Path.Combine(ContentRoot, "objects", digest.Substring(0, 24));
-        var destination = Confined(ContentRoot, Path.Combine(directory, relative));
-        CheckPrivatePath(destination);
-        if (File.Exists(destination))
+        foreach (var directory in ObjectDirectories(ContentRoot, digest))
         {
+            var destination = Confined(ContentRoot, Path.Combine(directory, relative));
+            CheckPrivatePath(destination);
+            if (!File.Exists(destination)) return Install(destination);
             if (HashFile(destination) == digest) return destination;
-            // A damaged or colliding unreferenced object must not overwrite a
-            // file an older publication may still reference.
-            destination = Confined(ContentRoot, Path.Combine(directory + "_" + Guid.NewGuid().ToString("N"), relative));
         }
-        // Generated XAML and C# are rebuildable. Close each file before the final
-        // digest check, but avoid a disk barrier for every view. The publication
-        // record and context still flush before the atomic rename.
-        WriteNew(destination, bytes, flushToDisk: false);
-        return destination;
+
+        // A damaged or colliding overflow file may still belong to an older record.
+        var recovery = digest.Substring(0, 24) + "_" + Guid.NewGuid().ToString("N");
+        return Install(Confined(ContentRoot, Path.Combine(ContentRoot, "objects", recovery, relative)));
+
+        string Install(string path)
+        {
+            // Generated files are rebuildable. Close each before final verification.
+            // Only the publication record and context need durable flushes.
+            WriteNew(path, bytes, flushToDisk: false);
+            return path;
+        }
     }
 
     private ((string Path, string Digest) Inputs, (string Path, string Digest) Carrier) InstallContext(XmlDocument request)
@@ -792,9 +805,13 @@ internal sealed class NativePublication
         var index = new Dictionary<string, NativeDependency>(StringComparer.Ordinal);
         foreach (var file in Dependencies)
         {
-            var prefix = Path.Combine(contentRoot, "objects", file.Digest.Substring(0, 24)) + Path.DirectorySeparatorChar;
-            if (file.Path.StartsWith(prefix, StringComparison.Ordinal))
+            foreach (var directory in NativePublicationStore.ObjectDirectories(contentRoot, file.Digest))
+            {
+                var prefix = directory + Path.DirectorySeparatorChar;
+                if (!file.Path.StartsWith(prefix, StringComparison.Ordinal)) continue;
                 index.Add(file.Path.Substring(prefix.Length), file);
+                break;
+            }
         }
         return index;
     }

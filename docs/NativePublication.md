@@ -51,7 +51,11 @@ valid earlier record. FileWrites is reconstructed from current dependencies and
 the record itself on every reuse. The record has no self-referential file hash.
 
 Prepared and binding objects retain their logical storage IDs and basenames.
-Content addressing changes a physical path only when generated contents change.
+The first hex digit of the SHA-256 digest selects one of sixteen shared directories.
+A file is reused only when its full digest matches. If the same logical name is
+already occupied by different bytes, the publisher tries the original 24-digit
+directory layout, then a unique recovery directory. Older publication records
+remain readable and keep their files intact.
 The carrier's empty contents are constant; its containing context identity binds
 it to its adjacent inputs manifest. Unchanged request metadata reuses that pair.
 

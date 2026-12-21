@@ -530,8 +530,9 @@ internal static partial class Program
                 MetadataReference.CreateFromFile(typeof(CommunityToolkit.Mvvm.ComponentModel.ObservableObject).Assembly.Location),
                 MetadataReference.CreateFromFile(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "netstandard.dll"))
             });
-        await CheckAttribute(toolkit, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="|" IsReadOnly="False"/></DataGrid>""", "Borrower", "Returned");
-        await CheckAttribute(toolkit, """<DataGrid ItemsSource="{tx:Bind Rows}"><DataGrid.Columns><tx:Column IsReadOnly="False" Bind="|"/></DataGrid.Columns></DataGrid>""", "Borrower", "Returned");
+        await CheckAttribute(toolkit, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="|" IsReadOnly="False"/></DataGrid>""", "Borrower", "Quantity", "Returned", "Verified");
+        await CheckAttribute(toolkit, """<DataGrid ItemsSource="{tx:Bind Rows}"><DataGrid.Columns><tx:Column IsReadOnly="False" Bind="|"/></DataGrid.Columns></DataGrid>""", "Borrower", "Quantity", "Returned", "Verified");
+        await CheckAttribute(toolkit, """<DataGrid ItemsSource="{Bind Rows}"><Column Editable="True" Bind="|"/></DataGrid>""", "Borrower", "Quantity", "Returned", "Verified");
         await CheckAttribute(toolkit, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="Sta|"/></DataGrid>""", "Status");
 
         const string typoPage = """<UserControl x:Class="QuickFixFixture.View" DataType="ViewModel"><DataGrid ItemsSource="{Bind Rows}"><Column Bind="Borower" IsReadOnly="False"/></DataGrid></UserControl>""";
@@ -809,13 +810,24 @@ internal static partial class Program
         await CheckAttribute(compact, """<ListBox ItemsSource="{Bind Rows}" GroupBy="LabelCode" Filter="CanReturn" Liv| />""",
             "LiveFiltering", "LiveGrouping");
         await CheckAttribute(compact, """<ListBox ItemsSource="{Bind Rows}" Liv| />""");
+        var beforeEditable = CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true)
+            .Replace("build_property._TypedXamlSupportsEditableColumns = true", "");
+        var withEditors = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(beforeEditable)).GetProject(projectId)!;
         var collections25 = solution.WithAnalyzerConfigDocumentText(configId, SourceText.From(
-            CreateConfig(path, itemGroup: "WxsgNativePage", implicitProperties: true)
-                .Replace("build_property._TypedXamlSupportsColumnEditors = true", ""))).GetProject(projectId)!;
+            beforeEditable.Replace("build_property._TypedXamlSupportsColumnEditors = true", ""))).GetProject(projectId)!;
         const string lookupProbe = """<DataGrid ItemsSource="{tx:Bind Rows}"><Column Bind="LabelCode" Loo| /></DataGrid>""";
         await CheckAttribute(implicitContext, lookupProbe, "Lookup");
         await CheckAttribute(collections25, lookupProbe);
-        await CheckAttribute(implicitContext, lookupProbe.Replace("Loo|", "Edi|"), "Editor");
+        var editProbe = lookupProbe.Replace("Loo|", "Edi|");
+        await CheckAttribute(implicitContext, editProbe, "Editable", "Editor");
+        await CheckAttribute(withEditors, editProbe, "Editor");
+        await CheckAttribute(collections25, editProbe);
+        await CheckAttribute(typedContext, editProbe.Replace("<Column", "<tx:Column"), "Editable", "Editor");
+        await CheckAttribute(implicitContext, editProbe.Replace("Edi|", "IsReadOnly='False' Edi|"), "Editor");
+        await CheckAttribute(implicitContext, editProbe.Replace("Edi|", "Editable='False' Edi|"));
+        var editableColumn = editProbe.Replace("Edi|", "Editable='True'");
+        await CheckFormHover(implicitContext, editableColumn, "Editable", "Column.Editable");
+        await CheckFormHover(withEditors, editableColumn, "Editable", null);
         await CheckAttribute(implicitContext, lookupProbe.Replace("Loo|", "Lookup='{StaticResource Choices}' Sel|"), "SelectedValuePath");
         await CheckFormHover(compact, """<DataGrid ItemsSource="{Bind Rows}"><Column Bind="LabelCode" Lookup="{StaticResource Choices}"/></DataGrid>""",
             "Lookup", "Column.Lookup");
@@ -1667,6 +1679,7 @@ internal static partial class Program
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsCollectionViews = true" : "")}
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsCollections25 = true" : "")}
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsColumnEditors = true" : "")}
+        {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsEditableColumns = true" : "")}
         {(forms && advancedForms && collections ? "build_property._TypedXamlSupportsButtonStyles = true" : "")}
         {(selectionShorthand ? "build_property._TypedXamlSupportsSelectionShorthand = true" : "")}
         build_property.TypedXamlImplicitProperties = {implicitProperties}

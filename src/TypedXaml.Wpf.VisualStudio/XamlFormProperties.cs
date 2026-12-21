@@ -17,13 +17,14 @@ internal static class XamlFormProperties
     // A newer VSIX may serve projects that use different versions of the compiler.
     // The owner matters: TextBox.Label predates ComboBox.Label and DatePicker.Label.
     internal static bool IsColumnOption(string name) =>
-        name is "AutoHeader" or "Format" or "Lookup" or "Editor" or "DisplayMemberPath" or "SelectedValuePath";
+        name is "AutoHeader" or "Editable" or "Format" or "Lookup" or "Editor" or "DisplayMemberPath" or "SelectedValuePath";
 
     internal static bool Supports(Project project, string? property)
     {
         var capability = property switch
         {
             "ButtonStyle.Variant" or "ButtonStyle.Size" or "ButtonStyle.Icon" => "_TypedXamlSupportsButtonStyles",
+            "Column.Editable" => "_TypedXamlSupportsEditableColumns",
             "Column.Lookup" or "Column.Editor" or "Column.DisplayMemberPath" or "Column.SelectedValuePath" => "_TypedXamlSupportsColumnEditors",
             "Grid.AutoRows" or "Grid.StackBelow" or "Grid.Spacing" or "WrapPanel.Spacing" or "TextBox.Label" or
                 "TextBox.ShowValidation" or "Button.Shortcut" or "MenuItem.Shortcut" => "_TypedXamlSupportsForms",
@@ -63,6 +64,7 @@ internal static class XamlFormProperties
         "Items.LiveSorting" => "Reorder rows when sort keys change, if the view supports live sorting. Requires SortBy.",
         "Items.LiveGrouping" => "Regroup rows when group keys change, if the view supports live grouping. Requires GroupBy.",
         "Items.LiveFiltering" => "Recheck rows when filter or search properties change, if the view supports live filtering. Requires Filter or Search.",
+        "Column.Editable" => "Set True to edit a writable string, number or Boolean property on the row. Lookup and Editor enable editing by default. Omit IsReadOnly when using Editable.",
         "Column.Lookup" => "Use a collection from {StaticResource ...} as choices for a WPF combo box column. Editing is enabled by default.",
         "Column.Editor" => "Use a DataTemplate from {StaticResource ...} to edit the row. Bind the editing control to the row property.",
         "Column.DisplayMemberPath" => "Show this property path on each Lookup item.",

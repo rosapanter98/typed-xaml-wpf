@@ -108,12 +108,14 @@ Style interactive states without 20-line `Style.Triggers` blocks, and switch or 
 ```
 
 ### Checked `DataGrid` Columns & Multi-Selection
-The compiler validates every column path against the row type — no runtime binding errors:
+The compiler checks each column path against the row type. With [editable columns](docs/SimpleXaml.md#edit-compact-columns) in v3, WPF creates text editors only when a cell enters edit mode.
 
 ```xml
 <DataGrid ItemsSource="{Bind Rows}" SelectedItems="{Bind Selection}" CanUserAddRows="False">
     <Column Bind="Equipment" />
-    <Column Bind="Returned" IsReadOnly="False" />
+    <Column Bind="Borrower" Editable="True" />
+    <Column Bind="Quantity" Editable="True" />
+    <Column Bind="Returned" Editable="True" />
 </DataGrid>
 ```
 

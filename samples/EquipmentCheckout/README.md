@@ -55,6 +55,8 @@ $env:CHECKOUT_GRID_VARIANT = 'both'
 
 The defaults are 250,000 rows, 256 steps and both grids. For timing comparisons run `stock` and `compiled` in separate processes with matching seeds, alternate order and use fresh log folders. For 2.10 set `CheckoutPackageVersion=2.10.1` and disable direct bindings. For 3.0 compare both values of `TypedXamlDirectBindings`. The probe checks the actual cell binding paths. The text column still uses WPF even in direct mode.
 
+On a v3 verification build with editable compact columns, set `$env:CHECKOUT_GRID_VARIANT = 'light'` and rerun the command with a fresh output directory. Compare `light` against `compiled` with the same seed and direct binding setting. Both time the same three columns. Use `native` for the matching stock WPF `DataGridTextColumn` layout with ordinary bindings. The template grid keeps a rename box in every realized row and writes on each keystroke. [The lightweight grid](Verification/GridStressLight.xaml) uses native text columns and defers text edits until commit. A separate untimed check includes numeric validation and the return checkbox. `both` still runs the original stock and compiled templates.
+
 Each step scrolls and changes two properties on 16 visible and 16 offscreen rows. Every fourth step commits an edit. After 16 warmup steps the `GRID` line reports median and p95 milliseconds and mean UI-thread bytes per batch. `Setters` measures the writes alone. `Updates` includes those writes and dispatcher work through idle. These timings exclude GPU presentation. Separate checks cover worker notifications during recycling, live editing, validation recovery, cancel, filtering, sorting and collection of replaced models.
 
 ### Other package versions

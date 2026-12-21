@@ -16,7 +16,8 @@ namespace TypedXaml.Wpf.Core.Native;
 
 internal sealed partial class WpfNativeMarkupRewriter
 {
-    private List<(XElement Column, XAttribute Source, XAttribute Binding, bool Check, bool ThreeState, bool Direct, bool SetAutoGenerate)>? compactColumns;
+    private List<(XElement Column, XAttribute Source, XAttribute Binding, bool IsReadOnly,
+        bool Check, bool ThreeState, bool Direct, bool SetAutoGenerate)>? compactColumns;
 
     // Only offer a snapshot for a DataGrid whose columns actually passed the compact binder.
     internal bool HasPreviewColumnsAt(int line) => compactColumns?.Any(item =>
@@ -62,6 +63,27 @@ internal sealed partial class WpfNativeMarkupRewriter
         bool Has(string name) => column.PropertyAssignments.Any(p => p.XmlNamespace.Length == 0 && p.PropertyName == name);
         var lookup = Has("Lookup");
         var editor = Has("Editor");
+        var readOnly = column.PropertyAssignments.FirstOrDefault(p => p.PropertyName == "IsReadOnly" && p.XmlNamespace.Length == 0);
+        var editable = column.PropertyAssignments.FirstOrDefault(p => p.PropertyName == "Editable" && p.XmlNamespace.Length == 0);
+        if (readOnly is not null && editable is not null)
+        {
+            Fail("cannot combine Editable and IsReadOnly.");
+            return;
+        }
+        var isReadOnly = !lookup && !editor;
+        var flag = editable ?? readOnly;
+        if (flag is not null)
+        {
+            if (flag.Condition is not null || !bool.TryParse(flag.Value, out var value))
+            {
+                var diagnostic = new DiagnosticInfo("TX0218", $"Column {flag.PropertyName} requires a literal True or False.",
+                    context.Document.FilePath, flag.Line, flag.Column, true);
+                context.Diagnostics.Add(diagnostic);
+                context.RecordAttributeValueSpan?.Invoke(diagnostic, flag, new TextSpan(0, flag.Value.Length));
+                return;
+            }
+            isReadOnly = editable is null ? value : !value;
+        }
         string? formatProbe = null;
         if (context.NativePathQuery is { ProbeMember: { } marker, Members: { } members } query &&
             column.PropertyAssignments.Any(p => p.PropertyName == marker && p.XmlNamespace.Length == 0))
@@ -74,6 +96,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 if (!Has(name) && name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
                     members.Add(name);
             }
+            if (flag is null) Offer("Editable");
             if (lookup)
             {
                 Offer("DisplayMemberPath");
@@ -81,7 +104,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             }
             if (lookup || editor || Has("Format")) return;
             Offer("Lookup");
-            if (!column.PropertyAssignments.Any(p => p.PropertyName == "IsReadOnly" && bool.TryParse(p.Value, out var ro) && ro))
+            if (flag is null || !isReadOnly)
                 Offer("Editor");
             if (!"Format".StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase)) return;
             formatProbe = marker;
@@ -93,26 +116,16 @@ internal sealed partial class WpfNativeMarkupRewriter
             element.Elements().Any() || !string.IsNullOrWhiteSpace(element.Value) ||
             element.Attributes().Any(a => !a.IsNamespaceDeclaration &&
                 (a.Name.NamespaceName.Length != 0 || a.Name.LocalName != formatProbe &&
-                 a.Name.LocalName is not ("Bind" or "Header" or "AutoHeader" or "Format" or "Width" or "MinWidth" or "MaxWidth" or "IsReadOnly" or
+                 a.Name.LocalName is not ("Bind" or "Header" or "AutoHeader" or "Format" or "Width" or "MinWidth" or "MaxWidth" or "Editable" or "IsReadOnly" or
                     "Lookup" or "DisplayMemberPath" or "SelectedValuePath" or "Editor"))))
         {
-            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath and Editor.");
+            Fail("needs Bind and accepts Header, AutoHeader, Format, Width, MinWidth, MaxWidth, Editable, IsReadOnly, Lookup, DisplayMemberPath, SelectedValuePath and Editor.");
             return;
         }
         if (element.Attribute("AutoHeader") is { } autoHeader &&
             (!bool.TryParse(autoHeader.Value, out var splitHeader) || splitHeader && element.Attribute("Header") is not null))
         {
             Fail("requires AutoHeader=True or False. Omit Header when AutoHeader is enabled.");
-            return;
-        }
-        var readOnly = column.PropertyAssignments.FirstOrDefault(p => p.PropertyName == "IsReadOnly" && p.XmlNamespace.Length == 0);
-        var isReadOnly = !lookup && !editor;
-        if (readOnly is not null && (readOnly.Condition is not null || !bool.TryParse(readOnly.Value, out isReadOnly)))
-        {
-            var diagnostic = new DiagnosticInfo("TX0218", "Column IsReadOnly requires a literal True or False.",
-                context.Document.FilePath, readOnly.Line, readOnly.Column, true);
-            context.Diagnostics.Add(diagnostic);
-            context.RecordAttributeValueSpan?.Invoke(diagnostic, readOnly, new TextSpan(0, readOnly.Value.Length));
             return;
         }
         if (editor && (lookup || isReadOnly))
@@ -194,7 +207,7 @@ internal sealed partial class WpfNativeMarkupRewriter
             var writes = edit is ColumnEdit.Lookup or ColumnEdit.Standard;
             var target = new XAttribute(targetName, "{Binding " + path + ", Mode=" + (writes ? "TwoWay" : "OneWay") + "}");
             RegisterColumn(bind, expression, target, bindings, editable: writes);
-            (compactColumns ??= new()).Add((element, matches[0], target,
+            (compactColumns ??= new()).Add((element, matches[0], target, isReadOnly,
                 check && !lookup && !editor, nullable && !lookup && !editor, container is null, auto is null));
         }
         catch (WpfPendingBindingValidationException pending) when (
@@ -227,7 +240,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         if (compactColumns is null) return;
         XNamespace wpf = WpfXmlNamespaces.Presentation;
         var groups = new Dictionary<XElement, XElement>();
-        foreach (var (column, source, target, check, nullable, direct, setAutoGenerate) in compactColumns)
+        foreach (var (column, source, target, isReadOnly, check, nullable, direct, setAutoGenerate) in compactColumns)
         {
             var grid = direct ? column.Parent! : column.Parent!.Parent!;
             if (setAutoGenerate) grid.SetAttributeValue("AutoGenerateColumns", "False");
@@ -246,8 +259,9 @@ internal sealed partial class WpfNativeMarkupRewriter
                     ? SplitHeader(member) : member);
             }
             column.Add(new XAttribute("SortMemberPath", path));
+            column.Attribute("Editable")?.Remove();
             if (column.Attribute("IsReadOnly") is null)
-                column.SetAttributeValue("IsReadOnly", lookup is null && editor is null ? "True" : "False");
+                column.SetAttributeValue("IsReadOnly", isReadOnly ? "True" : "False");
             var format = column.Attribute("Format");
             format?.Remove();
             if (lookup is not null)

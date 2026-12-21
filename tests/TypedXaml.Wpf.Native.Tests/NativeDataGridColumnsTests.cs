@@ -45,6 +45,7 @@ public sealed class NativeDataGridColumnsTests
             public bool Locked { get; private set; }
             public int Quantity { get; set; }
             public bool? Inspected { get; set; }
+            public System.DateTime DueDate { get; set; }
             public Loan Child => this;
         }
         """;
@@ -164,11 +165,33 @@ public sealed class NativeDataGridColumnsTests
     }
 
     [Theory]
+    [InlineData("int")]
+    [InlineData("decimal?")]
+    [InlineData("double")]
+    [InlineData("bool?")]
+    public void Editable_value_columns_keep_native_conversion_and_validation(string type)
+    {
+        var fixture = NativeTestSchema.Prepare("""
+            <DataGrid tx:DataGrid.RowType="local:Row">
+                <tx:Column Bind="Value" Editable="True" />
+            </DataGrid>
+            """, declarations: Tx, extraSource: $$"""
+                namespace NativePrepareFixture;
+                public sealed class Row { public {{type}} Value { get; set; } }
+                """);
+        fixture.AssertSuccess(1);
+        var column = XDocument.Parse(fixture.Result.PreparedXaml).Descendants(Wpf + "DataGrid.Columns").Single().Elements().Single();
+        Assert.Equal(Wpf + (type == "bool?" ? "DataGridCheckBoxColumn" : "DataGridTextColumn"), column.Name);
+        if (type == "bool?") Assert.Equal("True", (string?)column.Attribute("IsThreeState"));
+        Assert.Contains("ValidatesOnExceptions = true", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("__source.@Value = __value", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("Equipment", "public, non-init setter")]
     [InlineData("Serial", "public, non-init setter")]
     [InlineData("Lo&#99;ked", "public, non-init setter")]
-    [InlineData("Quantity", "string or bool")]
-    [InlineData("Inspected", "string or bool")]
+    [InlineData("DueDate", "string, Boolean or numeric")]
     [InlineData("Child.Borrower", "direct row property")]
     [InlineData("Borrower[0]", "direct row property")]
     public void Unsupported_edit_points_at_the_authored_binding(string path, string message)
@@ -216,7 +239,7 @@ public sealed class NativeDataGridColumnsTests
         var completion = WpfBindingMemberCompletion.Find(fixture.Input, fixture.Compilation, fixture.Options,
             false, caret, TestContext.Current.CancellationToken, shorthand, attributeName: false);
         Assert.NotNull(completion);
-        Assert.Equal(["Borrower", "Returned"], completion.Members.ToArray());
+        Assert.Equal(["Borrower", "Inspected", "Quantity", "Returned"], completion.Members.ToArray());
         var references = WpfBindingReferenceService.FindPropertyReferences(fixture.Input, fixture.Compilation,
             fixture.Options, TestContext.Current.CancellationToken, directOnly: false, implicitProperties: shorthand);
         Assert.Equal("Borrower", Assert.Single(references).Property.Name);
@@ -226,6 +249,7 @@ public sealed class NativeDataGridColumnsTests
     [InlineData("tx:Column", false, "Bor&#111;wer", "Borrower", false)]
     [InlineData("tx:Column", false, "Chlid.Borrower", "Child.Borrower", true)]
     [InlineData("Column", true, "Returnd", "Returned", false)]
+    [InlineData("Column", true, "Quantty", "Quantity", false)]
     [InlineData("Column", true, "Child.Borower", "Child.Borrower", true)]
     public void Repair_targets_only_the_column_member(string column, bool shorthand, string path, string corrected, bool readOnly)
     {
@@ -247,7 +271,7 @@ public sealed class NativeDataGridColumnsTests
 
     [Theory]
     [InlineData("Equipmnt", false)]
-    [InlineData("Quantty", false)]
+    [InlineData("DueDte", false)]
     [InlineData("Lockd", false)]
     [InlineData("Chlid.Unknown", true)]
     public void No_column_repair_when_the_corrected_path_would_still_fail(string path, bool readOnly)

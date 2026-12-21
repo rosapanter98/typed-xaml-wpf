@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Media;
 
 namespace EquipmentCheckout.Verification;
@@ -18,7 +19,38 @@ internal static partial class GridStress
         int steps = Setting("CHECKOUT_GRID_STEPS", 256, 32, 4096);
         int seed = Setting("CHECKOUT_STRESS_SEED", 72931, 0, int.MaxValue);
         var variant = Environment.GetEnvironmentVariable("CHECKOUT_GRID_VARIANT") ?? "both";
-        Require(variant is "stock" or "compiled" or "both", "Use stock, compiled or both for CHECKOUT_GRID_VARIANT.");
+        if (variant == "native")
+        {
+            // Same layout as light, using plain WPF bindings so we can isolate the effect of the templates.
+            var grid = new GridStressStock();
+            grid.Columns[1] = TextColumn("Borrower", nameof(CheckoutDraft.Borrower));
+            grid.Columns[2] = TextColumn("Rename equipment", nameof(CheckoutDraft.Equipment));
+            await MeasureLiveAsync(grid, count, steps, seed);
+            return;
+
+            static DataGridTextColumn TextColumn(string header, string path) => new()
+            {
+                Header = header, Width = 155, SortMemberPath = path,
+                Binding = new Binding(path) { Mode = BindingMode.TwoWay, ValidatesOnExceptions = true }
+            };
+        }
+#if CHECKOUT_VERIFY_COMPONENTS
+        if (variant == "light")
+        {
+            // Time only the three columns shared with GridStressTyped and GridStressStock.
+            var grid = new GridStressLight();
+            grid.Columns.RemoveAt(4);
+            grid.Columns.RemoveAt(3);
+            await MeasureLiveAsync(grid, count, steps, seed);
+            var rows = new ObservableCollection<CheckoutDraft>(Enumerable.Range(0, 1024).Select(CreateRow));
+            var fullGrid = new GridStressLight { ItemsSource = rows };
+            using var host = new HeadlessWindow(fullGrid, 720, 800);
+            CheckLightEdits(fullGrid, rows);
+            Console.WriteLine("light edit, validation recovery, cancel and recycling passed");
+            return;
+        }
+#endif
+        Require(variant is "stock" or "compiled" or "both", "Use stock, native, compiled, both or (with v3 components) light for CHECKOUT_GRID_VARIANT.");
         if (variant != "compiled") await MeasureLiveAsync(new GridStressStock(), count, steps, seed);
         if (variant != "stock") await MeasureLiveAsync(new GridStressTyped(), count, steps, seed);
 
@@ -30,9 +62,12 @@ internal static partial class GridStress
         }
     }
 
+    private static string GridName(DataGrid grid) =>
+        grid is GridStressStock && grid.Columns[1] is DataGridTextColumn ? "GridStressNative" : grid.GetType().Name;
+
     private static async Task MeasureLiveAsync(DataGrid grid, int count, int steps, int seed)
     {
-        Console.WriteLine($"{grid.GetType().Name} rows={count} steps={steps} seed={seed}");
+        Console.WriteLine($"{GridName(grid)} rows={count} steps={steps} seed={seed}");
         var rows = new ObservableCollection<CheckoutDraft>(Enumerable.Range(0, count).Select(CreateRow));
         grid.ItemsSource = rows;
         using var host = new HeadlessWindow(grid, 640, 800);
@@ -42,6 +77,26 @@ internal static partial class GridStress
         ExerciseLiveEdits(grid, rows);
         await ExerciseLiveLifetimeAsync(grid, rows);
         Console.WriteLine("GRID " + JsonSerializer.Serialize(result));
+    }
+
+    private static TextBox BorrowerEditor(DataGridColumn column, DataGridRow row) =>
+        column is DataGridTextColumn ? (TextBox)column.GetCellContent(row) : TemplateChild<TextBox>(column, row);
+
+    private static void CheckLiveRow(DataGrid grid, DataGridRow row, CheckoutDraft item)
+    {
+        if (grid.Columns[1] is DataGridTextColumn)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                var text = (TextBlock)grid.Columns[i].GetCellContent(row);
+                Require(row.Item == item && text.Text == (i == 1 ? item.Borrower : item.Equipment),
+                    $"Stale display in row {row.GetIndex()}, column {i}.");
+                CheckRoute(grid, text, TextBlock.TextProperty, item,
+                    i == 1 ? nameof(item.Borrower) : nameof(item.Equipment), template: false);
+            }
+            return;
+        }
+        CheckRow(grid, row, item);
     }
 
     // Race worker notifications with reassignment of the same visual containers.
@@ -76,7 +131,7 @@ internal static partial class GridStress
                     $"Delayed worker notification wrote to recycled row {to + j}.");
                 Require(outgoing[j].Equipment == $"Worker {wave}-7-{j}" && outgoing[j].Borrower == $"Live {wave}-7-{j}",
                     $"Lost a worker update to row {from + j}.");
-                CheckRow(grid, Realized(grid, to + j), rows[to + j]);
+                CheckLiveRow(grid, Realized(grid, to + j), rows[to + j]);
             }
         }
 
@@ -101,7 +156,7 @@ internal static partial class GridStress
         var setters = new Samples();
         var edit = new Samples();
         var random = new Random(seed);
-        var seen = new System.Runtime.CompilerServices.ConditionalWeakTable<TextBox, CheckoutDraft>();
+        var seen = new System.Runtime.CompilerServices.ConditionalWeakTable<DataGridRow, CheckoutDraft>();
         int peak = 0, reused = 0, offset = 0;
         var tools = new string[HotRows * 2];
         var names = new string[HotRows * 2];
@@ -124,9 +179,9 @@ internal static partial class GridStress
             var first = Realized(grid, offset);
             Require(first.Item == rows[offset] && Math.Abs(scroll.VerticalOffset - offset) < 1,
                 $"Wrong viewport after scrolling to {offset}.");
-            var box = CheckRow(grid, first, rows[offset]);
-            if (i >= 0 && seen.TryGetValue(box, out var old) && old != rows[offset]) reused++;
-            seen.AddOrUpdate(box, rows[offset]);
+            CheckLiveRow(grid, first, rows[offset]);
+            if (i >= 0 && seen.TryGetValue(first, out var old) && old != rows[offset]) reused++;
+            seen.AddOrUpdate(first, rows[offset]);
 
             // Replay a batch on the UI dispatcher. Prepare values before starting the clock.
             for (int j = 0; j < tools.Length; j++)
@@ -151,7 +206,7 @@ internal static partial class GridStress
                 setters.Add(start, written);
             }
             for (int j = 0; j < HotRows; j++)
-                CheckRow(grid, Realized(grid, offset + j), rows[offset + j]);
+                CheckLiveRow(grid, Realized(grid, offset + j), rows[offset + j]);
 
             if ((i & 3) != 3) continue;
             var current = rows[offset];
@@ -161,18 +216,18 @@ internal static partial class GridStress
             start = Sample.Start();
             Require(grid.BeginEdit(), "Cannot edit during replay.");
             HeadlessWindow.Pump();
-            var editor = TemplateChild<TextBox>(column, first);
+            var editor = BorrowerEditor(column, first);
             AppSmoke.SetText(editor, value);
             bool committed = grid.CommitEdit(DataGridEditingUnit.Row, true);
             HeadlessWindow.Pump();
             if (i >= 0) edit.Add(start);
             Require(committed && current.Borrower == value, $"Lost edit at {offset}.");
-            CheckRow(grid, first, current);
+            CheckLiveRow(grid, first, current);
         }
-        Require(reused > 0, "No live editors were recycled.");
+        Require(reused > 0, "No live rows were recycled.");
         return new
         {
-            Grid = grid.GetType().Name, Rows = rows.Count, Steps = steps, Seed = seed, PeakRealized = peak,
+            Grid = GridName(grid), Rows = rows.Count, Steps = steps, Seed = seed, PeakRealized = peak,
             Reused = reused, Nearby = nearby.Summary(), Jump = jump.Summary(),
             Setters = setters.Summary(), Updates = update.Summary(), Edits = edit.Summary()
         };

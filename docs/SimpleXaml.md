@@ -1247,22 +1247,33 @@ Use `tx:Column` without enabling shorthand. For display, a plain record uses
 
 ### Edit compact columns
 
-**In 2.0.** Set `IsReadOnly="False"` on the columns that users can
-edit. In this [Checkout view](../samples/EquipmentCheckout/Verification/CompactLoanEditorProbe.xaml)
-the equipment name stays read-only.
+In v3, set `Editable="True"` on each column users can change. Plain columns
+stay read-only. This [Checkout grid](../samples/EquipmentCheckout/Verification/GridStressLight.xaml)
+uses both `Column` (compact syntax) and `tx:Column` (explicit syntax).
 
 ~~~xml
 <DataGrid ItemsSource="{Bind Loans}" CanUserAddRows="False">
     <Column Bind="Equipment" />
-    <Column Bind="Borrower" IsReadOnly="False" />
-    <Column Bind="Returned" IsReadOnly="False" />
+    <Column Bind="Borrower" Editable="True" />
+    <tx:Column Bind="Quantity" Editable="True" />
+    <Column Bind="Returned" Editable="True" />
 </DataGrid>
 ~~~
 
-The compiler emits a native text column for a `string` and a checkbox column
-for a `bool`, each with a two-way binding. Use a direct property with a
-public getter and a public setter that can run after initialization.
-The grid's own `IsReadOnly="True"` still prevents editing.
+For strings and numbers, WPF displays a `TextBlock` and creates a `TextBox`
+only while editing. A `bool` uses a native checkbox and a `bool?` uses a
+three-state checkbox. Supported numbers include integer types from 8 to 64
+bits, `float`, `double`, `decimal` and their nullable forms.
+
+Bind a direct row property with a public getter and a public, non-init setter.
+The compiler checks the property and emits a native WPF two-way binding.
+Text edits use WPF's normal commit behavior. Conversion failures and setter
+exceptions surface as validation errors. Use a custom editing template for
+per-keystroke updates. The grid's own `IsReadOnly="True"` still prevents editing.
+
+`IsReadOnly="False"` is equivalent to `Editable="True"`. Pick one literal
+flag. On 2.x, use `IsReadOnly="False"` with a string or non-nullable Boolean.
+`Format` is for read-only text columns.
 
 If you type `Bind="Borower"`, press `Ctrl+.` in Visual Studio to preview
 `Borrower`. The same [verified repairs](Migration.md#preview-and-verify-binding-repairs)
@@ -1270,7 +1281,7 @@ work with `tx:Column` and `Column`. An editable column needs a writable
 property of a supported type before the repair is offered.
 
 Version 2.8 adds [lookup lists and custom editing templates](Forms.md#edit-grid-cells)
-to compact columns. For nested edits, nullable checkboxes, or conversions,
+to compact columns. For nested edits or a custom converter,
 use a WPF column inside `DataGrid.Columns`. On 1.8 use a native column for
 all edits.
 

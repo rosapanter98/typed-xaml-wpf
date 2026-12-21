@@ -12,8 +12,8 @@ internal static partial class GridStress
         await BindingLifetimeSmoke.RequireCollectedAsync(retired);
         Require(grid.IsLoaded && ReferenceEquals(grid.ItemsSource, rows) && grid.Items.Count == rows.Count,
             "The original grid and source must stay live during collection.");
-        CheckRow(grid, Realized(grid, 0), rows[0]);
-        Console.WriteLine($"{grid.GetType().Name}: collected {retired.Count} rows from replaced sources.");
+        CheckLiveRow(grid, Realized(grid, 0), rows[0]);
+        Console.WriteLine($"{GridName(grid)}: collected {retired.Count} rows from replaced sources.");
     }
 
     // Keep temporary models and their visual containers out of the async state machine.
@@ -34,7 +34,7 @@ internal static partial class GridStress
             grid.UpdateLayout();
             HeadlessWindow.Pump();
             for (int i = 0; i < batchSize; i++)
-                CheckRow(grid, Realized(grid, i), current[i]);
+                CheckLiveRow(grid, Realized(grid, i), current[i]);
 
             if (previous is not null)
             {
@@ -53,7 +53,7 @@ internal static partial class GridStress
                 {
                     Require((current[i].Equipment, current[i].Borrower) == expected[i],
                         $"Detached row changed the current model at swap {batch}, row {i}.");
-                    CheckRow(grid, Realized(grid, i), current[i]);
+                    CheckLiveRow(grid, Realized(grid, i), current[i]);
                 }
             }
             previous = current;

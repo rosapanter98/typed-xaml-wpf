@@ -176,7 +176,7 @@ internal static partial class GridStress
         }
 #endif
         var binding = target.GetBindingExpression(property);
-        Require(binding?.DataItem == item && binding.ParentBinding.Path.Path == (grid is GridStressTyped ? "(0)" : path),
+        Require(binding?.DataItem == item && binding.ParentBinding.Path.Path == (grid is GridStressStock ? path : "(0)"),
             $"Unexpected {grid.GetType().Name} binding route for {path}.");
     }
 

@@ -77,6 +77,7 @@
     <DefineConstants Condition="'$(TypedXamlDirectBindings)' == 'true'">$(DefineConstants);CHECKOUT_DIRECT</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(CheckoutVerifyComponents)' != 'true'">
+    <Page Remove="Verification\GridStressLight.xaml" />
     <Page Remove="Verification\LoanFilterProbe.xaml" />
     <Page Remove="Verification\SwapStress*.xaml;Verification\MixedStress*.xaml" />
     <Compile Remove="Verification\SwapStress*.cs;Verification\MixedStress*.cs;Verification\MemoryStress.cs" />

@@ -47,7 +47,7 @@ internal static partial class Program
                 <Grid Rows="Auto,*" RowSpacing="12">
                     <TextBlock Text="Loans"/>
                     <DataGrid Row="1" ItemsSource="{Bind Rows}">
-                        <Column Header="Equipment" Bind="LabelText" IsReadOnly="False"/>
+                        <Column Header="Equipment" Bind="LabelText" Editable="True"/>
                         <Column Bind="CanReturn"/>
                         <Column Bind="LabelCode" Format="#,##0.00 'kg'"/>
                     </DataGrid>

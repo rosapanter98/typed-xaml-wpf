@@ -181,10 +181,11 @@ literal or a typed Boolean value. Use distinct, direct row properties for
 [`tx:DataGrid.Columns`](SimpleXaml.md#infer-a-row-type-from-itemssource).
 Remove explicit columns or keep the explicit markup and omit the shorthand.
 
-In 2.0, [editable compact columns](SimpleXaml.md#edit-compact-columns)
-require a literal `IsReadOnly="False"` and a direct writable string or Boolean
-property. Omit `IsReadOnly` to display a nested path. Use a native column
-for a custom editor.
+For [editable compact columns](SimpleXaml.md#edit-compact-columns), use
+`Editable="True"` (v3) or `IsReadOnly="False"`, never both. Use a literal
+Boolean and bind a direct writable string, number or Boolean property.
+Omit both flags to display a nested path. Keep `Format` on read-only text
+columns. Use `Editor` for a custom editing template.
 
 Use exactly one Boolean dependency property per
 [`tx:When`](SimpleXaml.md#write-a-compact-style-or-control-template).

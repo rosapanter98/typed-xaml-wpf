@@ -16,6 +16,7 @@ public sealed partial class ToolkitColumnRow : CommunityToolkit.Mvvm.ComponentMo
 
     public string Status => Returned ? "Available" : "On loan";
     public int Quantity { get; set; }
+    public bool? Verified { get; set; }
 }
 
 internal static partial class Program

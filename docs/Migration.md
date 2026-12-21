@@ -581,7 +581,7 @@ In these examples, press `Ctrl+Space` where `¦` marks the caret.
 | `Click="{tx:Call SearchOnEnterAsync(sender, ¦)}"` | Compatible arguments, including `args` when the event type matches. |
 | `Command="{tx:Call Parent.Re¦()}"` | Parent methods in a supported inline item template. |
 | `tx:Label.For="Ed¦"` | Named UI elements in the same page scope, including a later `Editor`. |
-| `<Column Bind="Draft.Na¦" />` | Properties of the row's `Draft` object. The extension also supports `tx:Column` and explicit `DataGrid.Columns` groups. In the 2.0 extension, `IsReadOnly="False"` filters suggestions to editable string and Boolean properties. |
+| `<Column Bind="Draft.Na¦" />` | Properties of the row's `Draft` object. The extension also supports `tx:Column` and explicit `DataGrid.Columns` groups. With v3, `Editable="True"` or `IsReadOnly="False"` filters standard column suggestions to writable string, numeric and Boolean properties. |
 | `tx:DataGrid.Columns="LabelText, La¦"` | Readable properties such as `LabelCode` on the inferred or declared row type. A column already listed is omitted. |
 
 Hover a bound source property in a path, expression or column list for its

@@ -136,7 +136,11 @@ internal static class WpfCompiledBinding
     }
 
     private static bool IsEditableColumnType(ITypeSymbol type) =>
-        type.SpecialType is SpecialType.System_String or SpecialType.System_Boolean;
+        WpfExpressionPaths.UnwrapNullable(type).SpecialType is
+            SpecialType.System_String or SpecialType.System_Boolean or
+            SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16 or
+            SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64 or
+            SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal;
 
     internal enum ColumnEdit { None, Standard, Lookup, Template }
 
@@ -156,7 +160,7 @@ internal static class WpfCompiledBinding
         if (resolved && editable)
         {
             error = edit == ColumnEdit.Standard && !IsEditableColumnType(steps[0].ValueType)
-                ? "Editable columns require a string or bool property. Use a native WPF column for other types."
+                ? "Editable columns require a string, Boolean or numeric property. Use Editor or a native WPF column for other types."
                 : GetWriteFailure(context, steps[0], name, mode, null, explicitSource: false, ambientDependencyPath: false);
         }
         if (!resolved || error is not null)
@@ -207,6 +211,7 @@ internal static class WpfCompiledBinding
         type = steps[steps.Count - 1].Property!.Type;
         var format = string.Join(".", Enumerable.Range(0, steps.Count).Select(i => "(" + i.ToString(CultureInfo.InvariantCulture) + ")"));
         expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode." + mode +
+            (edit == ColumnEdit.Standard ? ", ValidatesOnExceptions = true" : "") +
             (columnFormat is null ? "" : ", StringFormat = " + CodeGenUtilities.EscapeStringLiteral("{0:" + columnFormat + "}")) +
             ", Path = new global::System.Windows.PropertyPath(\"" + format + "\", " + string.Join(", ", accessors) + ") }";
         return true;

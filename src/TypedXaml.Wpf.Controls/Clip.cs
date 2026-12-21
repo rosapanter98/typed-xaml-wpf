@@ -24,7 +24,6 @@ public static class Clip
         {
             controller?.Detach();
             element.ClearValue(ControllerProperty);
-            element.ClearValue(UIElement.ClipProperty);
             return;
         }
         if (controller is null)
@@ -39,6 +38,7 @@ public static class Clip
     {
         private readonly FrameworkElement element;
         private double radius;
+        private RectangleGeometry? applied;
 
         internal ClipController(FrameworkElement element)
         {
@@ -57,6 +57,9 @@ public static class Clip
         {
             element.SizeChanged -= OnSizeChanged;
             element.Loaded -= OnLoaded;
+            if (applied is not null && ReferenceEquals(element.Clip, applied))
+                element.InvalidateProperty(UIElement.ClipProperty);
+            applied = null;
         }
 
         private void OnLoaded(object sender, RoutedEventArgs e) => ApplyClip();
@@ -66,10 +69,11 @@ public static class Clip
         {
             var width = element.ActualWidth;
             var height = element.ActualHeight;
-            if (width <= 0 || height <= 0 || radius <= 0) return;
+            if (radius <= 0) return;
             var geometry = new RectangleGeometry(new Rect(0, 0, width, height), radius, radius);
             geometry.Freeze();
-            element.Clip = geometry;
+            applied = geometry;
+            element.SetCurrentValue(UIElement.ClipProperty, geometry);
         }
     }
 }

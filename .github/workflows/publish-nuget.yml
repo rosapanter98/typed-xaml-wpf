@@ -1016,5 +1016,23 @@ jobs:
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $publisher = & $vswhere -latest -products '*' -find 'VSSDK\VisualStudioIntegration\Tools\Bin\VsixPublisher.exe' | Select-Object -First 1
           if (!$publisher) { throw 'VsixPublisher.exe was not found on the Windows runner.' }
-          & $publisher publish -payload $vsix -publishManifest src/TypedXaml.Wpf.VisualStudio/publishManifest.json -oidc
+          if (!$env:ACTIONS_ID_TOKEN_REQUEST_URL -or !$env:ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
+              throw 'GitHub OIDC token environment variables are missing.'
+          }
+          $manifest = Get-Content -LiteralPath 'src/TypedXaml.Wpf.VisualStudio/publishManifest.json' -Raw | ConvertFrom-Json
+          $oidcSeparator = if ($env:ACTIONS_ID_TOKEN_REQUEST_URL.Contains('?')) { '&' } else { '?' }
+          $oidcUri = "$($env:ACTIONS_ID_TOKEN_REQUEST_URL)${oidcSeparator}audience=marketplace.visualstudio.com"
+          $oidcResponse = Invoke-RestMethod -Uri $oidcUri -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -Method Get
+          if (!$oidcResponse.value) { throw 'Failed to acquire GitHub OIDC token for Visual Studio Marketplace.' }
+          # Work around VsixPublisher.exe -oidc omitting ?api-version=7.2-preview.1 (microsoft/vsmarketplace#2310).
+          $galleryTokenResponse = Invoke-RestMethod `
+              -Uri 'https://marketplace.visualstudio.com/_apis/gallery/token?api-version=7.2-preview.1' `
+              -Method Post `
+              -Headers @{ Authorization = "FederatedToken $($oidcResponse.value)" } `
+              -ContentType 'application/json' `
+              -Body (@{ publisherName = $manifest.publisher } | ConvertTo-Json -Compress)
+          $marketplaceToken = $galleryTokenResponse.token
+          if (!$marketplaceToken) { throw 'Marketplace OIDC token exchange did not return a token.' }
+          Write-Host "::add-mask::$marketplaceToken"
+          & $publisher publish -payload $vsix -publishManifest src/TypedXaml.Wpf.VisualStudio/publishManifest.json -personalAccessToken $marketplaceToken
           exit $LASTEXITCODE

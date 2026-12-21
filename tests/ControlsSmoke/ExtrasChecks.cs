@@ -151,13 +151,42 @@ internal static class ExtrasChecks
         Require(dropZone.SelectedFiles is { Count: 1 } && dropZone.SelectedFiles[0] == "first.png",
             "FileDropZone enforces AllowMultiple=false");
 
+        dropZone.Accept = "*.tar.gz;txt";
+        dropZone.AcceptFiles(["single.gz", "bundle.TAR.GZ"]);
+        Require(dropZone.SelectedFiles is ["bundle.TAR.GZ"], "Drop and browse agree on multi-part extensions");
+        var data = new DataObject(DataFormats.FileDrop, new[] { "bundle.tar.gz" });
+        DragEventArgs Drag(RoutedEvent routedEvent, DragDropEffects allowed)
+        {
+            // WPF exposes no public drag event constructor. Raise the real routed event without desktop input.
+            var args = (DragEventArgs)Activator.CreateInstance(typeof(DragEventArgs),
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+                null, [data, DragDropKeyStates.None, allowed, dropZone, new Point()], null)!;
+            args.RoutedEvent = routedEvent;
+            dropZone.RaiseEvent(args);
+            return args;
+        }
+        var previous = dropZone.SelectedFiles;
+        Require(Drag(DragDrop.DragEnterEvent, DragDropEffects.Move).Effects == DragDropEffects.None && !dropZone.IsDragOver,
+            "A copy-only zone declines a move");
+        Require(Drag(DragDrop.DropEvent, DragDropEffects.Move).Effects == DragDropEffects.None &&
+            ReferenceEquals(previous, dropZone.SelectedFiles), "Declined drops leave the selection alone");
+        Require(Drag(DragDrop.DropEvent, DragDropEffects.Copy | DragDropEffects.Move).Effects == DragDropEffects.Copy &&
+            dropZone.SelectedFiles is ["bundle.tar.gz"], "A drop reports copy to the source");
+
         var hotkey = new HotkeyBox();
         hotkey.Gesture = new System.Windows.Input.KeyGesture(
             System.Windows.Input.Key.K,
             System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift);
         Require(hotkey.DisplayText == "Ctrl + Shift + K", "HotkeyBox formats KeyGesture into DisplayText");
-        hotkey.Gesture = null;
-        Require(hotkey.DisplayText == "", "HotkeyBox clears DisplayText when Gesture is null");
+        panel.Children.Add(hotkey);
+        Pump(window);
+        var clear = (Button)hotkey.Template.FindName("PART_ClearButton", hotkey);
+        Require(clear.IsVisible, "Configured hotkeys can be cleared");
+        clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Require(hotkey.Gesture == null && hotkey.DisplayText == "" && !clear.IsVisible, "Clearing a hotkey restores the placeholder");
+
+        var freshPin = new PinCodeBox { Length = 4 };
+        Require(freshPin.Code is null, "Setting PinCodeBox.Length does not coerce null Code to empty string");
 
         var pin = new PinCodeBox { Length = 4 };
         string? completedPin = null;
@@ -165,9 +194,39 @@ internal static class ExtrasChecks
         pin.PasteCode("12ab34");
         Require(pin.Code == "1234" && completedPin == "1234", "PinCodeBox filters non-digits on paste and raises Completed");
 
-        var transition = new TransitionContentControl { Transition = ContentTransition.SlideUp, Content = "First" };
+        completedPin = null;
+        pin.Length = 3;
+        Require(pin.Code == "123" && completedPin == null, "Length changes update the PIN even before a template is applied");
+        pin.DigitsOnly = false;
+        pin.PasteCode("A\uD83D\uDE00B");
+        Require(pin.Code == "AB", "PinCodeBox rejects UTF-16 surrogates when DigitsOnly is false");
+        pin.PasteCode("1B2");
+        completedPin = null;
+        pin.DigitsOnly = true;
+        Require(pin.Code == "12" && completedPin == null, "Changing PIN input policy removes invalid cells without submitting");
+        panel.Children.Add(pin);
+        Pump(window);
+        var cells = (Panel)pin.Template.FindName("PART_CellsHost", pin);
+        pin.IsMasked = true;
+        Require(cells.Children.Count == 3 && cells.Children[0] is TextBox { Text: "●", IsUndoEnabled: false },
+            "Masking leaves no undo history containing visible digits");
+        pin.Length = 2;
+        Require(cells.Children.Count == 2 && pin.Code == "12", "Shrinking PinCodeBox.Length detaches stale cells safely");
+
+        var transition = new TransitionContentControl { Transition = ContentTransition.SlideUp, Content = "First", ContentStringFormat = "Item: {0}" };
         transition.Content = "Second";
         Require(Equals(transition.Content, "Second"), "TransitionContentControl updates Content cleanly");
+
+        panel.Children.Add(transition);
+        Pump(window);
+        var host = (ContentPresenter)transition.Template.FindName("PART_ContentHost", transition);
+        Require(host.ContentStringFormat == "Item: {0}", "TransitionContentControl forwards ContentStringFormat to PART_ContentHost");
+        var transform = new System.Windows.Media.TranslateTransform(5, 6);
+        transform.Freeze();
+        host.RenderTransform = transform;
+        transition.Content = "Third";
+        transition.Transition = ContentTransition.None;
+        Require(ReferenceEquals(host.RenderTransform, transform), "A transition preserves the template's frozen transform");
 
         var clipped = new Border { Width = 60, Height = 40 };
         Clip.SetRadius(clipped, 10);
@@ -179,12 +238,52 @@ internal static class ExtrasChecks
         Clip.SetRadius(clipped, 0);
         Require(clipped.Clip is null, "Clip.Radius=0 clears Clip geometry");
 
+        var original = new System.Windows.Media.EllipseGeometry();
+        clipped.SetBinding(UIElement.ClipProperty, new System.Windows.Data.Binding { Source = original });
+        Clip.SetRadius(clipped, 8);
+        Require(clipped.Clip is System.Windows.Media.RectangleGeometry && clipped.GetBindingExpression(UIElement.ClipProperty) != null,
+            "Clip.Radius keeps a template's binding alive");
+        Clip.SetRadius(clipped, 0);
+        Require(ReferenceEquals(original, clipped.Clip), "Removing Clip.Radius restores the original geometry");
+        Clip.SetRadius(clipped, 8);
+        var replacement = new System.Windows.Media.LineGeometry();
+        clipped.Clip = replacement;
+        Clip.SetRadius(clipped, 0);
+        Require(ReferenceEquals(replacement, clipped.Clip), "Removing Clip.Radius preserves an external replacement");
+
         var empty = new EmptyState { Title = "No items", Description = "Try another filter.", ActionText = "Reset" };
-        Require(empty.Title == "No items" && empty.ActionText == "Reset", "EmptyState stores properties");
+        empty.ActionCommand = System.Windows.Input.ApplicationCommands.CancelPrint;
+        empty.ActionCommandParameter = "reset";
+        panel.Children.Add(empty);
+        Pump(window);
+        var action = (Button)empty.Template.FindName("ActionButton", empty);
+        Require(action.Style is not null && action.IsVisible && action.Command == empty.ActionCommand && Equals(action.CommandParameter, "reset"),
+            "EmptyState resolves its themed button style and forwards action and command parameter");
+        empty.ActionText = null;
+        Require(!action.IsVisible, "EmptyState collapses the action when the label is removed");
 
         var split = new SplitContainer { Orientation = Orientation.Horizontal, Pane1 = "Left", Pane2 = "Right" };
         split.IsPane1Collapsed = true;
-        Require(split.IsPane1Collapsed, "SplitContainer supports collapsing panes");
+        panel.Children.Add(split);
+        Pump(window);
+        var splitter = (GridSplitter)split.Template.FindName("PART_Splitter", split);
+        var layoutGrid = (Grid)split.Template.FindName("PART_LayoutGrid", split);
+        Require(splitter.Visibility == Visibility.Collapsed, "Collapsing a pane hides the splitter");
+        split.Orientation = Orientation.Vertical;
+        split.IsPane1Collapsed = false;
+        Require(splitter.Visibility == Visibility.Visible && splitter.ResizeDirection == GridResizeDirection.Rows,
+            "Reopening after an orientation change enables vertical resizing");
+        layoutGrid.RowDefinitions[0].Height = new GridLength(140, GridUnitType.Pixel);
+        split.MinPane1Length = 60;
+        Require(layoutGrid.RowDefinitions[0].Height == new GridLength(140, GridUnitType.Pixel),
+            "Updating MinPane1Length preserves the user-dragged split position");
+        split.IsPane2Collapsed = true;
+        split.IsPane2Collapsed = false;
+        Require(layoutGrid.RowDefinitions[0].Height == new GridLength(140, GridUnitType.Pixel),
+            "Collapsing and restoring a pane preserves the user-dragged split position");
+        Require(!SplitContainer.SplitterThicknessProperty.IsValidValue(double.NaN) &&
+            !SplitContainer.MinPane2LengthProperty.IsValidValue(double.PositiveInfinity),
+            "Invalid dimensions are rejected before the layout is torn down");
 
         window.Close();
 

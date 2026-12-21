@@ -527,7 +527,7 @@
                                 Background="{TemplateBinding Background}"
                                 CornerRadius="8"
                                 Padding="{TemplateBinding Padding}">
-                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
                                 <TextBlock Text="&#xE898;"
                                            FontFamily="Segoe MDL2 Assets"
                                            FontSize="22"
@@ -672,6 +672,7 @@
                                       Content="{TemplateBinding Content}"
                                       ContentTemplate="{TemplateBinding ContentTemplate}"
                                       ContentTemplateSelector="{TemplateBinding ContentTemplateSelector}"
+                                      ContentStringFormat="{TemplateBinding ContentStringFormat}"
                                       HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                       VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
                 </ControlTemplate>
@@ -728,7 +729,7 @@
                                 CommandParameter="{TemplateBinding ActionCommandParameter}"
                                 HorizontalAlignment="Center"
                                 Margin="0,14,0,0"
-                                Style="{DynamicResource Tx.Button}" />
+                                Style="{DynamicResource {ui:ThemeKey Button}}" />
                         <ContentPresenter x:Name="ExtraContent"
                                           HorizontalAlignment="Center"
                                           Margin="0,12,0,0" />

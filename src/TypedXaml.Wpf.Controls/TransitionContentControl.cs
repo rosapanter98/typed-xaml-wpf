@@ -30,11 +30,21 @@ public sealed partial class TransitionContentControl : ContentControl
         PresentationSource.AddSourceChangedHandler(this, OnSourceChanged);
     }
 
+    private Transform? activeTransform;
+    private AnimationClock? activeFade;
+    private bool ownsRenderTransformOrigin;
+
+    partial void OnPartsDetaching() => StopAnimations();
+    partial void OnTransitionChanged(ContentTransition value) => StopAnimations();
+    partial void OnDurationMillisecondsChanged(int value) => StopAnimations();
+
     protected override void OnContentChanged(object oldContent, object newContent)
     {
         base.OnContentChanged(oldContent, newContent);
         if (oldContent is not null && newContent is not null && !ReferenceEquals(oldContent, newContent))
             PlayTransition();
+        else
+            StopAnimations();
     }
 
     private void OnSourceChanged(object? sender, SourceChangedEventArgs e)
@@ -46,41 +56,44 @@ public sealed partial class TransitionContentControl : ContentControl
     /// <summary>Plays the configured transition on the current content host.</summary>
     public void PlayTransition()
     {
+        StopAnimations();
         if (ContentHost is not { } host || !IsLoaded || Transition == ContentTransition.None ||
             DurationMilliseconds <= 0 || !SystemParameters.ClientAreaAnimation)
             return;
 
-        StopAnimations();
-
         var duration = new Duration(TimeSpan.FromMilliseconds(Math.Clamp(DurationMilliseconds, 16, 2000)));
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
 
-        var fade = new DoubleAnimation(0, 1, duration) { EasingFunction = ease };
-        host.BeginAnimation(OpacityProperty, fade);
+        var fade = new DoubleAnimation(0, host.Opacity, duration) { EasingFunction = ease };
+        activeFade = fade.CreateClock();
+        activeFade.Completed += OnFadeCompleted;
+        host.ApplyAnimationClock(OpacityProperty, activeFade, HandoffBehavior.Compose);
+
+        // Preserve a template's transform and never try to animate a frozen resource.
+        if (host.RenderTransform is { Value.IsIdentity: false }) return;
 
         switch (Transition)
         {
             case ContentTransition.SlideUp:
             {
                 var translate = new TranslateTransform(0, 14);
-                host.RenderTransform = translate;
-                host.RenderTransformOrigin = new Point(0.5, 0.5);
+                host.SetCurrentValue(RenderTransformProperty, activeTransform = translate);
                 translate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(14, 0, duration) { EasingFunction = ease });
                 break;
             }
             case ContentTransition.SlideLeft:
             {
                 var translate = new TranslateTransform(18, 0);
-                host.RenderTransform = translate;
-                host.RenderTransformOrigin = new Point(0.5, 0.5);
+                host.SetCurrentValue(RenderTransformProperty, activeTransform = translate);
                 translate.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(18, 0, duration) { EasingFunction = ease });
                 break;
             }
             case ContentTransition.Scale:
             {
                 var scale = new ScaleTransform(0.96, 0.96);
-                host.RenderTransform = scale;
-                host.RenderTransformOrigin = new Point(0.5, 0.5);
+                ownsRenderTransformOrigin = true;
+                host.SetCurrentValue(RenderTransformOriginProperty, new Point(0.5, 0.5));
+                host.SetCurrentValue(RenderTransformProperty, activeTransform = scale);
                 var anim = new DoubleAnimation(0.96, 1.0, duration) { EasingFunction = ease };
                 scale.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
                 scale.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
@@ -89,20 +102,40 @@ public sealed partial class TransitionContentControl : ContentControl
         }
     }
 
+    private void OnFadeCompleted(object? sender, EventArgs e)
+    {
+        if (ReferenceEquals(sender, activeFade)) StopAnimations();
+    }
+
     private void StopAnimations()
     {
-        if (ContentHost is not { } host) return;
-        host.BeginAnimation(OpacityProperty, null);
-        if (host.RenderTransform is TranslateTransform t)
+        if (activeFade is { } clock)
         {
-            t.BeginAnimation(TranslateTransform.XProperty, null);
-            t.BeginAnimation(TranslateTransform.YProperty, null);
+            activeFade = null;
+            clock.Completed -= OnFadeCompleted;
+            clock.Controller?.Remove();
         }
-        else if (host.RenderTransform is ScaleTransform s)
+        if (activeTransform is { } transform)
         {
-            s.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-            s.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            activeTransform = null;
+            switch (transform)
+            {
+                case TranslateTransform translate:
+                    translate.BeginAnimation(TranslateTransform.XProperty, null);
+                    translate.BeginAnimation(TranslateTransform.YProperty, null);
+                    break;
+                case ScaleTransform scale:
+                    scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                    scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    break;
+            }
+            if (ContentHost is { } host && ReferenceEquals(host.RenderTransform, transform))
+                host.InvalidateProperty(RenderTransformProperty);
         }
-        host.RenderTransform = Transform.Identity;
+        if (ownsRenderTransformOrigin)
+        {
+            ownsRenderTransformOrigin = false;
+            ContentHost?.InvalidateProperty(RenderTransformOriginProperty);
+        }
     }
 }

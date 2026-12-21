@@ -165,7 +165,14 @@ public sealed partial class Field : Control
         EditBinding = (BindingExpression)editor.SetBinding(target, binding);
     }
 
-    private void OnEdited(object? sender, EventArgs args) => Form.Owner(this)?.Edited();
+    private void OnEdited(object? sender, EventArgs args)
+    {
+        if (Editor is NumberBox number)
+            ErrorMessage = number.InvalidInput
+                ? $"{Caption} needs a {(number.IsInteger ? "whole number" : "number")}."
+                : Validation.GetErrors(number).FirstOrDefault()?.ErrorContent?.ToString();
+        Form.Owner(this)?.Edited();
+    }
 
     internal static PropertyInfo? ResolveProperty(Type type, string name)
     {

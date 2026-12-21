@@ -192,7 +192,11 @@
                             BorderThickness="{TemplateBinding BorderThickness}"
                             CornerRadius="{DynamicResource {ui:ThemeKey Radius}}"
                             Padding="{TemplateBinding Padding}">
-                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Grid>
+                            <ContentPresenter x:Name="DefaultContent" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="CopiedLabel" Text="{TemplateBinding CopiedText}" Visibility="Collapsed"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
@@ -200,6 +204,8 @@
                         </Trigger>
                         <Trigger Property="IsCopied" Value="True">
                             <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
+                            <Setter TargetName="DefaultContent" Property="Visibility" Value="Collapsed"/>
+                            <Setter TargetName="CopiedLabel" Property="Visibility" Value="Visible"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

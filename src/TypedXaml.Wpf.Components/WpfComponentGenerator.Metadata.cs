@@ -183,6 +183,7 @@ public sealed partial class WpfComponentGenerator
 
     private static string? DefaultConstant(Compilation compilation, ITypeSymbol type, TypedConstant value)
     {
+        if (value.Kind == TypedConstantKind.Error) return null;
         if (value.IsNull)
             return type.IsReferenceType || !SymbolEqualityComparer.Default.Equals(UnderlyingType(type), type) ? "null" : null;
         if (value.Kind == TypedConstantKind.Array || value.Type is null ||

@@ -510,7 +510,7 @@ internal sealed class WpfNativeDirectBindingPlanner
             return TwoWayKind.RangeBaseValue;
 
         if (targetProp.Name == "SelectedItem" && InheritsFrom(targetOwner, "System.Windows.Controls.Primitives.Selector") &&
-            !sourceLeafType.IsValueType)
+            sourceLeafType.IsReferenceType)
             return TwoWayKind.SelectorSelectedItem;
 
         if (targetProp.Name == "SelectedIndex" && InheritsFrom(targetOwner, "System.Windows.Controls.Primitives.Selector") &&
@@ -518,7 +518,7 @@ internal sealed class WpfNativeDirectBindingPlanner
             return TwoWayKind.SelectorSelectedIndex;
 
         if (targetProp.Name == "SelectedValue" && InheritsFrom(targetOwner, "System.Windows.Controls.Primitives.Selector") &&
-            !sourceLeafType.IsValueType)
+            sourceLeafType.IsReferenceType)
             return TwoWayKind.SelectorSelectedValue;
 
         if (targetProp.Name == "SelectedDate" && InheritsFrom(targetOwner, "System.Windows.Controls.DatePicker") &&

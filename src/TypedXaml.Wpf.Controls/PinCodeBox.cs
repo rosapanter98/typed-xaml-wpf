@@ -32,21 +32,21 @@ public sealed partial class PinCodeBox : Control
     partial void OnLengthChanged(int value)
     {
         buffer = new char[Math.Clamp(value, 1, 12)];
-        ApplyCodeText(Code ?? string.Empty, notify: false);
         RebuildCells();
+        ApplyCodeText(Code, notify: false);
     }
 
     partial void OnCodeChanged(string? value)
     {
         if (updating) return;
-        ApplyCodeText(value ?? string.Empty, notify: false);
+        ApplyCodeText(value, notify: false);
     }
 
     partial void OnIsMaskedChanged(bool value) => SyncCellsFromBuffer();
 
     partial void OnDigitsOnlyChanged(bool value)
     {
-        if (value) ApplyCodeText(Code ?? string.Empty, notify: false);
+        if (value) ApplyCodeText(Code, notify: false);
     }
 
     partial void OnPartsApplied() => RebuildCells();
@@ -116,7 +116,7 @@ public sealed partial class PinCodeBox : Control
     private void OnCellPreviewTextInput(object sender, TextCompositionEventArgs e)
     {
         e.Handled = true;
-        if (sender is not TextBox box || box.Tag is not int index || string.IsNullOrEmpty(e.Text)) return;
+        if (sender is not TextBox box || box.Tag is not int index || index < 0 || index >= buffer.Length || string.IsNullOrEmpty(e.Text)) return;
         var ch = e.Text[0];
         if (!IsAllowedChar(ch)) return;
 
@@ -130,7 +130,7 @@ public sealed partial class PinCodeBox : Control
 
     private void OnCellPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (sender is not TextBox box || box.Tag is not int index) return;
+        if (sender is not TextBox box || box.Tag is not int index || index < 0 || index >= buffer.Length) return;
         if (e.Key == Key.Back)
         {
             e.Handled = true;
@@ -196,18 +196,21 @@ public sealed partial class PinCodeBox : Control
         }
     }
 
-    private void ApplyCodeText(string text, bool notify)
+    private void ApplyCodeText(string? text, bool notify)
     {
         Array.Clear(buffer, 0, buffer.Length);
         var pos = 0;
-        foreach (var ch in text)
+        if (!string.IsNullOrEmpty(text))
         {
-            if (pos >= buffer.Length) break;
-            if (!IsAllowedChar(ch)) continue;
-            buffer[pos++] = ch;
+            foreach (var ch in text)
+            {
+                if (pos >= buffer.Length) break;
+                if (!IsAllowedChar(ch)) continue;
+                buffer[pos++] = ch;
+            }
         }
         SyncCellsFromBuffer();
-        CommitBuffer(notifyCompletion: notify);
+        CommitBuffer(notifyCompletion: notify, preserveNull: !notify && text is null);
     }
 
     private void SyncCellsFromBuffer()
@@ -219,18 +222,34 @@ public sealed partial class PinCodeBox : Control
         }
     }
 
-    private void CommitBuffer(bool notifyCompletion)
+    private void CommitBuffer(bool notifyCompletion, bool preserveNull = false)
     {
         var chars = buffer.Where(c => c != '\0').ToArray();
-        var joined = new string(chars);
-        updating = true;
-        try
+        var needsCompact = false;
+        for (var i = 0; i < buffer.Length; i++)
         {
-            SetCurrentValue(CodeProperty, joined);
+            var expected = i < chars.Length ? chars[i] : '\0';
+            if (buffer[i] != expected)
+            {
+                buffer[i] = expected;
+                needsCompact = true;
+            }
         }
-        finally
+        if (needsCompact)
+            SyncCellsFromBuffer();
+
+        var joined = new string(chars);
+        if (!(preserveNull && chars.Length == 0 && Code is null))
         {
-            updating = false;
+            updating = true;
+            try
+            {
+                SetCurrentValue(CodeProperty, joined);
+            }
+            finally
+            {
+                updating = false;
+            }
         }
 
         if (notifyCompletion && chars.Length == buffer.Length)
@@ -242,5 +261,5 @@ public sealed partial class PinCodeBox : Control
     }
 
     private bool IsAllowedChar(char ch) =>
-        DigitsOnly ? char.IsDigit(ch) : !char.IsControl(ch) && !char.IsWhiteSpace(ch);
+        DigitsOnly ? char.IsDigit(ch) : !char.IsControl(ch) && !char.IsWhiteSpace(ch) && !char.IsSurrogate(ch);
 }

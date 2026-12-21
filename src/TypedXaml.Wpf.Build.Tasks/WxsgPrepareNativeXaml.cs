@@ -253,6 +253,9 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         Dictionary<string, string> snapshotHashes, string sharedInputs, NativePublication? previous)
     {
         var request = (XmlDocument)manifest.CloneNode(deep: true);
+        // Forward the complete non-page input signature, including reference contents.
+        // Individual reference snapshots are not part of the compiler request.
+        request.DocumentElement!.SetAttribute("SharedInputs", NativeInputFile.SnapshotNamespace, sharedInputs);
         var prior = previous?.Document.DocumentElement;
         // A full replay keeps warnings in authored order and applies the current diagnostic policy.
         if (prior is not null && prior.GetAttribute("SharedInputs") == sharedInputs &&
@@ -451,6 +454,20 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             ThrowIfCancelled();
             // A save can change only the timestamp. The manifest retains paths and item
             // metadata, and the digest identifies even an empty file distinctly from a missing one.
+            // Uncached project text needs only its bytes. Opening it also establishes
+            // existence, so skip a separate metadata probe on every unchanged build.
+            if (projectText.Contains(path) && !snapshotHashes.ContainsKey(path))
+            {
+                try
+                {
+                    using var input = NativeInputFile.OpenRead(path);
+                    return (path, "sha256", NativeFileBatch.Hash(input));
+                }
+                catch (Exception error) when ((error is IOException or UnauthorizedAccessException) && !File.Exists(path))
+                {
+                    return (path, NativeInputFile.MissingSnapshot, null);
+                }
+            }
             var metadata = FileSignature(path, projectText.Contains(path));
             if (!contentPaths.Contains(path) || metadata == NativeInputFile.MissingSnapshot)
                 return (path, metadata, null);

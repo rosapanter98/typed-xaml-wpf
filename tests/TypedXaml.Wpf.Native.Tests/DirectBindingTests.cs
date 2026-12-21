@@ -255,7 +255,19 @@ public sealed partial class DirectBindingTests
         fixture.AssertSuccess(1);
         Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
         Assert.Contains("case \"Heading\":", fixture.Result.GeneratedSource);
-        Assert.Contains("view is global::NativePrepareFixture.View ? view : view.DataContext", fixture.Result.GeneratedSource);
+        var (assembly, _) = EmitAssembly(fixture);
+        RunOnSta(() =>
+        {
+            // Instantiate the component itself, as the BAML loader does for a class-backed root.
+            var xaml = fixture.Result.PreparedXaml
+                .Replace("<UserControl ", "<local:View ")
+                .Replace("</UserControl>", "</local:View>");
+            var view = ParseLiveView(assembly, xaml);
+            var heading = Assert.IsType<TextBlock>(view.Content);
+            Assert.Equal("Auto-Inferred", heading.Text);
+            view.DataContext = new object();
+            Assert.Equal("Auto-Inferred", heading.Text);
+        });
     }
 
     [Fact]
@@ -1712,6 +1724,82 @@ public sealed partial class DirectBindingTests
             """);
         fixture.AssertSuccess(2);
         Assert.Contains("__TxDirectTemplate_", fixture.Result.PreparedXaml);
+    }
+
+    [Fact]
+    public void WireEditor_handled_preview_text_input_does_not_latch_composing()
+    {
+        var fixture = PrepareDirect("""
+            <TextBox x:Name="Input" Text="{Bind Title, UpdateSourceTrigger=PropertyChanged}" />
+            """);
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.DirectVm", true)!)!;
+            view.DataContext = vm;
+            var window = new Window { Content = view, ShowInTaskbar = false, ShowActivated = false, Left = -10000 };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+                var input = (TextBox)view.FindName("Input");
+                input.PreviewTextInput += (_, e) => e.Handled = true;
+
+                var composition = new System.Windows.Input.TextComposition(System.Windows.Input.InputManager.Current, input, "a");
+                input.RaiseEvent(new System.Windows.Input.TextCompositionEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, composition)
+                {
+                    RoutedEvent = System.Windows.Input.TextCompositionManager.PreviewTextInputStartEvent
+                });
+                input.RaiseEvent(new System.Windows.Input.TextCompositionEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, composition)
+                {
+                    RoutedEvent = System.Windows.Input.TextCompositionManager.PreviewTextInputEvent
+                });
+
+                input.Text = "after-handled-ime";
+                Assert.Equal("after-handled-ime", (string)vm.Title);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void TargetNullValue_validates_coalesced_value_in_dp_catch_filter()
+    {
+        var extra = """
+            namespace NativePrepareFixture;
+            public sealed class NullableValueVm : System.ComponentModel.INotifyPropertyChanged
+            {
+                public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+                public bool? Flag { get; set; }
+            }
+            """;
+        var fixture = NativeTestSchema.Prepare("""
+            <CheckBox IsChecked="{Bind Flag, Mode=OneWay, TargetNullValue=True}" />
+            """, dataType: "local:NullableValueVm", extraSource: extra,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(1);
+        Assert.Contains("__assigned = (__value) ??", fixture.Result.GeneratedSource);
+        Assert.Contains("IsValidValue(__assigned)", fixture.Result.GeneratedSource);
+    }
+
+    [Fact]
+    public void Selector_SelectedItem_with_unconstrained_generic_type_avoids_CS0413()
+    {
+        var extra = """
+            namespace NativePrepareFixture;
+            public class GenericSelectionVm<T> : System.ComponentModel.INotifyPropertyChanged
+            {
+                public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+                public T? Selected { get; set; }
+            }
+            public sealed class StringSelectionVm : GenericSelectionVm<string> { }
+            """;
+        var fixture = NativeTestSchema.Prepare("""
+            <ListBox SelectedItem="{Bind Selected}" />
+            """, dataType: "local:StringSelectionVm", extraSource: extra,
+            implicitProperties: true, implicitExtensions: true, directBindings: true);
+        fixture.AssertSuccess(1);
     }
 
     private static NativeFixture PrepareDirect(string body) =>

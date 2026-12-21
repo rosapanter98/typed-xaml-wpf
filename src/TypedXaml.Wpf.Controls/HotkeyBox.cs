@@ -45,8 +45,14 @@ public sealed partial class HotkeyBox : Control
     {
         if (!IsEnabled) return;
 
-        var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (IsModifierKey(key))
+        var key = e.Key switch
+        {
+            Key.System => e.SystemKey,
+            Key.ImeProcessed => e.ImeProcessedKey,
+            Key.DeadCharProcessed => e.DeadCharProcessedKey,
+            _ => e.Key
+        };
+        if (key == Key.None || IsModifierKey(key))
         {
             e.Handled = true;
             return;

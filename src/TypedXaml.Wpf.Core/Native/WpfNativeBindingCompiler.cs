@@ -123,6 +123,7 @@ public sealed class WpfNativeBindingCompiler
             AsyncBindingEmitter.EmitHelpers(builder, "    ", shared: true);
         if ((support & WpfNativeBindingSupport.Expression) != 0)
             ExpressionBindingEmitter.EmitHelpers(builder, "    ", shared: true);
+        WpfNativeDirectBindingEmitter.EmitSharedHelpers(builder, support);
         builder.AppendLine("}");
         return builder.ToString();
     }
@@ -485,13 +486,17 @@ public sealed class WpfNativeBindingCompiler
         var ordered = CompactPreviewLine is not null ? ImmutableArray<ResolvedPropertyAssignment>.Empty :
             bindings.OrderBy(binding => binding.Line).ThenBy(binding => binding.Column).ToImmutableArray();
         var xml = capture.Document;
-        var attributes = xml.Root!.DescendantsAndSelf().Attributes()
-            .Where(attribute => !attribute.IsNamespaceDeclaration)
-            .GroupBy(attribute => Location(attribute)).ToDictionary(group => group.Key, group => group.ToArray());
+        // Direct-only plans have already captured their targets. Only the remaining
+        // rewrites and the Designer preview need an index of authored attributes.
+        var attributes = bindings.Count == 0 && nativeValues.Count == 0
+            ? null
+            : xml.Root!.DescendantsAndSelf().Attributes()
+                .Where(attribute => !attribute.IsNamespaceDeclaration)
+                .GroupBy(attribute => Location(attribute)).ToDictionary(group => group.Key, group => group.ToArray());
         var identity = Identity(document);
         var extensionName = "__WXSG_Binding_" + identity;
         var factoryName = "__WXSG_CreateNativeBinding_" + identity;
-        var prefix = FindUnusedPrefix(xml.Root, settings.GlobalXmlnsPrefixes.Keys);
+        var prefix = FindUnusedPrefix(xml.Root!, settings.GlobalXmlnsPrefixes.Keys);
         var targets = new List<XAttribute>(ordered.Length);
         var stockTargets = preferStockBindings ? new List<(XAttribute Attribute, string Markup)>() : null;
         var adapterAssignments = preferStockBindings ? ImmutableArray.CreateBuilder<ResolvedPropertyAssignment>(ordered.Length) : null;
@@ -501,7 +506,7 @@ public sealed class WpfNativeBindingCompiler
         foreach (var binding in ordered)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!attributes.TryGetValue((binding.Line, binding.Column), out var matches) || matches.Length != 1)
+            if (attributes is null || !attributes.TryGetValue((binding.Line, binding.Column), out var matches) || matches.Length != 1)
             {
                 Report(diagnostics, input, binding.Line, binding.Column,
                     "Cannot identify exactly one original XAML attribute for this compiled binding.");
@@ -573,7 +578,7 @@ public sealed class WpfNativeBindingCompiler
             var previewParser = new MarkupExpressionParser();
             foreach (var binding in bindings)
             {
-                if (!attributes.TryGetValue((binding.Line, binding.Column), out var matches) || matches.Length != 1 ||
+                if (attributes is null || !attributes.TryGetValue((binding.Line, binding.Column), out var matches) || matches.Length != 1 ||
                     matches[0] is not { Parent: { } owner } attribute ||
                     !previewParser.TryParseMarkupExtension(attribute.Value, out var markup) ||
                     !WpfMarkupExtensionSemantics.IsImplicitExtension(markup.Name, owner.GetDefaultNamespace().NamespaceName, compilation))
@@ -590,7 +595,7 @@ public sealed class WpfNativeBindingCompiler
 
         foreach (var rewrite in nativeValues)
         {
-            if (!attributes.TryGetValue(rewrite.Key, out var matches) || matches.Length != 1)
+            if (attributes is null || !attributes.TryGetValue(rewrite.Key, out var matches) || matches.Length != 1)
             {
                 Report(diagnostics, input, rewrite.Key.Line, rewrite.Key.Column,
                     "Cannot identify exactly one original XAML attribute for this native markup value.");
@@ -715,7 +720,8 @@ public sealed class WpfNativeBindingCompiler
             directPlanner.Apply(xml.Root, directPrefix,
                 WpfNativeDirectBindingEmitter.RootClassName(identity),
                 idx => WpfNativeDirectBindingEmitter.TemplateClassName(identity, idx));
-            directGenerated = WpfNativeDirectBindingEmitter.Emit(document, identity, directPlanner);
+            directGenerated = WpfNativeDirectBindingEmitter.Emit(document, identity, directPlanner, sharedDescriptors?.Owner, out var directSupport);
+            sharedSupport |= directSupport;
         }
 
         if (DirectBindingsReport && directPlanner is not null)
@@ -2200,7 +2206,13 @@ internal enum WpfNativeBindingSupport
     Validation = 4,
     Async = 8,
     FormValidation = 16,
-    Expression = 32
+    Expression = 32,
+    DirectSession = 64,
+    DirectObservation = 128,
+    DirectLanguage = 256,
+    DirectWrite = 512,
+    DirectEditor = 1024,
+    DirectIndex = 2048
 }
 
 /// <summary>The fail-closed output of native XAML binding preparation.</summary>

@@ -38,12 +38,17 @@ public sealed partial class WpfComponentGenerator
         var reactiveBase = owner.BaseType;
         while (reactiveBase is not null && !reactiveOwners.Contains(reactiveBase.OriginalDefinition))
             reactiveBase = reactiveBase.BaseType;
-        var implementsInpc = reactiveBase is not null || inpcSymbol is not null && (
+        var baseWillEmitInpc = reactiveBase is not null && reactiveBase.ContainingType is null &&
+            IsPartialClass(reactiveBase.OriginalDefinition) &&
+            !HasMemberInHierarchy(reactiveBase.OriginalDefinition, "PropertyChanged");
+        var baseWillEmitOnPropertyChanged = baseWillEmitInpc &&
+            !HasAccessibleOnPropertyChanged(reactiveBase!.OriginalDefinition, compilation);
+        var implementsInpc = baseWillEmitInpc || inpcSymbol is not null && (
             SymbolEqualityComparer.Default.Equals(owner, inpcSymbol) ||
             owner.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, inpcSymbol)));
-        var hasPropertyChangedEvent = reactiveBase is not null || HasMemberInHierarchy(owner, "PropertyChanged");
+        var hasPropertyChangedEvent = baseWillEmitInpc || HasMemberInHierarchy(owner, "PropertyChanged");
         var hasOwnPropertyChangedEvent = owner.GetMembers("PropertyChanged").Length > 0;
-        var hasOnPropertyChanged = reactiveBase is not null || HasAccessibleOnPropertyChanged(owner, compilation);
+        var hasOnPropertyChanged = baseWillEmitOnPropertyChanged || HasAccessibleOnPropertyChanged(owner, compilation);
         if (hasPropertyChangedEvent && !hasOwnPropertyChangedEvent && !hasOnPropertyChanged)
         {
             output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, owner.Locations.FirstOrDefault() ?? Location.None,

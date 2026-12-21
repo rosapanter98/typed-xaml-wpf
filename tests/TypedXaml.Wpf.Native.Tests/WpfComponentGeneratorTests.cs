@@ -943,6 +943,33 @@ public sealed class WpfComponentGeneratorTests
     }
 
     [Fact]
+    public void Derived_reactive_class_does_not_emit_CS0122_when_base_has_private_OnPropertyChanged()
+    {
+        var (compilation, result) = Compile("""
+            using TypedXaml.Wpf;
+            namespace ReactiveInheritance;
+
+            [Observable]
+            public partial class BaseVm
+            {
+                [State] private int count;
+                private void OnPropertyChanged(string? name) { }
+            }
+
+            [Observable]
+            public partial class DerivedVm : BaseVm
+            {
+                [State] private string name = "";
+            }
+            """);
+
+        Assert.Contains(result.Diagnostics, d => d.Id == "TX2507");
+        Assert.DoesNotContain(
+            compilation.GetDiagnostics(TestContext.Current.CancellationToken),
+            d => d.Id == "CS0122");
+    }
+
+    [Fact]
     public void Does_not_emit_helpers_for_unrelated_attributes()
     {
         var (_, result) = Compile("""

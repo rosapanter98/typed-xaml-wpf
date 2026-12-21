@@ -35,6 +35,8 @@ public sealed partial class FileDropZone : Control
         MouseLeftButtonDown += OnMouseLeftButtonDown;
         MouseLeftButtonUp += OnMouseLeftButtonUp;
         MouseLeave += (_, _) => pressedInside = false;
+        LostMouseCapture += (_, _) => pressedInside = false;
+        IsEnabledChanged += (_, _) => pressedInside = false;
         KeyDown += OnKeyDown;
     }
 
@@ -115,9 +117,20 @@ public sealed partial class FileDropZone : Control
     private IReadOnlyList<string> ExtractAcceptedFiles(DragEventArgs e)
     {
         e.Effects = DragDropEffects.None;
-        if (!IsEnabled || (e.AllowedEffects & DragDropEffects.Copy) == 0 ||
-            !e.Data.GetDataPresent(DataFormats.FileDrop) ||
-            e.Data.GetData(DataFormats.FileDrop) is not string[] raw || raw.Length == 0)
+        if (!IsEnabled || (e.AllowedEffects & DragDropEffects.Copy) == 0)
+            return Array.Empty<string>();
+        string[]? raw;
+        try
+        {
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+                return Array.Empty<string>();
+            raw = e.Data.GetData(DataFormats.FileDrop) as string[];
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or System.Runtime.InteropServices.ExternalException)
+        {
+            return Array.Empty<string>();
+        }
+        if (raw is not { Length: > 0 })
             return Array.Empty<string>();
         var files = FilterFiles(raw, Accept, AllowMultiple);
         if (files.Count > 0) e.Effects = DragDropEffects.Copy;

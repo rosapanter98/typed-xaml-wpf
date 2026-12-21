@@ -16,6 +16,7 @@ internal sealed class CompilationManifest
     internal bool HotReload { get; init; }
     internal bool DirectBindings { get; init; }
     internal bool DirectBindingsReport { get; init; }
+    internal string? SharedInputs { get; init; }
     internal string? PreviousBindingContext { get; init; }
     internal IReadOnlyDictionary<string, string>? PreviousObjects { get; init; }
     internal required string ProjectDirectory { get; init; }
@@ -71,6 +72,8 @@ internal sealed class CompilationManifest
             AdditionalFiles = Items(root, "AdditionalFiles", project), AnalyzerConfigs = Items(root, "AnalyzerConfigs", project),
             ResourceConstantFingerprints = ReadResourceConstantSnapshot(root),
             // A standalone export must be self-contained even when replaying a private build request.
+            SharedInputs = reusePages
+                ? (string?)root.Attribute(XName.Get("SharedInputs", NativeInputFile.SnapshotNamespace)) : null,
             PreviousBindingContext = reusePages
                 ? (string?)root.Attribute(XName.Get("PreviousBindingContext", NativeInputFile.SnapshotNamespace)) : null,
             PreviousObjects = reusePages

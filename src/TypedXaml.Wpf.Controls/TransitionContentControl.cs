@@ -32,6 +32,7 @@ public sealed partial class TransitionContentControl : ContentControl
 
     private Transform? activeTransform;
     private AnimationClock? activeFade;
+    private bool ownsRenderTransformOrigin;
 
     partial void OnPartsDetaching() => StopAnimations();
     partial void OnTransitionChanged(ContentTransition value) => StopAnimations();
@@ -89,7 +90,9 @@ public sealed partial class TransitionContentControl : ContentControl
             }
             case ContentTransition.Scale:
             {
-                var scale = new ScaleTransform(0.96, 0.96, host.ActualWidth / 2, host.ActualHeight / 2);
+                var scale = new ScaleTransform(0.96, 0.96);
+                ownsRenderTransformOrigin = true;
+                host.SetCurrentValue(RenderTransformOriginProperty, new Point(0.5, 0.5));
                 host.SetCurrentValue(RenderTransformProperty, activeTransform = scale);
                 var anim = new DoubleAnimation(0.96, 1.0, duration) { EasingFunction = ease };
                 scale.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
@@ -112,8 +115,27 @@ public sealed partial class TransitionContentControl : ContentControl
             clock.Completed -= OnFadeCompleted;
             clock.Controller?.Remove();
         }
-        if (activeTransform is not null && ContentHost is { } host && ReferenceEquals(host.RenderTransform, activeTransform))
-            host.InvalidateProperty(RenderTransformProperty);
-        activeTransform = null;
+        if (activeTransform is { } transform)
+        {
+            activeTransform = null;
+            switch (transform)
+            {
+                case TranslateTransform translate:
+                    translate.BeginAnimation(TranslateTransform.XProperty, null);
+                    translate.BeginAnimation(TranslateTransform.YProperty, null);
+                    break;
+                case ScaleTransform scale:
+                    scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+                    scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    break;
+            }
+            if (ContentHost is { } host && ReferenceEquals(host.RenderTransform, transform))
+                host.InvalidateProperty(RenderTransformProperty);
+        }
+        if (ownsRenderTransformOrigin)
+        {
+            ownsRenderTransformOrigin = false;
+            ContentHost?.InvalidateProperty(RenderTransformOriginProperty);
+        }
     }
 }

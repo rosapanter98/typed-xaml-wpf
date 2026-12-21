@@ -92,6 +92,61 @@ public sealed class NativePreparationTaskTests
     }
 
     [Fact]
+    public async Task WorkerSharedInputsIgnoreSelectedPageEditsButTrackReferenceContentsAndAliases()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml shared inputs ");
+        try
+        {
+            var root = directory.FullName;
+            var intermediate = Path.Combine(root, "obj");
+            var records = Path.Combine(intermediate, "wxsg", "native");
+            var first = Path.Combine(root, "Loan.xaml");
+            var second = Path.Combine(root, "Return.xaml");
+            File.WriteAllText(first, Dictionary("Loan", "Gold"));
+            File.WriteAllText(second, Dictionary("Return", "Coral"));
+            var reference = Path.Combine(directory.CreateSubdirectory("refs").FullName, "Model.dll");
+            File.WriteAllBytes(reference, [1, 2, 3]);
+            var project = WriteProject(root, intermediate,
+                Selected(first, "Loan.xaml"), Selected(second, "Return.xaml"),
+                new XElement("Reference", new XAttribute("Include", reference)));
+
+            var baseline = await Prepare();
+            File.WriteAllText(first, Dictionary("Loan", "Blue"));
+            Assert.Equal(baseline, await Prepare());
+
+            var timestamp = File.GetLastWriteTimeUtc(reference);
+            File.WriteAllBytes(reference, [1, 2, 4]);
+            File.SetLastWriteTimeUtc(reference, timestamp);
+            Assert.Equal(timestamp, File.GetLastWriteTimeUtc(reference));
+            var changedReference = await Prepare();
+            Assert.NotEqual(baseline, changedReference);
+
+            var definition = XDocument.Load(project);
+            definition.Descendants("Reference").Single().SetElementValue("Aliases", "ModelAlias");
+            definition.Save(project);
+            Assert.NotEqual(changedReference, await Prepare());
+
+            async Task<string> Prepare()
+            {
+                var build = await BuildTaskTestHost.Run(project, "Prepare");
+                Assert.True(build.ExitCode == 0, build.Text);
+                var record = Directory.GetFiles(records, "publication_*.xml").Order(StringComparer.Ordinal).Last();
+                var publication = XDocument.Load(record).Root!;
+                var digest = (string)publication.Attribute("SharedInputs")!;
+                Assert.Equal(64, digest.Length);
+                Assert.Contains("RequestSharedInputs=" + digest, build.Text, StringComparison.Ordinal);
+                var retained = XDocument.Load((string)publication.Attribute("ContextManifestPath")!).Root!;
+                Assert.Null(retained.Attribute(XName.Get("SharedInputs", "urn:typed-xaml:native-input-snapshot")));
+                return digest;
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task LargePublicationDetectsSameSizeSameTimeEditsAndRepairsCorruptOutput()
     {
         var directory = Directory.CreateTempSubdirectory("typed xaml batch ");
@@ -152,6 +207,7 @@ public sealed class NativePreparationTaskTests
             new XElement("ItemGroup", pages),
             new XElement("Target", new XAttribute("Name", "Prepare"),
                 new XElement("WxsgPrepareNativeXaml", new XAttribute("Pages", "@(SelectedPage)"),
+                    new XAttribute("References", "@(Reference)"),
                     new XAttribute("CompilerAssembly", worker), new XAttribute("ProjectDirectory", root),
                     new XAttribute("IntermediateDirectory", intermediate), new XAttribute("AssemblyName", "Prepare"),
                     new XAttribute("ProjectName", "Prepare"), new XAttribute("TimeoutSeconds", WorkerTimeoutSeconds),
@@ -197,6 +253,7 @@ public sealed class NativePreparationTaskTests
             using System.Xml.Linq;
 
             var request = XDocument.Load(args[0]).Root!;
+            System.Console.WriteLine("RequestSharedInputs=" + request.Attribute(XName.Get("SharedInputs", "urn:typed-xaml:native-input-snapshot"))?.Value);
             var project = (string)request.Attribute("ProjectDirectory")!;
             var faultPath = Path.Combine(project, "candidate fault");
             var fault = File.Exists(faultPath) ? File.ReadAllText(faultPath) : "";

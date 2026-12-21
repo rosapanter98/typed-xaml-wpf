@@ -279,7 +279,7 @@ internal static class Program
         }
     }
 
-    private static string ComputeXamlCacheKey(CompilationManifest manifest, XamlFrameworkParserSettings settings,
+    private static string ComputeXamlCacheKey(string sharedInputs, XamlFrameworkParserSettings settings,
         bool implicitProjectNamespaces)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -290,7 +290,8 @@ internal static class Program
             hash.AppendData([0]);
         }
 
-        Append(manifest.AssemblyName);
+        // The task already hashed the project settings, sources and reference contents.
+        Append(sharedInputs);
         Append(implicitProjectNamespaces ? "1" : "0");
         Append(settings.AllowImplicitDefaultXmlns ? "1" : "0");
         Append(settings.ImplicitDefaultXmlns);
@@ -298,16 +299,6 @@ internal static class Program
         {
             Append(pair.Key);
             Append(pair.Value);
-        }
-        foreach (var source in manifest.Sources)
-        {
-            Append(source.Path);
-            Append(source.SnapshotHash);
-        }
-        foreach (var reference in manifest.References)
-        {
-            Append(reference.Path);
-            Append(reference.SnapshotHash);
         }
         return Convert.ToHexString(hash.GetHashAndReset());
     }
@@ -485,8 +476,8 @@ internal static class Program
         {
             var settings = profile.BuildParserSettings(compilation, generatorOptions);
             var reader = profile.CreateNativeParser(compilation, generatorOptions, settings);
-            var cacheKey = worker is not null
-                ? ComputeXamlCacheKey(manifest, settings, generatorOptions.ImplicitProjectNamespacesEnabled)
+            var cacheKey = worker is not null && manifest.SharedInputs is { Length: 64 } sharedInputs
+                ? ComputeXamlCacheKey(sharedInputs, settings, generatorOptions.ImplicitProjectNamespacesEnabled)
                 : null;
             var parsed = ParseContext(contextEntries, reader, worker, cacheKey, cancellationToken);
             return (settings, reader, parsed, profile.PrepareCompilation(compilation, parsed, cancellationToken));
@@ -815,7 +806,13 @@ internal static class Program
             output.Add(new XElement("Source", new XAttribute("Path", hotReloadPath), new XAttribute("Kind", "HotReloadSupport")));
         }
         // Reject every pre-existing redirect before writing any candidate file.
-        foreach (var path in files.Keys.Append(outputManifestPath)) candidateStorage.CheckPrivatePath(path);
+        var candidates = NativeFileBatch.Process(files.ToArray(), file =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            candidateStorage.CheckPrivatePath(file.Key);
+            return file;
+        }).ToArray();
+        candidateStorage.CheckPrivatePath(outputManifestPath);
         // Csc applies /codepage to BOM-free sources, including generated binding accessors.
         var needsCSharpPreamble = manifest.Arguments.Encoding is { } encoding && encoding.CodePage != Encoding.UTF8.CodePage;
         XElement WriteCandidate(KeyValuePair<string, string> file)
@@ -833,7 +830,7 @@ internal static class Program
                 WriteIfChanged(file.Key, file.Value, preamble);
             return entry;
         }
-        foreach (var entry in NativeFileBatch.Process(files.ToArray(), WriteCandidate)) output.Add(entry);
+        foreach (var entry in NativeFileBatch.Process(candidates, WriteCandidate)) output.Add(entry);
         output.Add(new XElement("File", new XAttribute("Path", outputManifestPath)));
         cancellationToken.ThrowIfCancellationRequested();
         WriteIfChanged(outputManifestPath, new XDocument(output).ToString(SaveOptions.DisableFormatting));
@@ -857,11 +854,14 @@ internal static class Program
         }
         writer.Write(false);
 
-        // Only ordinary view roots have page-local markup. A dictionary, application,
-        // unknown root or parse failure can affect resource lookup on another page.
+        // View and layout roots own local resources. Generated declarations above still
+        // cover changes to the partial class. Keep applications, resource dictionaries,
+        // unknown roots and parse failures in the cross-page fingerprint.
         var localViews = documents.Where(document => document.IsValid && document.RootObject is
             { XmlNamespace: "http://schemas.microsoft.com/winfx/2006/xaml/presentation",
-              XmlTypeName: "Window" or "Page" or "UserControl" })
+              XmlTypeName: "Window" or "Page" or "UserControl" or
+                  "Grid" or "StackPanel" or "WrapPanel" or "DockPanel" or "Canvas" or
+                  "UniformGrid" or "VirtualizingStackPanel" or "Border" or "Viewbox" or "ScrollViewer" })
             .Select(document => document.FilePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var input in contextInputs)
         {

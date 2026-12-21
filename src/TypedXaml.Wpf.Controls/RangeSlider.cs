@@ -69,6 +69,12 @@ public sealed partial class RangeSlider : Control
         {
             Configure(Lower, LowerValue);
             Configure(Upper, UpperValue);
+            if (Lower != null && Upper != null)
+            {
+                bool lowerOnTop = LowerValue == UpperValue && UpperValue > (Minimum + Maximum) / 2.0;
+                Panel.SetZIndex(Lower, lowerOnTop ? 2 : 0);
+                Panel.SetZIndex(Upper, 1);
+            }
         }
         finally { synchronizing = false; }
     }

@@ -7,7 +7,7 @@ namespace TypedXaml.Wpf.Controls;
 
 /// <summary>Edits a nullable duration using the invariant [-][d.]hh:mm:ss[.fffffff] format.</summary>
 [TemplatedControl]
-public sealed partial class TimeSpanBox : TextBox
+public sealed partial class TimeSpanBox : TextBox, IPendingInputEditor
 {
     [DependencyProperty(TwoWay = true)]
     public partial TimeSpan? Value { get; set; }
@@ -18,12 +18,41 @@ public sealed partial class TimeSpanBox : TextBox
     private static TimeSpan DefaultStep => TimeSpan.FromMinutes(1);
     private static bool Positive(TimeSpan value) => value > TimeSpan.Zero;
 
+    private bool refreshing;
+    private bool pending;
+
+    public bool HasPendingInput => pending;
+    public event EventHandler? PendingChanged;
+
+    public void CommitInput() => Commit();
+    public void DiscardInput() => Refresh();
+
     partial void OnValueChanged(TimeSpan? value) => Refresh();
+
+    private void SetPending(bool value)
+    {
+        if (pending == value) return;
+        pending = value;
+        PendingChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    protected override void OnTextChanged(TextChangedEventArgs e)
+    {
+        base.OnTextChanged(e);
+        if (!refreshing)
+            SetPending(!string.Equals(Text, Value?.ToString("c", CultureInfo.InvariantCulture) ?? "", StringComparison.Ordinal));
+    }
 
     private void Refresh()
     {
-        SetCurrentValue(TextProperty, Value?.ToString("c", CultureInfo.InvariantCulture) ?? "");
-        if (IsKeyboardFocused) SelectAll();
+        refreshing = true;
+        try
+        {
+            SetCurrentValue(TextProperty, Value?.ToString("c", CultureInfo.InvariantCulture) ?? "");
+            if (IsKeyboardFocused) SelectAll();
+        }
+        finally { refreshing = false; }
+        SetPending(false);
     }
 
     protected override void OnLostKeyboardFocus(KeyboardFocusChangedEventArgs e)

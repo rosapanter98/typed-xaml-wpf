@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -6,11 +7,36 @@ using System.Windows.Input;
 namespace TypedXaml.Wpf.Controls;
 
 /// <summary>A single star entry displayed inside a <see cref="Rating"/> control.</summary>
-public sealed class RatingStar
+public sealed class RatingStar : INotifyPropertyChanged
 {
+    private bool isFilled;
+    private string label = string.Empty;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
     public int Index { get; init; }
-    public bool IsFilled { get; init; }
-    public string Label { get; init; } = string.Empty;
+
+    public bool IsFilled
+    {
+        get => isFilled;
+        internal set
+        {
+            if (isFilled == value) return;
+            isFilled = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsFilled)));
+        }
+    }
+
+    public string Label
+    {
+        get => label;
+        internal set
+        {
+            if (label == value) return;
+            label = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Label)));
+        }
+    }
 }
 
 /// <summary>A keyboard-accessible star rating control.</summary>
@@ -82,14 +108,25 @@ public sealed partial class Rating : Control
         try
         {
             var max = Math.Max(1, Maximum);
-            if (Maximum != max) Maximum = max;
+            if (Maximum != max) SetCurrentValue(MaximumProperty, max);
             var current = Math.Clamp(Value, 0, max);
-            if (Value != current) Value = current;
+            if (Value != current) SetCurrentValue(ValueProperty, current);
 
             var list = Stars ?? (Stars = new ObservableCollection<RatingStar>());
-            list.Clear();
-            for (var i = 1; i <= max; i++)
-                list.Add(new RatingStar { Index = i, IsFilled = i <= current, Label = $"{i} of {max}" });
+            if (list.Count == max)
+            {
+                for (var i = 0; i < max; i++)
+                {
+                    list[i].IsFilled = i + 1 <= current;
+                    list[i].Label = $"{i + 1} of {max}";
+                }
+            }
+            else
+            {
+                list.Clear();
+                for (var i = 1; i <= max; i++)
+                    list.Add(new RatingStar { Index = i, IsFilled = i <= current, Label = $"{i} of {max}" });
+            }
         }
         finally
         {

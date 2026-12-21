@@ -91,6 +91,7 @@ internal sealed class WpfNativeControlFlow
                     return Fail("tx:Await accepts only tx:Loaded and optional tx:Loading / tx:Error children.");
                 if (element.Attributes().Any(a => !a.IsNamespaceDeclaration && a != source &&
                     (WpfNativeDeferredLoad.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
+                     WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
                      (a.Name.Namespace == XNamespace.None &&
                       a.Name.LocalName is "Template" or "Style" or "Visibility" or "Content" or "ContentTemplate" or "Tag"))))
                     return Fail("Remove conflicting host properties or use an explicit WPF control.");
@@ -133,7 +134,7 @@ internal sealed class WpfNativeControlFlow
                 var txPrefix = element.GetPrefixOfNamespace(Tx);
                 if (string.IsNullOrEmpty(txPrefix))
                 {
-                    txPrefix = "tx";
+                    txPrefix = FindUnusedPrefix(element, "tx");
                     element.SetAttributeValue(XNamespace.Xmlns + txPrefix, Tx.NamespaceName);
                 }
                 var asyncContentMarkup = "{" + txPrefix + ":Async " + taskPath + "}";
@@ -207,6 +208,7 @@ internal sealed class WpfNativeControlFlow
                     return Fail("tx:Switch accepts only tx:Case and optional tx:Default children.");
                 if (element.Attributes().Any(a => !a.IsNamespaceDeclaration && a != source &&
                     (WpfNativeDeferredLoad.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
+                     WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
                      (a.Name.Namespace == XNamespace.None &&
                       a.Name.LocalName is "Template" or "Style" or "Visibility" or "Content" or "ContentTemplate"))))
                     return Fail("Remove conflicting host properties or use an explicit WPF control.");
@@ -317,8 +319,10 @@ internal sealed class WpfNativeControlFlow
                     emptyNode = node.ChildObjects.FirstOrDefault(c => (c.Line, c.Column) == emptyPos);
                     if (emptyNode is null || emptyNode.ChildObjects.Length != 1 || !emptyNode.PropertyElements.IsEmpty)
                         return Fail("tx:Empty requires exactly one visual child.");
-                    if (element.Attributes().Any(a => a.Name.Namespace == XNamespace.None && a.Name.LocalName == "Style"))
-                        return Fail("tx:Empty cannot be combined with an explicit Style on tx:For.");
+                    if (element.Attributes().Any(a =>
+                        (a.Name.Namespace == XNamespace.None && a.Name.LocalName == "Style") ||
+                        WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName)))
+                        return Fail("tx:Empty cannot be combined with an explicit Style or inline state setters on tx:For.");
                 }
             }
 
@@ -330,6 +334,7 @@ internal sealed class WpfNativeControlFlow
                 return Fail("Supply exactly one visual child. Wrap multiple children in a panel.");
             if (!wrap && element.Attributes().Any(a => !a.IsNamespaceDeclaration && a != source &&
                 (WpfNativeDeferredLoad.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
+                 (!repeat && WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName)) ||
                  (a.Name.Namespace == XNamespace.None && (repeat
                      ? a.Name.LocalName is "ItemsSource" or "Items" or "ItemTemplate" or "ItemTemplateSelector" or "DisplayMemberPath"
                      : a.Name.LocalName is "Template" or "Style" or "Visibility" or "Content" or "ContentTemplate")))))
@@ -484,12 +489,13 @@ internal sealed class WpfNativeControlFlow
         foreach (var (host, emptyContainer, emptyTemplate) in emptyCollections)
         {
             var prefix = host.GetPrefixOfNamespace(Wpf);
-            var targetType = string.IsNullOrEmpty(prefix) ? "ItemsControl" : prefix + ":ItemsControl";
+            var wpfPrefix = string.IsNullOrEmpty(prefix) ? "" : prefix + ":";
+            var targetType = wpfPrefix + "ItemsControl";
             emptyTemplate.SetAttributeValue("TargetType", targetType);
             emptyTemplate.Remove();
             emptyContainer.Remove();
             var trigger = new XElement(Wpf + "DataTrigger",
-                new XAttribute("Binding", "{Binding HasItems, RelativeSource={RelativeSource Self}}"),
+                new XAttribute("Binding", "{" + wpfPrefix + "Binding HasItems, RelativeSource={" + wpfPrefix + "RelativeSource Self}}"),
                 new XAttribute("Value", "False"),
                 new XElement(Wpf + "Setter", new XAttribute("Property", "Template"),
                     new XElement(Wpf + "Setter.Value", emptyTemplate)));
@@ -505,7 +511,8 @@ internal sealed class WpfNativeControlFlow
             sourceAttr.Remove();
 
             var prefix = host.GetPrefixOfNamespace(Wpf);
-            var targetType = string.IsNullOrEmpty(prefix) ? "ContentControl" : prefix + ":ContentControl";
+            var wpfPrefix = string.IsNullOrEmpty(prefix) ? "" : prefix + ":";
+            var targetType = wpfPrefix + "ContentControl";
             if (host.Attribute("Focusable") is null) host.SetAttributeValue("Focusable", "False");
 
             var baseTemplateSetter = new XElement(Wpf + "Setter", new XAttribute("Property", "Template"));
@@ -518,7 +525,7 @@ internal sealed class WpfNativeControlFlow
             }
             else
             {
-                baseTemplateSetter.Add(new XElement(Wpf + "Setter.Value", new XElement(WpfXmlNamespaces.Xaml + "Null")));
+                baseTemplateSetter.Add(new XElement(Wpf + "Setter.Value", new XElement(XNamespace.Get(WpfXmlNamespaces.Xaml) + "Null")));
             }
 
             var style = new XElement(Wpf + "Style", new XAttribute("TargetType", targetType), baseTemplateSetter);
@@ -527,7 +534,7 @@ internal sealed class WpfNativeControlFlow
 
             var triggers = new XElement(Wpf + "Style.Triggers");
             var loadedTrigger = new XElement(Wpf + "DataTrigger",
-                new XAttribute("Binding", "{Binding Tag, RelativeSource={RelativeSource Self}}"),
+                new XAttribute("Binding", "{" + wpfPrefix + "Binding Tag, RelativeSource={" + wpfPrefix + "RelativeSource Self}}"),
                 new XAttribute("Value", "RanToCompletion"));
             if (loadingTemplate is null)
                 loadedTrigger.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Visibility"), new XAttribute("Value", "Visible")));
@@ -543,7 +550,7 @@ internal sealed class WpfNativeControlFlow
                 errorTemplate.Remove();
                 errorContainer!.Remove();
                 var errorTrigger = new XElement(Wpf + "DataTrigger",
-                    new XAttribute("Binding", "{Binding Tag, RelativeSource={RelativeSource Self}}"),
+                    new XAttribute("Binding", "{" + wpfPrefix + "Binding Tag, RelativeSource={" + wpfPrefix + "RelativeSource Self}}"),
                     new XAttribute("Value", "Faulted"));
                 if (loadingTemplate is null)
                     errorTrigger.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Visibility"), new XAttribute("Value", "Visible")));
@@ -581,16 +588,91 @@ internal sealed class WpfNativeControlFlow
             var ext = colon >= 0 ? head.Substring(colon + 1) : head;
             if (ext is not ("Bind" or "Async")) return false;
             var body = inner.Substring(space).Trim();
-            if (body.StartsWith("Path=", StringComparison.Ordinal))
-                body = body.Substring("Path=".Length).Trim();
-            var comma = body.IndexOf(',');
-            if (comma >= 0) body = body.Substring(0, comma).Trim();
-            body = body.Trim('\'', '"');
-            if (body.Length == 0) return false;
-            path = body;
+            string? candidate = null;
+            foreach (var segment in SplitMarkupArguments(body))
+            {
+                var part = segment.Trim();
+                if (part.Length == 0) continue;
+                var eq = IndexOfTopLevelEquals(part);
+                if (eq < 0)
+                {
+                    candidate ??= part;
+                }
+                else
+                {
+                    var key = part.Substring(0, eq).Trim();
+                    if (string.Equals(key, "Path", StringComparison.Ordinal))
+                    {
+                        candidate = part.Substring(eq + 1).Trim();
+                        break;
+                    }
+                }
+            }
+            if (candidate is null) return false;
+            candidate = candidate.Trim('\'', '"');
+            if (candidate.Length == 0) return false;
+            path = candidate;
             return true;
         }
         path = text;
         return true;
+    }
+
+    private static string FindUnusedPrefix(XElement element, string basePrefix)
+    {
+        if (element.GetNamespaceOfPrefix(basePrefix) is null) return basePrefix;
+        for (var i = 1; ; i++)
+        {
+            var candidate = basePrefix + i;
+            if (element.GetNamespaceOfPrefix(candidate) is null) return candidate;
+        }
+    }
+
+    private static IEnumerable<string> SplitMarkupArguments(string body)
+    {
+        var depth = 0;
+        char quote = '\0';
+        var start = 0;
+        for (var i = 0; i < body.Length; i++)
+        {
+            var ch = body[i];
+            if (quote != '\0')
+            {
+                if (ch == '\\') { i++; continue; }
+                if (ch == quote) quote = '\0';
+            }
+            else if (ch is '\'' or '"')
+            {
+                quote = ch;
+            }
+            else if (ch == '{') depth++;
+            else if (ch == '}' && depth > 0) depth--;
+            else if (ch == ',' && depth == 0)
+            {
+                yield return body.Substring(start, i - start);
+                start = i + 1;
+            }
+        }
+        yield return body.Substring(start);
+    }
+
+    private static int IndexOfTopLevelEquals(string segment)
+    {
+        var depth = 0;
+        char quote = '\0';
+        for (var i = 0; i < segment.Length; i++)
+        {
+            var ch = segment[i];
+            if (quote != '\0')
+            {
+                if (ch == '\\') { i++; continue; }
+                if (ch == quote) quote = '\0';
+            }
+            else if (ch is '\'' or '"') quote = ch;
+            else if (ch == '{') depth++;
+            else if (ch == '}' && depth > 0) depth--;
+            else if (ch == '=' && depth == 0) return i;
+        }
+        return -1;
     }
 }

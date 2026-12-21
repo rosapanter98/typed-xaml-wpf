@@ -172,7 +172,7 @@ public sealed partial class Form : FrameworkElement
             pair.Key.EditBinding?.IsDirty == true ||
             pair.Key is { EditorTemplate: not null, Editor: { } custom } &&
                 TemplateErrors(custom).Any(e => e.BindingInError is BindingExpressionBase { IsDirty: true }) ||
-            pair.Key.Editor is NumberBox { HasPendingInput: true }));
+            pair.Key.Editor is IPendingInputEditor { HasPendingInput: true }));
         RefreshActions();
     }
 
@@ -196,7 +196,7 @@ public sealed partial class Form : FrameworkElement
                 if (field is { EditorTemplate: not null, Editor: { } custom })
                     foreach (var error in TemplateErrors(custom).ToArray())
                         if (error.BindingInError is BindingExpressionBase binding) binding.UpdateTarget();
-                if (field.Editor is NumberBox number) number.DiscardInput();
+                if (field.Editor is IPendingInputEditor pending) pending.DiscardInput();
             }
         }
         finally
@@ -223,8 +223,8 @@ public sealed partial class Form : FrameworkElement
         if (IsValidating || Edit is not { } draft || SaveCommand is not { } command) return false;
         foreach (var field in Fields.ToArray())
         {
-            if (field.Editor is not NumberBox number) continue;
-            number.CommitInput();
+            if (field.Editor is not IPendingInputEditor pending) continue;
+            pending.CommitInput();
             if (!ReferenceEquals(draft, Edit)) return false;
         }
         if (!await ValidateAsync(cancellationToken))

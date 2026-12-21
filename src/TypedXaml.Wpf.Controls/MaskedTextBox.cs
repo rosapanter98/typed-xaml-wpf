@@ -47,6 +47,12 @@ public sealed partial class MaskedTextBox : TextBox
         int cursor = SelectionStart + SelectionLength;
         var input = Text;
         bool valid = provider.Set(input);
+        if (!valid)
+        {
+            var stripped = StripLiterals(provider, input);
+            if (!string.Equals(stripped, input, StringComparison.Ordinal))
+                valid = provider.Set(stripped);
+        }
         if (!valid) provider.Set(previous);
         string formatted = provider.LastAssignedPosition < 0
             ? "" : provider.ToString(false, true, 0, provider.LastAssignedPosition + 1);
@@ -60,6 +66,25 @@ public sealed partial class MaskedTextBox : TextBox
             CaretIndex = Math.Clamp(cursor + formatted.Length - input.Length, 0, formatted.Length);
         }
         finally { formatting = false; }
+    }
+
+    private static string StripLiterals(MaskedTextProvider provider, string input)
+    {
+        HashSet<char>? literals = null;
+        for (int i = 0; i < provider.Length; i++)
+        {
+            if (!provider.IsEditPosition(i))
+                (literals ??= []).Add(provider[i]);
+        }
+        if (literals is null || literals.Count == 0) return input;
+        var buffer = new char[input.Length];
+        int count = 0;
+        foreach (char c in input)
+        {
+            if (!literals.Contains(c))
+                buffer[count++] = c;
+        }
+        return count == input.Length ? input : new string(buffer, 0, count);
     }
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)

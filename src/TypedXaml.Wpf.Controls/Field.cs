@@ -12,6 +12,14 @@ using ValidationResult = System.Windows.Controls.ValidationResult;
 
 namespace TypedXaml.Wpf.Controls;
 
+internal interface IPendingInputEditor
+{
+    bool HasPendingInput { get; }
+    event EventHandler? PendingChanged;
+    void CommitInput();
+    void DiscardInput();
+}
+
 [TemplatedControl]
 public sealed partial class Field : Control
 {
@@ -104,7 +112,7 @@ public sealed partial class Field : Control
         {
             Validation.RemoveErrorHandler(previous, OnError);
             Binding.RemoveSourceUpdatedHandler(previous, OnEdited);
-            if (previous is NumberBox oldNumber) oldNumber.PendingChanged -= OnEdited;
+            if (previous is IPendingInputEditor oldPending) oldPending.PendingChanged -= OnEdited;
         }
         source = null;
         annotations = null;
@@ -114,7 +122,7 @@ public sealed partial class Field : Control
         ClearValue(ErrorMessagePropertyKey);
         if (GetValue(OwnerProperty) is not { } owner || string.IsNullOrWhiteSpace(Bind)) return;
         string name = Bind[(Bind.LastIndexOf('.') + 1)..];
-        var property = owner.GetType().GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+        var property = ResolveProperty(owner.GetType(), name);
         if (property == null || property.GetMethod?.IsPublic != true || property.GetIndexParameters().Length != 0 ||
             EditorTemplate == null && !Supports(property))
         {
@@ -140,7 +148,7 @@ public sealed partial class Field : Control
         {
             EditProperty = property;
             Binding.AddSourceUpdatedHandler(editor, OnEdited);
-            if (editor is NumberBox number) number.PendingChanged += OnEdited;
+            if (editor is IPendingInputEditor pending) pending.PendingChanged += OnEdited;
         }
         Validation.AddErrorHandler(editor, OnError);
         if (target == null) return;
@@ -158,6 +166,16 @@ public sealed partial class Field : Control
     }
 
     private void OnEdited(object? sender, EventArgs args) => Form.Owner(this)?.Edited();
+
+    internal static PropertyInfo? ResolveProperty(Type type, string name)
+    {
+        for (var current = type; current != null; current = current.BaseType)
+        {
+            var property = current.GetProperty(name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+            if (property != null) return property;
+        }
+        return null;
+    }
 
     private void OnError(object? sender, ValidationErrorEventArgs args)
     {

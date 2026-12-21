@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows.Controls;
 using System.Windows.Media;
 
@@ -24,9 +25,10 @@ public sealed partial class Avatar : Control
             return;
         }
         var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var first = StringInfo.GetNextTextElement(parts[0]).ToUpperInvariant();
         if (parts.Length == 1)
-            Initials = char.ToUpperInvariant(parts[0][0]).ToString();
+            Initials = first;
         else
-            Initials = string.Concat(char.ToUpperInvariant(parts[0][0]), char.ToUpperInvariant(parts[^1][0]));
+            Initials = string.Concat(first, StringInfo.GetNextTextElement(parts[^1]).ToUpperInvariant());
     }
 }

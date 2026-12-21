@@ -143,7 +143,9 @@ internal sealed class WpfNativeDetails
         foreach (var detail in declarations.Values)
         {
             var host = detail.Source.Parent!;
-            var binding = new XAttribute("Content", "{Binding SelectedItem, ElementName=" + detail.Source.Value.Trim() + ", Mode=OneWay}");
+            var wpfPrefix = host.GetPrefixOfNamespace(Wpf);
+            var bindingExt = string.IsNullOrEmpty(wpfPrefix) ? "Binding" : wpfPrefix + ":Binding";
+            var binding = new XAttribute("Content", "{" + bindingExt + " SelectedItem, ElementName=" + detail.Source.Value.Trim() + ", Mode=OneWay}");
             NativeXamlSourceMap.CopyOrigin(detail.Source, binding);
             detail.Source.Remove();
             detail.Empty?.Remove();

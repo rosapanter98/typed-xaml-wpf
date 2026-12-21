@@ -285,10 +285,50 @@ internal static class ExtrasChecks
             !SplitContainer.MinPane2LengthProperty.IsValidValue(double.PositiveInfinity),
             "Invalid dimensions are rejected before the layout is torn down");
 
+        Require(!Drawer.PaneWidthProperty.IsValidValue(-10.0) &&
+            !Drawer.PaneWidthProperty.IsValidValue(double.PositiveInfinity),
+            "Drawer.PaneWidth rejects negative and non-finite values");
+
+        var firstStar = rating.Stars![0];
+        rating.Value = 2;
+        Require(ReferenceEquals(firstStar, rating.Stars![0]) && rating.Stars[0].IsFilled && !rating.Stars[2].IsFilled,
+            "Rating reuses RatingStar instances when Value changes so focused buttons are preserved");
+
+        TextHighlight.SetText(highlighted, null);
+        Require(highlighted.Inlines.Count == 0, "TextHighlight clears inlines when Text becomes null");
+
+        avatar.DisplayName = "\uD83D\uDE00 User";
+        Require(avatar.Initials == "\uD83D\uDE00U", "Avatar preserves surrogate pairs when computing initials");
+
+        var masked = new MaskedTextBox { Mask = "00-00", Text = "12-34" };
+        masked.Text = "1-34";
+        Require(masked.Text == "13-4", "MaskedTextBox accepts deletions before a literal character");
+
+        var shadowed = new ShadowDerived { Value = 42 };
+        var pg = new PropertyGrid { SelectedObject = shadowed };
+        Require(pg.Fields.Count(f => f.Bind == nameof(ShadowDerived.Value)) == 1,
+            "PropertyGrid deduplicates shadowed new properties without throwing AmbiguousMatchException");
+
+        var tsBox = new TimeSpanBox();
+        Input.SetHint(tsBox, "hh:mm:ss");
+        Require(tsBox.ReadLocalValue(FrameworkElement.StyleProperty) == DependencyProperty.UnsetValue,
+            "Input attached properties preserve TimeSpanBox implicit default style");
+
+        var range = new RangeSlider { Minimum = 0, Maximum = 100, LowerValue = 80, UpperValue = 80 };
+        panel.Children.Add(range);
+        Pump(window);
+        var lowerPart = (Slider)range.Template.FindName("PART_Lower", range);
+        var upperPart = (Slider)range.Template.FindName("PART_Upper", range);
+        Require(Panel.GetZIndex(lowerPart) > Panel.GetZIndex(upperPart),
+            "RangeSlider raises PART_Lower above PART_Upper when thumbs meet above the midpoint");
+
         window.Close();
 
         VerifyGalleryZeroBindingErrors();
     }
+
+    private class ShadowBase { public string Value { get; set; } = "base"; }
+    private sealed class ShadowDerived : ShadowBase { public new int Value { get; set; } }
 
     private static void VerifyGalleryZeroBindingErrors()
     {

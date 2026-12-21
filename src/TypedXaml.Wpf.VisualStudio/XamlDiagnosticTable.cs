@@ -73,48 +73,57 @@ internal sealed class XamlDiagnosticTable : ITableDataSource, IDisposable
         var entries = rows.Distinct().OrderBy(row => row.Line).ThenBy(row => row.Column)
             .ThenBy(row => row.Code, StringComparer.Ordinal).ThenBy(row => row.Text, StringComparer.Ordinal)
             .ThenBy(row => row.Severity).ToImmutableArray();
+        Snapshot? prior;
+        Snapshot snapshot;
+        Subscription[] targets;
         lock (gate)
         {
             if (disposed) return;
-            snapshots.TryGetValue(buffer, out var prior);
+            snapshots.TryGetValue(buffer, out prior);
             if (prior is not null && string.Equals(prior.FilePath, filePath, StringComparison.OrdinalIgnoreCase) &&
                 prior.Entries.SequenceEqual(entries))
                 return;
 
-            var snapshot = new Snapshot(++version, filePath, entries);
+            snapshot = new Snapshot(++version, filePath, entries);
             snapshots[buffer] = snapshot;
-            foreach (var subscription in subscriptions.ToArray())
-            {
-                if (prior is null) subscription.Sink.AddSnapshot(snapshot, false);
-                else subscription.Sink.ReplaceSnapshot(prior, snapshot);
-            }
+            targets = subscriptions.ToArray();
+        }
+        foreach (var subscription in targets)
+        {
+            if (prior is null) subscription.Sink.AddSnapshot(snapshot, false);
+            else subscription.Sink.ReplaceSnapshot(prior, snapshot);
         }
     }
 
     internal void Remove(ITextBuffer buffer)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        Snapshot? snapshot;
+        Subscription[] targets;
         lock (gate)
         {
-            if (!snapshots.TryGetValue(buffer, out var snapshot)) return;
+            if (!snapshots.TryGetValue(buffer, out snapshot)) return;
             snapshots.Remove(buffer);
-            foreach (var subscription in subscriptions.ToArray())
-                subscription.Sink.RemoveSnapshot(snapshot);
+            targets = subscriptions.ToArray();
         }
+        foreach (var subscription in targets)
+            subscription.Sink.RemoveSnapshot(snapshot);
     }
 
     public IDisposable Subscribe(ITableDataSink sink)
     {
+        var subscription = new Subscription(this, sink);
+        Snapshot[] initial;
         lock (gate)
         {
-            var subscription = new Subscription(this, sink);
             if (disposed) return subscription;
             subscriptions.Add(subscription);
-            foreach (var snapshot in snapshots.Values)
-                sink.AddSnapshot(snapshot, false);
-            sink.IsStable = true;
-            return subscription;
+            initial = snapshots.Values.ToArray();
         }
+        foreach (var snapshot in initial)
+            sink.AddSnapshot(snapshot, false);
+        sink.IsStable = true;
+        return subscription;
     }
 
     public void Dispose()

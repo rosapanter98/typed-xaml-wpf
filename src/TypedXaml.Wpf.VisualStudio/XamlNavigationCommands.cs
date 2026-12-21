@@ -60,7 +60,7 @@ internal sealed class XamlNavigationCommands : ICommandHandler<GoToDefinitionCom
             return ThreadHelper.JoinableTaskFactory.Run(async () =>
             {
                 using var action = await XamlNavigationAction.CreateAsync(workspace, services, adapters,
-                    document.FilePath, selection, token);
+                    System.IO.Path.GetFullPath(document.FilePath), selection, token);
                 if (action is null) return false;
                 if (references) return await action.ShowReferencesAsync(token);
                 await action.NavigateAsync(token);

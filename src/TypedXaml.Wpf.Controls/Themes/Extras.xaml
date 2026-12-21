@@ -333,6 +333,27 @@
                             <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Warning}}"/>
                             <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource {ui:ThemeKey Warning}}"/>
                         </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsDot" Value="True"/>
+                                <Condition Property="Severity" Value="Information"/>
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Pill" Property="Background" Value="{DynamicResource {ui:ThemeKey Info}}"/>
+                        </MultiTrigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsDot" Value="True"/>
+                                <Condition Property="Severity" Value="Success"/>
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Pill" Property="Background" Value="{DynamicResource {ui:ThemeKey Success}}"/>
+                        </MultiTrigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsDot" Value="True"/>
+                                <Condition Property="Severity" Value="Warning"/>
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Pill" Property="Background" Value="{DynamicResource {ui:ThemeKey Warning}}"/>
+                        </MultiTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -416,14 +437,14 @@
                                     <DataTrigger Binding="{Binding Path=(ui:StepBar.State), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="Active">
                                         <Setter TargetName="Circle" Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
                                         <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
-                                        <Setter TargetName="Num" Property="Foreground" Value="White"/>
+                                        <Setter TargetName="Num" Property="Foreground" Value="{DynamicResource {ui:ThemeKey OnAccent}}"/>
                                         <Setter TargetName="Title" Property="FontWeight" Value="SemiBold"/>
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding Path=(ui:StepBar.State), RelativeSource={RelativeSource AncestorType=ContentPresenter}}" Value="Completed">
-                                        <Setter TargetName="Circle" Property="Background" Value="{DynamicResource {ui:ThemeKey Success}}"/>
+                                        <Setter TargetName="Circle" Property="Background" Value="{DynamicResource {ui:ThemeKey SuccessSurface}}"/>
                                         <Setter TargetName="Circle" Property="BorderBrush" Value="{DynamicResource {ui:ThemeKey Success}}"/>
                                         <Setter TargetName="Num" Property="Text" Value="✓"/>
-                                        <Setter TargetName="Num" Property="Foreground" Value="White"/>
+                                        <Setter TargetName="Num" Property="Foreground" Value="{DynamicResource {ui:ThemeKey Success}}"/>
                                     </DataTrigger>
                                 </ControlTemplate.Triggers>
                             </ControlTemplate>
@@ -448,7 +469,7 @@
         <Setter Property="Width" Value="36"/>
         <Setter Property="Height" Value="36"/>
         <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Accent}}"/>
-        <Setter Property="Foreground" Value="White"/>
+        <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey OnAccent}}"/>
         <Setter Property="Focusable" Value="False"/>
         <Setter Property="IsTabStop" Value="False"/>
         <Setter Property="Template">

@@ -50,13 +50,13 @@ public sealed partial class Pagination : Control
         try
         {
             var size = Math.Max(1, PageSize);
-            if (PageSize != size) PageSize = size;
+            if (PageSize != size) SetCurrentValue(PageSizeProperty, size);
             var total = TotalItems > 0
                 ? Math.Max(1, (int)Math.Ceiling(TotalItems / (double)size))
                 : Math.Max(1, TotalPages);
-            if (TotalPages != total) TotalPages = total;
+            if (TotalPages != total) SetCurrentValue(TotalPagesProperty, total);
             var current = Math.Clamp(Page, 1, total);
-            if (Page != current) Page = current;
+            if (Page != current) SetCurrentValue(PageProperty, current);
 
             CanGoPrevious = current > 1;
             CanGoNext = current < total;

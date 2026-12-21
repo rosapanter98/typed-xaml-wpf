@@ -88,7 +88,10 @@ internal sealed partial class WpfNativeCompactStyles
         var style = new XElement(Wpf + "Style", new XAttribute("TargetType",
             string.IsNullOrEmpty(prefix) ? owner.Name.LocalName : prefix + ":" + owner.Name.LocalName));
         if (owner.Elements().FirstOrDefault(e => e.Name.LocalName.EndsWith(".Style", StringComparison.Ordinal)) is { } conflict)
+        {
             Report(conflict, "An inline style is already present. Move it to a keyed resource and use Style=\"{StaticResource ...}\".", context);
+            return style;
+        }
         if (owner.Attribute("Style") is { } existing)
         {
             if (!existing.Value.TrimStart().StartsWith("{StaticResource ", StringComparison.Ordinal))

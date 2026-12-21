@@ -50,11 +50,9 @@ public static class TextHighlight
     private static void UpdateInlines(TextBlock block)
     {
         var text = GetText(block);
-        if (text is null) return;
-        var query = GetQuery(block);
-
         block.Inlines.Clear();
-        if (text.Length == 0) return;
+        if (string.IsNullOrEmpty(text)) return;
+        var query = GetQuery(block);
         if (string.IsNullOrEmpty(query))
         {
             block.Inlines.Add(new Run(text));
@@ -62,7 +60,7 @@ public static class TextHighlight
         }
 
         var comparison = GetIgnoreCase(block) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var brush = GetHighlightBrush(block) ?? (block.TryFindResource(Theme.Key("WarningSurface")) as Brush) ?? DefaultBrush;
+        var explicitBrush = GetHighlightBrush(block);
 
         var index = 0;
         while (index < text.Length)
@@ -76,11 +74,15 @@ public static class TextHighlight
             if (match > index)
                 block.Inlines.Add(new Run(text.Substring(index, match - index)));
 
-            block.Inlines.Add(new Run(text.Substring(match, query.Length))
+            var highlighted = new Run(text.Substring(match, query.Length))
             {
-                Background = brush,
                 FontWeight = FontWeights.SemiBold
-            });
+            };
+            if (explicitBrush is not null)
+                highlighted.Background = explicitBrush;
+            else
+                highlighted.SetResourceReference(TextElement.BackgroundProperty, Theme.Key("WarningSurface"));
+            block.Inlines.Add(highlighted);
             index = match + query.Length;
         }
     }

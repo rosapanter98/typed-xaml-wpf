@@ -418,7 +418,7 @@ public sealed class WpfNativeBindingCompiler
             : null;
         var visitor = new BindingVisitor(bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
             eventReceivers, eventCalls, deferredLoad, focus, owningViewBindings, declarativeTriggers, stateMatches,
-            boundScopeTypes, recordMarkupArgument, details, compactStyles, directPlanner);
+            boundScopeTypes, recordMarkupArgument, details, compactStyles, implicitProperties, directPlanner);
         visitor.Visit(document.RootObject, context);
         details?.Bind((template, scope, row) =>
         {
@@ -1123,7 +1123,7 @@ public sealed class WpfNativeBindingCompiler
         WpfNativeOwningViewBindings owningViewBindings, WpfNativeDeclarativeTriggers declarativeTriggers, WpfNativeMatch stateMatches,
         ImmutableDictionary<(int Line, int Column), INamedTypeSymbol>.Builder boundScopeTypes,
         Action<DiagnosticInfo, XamlPropertyAssignment, string>? recordMarkupArgument,
-        WpfNativeDetails? details, WpfNativeCompactStyles compactStyles, WpfNativeDirectBindingPlanner? directPlanner = null)
+        WpfNativeDetails? details, WpfNativeCompactStyles compactStyles, bool implicitProperties, WpfNativeDirectBindingPlanner? directPlanner = null)
     {
         internal void Visit(XamlObjectNode node, BindingContext inherited,
             WpfNativeStyleScope? setterScope = null, WpfNativeStyleScope? styleScope = null,
@@ -1338,7 +1338,7 @@ public sealed class WpfNativeBindingCompiler
                 }
                 if (WpfNativeGridShorthand.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
                     WpfNativeStackPanelSpacing.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
-                    WpfNativeInlineStateSetters.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
+                    WpfNativeInlineStateSetters.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName, implicitProperties) ||
                     WpfNativeDeferredLoad.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
                     WpfNativeFocus.IsDeclaration(assignment.XmlNamespace, assignment.PropertyName) ||
                     assignment.PropertyName is (WpfNativeTypeScopeEnricher.DefaultBindModeName or WpfNativeTypeScopeEnricher.DefaultUpdateSourceTriggerName or "Scope.LiveEditing" or "Grid.LiveEditing") &&

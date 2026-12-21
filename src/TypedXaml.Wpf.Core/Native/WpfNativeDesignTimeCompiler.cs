@@ -215,7 +215,7 @@ public sealed class WpfNativeDesignTimeCompiler
             {
                 // Only the generated host of If/For can declare a view field. Direct Load
                 // moves the named element itself into the private template scope.
-                if (!WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) || node.XmlTypeName is not ("If" or "For")) return;
+                if (!WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) || node.XmlTypeName is not ("If" or "For" or "Switch" or "Await")) return;
                 node = node with
                 {
                     XmlNamespace = WpfXmlNamespaces.Presentation,

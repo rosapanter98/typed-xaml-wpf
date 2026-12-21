@@ -1,0 +1,32 @@
+<DataGrid x:Class="EquipmentCheckout.Verification.GridStressTyped"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:local="clr-namespace:EquipmentCheckout"
+          xmlns:tx="urn:typed-xaml" tx:RowType="local:CheckoutDraft"
+          AutoGenerateColumns="False" CanUserAddRows="False" RowHeight="26"
+          EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
+          VirtualizingPanel.CacheLength="0" ScrollViewer.CanContentScroll="True">
+  <DataGrid.Columns>
+    <DataGridTextColumn Header="Equipment" Width="155" IsReadOnly="True"
+                        Binding="{tx:Bind Equipment, Mode=OneWay}" />
+    <DataGridTemplateColumn Header="Borrower" Width="155">
+      <DataGridTemplateColumn.CellTemplate>
+        <DataTemplate DataType="{x:Type local:CheckoutDraft}">
+          <TextBlock Text="{tx:Bind Borrower, Mode=OneWay}" />
+        </DataTemplate>
+      </DataGridTemplateColumn.CellTemplate>
+      <DataGridTemplateColumn.CellEditingTemplate>
+        <DataTemplate DataType="{x:Type local:CheckoutDraft}">
+          <TextBox Text="{tx:Bind Borrower, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        </DataTemplate>
+      </DataGridTemplateColumn.CellEditingTemplate>
+    </DataGridTemplateColumn>
+    <DataGridTemplateColumn Header="Rename equipment" Width="155">
+      <DataGridTemplateColumn.CellTemplate>
+        <DataTemplate DataType="{x:Type local:CheckoutDraft}">
+          <TextBox Text="{tx:Bind Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        </DataTemplate>
+      </DataGridTemplateColumn.CellTemplate>
+    </DataGridTemplateColumn>
+  </DataGrid.Columns>
+</DataGrid>

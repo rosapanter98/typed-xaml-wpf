@@ -55,6 +55,39 @@ internal static class Program
             };
         }
 
+#if CHECKOUT_VERIFY_COMPONENTS
+        if (args is ["--verify-stress", "grid" or "swap" or "memory" or "mixed"])
+        {
+            if (!CheckoutProbeDesktop.IsPrivate())
+            {
+                Console.Error.WriteLine("Run Test-CheckoutPopups.ps1 -Probe Stress on a private desktop.");
+                return 2;
+            }
+
+            var stressApp = CreateApplication();
+            stressApp.Dispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    await (args[1] switch
+                    {
+                        "grid" => GridStress.RunAsync(),
+                        "swap" => SwapStress.RunAsync(),
+                        "memory" => MemoryStress.RunAsync(),
+                        _ => MixedStress.RunAsync()
+                    });
+                    stressApp.Shutdown(0);
+                }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine(error);
+                    stressApp.Shutdown(1);
+                }
+            });
+            return stressApp.Run();
+        }
+#endif
+
         if (args is ["--verify-supplier-columns"] or ["--verify-supplier-columns", "stock"])
         {
             _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };

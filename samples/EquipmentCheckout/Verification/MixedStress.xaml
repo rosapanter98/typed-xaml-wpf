@@ -1,0 +1,19 @@
+<UserControl x:Class="EquipmentCheckout.Verification.MixedStress"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+             xmlns:tx="urn:typed-xaml" tx:Scope.DataType="local:StressLoan">
+    <StackPanel>
+        <TextBox x:Name="Editor" Text="{tx:Bind Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+        <TextBlock x:Name="Echo" Text="{Binding Equipment}"/>
+        <CheckBox x:Name="Check" IsThreeState="True" IsChecked="{tx:Bind Returned, Mode=TwoWay}"/>
+        <Slider x:Name="Level" Maximum="100" Value="{tx:Bind Charge, Mode=TwoWay}"/>
+        <ProgressBar x:Name="Gauge" Value="{Binding Charge, Mode=OneWay}"/>
+        <DatePicker x:Name="Calendar" SelectedDate="{tx:Bind Due, Mode=TwoWay}"/>
+        <ComboBox x:Name="Picker" ItemsSource="{tx:Bind Loans}" DisplayMemberPath="Equipment"
+                  SelectedItem="{tx:Bind Selected, Mode=TwoWay}"/>
+        <Expander x:Name="Details" Header="Details" IsExpanded="{tx:Bind Expanded, Mode=TwoWay}">
+            <TextBlock x:Name="Selection" Text="{tx:Bind Selected.Equipment, FallbackValue=None}"/>
+        </Expander>
+    </StackPanel>
+</UserControl>

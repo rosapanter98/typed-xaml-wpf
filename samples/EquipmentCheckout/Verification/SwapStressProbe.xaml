@@ -1,0 +1,10 @@
+<UserControl x:Class="EquipmentCheckout.Verification.SwapStressProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification" x:DataType="local:SwapModel">
+    <StackPanel>
+        <TextBox x:Name="Search" Text="{tx:Bind Draft.Query, Mode=TwoWay, Debounce=100}" />
+        <TextBox x:Name="Note" Text="{tx:Bind Draft.Note, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+        <TextBox x:Name="Equipment" Text="{tx:Bind Draft.Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+    </StackPanel>
+</UserControl>

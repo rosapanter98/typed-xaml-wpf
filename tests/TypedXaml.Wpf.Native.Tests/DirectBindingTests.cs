@@ -562,7 +562,6 @@ public sealed class DirectBindingTests
             """);
 
         fixture.AssertSuccess(3);
-        Assert.Contains("if (!ReferenceEquals(sender, inpc)) return;", fixture.Result.GeneratedSource);
         Assert.Contains("string.Equals(__target.Text, __nextText", fixture.Result.GeneratedSource);
 
         RunOnSta(() =>
@@ -1114,8 +1113,10 @@ public sealed class DirectBindingTests
         });
     }
 
-    [Fact]
-    public void Live_Wpf_direct_binder_releases_view_for_GC_after_window_close_while_vm_stays_alive()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Direct_binder_releases_closed_and_never_mounted_views_while_vm_stays_alive(bool show)
     {
         var fixture = PrepareDirect("""
             <StackPanel>
@@ -1133,7 +1134,7 @@ public sealed class DirectBindingTests
             var vmType = asm.GetType("NativePrepareFixture.DirectVm", throwOnError: true)!;
             dynamic vm = Activator.CreateInstance(vmType)!;
 
-            var weakView = CreateShowAndClose(asm, fixture.Result.PreparedXaml, vm);
+            var weakView = ExerciseView(asm, fixture.Result.PreparedXaml, (object)vm, show);
 
             for (var i = 0; i < 6 && weakView.IsAlive; i++)
             {
@@ -1143,16 +1144,23 @@ public sealed class DirectBindingTests
                 PumpDispatcher(10);
             }
 
-            Assert.False(weakView.IsAlive, "Direct-bound view leaked after Window.Close() while ViewModel stayed alive.");
+            Assert.False(weakView.IsAlive, "The live model retained its discarded view.");
             GC.KeepAlive(vm);
         });
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference CreateShowAndClose(Assembly asm, string preparedXaml, dynamic vm)
+    private static WeakReference ExerciseView(Assembly asm, string preparedXaml, dynamic vm, bool show)
     {
         var view = ParseLiveView(asm, preparedXaml);
         view.DataContext = (object)vm;
+        if (!show)
+        {
+            GC.Collect();
+            vm.Title = "Before mount";
+            Assert.Equal("Before mount", ((TextBlock)view.FindName("TitleBlock")).Text);
+            return new WeakReference(view);
+        }
         var window = new Window
         {
             Content = view,
@@ -1174,6 +1182,115 @@ public sealed class DirectBindingTests
         window.Content = null;
         PumpDispatcher(20);
         return new WeakReference(view);
+    }
+
+    [Fact]
+    public void Queued_change_from_a_previous_subscription_cannot_erase_a_new_edit_on_the_same_customer()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBox x:Name="Editor" Text="{Bind CurrentOrder.Customer.Name, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"/>
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.DirectVm", true)!)!;
+            view.DataContext = vm;
+            var editor = (TextBox)view.FindName("Editor");
+            dynamic customer = vm.CurrentOrder.Customer;
+            var worker = new Thread(() => customer.Name = "Updated on worker");
+            worker.Start();
+            worker.Join();
+            vm.CurrentOrder.Customer = null;
+            vm.CurrentOrder.Customer = customer;
+            Assert.Equal("Updated on worker", editor.Text);
+            editor.Text = "Edited";
+            PumpDispatcher(20);
+            Assert.Equal("Edited", editor.Text);
+            editor.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+            Assert.Equal("Edited", (string)customer.Name);
+        });
+    }
+
+    [Fact]
+    public void Missing_intermediate_restores_Wpf_defaults_and_distinguishes_a_null_leaf()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <Button x:Name="Stock" Width="{Binding CurrentOrder.Customer.Score}"
+                        IsEnabled="{Binding CurrentOrder.Customer.IsActive}" />
+                <Button x:Name="Direct" Width="{Bind CurrentOrder.Customer.Score}"
+                        IsEnabled="{Bind CurrentOrder.Customer.IsActive}" />
+                <TextBlock x:Name="Label" Text="{Bind CurrentOrder.Customer.Name, TargetNullValue=Anonymous}" />
+                <TextBlock x:Name="StockLabel" Text="{Binding CurrentOrder.Customer.Name, TargetNullValue=Anonymous}" />
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.DirectVm", true)!)!;
+            view.DataContext = vm;
+            var stock = (Button)view.FindName("Stock");
+            var direct = (Button)view.FindName("Direct");
+            var label = (TextBlock)view.FindName("Label");
+            var stockLabel = (TextBlock)view.FindName("StockLabel");
+            var customer = vm.CurrentOrder.Customer;
+            customer.IsActive = false;
+            customer.Name = null;
+            PumpDispatcher(20);
+            Assert.Equal("Anonymous", label.Text);
+            Assert.Equal(stockLabel.Text, label.Text);
+            Assert.False(direct.IsEnabled);
+            vm.CurrentOrder.Customer = null;
+            PumpDispatcher(20);
+            Assert.Equal((stock.Width, stock.IsEnabled, stockLabel.Text), (direct.Width, direct.IsEnabled, label.Text));
+            customer.Name = "Reattached";
+            vm.CurrentOrder.Customer = customer;
+            PumpDispatcher(20);
+            Assert.Equal((stock.Width, stock.IsEnabled, stockLabel.Text), (direct.Width, direct.IsEnabled, label.Text));
+        });
+    }
+
+    [Fact]
+    public void Lost_focus_only_commits_edits_to_the_current_draft()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBox x:Name="Stock" Text="{Binding Title, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                <TextBox x:Name="Direct" Text="{Bind Title, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var type = asm.GetType("NativePrepareFixture.DirectVm", true)!;
+            var stock = (TextBox)view.FindName("Stock");
+            var direct = (TextBox)view.FindName("Direct");
+            view.DataContext = Activator.CreateInstance(type);
+            PumpDispatcher(20);
+            direct.Text = "discard";
+            stock.SetCurrentValue(TextBox.TextProperty, "discard");
+            var replacement = (System.ComponentModel.INotifyPropertyChanged)Activator.CreateInstance(type)!;
+            int writes = 0;
+            replacement.PropertyChanged += (_, e) => { if (e.PropertyName == "Title") writes++; };
+            view.DataContext = replacement;
+            PumpDispatcher(20);
+            stock.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+            Assert.Equal(0, writes);
+            direct.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+            Assert.Equal(0, writes);
+            direct.Text = "new draft";
+            Assert.Equal(0, writes);
+            direct.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+            direct.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+            PumpDispatcher(20);
+            Assert.Equal(1, writes);
+            Assert.Equal("new draft", stock.Text);
+        });
     }
 
     private static (Assembly Assembly, UserControl View) LoadLiveView(NativeFixture fixture)

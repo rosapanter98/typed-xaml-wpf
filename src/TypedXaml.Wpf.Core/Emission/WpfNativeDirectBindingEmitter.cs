@@ -33,16 +33,21 @@ internal static class WpfNativeDirectBindingEmitter
         }
         var indent = string.IsNullOrWhiteSpace(document.ClassNamespace) ? "" : "    ";
 
+        // Share the subscription type across the view and all its inline templates.
+        var observation = "__TxObservation_" + identity;
+        if (planner.RootEntries.Any(e => !e.OneTime) || planner.TemplateGroups.Any(g => g.Entries.Any(e => !e.OneTime)))
+            EmitObservation(sb, observation);
+
         if (planner.RootEntries.Count > 0)
         {
-            EmitBinderClass(sb, indent, RootClassName(identity), "global::System.Windows.FrameworkElement",
+            EmitBinderClass(sb, indent, observation, RootClassName(identity), "global::System.Windows.FrameworkElement",
                 planner.RootEntries, isTemplate: false);
         }
 
         for (var i = 0; i < planner.TemplateGroups.Count; i++)
         {
             var group = planner.TemplateGroups[i];
-            EmitBinderClass(sb, indent, TemplateClassName(identity, i),
+            EmitBinderClass(sb, indent, observation, TemplateClassName(identity, i),
                 "global::System.Windows.FrameworkElement", group.Entries, isTemplate: true);
         }
 
@@ -53,9 +58,60 @@ internal static class WpfNativeDirectBindingEmitter
         return sb.ToString();
     }
 
+    private static void EmitObservation(StringBuilder sb, string name)
+    {
+        // A view can be constructed, bound and discarded without ever receiving Unloaded.
+        // Keep pre-load subscriptions weak, then use direct events while mounted.
+        // Each subscription owns its queued callbacks, even when A -> B -> A reuses the same source.
+        sb.AppendLine($$"""
+            internal sealed class {{name}}
+            {
+                internal readonly global::System.ComponentModel.INotifyPropertyChanged Source;
+                private readonly global::System.Windows.Threading.Dispatcher dispatcher;
+                private global::System.ComponentModel.PropertyChangedEventHandler? notify;
+                private bool mounted;
+
+                internal {{name}}(global::System.Windows.FrameworkElement view,
+                    global::System.ComponentModel.INotifyPropertyChanged source,
+                    global::System.ComponentModel.PropertyChangedEventHandler notify)
+                {
+                    Source = source;
+                    dispatcher = view.Dispatcher;
+                    this.notify = notify;
+                    mounted = view.IsLoaded;
+                    if (mounted) Source.PropertyChanged += Changed;
+                    else global::System.ComponentModel.PropertyChangedEventManager.AddHandler(Source, Changed, string.Empty);
+                }
+
+                internal void Mount()
+                {
+                    if (mounted) return;
+                    global::System.ComponentModel.PropertyChangedEventManager.RemoveHandler(Source, Changed, string.Empty);
+                    mounted = true;
+                    Source.PropertyChanged += Changed;
+                }
+
+                internal void Detach()
+                {
+                    notify = null;
+                    if (mounted) Source.PropertyChanged -= Changed;
+                    else global::System.ComponentModel.PropertyChangedEventManager.RemoveHandler(Source, Changed, string.Empty);
+                }
+
+                private void Changed(object? sender, global::System.ComponentModel.PropertyChangedEventArgs e)
+                {
+                    if (!ReferenceEquals(sender, Source)) return;
+                    if (dispatcher.CheckAccess()) notify?.Invoke(sender, e);
+                    else dispatcher.BeginInvoke(new global::System.ComponentModel.PropertyChangedEventHandler(Changed), sender, e);
+                }
+            }
+            """);
+    }
+
     private static void EmitBinderClass(
         StringBuilder sb,
         string indent,
+        string observation,
         string className,
         string hostTypeName,
         IReadOnlyList<WpfNativeDirectBindingPlanner.DirectEntry> entries,
@@ -103,7 +159,7 @@ internal static class WpfNativeDirectBindingEmitter
             sb.Append(indent).Append("        private ").Append(kv.Value.TypeName).Append("? ").Append(kv.Value.FieldName).AppendLine(";");
         sb.Append(indent).Append("        private ").Append(sourceTypeName).AppendLine("? source;");
         if (hasAnyOneWay)
-            sb.Append(indent).AppendLine("        private global::System.ComponentModel.INotifyPropertyChanged? inpc;");
+            sb.Append(indent).Append("        private ").Append(observation).AppendLine("? inpc;");
         if (hasAnyTwoWay)
         {
             sb.Append(indent).AppendLine("        private bool _writing;");
@@ -116,6 +172,8 @@ internal static class WpfNativeDirectBindingEmitter
         {
             if (entries[i].TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entries[i].DebounceMilliseconds > 0)
                 sb.Append(indent).Append("        private global::System.Windows.Threading.DispatcherTimer? _debounce_").Append(i).AppendLine(";");
+            if (entries[i].TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus)
+                sb.Append(indent).Append("        private bool _edited_").Append(i).AppendLine(";");
         }
 
         var hopFields = new List<(int EntryIndex, int HopIndex, string FieldName, WpfNativeDirectBindingPlanner.DirectEntry Entry)>();
@@ -128,7 +186,7 @@ internal static class WpfNativeDirectBindingEmitter
                 if (entry.Steps[h].IsValueType) continue;
                 var field = $"_hop_{i}_{h}";
                 hopFields.Add((i, h, field, entry));
-                sb.Append(indent).Append("        private global::System.ComponentModel.INotifyPropertyChanged? ").Append(field).AppendLine(";");
+                sb.Append(indent).Append("        private ").Append(observation).Append("? ").Append(field).AppendLine(";");
             }
         }
 
@@ -177,6 +235,10 @@ internal static class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("        private void OnLoaded(object sender, global::System.Windows.RoutedEventArgs e)");
         sb.Append(indent).AppendLine("        {");
         sb.Append(indent).AppendLine("            ResolveTargets();");
+        if (hasAnyOneWay)
+            sb.Append(indent).AppendLine("            inpc?.Mount();");
+        foreach (var hop in hopFields)
+            sb.Append(indent).Append("            ").Append(hop.FieldName).AppendLine("?.Mount();");
         sb.Append(indent).AppendLine("            if (source is not null) UpdateAll();");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
@@ -229,8 +291,7 @@ internal static class WpfNativeDirectBindingEmitter
         {
             sb.Append(indent).AppendLine("            if (dataContext is global::System.ComponentModel.INotifyPropertyChanged notifier)");
             sb.Append(indent).AppendLine("            {");
-            sb.Append(indent).AppendLine("                inpc = notifier;");
-            sb.Append(indent).AppendLine("                notifier.PropertyChanged += OnSourcePropertyChanged;");
+            sb.Append(indent).AppendLine("                inpc = new(view, notifier, OnSourcePropertyChanged);");
             sb.Append(indent).AppendLine("            }");
         }
         sb.Append(indent).AppendLine("            ResolveTargets();");
@@ -243,17 +304,12 @@ internal static class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("            source = null;");
         if (hasAnyOneWay)
         {
-            sb.Append(indent).AppendLine("            if (inpc is not null)");
-            sb.Append(indent).AppendLine("            {");
-            sb.Append(indent).AppendLine("                inpc.PropertyChanged -= OnSourcePropertyChanged;");
-            sb.Append(indent).AppendLine("                inpc = null;");
-            sb.Append(indent).AppendLine("            }");
+            sb.Append(indent).AppendLine("            inpc?.Detach();");
+            sb.Append(indent).AppendLine("            inpc = null;");
         }
         foreach (var hop in hopFields)
         {
-            sb.Append(indent).Append("            if (").Append(hop.FieldName).Append(" is not null) { ")
-                .Append(hop.FieldName).Append(".PropertyChanged -= OnHop_").Append(hop.EntryIndex).Append('_').Append(hop.HopIndex)
-                .Append("; ").Append(hop.FieldName).AppendLine(" = null; }");
+            sb.Append(indent).Append("            ").Append(hop.FieldName).Append("?.Detach(); ").Append(hop.FieldName).AppendLine(" = null;");
         }
         for (var i = 0; i < entries.Count; i++)
         {
@@ -286,12 +342,6 @@ internal static class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("        private void OnSourcePropertyChanged(object? sender, global::System.ComponentModel.PropertyChangedEventArgs e)");
             sb.Append(indent).AppendLine("        {");
             sb.Append(indent).AppendLine("            if (source is null) return;");
-            sb.Append(indent).AppendLine("            if (!view.Dispatcher.CheckAccess())");
-            sb.Append(indent).AppendLine("            {");
-            sb.Append(indent).AppendLine("                view.Dispatcher.BeginInvoke(new global::System.Action<object?, global::System.ComponentModel.PropertyChangedEventArgs>(OnSourcePropertyChanged), sender, e);");
-            sb.Append(indent).AppendLine("                return;");
-            sb.Append(indent).AppendLine("            }");
-            sb.Append(indent).AppendLine("            if (!ReferenceEquals(sender, inpc)) return;");
             sb.Append(indent).AppendLine("            switch (e.PropertyName)");
             sb.Append(indent).AppendLine("            {");
             foreach (var group in entries
@@ -326,9 +376,6 @@ internal static class WpfNativeDirectBindingEmitter
             sb.Append(indent).Append("            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == ")
                 .Append(SymbolDisplay.FormatLiteral(nextProp, true)).AppendLine(")");
             sb.Append(indent).AppendLine("            {");
-            sb.Append(indent).Append("                if (!view.Dispatcher.CheckAccess()) { view.Dispatcher.BeginInvoke(new global::System.Action<object?, global::System.ComponentModel.PropertyChangedEventArgs>(OnHop_")
-                .Append(hop.EntryIndex).Append('_').Append(hop.HopIndex).AppendLine("), sender, e); return; }");
-            sb.Append(indent).Append("                if (!ReferenceEquals(sender, ").Append(hop.FieldName).AppendLine(")) return;");
             sb.Append(indent).Append("                Update_").Append(hop.EntryIndex).AppendLine("();");
             sb.Append(indent).AppendLine("            }");
             sb.Append(indent).AppendLine("        }");
@@ -349,6 +396,8 @@ internal static class WpfNativeDirectBindingEmitter
                 (hasAnyTwoWay && entry.TargetPropertyName == "ItemsSource");
             if (guardWriting)
             {
+                if (entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus)
+                    sb.Append(indent).Append("            _edited_").Append(i).AppendLine(" = false;");
                 if (entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entry.DebounceMilliseconds > 0)
                     sb.Append(indent).Append("            _debounce_").Append(i).AppendLine("?.Stop();");
                 sb.Append(indent).AppendLine("            var wasWriting = _writing;");
@@ -412,7 +461,17 @@ internal static class WpfNativeDirectBindingEmitter
                     }
                     break;
                 case WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus:
-                    sb.Append(indent).Append("            if (").Append(field).Append(" is not null) ").Append(field).Append(".LostFocus += (_, _) => OnWrite_").Append(i).AppendLine("();");
+                    // A focus change alone must not write to a fresh or recycled draft.
+                    sb.Append(indent).Append("            if (").Append(field).AppendLine(" is not null)");
+                    sb.Append(indent).AppendLine("            {");
+                    sb.Append(indent).Append("                ").Append(field).Append(".TextChanged += (_, _) => { if (!_writing && source is not null) _edited_").Append(i).AppendLine(" = true; };");
+                    sb.Append(indent).Append("                ").Append(field).AppendLine(".LostFocus += (_, _) =>");
+                    sb.Append(indent).AppendLine("                {");
+                    sb.Append(indent).Append("                    if (!_edited_").Append(i).AppendLine(") return;");
+                    sb.Append(indent).Append("                    _edited_").Append(i).AppendLine(" = false;");
+                    sb.Append(indent).Append("                    OnWrite_").Append(i).AppendLine("();");
+                    sb.Append(indent).AppendLine("                };");
+                    sb.Append(indent).AppendLine("            }");
                     break;
                 case WpfNativeDirectBindingPlanner.TwoWayKind.ToggleButtonChecked:
                     sb.Append(indent).Append("            if (").Append(field).Append(" is not null) { ").Append(field).Append(".Checked += (_, _) => OnWrite_").Append(i).Append("(); ")
@@ -552,11 +611,10 @@ internal static class WpfNativeDirectBindingEmitter
                 var field = $"_hop_{entryIndex}_{h}";
                 var handler = $"OnHop_{entryIndex}_{h}";
                 sb.Append(indent).Append("var __n").Append(h).Append(" = (object?)").Append(hopVar).AppendLine(" as global::System.ComponentModel.INotifyPropertyChanged;");
-                sb.Append(indent).Append("if (!ReferenceEquals(").Append(field).Append(", __n").Append(h).AppendLine("))");
+                sb.Append(indent).Append("if (!ReferenceEquals(").Append(field).Append("?.Source, __n").Append(h).AppendLine("))");
                 sb.Append(indent).AppendLine("{");
-                sb.Append(indent).Append("    if (").Append(field).Append(" is not null) ").Append(field).Append(".PropertyChanged -= ").Append(handler).AppendLine(";");
-                sb.Append(indent).Append("    ").Append(field).Append(" = __n").Append(h).AppendLine(";");
-                sb.Append(indent).Append("    if (__n").Append(h).Append(" is not null) __n").Append(h).Append(".PropertyChanged += ").Append(handler).AppendLine(";");
+                sb.Append(indent).Append("    ").Append(field).AppendLine("?.Detach();");
+                sb.Append(indent).Append("    ").Append(field).Append(" = __n").Append(h).Append(" is null ? null : new(view, __n").Append(h).Append(", ").Append(handler).AppendLine(");");
                 sb.Append(indent).AppendLine("}");
             }
             if (!step.IsValueType || (step.PropertyType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } &&
@@ -570,13 +628,10 @@ internal static class WpfNativeDirectBindingEmitter
                     {
                         if (entry.Steps[d].IsValueType) continue;
                         var downField = $"_hop_{entryIndex}_{d}";
-                        var downHandler = $"OnHop_{entryIndex}_{d}";
-                        sb.Append(indent).Append("    if (").Append(downField).Append(" is not null) { ")
-                            .Append(downField).Append(".PropertyChanged -= ").Append(downHandler)
-                            .Append("; ").Append(downField).AppendLine(" = null; }");
+                        sb.Append(indent).Append("    ").Append(downField).Append("?.Detach(); ").Append(downField).AppendLine(" = null;");
                     }
                 }
-                EmitNullFallback(sb, indent + "    ", entry);
+                EmitMissingSource(sb, indent + "    ", entry);
                 sb.Append(indent).AppendLine("    return;");
                 sb.Append(indent).AppendLine("}");
             }
@@ -668,18 +723,14 @@ internal static class WpfNativeDirectBindingEmitter
                 }
             }
         }
-        EmitNullFallback(sb, indent, entry with { TargetNullValue = null });
-    }
-
-    private static void EmitNullFallback(StringBuilder sb, string indent, WpfNativeDirectBindingPlanner.DirectEntry entry)
-    {
+        // TargetNullValue applies only when the path resolves and its leaf is null.
         if (entry.TargetPropertyType.SpecialType == SpecialType.System_String)
         {
-            var fallback = entry.FallbackValue ?? entry.TargetNullValue ?? string.Empty;
+            var fallback = entry.FallbackValue ?? string.Empty;
             sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)
                 .Append(" = ").Append(SymbolDisplay.FormatLiteral(fallback, true)).AppendLine(";");
         }
-        else if ((entry.FallbackValue ?? entry.TargetNullValue) is { } raw &&
+        else if (entry.FallbackValue is { } raw &&
             WpfNativeDirectBindingPlanner.TryFormatTypedLiteral(raw, entry.TargetPropertyType, out var literal))
         {
             sb.Append(indent).Append("__target.").Append(entry.TargetPropertyName)

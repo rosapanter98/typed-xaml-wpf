@@ -1,0 +1,9 @@
+<UserControl x:Class="EquipmentCheckout.Verification.SwapStressStock"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <StackPanel>
+        <TextBox x:Name="Search" Text="{Binding Draft.Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, Delay=100}" />
+        <TextBox x:Name="Note" Text="{Binding Draft.Note, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+        <TextBox x:Name="Equipment" Text="{Binding Draft.Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+    </StackPanel>
+</UserControl>

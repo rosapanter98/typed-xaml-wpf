@@ -78,6 +78,8 @@
   </PropertyGroup>
   <ItemGroup Condition="'$(CheckoutVerifyComponents)' != 'true'">
     <Page Remove="Verification\LoanFilterProbe.xaml" />
+    <Page Remove="Verification\*Stress*.xaml" />
+    <Compile Remove="Verification\*Stress*.cs" />
     <Compile Remove="Verification\LoanFilterProbe.xaml.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifySyntax210)' != 'true'">

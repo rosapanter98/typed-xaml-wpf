@@ -21,6 +21,28 @@ dotnet run -c Release -p:CheckoutIncludeVerification=true -p:CheckoutIncludeCont
 
 Use `-p:TypedXamlDirectBindings=false` and a second output folder to check the default path. Use `--verify` for the extended suite.
 
+### Stress the editor on a private desktop
+
+From this folder, use PowerShell 7 on Windows with the preview packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.
+
+```powershell
+dotnet build -c Release -p:CheckoutPackageVersion=3.0.0-preview.2 -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:TypedXamlImplicitProperties=true -p:TypedXamlImplicitExtensions=true -p:TypedXamlDirectBindings=true
+./eng/Test-CheckoutPopups.ps1 -AppDll ./bin/Release/net11.0-windows/EquipmentCheckout.dll -Probe Stress -OutputDirectory ./artifacts/stress
+```
+
+Each case runs in a separate process. Add `-StressCase grid,swap` to select individual cases.
+
+| Case | What it checks |
+| --- | --- |
+| `grid` | 50,000 rows, viewport recycling, commits, replacement and collection of retired rows |
+| `swap` | 2,048 model changes per path with delayed writes, background notifications and reattachment |
+| `memory` | Mounted and never-mounted editors, cancellation, validation, and weak references while the models remain alive |
+| `mixed` | Seeded edits, collection changes, tabs, drop-downs, resizing, split panes and transitions |
+
+To replay a mixed run, set `$env:CHECKOUT_STRESS_SEED` and `$env:CHECKOUT_STRESS_STEPS` to the logged values before launching the script. The seed reproduces actions. Dispatcher timing can vary. For a longer memory run set `$env:CHECKOUT_MEMORY_BATCHES = 50` and use `$env:CHECKOUT_MEMORY_VARIANT = 'stock'` or `'compiled'` in separate runs. Batch zero warms caches. Collection of retired objects is the pass criterion. Heap and private bytes are informational.
+
+### Other package versions
+
 The sample uses [TypedXaml.Wpf 1.8.0](https://www.nuget.org/packages/TypedXaml.Wpf/1.8.0)
 from NuGet by default with the [previous editor](Compatibility/CompiledEditor21.xaml).
 Versions before 0.10 use the [original view](Compatibility/CompiledEditor.xaml).

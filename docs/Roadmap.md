@@ -185,7 +185,20 @@ compatible changes. Keep breaking changes behind a separate decision.
 | Retain or retire shorthand, aliases and older targets | Inventory public XAML, C#, diagnostic IDs, MSBuild settings, SDK and IDE support. Require a concrete conflict or maintenance cost for each removal. |
 | Core versus controls | Keep controls and styling opt-in. Require a separate proposal for any new runtime dependency or change to unstyled apps. |
 
-#### Direct binding measurements in 3.0.0-preview.2
+#### Direct binding lifetime checks in 3.0.0-preview.2
+
+The [Checkout stress cases](../samples/EquipmentCheckout/README.md#stress-the-editor-on-a-private-desktop) exposed two lifetime problems. A view that never mounted could remain reachable through its model. A queued notification from an old subscription could also overwrite a new edit after switching away from and back to the same model. Direct bindings now listen weakly before load, use direct events while mounted and discard callbacks when their subscription ends.
+
+Eight alternating local Release rounds per compiler on .NET 10.0.16 with tiered compilation disabled gave these medians for 50,000 update cycles. Use `--mounted-updates` with `--direct-probe` to load each update card into a hidden WPF host. The creation loop still uses detached cards. These runs measure synchronous updates without rendering.
+
+| Card | Before lifetime fix | After lifetime fix | Stock WPF |
+| --- | ---: | ---: | ---: |
+| Mounted | 170.4 ms | 168.0 ms | 322.5 ms |
+| Never mounted | 115.5 ms | 156.3 ms | 263.2 ms |
+
+Mounted updates allocated 13.1 MB on the measuring thread in both direct runs. Before load, weak event delivery increased allocations from 7.1 to 40.7 MB. Creating and clearing 1,000 detached cards took 140.6 ms before and 147.4 ms after. The tradeoff protects discarded views when a model outlives them.
+
+#### Earlier 3.0.0-preview.2 baseline before the lifetime fix
 
 [The binding probe](../tests/WpfBindingBenchmark/DirectBindingProbe.cs) loads real stock and generated XAML cards. It checks the route and the resulting values for text, progress, visibility and button enablement. This replaces the hand-written prototype comparison.
 

@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Interop;
 using System.Windows.Threading;
 
 namespace WpfBindingBenchmark;
@@ -25,7 +26,7 @@ internal static class DirectBindingProbe
 
     // Build this same project with each package. Never substitute hand-written
     // property change handlers for the compiler output being measured.
-    internal static int Run(bool direct, bool typedFirst)
+    internal static int Run(bool direct, bool typedFirst, bool mountedUpdates)
     {
         var routes = new (string Name, Func<StackPanel> Create)[]
         {
@@ -37,11 +38,11 @@ internal static class DirectBindingProbe
         foreach (var route in routes)
         {
             VerifyRoute(route.Create(), route.Name);
-            Measure(route, 2_000, 50);
+            Measure(route, 2_000, 50, mountedUpdates);
         }
 
-        var results = routes.Select(route => Measure(route, UpdateTicks, RowInstantiations)).ToArray();
-        Console.WriteLine(JsonSerializer.Serialize(new { Runtime = Environment.Version.ToString(), UpdateTicks, RowInstantiations, Results = results }));
+        var results = routes.Select(route => Measure(route, UpdateTicks, RowInstantiations, mountedUpdates)).ToArray();
+        Console.WriteLine(JsonSerializer.Serialize(new { Runtime = Environment.Version.ToString(), UpdateTicks, RowInstantiations, MountedUpdates = mountedUpdates, Results = results }));
         return 0;
     }
 
@@ -73,12 +74,19 @@ internal static class DirectBindingProbe
             throw new InvalidOperationException($"{card.GetType().Name} failed to synchronize. Text={((TextBlock)card.Children[0]).Text}, progress={((ProgressBar)card.Children[1]).Value}, visibility={card.Children[2].Visibility}, enabled={card.Children[3].IsEnabled}.");
     }
 
-    private static object Measure((string Name, Func<StackPanel> Create) route, int ticks, int rows)
+    private static object Measure((string Name, Func<StackPanel> Create) route, int ticks, int rows, bool mountedUpdates)
     {
         var model = new TelemetryModel();
         var card = route.Create();
         card.DataContext = model;
-        card.Dispatcher.Invoke(static () => { }, DispatcherPriority.DataBind);
+        // Mount only the update workload. Constructing a card and showing it are distinct operations.
+        using var host = mountedUpdates ? new HwndSource(new HwndSourceParameters("Binding update probe")
+        {
+            Width = 420, Height = 180, WindowStyle = unchecked((int)0x80000000), ExtendedWindowStyle = 0x08000080
+        }) { RootVisual = card } : null;
+        card.Dispatcher.Invoke(static () => { }, DispatcherPriority.ContextIdle);
+        if (card.IsLoaded != mountedUpdates)
+            throw new InvalidOperationException("Unexpected binding probe attachment state.");
         Collect();
         long allocated = GC.GetAllocatedBytesForCurrentThread();
         long start = Stopwatch.GetTimestamp();
@@ -93,6 +101,8 @@ internal static class DirectBindingProbe
         var updateBytes = GC.GetAllocatedBytesForCurrentThread() - allocated;
         Check(card, model);
         card.DataContext = null;
+        if (host is not null) host.RootVisual = null;
+        card.Dispatcher.Invoke(static () => { }, DispatcherPriority.ContextIdle);
 
         Collect();
         allocated = GC.GetAllocatedBytesForCurrentThread();

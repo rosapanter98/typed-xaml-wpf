@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$AppDll,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateSet('Popups', 'KeyboardFocus', 'Composition', 'WindowLifetime', 'Controls', 'Workflow')][string]$Probe = 'Popups'
+    [ValidateSet('Popups', 'KeyboardFocus', 'Composition', 'WindowLifetime', 'Controls', 'Workflow', 'Stress')][string]$Probe = 'Popups',
+    [ValidateSet('grid', 'swap', 'memory', 'mixed')][string[]]$StressCase = @('grid', 'swap', 'memory', 'mixed')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,6 +62,7 @@ public static class CheckoutPopupDesktop
 
 $dll = (Resolve-Path -LiteralPath $AppDll).Path
 $dotnet = (Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source
+$timeoutMs = if ($Probe -eq 'Stress') { 300000 } else { 45000 }
 $directory = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 function Invoke-CheckoutDesktopProbe([string]$argument, [string]$logName) {
     $logPath = Join-Path $directory $logName
@@ -89,7 +91,7 @@ function Invoke-CheckoutDesktopProbe([string]$argument, [string]$logName) {
                 (Split-Path -Parent $dll), [ref]$startup, [ref]$process)) {
             throw [ComponentModel.Win32Exception]::new()
         }
-        if ([CheckoutPopupDesktop]::WaitForSingleObject($process.Process, 45000) -ne 0) {
+        if ([CheckoutPopupDesktop]::WaitForSingleObject($process.Process, $timeoutMs) -ne 0) {
             [CheckoutPopupDesktop]::TerminateProcess($process.Process, 1) | Out-Null
             throw "The private probe process did not finish. See $logPath"
         }
@@ -108,6 +110,11 @@ function Invoke-CheckoutDesktopProbe([string]$argument, [string]$logName) {
 }
 
 $cases = switch ($Probe) {
+    'Stress' {
+        foreach ($name in $StressCase) {
+            @{ Argument = "--verify-stress $name"; Log = "stress-$name.log" }
+        }
+    }
     'Workflow' { @{ Argument = '--verify-workflow "' + (Join-Path $directory 'workflow') + '"'; Log = 'workflow-verify.log' } }
     'Controls' { @{ Argument = '--verify-controls'; Log = 'controls-verify.log' } }
     'KeyboardFocus' { @{ Argument = '--verify-keyboard-focus'; Log = 'keyboard-focus-verify.log' } }

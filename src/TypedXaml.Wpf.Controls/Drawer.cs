@@ -20,12 +20,14 @@ public sealed partial class Drawer : HeaderedContentControl
 
     [DependencyProperty] public partial bool IsOpen { get; set; }
     [DependencyProperty(DrawerPlacement.Right)] public partial DrawerPlacement Placement { get; set; }
-    [DependencyProperty(320.0)] public partial double PaneWidth { get; set; }
+    [DependencyProperty(320.0, Validate = nameof(ValidWidth))] public partial double PaneWidth { get; set; }
     [DependencyProperty(true)] public partial bool CloseOnEscape { get; set; }
     [DependencyProperty(true)] public partial bool ShowCloseButton { get; set; }
 
+    private static bool ValidWidth(double width) => width >= 0 && double.IsFinite(width);
+
     [OnClick(nameof(CloseButton))]
-    private void OnCloseClick() => IsOpen = false;
+    private void OnCloseClick() => SetCurrentValue(IsOpenProperty, false);
 
     partial void OnIsOpenChanged(bool value)
     {
@@ -38,7 +40,7 @@ public sealed partial class Drawer : HeaderedContentControl
         base.OnKeyDown(e);
         if (!e.Handled && e.Key == Key.Escape && IsOpen && CloseOnEscape)
         {
-            IsOpen = false;
+            SetCurrentValue(IsOpenProperty, false);
             e.Handled = true;
         }
     }

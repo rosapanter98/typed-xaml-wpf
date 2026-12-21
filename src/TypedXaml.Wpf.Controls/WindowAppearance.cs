@@ -61,6 +61,7 @@ public static class WindowAppearance
         private readonly Window window;
         private Theme? trackedTheme;
         private bool appliedBackdropBackground;
+        private Color? originalCompositionBackground;
 
         internal WindowController(Window window)
         {
@@ -119,7 +120,10 @@ public static class WindowAppearance
                 if (DwmSetWindowAttribute(handle, DwmwaSystemBackdropType, ref dwmBackdrop, sizeof(int)) == 0)
                 {
                     if (HwndSource.FromHwnd(handle)?.CompositionTarget is { } target)
+                    {
+                        originalCompositionBackground ??= target.BackgroundColor;
                         target.BackgroundColor = Colors.Transparent;
+                    }
                     if (!appliedBackdropBackground)
                     {
                         window.SetCurrentValue(Control.BackgroundProperty, Brushes.Transparent);
@@ -136,6 +140,13 @@ public static class WindowAppearance
 
         private void RestoreBackground()
         {
+            if (originalCompositionBackground is { } savedColor)
+            {
+                originalCompositionBackground = null;
+                var handle = new WindowInteropHelper(window).Handle;
+                if (handle != IntPtr.Zero && HwndSource.FromHwnd(handle)?.CompositionTarget is { } target)
+                    target.BackgroundColor = savedColor;
+            }
             if (!appliedBackdropBackground) return;
             appliedBackdropBackground = false;
             window.InvalidateProperty(Control.BackgroundProperty);

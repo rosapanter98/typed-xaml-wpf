@@ -22,16 +22,29 @@ internal sealed class XamlRenameDialog : DialogWindow
         MinWidth = 440;
         MinHeight = 240;
         var lifetime = new CancellationTokenSource();
-        Closed += (_, _) => { lifetime.Cancel(); lifetime.Dispose(); };
+        var closed = false;
+        var activePreviews = 0;
+        Closed += (_, _) =>
+        {
+            closed = true;
+            lifetime.Cancel();
+            if (activePreviews == 0) lifetime.Dispose();
+        };
         Content = CreateContent(property, preview, lifetime.Token, plan =>
         {
             SelectedPlan = plan;
             DialogResult = true;
+        },
+        onPreviewStart: () => activePreviews++,
+        onPreviewEnd: () =>
+        {
+            activePreviews--;
+            if (closed && activePreviews == 0) lifetime.Dispose();
         });
     }
 
     internal static DockPanel CreateContent(string property, Func<string, CancellationToken, Task<XamlRenamePlan>> preview,
-        CancellationToken token, Action<XamlRenamePlan> accept)
+        CancellationToken token, Action<XamlRenamePlan> accept, Action? onPreviewStart = null, Action? onPreviewEnd = null)
     {
         var layout = new DockPanel { Margin = new Thickness(16) };
         var fields = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
@@ -66,6 +79,7 @@ internal sealed class XamlRenameDialog : DialogWindow
 
         async Task PreviewAsync()
         {
+            onPreviewStart?.Invoke();
             run.IsEnabled = name.IsEnabled = false;
             current = null;
             apply.IsEnabled = false;
@@ -87,6 +101,7 @@ internal sealed class XamlRenameDialog : DialogWindow
             finally
             {
                 if (!token.IsCancellationRequested) run.IsEnabled = name.IsEnabled = true;
+                onPreviewEnd?.Invoke();
             }
         }
 

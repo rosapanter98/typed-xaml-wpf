@@ -124,7 +124,7 @@ internal static class XamlExpressionColors
                     var trailingStart = -1;
                     if (name != "=" && code.Length > 0 && code[0] is '\'' or '"')
                     {
-                        var close = code.IndexOf(code[0], 1);
+                        var close = FindClosingQuote(code, 0, code.Length);
                         if (close < 0) continue;
                         trailingStart = start + close + 1;
                         code = code.Substring(1, close - 1);
@@ -132,7 +132,7 @@ internal static class XamlExpressionColors
                     }
                     if (name == "Format")
                     {
-                        code = "$\"" + code + "\"";
+                        code = "$\"" + MaskLiteralQuotesInFormat(code) + "\"";
                         start -= 2;
                     }
                     var depth = outerDepth + 1;
@@ -147,7 +147,7 @@ internal static class XamlExpressionColors
                             SyntaxKind.StringLiteralToken or SyntaxKind.CharacterLiteralToken => Colors.String,
                             SyntaxKind.NumericLiteralToken => Colors.Number,
                             SyntaxKind.OpenParenToken or SyntaxKind.OpenBraceToken or SyntaxKind.OpenBracketToken => Pair(depth++),
-                            SyntaxKind.CloseParenToken or SyntaxKind.CloseBraceToken or SyntaxKind.CloseBracketToken => Pair(--depth),
+                            SyntaxKind.CloseParenToken or SyntaxKind.CloseBraceToken or SyntaxKind.CloseBracketToken => Pair(depth = Math.Max(outerDepth + 1, depth - 1)),
                             _ when SyntaxFacts.IsKeywordKind(kind) => Colors.Keyword,
                             _ => null
                         };
@@ -190,9 +190,8 @@ internal static class XamlExpressionColors
             if (i >= end) break;
             if (value[i] is '\'' or '"')
             {
-                var quote = value[i];
                 var valStart = i;
-                var close = value.IndexOf(quote, i + 1);
+                var close = FindClosingQuote(value, i, end);
                 if (close < 0 || close >= end) break;
                 add(valStart, close + 1, Colors.String);
                 i = close + 1;
@@ -224,7 +223,61 @@ internal static class XamlExpressionColors
         }
     }
 
-    private static string Pair(int depth) => (depth % 3) switch
+    private static int FindClosingQuote(string text, int openIndex, int end)
+    {
+        var quote = text[openIndex];
+        for (var i = openIndex + 1; i < end; i++)
+        {
+            if (text[i] == '\\')
+            {
+                i++;
+                continue;
+            }
+            if (text[i] == quote) return i;
+        }
+        return -1;
+    }
+
+    private static string MaskLiteralQuotesInFormat(string pattern)
+    {
+        if (pattern.IndexOf('"') < 0) return pattern;
+        var chars = pattern.ToCharArray();
+        var braceDepth = 0;
+        for (var i = 0; i < chars.Length; i++)
+        {
+            var ch = chars[i];
+            if (braceDepth == 0)
+            {
+                if (ch == '{')
+                {
+                    if (i + 1 < chars.Length && chars[i + 1] == '{') { i++; continue; }
+                    braceDepth = 1;
+                }
+                else if (ch == '}' && i + 1 < chars.Length && chars[i + 1] == '}')
+                {
+                    i++;
+                }
+                else if (ch == '"')
+                {
+                    chars[i] = ' ';
+                }
+            }
+            else
+            {
+                if (ch is '\'' or '"')
+                {
+                    var close = FindClosingQuote(pattern, i, chars.Length);
+                    if (close < 0) break;
+                    i = close;
+                }
+                else if (ch == '{') braceDepth++;
+                else if (ch == '}') braceDepth--;
+            }
+        }
+        return new string(chars);
+    }
+
+    private static string Pair(int depth) => (((depth % 3) + 3) % 3) switch
     {
         1 => Colors.BracePairLevelTwo,
         2 => Colors.BracePairLevelThree,

@@ -38,7 +38,7 @@ public sealed partial class TagInput : Control
         if (list is null)
         {
             list = new ObservableCollection<string>();
-            Tags = list;
+            SetCurrentValue(TagsProperty, list);
         }
         if (MaxTags > 0 && list.Count >= MaxTags) return false;
         if (!AllowDuplicates)

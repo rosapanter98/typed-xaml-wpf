@@ -85,7 +85,11 @@ public static class DataGridBehaviors
         while (current is not null)
         {
             if (current is T match) return match;
-            current = VisualTreeHelper.GetParent(current);
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : current is ContentElement content
+                    ? ContentOperations.GetParent(content) ?? LogicalTreeHelper.GetParent(current)
+                    : LogicalTreeHelper.GetParent(current);
         }
         return null;
     }

@@ -51,7 +51,7 @@ public sealed partial class PropertyGrid : Control
         var overrides = new Dictionary<string, Editor>(StringComparer.Ordinal);
         foreach (var editor in Editors)
             if (!string.IsNullOrWhiteSpace(editor.For)) overrides[editor.For] = editor;
-        var properties = SelectedObject.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
+        var properties = EnumerateMostDerivedProperties(SelectedObject.GetType())
             .Where(property => property.GetMethod?.IsPublic == true && property.GetIndexParameters().Length == 0 &&
                 (Field.Supports(property) || overrides.GetValueOrDefault(property.Name)?.Template != null) &&
                 property.GetCustomAttribute<BrowsableAttribute>()?.Browsable != false)
@@ -106,6 +106,19 @@ public sealed partial class PropertyGrid : Control
                 bool show = Matches(field.Bind) || Matches(field.Caption) || Matches(category?.Text);
                 row.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
                 if (show && category != null) category.Visibility = Visibility.Visible;
+            }
+        }
+    }
+
+    private static IEnumerable<PropertyInfo> EnumerateMostDerivedProperties(Type type)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var current = type; current != null; current = current.BaseType)
+        {
+            foreach (var property in current.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+            {
+                if (seen.Add(property.Name))
+                    yield return property;
             }
         }
     }

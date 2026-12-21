@@ -18,9 +18,11 @@ public sealed partial class CopyButton : Button
 
     public event EventHandler<string>? Copied;
 
+    static partial void OnStyleInitialized() =>
+        ContentProperty.OverrideMetadata(typeof(CopyButton), new FrameworkPropertyMetadata("Copy"));
+
     public CopyButton()
     {
-        Content = "Copy";
         resetTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
         resetTimer.Tick += (_, _) => ResetState();
         Unloaded += (_, _) => ResetState();
@@ -40,8 +42,8 @@ public sealed partial class CopyButton : Button
         if (!TryCopyToClipboard(Value)) return;
 
         if (!IsCopied) originalContent = Content;
-        IsCopied = true;
-        Content = CopiedText;
+        SetCurrentValue(IsCopiedProperty, true);
+        SetCurrentValue(ContentProperty, CopiedText);
         Copied?.Invoke(this, Value);
 
         resetTimer.Stop();
@@ -56,11 +58,20 @@ public sealed partial class CopyButton : Button
     {
         resetTimer.Stop();
         if (!IsCopied) return;
-        IsCopied = false;
-        if (originalContent is not null)
+        SetCurrentValue(IsCopiedProperty, false);
+        if (GetBindingExpression(ContentProperty) is { } binding)
         {
-            Content = originalContent;
             originalContent = null;
+            binding.UpdateTarget();
+        }
+        else if (originalContent is not null)
+        {
+            SetCurrentValue(ContentProperty, originalContent);
+            originalContent = null;
+        }
+        else
+        {
+            InvalidateProperty(ContentProperty);
         }
     }
 

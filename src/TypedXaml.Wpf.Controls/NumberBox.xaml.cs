@@ -7,7 +7,7 @@ using System.Windows.Input;
 namespace TypedXaml.Wpf.Controls;
 
 [TemplatedControl]
-public sealed partial class NumberBox : Control
+public sealed partial class NumberBox : Control, IPendingInputEditor
 {
     [DependencyProperty(TwoWay = true, Changed = nameof(Refresh), Coerce = nameof(CoerceNumber))]
     public partial decimal? Value { get; set; }
@@ -56,6 +56,10 @@ public sealed partial class NumberBox : Control
     internal bool InvalidInput { get; private set; }
     internal void CommitInput() { if (pending != null) Commit(); }
     internal void DiscardInput() => ShowValue();
+    bool IPendingInputEditor.HasPendingInput => HasPendingInput;
+    event EventHandler? IPendingInputEditor.PendingChanged { add => PendingChanged += value; remove => PendingChanged -= value; }
+    void IPendingInputEditor.CommitInput() => CommitInput();
+    void IPendingInputEditor.DiscardInput() => DiscardInput();
     private bool updating, constraining;
 
     partial void OnPartsApplied()

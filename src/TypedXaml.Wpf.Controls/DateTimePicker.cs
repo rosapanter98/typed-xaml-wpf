@@ -7,7 +7,7 @@ namespace TypedXaml.Wpf.Controls;
 
 /// <summary>A calendar and 24-hour wall-clock editor. No time zone conversion is performed.</summary>
 [TemplatedControl]
-public sealed partial class DateTimePicker : Control
+public sealed partial class DateTimePicker : Control, IPendingInputEditor
 {
     [DependencyProperty(TwoWay = true)]
     public partial DateTime? Value { get; set; }
@@ -16,17 +16,38 @@ public sealed partial class DateTimePicker : Control
     private partial DatePicker? Date { get; }
 
     [Part]
+    [PartEvent(nameof(TextBox.TextChanged), nameof(TimeTextChanged))]
     [PartEvent(nameof(TextBox.PreviewKeyDown), nameof(TimeKey))]
     [PartEvent(nameof(TextBox.LostKeyboardFocus), nameof(TimeBlur))]
     private partial TextBox? Time { get; }
 
     private bool synchronizing;
+    private bool pending;
+
+    public bool HasPendingInput => pending;
+    public event EventHandler? PendingChanged;
+
+    public void CommitInput() => Commit();
+    public void DiscardInput() => Refresh();
 
     static partial void OnStyleInitialized() =>
         FocusableProperty.OverrideMetadata(typeof(DateTimePicker), new FrameworkPropertyMetadata(false));
 
     partial void OnValueChanged(DateTime? value) => Refresh();
     partial void OnPartsApplied() => Refresh();
+
+    private void SetPending(bool value)
+    {
+        if (pending == value) return;
+        pending = value;
+        PendingChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void TimeTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (synchronizing || Time == null) return;
+        SetPending(!string.Equals(Time.Text, Value?.ToString("HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture) ?? "", StringComparison.Ordinal));
+    }
 
     private void Refresh()
     {
@@ -42,6 +63,7 @@ public sealed partial class DateTimePicker : Control
             }
         }
         finally { synchronizing = false; }
+        SetPending(false);
     }
 
     private void DateChanged(object? sender, SelectionChangedEventArgs args)

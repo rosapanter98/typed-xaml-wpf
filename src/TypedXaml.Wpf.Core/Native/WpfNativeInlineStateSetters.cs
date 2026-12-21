@@ -47,7 +47,7 @@ internal sealed class WpfNativeInlineStateSetters
                     CollectStateProperties(element, attribute.Name.Namespace, stateName, context, query, members);
                     continue;
                 }
-                if (IsTypedMarkupValue(attribute.Value))
+                if (IsTypedMarkupValue(element, attribute.Value))
                 {
                     Report(attribute, "Inline state setter values must be literals or WPF resource references; use <tx:When> for bound state triggers.");
                     continue;
@@ -57,6 +57,14 @@ internal sealed class WpfNativeInlineStateSetters
             }
             if (entries is null) continue;
 
+            if (WpfXmlNamespaces.IsTypedXaml(element.Name.NamespaceName) &&
+                (element.Name.LocalName is "If" or "Switch" or "Await" ||
+                 (element.Name.LocalName == "For" && element.Elements().Any(c => WpfXmlNamespaces.IsTypedXaml(c.Name.NamespaceName) && c.Name.LocalName == "Empty"))))
+            {
+                Report(entries[0].Attribute, "Inline state setters cannot be placed directly on control-flow elements that synthesize a host Style.");
+                continue;
+            }
+
             var styleElementName = element.Name.LocalName + ".Style";
             if (element.Elements().Any(child => child.Name.LocalName == styleElementName && child.Name.Namespace == element.Name.Namespace))
             {
@@ -64,12 +72,13 @@ internal sealed class WpfNativeInlineStateSetters
                 continue;
             }
 
-            var prefix = element.Name.Namespace == Presentation
-                ? null
-                : element.GetPrefixOfNamespace(element.Name.Namespace);
+            var prefix = element.GetPrefixOfNamespace(element.Name.Namespace);
+            var xamlPrefix = element.GetPrefixOfNamespace(WpfXmlNamespaces.Xaml);
             var targetTypeMarkup = string.IsNullOrEmpty(prefix)
                 ? element.Name.LocalName
-                : "{x:Type " + prefix + ":" + element.Name.LocalName + "}";
+                : string.IsNullOrEmpty(xamlPrefix)
+                    ? prefix + ":" + element.Name.LocalName
+                    : "{" + xamlPrefix + ":Type " + prefix + ":" + element.Name.LocalName + "}";
 
             var existingStyle = element.Attributes()
                 .FirstOrDefault(a => a.Name.Namespace == XNamespace.None && a.Name.LocalName == "Style");
@@ -105,7 +114,7 @@ internal sealed class WpfNativeInlineStateSetters
     internal static bool IsStatePrefix(string stateName) =>
         stateName is "Hover" or "Focus" or "Pressed" or "Disabled" or "Checked" or "Selected";
 
-    private static bool IsTypedMarkupValue(string raw)
+    private static bool IsTypedMarkupValue(XElement element, string raw)
     {
         var trimmed = raw.TrimStart();
         if (trimmed.Length < 3 || trimmed[0] != '{' || trimmed[1] == '}') return false;
@@ -115,9 +124,18 @@ internal sealed class WpfNativeInlineStateSetters
         while (i < trimmed.Length && !char.IsWhiteSpace(trimmed[i]) && trimmed[i] != '}') i++;
         if (i <= start) return false;
         var head = trimmed.Substring(start, i - start);
-        if (head.StartsWith("tx:", StringComparison.Ordinal) || head.StartsWith("wx:", StringComparison.Ordinal))
+        if (head.StartsWith("=", StringComparison.Ordinal))
             return true;
-        return head is "=" or "Bind" or "Expression" or "Visible" or "Not" or "Call" or "Format" or "Async" or "Resource" or "TemplateBind" or "Control" or "Error";
+        var colon = head.IndexOf(':');
+        if (colon > 0)
+        {
+            var nsPrefix = head.Substring(0, colon);
+            if (nsPrefix is "tx" or "wx") return true;
+            if (element.GetNamespaceOfPrefix(nsPrefix) is { } ns && WpfXmlNamespaces.IsTypedXaml(ns.NamespaceName))
+                return true;
+            return false;
+        }
+        return head is "Bind" or "Expression" or "Visible" or "Not" or "Call" or "Format" or "Async" or "Resource" or "TemplateBind" or "Control" or "Error";
     }
 
     internal static bool TryParseStateAttribute(string xmlNamespace, string localName, bool implicitProperties,
@@ -280,7 +298,8 @@ internal sealed class WpfNativeInlineStateSetters
                 {
                     if (duration is not null && IsDoubleProperty(entry.TargetProperty) &&
                         double.TryParse(entry.Attribute.Value.Trim(), System.Globalization.NumberStyles.Float,
-                            System.Globalization.CultureInfo.InvariantCulture, out _))
+                            System.Globalization.CultureInfo.InvariantCulture, out var parsedDouble) &&
+                        !double.IsInfinity(parsedDouble) && !double.IsNaN(parsedDouble))
                     {
                         enterAnims ??= new List<XElement>();
                         exitAnims ??= new List<XElement>();
@@ -319,7 +338,11 @@ internal sealed class WpfNativeInlineStateSetters
             style.Add(triggersElement);
 
             var stylePropElement = new XElement(element.Name.Namespace + (element.Name.LocalName + ".Style"), style);
-            element.AddFirst(stylePropElement);
+            // Owner resources must precede references from BasedOn or inline setters.
+            if (element.Elements().FirstOrDefault(e => e.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal)) is { } resources)
+                resources.AddAfterSelf(stylePropElement);
+            else
+                element.AddFirst(stylePropElement);
         }
     }
 

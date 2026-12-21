@@ -1266,8 +1266,10 @@ three-state checkbox. Supported numbers include integer types from 8 to 64
 bits, `float`, `double`, `decimal` and their nullable forms.
 
 Bind a direct row property with a public getter and a public, non-init setter.
-The compiler checks the property and emits a native WPF two-way binding.
-Text edits use WPF's normal commit behavior. Conversion failures and setter
+The compiler checks the property and lets WPF choose the binding direction
+for text cells. The display reads the value and the editor can write it back.
+Single-line editors keep the native `TextBox` and its scrolling support but
+skip building hidden scrollbars. Text edits use WPF's normal commit behavior. Conversion failures and setter
 exceptions surface as validation errors. Use a custom editing template for
 per-keystroke updates. The grid's own `IsReadOnly="True"` still prevents editing.
 

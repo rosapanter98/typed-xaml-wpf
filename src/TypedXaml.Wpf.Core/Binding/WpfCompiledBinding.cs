@@ -209,6 +209,10 @@ internal static class WpfCompiledBinding
             accessors[i] = EmitObservedProperty((INamedTypeSymbol)step.Receiver, property, editable, location, context);
         }
         type = steps[steps.Count - 1].Property!.Type;
+        // Validate and generate the setter above. Let WPF choose OneWay for TextBlock.Text
+        // and TwoWay for TextBox.Text instead of installing a writer on every display cell.
+        if (edit == ColumnEdit.Standard && WpfExpressionPaths.UnwrapNullable(type).SpecialType != SpecialType.System_Boolean)
+            mode = "Default";
         var format = string.Join(".", Enumerable.Range(0, steps.Count).Select(i => "(" + i.ToString(CultureInfo.InvariantCulture) + ")"));
         expression = "new global::System.Windows.Data.Binding { Mode = global::System.Windows.Data.BindingMode." + mode +
             (edit == ColumnEdit.Standard ? ", ValidatesOnExceptions = true" : "") +

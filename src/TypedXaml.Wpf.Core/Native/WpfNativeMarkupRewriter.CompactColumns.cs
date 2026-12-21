@@ -235,6 +235,40 @@ internal sealed partial class WpfNativeMarkupRewriter
         return text.ToString();
     }
 
+    // A single-line text editor needs horizontal scrolling, but neither scrollbar.
+    // Keep WPF's TextBox, theme, focus and validation. Only simplify its scrolling host.
+    private static class TextEditor
+    {
+        internal static readonly XElement Style = XElement.Parse("""
+            <Style TargetType="TextBox" BasedOn="{x:Static DataGridTextColumn.DefaultEditingElementStyle}"
+                xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <Style.Resources>
+                    <Style TargetType="ScrollViewer" BasedOn="{StaticResource {x:Type ScrollViewer}}">
+                        <Style.Triggers>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="Name" Value="PART_ContentHost" />
+                                    <Condition Property="HorizontalScrollBarVisibility" Value="Hidden" />
+                                    <Condition Property="VerticalScrollBarVisibility" Value="Hidden" />
+                                </MultiTrigger.Conditions>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ScrollViewer">
+                                            <ScrollContentPresenter x:Name="PART_ScrollContentPresenter"
+                                                CanContentScroll="{TemplateBinding CanContentScroll}"
+                                                Margin="{TemplateBinding Padding}" />
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </MultiTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Style.Resources>
+            </Style>
+            """);
+    }
+
     private void ApplyCompactColumns()
     {
         if (compactColumns is null) return;
@@ -285,6 +319,8 @@ internal sealed partial class WpfNativeMarkupRewriter
                         new XAttribute("StringFormat", "{}{0:" + format.Value + "}"))));
             }
             else column.Add(target);
+            if (!isReadOnly && !check && lookup is null && editor is null && !IsDesignerPreview)
+                column.Add(new XElement(wpf + "DataGridTextColumn.EditingElementStyle", new XElement(TextEditor.Style)));
             if (nullable) column.SetAttributeValue("IsThreeState", "True");
             if (!direct) continue;
             if (!groups.TryGetValue(grid, out var group))

@@ -155,6 +155,9 @@ internal static partial class GridStress
         var update = new Samples();
         var setters = new Samples();
         var edit = new Samples();
+        var begin = new Samples();
+        var input = new Samples();
+        var commit = new Samples();
         var random = new Random(seed);
         var seen = new System.Runtime.CompilerServices.ConditionalWeakTable<DataGridRow, CheckoutDraft>();
         int peak = 0, reused = 0, offset = 0;
@@ -216,11 +219,20 @@ internal static partial class GridStress
             start = Sample.Start();
             Require(grid.BeginEdit(), "Cannot edit during replay.");
             HeadlessWindow.Pump();
+            var ready = Sample.Start();
             var editor = BorrowerEditor(column, first);
             AppSmoke.SetText(editor, value);
+            var changed = Sample.Start();
             bool committed = grid.CommitEdit(DataGridEditingUnit.Row, true);
             HeadlessWindow.Pump();
-            if (i >= 0) edit.Add(start);
+            if (i >= 0)
+            {
+                var done = Sample.Start();
+                edit.Add(start, done);
+                begin.Add(start, ready);
+                input.Add(ready, changed);
+                commit.Add(changed, done);
+            }
             Require(committed && current.Borrower == value, $"Lost edit at {offset}.");
             CheckLiveRow(grid, first, current);
         }
@@ -229,7 +241,8 @@ internal static partial class GridStress
         {
             Grid = GridName(grid), Rows = rows.Count, Steps = steps, Seed = seed, PeakRealized = peak,
             Reused = reused, Nearby = nearby.Summary(), Jump = jump.Summary(),
-            Setters = setters.Summary(), Updates = update.Summary(), Edits = edit.Summary()
+            Setters = setters.Summary(), Updates = update.Summary(), Edits = edit.Summary(),
+            BeginEdit = begin.Summary(), Input = input.Summary(), Commit = commit.Summary()
         };
     }
 

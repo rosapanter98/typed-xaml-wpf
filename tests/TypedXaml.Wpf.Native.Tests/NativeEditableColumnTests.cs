@@ -8,6 +8,27 @@ namespace TypedXaml.Wpf.Native.Tests;
 
 public sealed class NativeEditableColumnTests
 {
+    [Theory]
+    [InlineData("Editable='True'")]
+    [InlineData("IsReadOnly='False'")]
+    public void Only_native_editable_text_columns_get_the_single_line_editor(string flag)
+    {
+        var fixture = Prepare($$"""
+            <Column Bind="Name" {{flag}}/>
+            <Column Bind="Name"/>
+            <Column Bind="Active" {{flag}}/>
+            <Column Bind="Name" Editor="{StaticResource CustomEditor}"/>
+            """);
+        fixture.AssertSuccess(4);
+        var columns = Columns(fixture);
+        XNamespace wpf = NativeTestSchema.Presentation;
+        var style = Assert.Single(columns.SelectMany(column => column.Elements(wpf + "DataGridTextColumn.EditingElementStyle")));
+        Assert.Same(columns[0], style.Parent);
+        Assert.Equal("{StaticResource CustomEditor}", (string?)columns[3].Attribute("CellEditingTemplate"));
+        Assert.Contains("BindingMode.Default", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+        Assert.Contains("__source.@Name = __value", fixture.Result.GeneratedSource, StringComparison.Ordinal);
+    }
+
     private const string Row = """
         namespace NativePrepareFixture;
         public sealed class Row

@@ -23,6 +23,21 @@ internal static partial class GridStress
         var original = first.Borrower;
         var borrower = (TextBox)Begin(0, 1);
         Require(borrower.Text == original, "The borrower editor must start with the displayed value.");
+        // Exercise the actual editing surface without sending input or touching the OS clipboard.
+        var longName = new string('W', 160);
+        AppSmoke.SetText(borrower, longName);
+        borrower.CaretIndex = longName.Length;
+        borrower.ScrollToHorizontalOffset(borrower.ExtentWidth);
+        HeadlessWindow.Pump();
+        Require(borrower.HorizontalOffset > 0 && borrower.CaretIndex == longName.Length,
+            "The editor must scroll to the end of a long value.");
+        borrower.ScrollToHorizontalOffset(0);
+        HeadlessWindow.Pump();
+        Require(borrower.HorizontalOffset == 0, "The editor must scroll back to the beginning.");
+        borrower.SelectAll();
+        borrower.SelectedText = "Replacement";
+        Require(borrower.Undo() && borrower.Text == longName && borrower.Redo() && borrower.Text == "Replacement",
+            "Single-line edits must preserve native selection, undo and redo.");
         AppSmoke.SetText(borrower, "Pending borrower");
         first.Equipment = "Live tool";
         HeadlessWindow.Pump();
@@ -37,6 +52,15 @@ internal static partial class GridStress
         AppSmoke.SetText((TextBox)Begin(0, 1), "Saved borrower");
         Commit();
         Require(first.Borrower == "Saved borrower", "The borrower edit did not reach its row.");
+
+        var textColumn = grid.Columns[1];
+        Require((string?)textColumn.OnCopyingCellClipboardContent(first) == first.Borrower, "Copy returned the wrong borrower.");
+        textColumn.OnPastingCellClipboardContent(first, "Pasted borrower");
+        HeadlessWindow.Pump();
+        Require(grid.CommitEdit(DataGridEditingUnit.Row, true) && first.Borrower == "Pasted borrower",
+            "A clipboard paste must update the intended borrower.");
+        HeadlessWindow.Pump();
+        CheckDisplay(0);
 
         var quantity = (TextBox)Begin(0, 3);
         int before = first.Quantity;

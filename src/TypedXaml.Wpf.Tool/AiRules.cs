@@ -35,7 +35,7 @@ internal static class AiRules
         - `[Observable]` (or `[State]`) on private fields generates notifying properties and **auto-tracks** get-only computed properties (`public string Summary => $"{Count}";`) without `[NotifyPropertyChangedFor]`.
         - `[Prop]` on `partial` properties generates WPF `DependencyProperty` + computed-property notifications.
         - Collection-aware: `[Observable]`/`[Prop]` collections implementing `INotifyCollectionChanged` automatically notify dependent computed properties & command `CanExecute` when items are added/removed.
-        - `[Command(CanExecute = nameof(CanSave))]` on `void` or `async Task` methods generates a zero-dependency `ICommand` (`SaveCommand`) with automatic `CanExecuteChanged` and async re-entrancy protection.
+        - `[Command(CanExecute = nameof(CanSave))]` on `Save` or `SaveAsync` generates `SaveCommand` with automatic `CanExecuteChanged`. Use `void` for synchronous work and `Task` for asynchronous work. Only a returned task lets the command block repeat execution while pending. An `async void` command can run twice.
         - `[TemplatedControl]`, `[DependencyProperty]`, `[Part]`, `[OnClick(nameof(Part))]` for custom templated controls.
 
         ## Optional Controls (`TypedXaml.Wpf.Controls`, `xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls"`)

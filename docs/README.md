@@ -2,6 +2,8 @@
 
 Find examples by task below. For release history, see the [changelog](../CHANGELOG.md).
 
+Trying 3.0? The [preview upgrade guide](Upgrade3.md) covers direct bindings, a working filter component and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
+
 ## Compact syntax in 2.x
 
 Compact syntax is enabled by default starting with 2.0. The explicit

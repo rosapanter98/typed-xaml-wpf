@@ -9,6 +9,7 @@
 - Direct two-way `SelectedIndex` follows moved rows and handles collection and model replacement. Paths with notify-data validation use WPF unless explicitly disabled. Editors accept corrections after common setter exceptions.
 - Reactive components detach replaced collections, share notifications across inheritance, preserve nullable types, and validate property defaults and command signatures.
 - Fixed input, drag and drop, clipping, splitter and transition handling in the optional controls. The AI rules tool now refuses to overwrite an existing file.
+- Editable DataGrid columns such as `<Column Bind="Borrower" Editable="True" />` create a native text editor only during editing. Single-line editors skip hidden scrollbars and their drag binding. Boolean columns use a checkbox.
 - Equipment Checkout exercises a reactive loan filter and both binding modes. The binding benchmark now runs generated XAML against stock WPF.
 
 ## [3.0.0-preview.1]

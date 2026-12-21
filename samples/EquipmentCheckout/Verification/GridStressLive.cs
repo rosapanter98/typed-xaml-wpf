@@ -156,6 +156,8 @@ internal static partial class GridStress
         var setters = new Samples();
         var edit = new Samples();
         var begin = new Samples();
+        var open = new Samples();
+        var beginPump = new Samples();
         var input = new Samples();
         var commit = new Samples();
         var rowCommit = new Samples();
@@ -223,6 +225,7 @@ internal static partial class GridStress
             HeadlessWindow.Pump();
             start = Sample.Start();
             Require(grid.BeginEdit(), "Cannot edit during replay.");
+            var opened = Sample.Start();
             HeadlessWindow.Pump();
             var ready = Sample.Start();
             var editor = BorrowerEditor(column, first);
@@ -236,6 +239,8 @@ internal static partial class GridStress
                 var done = Sample.Start();
                 edit.Add(start, done);
                 begin.Add(start, ready);
+                open.Add(start, opened);
+                beginPump.Add(opened, ready);
                 input.Add(ready, changed);
                 commit.Add(changed, done);
                 rowCommit.Add(changed, returned);
@@ -254,7 +259,8 @@ internal static partial class GridStress
             CleanupScheduling = AppContext.TryGetSwitch("Switch.MS.Internal.EnableCleanupSchedulingImprovements", out var scheduling) && scheduling,
             Reused = reused, Nearby = nearby.Summary(), Jump = jump.Summary(),
             Setters = setters.Summary(), Updates = update.Summary(), Edits = edit.Summary(),
-            BeginEdit = begin.Summary(), Input = input.Summary(), Commit = commit.Summary(),
+            BeginEdit = begin.Summary(), BeginCall = open.Summary(), BeginPump = beginPump.Summary(),
+            Input = input.Summary(), Commit = commit.Summary(),
             CommitCall = rowCommit.Summary(), CommitPump = settle.Summary()
         };
     }

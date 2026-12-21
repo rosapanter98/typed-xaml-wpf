@@ -61,13 +61,13 @@ Bindings using `ValidationRules`, `ValidatesOnDataErrors`, `ValidatesOnNotifyDat
 
 ## 2. Reactive `[Component]` Authoring
 
-Pair `.xaml` + `.xaml.cs` with zero ViewModel boilerplate and zero external MVVM dependencies:
+Add these two files to a .NET 10 WPF project with the preview package. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
 
 **`QuickFilterBar.xaml`**
 ```xml
 <UserControl x:Class="MyApp.QuickFilterBar">
   <Grid Columns="*,Auto,Auto" Spacing="8">
-    <TextBox Text="{Bind Query, Debounce=200}" Placeholder="Filter..." />
+    <TextBox Text="{Bind Query, Mode=TwoWay, Debounce=200}" Placeholder="Filter..." />
     <TextBlock Column="1" Text="{Bind Summary}" VerticalAlignment="Center" />
     <Button Column="2" Content="Reset" Command="{Bind ResetCommand}" />
   </Grid>
@@ -76,7 +76,7 @@ Pair `.xaml` + `.xaml.cs` with zero ViewModel boilerplate and zero external MVVM
 
 **`QuickFilterBar.xaml.cs`**
 ```csharp
-using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using System.Windows.Controls;
 using TypedXaml.Wpf;
@@ -86,15 +86,16 @@ namespace MyApp;
 [Component]
 public partial class QuickFilterBar : UserControl
 {
-    [Prop] public partial IReadOnlyList<Order>? Source { get; set; }
+    public QuickFilterBar() => InitializeComponent();
+
+    [Prop] public partial ObservableCollection<string>? Source { get; set; }
     [Observable] private string query = ""; // [State] is also supported as an alias
 
-    // Auto-tracked at compile time (including ObservableCollection.CollectionChanged!)
-    public bool HasFilter => query.Length > 0;
-    public int MatchCount => Source?.Count(o => o.Matches(query)) ?? 0;
-    public string Summary => HasFilter ? $"{MatchCount} matches" : $"{Source?.Count ?? 0} total";
+    public bool HasFilter => Query.Length > 0;
+    public int MatchCount => Source?.Count(name => name.Contains(Query, System.StringComparison.OrdinalIgnoreCase)) ?? 0;
+    public string Summary => HasFilter ? $"{MatchCount} of {Source?.Count ?? 0}" : $"{Source?.Count ?? 0} total";
 
-    // Zero-dependency ICommand with automatic CanExecuteChanged + async re-entrancy guard
+    // ResetCommand follows HasFilter as the query changes.
     [Command(CanExecute = nameof(HasFilter))]
     public void Reset() => Query = "";
 }
@@ -102,7 +103,18 @@ public partial class QuickFilterBar : UserControl
 
 - **No `DataType="..."` required:** `[Component]` automatically infers the root XAML `DataType` for the compiler, Direct Bindings, and Visual Studio IntelliSense.
 - **`[Observable]` and `[State]`** are interchangeable aliases on private fields.
-- **`[Command]`** supports `void` and `async Task` (0 or 1 parameter), automatically wires `CanExecuteChanged` through the static dependency graph, and prevents concurrent re-entrancy on async commands unless `AllowConcurrentExecutions = true`.
+- **`[Command]`** generates an `ICommand` for a method with zero or one parameter. Changes to tracked dependencies raise `CanExecuteChanged`.
+
+### Prevent double submissions
+
+Return `Task` from asynchronous commands. The generated command disables itself while the task is pending, unless you set `AllowConcurrentExecutions = true`.
+
+```csharp
+[Command]
+private async Task SaveAsync() => await repository.SaveAsync();
+```
+
+This generates `SaveCommand`. The compiler still accepts `async void` for compatibility. With that signature the command cannot observe completion, so a second click can start another save while the first is pending. Change the return type to `Task` to enable the guard.
 
 ---
 

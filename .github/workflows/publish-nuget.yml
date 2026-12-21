@@ -1039,11 +1039,14 @@ jobs:
           $galleryTokenResponse = Invoke-RestMethod `
               -Uri 'https://marketplace.visualstudio.com/_apis/gallery/token?api-version=7.2-preview.1' `
               -Method Post `
-              -Headers @{ Authorization = "FederatedToken $($oidcResponse.value)" } `
+              -Headers @{ Authorization = "FederatedToken $($oidcResponse.value)"; Accept = 'application/json' } `
               -ContentType 'application/json' `
               -Body (@{ publisherName = $manifest.publisher } | ConvertTo-Json -Compress)
-          $marketplaceToken = $galleryTokenResponse.token
-          if (!$marketplaceToken) { throw 'Marketplace OIDC token exchange did not return a token.' }
+          # The gallery returns credential, unlike GitHub's OIDC response (value).
+          $marketplaceToken = $galleryTokenResponse.credential
+          if ($marketplaceToken -isnot [string] -or [string]::IsNullOrWhiteSpace($marketplaceToken) -or $marketplaceToken -match '[\r\n]') {
+              throw 'Marketplace OIDC exchange returned an invalid credential.'
+          }
           Write-Host "::add-mask::$marketplaceToken"
           & $publisher publish -payload $vsix -publishManifest src/TypedXaml.Wpf.VisualStudio/publishManifest.json -personalAccessToken $marketplaceToken
           exit $LASTEXITCODE

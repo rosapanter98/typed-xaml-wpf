@@ -23,6 +23,16 @@ internal static partial class GridStress
         var original = first.Borrower;
         var borrower = (TextBox)Begin(0, 1);
         Require(borrower.Text == original, "The borrower editor must start with the displayed value.");
+        // The hidden-scrollbar template must still follow touch settings on the editor.
+        if (borrower.Template.FindName("PART_ContentHost", borrower) is ScrollViewer host)
+        {
+            var panning = ScrollViewer.GetPanningMode(borrower);
+            var changed = panning == PanningMode.HorizontalOnly ? PanningMode.Both : PanningMode.HorizontalOnly;
+            ScrollViewer.SetPanningMode(borrower, changed);
+            HeadlessWindow.Pump();
+            Require(host.PanningMode == changed, "The text editor lost its touch scrolling behavior.");
+            borrower.ClearValue(ScrollViewer.PanningModeProperty);
+        }
         // Exercise the actual editing surface without sending input or touching the OS clipboard.
         var longName = new string('W', 160);
         AppSmoke.SetText(borrower, longName);

@@ -236,6 +236,7 @@ internal sealed partial class WpfNativeMarkupRewriter
     }
 
     // A single-line text editor needs horizontal scrolling, but neither scrollbar.
+    // Set deferred scrolling explicitly so WPF skips binding a thumb-drag option with no thumb.
     // Keep WPF's TextBox, theme, focus and validation. Only simplify its scrolling host.
     private static class TextEditor
     {
@@ -252,6 +253,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                                     <Condition Property="HorizontalScrollBarVisibility" Value="Hidden" />
                                     <Condition Property="VerticalScrollBarVisibility" Value="Hidden" />
                                 </MultiTrigger.Conditions>
+                                <Setter Property="IsDeferredScrollingEnabled" Value="False" />
                                 <Setter Property="Template">
                                     <Setter.Value>
                                         <ControlTemplate TargetType="ScrollViewer">

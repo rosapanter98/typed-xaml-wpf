@@ -4,6 +4,7 @@
     <Style TargetType="{x:Type local:SplitButton}">
         <Setter Property="IsTabStop" Value="False"/>
         <Setter Property="Focusable" Value="False"/>
+        <Setter Property="KeyboardNavigation.TabNavigation" Value="Local"/>
         <Setter Property="SnapsToDevicePixels" Value="True"/>
         <Setter Property="FontFamily" Value="{DynamicResource {local:ThemeKey Font}}"/>
         <Setter Property="Foreground" Value="{DynamicResource {local:ThemeKey Text}}"/>

@@ -852,7 +852,9 @@ internal static class WpfNativeDirectBindingEmitter
             var expr = "(" + entry.ExpressionCode + ")";
             var exprTargetType = entry.TargetPropertyType.SpecialType == SpecialType.System_String
                 ? "string"
-                : entry.TargetPropertyType.ToDisplayString(NullableType);
+                : !entry.TargetPropertyType.IsValueType && entry.TargetPropertyType.NullableAnnotation == NullableAnnotation.None
+                    ? entry.TargetPropertyType.ToDisplayString(NullableType) + "?"
+                    : entry.TargetPropertyType.ToDisplayString(NullableType);
             sb.Append(indent).Append(exprTargetType).AppendLine(" __exprValue;");
             sb.Append(indent).AppendLine("try");
             sb.Append(indent).AppendLine("{");

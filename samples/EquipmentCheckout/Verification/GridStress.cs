@@ -18,7 +18,7 @@ public partial class GridStressStock : DataGrid
     public GridStressStock() => InitializeComponent();
 }
 
-internal static class GridStress
+internal static partial class GridStress
 {
     private const int Count = 50_000;
     private const int Jumps = 128;

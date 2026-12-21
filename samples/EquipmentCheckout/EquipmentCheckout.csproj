@@ -78,11 +78,13 @@
   </PropertyGroup>
   <ItemGroup Condition="'$(CheckoutVerifyComponents)' != 'true'">
     <Page Remove="Verification\LoanFilterProbe.xaml" />
-    <Page Remove="Verification\*Stress*.xaml" />
-    <Compile Remove="Verification\*Stress*.cs" />
+    <Page Remove="Verification\SwapStress*.xaml;Verification\MixedStress*.xaml" />
+    <Compile Remove="Verification\SwapStress*.cs;Verification\MixedStress*.cs;Verification\MemoryStress.cs" />
     <Compile Remove="Verification\LoanFilterProbe.xaml.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifySyntax210)' != 'true'">
+    <Page Remove="Verification\GridStress*.xaml" />
+    <Compile Remove="Verification\GridStress*.cs" />
     <Page Remove="Verification\Syntax210Probe.xaml" />
     <Compile Remove="Verification\Syntax210Probe.xaml.cs" />
   </ItemGroup>

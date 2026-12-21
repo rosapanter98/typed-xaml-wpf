@@ -34,8 +34,8 @@ public partial class InfoBar : Control
 
     public override void EndInit()
     {
-        base.EndInit();
-        initializing = false;
+        try { base.EndInit(); }
+        finally { initializing = false; }
     }
 
     public void Dismiss() => SetCurrentValue(IsOpenProperty, false);

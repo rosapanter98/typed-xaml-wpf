@@ -167,13 +167,12 @@ public sealed partial class WpfComponentGenerator
                 : method.Name;
             var cmdPropName = baseName + "Command";
             if (cmdPropName == owner.Name || !owner.GetMembers(cmdPropName).IsEmpty ||
-                ownerGenerated.Contains(cmdPropName) || !seenCommandProps.Add(cmdPropName))
+                ownerGenerated.Contains(cmdPropName) || seenCommandProps.Contains(cmdPropName))
             {
                 output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, method.Locations.FirstOrDefault() ?? Location.None,
                     $"Generated command property '{cmdPropName}' from method '{method.Name}' collides with an existing member or type name."));
                 continue;
             }
-            ownerGenerated.Add(cmdPropName);
             string? canExecuteName = attr.NamedArguments.FirstOrDefault(kv => kv.Key == "CanExecute").Value.Value as string;
             var allowConcurrent = attr.NamedArguments.Any(kv => kv.Key == "AllowConcurrentExecutions" && kv.Value.Value is true);
             IMethodSymbol? guard = null;
@@ -203,6 +202,8 @@ public sealed partial class WpfComponentGenerator
                     }
                 }
             }
+            seenCommandProps.Add(cmdPropName);
+            ownerGenerated.Add(cmdPropName);
             commands.Add(new CommandInfo(method, cmdPropName, isAsync, canExecuteName, guard, allowConcurrent));
         }
 
@@ -351,7 +352,8 @@ public sealed partial class WpfComponentGenerator
         if (isComponent && isFrameworkElement &&
             !owner.GetMembers("OnInitialized").OfType<IMethodSymbol>().Any(m =>
                 !m.IsStatic && m.MethodKind == MethodKind.Ordinary && !m.IsGenericMethod &&
-                m.Parameters.Length == 1 && SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, eventArgsSymbol)))
+                m.Parameters.Length == 1 && m.Parameters[0].RefKind == RefKind.None &&
+                SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, eventArgsSymbol)))
         {
             sb.AppendLine("    protected override void OnInitialized(global::System.EventArgs e)");
             sb.AppendLine("    {");

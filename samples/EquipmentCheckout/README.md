@@ -41,6 +41,22 @@ Each case runs in a separate process. Add `-StressCase grid,swap` to select indi
 
 To replay a mixed run, set `$env:CHECKOUT_STRESS_SEED` and `$env:CHECKOUT_STRESS_STEPS` to the logged values before launching the script. The seed reproduces actions. Dispatcher timing can vary. For a longer memory run set `$env:CHECKOUT_MEMORY_BATCHES = 50` and use `$env:CHECKOUT_MEMORY_VARIANT = 'stock'` or `'compiled'` in separate runs. Batch zero warms caches. Collection of retired objects is the pass criterion. Heap and private bytes are informational.
 
+### Replay a live virtualized DataGrid
+
+Use `-StressCase grid-live` with the verification build above. This extra case runs on 2.10 and later and stays out of the default stress suite. It uses in-memory checkout drafts and a private desktop.
+
+```powershell
+$env:CHECKOUT_GRID_ROWS = '1000000'
+$env:CHECKOUT_GRID_STEPS = '256'
+$env:CHECKOUT_STRESS_SEED = '72931'
+$env:CHECKOUT_GRID_VARIANT = 'both'
+./eng/Test-CheckoutPopups.ps1 -AppDll ./bin/Release/net11.0-windows/EquipmentCheckout.dll -Probe Stress -StressCase grid-live -OutputDirectory ./artifacts/grid-live
+```
+
+The defaults are 250,000 rows, 256 steps and both grids. For timing comparisons run `stock` and `compiled` in separate processes with matching seeds, alternate order and use fresh log folders. For 2.10 set `CheckoutPackageVersion=2.10.1` and disable direct bindings. For 3.0 compare both values of `TypedXamlDirectBindings`. The probe checks the actual cell binding paths. The text column still uses WPF even in direct mode.
+
+Each step scrolls and changes two properties on 16 visible and 16 offscreen rows. Every fourth step commits an edit. After 16 warmup steps the `GRID` line reports median and p95 milliseconds and mean UI-thread bytes per batch. `Setters` measures the writes alone. `Updates` includes those writes and dispatcher work through idle. These timings exclude GPU presentation. Separate checks cover worker notifications during recycling, live editing, validation recovery, cancel, filtering, sorting and collection of replaced models.
+
 ### Other package versions
 
 The sample uses [TypedXaml.Wpf 1.8.0](https://www.nuget.org/packages/TypedXaml.Wpf/1.8.0)

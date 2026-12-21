@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$AppDll,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateSet('Popups', 'KeyboardFocus', 'Composition', 'WindowLifetime', 'Controls', 'Workflow', 'Stress')][string]$Probe = 'Popups',
-    [ValidateSet('grid', 'swap', 'memory', 'mixed')][string[]]$StressCase = @('grid', 'swap', 'memory', 'mixed')
+    [ValidateSet('grid', 'grid-live', 'swap', 'memory', 'mixed')][string[]]$StressCase = @('grid', 'swap', 'memory', 'mixed')
 )
 
 $ErrorActionPreference = 'Stop'

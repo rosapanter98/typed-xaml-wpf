@@ -423,11 +423,26 @@ internal static class WpfExpressionBinding
             if (commandParent is not null || rewriter.Elements.Count > 0 ||
                 observedPaths.Count == 0)
                 return false;
+            var inpcSymbol = context.Compilation.GetTypeByMetadataName("System.ComponentModel.INotifyPropertyChanged");
+            var notifies = inpcSymbol is not null && (
+                SymbolEqualityComparer.Default.Equals(context.DataType, inpcSymbol) ||
+                context.DataType.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, inpcSymbol)));
+            foreach (var node in resultSyntax.DescendantNodesAndSelf())
+            {
+                if (node is MemberAccessExpressionSyntax ma &&
+                    semanticModel.GetSymbolInfo(ma).Symbol is IPropertySymbol { Name: "Value", ContainingType.OriginalDefinition.SpecialType: SpecialType.System_Nullable_T })
+                    return false;
+                if (node is InvocationExpressionSyntax inv &&
+                    semanticModel.GetSymbolInfo(inv).Symbol is IMethodSymbol { Name: "Format", ContainingType.SpecialType: SpecialType.System_String })
+                    return false;
+            }
             var rootProps = ImmutableArray.CreateBuilder<string>(observedPaths.Count);
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var path in observedPaths)
             {
                 if (path.Root != "__context" || path.Properties.Count != 1)
+                    return false;
+                if (!notifies && WpfCompiledBinding.HasNativeSignal(context.DataType, path.Properties[0], context.Compilation))
                     return false;
                 if (WpfExpressionPaths.EmitCollectionCountBinding(path, context.DataType, null,
                         new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column),

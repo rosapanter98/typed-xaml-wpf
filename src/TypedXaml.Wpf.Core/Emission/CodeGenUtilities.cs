@@ -710,7 +710,7 @@ internal static class CodeGenUtilities
             // Existing behavior: if the literal already contains an Assembly;component
             // token, convert to an absolute pack URI directly.
             var uriCandidate = literalValue.TrimStart('/');
-            if (uriCandidate.IndexOf(";component/", StringComparison.OrdinalIgnoreCase) >= 0)
+            if (literalValue.IndexOf(':') < 0 && uriCandidate.IndexOf(";component/", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 var absUri = "pack://application:,,," + (literalValue.StartsWith("/", StringComparison.Ordinal) ? literalValue : "/" + literalValue);
                 return "new global::System.Windows.Media.Imaging.BitmapImage(new global::System.Uri(" + EscapeStringLiteral(absUri) + ", global::System.UriKind.Absolute))";

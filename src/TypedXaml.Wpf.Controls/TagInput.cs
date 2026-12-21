@@ -40,6 +40,7 @@ public sealed partial class TagInput : Control
             list = new ObservableCollection<string>();
             SetCurrentValue(TagsProperty, list);
         }
+        if (list.IsReadOnly || list.IsFixedSize) return false;
         if (MaxTags > 0 && list.Count >= MaxTags) return false;
         if (!AllowDuplicates)
         {
@@ -57,7 +58,7 @@ public sealed partial class TagInput : Control
 
     public bool RemoveTag(object? item)
     {
-        if (item is null || Tags is not { } list || !list.Contains(item)) return false;
+        if (item is null || Tags is not { } list || list.IsReadOnly || list.IsFixedSize || !list.Contains(item)) return false;
         list.Remove(item);
         TagRemoved?.Invoke(this, item.ToString() ?? string.Empty);
         return true;

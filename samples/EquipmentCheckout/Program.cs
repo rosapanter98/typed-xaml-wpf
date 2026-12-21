@@ -55,8 +55,8 @@ internal static class Program
             };
         }
 
-#if CHECKOUT_VERIFY_COMPONENTS
-        if (args is ["--verify-stress", "grid" or "swap" or "memory" or "mixed"])
+#if CHECKOUT_VERIFY_SYNTAX_210
+        if (args is ["--verify-stress", var stressCase])
         {
             if (!CheckoutProbeDesktop.IsPrivate())
             {
@@ -69,12 +69,16 @@ internal static class Program
             {
                 try
                 {
-                    await (args[1] switch
+                    await (stressCase switch
                     {
                         "grid" => GridStress.RunAsync(),
+                        "grid-live" => GridStress.RunLiveAsync(),
+#if CHECKOUT_VERIFY_COMPONENTS
                         "swap" => SwapStress.RunAsync(),
                         "memory" => MemoryStress.RunAsync(),
-                        _ => MixedStress.RunAsync()
+                        "mixed" => MixedStress.RunAsync(),
+#endif
+                        _ => throw new ArgumentException($"Unsupported stress case for this build: {stressCase}")
                     });
                     stressApp.Shutdown(0);
                 }

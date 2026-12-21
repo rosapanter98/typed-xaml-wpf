@@ -474,7 +474,7 @@ internal sealed class XamlBindingMemberCompletionProvider : IVsTextViewCreationL
                         XamlProjectOwnership.FindOwners(vs, path) is not { } current ||
                         !new HashSet<string>(owners, StringComparer.OrdinalIgnoreCase).SetEquals(current) ||
                         result.WithImport(member) is not { } fix) return;
-                    var history = provider.UndoManagers.GetTextBufferUndoManager(buffer).TextBufferUndoHistory;
+                    if (provider.UndoManagers.GetTextBufferUndoManager(buffer)?.TextBufferUndoHistory is not { } history) return;
                     XamlBindingQuickFixProvider.ApplyEdits(buffer, snapshot, history, fix, CancellationToken.None);
                 }
 

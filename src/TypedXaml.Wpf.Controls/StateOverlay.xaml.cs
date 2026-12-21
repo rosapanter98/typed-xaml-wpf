@@ -12,6 +12,7 @@ internal partial class StateOverlay : UserControl
 {
     private readonly Dictionary<UIElement, AnimationClock> blocked = new();
     private WeakReference<UIElement>? previous;
+    private bool active;
 
     public StateOverlay()
     {
@@ -23,6 +24,11 @@ internal partial class StateOverlay : UserControl
     {
         if (e.NewSource is null)
             LayoutUpdated -= OnLayoutUpdated;
+        else if (active)
+        {
+            LayoutUpdated -= OnLayoutUpdated;
+            LayoutUpdated += OnLayoutUpdated;
+        }
     }
 
     internal void ShowState(Grid host, bool busy, string? text, ICommand? command)
@@ -42,6 +48,7 @@ internal partial class StateOverlay : UserControl
             if (command is null || !Retry.IsEnabled || !Retry.Focus()) Focus();
         }
 
+        active = true;
         UpdateChildren(host);
         LayoutUpdated -= OnLayoutUpdated;
         LayoutUpdated += OnLayoutUpdated;
@@ -66,7 +73,7 @@ internal partial class StateOverlay : UserControl
             // change underneath it while loading. Never overwrite the source.
             foreach (UIElement child in host.Children)
             {
-                if (child == this || blocked.ContainsKey(child)) continue;
+                if (child == this || child is StateOverlay || blocked.ContainsKey(child)) continue;
                 var animation = new BooleanAnimationUsingKeyFrames
                 {
                     KeyFrames = { new DiscreteBooleanKeyFrame(false, KeyTime.FromTimeSpan(TimeSpan.Zero)) }
@@ -81,6 +88,7 @@ internal partial class StateOverlay : UserControl
 
     internal void Dismiss(Grid host, bool restoreFocus)
     {
+        active = false;
         LayoutUpdated -= OnLayoutUpdated;
         // Removing an animation is asynchronous. Posting input work before
         // the timing pass can leave the editor disabled when Focus runs.

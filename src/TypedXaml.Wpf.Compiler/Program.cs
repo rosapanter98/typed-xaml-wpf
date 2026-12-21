@@ -294,6 +294,16 @@ internal static class Program
         Append(implicitProjectNamespaces ? "1" : "0");
         Append(settings.AllowImplicitDefaultXmlns ? "1" : "0");
         Append(settings.ImplicitDefaultXmlns);
+        Append(manifest.Arguments.ParseOptions.LanguageVersion.ToString());
+        Append(manifest.Arguments.CompilationOptions.NullableContextOptions.ToString());
+        Append(manifest.Arguments.Encoding?.CodePage.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        foreach (var symbol in manifest.Arguments.ParseOptions.PreprocessorSymbolNames.OrderBy(s => s, StringComparer.Ordinal))
+            Append(symbol);
+        foreach (var feature in manifest.Arguments.ParseOptions.Features.OrderBy(f => f.Key, StringComparer.Ordinal))
+        {
+            Append(feature.Key);
+            Append(feature.Value);
+        }
         foreach (var pair in settings.GlobalXmlnsPrefixes.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
             Append(pair.Key);
@@ -308,6 +318,8 @@ internal static class Program
         {
             Append(reference.Path);
             Append(reference.SnapshotHash);
+            Append(reference.Get("Aliases"));
+            Append(reference.Get("EmbedInteropTypes"));
         }
         return Convert.ToHexString(hash.GetHashAndReset());
     }

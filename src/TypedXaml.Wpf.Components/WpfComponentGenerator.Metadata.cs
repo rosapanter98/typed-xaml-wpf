@@ -7,7 +7,7 @@ namespace TypedXaml.Wpf.Components;
 public sealed partial class WpfComponentGenerator
 {
     private static string? MetadataError(Compilation compilation, IPropertySymbol property, bool readOnly,
-        out string metadata, out string hook)
+        bool hasAcceptedState, out string metadata, out string hook)
     {
         metadata = hook = "";
         var owner = property.ContainingType;
@@ -56,7 +56,7 @@ public sealed partial class WpfComponentGenerator
         }
 
         var sender = $"(({TypeName(owner)})target)";
-        if (ChangeError(compilation, property, options, sender, out var changed, out hook) is { } changeError)
+        if (ChangeError(compilation, property, options, sender, hasAcceptedState, out var changed, out hook) is { } changeError)
             return changeError;
         if (!readOnly && options.Count == 0 && changed == "null") return null;
 
@@ -92,7 +92,7 @@ public sealed partial class WpfComponentGenerator
     }
 
     private static string? ChangeError(Compilation compilation, IPropertySymbol property,
-        Dictionary<string, TypedConstant> options, string sender, out string changed, out string hook)
+        Dictionary<string, TypedConstant> options, string sender, bool hasState, out string changed, out string hook)
     {
         var owner = property.ContainingType;
         var type = property.Type;
@@ -101,7 +101,6 @@ public sealed partial class WpfComponentGenerator
         var partials = owner.GetMembers(convention).OfType<IMethodSymbol>().Where(IsPartialImplementation).ToArray();
         hook = "";
         changed = "null";
-        var hasState = StateAttribute(property) is not null;
         string? callback = null;
         var newValue = $"({signature})args.NewValue";
         if (partials.Length != 0)

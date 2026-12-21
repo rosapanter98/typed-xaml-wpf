@@ -7,7 +7,8 @@ namespace TypedXaml.Wpf.Components;
 
 public sealed partial class WpfComponentGenerator
 {
-    private static void AddTemplate(SourceProductionContext output, Compilation compilation, INamedTypeSymbol owner, Location location)
+    private static void AddTemplate(SourceProductionContext output, Compilation compilation, INamedTypeSymbol owner, Location location,
+        Dictionary<INamedTypeSymbol, HashSet<string>> acceptedStates)
     {
         var token = output.CancellationToken;
         if (owner.ContainingType != null || owner.IsGenericType || owner.IsFileLocal ||
@@ -92,6 +93,13 @@ public sealed partial class WpfComponentGenerator
             output.ReportDiagnostic(Diagnostic.Create(Template, location,
                 "The generator owns OnApplyTemplate, OnTemplateChanged, __DetachParts and __partsApplied. Use partial void OnPartsDetaching() and OnPartsApplied() for custom behavior."));
             return;
+        }
+        if (states.Count != 0)
+        {
+            if (!acceptedStates.TryGetValue(owner, out var ownerStates))
+                acceptedStates.Add(owner, ownerStates = new HashSet<string>(StringComparer.Ordinal));
+            foreach (var state in states)
+                ownerStates.Add(state.Property);
         }
 
         var members = new StringBuilder().AppendLine($$"""

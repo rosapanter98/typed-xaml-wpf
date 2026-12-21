@@ -181,7 +181,8 @@ internal static partial class Program
                     using var result = JsonDocument.Parse(output);
                     var properties = result.RootElement.GetProperty("Properties");
                     CheckHook(properties, evaluation);
-                    if (ReadProperty(properties, "IsCrossTargetingBuild").Equals("true", StringComparison.OrdinalIgnoreCase))
+                    var isCrossTargeting = ReadProperty(properties, "IsCrossTargetingBuild").Equals("true", StringComparison.OrdinalIgnoreCase);
+                    if (isCrossTargeting)
                         crossTargetingProjects.Add(evaluation.Project);
                     var framework = ReadProperty(properties, "TargetFramework");
                     if (evaluation.Framework.Length == 0 && framework.Length != 0)
@@ -190,7 +191,7 @@ internal static partial class Program
                         pending.Enqueue(new Evaluation(evaluation.Project, target));
 
                     var items = result.RootElement.GetProperty("Items");
-                    if (ReadProperty(properties, "UseWPF").Equals("true", StringComparison.OrdinalIgnoreCase))
+                    if (!isCrossTargeting && ReadProperty(properties, "UseWPF").Equals("true", StringComparison.OrdinalIgnoreCase))
                     {
                         foreach (var file in ReadPagePaths(items))
                             knownSources.Add(new ProjectFile(evaluation.Project, framework, file));

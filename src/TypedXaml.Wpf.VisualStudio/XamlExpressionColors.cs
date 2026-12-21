@@ -114,21 +114,34 @@ internal static class XamlExpressionColors
                     var code = value.Substring(end, last - end).TrimStart();
                     var option = name switch { "Format" => "Pattern", "Bind" => "Path",
                         "TemplateBind" when code.StartsWith("Path", StringComparison.Ordinal) => "Path", _ => "Code" };
+                    var strippedOption = false;
                     if (name != "=" && code.StartsWith(option, StringComparison.Ordinal))
                     {
                         var tail = code.Substring(option.Length).TrimStart();
-                        if (tail.StartsWith("=", StringComparison.Ordinal) && !tail.StartsWith("==", StringComparison.Ordinal))
+                        if (tail.StartsWith("=", StringComparison.Ordinal) &&
+                            !tail.StartsWith("==", StringComparison.Ordinal) &&
+                            !tail.StartsWith("=>", StringComparison.Ordinal))
+                        {
                             code = tail.Substring(1).TrimStart();
+                            strippedOption = true;
+                        }
                     }
                     var start = last - code.Length;
                     var trailingStart = -1;
                     if (name != "=" && code.Length > 0 && code[0] is '\'' or '"')
                     {
                         var close = FindClosingQuote(code, 0, code.Length);
-                        if (close < 0) continue;
-                        trailingStart = start + close + 1;
-                        code = code.Substring(1, close - 1);
-                        start++;
+                        if (close >= 0)
+                        {
+                            var afterClose = close + 1;
+                            while (afterClose < code.Length && char.IsWhiteSpace(code[afterClose])) afterClose++;
+                            if (strippedOption || afterClose >= code.Length || code[afterClose] == ',')
+                            {
+                                trailingStart = start + close + 1;
+                                code = code.Substring(1, close - 1);
+                                start++;
+                            }
+                        }
                     }
                     if (name == "Format")
                     {
@@ -264,7 +277,20 @@ internal static class XamlExpressionColors
             }
             else
             {
-                if (ch is '\'' or '"')
+                if (ch == '@' && i + 1 < chars.Length && chars[i + 1] == '"')
+                {
+                    i += 2;
+                    while (i < chars.Length)
+                    {
+                        if (chars[i] == '"')
+                        {
+                            if (i + 1 < chars.Length && chars[i + 1] == '"') { i += 2; continue; }
+                            break;
+                        }
+                        i++;
+                    }
+                }
+                else if (ch is '\'' or '"')
                 {
                     var close = FindClosingQuote(pattern, i, chars.Length);
                     if (close < 0) break;

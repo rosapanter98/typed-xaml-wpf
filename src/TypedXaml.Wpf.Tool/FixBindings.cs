@@ -101,20 +101,37 @@ internal static partial class Program
             {
                 var pages = CoveringPages(after, project, change.File);
                 var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(DecodeSourceDocument(change.File, change.Updated).Text)));
-                var fileEdits = edits.Where(edit => edit.File == change.File).ToArray();
+                var fileEdits = edits.Where(edit => string.Equals(edit.File, change.File, StringComparison.OrdinalIgnoreCase)).ToArray();
                 if (!pages.Select(item => item.Framework).SequenceEqual(fileEdits[0].Frameworks) ||
                     pages.Any(item => item.Page.SourceHash != hash))
                     throw new InvalidDataException($"The rebuild did not verify {change.File} in every original target. Reverting the repairs.");
 
                 var line = 0;
+                var lineDelta = 0;
                 var delta = 0;
                 foreach (var edit in fileEdits)
                 {
                     if (line != edit.Line) delta = 0;
                     line = edit.Line;
-                    if (verification.Diagnostics.Any(d => SameLocation(d, edit.File, edit.DiagnosticId, line, edit.Column + delta)))
-                        throw new InvalidDataException($"The diagnostic remains at {edit.File}({line},{edit.Column + delta}). Reverting the repairs.");
-                    delta += edit.NewText.Length - edit.OldText.Length;
+                    var mappedLine = line + lineDelta;
+                    var mappedCol = edit.Column + delta;
+                    if (verification.Diagnostics.Any(d => SameLocation(d, edit.File, edit.DiagnosticId, mappedLine, mappedCol)))
+                        throw new InvalidDataException($"The diagnostic remains at {edit.File}({mappedLine},{mappedCol}). Reverting the repairs.");
+                    var oldLines = edit.OldText.Count(c => c == '\n');
+                    var newLines = edit.NewText.Count(c => c == '\n');
+                    lineDelta += newLines - oldLines;
+                    if (oldLines != 0 || newLines != 0)
+                    {
+                        var lastNewLine = edit.NewText.LastIndexOf('\n');
+                        var tailLen = lastNewLine >= 0 ? edit.NewText.Length - lastNewLine - 1 : edit.NewText.Length;
+                        var lastOldLine = edit.OldText.LastIndexOf('\n');
+                        var oldTailLen = lastOldLine >= 0 ? edit.OldText.Length - lastOldLine - 1 : edit.OldText.Length;
+                        delta = newLines > 0 ? tailLen - (edit.Column + oldTailLen - 1) : delta + tailLen - oldTailLen;
+                    }
+                    else
+                    {
+                        delta += edit.NewText.Length - edit.OldText.Length;
+                    }
                 }
             }
         }

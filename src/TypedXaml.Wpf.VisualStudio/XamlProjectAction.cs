@@ -49,7 +49,7 @@ internal sealed class XamlProjectAction : ISuggestedAction
             if (buffer.EditInProgress || !buffer.CheckEditAccess()) return;
             var snapshot = buffer.CurrentSnapshot;
             if (snapshot.GetText() != change.Before || buffer.IsReadOnly(change.Span)) return;
-            var history = undoManagers.GetTextBufferUndoManager(buffer).TextBufferUndoHistory;
+            if (undoManagers.GetTextBufferUndoManager(buffer)?.TextBufferUndoHistory is not { } history) return;
             using var transaction = history.CreateTransaction(change.Label);
             using var edit = buffer.CreateEdit();
             if (edit.Snapshot != snapshot || !edit.Replace(change.Span, change.Replacement)) return;

@@ -65,8 +65,7 @@ internal sealed class WpfNativeInlineStateSetters
                 continue;
             }
 
-            var styleElementName = element.Name.LocalName + ".Style";
-            if (element.Elements().Any(child => child.Name.LocalName == styleElementName && child.Name.Namespace == element.Name.Namespace))
+            if (element.Elements().Any(child => child.Name.LocalName.EndsWith(".Style", StringComparison.Ordinal)))
             {
                 Report(entries[0].Attribute, "Inline state setters cannot be combined with an explicit Style property element.");
                 continue;
@@ -130,10 +129,9 @@ internal sealed class WpfNativeInlineStateSetters
         if (colon > 0)
         {
             var nsPrefix = head.Substring(0, colon);
-            if (nsPrefix is "tx" or "wx") return true;
-            if (element.GetNamespaceOfPrefix(nsPrefix) is { } ns && WpfXmlNamespaces.IsTypedXaml(ns.NamespaceName))
-                return true;
-            return false;
+            return element.GetNamespaceOfPrefix(nsPrefix) is { } ns
+                ? WpfXmlNamespaces.IsTypedXaml(ns.NamespaceName)
+                : nsPrefix is "tx" or "wx";
         }
         return head is "Bind" or "Expression" or "Visible" or "Not" or "Call" or "Format" or "Async" or "Resource" or "TemplateBind" or "Control" or "Error";
     }
@@ -284,6 +282,7 @@ internal sealed class WpfNativeInlineStateSetters
                 }
             }
 
+            var attachedNs = element.GetDefaultNamespace() == Presentation ? XNamespace.None : Presentation;
             var triggersElement = new XElement(Presentation + "Style.Triggers");
             foreach (var group in plan.Entries.GroupBy(e => (e.TriggerProperty, e.TriggerValue)))
             {
@@ -303,8 +302,8 @@ internal sealed class WpfNativeInlineStateSetters
                     {
                         enterAnims ??= new List<XElement>();
                         exitAnims ??= new List<XElement>();
-                        enterAnims.Add(CreateDoubleAnimation(entry.TargetProperty, entry.Attribute.Value.Trim(), duration));
-                        exitAnims.Add(CreateDoubleAnimation(entry.TargetProperty, null, duration));
+                        enterAnims.Add(CreateDoubleAnimation(attachedNs, entry.TargetProperty, entry.Attribute.Value.Trim(), duration));
+                        exitAnims.Add(CreateDoubleAnimation(attachedNs, entry.TargetProperty, null, duration));
                     }
                     else if (duration is not null && mutableBrushProps.Contains(entry.TargetProperty) &&
                         IsLiteralColor(entry.Attribute.Value))
@@ -312,8 +311,8 @@ internal sealed class WpfNativeInlineStateSetters
                         enterAnims ??= new List<XElement>();
                         exitAnims ??= new List<XElement>();
                         var propPath = entry.TargetProperty + ".Color";
-                        enterAnims.Add(CreateColorAnimation(propPath, entry.Attribute.Value.Trim(), duration));
-                        exitAnims.Add(CreateColorAnimation(propPath, baseLiteralValues[entry.TargetProperty], duration));
+                        enterAnims.Add(CreateColorAnimation(attachedNs, propPath, entry.Attribute.Value.Trim(), duration));
+                        exitAnims.Add(CreateColorAnimation(attachedNs, propPath, baseLiteralValues[entry.TargetProperty], duration));
                     }
                     else
                     {
@@ -346,10 +345,10 @@ internal sealed class WpfNativeInlineStateSetters
         }
     }
 
-    private static XElement CreateDoubleAnimation(string propertyPath, string? toValue, string duration)
+    private static XElement CreateDoubleAnimation(XNamespace attachedNs, string propertyPath, string? toValue, string duration)
     {
         var anim = new XElement(Presentation + "DoubleAnimation",
-            new XAttribute("Storyboard.TargetProperty", propertyPath),
+            new XAttribute(attachedNs + "Storyboard.TargetProperty", propertyPath),
             new XAttribute("Duration", duration));
         if (toValue is not null)
             anim.Add(new XAttribute("To", toValue));
@@ -358,10 +357,10 @@ internal sealed class WpfNativeInlineStateSetters
         return anim;
     }
 
-    private static XElement CreateColorAnimation(string propertyPath, string toColor, string duration)
+    private static XElement CreateColorAnimation(XNamespace attachedNs, string propertyPath, string toColor, string duration)
     {
         var anim = new XElement(Presentation + "ColorAnimation",
-            new XAttribute("Storyboard.TargetProperty", propertyPath),
+            new XAttribute(attachedNs + "Storyboard.TargetProperty", propertyPath),
             new XAttribute("To", toColor),
             new XAttribute("Duration", duration));
         anim.Add(new XElement(Presentation + "ColorAnimation.EasingFunction",

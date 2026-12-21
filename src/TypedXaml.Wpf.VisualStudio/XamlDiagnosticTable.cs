@@ -90,8 +90,11 @@ internal sealed class XamlDiagnosticTable : ITableDataSource, IDisposable
         }
         foreach (var subscription in targets)
         {
-            if (prior is null) subscription.Sink.AddSnapshot(snapshot, false);
-            else subscription.Sink.ReplaceSnapshot(prior, snapshot);
+            lock (subscription.DeliveryGate)
+            {
+                if (prior is null) subscription.Sink.AddSnapshot(snapshot, false);
+                else subscription.Sink.ReplaceSnapshot(prior, snapshot);
+            }
         }
     }
 
@@ -107,22 +110,28 @@ internal sealed class XamlDiagnosticTable : ITableDataSource, IDisposable
             targets = subscriptions.ToArray();
         }
         foreach (var subscription in targets)
-            subscription.Sink.RemoveSnapshot(snapshot);
+        {
+            lock (subscription.DeliveryGate)
+                subscription.Sink.RemoveSnapshot(snapshot);
+        }
     }
 
     public IDisposable Subscribe(ITableDataSink sink)
     {
         var subscription = new Subscription(this, sink);
-        Snapshot[] initial;
-        lock (gate)
+        lock (subscription.DeliveryGate)
         {
-            if (disposed) return subscription;
-            subscriptions.Add(subscription);
-            initial = snapshots.Values.ToArray();
+            Snapshot[] initial;
+            lock (gate)
+            {
+                if (disposed) return subscription;
+                subscriptions.Add(subscription);
+                initial = snapshots.Values.ToArray();
+            }
+            foreach (var snapshot in initial)
+                sink.AddSnapshot(snapshot, false);
+            sink.IsStable = true;
         }
-        foreach (var snapshot in initial)
-            sink.AddSnapshot(snapshot, false);
-        sink.IsStable = true;
         return subscription;
     }
 
@@ -141,6 +150,7 @@ internal sealed class XamlDiagnosticTable : ITableDataSource, IDisposable
 
     private sealed class Subscription(XamlDiagnosticTable owner, ITableDataSink sink) : IDisposable
     {
+        internal object DeliveryGate { get; } = new();
         internal ITableDataSink Sink { get; } = sink;
 
         public void Dispose()

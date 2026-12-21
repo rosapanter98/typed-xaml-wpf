@@ -41,7 +41,6 @@ public static class Layout
     {
         private readonly FrameworkElement child;
         private Panel? parent;
-        private EventHandler? layoutHandler;
         private bool hidden;
 
         internal WidthRule(FrameworkElement child)
@@ -49,31 +48,22 @@ public static class Layout
             this.child = child;
             child.Loaded += Loaded;
             child.Unloaded += Unloaded;
-            if (child.IsLoaded) TrackParent();
-            else WatchLayout();
+            child.SizeChanged += ChildSizeChanged;
+            TrackParent();
         }
 
         internal void Detach()
         {
             child.Loaded -= Loaded;
             child.Unloaded -= Unloaded;
+            child.SizeChanged -= ChildSizeChanged;
             StopTracking();
         }
 
-        private void WatchLayout()
+        private void ChildSizeChanged(object sender, SizeChangedEventArgs args)
         {
-            if (layoutHandler != null) return;
-            // UIElement.LayoutUpdated registers on ContextLayoutManager; avoid rooting an unloaded element.
-            var weak = new WeakReference<WidthRule>(this);
-            layoutHandler = (_, _) => { if (weak.TryGetTarget(out var rule)) rule.Update(); };
-            child.LayoutUpdated += layoutHandler;
-        }
-
-        private void UnwatchLayout()
-        {
-            if (layoutHandler == null) return;
-            child.LayoutUpdated -= layoutHandler;
-            layoutHandler = null;
+            if (parent is null) TrackParent();
+            Update();
         }
 
         private void Loaded(object sender, RoutedEventArgs args)
@@ -86,7 +76,6 @@ public static class Layout
 
         private void TrackParent()
         {
-            UnwatchLayout();
             if (parent is not null) parent.SizeChanged -= ParentSizeChanged;
             parent = VisualTreeHelper.GetParent(child) as Panel;
             if (parent is not null) parent.SizeChanged += ParentSizeChanged;
@@ -94,7 +83,6 @@ public static class Layout
 
         private void StopTracking()
         {
-            UnwatchLayout();
             if (parent is not null) parent.SizeChanged -= ParentSizeChanged;
             parent = null;
             Hide(false);

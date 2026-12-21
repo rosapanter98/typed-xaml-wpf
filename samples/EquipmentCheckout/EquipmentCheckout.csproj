@@ -46,6 +46,13 @@
     <CheckoutVerifyControls17>true</CheckoutVerifyControls17>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_CONTROLS_17</DefineConstants>
   </PropertyGroup>
+  <!-- Application-level WPF settings. The .NET 11 weak-event purge handles reentrant changes. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0-windows'">
+    <RuntimeHostConfigurationOption Include="Switch.MS.Internal.EnableWeakEventMemoryImprovements"
+                                    Value="true" Condition="'$(CheckoutWeakEventMemory)' != 'false'" />
+    <RuntimeHostConfigurationOption Include="Switch.MS.Internal.EnableCleanupSchedulingImprovements"
+                                    Value="true" Condition="'$(CheckoutCleanupScheduling)' == 'true'" />
+  </ItemGroup>
   <ItemGroup Condition="'$(CheckoutIncludeVerification)' == 'true'">
     <!-- Keep offscreen WPF captures active on headless test hosts and sleeping displays. -->
     <RuntimeHostConfigurationOption Include="Switch.System.Windows.Media.ShouldRenderEvenWhenNoDisplayDevicesAreAvailable" Value="true" />

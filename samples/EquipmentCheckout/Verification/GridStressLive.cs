@@ -158,6 +158,8 @@ internal static partial class GridStress
         var begin = new Samples();
         var input = new Samples();
         var commit = new Samples();
+        var rowCommit = new Samples();
+        var settle = new Samples();
         var random = new Random(seed);
         var seen = new System.Runtime.CompilerServices.ConditionalWeakTable<DataGridRow, CheckoutDraft>();
         int peak = 0, reused = 0, offset = 0;
@@ -165,8 +167,11 @@ internal static partial class GridStress
         var names = new string[HotRows * 2];
         int last = rows.Count - (int)Math.Ceiling(scroll.ViewportHeight) - 2;
         var column = grid.Columns[1];
+        long measuredStart = 0;
         for (int i = -Warmup; i < steps; i++)
         {
+            // Count the whole replay as well as each phase. Cleanup can run in a later dispatcher turn.
+            if (i == 0) measuredStart = GC.GetAllocatedBytesForCurrentThread();
             // Three wheel-like movements for every thumb drag, including visits back to earlier data.
             bool far = i % 4 == 0;
             offset = far ? (i % 32 == 0 ? 0 : random.Next(last - 10)) : offset + 3;
@@ -224,6 +229,7 @@ internal static partial class GridStress
             AppSmoke.SetText(editor, value);
             var changed = Sample.Start();
             bool committed = grid.CommitEdit(DataGridEditingUnit.Row, true);
+            var returned = Sample.Start();
             HeadlessWindow.Pump();
             if (i >= 0)
             {
@@ -232,17 +238,24 @@ internal static partial class GridStress
                 begin.Add(start, ready);
                 input.Add(ready, changed);
                 commit.Add(changed, done);
+                rowCommit.Add(changed, returned);
+                settle.Add(returned, done);
             }
             Require(committed && current.Borrower == value, $"Lost edit at {offset}.");
             CheckLiveRow(grid, first, current);
         }
+        long bytesPerStep = (GC.GetAllocatedBytesForCurrentThread() - measuredStart) / steps;
         Require(reused > 0, "No live rows were recycled.");
         return new
         {
             Grid = GridName(grid), Rows = rows.Count, Steps = steps, Seed = seed, PeakRealized = peak,
+            UiBytesPerStep = bytesPerStep,
+            WeakEventMemory = AppContext.TryGetSwitch("Switch.MS.Internal.EnableWeakEventMemoryImprovements", out var memory) && memory,
+            CleanupScheduling = AppContext.TryGetSwitch("Switch.MS.Internal.EnableCleanupSchedulingImprovements", out var scheduling) && scheduling,
             Reused = reused, Nearby = nearby.Summary(), Jump = jump.Summary(),
             Setters = setters.Summary(), Updates = update.Summary(), Edits = edit.Summary(),
-            BeginEdit = begin.Summary(), Input = input.Summary(), Commit = commit.Summary()
+            BeginEdit = begin.Summary(), Input = input.Summary(), Commit = commit.Summary(),
+            CommitCall = rowCommit.Summary(), CommitPump = settle.Summary()
         };
     }
 

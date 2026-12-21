@@ -1287,6 +1287,24 @@ to compact columns. For nested edits or a custom converter,
 use a WPF column inside `DataGrid.Columns`. On 1.8 use a native column for
 all edits.
 
+#### Reduce weak-event allocations on .NET 11
+
+A grid edit ends with WPF cleanup work on the UI thread. If allocation traces
+show `WeakEventTable.Purge` dominating, try this in the **application** project
+and rerun your editing and memory tests.
+
+~~~xml
+<ItemGroup Condition="'$(TargetFramework)' == 'net11.0-windows'">
+    <RuntimeHostConfigurationOption Include="Switch.MS.Internal.EnableWeakEventMemoryImprovements"
+                                    Value="true" />
+</ItemGroup>
+~~~
+
+This is a process-wide WPF setting. It applies to native and typed views alike.
+Typed XAML leaves it to the application. The [Checkout benchmark](../samples/EquipmentCheckout/README.md#replay-a-live-virtualized-datagrid)
+uses it on .NET 11, which [fixes a failure during weak-event cleanup](https://learn.microsoft.com/en-us/dotnet/desktop/wpf/whats-new/net110).
+Remove the item and rebuild to restore the runtime default.
+
 ### Virtualize grouped lists
 
 Use `tx:Items.Virtualize="True"` on a standard WPF

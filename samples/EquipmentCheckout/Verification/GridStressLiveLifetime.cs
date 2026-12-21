@@ -36,6 +36,23 @@ internal static partial class GridStress
             for (int i = 0; i < batchSize; i++)
                 CheckLiveRow(grid, Realized(grid, i), current[i]);
 
+            // WPF can keep CurrentCell.Item on the old source. Move it even on the final restore
+            // so the lifetime check measures subscriptions, not a deliberate current-item reference.
+            grid.CurrentCell = new DataGridCellInfo(current[0], grid.Columns[1]);
+            HeadlessWindow.Pump();
+
+            // Include an actual edit in every source that must be released. The grid stays mounted.
+            if (batch < batches)
+            {
+                Require(grid.BeginEdit(), "Cannot edit a temporary row before replacing the source.");
+                HeadlessWindow.Pump();
+                var value = $"Temporary borrower {batch}";
+                AppSmoke.SetText(BorrowerEditor(grid.Columns[1], Realized(grid, 0)), value);
+                Require(grid.CommitEdit(DataGridEditingUnit.Row, true) && current[0].Borrower == value,
+                    "The temporary row must commit before its source is replaced.");
+                HeadlessWindow.Pump();
+            }
+
             if (previous is not null)
             {
                 var expected = current.Take(batchSize).Select(row => (row.Equipment, row.Borrower)).ToArray();

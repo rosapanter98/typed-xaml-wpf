@@ -57,6 +57,16 @@ The defaults are 250,000 rows, 256 steps and both grids. For timing comparisons 
 
 On a v3 verification build with editable compact columns, set `$env:CHECKOUT_GRID_VARIANT = 'light'` and rerun the command with a fresh output directory. Compare `light` against `compiled` with the same seed and direct binding setting. Both time the same three columns. Use `native` for the matching stock WPF `DataGridTextColumn` layout with ordinary bindings. The template grid keeps a rename box in every realized row and writes on each keystroke. [The lightweight grid](Verification/GridStressLight.xaml) uses native text columns and defers text edits until commit. A separate untimed check includes numeric validation and the return checkbox. `both` still runs the original stock and compiled templates.
 
+Checkout enables [WPF's weak-event memory optimization](../../docs/SimpleXaml.md#reduce-weak-event-allocations-on-net-11) for its .NET 11 process, including the stock comparison. To isolate its effect keep the same grid and rebuild with each setting below. Run each build in a fresh process and use the same row count, steps and seed.
+
+| Build options | WPF cleanup |
+| --- | --- |
+| `-p:CheckoutWeakEventMemory=false` | Runtime defaults |
+| No additional options | Lower-allocation weak-event cleanup |
+| `-p:CheckoutCleanupScheduling=true` | Also change when WPF schedules cleanup, for experiments only |
+
+The `GRID` result records the requested switches as `WeakEventMemory` and `CleanupScheduling`. `CommitCall` measures the synchronous row commit. `CommitPump` measures the subsequent dispatcher drain. Together they make up `Commit`. Compare `UiBytesPerStep` as well. It covers the full measured replay, including test assertions and value setup, divided by steps. Scheduled cleanup can run in later steps or after the replay.
+
 Each step scrolls and changes two properties on 16 visible and 16 offscreen rows. Every fourth step commits an edit. After 16 warmup steps the `GRID` line reports median and p95 milliseconds and mean UI-thread bytes per batch. `Edits` covers one borrower edit from `BeginEdit` through row commit. `BeginEdit`, `Input` and `Commit` split that interval, including dispatcher work. `Input` uses a programmatic text change. The numeric and checkbox checks run outside the timer. `Setters` measures the writes alone. `Updates` includes those writes and dispatcher work through idle. These timings exclude GPU presentation. Separate checks cover worker notifications during recycling, live editing, validation recovery, cancel, filtering, sorting and collection of replaced models.
 
 ### Other package versions

@@ -156,17 +156,28 @@
         ParentProjectName="$(_TargetAssemblyProjectName)" AssemblyName="$(AssemblyName)">
       <Output TaskParameter="AdditionalFiles" ItemName="_WxsgNativeTemporaryAdditional" />
       <Output TaskParameter="DefineConstants" PropertyName="_WxsgNativeParentDefines" />
+      <Output TaskParameter="DirectBindings" PropertyName="_TypedXamlTemporaryDirectBindings" />
       <Output TaskParameter="LangVersion" PropertyName="_WxsgNativeParentLangVersion" />
     </TypedXaml.Wpf.Build.Tasks.WxsgRestoreNativeAdditionalFiles>
     <PropertyGroup>
       <!-- The temporary Csc compiles the same model and generated helpers as the parent. -->
       <DefineConstants Condition="'$(_WxsgNativeParentDefines)' != ''">$(_WxsgNativeParentDefines)</DefineConstants>
       <LangVersion Condition="'$(_WxsgNativeParentLangVersion)' != ''">$(_WxsgNativeParentLangVersion)</LangVersion>
+      <!-- The final Csc still checks and emits every implementation. If the host
+           locks DefineConstants the child simply compiles the full binder. -->
+      <DefineConstants Condition="'$(_TypedXamlTemporaryDirectBindings)' == 'true'">$(DefineConstants);__TYPEDXAML_WPF_MARKUP_PASS2</DefineConstants>
     </PropertyGroup>
     <ItemGroup>
       <AdditionalFiles Remove="@(AdditionalFiles)" />
       <AdditionalFiles Include="@(_WxsgNativeTemporaryAdditional)" />
     </ItemGroup>
+  </Target>
+
+  <!-- A reserved define in the parent must never silently remove runtime bindings. -->
+  <Target Name="_TypedXamlCheckMarkupSymbol" BeforeTargets="CoreCompile"
+          Condition="'$(_TargetAssemblyProjectName)' == '' and '$(TypedXamlEnabled)' == 'true' and '$(TypedXamlDirectBindings)' == 'true'">
+    <Error Code="TX0304" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(DefineConstants)', '(^|[;,\s])__TYPEDXAML_WPF_MARKUP_PASS2($|[;,\s])'))"
+           Text="Remove __TYPEDXAML_WPF_MARKUP_PASS2 from DefineConstants. Typed XAML reserves it for WPF temporary assemblies." />
   </Target>
 
   <!-- Resolve compatibility names after all imports, including Directory.Build.targets,

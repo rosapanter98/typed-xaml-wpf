@@ -15,6 +15,7 @@ public sealed class WxsgRestoreNativeAdditionalFiles : Microsoft.Build.Utilities
     [Required] public string ParentProjectName { get; set; } = string.Empty;
     [Required] public string AssemblyName { get; set; } = string.Empty;
     [Output] public ITaskItem[] AdditionalFiles { get; set; } = Array.Empty<ITaskItem>();
+    [Output] public bool DirectBindings { get; set; }
     [Output] public string DefineConstants { get; set; } = string.Empty;
     [Output] public string LangVersion { get; set; } = string.Empty;
 
@@ -84,6 +85,7 @@ public sealed class WxsgRestoreNativeAdditionalFiles : Microsoft.Build.Utilities
                 files.Add(item);
             }
             AdditionalFiles = files.ToArray();
+            DirectBindings = root.GetAttribute("DirectBindings") == "true";
             DefineConstants = root.GetAttribute("DefineConstants");
             LangVersion = root.GetAttribute("LangVersion");
             return true;

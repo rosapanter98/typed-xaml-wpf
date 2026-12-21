@@ -12,6 +12,10 @@ namespace TypedXaml.Wpf.Core.Emission;
 /// <summary>Emits zero-boxing direct C# binding classes for views and DataTemplates (OneWay, OneTime, TwoWay + Debounce).</summary>
 internal static class WpfNativeDirectBindingEmitter
 {
+    // Only the WPF markup compiler needs a declaration-only binder. Keep the
+    // complete implementation for standalone sources and normal C# builds.
+    internal const string TemporarySymbol = "__TYPEDXAML_WPF_MARKUP_PASS2";
+
     internal static string RootClassName(string identity) => "__TxDirectBinder_" + identity;
     internal static string TemplateClassName(string identity, int index) => $"__TxDirectTemplate_{identity}_{index}";
 
@@ -85,9 +89,11 @@ internal static class WpfNativeDirectBindingEmitter
     internal static void EmitSharedHelpers(StringBuilder sb, WpfNativeBindingSupport support)
     {
         if ((support & WpfNativeBindingSupport.DirectSession) == 0) return;
+        sb.AppendLine("#if !" + TemporarySymbol);
         sb.AppendLine("#nullable enable");
         EmitSessionBase(sb, support, shared: true);
         sb.AppendLine("#nullable disable");
+        sb.AppendLine("#endif");
     }
 
     // WPF compiles these handlers in both the temporary and final assemblies.
@@ -379,6 +385,14 @@ internal static class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("    public static bool GetAttach(global::System.Windows.DependencyObject obj) => (bool)obj.GetValue(AttachProperty);");
         sb.Append(indent).AppendLine("    public static void SetAttach(global::System.Windows.DependencyObject obj, bool value) => obj.SetValue(AttachProperty, value);");
         sb.AppendLine();
+        // Pass 2 resolves the attached property, including its owner, field and
+        // accessors. It never mounts a view or executes the change callback.
+        if (supportOwner is not null)
+        {
+            sb.AppendLine("#if " + TemporarySymbol);
+            sb.Append(indent).AppendLine("    private static void OnAttachChanged(global::System.Windows.DependencyObject d, global::System.Windows.DependencyPropertyChangedEventArgs e) { }");
+            sb.AppendLine("#else");
+        }
         sb.Append(indent).AppendLine("    private static readonly global::System.Windows.DependencyProperty SessionProperty =");
         sb.Append(indent).Append("        global::System.Windows.DependencyProperty.RegisterAttached(\"Session\", typeof(Session), typeof(")
             .Append(className).AppendLine("));");
@@ -665,6 +679,7 @@ internal static class WpfNativeDirectBindingEmitter
         }
 
         sb.Append(indent).AppendLine("    }");
+        if (supportOwner is not null) sb.AppendLine("#endif");
         sb.Append(indent).AppendLine("}");
     }
 

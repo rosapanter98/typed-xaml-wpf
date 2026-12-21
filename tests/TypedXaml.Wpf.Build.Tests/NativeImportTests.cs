@@ -125,6 +125,24 @@ public sealed class NativeImportTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Fact]
+    public async Task ParentCannotSilentlyCompileMarkupOnlyDirectBindings()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml markup define ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "Settings.csproj");
+            WriteProject(project, "Native", "CSharp",
+                new XElement("TypedXamlDirectBindings", true),
+                new XElement("DefineConstants", "USER;__TYPEDXAML_WPF_MARKUP_PASS2;OTHER"));
+            var result = await BuildTaskTestHost.Run(project, "_TypedXamlCheckMarkupSymbol");
+            Assert.NotEqual(0, result.ExitCode);
+            Assert.Contains("error TX0304", result.Text, StringComparison.Ordinal);
+            Assert.Contains("__TYPEDXAML_WPF_MARKUP_PASS2", result.Text, StringComparison.Ordinal);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     private static void WriteProject(string project, string backend, string language, params XElement[] settings)
     {
         var targets = Path.Combine(AppContext.BaseDirectory, "targets", "TypedXaml.Wpf.Build.targets");

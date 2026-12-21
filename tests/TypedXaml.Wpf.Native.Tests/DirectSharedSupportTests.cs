@@ -1,6 +1,7 @@
 using System;
 using System.Windows.Controls;
 using Microsoft.CodeAnalysis.CSharp;
+using TypedXaml.Wpf.Core.Emission;
 using TypedXaml.Wpf.Core.Native;
 using XamlToCSharpGenerator.Core.Models;
 using Xunit;
@@ -60,6 +61,29 @@ public sealed partial class DirectBindingTests
         // An unchanged template contributes its stored page flags during a partial rebuild.
         var previous = Enum.Parse<WpfNativeBindingSupport>(rows.BindingSupport.ToString());
         var support = WpfNativeBindingCompiler.EmitSharedBindingSupport(SharedOwner, view.BindingSupport | previous);
+        // Compile exactly the same sources as WPF's temporary assembly. Both the
+        // root and the item template must still expose their attached property.
+        var markupOptions = CSharpParseOptions.Default.WithPreprocessorSymbols(WpfNativeDirectBindingEmitter.TemporarySymbol);
+        var temporary = compilation.AddSyntaxTrees(
+            CSharpSyntaxTree.ParseText(view.GeneratedSource, markupOptions),
+            CSharpSyntaxTree.ParseText(rows.GeneratedSource, markupOptions),
+            CSharpSyntaxTree.ParseText(support, markupOptions));
+        NativeFixture.AssertCompiles(temporary);
+        Assert.Null(temporary.GetTypeByMetadataName("__SharedBindingSupport+DirectSession"));
+        var ns = Assert.Single(temporary.Assembly.GlobalNamespace.GetNamespaceMembers(), item => item.Name == "NativePrepareFixture");
+        foreach (var prefix in new[] { "__TxDirectBinder_", "__TxDirectTemplate_" })
+        {
+            var binder = Assert.Single(ns.GetTypeMembers(),
+                type => type.Name.StartsWith(prefix, StringComparison.Ordinal));
+            Assert.Empty(binder.GetTypeMembers("Session"));
+            foreach (var name in new[] { "AttachProperty", "GetAttach", "SetAttach" })
+            {
+                var member = Assert.Single(binder.GetMembers(name));
+                Assert.True(member.IsStatic);
+                Assert.Equal(Microsoft.CodeAnalysis.Accessibility.Public, member.DeclaredAccessibility);
+            }
+        }
+
         var combined = compilation.AddSyntaxTrees(
             CSharpSyntaxTree.ParseText(rows.GeneratedSource, path: "Rows.g.cs"),
             CSharpSyntaxTree.ParseText(support, path: "typed-xaml.binding-support.g.cs"));

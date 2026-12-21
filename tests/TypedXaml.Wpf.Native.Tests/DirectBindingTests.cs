@@ -14,7 +14,7 @@ using Xunit;
 
 namespace TypedXaml.Wpf.Native.Tests;
 
-public sealed class DirectBindingTests
+public sealed partial class DirectBindingTests
 {
     private const string ModelSource = """
         using System.Collections.ObjectModel;
@@ -67,7 +67,8 @@ public sealed class DirectBindingTests
             public bool? IsPinned { get => isPinned; set { isPinned = value; Raise(nameof(IsPinned)); } }
             public Visibility BannerVisibility { get => bannerVisibility; set { bannerVisibility = value; Raise(nameof(BannerVisibility)); } }
             public Order? CurrentOrder { get => currentOrder; set { currentOrder = value; Raise(nameof(CurrentOrder)); } }
-            public ObservableCollection<Customer> Customers { get; } = new();
+            public ObservableCollection<Customer> Customers { get; private set; } = new();
+            public void ReplaceCustomers() { Customers = new(); Raise(nameof(Customers)); }
             public ObservableCollection<MetricPoint> Metrics { get; } = new();
             public Customer? SelectedCustomer { get => selectedCustomer; set { selectedCustomer = value; Raise(nameof(SelectedCustomer)); } }
             public int SelectedIndex { get => selectedIndex; set { selectedIndex = value; Raise(nameof(SelectedIndex)); } }
@@ -77,6 +78,7 @@ public sealed class DirectBindingTests
             public int? OptionalRank { get => optionalRank; set { optionalRank = value; Raise(nameof(OptionalRank)); } }
             public double? OptionalScore { get => optionalScore; set { optionalScore = value; Raise(nameof(OptionalScore)); } }
             public string @event { get => _event; set { _event = value; Raise("event"); } }
+            public int SubscriberCount => PropertyChanged?.GetInvocationList().Length ?? 0;
             public void RaiseAll() => PropertyChanged?.Invoke(this, new(""));
             public event PropertyChangedEventHandler? PropertyChanged;
             private void Raise(string name) => PropertyChanged?.Invoke(this, new(name));
@@ -100,9 +102,9 @@ public sealed class DirectBindingTests
         Assert.Contains("Attach=\"True\"", fixture.Result.PreparedXaml);
         Assert.Contains("case \"Title\":", fixture.Result.GeneratedSource);
         Assert.Contains("case \"Progress\":", fixture.Result.GeneratedSource);
-        Assert.Contains("__target.Value = __src.Progress;", fixture.Result.GeneratedSource);
-        Assert.Contains("__target.IsEnabled = __src.CanSave;", fixture.Result.GeneratedSource);
-        Assert.Contains("__target.Visibility = __src.BannerVisibility;", fixture.Result.GeneratedSource);
+        Assert.Contains("__target.Value = __value;", fixture.Result.GeneratedSource);
+        Assert.Contains("__target.IsEnabled = __value;", fixture.Result.GeneratedSource);
+        Assert.Contains("__target.Visibility = __value;", fixture.Result.GeneratedSource);
     }
 
     [Fact]
@@ -147,25 +149,42 @@ public sealed class DirectBindingTests
     }
 
     [Fact]
-    public void TwoWay_direct_bindings_emit_typed_event_wiring_for_TextBox_CheckBox_Slider_and_Selector()
+    public void TwoWay_direct_controls_write_back_through_their_own_events()
     {
         var fixture = PrepareDirect("""
             <StackPanel>
-                <TextBox Text="{Bind Title}" />
-                <CheckBox IsChecked="{Bind IsPinned}" />
-                <Slider Value="{Bind Progress}" />
-                <ListBox ItemsSource="{Bind Customers}" SelectedItem="{Bind SelectedCustomer}" />
+                <TextBox x:Name="TitleEditor" Text="{Bind Title}" />
+                <CheckBox x:Name="Pin" IsChecked="{Bind IsPinned}" />
+                <Slider x:Name="Level" Maximum="100" Value="{Bind Progress}" />
+                <ListBox x:Name="People" ItemsSource="{Bind Customers}" SelectedItem="{Bind SelectedCustomer}" />
             </StackPanel>
             """);
 
         fixture.AssertSuccess(5);
         Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
-        Assert.Contains("LostFocus +=", fixture.Result.GeneratedSource);
-        Assert.Contains("Checked +=", fixture.Result.GeneratedSource);
-        Assert.Contains("Unchecked +=", fixture.Result.GeneratedSource);
-        Assert.Contains("ValueChanged +=", fixture.Result.GeneratedSource);
-        Assert.Contains("SelectionChanged +=", fixture.Result.GeneratedSource);
-        Assert.Contains("private bool _writing;", fixture.Result.GeneratedSource);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.DirectVm", true)!)!;
+            dynamic customer = Activator.CreateInstance(asm.GetType("NativePrepareFixture.Customer", true)!)!;
+            vm.Customers.Add(customer);
+            view.DataContext = vm;
+            var editor = (TextBox)view.FindName("TitleEditor");
+            editor.Text = "Changed";
+            editor.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent) { Handled = true });
+            Assert.Equal("Hello", (string)vm.Title);
+            editor.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+            Assert.Equal("Changed", (string)vm.Title);
+            var pin = (CheckBox)view.FindName("Pin");
+            pin.IsChecked = false;
+            Assert.False((bool)vm.IsPinned);
+            pin.IsChecked = true;
+            Assert.True((bool)vm.IsPinned);
+            ((Slider)view.FindName("Level")).Value = 67;
+            Assert.Equal(67d, (double)vm.Progress);
+            ((ListBox)view.FindName("People")).SelectedIndex = 0;
+            Assert.Same((object)customer, (object?)vm.SelectedCustomer);
+        });
     }
 
     [Fact]
@@ -180,7 +199,7 @@ public sealed class DirectBindingTests
 
         fixture.AssertSuccess(2);
         Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
-        Assert.Contains("TextChanged +=", fixture.Result.GeneratedSource);
+        Assert.Contains("TextBoxBase.TextChangedEvent", fixture.Result.GeneratedSource);
         Assert.Contains("DispatcherTimer", fixture.Result.GeneratedSource);
         Assert.Contains("FromMilliseconds(150)", fixture.Result.GeneratedSource);
         Assert.Contains(".Stop();", fixture.Result.GeneratedSource);
@@ -350,6 +369,52 @@ public sealed class DirectBindingTests
         Assert.Contains("Counter", completion.Members);
     }
 
+    [Theory]
+    [InlineData("UpdateSourceTrigger=PropertyChanged")]
+    [InlineData("UpdateSourceTrigger=LostFocus")]
+    [InlineData("Debounce=5000")]
+    public void Rejected_direct_edits_preserve_the_source_and_allow_correction(string trigger)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <TextBox x:Name="Editor" Text="{Bind Code, Mode=TwoWay, {{trigger}}}" />
+            """, dataType: "local:Draft", extraSource: """
+            namespace NativePrepareFixture;
+            public sealed class Draft
+            {
+                private string code = "original";
+                public int Attempts { get; private set; }
+                public string Code
+                {
+                    get => code;
+                    set
+                    {
+                        Attempts++;
+                        if (value == "*") throw new System.ArgumentException();
+                        code = value;
+                    }
+                }
+            }
+            """, implicitProperties: true, implicitExtensions: true, directBindings: true);
+
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic draft = Activator.CreateInstance(asm.GetType("NativePrepareFixture.Draft", true)!)!;
+            view.DataContext = draft;
+            var editor = (TextBox)view.FindName("Editor");
+            Assert.Null(editor.GetBindingExpression(TextBox.TextProperty));
+            editor.Text = "*";
+            editor.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+            Assert.Equal(1, (int)draft.Attempts);
+            Assert.Equal("original", (string)draft.Code);
+            editor.Text = "corrected";
+            editor.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+            Assert.Equal(2, (int)draft.Attempts);
+            Assert.Equal("corrected", (string)draft.Code);
+        });
+    }
+
     [Fact]
     public void Extended_TwoWay_controls_and_coverage_report_TX0241_work_end_to_end()
     {
@@ -406,8 +471,19 @@ public sealed class DirectBindingTests
                 picker.SelectedDate = new DateTime(2026, 12, 25);
                 Assert.Equal(new DateTime(2026, 12, 25), (DateTime?)vm.DueDate);
 
-                combo.SelectedIndex = 1;
+                Assert.Null(combo.GetBindingExpression(ComboBox.SelectedIndexProperty));
+                Assert.Null(combo.GetBindingExpression(ItemsControl.ItemsSourceProperty));
+                combo.SetCurrentValue(ComboBox.SelectedIndexProperty, 1);
                 Assert.Equal(1, (int)vm.SelectedIndex);
+                var selected = combo.SelectedItem;
+                vm.Customers.Insert(0, (dynamic)Activator.CreateInstance(customerType)!);
+                PumpDispatcher(20);
+                Assert.Same(selected, combo.SelectedItem);
+                Assert.Equal(2, (int)vm.SelectedIndex);
+                vm.Customers.Move(2, 0);
+                PumpDispatcher(20);
+                Assert.Same(selected, combo.SelectedItem);
+                Assert.Equal(0, (int)vm.SelectedIndex);
 
                 expander.IsExpanded = false;
                 Assert.False((bool)vm.IsExpanded);
@@ -753,7 +829,6 @@ public sealed class DirectBindingTests
 
         fixture.AssertSuccess(3);
         Assert.DoesNotContain("__WXSG_Binding_", fixture.Result.PreparedXaml);
-        Assert.Contains("LostFocus +=", fixture.Result.GeneratedSource);
 
         RunOnSta(() =>
         {
@@ -781,8 +856,14 @@ public sealed class DirectBindingTests
 
                 var check = (CheckBox)view.FindName("NullCheck")!;
                 var text = (TextBlock)view.FindName("DefaultModeText")!;
+                var editor = (TextBox)view.FindName("DefaultTriggerBox")!;
                 Assert.Equal(false, check.IsChecked);
                 Assert.Equal("Hello", text.Text);
+                editor.Text = "Submitted";
+                Assert.Equal("Hello", (string)vm.Title);
+                editor.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+                Assert.Equal("Submitted", (string)vm.Title);
+                Assert.Equal("Submitted", text.Text);
 
                 vm.IsPinned = true;
                 Assert.Equal(true, check.IsChecked);
@@ -991,6 +1072,11 @@ public sealed class DirectBindingTests
                 var combo = (ComboBox)view.FindName("CustomerCombo")!;
                 Assert.Same((object)c2, combo.SelectedItem);
                 Assert.Same((object)c2, (object?)vm.SelectedCustomer);
+
+                vm.ReplaceCustomers();
+                PumpDispatcher(20);
+                Assert.Null(combo.SelectedItem);
+                Assert.Null((object?)vm.SelectedCustomer);
             }
             finally
             {
@@ -1123,10 +1209,12 @@ public sealed class DirectBindingTests
                 <TextBlock x:Name="TitleBlock" Text="{Bind Title}" />
                 <TextBlock Text="{Bind CurrentOrder.Customer.Name, FallbackValue='None'}" />
                 <TextBox Text="{Bind Query, Debounce=50}" />
+                <ComboBox SelectedIndex="{Bind SelectedIndex}" ItemsSource="{Bind Customers}" />
+                <TextBlock Text="{Bind Progress, StringFormat=N2}"/>
             </StackPanel>
             """);
 
-        fixture.AssertSuccess(3);
+        fixture.AssertSuccess(6);
 
         RunOnSta(() =>
         {
@@ -1145,6 +1233,10 @@ public sealed class DirectBindingTests
             }
 
             Assert.False(weakView.IsAlive, "The live model retained its discarded view.");
+            // WPF purges dead weak listeners on the dispatcher's cleanup pass.
+            for (var i = 0; i < 50 && vm.SubscriberCount != 0; i++)
+                PumpDispatcher(20);
+            Assert.Equal(0, (int)vm.SubscriberCount);
             GC.KeepAlive(vm);
         });
     }
@@ -1211,6 +1303,117 @@ public sealed class DirectBindingTests
             Assert.Equal("Edited", editor.Text);
             editor.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
             Assert.Equal("Edited", (string)customer.Name);
+        });
+    }
+
+    [Fact]
+    public void Model_driven_change_allows_nested_edits_without_echoing_the_original_write()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <CheckBox x:Name="Pin" IsChecked="{Bind IsPinned}" />
+                <Slider x:Name="Level" Maximum="100" Value="{Bind Progress}" />
+                <TextBox x:Name="Note" Text="{Bind Title, UpdateSourceTrigger=PropertyChanged}" />
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.DirectVm", true)!)!;
+            view.DataContext = vm;
+            var pin = (CheckBox)view.FindName("Pin");
+            var level = (Slider)view.FindName("Level");
+            var note = (TextBox)view.FindName("Note");
+            var writes = new System.Collections.Generic.List<string?>();
+            ((System.ComponentModel.INotifyPropertyChanged)vm).PropertyChanged += (_, e) => writes.Add(e.PropertyName);
+            pin.Unchecked += (_, _) => level.SetCurrentValue(Slider.ValueProperty, 75d);
+            level.ValueChanged += (_, _) => note.SetCurrentValue(TextBox.TextProperty, "Checked");
+
+            vm.IsPinned = false;
+            Assert.Equal(75d, (double)vm.Progress);
+            Assert.Equal("Checked", (string)vm.Title);
+            Assert.Single(writes, name => name == "IsPinned");
+            Assert.Single(writes, name => name == "Progress");
+            Assert.Single(writes, name => name == "Title");
+        });
+    }
+
+    [Fact]
+    public void Routed_events_from_nested_controls_must_not_write_to_the_outer_binding()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <Expander x:Name="Parent" IsExpanded="{Bind IsExpanded, Mode=TwoWay}">
+                    <Expander x:Name="Child"/>
+                </Expander>
+                <TabControl x:Name="Tabs" SelectedIndex="{Bind SelectedIndex, Mode=TwoWay}">
+                    <TabItem Header="Loan">
+                        <ComboBox x:Name="Rooms"><ComboBoxItem Content="A"/><ComboBoxItem Content="B"/></ComboBox>
+                    </TabItem>
+                    <TabItem Header="History"/>
+                </TabControl>
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(2);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            var vm = (System.ComponentModel.INotifyPropertyChanged)Activator.CreateInstance(asm.GetType("NativePrepareFixture.DirectVm", true)!)!;
+            view.DataContext = vm;
+            var window = new Window { Content = view, ShowActivated = false, ShowInTaskbar = false, Left = -10000 };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+                var writes = new System.Collections.Generic.List<string?>();
+                vm.PropertyChanged += (_, e) => writes.Add(e.PropertyName);
+                ((Expander)view.FindName("Child")).IsExpanded = true;
+                ((ComboBox)view.FindName("Rooms")).SelectedIndex = 1;
+                PumpDispatcher(20);
+                Assert.Empty(writes);
+                ((Expander)view.FindName("Parent")).SetCurrentValue(Expander.IsExpandedProperty, false);
+                ((TabControl)view.FindName("Tabs")).SetCurrentValue(TabControl.SelectedIndexProperty, 1);
+                Assert.Equal(new[] { "IsExpanded", "SelectedIndex" }, writes);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Mount_preserves_pending_focus_edits_and_one_time_values()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBox x:Name="Direct" Text="{Bind Query, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                <TextBox x:Name="Stock" Text="{Binding Query, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                <TextBlock x:Name="DirectTitle" Text="{Bind Title, Mode=OneTime}"/>
+                <TextBlock x:Name="StockTitle" Text="{Binding Title, Mode=OneTime}"/>
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(2);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.DirectVm", true)!)!;
+            view.DataContext = vm;
+            PumpDispatcher(20);
+            var editor = (TextBox)view.FindName("Direct");
+            var stock = (TextBox)view.FindName("Stock");
+            editor.SetCurrentValue(TextBox.TextProperty, "pending");
+            stock.SetCurrentValue(TextBox.TextProperty, "pending");
+            vm.Title = "later";
+            var window = new Window { Content = view, ShowActivated = false, ShowInTaskbar = false, Left = -10000 };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+                Assert.Equal((stock.Text, ((TextBlock)view.FindName("StockTitle")).Text),
+                    (editor.Text, ((TextBlock)view.FindName("DirectTitle")).Text));
+                editor.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+                Assert.Equal("pending", (string)vm.Query);
+            }
+            finally { window.Close(); }
         });
     }
 
@@ -1306,7 +1509,10 @@ public sealed class DirectBindingTests
         using var pe = new MemoryStream();
         var emit = compilation.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
-        var asm = Assembly.Load(pe.ToArray());
+        // WPF resolves TypeConverterAttribute by assembly-qualified name. Keep
+        // each uniquely named fixture discoverable through the default context.
+        pe.Position = 0;
+        var asm = System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromStream(pe);
         return (asm, asm.GetName().Name!);
     }
 
@@ -1367,6 +1573,8 @@ public sealed class DirectBindingTests
     [InlineData("<Slider Value=\"{Bind Progress, UpdateSourceTrigger=LostFocus}\" />")]
     [InlineData("<ContentControl Content=\"{Bind Count, StringFormat='N0'}\" />")]
     [InlineData("<ComboBox SelectedItem=\"{Bind SelectedCustomer}\" ItemsSource=\"{Binding Customers}\" />")]
+    [InlineData("<ComboBox ItemsSource=\"{Bind Customers}\" SelectedIndex=\"{Binding SelectedIndex}\" />")]
+    [InlineData("<ComboBox SelectedIndex=\"{Bind SelectedIndex, UpdateSourceTrigger=Explicit}\" ItemsSource=\"{Bind Customers}\" />")]
     [InlineData("<TextBlock Text=\"{Bind Title, TargetNullValue=\\{\\}pending}\" />")]
     [InlineData("<TextBlock Text=\"{Bind Count, StringFormat=\\{0:D3\\}}\" />")]
     [InlineData("<MenuItem IsChecked=\"{Bind CanSave}\" />")]

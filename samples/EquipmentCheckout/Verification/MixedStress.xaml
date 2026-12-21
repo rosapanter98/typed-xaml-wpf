@@ -7,12 +7,33 @@
         <TextBox x:Name="Editor" Text="{tx:Bind Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
         <TextBlock x:Name="Echo" Text="{Binding Equipment}"/>
         <CheckBox x:Name="Check" IsThreeState="True" IsChecked="{tx:Bind Returned, Mode=TwoWay}"/>
-        <Slider x:Name="Level" Maximum="100" Value="{tx:Bind Charge, Mode=TwoWay}"/>
+        <Slider x:Name="Level" ValueChanged="Consume" Maximum="100" Value="{tx:Bind Charge, Mode=TwoWay}"/>
         <ProgressBar x:Name="Gauge" Value="{Binding Charge, Mode=OneWay}"/>
-        <DatePicker x:Name="Calendar" SelectedDate="{tx:Bind Due, Mode=TwoWay}"/>
-        <ComboBox x:Name="Picker" ItemsSource="{tx:Bind Loans}" DisplayMemberPath="Equipment"
+        <DatePicker x:Name="Calendar" SelectedDateChanged="Consume" SelectedDate="{tx:Bind Due, Mode=TwoWay}"/>
+        <ComboBox x:Name="Picker" SelectionChanged="Consume" ItemsSource="{tx:Bind Loans}" DisplayMemberPath="Equipment"
                   SelectedItem="{tx:Bind Selected, Mode=TwoWay}"/>
-        <Expander x:Name="Details" Header="Details" IsExpanded="{tx:Bind Expanded, Mode=TwoWay}">
+        <ComboBox x:Name="StockPicker" ItemsSource="{Binding Loans}" DisplayMemberPath="Equipment"
+                  SelectedItem="{Binding StockSelected, Mode=TwoWay}"/>
+        <ComboBox x:Name="ByKey" SelectionChanged="Consume" ItemsSource="{tx:Bind Loans}" SelectedValuePath="Equipment"
+                  SelectedValue="{tx:Bind Key, Mode=TwoWay}"/>
+        <ComboBox x:Name="StockKey" ItemsSource="{Binding Loans}" SelectedValuePath="Equipment"
+                  SelectedValue="{Binding StockKey, Mode=TwoWay}"/>
+        <ComboBox x:Name="ByIndex" SelectionChanged="Consume" ItemsSource="{tx:Bind Loans}" DisplayMemberPath="Equipment"
+                  SelectedIndex="{tx:Bind Position, Mode=TwoWay}"/>
+        <ComboBox x:Name="StockIndex" ItemsSource="{Binding Loans}" DisplayMemberPath="Equipment"
+                  SelectedIndex="{Binding StockPosition, Mode=TwoWay}"/>
+        <TextBlock x:Name="Quantity" Text="{tx:Bind ValidationSource.Number}"/>
+        <TextBlock x:Name="QuantityPreview" Text="{tx:Bind ValidationSource.Number, ValidatesOnNotifyDataErrors=False}"/>
+        <TextBlock x:Name="StockQuantity" Text="{Binding ValidationSource.Number}"/>
+        <TextBox x:Name="Filter" Text="{tx:Bind Search.Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+        <TextBox x:Name="StockFilter" Text="{Binding Search.Equipment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+        <TextBox x:Name="ConsumedText" TextChanged="Consume" Text="{tx:Bind Input, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+        <TextBox x:Name="StockText" TextChanged="Consume" Text="{Binding StockInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+        <CheckBox x:Name="ConsumedFlag" Checked="Consume" IsChecked="{tx:Bind Flag, Mode=TwoWay}"/>
+        <CheckBox x:Name="StockFlag" Checked="Consume" IsChecked="{Binding StockFlag, Mode=TwoWay}"/>
+        <TextBox x:Name="OnBlur" TextChanged="Consume" Text="{tx:Bind Note, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"/>
+        <TextBox x:Name="Delayed" TextChanged="Consume" Text="{tx:Bind Query, Mode=TwoWay, Debounce=100}"/>
+        <Expander x:Name="Details" Expanded="Consume" Collapsed="Consume" Header="Details" IsExpanded="{tx:Bind Expanded, Mode=TwoWay}">
             <TextBlock x:Name="Selection" Text="{tx:Bind Selected.Equipment, FallbackValue=None}"/>
         </Expander>
     </StackPanel>

@@ -63,7 +63,8 @@ internal sealed class WpfNativeDirectBindingPlanner
         string? FallbackValue,
         string? ExpressionCode = null,
         ITypeSymbol? ExpressionResultType = null,
-        ImmutableArray<string> ExpressionObservedProperties = default)
+        ImmutableArray<string> ExpressionObservedProperties = default,
+        bool FormatNumber = false)
     {
         internal bool IsExpression => ExpressionCode is not null;
     }
@@ -114,7 +115,8 @@ internal sealed class WpfNativeDirectBindingPlanner
         XamlPropertyAssignment assignment,
         BindingContext context,
         bool inControlTemplate,
-        bool inOtherDeferredScope)
+        bool inOtherDeferredScope,
+        bool probeIndex = false)
     {
         if (inControlTemplate || !context.Document.IsClassBacked || context.DataType is not { } sourceType)
             return false;
@@ -138,19 +140,27 @@ internal sealed class WpfNativeDirectBindingPlanner
             return false;
 
         if (!TryParseDirectBind(assignment.Value, context, out var rawPath, out var mode, out var updateTrigger,
-                out var debounceMs, out var stringFormat, out var targetNull, out var fallback))
+                out var debounceMs, out var stringFormat, out var targetNull, out var fallback, out var validateNotifyErrors))
             return false;
 
         var targetProp = TypeMemberFinder.FindProperty(targetOwner, assignment.PropertyName);
-        if (targetProp is null || targetProp.IsStatic || targetProp.SetMethod?.DeclaredAccessibility != Accessibility.Public)
+        if (targetProp is null || targetProp.IsStatic || targetProp.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
             return false;
-        // Filtering and search temporarily replace ItemsSource and need its WPF binding to survive reload.
-        if (targetProp.Name == "ItemsSource" && HasCollectionQueryFeature(element))
+        if (targetProp.Name == "ItemsSource" && RequiresWpfItemsSource(element))
             return false;
+
+        // ItemsSource is planned first. Check the paired index before committing
+        // either route so a context swap cannot write -1 into the incoming model.
+        if (targetProp.Name == "ItemsSource" && element.Attribute("SelectedIndex") is not null)
+        {
+            var index = node.PropertyAssignments.FirstOrDefault(a => a.PropertyName == "SelectedIndex" && a.XmlNamespace.Length == 0);
+            if (index is null || !TryPlan(node, targetOwner, index, context, inControlTemplate, inOtherDeferredScope, probeIndex: true))
+                return false;
+        }
 
         // A WPF ItemsSource can be applied after the direct binder or refreshed
         // independently. Keep selection on the same engine as the collection.
-        if (targetProp.Name is "SelectedItem" or "SelectedValue" or "SelectedIndex" &&
+        if (!probeIndex && targetProp.Name is ("SelectedItem" or "SelectedValue" or "SelectedIndex") &&
             (element.Attribute("ItemsSource") is { } items && !registeredAttributes.Contains(items) ||
              element.Elements().Any(child => child.Name.LocalName.EndsWith(".ItemsSource", StringComparison.Ordinal))))
             return false;
@@ -176,6 +186,13 @@ internal sealed class WpfNativeDirectBindingPlanner
             return false;
 
         var leaf = steps[steps.Length - 1];
+        // WPF watches ErrorsChanged on both the leaf owner and its value by default.
+        var owner = steps.Length == 1 ? sourceType : steps[steps.Length - 2].PropertyType;
+        if (validateNotifyErrors && context.Compilation.GetTypeByMetadataName("System.ComponentModel.INotifyDataErrorInfo") is { } errors &&
+            (Implements(owner, errors) || Implements(leaf.PropertyType, errors)))
+            return false;
+
+        var formatNumber = false;
         var twoWayKind = TwoWayKind.None;
         if (effectiveMode == "TwoWay")
         {
@@ -185,6 +202,10 @@ internal sealed class WpfNativeDirectBindingPlanner
             if (!leaf.HasPublicSetter || sourceType.IsValueType || steps.Take(steps.Length - 1).Any(step => step.IsValueType))
                 return false;
             var effectiveTrigger = updateTrigger ?? context.NativeBindingDefaults.UpdateSourceTrigger;
+            // Derived controls may override the default trigger in DP metadata.
+            if (effectiveTrigger is null or "" or "Default" &&
+                !SymbolEqualityComparer.Default.Equals(targetOwner.ContainingAssembly, targetProp.ContainingAssembly))
+                return false;
             twoWayKind = ResolveTwoWayKind(targetOwner, targetProp, leaf.PropertyType, effectiveTrigger, debounceMs);
             if (twoWayKind == TwoWayKind.None)
                 return false;
@@ -192,6 +213,18 @@ internal sealed class WpfNativeDirectBindingPlanner
         else
         {
             if (debounceMs > 0 || updateTrigger is not null)
+                return false;
+            // Keep compound formats, nullable values and type converters on WPF.
+            // Direct numeric formatting observes the inherited Language separately.
+            formatNumber = effectiveMode == "OneWay" && targetProp.Type.SpecialType == SpecialType.System_String &&
+                CanFormatNumber(leaf.PropertyType.SpecialType, stringFormat) &&
+                InheritsFrom(targetOwner, "System.Windows.FrameworkElement");
+            // Preserve direct-only paths (e.g. a plain DTO without change notifications).
+            if (!formatNumber && (effectiveMode == "OneTime" || steps.All(s => s.Notifies)) &&
+                (stringFormat is not null || leaf.PropertyType.SpecialType == SpecialType.System_Object ||
+                 targetProp.Type.SpecialType == SpecialType.System_String &&
+                 leaf.PropertyType.SpecialType is not (SpecialType.System_String or SpecialType.System_Boolean or
+                     SpecialType.System_Int32 or SpecialType.System_Int64)))
                 return false;
             if (!IsDirectlyAssignable(leaf.PropertyType, targetProp.Type, context.Compilation))
                 return false;
@@ -204,6 +237,7 @@ internal sealed class WpfNativeDirectBindingPlanner
             }
         }
 
+        if (probeIndex) return true;
         var elementName = EnsureElementName(element);
         var entry = new DirectEntry(
             element,
@@ -219,7 +253,8 @@ internal sealed class WpfNativeDirectBindingPlanner
             DebounceMilliseconds: debounceMs,
             StringFormat: stringFormat,
             TargetNullValue: targetNull,
-            FallbackValue: fallback);
+            FallbackValue: fallback,
+            FormatNumber: formatNumber);
 
         return RegisterEntry(entry, dataTemplateRoot, sourceType);
     }
@@ -257,14 +292,14 @@ internal sealed class WpfNativeDirectBindingPlanner
             return false;
 
         var targetProp = TypeMemberFinder.FindProperty(targetOwner, assignment.PropertyName);
-        if (targetProp is null || targetProp.IsStatic || targetProp.SetMethod?.DeclaredAccessibility != Accessibility.Public)
+        if (targetProp is null || targetProp.IsStatic || targetProp.SetMethod is not { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false })
             return false;
-        // Filtering and search temporarily replace ItemsSource and need its WPF binding to survive reload.
-        if (targetProp.Name == "ItemsSource" && HasCollectionQueryFeature(element))
+        if (targetProp.Name == "ItemsSource" && (element.Attribute("SelectedIndex") is not null || RequiresWpfItemsSource(element)))
             return false;
 
         if (!WpfExpressionBinding.TryAnalyzeForDirectBinding(assignment, targetProp.Type, context,
-                out var expressionCode, out var resultType, out var observedProps))
+                out var expressionCode, out var resultType, out var observedProps) ||
+            resultType is null || resultType.IsRefLikeType || resultType.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer)
             return false;
 
         var elementName = EnsureElementName(element);
@@ -376,7 +411,8 @@ internal sealed class WpfNativeDirectBindingPlanner
             var member = targetType.GetMembers(trimmed).OfType<IFieldSymbol>().FirstOrDefault(f => f.HasConstantValue);
             if (member is not null)
             {
-                csharpExpr = targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." + member.Name;
+                csharpExpr = targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + "." +
+                    (SyntaxFacts.GetKeywordKind(member.Name) == SyntaxKind.None ? "" : "@") + member.Name;
                 return true;
             }
         }
@@ -510,8 +546,10 @@ internal sealed class WpfNativeDirectBindingPlanner
         out int debounceMs,
         out string? stringFormat,
         out string? targetNull,
-        out string? fallback)
+        out string? fallback,
+        out bool validateNotifyErrors)
     {
+        validateNotifyErrors = true;
         path = string.Empty;
         mode = null;
         updateTrigger = null;
@@ -566,7 +604,9 @@ internal sealed class WpfNativeDirectBindingPlanner
             }
             var key = part.Substring(0, eq).Trim();
             if (parts.Count > 2 && !(named ??= new(StringComparer.Ordinal)).Add(key)) return false;
-            var val = Unquote(part.Substring(eq + 1).Trim());
+            var rawValue = part.Substring(eq + 1).Trim();
+            if (WpfCompiledBinding.HasUnclosedQuote(rawValue)) return false;
+            var val = Unquote(rawValue);
             switch (key)
             {
                 case "Path":
@@ -574,9 +614,11 @@ internal sealed class WpfNativeDirectBindingPlanner
                     path = val;
                     break;
                 case "Mode":
+                    if (val.Length == 0) return false;
                     mode = val;
                     break;
                 case "UpdateSourceTrigger":
+                    if (val.Length == 0) return false;
                     updateTrigger = val;
                     break;
                 case "Debounce":
@@ -587,6 +629,9 @@ internal sealed class WpfNativeDirectBindingPlanner
                 // WPF Delay does not imply PropertyChanged. Preserve native timing and validation.
                 case "Delay":
                     return false;
+                case "ValidatesOnNotifyDataErrors" when string.Equals(val, "False", StringComparison.OrdinalIgnoreCase):
+                    validateNotifyErrors = false;
+                    break;
                 case "StringFormat":
                     if (val.StartsWith("{", StringComparison.Ordinal)) return false;
                     stringFormat = val;
@@ -634,11 +679,19 @@ internal sealed class WpfNativeDirectBindingPlanner
                 return false;
             if (current is not INamedTypeSymbol namedCurrent)
                 return false;
-            var prop = TypeMemberFinder.FindProperty(namedCurrent, seg);
-            if (prop is null || prop.IsStatic || prop.IsIndexer || prop.GetMethod?.DeclaredAccessibility != Accessibility.Public)
+            // C# member lookup stops at a hiding declaration, even a non-property.
+            var membersByName = TypeMemberFinder.EnumerateInstanceMemberLookupTypes(namedCurrent)
+                .Select(type => type.GetMembers(seg)).FirstOrDefault(members => !members.IsEmpty);
+            var prop = membersByName.IsDefaultOrEmpty ? null : membersByName.OfType<IPropertySymbol>().FirstOrDefault();
+            if (prop is null || !WpfCompiledBinding.IsSupportedPathProperty(prop, allowSetterOnly: false) ||
+                IsObsoleteError(prop) || IsObsoleteError(prop.GetMethod!) ||
+                namedCurrent.TypeKind == TypeKind.Interface && namedCurrent.GetMembers(seg).IsEmpty &&
+                    namedCurrent.AllInterfaces.Count(type => !type.GetMembers(seg).IsEmpty) > 1)
                 return false;
             var notifies = inpc is not null && Implements(current, inpc);
-            var hasSetter = prop.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false };
+            if (!notifies && WpfCompiledBinding.HasNativeSignal(namedCurrent, prop, compilation))
+                return false;
+            var hasSetter = prop.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false } setter && !IsObsoleteError(setter);
             builder.Add(new DirectStep(prop.Name, prop.Type, prop.Type.IsValueType, notifies, hasSetter));
             current = prop.Type;
         }
@@ -646,6 +699,20 @@ internal sealed class WpfNativeDirectBindingPlanner
         steps = builder.ToImmutable();
         return true;
     }
+
+    private static bool CanFormatNumber(SpecialType source, string? format)
+    {
+        if (format is null)
+            return source is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single;
+
+        return format.Length > 0 && !format.Contains("{") && !format.Contains("}") &&
+            source is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single or
+                SpecialType.System_Int32 or SpecialType.System_Int64;
+    }
+
+    private static bool IsObsoleteError(ISymbol member) =>
+        member.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.ObsoleteAttribute" &&
+            a.ConstructorArguments.Length == 2 && a.ConstructorArguments[1].Value is true);
 
     private static bool IsDirectlyAssignable(ITypeSymbol source, ITypeSymbol target, Compilation compilation)
     {
@@ -663,8 +730,12 @@ internal sealed class WpfNativeDirectBindingPlanner
         SymbolEqualityComparer.Default.Equals(type, iface) ||
         type.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, iface));
 
-    private static bool HasCollectionQueryFeature(XElement element)
+    private static bool RequiresWpfItemsSource(XElement element)
     {
+        if (element.Elements().Any(child => child.Name.LocalName.EndsWith(".SelectedIndex", StringComparison.Ordinal)))
+            return true;
+
+        // Filtering and search temporarily replace ItemsSource and need its binding to survive reload.
         foreach (var attr in element.Attributes())
         {
             if (attr.IsNamespaceDeclaration) continue;

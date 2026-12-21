@@ -191,12 +191,23 @@ The [Checkout stress cases](../samples/EquipmentCheckout/README.md#stress-the-ed
 
 Eight alternating local Release rounds per compiler on .NET 10.0.16 with tiered compilation disabled gave these medians for 50,000 update cycles. Use `--mounted-updates` with `--direct-probe` to load each update card into a hidden WPF host. The creation loop still uses detached cards. These runs measure synchronous updates without rendering.
 
-| Card | Before lifetime fix | After lifetime fix | Stock WPF |
+| Card | Before lifetime fix | Initial lifetime fix (23cc5c9) | Stock WPF |
 | --- | ---: | ---: | ---: |
 | Mounted | 170.4 ms | 168.0 ms | 322.5 ms |
 | Never mounted | 115.5 ms | 156.3 ms | 263.2 ms |
 
 Mounted updates allocated 13.1 MB on the measuring thread in both direct runs. Before load, weak event delivery increased allocations from 7.1 to 40.7 MB. Creating and clearing 1,000 detached cards took 140.6 ms before and 147.4 ms after. The tradeoff protects discarded views when a model outlives them.
+
+#### Follow-up on pre-load performance
+
+A weak reference now forwards each pre-load notification directly to its single recipient. WPF still manages cleanup. With the same benchmark settings, eight new paired runs compared the initial lifetime fix with this change.
+
+| 50,000 update cycles | Initial lifetime fix | Weak forwarding | Stock WPF |
+| --- | ---: | ---: | ---: |
+| Before load | 158.7 ms / 40.7 MB | 115.3 ms / 7.1 MB | 275.3 ms / 52.1 MB |
+| Mounted | 173.7 ms / 13.1 MB | 171.3 ms / 13.1 MB | 322.0 ms / 58.1 MB |
+
+Mounted times were similar. Creating and clearing 1,000 detached cards took 163.6 ms before and 163.4 ms after. The Checkout memory run collected 15,000 tracked objects across 50 measured batches. A separate test checks that discarded views also leave no handler on the retained model.
 
 #### Earlier 3.0.0-preview.2 baseline before the lifetime fix
 

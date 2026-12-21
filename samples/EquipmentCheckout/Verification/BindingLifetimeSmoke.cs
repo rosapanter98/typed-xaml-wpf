@@ -101,11 +101,7 @@ internal static class BindingLifetimeSmoke
                 ReferenceEquals(PresentationSource.FromVisual(view), HwndSource.FromHwnd(handle)),
                 "The view and editor are loaded in the real WPF Window's HWND.");
             Require(ReferenceEquals(view.DataContext, model) && editor.Text == draft.Query &&
-#if CHECKOUT_DIRECT
-                (stock ? binding?.Path.Path == "Leaf.Query" : binding is null),
-#else
                 binding?.Path.Path == (stock ? "Leaf.Query" : "(0).(1)"),
-#endif
                 "The loaded editor uses the expected binding to the retained model.");
 
             var variant = stock ? "stock" : "compiled";
@@ -198,10 +194,6 @@ internal static class BindingLifetimeSmoke
         delayed.SetCurrentValue(TextBox.TextProperty, pendingText);
         var expression = delayed.GetBindingExpression(TextBox.TextProperty);
         bool pending = expression?.IsDirty == true;
-#if CHECKOUT_DIRECT
-        // Generated debounce handlers have no BindingExpression. The check above verifies the route.
-        pending |= expression is null;
-#endif
         Require(pending && delayed.Text == pendingText && draft.Query == sourceBefore &&
             sourceBefore != pendingText,
             $"Expected delayed write '{pendingText}'. Dirty={expression?.IsDirty}, status={expression?.Status}, " +

@@ -4,6 +4,9 @@
 
 - Direct bindings now respect nested data contexts, clear stale values when a model disappears, and refresh sibling editors after writes. Unsupported update triggers, searchable lists, and custom control defaults stay with WPF.
 - Direct editors now commit only pending changes on focus loss, restore WPF defaults for missing intermediate objects, and ignore retired notifications after model reuse. Discarded views can be collected even if they never loaded.
+- Direct bindings preserve pending edits and `OneTime` values on first load. Nested control events no longer write to parent bindings. Pre-load notifications use a weak reference to reduce allocations.
+- Direct two-way bindings observe property changes even when an app handles the routed event. Replacing a list clears stale selected items and values while swapping models preserves the incoming selection.
+- Direct two-way `SelectedIndex` follows moved rows and handles collection and model replacement. Paths with notify-data validation use WPF unless explicitly disabled. Editors accept corrections after common setter exceptions.
 - Reactive components detach replaced collections, share notifications across inheritance, preserve nullable types, and validate property defaults and command signatures.
 - Fixed input, drag and drop, clipping, splitter and transition handling in the optional controls. The AI rules tool now refuses to overwrite an existing file.
 - Equipment Checkout exercises a reactive loan filter and both binding modes. The binding benchmark now runs generated XAML against stock WPF.

@@ -36,13 +36,26 @@ Add to your `.csproj`:
   - `Popup.IsOpen`
 - Inline `DataTemplate`s (`__TxDirectTemplate_*` with `BindingOperations.DisconnectedSource` recycling guards)
 - `StringFormat`, `FallbackValue`, and `TargetNullValue` (strings, booleans, numerics, enums)
-- Automatic `PresentationSource` detach and reattach. Clearing the data context clears stale values or applies `FallbackValue`.
+- Automatic `PresentationSource` detach and reattach. Clearing the data context restores the dependency property default or applies `FallbackValue`. Reattaching to the same model preserves `OneTime` snapshots and pending single-property `LostFocus` edits when the underlying text has not changed.
 
 ### When WPF handles the binding
 
-Check `TX0241` for coverage per view. WPF handles nested data contexts that need their own binding source, implicit binding modes on custom controls, and searchable ComboBox item sources. WPF also handles `Delay`, explicit source updates, and formats requiring the XAML parser. For a direct text editor with a pause before writing, use `Debounce=200`.
+Check `TX0241` for coverage per view. WPF handles nested data contexts that need their own binding source, implicit binding modes on custom controls, and searchable ComboBox item sources. WPF also handles `Delay`, explicit source updates and default update triggers on derived controls. For one-way numeric text, the direct binder formats non-nullable `double`, `float` and `decimal` values, including simple formats like `StringFormat=N2`. Simple formats also work directly for `int` and `long`. A separate WPF binding observes the target’s inherited `Language` so changing it refreshes the text. For notifying models, WPF still handles composite formats, nullable formatted values, custom converters and object-valued display paths. This preserves inherited `Language`, type converters, `Binding.DoNothing` and `DependencyProperty.UnsetValue`. A property with its own `NameChanged` event or a registered dependency property can use WPF notifications within a checked path. For a direct text editor with a pause before writing, use `Debounce=200`.
 
-Bindings using `ValidationRules`, `ValidatesOnDataErrors`, `ValidatesOnNotifyDataErrors`, `ValidatesOnExceptions`, custom `Converter`, `RelativeSource`, `ElementName`, `Style` setters/triggers, or `Items.Search`/`SortBy`/`Filter` automatically fall back to stock WPF bindings with zero changes to your XAML.
+Direct two-way `SelectedIndex` follows moves, insertions and removals in the selector's item view. Bind both `ItemsSource` and `SelectedIndex` with `{Bind}` to use this path. If either needs WPF, both stay together so switching models preserves the incoming selection.
+
+When the declared owner or value of the final property implements `INotifyDataErrorInfo`, WPF handles the binding and updates validation errors. For a setter that throws on invalid input, use `ValidatesOnExceptions=True` to display errors. Direct writes trace rejected edits and allow the next edit. A failed getter uses `FallbackValue` or the target property default. Cancellation and critical runtime exceptions propagate.
+
+Direct paths can read C# nullable members such as `Amount.Value` and `Amount.HasValue`. WPF path lookup sees a boxed value instead. Bind to `Amount` itself when sharing a path with stock WPF.
+
+For a display-only copy that should never show validation errors, you can explicitly disable notify-data validation on that binding. The editor still displays errors, and the preview can update directly.
+
+```xml
+<TextBox Text="{tx:Bind Draft.Name, Mode=TwoWay}" />
+<TextBlock Text="{tx:Bind Draft.Name, ValidatesOnNotifyDataErrors=False}" />
+```
+
+Bindings using `ValidationRules`, `ValidatesOnDataErrors`, `ValidatesOnNotifyDataErrors=True`, `ValidatesOnExceptions`, custom `Converter`, `RelativeSource`, `ElementName`, `Style` setters/triggers, or `Items.Search`/`SortBy`/`Filter` automatically fall back to stock WPF bindings with zero changes to your XAML.
 
 ---
 

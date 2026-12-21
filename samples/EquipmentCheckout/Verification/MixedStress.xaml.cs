@@ -17,14 +17,146 @@ public sealed partial class StressLoan : ObservableObject
     [ObservableProperty] public partial double Charge { get; set; }
     [ObservableProperty] public partial DateTime? Due { get; set; }
     [ObservableProperty] public partial CheckoutDraft? Selected { get; set; }
+    [ObservableProperty] public partial CheckoutDraft? StockSelected { get; set; }
+    [ObservableProperty] public partial string? Key { get; set; }
+    [ObservableProperty] public partial string? StockKey { get; set; }
+    [ObservableProperty] public partial string Input { get; set; } = "";
+    [ObservableProperty] public partial string StockInput { get; set; } = "";
+    [ObservableProperty] public partial bool Flag { get; set; }
+    [ObservableProperty] public partial bool StockFlag { get; set; }
+    [ObservableProperty] public partial string Note { get; set; } = "";
+    [ObservableProperty] public partial string Query { get; set; } = "";
     [ObservableProperty] public partial bool Expanded { get; set; }
-    public ObservableCollection<CheckoutDraft> Loans { get; } = new(
+    [ObservableProperty] public partial int Position { get; set; } = 2;
+    [ObservableProperty] public partial int StockPosition { get; set; } = 2;
+    [ObservableProperty] public partial ProbeLeaf ValidationSource { get; set; } = new();
+    public LoanSearchDraft Search { get; } = new();
+    [ObservableProperty] public partial ObservableCollection<CheckoutDraft> Loans { get; set; } = new(
         Enumerable.Range(0, 200).Select(i => new CheckoutDraft { Equipment = $"Loan {i}" }));
 }
 
 public partial class MixedStress : UserControl
 {
     public MixedStress() => InitializeComponent();
+
+    private void Consume(object sender, RoutedEventArgs args) => args.Handled = true;
+
+    private async Task CheckCascadeAsync(StressLoan loan)
+    {
+        void ReturnEquipment(object sender, RoutedEventArgs args)
+        {
+            ConsumedText.SetCurrentValue(TextBox.TextProperty, "returned");
+            OnBlur.SetCurrentValue(TextBox.TextProperty, "Checked");
+            OnBlur.RaiseEvent(new RoutedEventArgs(LostFocusEvent));
+            Delayed.SetCurrentValue(TextBox.TextProperty, "history");
+            Level.SetCurrentValue(Slider.ValueProperty, 85d);
+            Picker.SetCurrentValue(ComboBox.SelectedIndexProperty, 7);
+            ByIndex.SetCurrentValue(ComboBox.SelectedIndexProperty, 7);
+            StockText.SetCurrentValue(TextBox.TextProperty, "returned");
+            StockPicker.SetCurrentValue(ComboBox.SelectedIndexProperty, 7);
+            StockIndex.SetCurrentValue(ComboBox.SelectedIndexProperty, 7);
+        }
+
+        Check.Checked += ReturnEquipment;
+        try { loan.Returned = true; }
+        finally { Check.Checked -= ReturnEquipment; }
+
+        for (int i = 0; i < 100 && loan.Query != "history"; i++)
+            await Task.Delay(20);
+        Require(loan.Input == "returned" && loan.Input == loan.StockInput && loan.Note == "Checked" &&
+            loan.Query == "history" && loan.Charge == 85,
+            "A model-driven check must let the return handler update immediate, focus-loss and delayed editors.");
+        Require(ReferenceEquals(loan.Selected, loan.Loans[7]) && ReferenceEquals(loan.StockSelected, loan.Selected) &&
+            loan.Position == 7 && loan.Position == loan.StockPosition,
+            "Selections changed by the return handler must reach the model.");
+    }
+
+    private async Task CheckHandledEditsAsync(StressLoan loan)
+    {
+        ConsumedText.SetCurrentValue(TextBox.TextProperty, "Lens");
+        StockText.SetCurrentValue(TextBox.TextProperty, "Lens");
+        ConsumedFlag.SetCurrentValue(CheckBox.IsCheckedProperty, true);
+        StockFlag.SetCurrentValue(CheckBox.IsCheckedProperty, true);
+        HeadlessWindow.Pump();
+        Require(loan.StockInput == "Lens" && loan.Input == loan.StockInput && loan.StockFlag && loan.Flag,
+            "Handled TextChanged and Checked must still update both models.");
+        OnBlur.SetCurrentValue(TextBox.TextProperty, "note");
+        Delayed.SetCurrentValue(TextBox.TextProperty, "filter");
+        Require(loan.Note == "" && loan.Query == "", "Pending edits committed too early.");
+        OnBlur.RaiseEvent(new RoutedEventArgs(LostFocusEvent) { Handled = true });
+        Require(loan.Note == "", "A handled focus event must not commit a pending edit.");
+        OnBlur.RaiseEvent(new RoutedEventArgs(LostFocusEvent));
+        Delayed.RaiseEvent(new RoutedEventArgs(LostFocusEvent));
+        Require(loan.Note == "note", "Handled TextChanged must still mark the editor dirty.");
+        // WPF Delay runs on its timer. The direct editor can flush on focus loss.
+        for (int i = 0; i < 100 && loan.Query != "filter"; i++)
+            await Task.Delay(20);
+        Require(loan.Query == "filter", "Handled TextChanged must still schedule the delayed write.");
+    }
+
+    private void CheckEdits(StressLoan loan)
+    {
+        var selected = loan.Loans[2];
+        void CheckPosition(int expected)
+        {
+            HeadlessWindow.Pump();
+            Require(ReferenceEquals(selected, StockIndex.SelectedItem) && ReferenceEquals(selected, ByIndex.SelectedItem) &&
+                StockIndex.SelectedIndex == expected && loan.StockPosition == expected &&
+                ByIndex.SelectedIndex == expected && loan.Position == expected,
+                $"Selected row moved to {expected}, WPF {StockIndex.SelectedIndex}/{loan.StockPosition}, typed {ByIndex.SelectedIndex}/{loan.Position}.");
+        }
+
+        loan.Loans.Insert(0, new CheckoutDraft { Equipment = "Inserted" });
+        CheckPosition(3);
+        loan.Loans.Move(3, 5);
+        CheckPosition(5);
+        loan.Loans.RemoveAt(0);
+        CheckPosition(4);
+        foreach (var picker in new[] { Picker, StockPicker, ByKey, StockKey, ByIndex, StockIndex })
+            picker.SetCurrentValue(ComboBox.SelectedIndexProperty, 6);
+        HeadlessWindow.Pump();
+        Require(ReferenceEquals(loan.Selected, loan.Loans[6]) && ReferenceEquals(loan.StockSelected, loan.Selected) &&
+            loan.Key == loan.Loans[6].Equipment && loan.StockKey == loan.Key && loan.Position == 6 && loan.StockPosition == 6,
+            "Item, value and index must update even when selection events are handled.");
+
+        loan.Loans = new(loan.Loans.Select(item => new CheckoutDraft { Equipment = item.Equipment }));
+        HeadlessWindow.Pump();
+        Require(StockPicker.SelectedItem is null && Picker.SelectedItem is null &&
+            loan.StockSelected is null && loan.Selected is null &&
+            StockKey.SelectedValue is null && ByKey.SelectedValue is null &&
+            loan.StockKey is null && loan.Key is null, "Replacing the list must retire the selected item and key.");
+        Require(StockIndex.SelectedIndex == -1 && ByIndex.SelectedIndex == -1 &&
+            loan.Position == -1 && loan.StockPosition == -1, "Replacing the list must clear the removed selection.");
+        loan.StockPosition = loan.Position = 2;
+        selected = loan.Loans[2];
+        CheckPosition(2);
+
+        var previous = loan.ValidationSource;
+        previous.Number = 19;
+        previous.SetExternalError("Quantity conflict");
+        HeadlessWindow.Pump();
+        Require(Validation.GetHasError(StockQuantity) && Validation.GetHasError(Quantity),
+            "Both quantities must show notify-data errors without explicit validation flags.");
+        Require(QuantityPreview.Text == Quantity.Text && !Validation.GetHasError(QuantityPreview),
+            "A display-only preview with validation disabled must still update.");
+        loan.ValidationSource = new();
+        HeadlessWindow.Pump();
+        previous.SetExternalError("Retired");
+        HeadlessWindow.Pump();
+        Require(!Validation.GetHasError(StockQuantity) && !Validation.GetHasError(Quantity),
+            "A retired draft must not leave validation errors on the current draft.");
+
+        foreach (var box in new[] { StockFilter, Filter })
+        {
+            box.SetCurrentValue(TextBox.TextProperty, "legal");
+            box.SetCurrentValue(TextBox.TextProperty, "invalid*");
+            HeadlessWindow.Pump();
+            Require(loan.Search.Equipment == "legal", $"{box.Name} must preserve the last accepted value.");
+            box.SetCurrentValue(TextBox.TextProperty, "recovered");
+            HeadlessWindow.Pump();
+            Require(loan.Search.Equipment == "recovered", $"{box.Name} must accept edits after rejection.");
+        }
+    }
 
     internal static async Task RunAsync()
     {
@@ -50,9 +182,23 @@ public partial class MixedStress : UserControl
 #endif
         Require(view.IsLoaded, "The mixed editor must be mounted.");
 #if CHECKOUT_DIRECT
-        Require(!BindingOperations.IsDataBound(view.Picker, ComboBox.SelectedItemProperty) &&
+        Require(!BindingOperations.IsDataBound(view.ByIndex, ComboBox.SelectedIndexProperty) &&
+            !BindingOperations.IsDataBound(view.ByIndex, ItemsControl.ItemsSourceProperty) &&
+            !BindingOperations.IsDataBound(view.QuantityPreview, TextBlock.TextProperty) &&
+            !BindingOperations.IsDataBound(view.Picker, ComboBox.SelectedItemProperty) &&
+            !BindingOperations.IsDataBound(view.ByKey, ComboBox.SelectedValueProperty) &&
+            !BindingOperations.IsDataBound(view.ConsumedText, TextBox.TextProperty) &&
+            !BindingOperations.IsDataBound(view.OnBlur, TextBox.TextProperty) &&
+            !BindingOperations.IsDataBound(view.Delayed, TextBox.TextProperty) &&
             !BindingOperations.IsDataBound(view.Editor, TextBox.TextProperty), "Expected direct paths.");
 #endif
+        var cascade = new StressLoan();
+        view.DataContext = cascade;
+        await view.CheckCascadeAsync(cascade);
+        view.DataContext = model;
+        HeadlessWindow.Pump();
+        await view.CheckHandledEditsAsync(model);
+        view.CheckEdits(model);
         var recent = new Queue<string>();
         for (int i = 0; i < steps; i++)
         {
@@ -149,6 +295,10 @@ public partial class MixedStress : UserControl
                 Require(view.Check.IsChecked == model.Returned && view.Calendar.SelectedDate == model.Due &&
                     view.Level.Value == model.Charge && view.Gauge.Value == model.Charge &&
                     view.Details.IsExpanded == model.Expanded, "Editor values diverged.");
+                Require(view.ByIndex.SelectedIndex == model.Position && model.Position == model.StockPosition &&
+                    view.StockIndex.SelectedIndex == model.StockPosition &&
+                    ReferenceEquals(view.ByIndex.SelectedItem, view.StockIndex.SelectedItem),
+                    $"Selection index diverged: WPF {view.StockIndex.SelectedIndex}/{model.StockPosition}, typed {view.ByIndex.SelectedIndex}/{model.Position}.");
                 Require(ReferenceEquals(view.Picker.ItemsSource, model.Loans) &&
                     ReferenceEquals(view.Picker.SelectedItem, model.Selected) &&
                     view.Selection.Text == (model.Selected?.Equipment ?? "None"), "Selection diverged.");

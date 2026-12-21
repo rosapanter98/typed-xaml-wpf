@@ -24,7 +24,7 @@ internal static class WpfCompiledBinding
 
     internal readonly record struct BoundValueType(ITypeSymbol Type, CSharpCompilation Compilation);
 
-    private sealed record PathStep(ITypeSymbol Receiver, ITypeSymbol ValueType, IPropertySymbol? Property, string? IndexArgument);
+    private sealed record PathStep(ITypeSymbol Receiver, ITypeSymbol ValueType, IPropertySymbol? Property, string? IndexArgument, bool UseName = false);
 
     private enum ColumnUse
     {
@@ -478,7 +478,10 @@ internal static class WpfCompiledBinding
             failure ??= "This deferred resource, style or column target requires native Binding.";
         else if (dataType is null)
             failure ??= "This scope requires an explicit, resolvable x:DataType; use Binding for dynamic contexts.";
-        else if (!startsWithIndexer && !IsReadSource(dataType, requiresNotifications, nativeSourcePath))
+        else if (!startsWithIndexer && !IsReadSource(dataType, requiresNotifications, nativeSourcePath) &&
+            !(requiresNotifications && !nativeSourcePath && !hasBindBack && !hasIndexers &&
+              TypeMemberFinder.FindProperty(dataType, path.Split('.')[0]) is { } first &&
+              HasNativeSignal(dataType, first, context.Compilation)))
             failure ??= explicitSource
                 ? "The selected WPF source must have a statically resolvable CLR type; use Binding for dynamic sources."
                 : "x:DataType must be an ordinary reference-type " +
@@ -555,6 +558,12 @@ internal static class WpfCompiledBinding
             var isFallbackOption = name is "FallbackValue" or "TargetNullValue";
             var isConversionOption = name is "Converter" or "ConverterParameter";
             var isLiteralOption = IsLiteralValueOption(name);
+            if (!objectForm && (isLiteralOption || name == "ConverterParameter") &&
+                HasUnclosedQuote(option.RawValue ?? option.Value))
+            {
+                SetOptionFailure(option, name + " has an unterminated quoted value.");
+                continue;
+            }
             // Quotes inside an XML attribute are data. Only markup-extension
             // arguments use quotes to delimit a literal value.
             var preserveXmlValue = objectForm && (isConversionOption || isLiteralOption);
@@ -814,7 +823,7 @@ internal static class WpfCompiledBinding
             }
             else if (owningViewSource is { Field: var sourceField })
                 AddPathParameter(sourceField.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ".@" + sourceField.Name);
-            else if (nativeSourcePath)
+            else if (nativeSourcePath || step.UseName)
                 pathParts.Add(step.Property!.Name);
             else
                 AddPathParameter(EmitObservedProperty((INamedTypeSymbol)step.Receiver, step.Property!, writable, location, context));
@@ -1204,7 +1213,12 @@ internal static class WpfCompiledBinding
             }
             var member = (MemberAccessExpressionSyntax)step;
             var receiverType = model.GetTypeInfo(member.Expression).Type as INamedTypeSymbol;
-            if (receiverType is null || !IsReadSource(receiverType, requiresNotifications, nativeSourcePath, allowReadOnlyValues))
+            var ordinary = receiverType is not null &&
+                IsReadSource(receiverType, requiresNotifications, nativeSourcePath, allowReadOnlyValues);
+            var useName = !ordinary && receiverType is not null && !nativeSourcePath && requiresNotifications &&
+                model.GetSymbolInfo(member).Symbol is IPropertySymbol candidate &&
+                HasNativeSignal(receiverType, candidate, validation.Compilation);
+            if (receiverType is null || !ordinary && !useName)
             {
                 error = nativeSourcePath
                     ? "Receiver of '" + member.Name + "' cannot be resolved by a statically checked WPF path; use Binding for this source."
@@ -1216,7 +1230,7 @@ internal static class WpfCompiledBinding
                 !IsSupportedPathProperty(property, allowSetterOnlyLeaf && ReferenceEquals(member, leaf)))
             { error = "'" + member.Name + "' must be a public readable instance property on '" + receiverType.ToDisplayString() + "'."; return false; }
             WpfDependencyPropertyRegistration? registration = null;
-            if (nativeSourcePath &&
+            if ((nativeSourcePath || useName) &&
                 WpfExplicitBindingSource.FindDependencyProperty(receiverType, property, validation.Compilation, out registration) is { } field)
             {
                 if (!SymbolEqualityComparer.Default.Equals(field.ContainingType, property.ContainingType) ||
@@ -1248,7 +1262,7 @@ internal static class WpfCompiledBinding
             }
             // Receiver type, rather than declaring owner, retains x:DataType guards,
             // inherited/hidden member identity and explicit interface dispatch.
-            steps.Add(new PathStep(receiverType, property.Type, property, null));
+            steps.Add(new PathStep(receiverType, property.Type, property, null, useName));
         }
         return true;
     }
@@ -1350,6 +1364,29 @@ internal static class WpfCompiledBinding
         dependencyObject is not null && TypeMemberFinder.IsSameOrDerivedFrom(type, dependencyObject) &&
         !type.AllInterfaces.Any(candidate => candidate.SpecialType == SpecialType.System_Collections_IEnumerable) &&
         !IsReactiveComponent(type);
+
+    internal static bool HasUnclosedQuote(string raw)
+    {
+        var text = raw.Trim();
+        return text.Length > 0 && text[0] is '\'' or '"' && !XamlQuotedValueSemantics.IsWrapped(text);
+    }
+
+    // These receivers need WPF's own change subscription for this exact member.
+    // Other segments in the same path still use checked CLR descriptors.
+    internal static bool HasNativeSignal(INamedTypeSymbol receiver, IPropertySymbol property, Compilation compilation)
+    {
+        if (!receiver.IsReferenceType || receiver.TypeKind != TypeKind.Class ||
+            !HasUnambiguousPropertyIdentity(receiver, property)) return false;
+        if (IsAmbientDependencyObject(receiver, compilation))
+            return IsReadSource(receiver, false, true) &&
+                WpfExplicitBindingSource.FindDependencyProperty(receiver, property, compilation, out _) is not null &&
+                WpfExplicitBindingSource.HasProvenDependencyValueType(receiver, property, compilation);
+        return IsReadSource(receiver, false, false) &&
+            TypeMemberFinder.EnumerateInstanceMemberLookupTypes(receiver)
+                .SelectMany(t => t.GetMembers(property.Name + "Changed")).OfType<IEventSymbol>()
+                .Any(e => !e.IsStatic && e.DeclaredAccessibility == Accessibility.Public &&
+                    e.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == "global::System.EventHandler");
+    }
 
     internal static bool IsReadSource(INamedTypeSymbol type, bool requiresNotifications, bool explicitSource,
         bool allowReadOnlyValues = false)

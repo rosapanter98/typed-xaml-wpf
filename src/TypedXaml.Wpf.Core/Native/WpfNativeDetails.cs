@@ -159,6 +159,8 @@ internal sealed class WpfNativeDetails
             if (string.IsNullOrEmpty(prefix))
             {
                 prefix = "detailXaml";
+                for (var suffix = 1; host.GetNamespaceOfPrefix(prefix) is not null; suffix++)
+                    prefix = "detailXaml" + suffix;
                 style.Add(new XAttribute(XNamespace.Xmlns + prefix, WpfXmlNamespaces.Xaml));
             }
             var empty = detail.Empty is null ? new XElement(Wpf + "Grid") :

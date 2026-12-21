@@ -472,7 +472,7 @@ internal sealed class XamlBindingQuickFixProvider : ISuggestedActionsSourceProvi
                     buffer.EditInProgress || !ReferenceEquals(proposal.Solution, provider.workspace.CurrentSolution))
                     return;
 
-                var history = provider.undoManagers.GetTextBufferUndoManager(buffer).TextBufferUndoHistory;
+                if (provider.undoManagers.GetTextBufferUndoManager(buffer)?.TextBufferUndoHistory is not { } history) return;
                 ApplyEdits(buffer, range.Snapshot, history, proposal.Fix, token);
             }
             catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or

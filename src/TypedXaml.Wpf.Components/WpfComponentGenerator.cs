@@ -198,6 +198,10 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         var emitTemplates = false;
         var emitEvents = false;
         var emitReactive = false;
+        var pendingProperties = new List<(PropertyDeclarationSyntax Syntax, IPropertySymbol Symbol)>();
+        var pendingEvents = new List<(INamedTypeSymbol Owner, AttributeSyntax Attribute)>();
+        var acceptedStates = new Dictionary<INamedTypeSymbol, HashSet<string>>(SymbolEqualityComparer.Default);
+        var generatedMembers = new Dictionary<INamedTypeSymbol, HashSet<string>>(SymbolEqualityComparer.Default);
         foreach (var group in markers.GroupBy(attribute => attribute.SyntaxTree))
         {
             var semantic = compilation.GetSemanticModel(group.Key);
@@ -214,18 +218,18 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                     case "DependencyPropertyAttribute":
                         if (declaration is PropertyDeclarationSyntax property &&
                             semantic.GetDeclaredSymbol(property, token) is { } propertySymbol)
-                            AddProperty(output, compilation, properties, property, propertySymbol);
+                            pendingProperties.Add((property, propertySymbol));
                         break;
                     case "AttachedPropertyAttribute":
                         if (declaration is MethodDeclarationSyntax method &&
                             semantic.GetDeclaredSymbol(method, token) is { } methodSymbol)
-                            AddAttached(output, compilation, properties, method, methodSymbol);
+                            AddAttached(output, compilation, properties, generatedMembers, method, methodSymbol);
                         break;
                     case "TemplatedControlAttribute":
                         emitTemplates = true;
                         if (declaration is ClassDeclarationSyntax control &&
                             semantic.GetDeclaredSymbol(control, token) is { } controlType && templates.Add(controlType))
-                            AddTemplate(output, compilation, controlType, location);
+                            AddTemplate(output, compilation, controlType, location, acceptedStates);
                         break;
                     case "PartAttribute":
                     case "PartEventAttribute":
@@ -245,18 +249,7 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                         emitEvents = true;
                         if (declaration is ClassDeclarationSyntax host &&
                             semantic.GetDeclaredSymbol(host, token) is { } eventOwner)
-                        {
-                            if (!events.TryGetValue(eventOwner, out var names))
-                            {
-                                events.Add(eventOwner, names = new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-                                foreach (var inherited in LocalRoutedEvents(compilation, eventOwner.BaseType))
-                                {
-                                    names.Add(inherited);
-                                    names.Add(inherited + "Event");
-                                }
-                            }
-                            AddRoutedEvent(output, compilation, eventOwner, attribute, names);
-                        }
+                            pendingEvents.Add((eventOwner, attribute));
                         break;
                     case "ComponentAttribute":
                         emitReactive = true;
@@ -302,6 +295,27 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
             }
         }
         if (!emitAttributes) return;
+        foreach (var (propertySyntax, propertySymbol) in pendingProperties)
+        {
+            var hasAcceptedState = acceptedStates.TryGetValue(propertySymbol.ContainingType, out var ownerStates) &&
+                ownerStates.Contains(propertySymbol.Name);
+            AddProperty(output, compilation, properties, generatedMembers, propertySyntax, propertySymbol, hasAcceptedState);
+        }
+        foreach (var (eventOwner, eventAttr) in pendingEvents)
+        {
+            if (!events.TryGetValue(eventOwner, out var names))
+            {
+                events.Add(eventOwner, names = new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                foreach (var inherited in LocalRoutedEvents(compilation, eventOwner.BaseType))
+                {
+                    names.Add(inherited);
+                    names.Add(inherited + "Event");
+                }
+            }
+            if (generatedMembers.TryGetValue(eventOwner, out var generated))
+                names.UnionWith(generated);
+            AddRoutedEvent(output, compilation, eventOwner, eventAttr, names);
+        }
         // Avoid introducing e.g. [Part] in existing consumers that import a different PartAttribute.
         var declarations = Attributes + (emitTemplates ? TemplateAttributes : "") + (emitEvents ? EventAttributes : "") +
             (emitReactive ? ReactiveAttributes : "");
@@ -319,7 +333,9 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
     private static void EmitPartial(SourceProductionContext output, INamedTypeSymbol owner, string feature, string members,
         string classAttributes = "")
     {
-        var name = owner.ContainingNamespace.IsGlobalNamespace ? "" : owner.ContainingNamespace.ToDisplayString();
+        var name = owner.ContainingNamespace.IsGlobalNamespace
+            ? ""
+            : owner.ContainingNamespace.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Substring("global::".Length);
         var source = new StringBuilder(Header);
         if (name.Length != 0) source.Append("namespace ").Append(name).Append("\n{\n");
         source.Append(classAttributes).Append("partial class @").Append(owner.Name).Append("\n{\n").Append(members).Append("\n}\n");

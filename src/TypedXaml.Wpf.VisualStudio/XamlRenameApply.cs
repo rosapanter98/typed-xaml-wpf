@@ -48,7 +48,9 @@ internal static class XamlRenameApply
                 var file = pair.Key;
                 var buffer = pair.Value;
                 if (!CanEdit(file, buffer)) throw new InvalidOperationException(file.Path + " changed during rename.");
-                using var transaction = undoManagers.GetTextBufferUndoManager(buffer).TextBufferUndoHistory.CreateTransaction(label);
+                var history = undoManagers.GetTextBufferUndoManager(buffer)?.TextBufferUndoHistory
+                    ?? throw new InvalidOperationException("No undo history available for " + file.Path);
+                using var transaction = history.CreateTransaction(label);
                 using var edit = buffer.CreateEdit();
                 foreach (var change in file.Changes)
                     if (!edit.Replace(new Span(change.Span.Start, change.Span.Length), change.NewText!))

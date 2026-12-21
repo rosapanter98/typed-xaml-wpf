@@ -24,12 +24,18 @@ internal static class Doctor
         var toolVersion = typeof(Doctor).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
             ?.Split('+')[0] ?? typeof(Doctor).Assembly.GetName().Version?.ToString(3) ?? "unknown";
         var projects = DiscoverProjects(input);
-        var centralVersions = ReadCentralPackageVersions(Path.GetDirectoryName(input)!);
+        var centralCache = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
         var reports = new List<ProjectHealth>();
 
         foreach (var projectPath in projects)
         {
             if (!File.Exists(projectPath)) continue;
+            var projectDir = Path.GetDirectoryName(projectPath)!;
+            if (!centralCache.TryGetValue(projectDir, out var centralVersions))
+            {
+                centralVersions = ReadCentralPackageVersions(projectDir);
+                centralCache[projectDir] = centralVersions;
+            }
             reports.Add(InspectProject(projectPath, toolVersion, centralVersions));
         }
 
@@ -116,7 +122,7 @@ internal static class Doctor
                 try
                 {
                     var doc = XDocument.Load(props);
-                    foreach (var item in doc.Descendants("PackageVersion"))
+                    foreach (var item in doc.Descendants().Where(e => e.Name.LocalName == "PackageVersion"))
                     {
                         var id = (string?)item.Attribute("Include");
                         var ver = (string?)item.Attribute("Version");
@@ -135,21 +141,29 @@ internal static class Doctor
     private static ProjectHealth InspectProject(string path, string toolVersion, Dictionary<string, string> centralVersions)
     {
         var doc = XDocument.Load(path);
-        var props = doc.Descendants("PropertyGroup").Elements().ToList();
-        string? Prop(string name) => props.LastOrDefault(e => e.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Trim();
+        var allGroups = doc.Descendants().Where(e => e.Name.LocalName == "PropertyGroup").ToList();
+        var unconditionalProps = allGroups
+            .Where(g => g.Attribute("Condition") is null)
+            .SelectMany(g => g.Elements())
+            .Where(e => e.Attribute("Condition") is null)
+            .ToList();
+        var allProps = allGroups.SelectMany(g => g.Elements()).ToList();
+        string? UnconditionalProp(string name) => unconditionalProps.LastOrDefault(e => e.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Trim();
+        string? AnyProp(string name) => UnconditionalProp(name) ?? allProps.LastOrDefault(e => e.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Trim();
 
-        var tfm = Prop("TargetFrameworks") ?? Prop("TargetFramework") ?? "(unspecified)";
-        var useWpf = string.Equals(Prop("UseWPF"), "true", StringComparison.OrdinalIgnoreCase);
-        var compact = Prop("TypedXamlCompact");
-        var hotReload = Prop("TypedXamlHotReload");
-        var backend = Prop("TypedXamlBackend");
+        var tfm = AnyProp("TargetFrameworks") ?? AnyProp("TargetFramework") ?? "(unspecified)";
+        var useWpf = string.Equals(UnconditionalProp("UseWPF") ?? AnyProp("UseWPF"), "true", StringComparison.OrdinalIgnoreCase);
+        var compact = AnyProp("TypedXamlCompact");
+        var hotReload = AnyProp("TypedXamlHotReload");
+        var backend = UnconditionalProp("TypedXamlBackend");
 
         string? PackageVer(string id)
         {
-            var elem = doc.Descendants("PackageReference")
+            var elem = doc.Descendants()
+                .Where(e => e.Name.LocalName == "PackageReference")
                 .FirstOrDefault(e => string.Equals((string?)e.Attribute("Include"), id, StringComparison.OrdinalIgnoreCase));
             if (elem is null) return null;
-            var v = (string?)elem.Attribute("Version") ?? elem.Element("Version")?.Value?.Trim();
+            var v = (string?)elem.Attribute("Version") ?? elem.Elements().FirstOrDefault(e => e.Name.LocalName == "Version")?.Value?.Trim();
             if (string.IsNullOrWhiteSpace(v) && centralVersions.TryGetValue(id, out var central))
                 v = central;
             return v ?? "(implicit)";

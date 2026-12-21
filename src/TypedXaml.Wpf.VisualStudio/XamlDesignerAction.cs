@@ -82,8 +82,8 @@ internal sealed class XamlDesignerAction(VisualStudioWorkspace workspace, Soluti
         using var reader = XmlReader.Create(new StringReader(result.PreparedXaml),
             new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
         var root = XElement.Load(reader, LoadOptions.PreserveWhitespace);
-        if (scope.Dictionary) return PreviewDictionary(root)?.ToString(SaveOptions.DisableFormatting);
         root.Attribute(XName.Get("Class", "http://schemas.microsoft.com/winfx/2006/xaml"))?.Remove();
+        if (scope.Dictionary) return PreviewDictionary(root)?.ToString(SaveOptions.DisableFormatting);
         return root.ToString(SaveOptions.DisableFormatting);
     }
 

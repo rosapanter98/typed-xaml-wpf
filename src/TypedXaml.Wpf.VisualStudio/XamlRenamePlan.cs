@@ -130,7 +130,8 @@ internal sealed class XamlRenamePlan
         }
         if (files.Count == 0 || declarations.Any(declaration =>
             declaration.Property.Locations.FirstOrDefault() is not { SourceTree: { } tree } location ||
-            !files.TryGetValue(tree.FilePath, out var edit) ||
+            string.IsNullOrEmpty(tree.FilePath) || !Path.IsPathRooted(tree.FilePath) ||
+            !files.TryGetValue(Path.GetFullPath(tree.FilePath), out var edit) ||
             !edit.Changes.Any(change => change.Span == location.SourceSpan)))
             return new("Roslyn could not verify the declaration in every loaded project.");
 

@@ -117,12 +117,27 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                            <TextBox x:Name="PART_Input" MinWidth="110" BorderThickness="0" Background="Transparent"
-                                     Foreground="{TemplateBinding Foreground}" Padding="4,2"
-                                     VerticalAlignment="Center"
-                                     ui:Input.Hint="{TemplateBinding Placeholder}"/>
+                            <Grid MinWidth="110" VerticalAlignment="Center">
+                                <TextBlock x:Name="PlaceholderText"
+                                           Text="{TemplateBinding Placeholder}"
+                                           Foreground="{DynamicResource {ui:ThemeKey Muted}}"
+                                           Padding="6,2"
+                                           VerticalAlignment="Center"
+                                           IsHitTestVisible="False"
+                                           Visibility="Collapsed"/>
+                                <TextBox x:Name="PART_Input" MinWidth="110" BorderThickness="0" Background="Transparent"
+                                         Foreground="{TemplateBinding Foreground}"
+                                         CaretBrush="{DynamicResource {ui:ThemeKey Text}}"
+                                         Padding="4,2"
+                                         VerticalAlignment="Center"/>
+                            </Grid>
                         </WrapPanel>
                     </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger SourceName="PART_Input" Property="Text" Value="">
+                            <Setter TargetName="PlaceholderText" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -252,8 +267,7 @@
                                             <Condition Property="IsMouseOver" Value="True"/>
                                             <Condition Property="IsSelected" Value="False"/>
                                         </MultiTrigger.Conditions>
-                                        <Setter TargetName="Pill" Property="Background" Value="{DynamicResource {ui:ThemeKey Border}}"/>
-                                        <Setter TargetName="Pill" Property="Opacity" Value="0.55"/>
+                                        <Setter TargetName="Pill" Property="Background" Value="{DynamicResource {ui:ThemeKey Hover}}"/>
                                     </MultiTrigger>
                                     <Trigger Property="IsSelected" Value="True">
                                         <Setter TargetName="Pill" Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}"/>

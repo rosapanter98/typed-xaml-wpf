@@ -28,8 +28,8 @@ public partial class InfoBar : Control
 
     partial void OnIsOpenChanged(bool value)
     {
-        // Notify listeners while the closing message is still current.
-        if (!value) RaiseDismissed();
+        // Notify listeners while the closing message is still current, skipping initial XAML load.
+        if (!value && IsInitialized) RaiseDismissed();
     }
 
     [OnClick(nameof(DismissButton))]

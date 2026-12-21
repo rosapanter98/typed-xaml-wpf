@@ -12,7 +12,8 @@ public sealed partial class WpfComponentGenerator
 
     private static void AddProperty(SourceProductionContext output, Compilation compilation,
         Dictionary<INamedTypeSymbol, Dictionary<string, string>> properties,
-        PropertyDeclarationSyntax syntax, IPropertySymbol symbol)
+        Dictionary<INamedTypeSymbol, HashSet<string>> generatedMembers,
+        PropertyDeclarationSyntax syntax, IPropertySymbol symbol, bool hasAcceptedState)
     {
         var owner = symbol.ContainingType;
         if (!PartialOwner(syntax) || !Inherits(owner, compilation.GetTypeByMetadataName("System.Windows.DependencyObject")) ||
@@ -28,7 +29,7 @@ public sealed partial class WpfComponentGenerator
         }
 
         var readOnly = symbol.SetMethod.DeclaredAccessibility == Accessibility.Private;
-        if (MetadataError(compilation, symbol, readOnly, out var metadata, out var hook) is { } error)
+        if (MetadataError(compilation, symbol, readOnly, hasAcceptedState, out var metadata, out var hook) is { } error)
         {
             output.ReportDiagnostic(Diagnostic.Create(Dependency, syntax.Identifier.GetLocation(), error));
             return;
@@ -44,12 +45,13 @@ public sealed partial class WpfComponentGenerator
                     {{setter}} => SetValue({{key}}, value);
                 }
             """;
-        AddMembers(output, properties, owner, name, symbol.Type, syntax.Identifier.GetLocation(), members + hook,
+        AddMembers(output, properties, generatedMembers, owner, name, symbol.Type, syntax.Identifier.GetLocation(), members + hook,
             attached: false, readOnly: readOnly, metadata: metadata);
     }
 
     private static void AddAttached(SourceProductionContext output, Compilation compilation,
         Dictionary<INamedTypeSymbol, Dictionary<string, string>> properties,
+        Dictionary<INamedTypeSymbol, HashSet<string>> generatedMembers,
         MethodDeclarationSyntax syntax, IMethodSymbol symbol)
     {
         if (!PartialOwner(syntax) || !symbol.IsStatic || !symbol.IsPartialDefinition || symbol.IsGenericMethod ||
@@ -75,7 +77,7 @@ public sealed partial class WpfComponentGenerator
                 public static void Set{{name}}(global::System.Windows.DependencyObject target, {{type}} value)
                     => target.SetValue({{name}}Property, value);
             """;
-        AddMembers(output, properties, symbol.ContainingType, name, symbol.ReturnType, syntax.Identifier.GetLocation(), members, attached: true);
+        AddMembers(output, properties, generatedMembers, symbol.ContainingType, name, symbol.ReturnType, syntax.Identifier.GetLocation(), members, attached: true);
     }
 
     private static bool PartialOwner(MemberDeclarationSyntax syntax) =>
@@ -87,6 +89,7 @@ public sealed partial class WpfComponentGenerator
         type.TypeKind is not (TypeKind.Pointer or TypeKind.FunctionPointer or TypeKind.Dynamic or TypeKind.Error) && !type.IsRefLikeType;
 
     private static void AddMembers(SourceProductionContext output, Dictionary<INamedTypeSymbol, Dictionary<string, string>> properties,
+        Dictionary<INamedTypeSymbol, HashSet<string>> generatedMembers,
         INamedTypeSymbol owner, string name, ITypeSymbol type, Location location, string accessors, bool attached,
         bool readOnly = false, string metadata = "")
     {
@@ -99,6 +102,11 @@ public sealed partial class WpfComponentGenerator
                 $"'{owner.Name}' already declares members for '{name}'. Keep either the generated or the manual registration."));
             return;
         }
+        if (!generatedMembers.TryGetValue(owner, out var generated))
+            generatedMembers.Add(owner, generated = new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        generated.Add(name + "Property");
+        if (readOnly) generated.Add(name + "PropertyKey");
+        if (attached) generated.Add("Set" + name);
 
         var register = attached ? "RegisterAttached" : readOnly ? "RegisterReadOnly" : "Register";
         var registration = $"global::System.Windows.DependencyProperty.{register}(\"{name}\", typeof({TypeName(type)}), typeof({TypeName(owner)}){metadata})";

@@ -295,7 +295,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                     var expression = string.Empty;
                     var bound = direct
                         ? WpfCompiledBinding.TryBindNativeTrigger(assignment with { Value = markup }, host, context, out expression)
-                        : WpfExpressionOptions.IsMarker(value, context) &&
+                        : WpfExpressionBinding.IsCandidate(assignment, context) &&
                           WpfExpressionBinding.TryBind(assignment, context.Compilation.GetSpecialType(SpecialType.System_Boolean),
                               context, out expression);
                     if (!bound)

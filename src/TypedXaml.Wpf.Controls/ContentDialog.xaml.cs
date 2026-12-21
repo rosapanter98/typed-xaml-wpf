@@ -66,11 +66,12 @@ public sealed partial class ContentDialog : Control
     private bool ShowCore(Window owner, CancellationToken token)
     {
         var focus = Keyboard.FocusedElement as UIElement;
+        Window? window = null;
         try
         {
             token.ThrowIfCancellationRequested();
             if (!owner.IsVisible) return false;
-            var window = new Window
+            window = new Window
             {
                 Owner = owner, ShowInTaskbar = false, ResizeMode = ResizeMode.NoResize,
                 WindowStartupLocation = WindowStartupLocation.CenterOwner, SizeToContent = SizeToContent.WidthAndHeight
@@ -101,7 +102,12 @@ public sealed partial class ContentDialog : Control
         finally
         {
             ConfigureKeys(false);
-            if (host != null) host.Content = null;
+            if (window != null)
+            {
+                window.Content = null;
+                BindingOperations.ClearAllBindings(window);
+                window.Owner = null;
+            }
             host = null;
             pending = false;
             if (focus is { IsEnabled: true, IsVisible: true, Focusable: true } &&

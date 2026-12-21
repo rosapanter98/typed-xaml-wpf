@@ -1,0 +1,11 @@
+<StackPanel x:Class="WpfBindingBenchmark.TypedCard"
+            xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+            xmlns:local="clr-namespace:WpfBindingBenchmark"
+            xmlns:tx="urn:typed-xaml"
+            x:DataType="local:TelemetryModel">
+    <TextBlock Text="{tx:Bind Name, Mode=OneWay}"/>
+    <ProgressBar Value="{tx:Bind Progress, Mode=OneWay}"/>
+    <Border Visibility="{tx:Visible IsActive}"/>
+    <Button IsEnabled="{tx:Bind CanRun, Mode=OneWay}"/>
+</StackPanel>

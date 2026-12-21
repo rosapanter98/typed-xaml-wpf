@@ -38,7 +38,8 @@ $temp = Join-Path $OutputRoot 'tmp'
 foreach ($path in @($source, $packages, $temp)) { [void][IO.Directory]::CreateDirectory($path) }
 $fixture = Join-Path $PSScriptRoot '../tests/WpfBindingBenchmark'
 $typedSearch = $Collections -and [version]($version.Split('-')[0]) -ge [version]'2.4.0'
-$files = @('Program.cs','CollectionProbe.cs','ThumbnailProbe.cs','StockGrid.xaml','TypedGrid.xaml')
+$files = @('Program.cs','CollectionProbe.cs','ThumbnailProbe.cs','StockGrid.xaml','TypedGrid.xaml',
+    'DirectBindingProbe.cs','StockCard.xaml','TypedCard.xaml')
 if ($typedSearch) { $files += 'QueryGrid.xaml' }
 foreach ($file in $files) {
     Copy-Item -LiteralPath (Join-Path $fixture $file) -Destination $source

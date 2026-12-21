@@ -13,7 +13,7 @@ internal static class AiRules
         - Set `DataType="local:MyViewModel"` on the root `Window` or `UserControl` (or use `[Component]` on the code-behind class).
         - `{Bind Path}` — compile-time checked binding (`TX0215` catches typos). Supports `Mode=OneWay|TwoWay|OneTime`, `Debounce=250`, `StringFormat`, `FallbackValue`, `TargetNullValue`, `BindBack=ParseMethod`.
         - `{= CSharpExpr}` — inline typed expression (zero converters): `Text='{= Count > 0 ? $"{Count} items" : "Empty"}'`.
-        - `{Visible BoolProp}` / `{Not BoolProp}` — Boolean-to-Visibility / negated Boolean without converters.
+        - `{Visible BoolProp}` / `{tx:Not BoolProp}` — Boolean-to-Visibility / negated Boolean without converters.
         - `{Call Method(arg), When='CanRun'}` — typed `ICommand` / event call directly to ViewModel methods (`Parent.Method(Item)` inside templates).
         - `{Resource Key}` — compile-time verified resource lookup (`TX0227`).
         - Opt-in 3.0 direct zero-boxing bindings: `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` in `.csproj` (optional coverage report: `<TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>`). Supports `OneWay`, `OneTime`, multi-hop paths, `{= expr}`, `{Visible}`, `{tx:Not}`, `DataTemplate`s, and `TwoWay` (`TextBox` + `Debounce`, `CheckBox`/`ToggleButton`, `Slider`, `Selector` `SelectedItem`/`SelectedIndex`/`SelectedValue`, `DatePicker.SelectedDate`, `Expander.IsExpanded`, `Popup.IsOpen`).
@@ -31,7 +31,7 @@ internal static class AiRules
         - `<tx:Await Task="{Bind LoadTask}"><tx:Loading>...</tx:Loading><tx:Error>...</tx:Error><tx:Loaded><TextBlock Text="{Bind ResultProp}"/></tx:Loaded></tx:Await>` (`<tx:Loaded>` infers `T` from `Task<T>`).
 
         ## Component Authoring (`[Component]`, `[Observable]` / `[State]`, `[Prop]`, `[Command]`)
-        - `[Component]` on `partial class MyCard : UserControl` auto-implements `INotifyPropertyChanged`, wires `DataContext = this`, and auto-infers root XAML `DataType` (no `DataType="..."` attribute needed).
+        - `[Component]` on `partial class MyCard : UserControl` auto-implements `INotifyPropertyChanged`, sets the content DataContext to the component while preserving the parent context on the control, and auto-infers root XAML `DataType` (no `DataType="..."` attribute needed).
         - `[Observable]` (or `[State]`) on private fields generates notifying properties and **auto-tracks** get-only computed properties (`public string Summary => $"{Count}";`) without `[NotifyPropertyChangedFor]`.
         - `[Prop]` on `partial` properties generates WPF `DependencyProperty` + computed-property notifications.
         - Collection-aware: `[Observable]`/`[Prop]` collections implementing `INotifyCollectionChanged` automatically notify dependent computed properties & command `CanExecute` when items are added/removed.
@@ -45,18 +45,30 @@ internal static class AiRules
 
     internal static int Run(string[] args)
     {
-        var format = "stdout";
+        string? format = null;
         string? output = null;
         for (var i = 1; i < args.Length; i++)
         {
-            if (args[i] == "--format" && i + 1 < args.Length) { format = args[++i].ToLowerInvariant(); continue; }
-            if (args[i] == "--output" && i + 1 < args.Length) { output = args[++i]; continue; }
-            if (args[i] == "--stdout") { format = "stdout"; continue; }
-            Console.Error.WriteLine("Unknown ai-rules option: " + args[i]);
+            var hasValue = i + 1 < args.Length && !string.IsNullOrWhiteSpace(args[i + 1]) &&
+                !args[i + 1].StartsWith("--", StringComparison.Ordinal);
+            if (args[i] == "--format" && format is null && hasValue) { format = args[++i].ToLowerInvariant(); continue; }
+            if (args[i] == "--output" && output is null && hasValue) { output = args[++i]; continue; }
+            if (args[i] == "--stdout" && format is null) { format = "stdout"; continue; }
+            Console.Error.WriteLine("Invalid or repeated ai-rules option: " + args[i]);
             return 2;
         }
 
-        if (format == "stdout" && output is null)
+        if (format is not (null or "stdout" or "agents" or "copilot" or "cursor" or "llms"))
+        {
+            Console.Error.WriteLine("Supported formats: stdout, agents, copilot, cursor, llms.");
+            return 2;
+        }
+        if (format == "stdout" && output is not null)
+        {
+            Console.Error.WriteLine("Use either stdout or --output, not both.");
+            return 2;
+        }
+        if (format is null or "stdout" && output is null)
         {
             Console.WriteLine(RulesContent);
             return 0;
@@ -68,22 +80,25 @@ internal static class AiRules
             "copilot" => Path.Combine(".github", "copilot-instructions.md"),
             "cursor" => Path.Combine(".cursor", "rules", "typed-xaml.mdc"),
             "llms" => "llms.txt",
-            _ => null
+            _ => throw new InvalidOperationException()
         };
-        if (target is null)
-        {
-            Console.Error.WriteLine("Supported formats: stdout, agents, copilot, cursor, llms.");
-            return 2;
-        }
-
-        var fullPath = Path.GetFullPath(target);
-        var dir = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         var payload = format == "cursor"
             ? "---\ndescription: TypedXaml.Wpf syntax and component rules\nglobs: [\"**/*.xaml\", \"**/*.xaml.cs\"]\n---\n\n" + RulesContent
             : RulesContent;
-        File.WriteAllText(fullPath, payload, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        Console.WriteLine($"Wrote TypedXaml.Wpf AI rules to {fullPath}");
-        return 0;
+        try
+        {
+            var fullPath = Path.GetFullPath(target);
+            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+            using (var stream = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+                writer.Write(payload);
+            Console.WriteLine($"Wrote TypedXaml.Wpf AI rules to {fullPath}");
+            return 0;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            Console.Error.WriteLine($"Could not create '{target}': {error.Message} Use --output with a new path or --stdout.");
+            return 1;
+        }
     }
 }

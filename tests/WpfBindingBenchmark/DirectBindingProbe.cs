@@ -1,69 +1,87 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Threading;
 
 namespace WpfBindingBenchmark;
+
+public partial class StockCard : StackPanel
+{
+    public StockCard() => InitializeComponent();
+}
+
+public partial class TypedCard : StackPanel
+{
+    public TypedCard() => InitializeComponent();
+}
 
 internal static class DirectBindingProbe
 {
     private const int UpdateTicks = 50_000;
-    private const int RowInstantiations = 5_000;
-    private static readonly BooleanToVisibilityConverter BoolToVis = new();
+    private const int RowInstantiations = 1_000;
 
-    internal static int Run()
+    // Build this same project with each package. Never substitute hand-written
+    // property change handlers for the compiler output being measured.
+    internal static int Run(bool direct, bool typedFirst)
     {
-        // Warmup all three paths before measuring.
-        MeasureUpdates("Stock", SetupStock, 1_000);
-        MeasureUpdates("Typed2x", SetupTyped2x, 1_000);
-        MeasureUpdates("Direct3x", SetupDirect3x, 1_000);
-        MeasureInstantiation("Stock", SetupStock, 200);
-        MeasureInstantiation("Typed2x", SetupTyped2x, 200);
-        MeasureInstantiation("Direct3x", SetupDirect3x, 200);
-
-        var updates = new[]
+        var routes = new (string Name, Func<StackPanel> Create)[]
         {
-            MeasureUpdates("Stock", SetupStock, UpdateTicks),
-            MeasureUpdates("Typed2x", SetupTyped2x, UpdateTicks),
-            MeasureUpdates("Direct3x", SetupDirect3x, UpdateTicks)
+            ("Stock", static () => new StockCard()),
+            (direct ? "Direct" : "Typed", static () => new TypedCard())
         };
+        if (typedFirst) Array.Reverse(routes);
 
-        var rows = new[]
+        foreach (var route in routes)
         {
-            MeasureInstantiation("Stock", SetupStock, RowInstantiations),
-            MeasureInstantiation("Typed2x", SetupTyped2x, RowInstantiations),
-            MeasureInstantiation("Direct3x", SetupDirect3x, RowInstantiations)
-        };
+            VerifyRoute(route.Create(), route.Name);
+            Measure(route, 2_000, 50);
+        }
 
-        var report = new
-        {
-            Runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
-            UpdateTicks,
-            RowInstantiations,
-            HighFrequencyUpdates = updates,
-            RowInstantiation = rows
-        };
-        Console.WriteLine(JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
+        var results = routes.Select(route => Measure(route, UpdateTicks, RowInstantiations)).ToArray();
+        Console.WriteLine(JsonSerializer.Serialize(new { Runtime = Environment.Version.ToString(), UpdateTicks, RowInstantiations, Results = results }));
         return 0;
     }
 
-    private sealed record ProbeResult(string Strategy, double ElapsedMs, long AllocatedBytes, double BytesPerOp);
+    private static void VerifyRoute(StackPanel card, string name)
+    {
+        var model = new TelemetryModel { Name = "Probe", Progress = 37, CanRun = false, IsActive = false };
+        card.DataContext = model;
+        card.Dispatcher.Invoke(static () => { }, DispatcherPriority.DataBind);
+        var text = BindingOperations.GetBinding(card.Children[0], TextBlock.TextProperty);
+        if (name == "Stock" && text?.Path.Path != "Name" ||
+            name == "Typed" && text?.Path.PathParameters.Count != 1 ||
+            name == "Direct" && (BindingOperations.IsDataBound(card.Children[0], TextBlock.TextProperty) ||
+                BindingOperations.IsDataBound(card.Children[1], ProgressBar.ValueProperty) ||
+                BindingOperations.IsDataBound(card.Children[2], UIElement.VisibilityProperty) ||
+                BindingOperations.IsDataBound(card.Children[3], UIElement.IsEnabledProperty)))
+            throw new InvalidOperationException($"{name} used an unexpected binding route.");
+        Check(card, model);
+        model.CanRun = model.IsActive = true;
+        Check(card, model);
+        card.DataContext = null;
+    }
 
-    private sealed record BoundCard(TelemetryModel Model, TextBlock Title, ProgressBar Bar, Border Badge, Button Action, Action Detach);
+    private static void Check(StackPanel card, TelemetryModel model)
+    {
+        if (((TextBlock)card.Children[0]).Text != model.Name ||
+            ((ProgressBar)card.Children[1]).Value != model.Progress ||
+            card.Children[2].Visibility != (model.IsActive ? Visibility.Visible : Visibility.Collapsed) ||
+            card.Children[3].IsEnabled != model.CanRun)
+            throw new InvalidOperationException($"{card.GetType().Name} failed to synchronize. Text={((TextBlock)card.Children[0]).Text}, progress={((ProgressBar)card.Children[1]).Value}, visibility={card.Children[2].Visibility}, enabled={card.Children[3].IsEnabled}.");
+    }
 
-    private static ProbeResult MeasureUpdates(string name, Func<TelemetryModel, BoundCard> factory, int ticks)
+    private static object Measure((string Name, Func<StackPanel> Create) route, int ticks, int rows)
     {
         var model = new TelemetryModel();
-        var card = factory(model);
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-
-        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
-        var sw = Stopwatch.StartNew();
+        var card = route.Create();
+        card.DataContext = model;
+        card.Dispatcher.Invoke(static () => { }, DispatcherPriority.DataBind);
+        Collect();
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
+        long start = Stopwatch.GetTimestamp();
         for (var i = 0; i < ticks; i++)
         {
             model.Name = (i & 1) == 0 ? "ROV-04" : "ROV-07";
@@ -71,162 +89,71 @@ internal static class DirectBindingProbe
             model.IsActive = (i & 1) == 0;
             model.CanRun = (i & 3) != 0;
         }
-        sw.Stop();
-        var alloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-        if (card.Title.Text != model.Name || Math.Abs(card.Bar.Value - model.Progress) > 0.001)
-            throw new InvalidOperationException($"{name} binding did not synchronize final state.");
-        card.Detach();
-        return new ProbeResult(name, Math.Round(sw.Elapsed.TotalMilliseconds, 2), alloc, Math.Round(alloc / (double)ticks, 1));
+        var updates = Stopwatch.GetElapsedTime(start);
+        var updateBytes = GC.GetAllocatedBytesForCurrentThread() - allocated;
+        Check(card, model);
+        card.DataContext = null;
+
+        Collect();
+        allocated = GC.GetAllocatedBytesForCurrentThread();
+        start = Stopwatch.GetTimestamp();
+        for (var i = 0; i < rows; i++)
+        {
+            var row = route.Create();
+            row.DataContext = model;
+            row.Dispatcher.Invoke(static () => { }, DispatcherPriority.DataBind);
+            Check(row, model);
+            row.DataContext = null;
+        }
+        var creation = Stopwatch.GetElapsedTime(start);
+        var creationBytes = GC.GetAllocatedBytesForCurrentThread() - allocated;
+        return new { route.Name, UpdateMs = updates.TotalMilliseconds, UpdateBytes = updateBytes,
+            CreationMs = creation.TotalMilliseconds, CreationBytes = creationBytes };
     }
 
-    private static ProbeResult MeasureInstantiation(string name, Func<TelemetryModel, BoundCard> factory, int count)
+    private static void Collect()
     {
-        var model = new TelemetryModel { Name = "ROV-04", Progress = 42.5, IsActive = true, CanRun = true };
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
-
-        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
-        var sw = Stopwatch.StartNew();
-        for (var i = 0; i < count; i++)
-        {
-            var card = factory(model);
-            if (card.Title.Text != "ROV-04")
-                throw new InvalidOperationException($"{name} did not bind initial text.");
-            card.Detach();
-        }
-        sw.Stop();
-        var alloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-        return new ProbeResult(name, Math.Round(sw.Elapsed.TotalMilliseconds, 2), alloc, Math.Round(alloc / (double)count, 1));
     }
+}
 
-    private static BoundCard SetupStock(TelemetryModel model)
+public sealed class TelemetryModel : INotifyPropertyChanged
+{
+    private static readonly PropertyChangedEventArgs NameArgs = new(nameof(Name));
+    private static readonly PropertyChangedEventArgs ProgressArgs = new(nameof(Progress));
+    private static readonly PropertyChangedEventArgs IsActiveArgs = new(nameof(IsActive));
+    private static readonly PropertyChangedEventArgs CanRunArgs = new(nameof(CanRun));
+
+    private string name = string.Empty;
+    private double progress;
+    private bool isActive;
+    private bool canRun;
+
+    public string Name
     {
-        var title = new TextBlock();
-        var bar = new ProgressBar();
-        var badge = new Border();
-        var action = new Button();
-        title.SetBinding(TextBlock.TextProperty, new Binding(nameof(TelemetryModel.Name)) { Source = model, Mode = BindingMode.OneWay });
-        bar.SetBinding(ProgressBar.ValueProperty, new Binding(nameof(TelemetryModel.Progress)) { Source = model, Mode = BindingMode.OneWay });
-        badge.SetBinding(UIElement.VisibilityProperty, new Binding(nameof(TelemetryModel.IsActive)) { Source = model, Mode = BindingMode.OneWay, Converter = BoolToVis });
-        action.SetBinding(UIElement.IsEnabledProperty, new Binding(nameof(TelemetryModel.CanRun)) { Source = model, Mode = BindingMode.OneWay });
-        return new BoundCard(model, title, bar, badge, action, () =>
-        {
-            BindingOperations.ClearAllBindings(title);
-            BindingOperations.ClearAllBindings(bar);
-            BindingOperations.ClearAllBindings(badge);
-            BindingOperations.ClearAllBindings(action);
-        });
+        get => name;
+        set { if (name != value) { name = value; PropertyChanged?.Invoke(this, NameArgs); } }
     }
 
-    private static readonly PropertyDescriptor NameAccessor = new DirectAccessor<TelemetryModel, string>(nameof(TelemetryModel.Name), m => m.Name);
-    private static readonly PropertyDescriptor ProgressAccessor = new DirectAccessor<TelemetryModel, double>(nameof(TelemetryModel.Progress), m => m.Progress);
-    private static readonly PropertyDescriptor IsActiveAccessor = new DirectAccessor<TelemetryModel, bool>(nameof(TelemetryModel.IsActive), m => m.IsActive);
-    private static readonly PropertyDescriptor CanRunAccessor = new DirectAccessor<TelemetryModel, bool>(nameof(TelemetryModel.CanRun), m => m.CanRun);
-
-    private static BoundCard SetupTyped2x(TelemetryModel model)
+    public double Progress
     {
-        var title = new TextBlock();
-        var bar = new ProgressBar();
-        var badge = new Border();
-        var action = new Button();
-        title.SetBinding(TextBlock.TextProperty, new Binding { Source = model, Path = new PropertyPath("(0)", NameAccessor), Mode = BindingMode.OneWay });
-        bar.SetBinding(ProgressBar.ValueProperty, new Binding { Source = model, Path = new PropertyPath("(0)", ProgressAccessor), Mode = BindingMode.OneWay });
-        badge.SetBinding(UIElement.VisibilityProperty, new Binding { Source = model, Path = new PropertyPath("(0)", IsActiveAccessor), Mode = BindingMode.OneWay, Converter = BoolToVis });
-        action.SetBinding(UIElement.IsEnabledProperty, new Binding { Source = model, Path = new PropertyPath("(0)", CanRunAccessor), Mode = BindingMode.OneWay });
-        return new BoundCard(model, title, bar, badge, action, () =>
-        {
-            BindingOperations.ClearAllBindings(title);
-            BindingOperations.ClearAllBindings(bar);
-            BindingOperations.ClearAllBindings(badge);
-            BindingOperations.ClearAllBindings(action);
-        });
+        get => progress;
+        set { if (progress != value) { progress = value; PropertyChanged?.Invoke(this, ProgressArgs); } }
     }
 
-    // Prototype of what Typed XAML 3.0 Direct Zero-Boxing Bindings would generate.
-    private static BoundCard SetupDirect3x(TelemetryModel model)
+    public bool IsActive
     {
-        var title = new TextBlock { Text = model.Name };
-        var bar = new ProgressBar { Value = model.Progress };
-        var badge = new Border { Visibility = model.IsActive ? Visibility.Visible : Visibility.Collapsed };
-        var action = new Button { IsEnabled = model.CanRun };
-
-        PropertyChangedEventHandler handler = (_, e) =>
-        {
-            switch (e.PropertyName)
-            {
-                case nameof(TelemetryModel.Name):
-                    title.Text = model.Name;
-                    break;
-                case nameof(TelemetryModel.Progress):
-                    bar.Value = model.Progress;
-                    break;
-                case nameof(TelemetryModel.IsActive):
-                    badge.Visibility = model.IsActive ? Visibility.Visible : Visibility.Collapsed;
-                    break;
-                case nameof(TelemetryModel.CanRun):
-                    action.IsEnabled = model.CanRun;
-                    break;
-                case null or "":
-                    title.Text = model.Name;
-                    bar.Value = model.Progress;
-                    badge.Visibility = model.IsActive ? Visibility.Visible : Visibility.Collapsed;
-                    action.IsEnabled = model.CanRun;
-                    break;
-            }
-        };
-        model.PropertyChanged += handler;
-        return new BoundCard(model, title, bar, badge, action, () => model.PropertyChanged -= handler);
+        get => isActive;
+        set { if (isActive != value) { isActive = value; PropertyChanged?.Invoke(this, IsActiveArgs); } }
     }
 
-    private sealed class DirectAccessor<TSource, TValue>(string name, Func<TSource, TValue> getter) : PropertyDescriptor(name, null)
+    public bool CanRun
     {
-        public override Type ComponentType => typeof(TSource);
-        public override bool IsReadOnly => true;
-        public override Type PropertyType => typeof(TValue);
-        public override bool CanResetValue(object component) => false;
-        public override object? GetValue(object? component) => component is TSource typed ? getter(typed) : null;
-        public override void ResetValue(object component) { }
-        public override void SetValue(object? component, object? value) { }
-        public override bool ShouldSerializeValue(object component) => false;
+        get => canRun;
+        set { if (canRun != value) { canRun = value; PropertyChanged?.Invoke(this, CanRunArgs); } }
     }
 
-    private sealed class TelemetryModel : INotifyPropertyChanged
-    {
-        private static readonly PropertyChangedEventArgs NameArgs = new(nameof(Name));
-        private static readonly PropertyChangedEventArgs ProgressArgs = new(nameof(Progress));
-        private static readonly PropertyChangedEventArgs IsActiveArgs = new(nameof(IsActive));
-        private static readonly PropertyChangedEventArgs CanRunArgs = new(nameof(CanRun));
-
-        private string name = string.Empty;
-        private double progress;
-        private bool isActive;
-        private bool canRun;
-
-        public string Name
-        {
-            get => name;
-            set { if (name != value) { name = value; PropertyChanged?.Invoke(this, NameArgs); } }
-        }
-
-        public double Progress
-        {
-            get => progress;
-            set { if (progress != value) { progress = value; PropertyChanged?.Invoke(this, ProgressArgs); } }
-        }
-
-        public bool IsActive
-        {
-            get => isActive;
-            set { if (isActive != value) { isActive = value; PropertyChanged?.Invoke(this, IsActiveArgs); } }
-        }
-
-        public bool CanRun
-        {
-            get => canRun;
-            set { if (canRun != value) { canRun = value; PropertyChanged?.Invoke(this, CanRunArgs); } }
-        }
-
-        public event PropertyChangedEventHandler? PropertyChanged;
-    }
+    public event PropertyChangedEventHandler? PropertyChanged;
 }

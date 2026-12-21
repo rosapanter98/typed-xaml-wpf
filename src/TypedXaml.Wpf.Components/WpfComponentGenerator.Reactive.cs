@@ -11,7 +11,8 @@ namespace TypedXaml.Wpf.Components;
 
 public sealed partial class WpfComponentGenerator
 {
-    private static void EmitReactiveComponent(SourceProductionContext output, Compilation compilation, INamedTypeSymbol owner)
+    private static void EmitReactiveComponent(SourceProductionContext output, Compilation compilation, INamedTypeSymbol owner,
+        HashSet<INamedTypeSymbol> reactiveOwners)
     {
         var token = output.CancellationToken;
         if (owner.ContainingType is not null)
@@ -32,12 +33,17 @@ public sealed partial class WpfComponentGenerator
         var feSymbol = compilation.GetTypeByMetadataName("System.Windows.FrameworkElement");
         var dpObjectSymbol = compilation.GetTypeByMetadataName("System.Windows.DependencyObject");
 
-        var implementsInpc = inpcSymbol is not null && (
+        // Members generated for another source class are not in this compilation yet.
+        // Reuse its event and notification method, including through generic base classes.
+        var reactiveBase = owner.BaseType;
+        while (reactiveBase is not null && !reactiveOwners.Contains(reactiveBase.OriginalDefinition))
+            reactiveBase = reactiveBase.BaseType;
+        var implementsInpc = reactiveBase is not null || inpcSymbol is not null && (
             SymbolEqualityComparer.Default.Equals(owner, inpcSymbol) ||
             owner.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, inpcSymbol)));
-        var hasPropertyChangedEvent = HasMemberInHierarchy(owner, "PropertyChanged");
+        var hasPropertyChangedEvent = reactiveBase is not null || HasMemberInHierarchy(owner, "PropertyChanged");
         var hasOwnPropertyChangedEvent = owner.GetMembers("PropertyChanged").Length > 0;
-        var hasOnPropertyChanged = HasAccessibleOnPropertyChanged(owner, compilation);
+        var hasOnPropertyChanged = reactiveBase is not null || HasAccessibleOnPropertyChanged(owner, compilation);
         if (hasPropertyChangedEvent && !hasOwnPropertyChangedEvent && !hasOnPropertyChanged)
         {
             output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, owner.Locations.FirstOrDefault() ?? Location.None,
@@ -47,7 +53,6 @@ public sealed partial class WpfComponentGenerator
 
         // Collect [Observable] / [State] fields
         var stateFields = new List<(IFieldSymbol Field, string PropertyName)>();
-        var fieldToProp = new Dictionary<string, string>(StringComparer.Ordinal);
         var seenStateProps = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in owner.GetMembers().OfType<IFieldSymbol>())
         {
@@ -76,7 +81,6 @@ public sealed partial class WpfComponentGenerator
                 continue;
             }
             stateFields.Add((field, propName));
-            fieldToProp[field.Name] = propName;
         }
 
         // Collect [Prop] partial properties
@@ -113,7 +117,7 @@ public sealed partial class WpfComponentGenerator
         var seenCommandProps = new HashSet<string>(StringComparer.Ordinal);
         foreach (var method in owner.GetMembers().OfType<IMethodSymbol>())
         {
-            if (method.IsStatic || method.MethodKind != MethodKind.Ordinary) continue;
+            if (method.MethodKind != MethodKind.Ordinary) continue;
             var attr = method.GetAttributes().FirstOrDefault(a =>
                 a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.CommandAttribute");
             if (attr is null) continue;
@@ -124,10 +128,11 @@ public sealed partial class WpfComponentGenerator
                     $"[Command] method '{method.Name}' must return void or Task."));
                 continue;
             }
-            if (method.Parameters.Length > 1)
+            if (method.IsStatic || method.IsGenericMethod || method.Parameters.Length > 1 ||
+                method.Parameters.Any(p => p.RefKind != RefKind.None || p.Type.IsRefLikeType || p.Type.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer))
             {
                 output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, method.Locations.FirstOrDefault() ?? Location.None,
-                    $"[Command] method '{method.Name}' can accept at most one parameter."));
+                    $"[Command] method '{method.Name}' must be a non-generic instance method with at most one by-value parameter."));
                 continue;
             }
             var baseName = method.Name.EndsWith("Async", StringComparison.Ordinal) && method.Name.Length > 5
@@ -142,18 +147,21 @@ public sealed partial class WpfComponentGenerator
             }
             string? canExecuteName = attr.NamedArguments.FirstOrDefault(kv => kv.Key == "CanExecute").Value.Value as string;
             var allowConcurrent = attr.NamedArguments.Any(kv => kv.Key == "AllowConcurrentExecutions" && kv.Value.Value is true);
-            var canExecuteIsMethod = false;
-            var canExecuteTakesParam = false;
+            IMethodSymbol? guard = null;
             if (!string.IsNullOrEmpty(canExecuteName))
             {
-                var ceMethod = owner.GetMembers(canExecuteName!).OfType<IMethodSymbol>()
-                    .FirstOrDefault(m => !m.IsStatic && m.ReturnType.SpecialType == SpecialType.System_Boolean && m.Parameters.Length <= 1);
-                if (ceMethod is not null)
+                var candidates = owner.GetMembers(canExecuteName!).OfType<IMethodSymbol>()
+                    .Where(m => !m.IsStatic && !m.IsGenericMethod && m.ReturnType.SpecialType == SpecialType.System_Boolean);
+                guard = candidates.FirstOrDefault(m => m.Parameters.Length == 0);
+                if (guard is null && method.Parameters.Length == 1)
                 {
-                    canExecuteIsMethod = true;
-                    canExecuteTakesParam = ceMethod.Parameters.Length == 1;
+                    var parameter = method.Parameters[0].Type;
+                    var compatible = candidates.Where(m => m.Parameters.Length == 1 && m.Parameters[0].RefKind == RefKind.None &&
+                        compilation.ClassifyConversion(parameter, m.Parameters[0].Type) is { IsImplicit: true, IsUserDefined: false }).ToArray();
+                    guard = compatible.Length == 1 ? compatible[0] : compatible.FirstOrDefault(m =>
+                        SymbolEqualityComparer.Default.Equals(parameter, m.Parameters[0].Type));
                 }
-                else
+                if (guard is null)
                 {
                     var ceProp = owner.GetMembers(canExecuteName!).OfType<IPropertySymbol>()
                         .FirstOrDefault(p => !p.IsStatic && p.GetMethod is not null && p.Type.SpecialType == SpecialType.System_Boolean);
@@ -161,18 +169,26 @@ public sealed partial class WpfComponentGenerator
                     if (ceProp is null && !ceGenerated)
                     {
                         output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, method.Locations.FirstOrDefault() ?? Location.None,
-                            $"CanExecute member '{canExecuteName}' on [Command] '{method.Name}' must be a boolean property or method on '{owner.Name}'."));
+                            $"CanExecute member '{canExecuteName}' on [Command] '{method.Name}' must be a boolean property, parameterless method or method matching the command parameter on '{owner.Name}'."));
                         continue;
                     }
                 }
             }
-            commands.Add(new CommandInfo(method, cmdPropName, isAsync, canExecuteName, canExecuteIsMethod, canExecuteTakesParam, allowConcurrent));
+            commands.Add(new CommandInfo(method, cmdPropName, isAsync, canExecuteName, guard, allowConcurrent));
         }
 
         // Build static dependency graph for get-only / expression-bodied computed properties
-        var knownSources = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (f, p) in stateFields) { knownSources.Add(f.Name); knownSources.Add(p); }
-        foreach (var (p, _) in propSymbols) knownSources.Add(p.Name);
+        static void CollectReferences(SyntaxNode body, HashSet<string> references)
+        {
+            foreach (var id in body.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+            {
+                // Rows.Count and Other?.Count depend on Rows and Other, not on a local Count property.
+                if (id.Parent is MemberBindingExpressionSyntax ||
+                    id.Parent is MemberAccessExpressionSyntax access && access.Name == id && access.Expression is not ThisExpressionSyntax)
+                    continue;
+                references.Add(id.Identifier.ValueText);
+            }
+        }
 
         var computedDeps = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var prop in owner.GetMembers().OfType<IPropertySymbol>())
@@ -188,8 +204,7 @@ public sealed partial class WpfComponentGenerator
                     ? pds.ExpressionBody.Expression
                     : pds.AccessorList?.Accessors.FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
                 if (body is null) continue;
-                foreach (var id in body.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
-                    refs.Add(id.Identifier.ValueText);
+                CollectReferences(body, refs);
             }
             if (refs.Count > 0)
                 computedDeps[prop.Name] = refs;
@@ -199,22 +214,17 @@ public sealed partial class WpfComponentGenerator
         var canExecuteMethodDeps = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var cmd in commands)
         {
-            if (!cmd.CanExecuteIsMethod || string.IsNullOrEmpty(cmd.CanExecuteName)) continue;
-            if (canExecuteMethodDeps.ContainsKey(cmd.CanExecuteName!)) continue;
-            var ceMethod = owner.GetMembers(cmd.CanExecuteName!).OfType<IMethodSymbol>()
-                .FirstOrDefault(m => !m.IsStatic && m.ReturnType.SpecialType == SpecialType.System_Boolean && m.Parameters.Length <= 1);
-            if (ceMethod is null) continue;
+            if (cmd.Guard is not { } ceMethod) continue;
             var refs = new HashSet<string>(StringComparer.Ordinal);
             foreach (var syntaxRef in ceMethod.DeclaringSyntaxReferences)
             {
                 if (syntaxRef.GetSyntax(token) is not MethodDeclarationSyntax mds) continue;
                 SyntaxNode? body = (SyntaxNode?)mds.ExpressionBody?.Expression ?? mds.Body;
                 if (body is null) continue;
-                foreach (var id in body.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
-                    refs.Add(id.Identifier.ValueText);
+                CollectReferences(body, refs);
             }
             if (refs.Count > 0)
-                canExecuteMethodDeps[cmd.CanExecuteName!] = refs;
+                canExecuteMethodDeps[cmd.PropertyName] = refs;
         }
 
         // Compute transitive reverse dependencies: sourceProp -> ordered list of computed properties to notify
@@ -254,7 +264,7 @@ public sealed partial class WpfComponentGenerator
             {
                 if (string.IsNullOrEmpty(c.CanExecuteName)) return false;
                 if (affected.Contains(c.CanExecuteName!)) return true;
-                if (c.CanExecuteIsMethod && canExecuteMethodDeps.TryGetValue(c.CanExecuteName!, out var mRefs))
+                if (c.Guard is not null && canExecuteMethodDeps.TryGetValue(c.PropertyName, out var mRefs))
                     return mRefs.Any(r => affected.Contains(r));
                 return false;
             }).ToList();
@@ -262,8 +272,10 @@ public sealed partial class WpfComponentGenerator
         }
 
         var enumerableSymbol = compilation.GetTypeByMetadataName("System.Collections.IEnumerable");
+        var notifyCollectionSymbol = compilation.GetTypeByMetadataName("System.Collections.Specialized.INotifyCollectionChanged");
         bool MayNotifyCollection(ITypeSymbol t) =>
-            t.SpecialType != SpecialType.System_String && !t.IsValueType && enumerableSymbol is not null &&
+            !t.IsValueType && enumerableSymbol is not null &&
+            (!t.IsSealed || t.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, notifyCollectionSymbol))) &&
             (SymbolEqualityComparer.Default.Equals(t, enumerableSymbol) ||
              t.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, enumerableSymbol)));
 
@@ -282,7 +294,7 @@ public sealed partial class WpfComponentGenerator
             sb.AppendLine("    public event global::System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;");
         if (!hasOnPropertyChanged)
         {
-            sb.AppendLine("    protected void OnPropertyChanged(string? propertyName) =>");
+            sb.Append(owner.IsSealed ? "    private" : "    protected").AppendLine(" void OnPropertyChanged(string? propertyName) =>");
             sb.AppendLine("        PropertyChanged?.Invoke(this, new global::System.ComponentModel.PropertyChangedEventArgs(propertyName));");
         }
 
@@ -329,6 +341,7 @@ public sealed partial class WpfComponentGenerator
         if (isFrameworkElement && trackedCollections.Count > 0)
         {
             sb.AppendLine("    private bool __reactiveSourceHooked;");
+            sb.AppendLine("    private bool __reactiveDetached;");
             sb.AppendLine("    private void __EnsureReactiveSourceHook()");
             sb.AppendLine("    {");
             sb.AppendLine("        if (__reactiveSourceHooked) return;");
@@ -337,7 +350,8 @@ public sealed partial class WpfComponentGenerator
             sb.AppendLine("    }");
             sb.AppendLine("    private void __OnReactiveSourceChanged(object? sender, global::System.Windows.SourceChangedEventArgs e)");
             sb.AppendLine("    {");
-            sb.AppendLine("        if (e.NewSource is null)");
+            sb.AppendLine("        __reactiveDetached = e.NewSource is null;");
+            sb.AppendLine("        if (__reactiveDetached)");
             sb.AppendLine("        {");
             foreach (var tc in trackedCollections)
                 sb.Append("            if (this.@").Append(tc.MemberName).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __dc_").Append(tc.MemberName)
@@ -349,6 +363,9 @@ public sealed partial class WpfComponentGenerator
             var reattachNotifiedCmds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var tc in trackedCollections)
             {
+                // A first getter after attachment must not subscribe for a second time.
+                if (tc.IsField)
+                    sb.Append("            __colInit_").Append(tc.PropKey).AppendLine(" = true;");
                 sb.Append("            if (this.@").Append(tc.MemberName).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __rc_").Append(tc.MemberName)
                     .Append(") { __rc_").Append(tc.MemberName).Append(".CollectionChanged -= ").Append(tc.HandlerName)
                     .Append("; __rc_").Append(tc.MemberName).Append(".CollectionChanged += ").Append(tc.HandlerName).AppendLine("; }");
@@ -366,7 +383,7 @@ public sealed partial class WpfComponentGenerator
         // Emit [Observable] / [State] properties
         foreach (var (field, propName) in stateFields)
         {
-            var typeName = TypeName(field.Type);
+            var typeName = field.Type.ToDisplayString(Signature);
             var deps = dependents[propName];
             var cmds = dependentCommands[propName];
             var trackCollection = MayNotifyCollection(field.Type) && (deps.Count > 0 || cmds.Count > 0);
@@ -381,7 +398,7 @@ public sealed partial class WpfComponentGenerator
                 sb.Append("            if (!__colInit_").Append(propName).AppendLine(")");
                 sb.AppendLine("            {");
                 sb.Append("                __colInit_").Append(propName).AppendLine(" = true;");
-                sb.Append("                if (this.@").Append(field.Name).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __initCol) __initCol.CollectionChanged += __On").Append(propName).AppendLine("CollectionChanged;");
+                sb.Append("                if (").Append(isFrameworkElement ? "!__reactiveDetached && " : "").Append("this.@").Append(field.Name).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __initCol) __initCol.CollectionChanged += __On").Append(propName).AppendLine("CollectionChanged;");
                 if (isFrameworkElement)
                     sb.AppendLine("                __EnsureReactiveSourceHook();");
                 sb.AppendLine("            }");
@@ -405,7 +422,7 @@ public sealed partial class WpfComponentGenerator
             sb.Append("            this.@").Append(field.Name).AppendLine(" = value;");
             if (trackCollection)
             {
-                sb.Append("            if (value is global::System.Collections.Specialized.INotifyCollectionChanged __newCol) __newCol.CollectionChanged += __On").Append(propName).AppendLine("CollectionChanged;");
+                sb.Append("            if (").Append(isFrameworkElement ? "!__reactiveDetached && " : "").Append("value is global::System.Collections.Specialized.INotifyCollectionChanged __newCol) __newCol.CollectionChanged += __On").Append(propName).AppendLine("CollectionChanged;");
                 if (isFrameworkElement)
                     sb.AppendLine("            __EnsureReactiveSourceHook();");
             }
@@ -434,22 +451,31 @@ public sealed partial class WpfComponentGenerator
         // Emit [Prop] DependencyProperties that also notify computed properties
         foreach (var (prop, attr) in propSymbols)
         {
-            var typeName = TypeName(prop.Type);
+            var typeName = prop.Type.ToDisplayString(Signature);
             var deps = dependents[prop.Name];
             var cmds = dependentCommands[prop.Name];
             var trackCollection = MayNotifyCollection(prop.Type) && (deps.Count > 0 || cmds.Count > 0);
             var defaultExpr = $"default({typeName})";
-            if (attr.ConstructorArguments.Length == 1 && !attr.ConstructorArguments[0].IsNull)
-                defaultExpr = FormatTypedConstant(attr.ConstructorArguments[0]);
-            else if (attr.NamedArguments.FirstOrDefault(kv => kv.Key == "Default") is { Key: "Default", Value.IsNull: false } namedDefault)
-                defaultExpr = FormatTypedConstant(namedDefault.Value);
+            var positional = attr.ConstructorArguments.Length == 1;
+            var named = attr.NamedArguments.FirstOrDefault(kv => kv.Key == "Default");
+            if (positional || named.Key is not null)
+            {
+                var value = positional ? attr.ConstructorArguments[0] : named.Value;
+                // Use the same typed conversion as [DependencyProperty]. WPF checks the boxed type.
+                var expression = DefaultConstant(compilation, prop.Type, value);
+                if (positional && named.Key is not null || expression is null)
+                    output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, prop.Locations.FirstOrDefault() ?? Location.None,
+                        $"[Prop] on '{prop.Name}' requires a single default compatible with {typeName}."));
+                else
+                    defaultExpr = expression;
+            }
             var twoWay = attr.NamedArguments.Any(kv => kv.Key == "TwoWay" && kv.Value.Value is true);
 
             var metadataExpr = twoWay
                 ? $"new global::System.Windows.FrameworkPropertyMetadata({defaultExpr}, global::System.Windows.FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, __On{prop.Name}PropChanged)"
                 : $"new global::System.Windows.PropertyMetadata({defaultExpr}, __On{prop.Name}PropChanged)";
 
-            var dpTypeName = prop.Type.IsValueType ? typeName : typeName.TrimEnd('?');
+            var dpTypeName = TypeName(prop.Type);
             sb.Append("    public static readonly global::System.Windows.DependencyProperty @").Append(prop.Name).AppendLine("Property =");
             sb.Append("        global::System.Windows.DependencyProperty.Register(nameof(@").Append(prop.Name).Append("), typeof(")
                 .Append(dpTypeName).Append("), typeof(@").Append(owner.Name).Append(typeParams).Append("), ").Append(metadataExpr).AppendLine(");");
@@ -465,7 +491,7 @@ public sealed partial class WpfComponentGenerator
             if (trackCollection)
             {
                 sb.Append("        if (e.OldValue is global::System.Collections.Specialized.INotifyCollectionChanged __oldCol) __oldCol.CollectionChanged -= owner.__On").Append(prop.Name).AppendLine("CollectionChanged;");
-                sb.Append("        if (e.NewValue is global::System.Collections.Specialized.INotifyCollectionChanged __newCol) __newCol.CollectionChanged += owner.__On").Append(prop.Name).AppendLine("CollectionChanged;");
+                sb.Append("        if (").Append(isFrameworkElement ? "!owner.__reactiveDetached && " : "").Append("e.NewValue is global::System.Collections.Specialized.INotifyCollectionChanged __newCol) __newCol.CollectionChanged += owner.__On").Append(prop.Name).AppendLine("CollectionChanged;");
                 if (isFrameworkElement)
                     sb.AppendLine("        owner.__EnsureReactiveSourceHook();");
             }
@@ -497,46 +523,36 @@ public sealed partial class WpfComponentGenerator
                 var fieldName = "__cmd_" + cmd.PropertyName;
                 sb.Append("    private __TxCommand? ").Append(fieldName).AppendLine(";");
                 sb.Append("    public global::System.Windows.Input.ICommand @").Append(cmd.PropertyName).Append(" => ").Append(fieldName).Append(" ??= new __TxCommand(");
-                if (cmd.IsAsync)
+                // Reject incompatible WPF parameters in CanExecute rather than calling the
+                // command with a fabricated default. Execute checks the same predicate.
+                var argument = "";
+                string? condition = null;
+                if (cmd.Method.Parameters.Length == 1)
                 {
-                    if (cmd.Method.Parameters.Length == 0)
-                        sb.Append("null, _ => this.@").Append(cmd.Method.Name).Append("()");
-                    else
+                    var type = cmd.Method.Parameters[0].Type;
+                    var pattern = type.TypeKind == TypeKind.Dynamic ? "object" : TypeName(UnderlyingType(type));
+                    argument = $"({type.ToDisplayString(Signature)})__p!";
+                    condition = type switch
                     {
-                        var pType = TypeName(cmd.Method.Parameters[0].Type);
-                        sb.Append("null, __p => this.@").Append(cmd.Method.Name).Append("(__p is ").Append(pType.TrimEnd('?')).Append(" __v ? (").Append(pType).Append(")__v : default(").Append(pType).Append(")!)");
-                    }
+                        ITypeParameterSymbol { IsValueType: false, NullableAnnotation: not NullableAnnotation.NotAnnotated } =>
+                            $"(__p is {pattern} || (__p is null && default({pattern}) is null))",
+                        _ when type.IsReferenceType && type.NullableAnnotation != NullableAnnotation.NotAnnotated ||
+                            type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T =>
+                            $"(__p is null || __p is {pattern})",
+                        _ => $"__p is {pattern}"
+                    };
                 }
-                else
+                if (cmd.IsAsync) sb.Append("null, ");
+                sb.Append("__p => this.@").Append(cmd.Method.Name).Append('(').Append(argument).Append(')');
+                if (!cmd.IsAsync) sb.Append(", null");
+                if (!string.IsNullOrEmpty(cmd.CanExecuteName))
                 {
-                    if (cmd.Method.Parameters.Length == 0)
-                        sb.Append("_ => this.@").Append(cmd.Method.Name).Append("(), null");
-                    else
-                    {
-                        var pType = TypeName(cmd.Method.Parameters[0].Type);
-                        sb.Append("__p => this.@").Append(cmd.Method.Name).Append("(__p is ").Append(pType.TrimEnd('?')).Append(" __v ? (").Append(pType).Append(")__v : default(").Append(pType).Append(")!), null");
-                    }
+                    var check = "this.@" + cmd.CanExecuteName;
+                    if (cmd.Guard is not null)
+                        check += "(" + (cmd.Guard.Parameters.Length == 1 ? argument : "") + ")";
+                    condition = condition is null ? check : condition + " && " + check;
                 }
-                if (string.IsNullOrEmpty(cmd.CanExecuteName))
-                {
-                    sb.Append(", null");
-                }
-                else if (cmd.CanExecuteIsMethod)
-                {
-                    if (cmd.CanExecuteTakesParam && cmd.Method.Parameters.Length == 1)
-                    {
-                        var pType = TypeName(cmd.Method.Parameters[0].Type);
-                        sb.Append(", __p => this.@").Append(cmd.CanExecuteName).Append("(__p is ").Append(pType.TrimEnd('?')).Append(" __v ? (").Append(pType).Append(")__v : default(").Append(pType).Append(")!)");
-                    }
-                    else
-                    {
-                        sb.Append(", _ => this.@").Append(cmd.CanExecuteName).Append("()");
-                    }
-                }
-                else
-                {
-                    sb.Append(", _ => this.@").Append(cmd.CanExecuteName);
-                }
+                sb.Append(condition is null ? ", null" : ", __p => " + condition);
                 sb.Append(", ").Append(cmd.AllowConcurrent ? "true" : "false").AppendLine(");");
             }
 
@@ -564,7 +580,7 @@ public sealed partial class WpfComponentGenerator
         public bool CanExecute(object? parameter) =>
             (_allowConcurrent || !_isRunning) && (_canExecute is null || _canExecute(parameter));
 
-        public async void Execute(object? parameter)
+        public void Execute(object? parameter)
         {
             if (!CanExecute(parameter)) return;
             if (_sync is not null)
@@ -572,10 +588,14 @@ public sealed partial class WpfComponentGenerator
                 _sync(parameter);
                 return;
             }
-            if (_async is null) return;
+            if (_async is not null) ExecuteAsync(parameter, _async);
+        }
+
+        private async void ExecuteAsync(object? parameter, global::System.Func<object?, global::System.Threading.Tasks.Task> execute)
+        {
             _isRunning = true;
             RaiseCanExecuteChanged();
-            try { await _async(parameter); }
+            try { await execute(parameter); }
             finally
             {
                 _isRunning = false;
@@ -599,16 +619,14 @@ public sealed partial class WpfComponentGenerator
         string propertyName,
         bool isAsync,
         string? canExecuteName,
-        bool canExecuteIsMethod,
-        bool canExecuteTakesParam,
+        IMethodSymbol? guard,
         bool allowConcurrent)
     {
         public IMethodSymbol Method { get; } = method;
         public string PropertyName { get; } = propertyName;
         public bool IsAsync { get; } = isAsync;
         public string? CanExecuteName { get; } = canExecuteName;
-        public bool CanExecuteIsMethod { get; } = canExecuteIsMethod;
-        public bool CanExecuteTakesParam { get; } = canExecuteTakesParam;
+        public IMethodSymbol? Guard { get; } = guard;
         public bool AllowConcurrent { get; } = allowConcurrent;
     }
 
@@ -656,30 +674,4 @@ public sealed partial class WpfComponentGenerator
         if (s.Length == 0) return string.Empty;
         return char.ToUpperInvariant(s[0]) + s.Substring(1);
     }
-
-    private static string FormatTypedConstant(TypedConstant constant) => constant.Kind switch
-    {
-        TypedConstantKind.Primitive when constant.Value is string text => SymbolDisplay.FormatLiteral(text, true),
-        TypedConstantKind.Primitive when constant.Value is bool b => b ? "true" : "false",
-        TypedConstantKind.Primitive when constant.Value is char c => SymbolDisplay.FormatLiteral(c, true),
-        TypedConstantKind.Primitive when constant.Value is float f => float.IsNaN(f) ? "float.NaN"
-            : float.IsPositiveInfinity(f) ? "float.PositiveInfinity"
-            : float.IsNegativeInfinity(f) ? "float.NegativeInfinity"
-            : f.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "f",
-        TypedConstantKind.Primitive when constant.Value is double d => double.IsNaN(d) ? "double.NaN"
-            : double.IsPositiveInfinity(d) ? "double.PositiveInfinity"
-            : double.IsNegativeInfinity(d) ? "double.NegativeInfinity"
-            : d.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "d",
-        TypedConstantKind.Primitive when constant.Value is decimal m => m.ToString(System.Globalization.CultureInfo.InvariantCulture) + "m",
-        TypedConstantKind.Primitive when constant.Value is long l => l.ToString(System.Globalization.CultureInfo.InvariantCulture) + "L",
-        TypedConstantKind.Primitive when constant.Value is ulong ul => ul.ToString(System.Globalization.CultureInfo.InvariantCulture) + "UL",
-        TypedConstantKind.Primitive when constant.Value is uint ui => ui.ToString(System.Globalization.CultureInfo.InvariantCulture) + "U",
-        TypedConstantKind.Primitive when constant.Value is byte by => "(byte)" + by.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        TypedConstantKind.Primitive when constant.Value is sbyte sb => "(sbyte)" + sb.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        TypedConstantKind.Primitive when constant.Value is short sh => "(short)" + sh.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        TypedConstantKind.Primitive when constant.Value is ushort ush => "(ushort)" + ush.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        TypedConstantKind.Primitive when constant.Value is not null => Convert.ToString(constant.Value, System.Globalization.CultureInfo.InvariantCulture)!,
-        TypedConstantKind.Enum when constant.Type is not null => $"({TypeName(constant.Type)}){Convert.ToString(constant.Value, System.Globalization.CultureInfo.InvariantCulture)}",
-        _ => "default!"
-    };
 }

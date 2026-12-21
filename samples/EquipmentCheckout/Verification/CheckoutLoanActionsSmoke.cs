@@ -109,7 +109,13 @@ internal static class CheckoutLoanActionsSmoke
             "Clear needs an accessible name and must not take keyboard focus.");
         ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
         HeadlessWindow.Pump();
-        Require(query.Text == "" && draft.Equipment == "" && BindingOperations.IsDataBound(query, TextBox.TextProperty),
+#if CHECKOUT_DIRECT
+        bool expectsWpfBinding = stock is not null;
+#else
+        const bool expectsWpfBinding = true;
+#endif
+        Require(query.Text == "" && draft.Equipment == "" &&
+            BindingOperations.IsDataBound(query, TextBox.TextProperty) == expectsWpfBinding,
             "Clear must update the draft without losing its binding.");
         if (stock is null) Require(!clear.IsVisible, "An empty field must hide its clear action.");
         draft.Equipment = "Tripod";

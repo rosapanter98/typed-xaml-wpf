@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.0.0-preview.2]
+
+- Direct bindings now respect nested data contexts, clear stale values when a model disappears, and refresh sibling editors after writes. Unsupported update triggers, searchable lists, and custom control defaults stay with WPF.
+- Reactive components detach replaced collections, share notifications across inheritance, preserve nullable types, and validate property defaults and command signatures.
+- Fixed input, drag and drop, clipping, splitter and transition handling in the optional controls. The AI rules tool now refuses to overwrite an existing file.
+- Equipment Checkout exercises a reactive loan filter and both binding modes. The binding benchmark now runs generated XAML against stock WPF.
+
 ## [3.0.0-preview.1]
 
 100% additive prerelease introducing three major pillars with **zero runtime DLLs** (classic MVVM remains unchanged):

@@ -17,7 +17,8 @@ internal static partial class Program
         dotnet typed-xaml fix <project.csproj> [--json] [--apply] [--scratch <directory>]
         dotnet typed-xaml migrate <project.csproj|solution.sln|solution.slnx> [--file <view.xaml>]... [--scratch <directory>] [--apply]
         dotnet typed-xaml doctor <project.csproj|solution.sln|solution.slnx> [--json]
-        dotnet typed-xaml ai-rules [--format stdout|agents|copilot|cursor|llms] [--output <path>]
+        dotnet typed-xaml ai-rules [--stdout | --format stdout | [--format agents|copilot|cursor|llms] [--output <new-file>]]
+          Defaults to stdout. File output never overwrites existing instructions.
         dotnet typed-xaml eject <project.csproj> [--scratch <directory>] [--apply]
         """;
 

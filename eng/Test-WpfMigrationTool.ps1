@@ -464,6 +464,25 @@ try {
     $null = Run-DotNet 'install-tool' @('tool','install','TypedXaml.Wpf.Tool','--version',$PackageVersion,
         '--tool-path',$installedTools,'--configfile',$config)
 
+    Push-Location $workspace
+    try {
+        $rules = Run-DotNet 'rules-stdout' @('typed-xaml','ai-rules','--stdout')
+        if (!$rules.Contains('TypedXaml.Wpf')) { throw 'AI rules did not print to stdout.' }
+        $null = Run-DotNet 'rules-agents' @('typed-xaml','ai-rules','--format','agents')
+        $instructions = Join-Path $workspace 'AGENTS.md'
+        'Existing project instructions' | Set-Content -LiteralPath $instructions
+        $hashBefore = (Get-FileHash -LiteralPath $instructions).Hash
+        $null = Run-DotNet 'rules-preserve' @('typed-xaml','ai-rules','--format','agents') 1
+        $null = Run-DotNet 'rules-unknown' @('typed-xaml','ai-rules','--format','unknown','--output','unknown.md') 2
+        $null = Run-DotNet 'rules-conflict' @('typed-xaml','ai-rules','--stdout','--output','unknown.md') 2
+        if ((Get-FileHash -LiteralPath $instructions).Hash -ne $hashBefore -or (Test-Path 'unknown.md')) {
+            throw 'AI rules changed existing instructions or wrote output for invalid options.'
+        }
+        $null = Run-DotNet 'rules-cursor' @('typed-xaml','ai-rules','--format','cursor','--output','rules/test.mdc')
+        if (!(Get-Content 'rules/test.mdc' -Raw).StartsWith('---')) { throw 'Missing Cursor front matter.' }
+    }
+    finally { Pop-Location }
+
     $primary = Join-Path $workspace 'Primary'
     $companion = Join-Path $workspace 'Companion'
     $plain = Join-Path $workspace 'Plain'

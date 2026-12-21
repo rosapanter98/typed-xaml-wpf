@@ -1,16 +1,16 @@
 # Upgrading to TypedXaml.Wpf 3.0
 
-`TypedXaml.Wpf 3.0` is **100% additive** in `3.0.0-preview.1` while introducing three major pillars with **zero runtime DLLs**:
+In `3.0.0-preview.2`, WPF bindings remain the default. The core package generates code in your application without adding a runtime DLL. The optional `TypedXaml.Wpf.Controls` package ships a separate assembly.
 
-1. **Direct Zero-Boxing Binding Engine** (`<TypedXamlDirectBindings>true</TypedXamlDirectBindings>`)
+1. **Direct bindings** (`<TypedXamlDirectBindings>true</TypedXamlDirectBindings>`)
 2. **Reactive Component Authoring** (`[Component]`, `[Observable]` / `[State]`, `[Prop]`, `[Command]`, and collection-aware auto-tracked computed properties)
 3. **AI-Ready Rules CLI** (`dotnet typed-xaml ai-rules`)
 
-Classic MVVM (separate ViewModels + `DataType="local:MyViewModel"`) remains 100% supported and unchanged.
+Existing MVVM views can keep their separate view models and `DataType="local:MyViewModel"` declarations.
 
 ---
 
-## 1. Opt-In Direct Zero-Boxing Bindings
+## 1. Opt-in direct bindings
 
 Add to your `.csproj`:
 
@@ -22,9 +22,10 @@ Add to your `.csproj`:
 </PropertyGroup>
 ```
 
-### What runs on the Direct Engine
+### Eligible bindings
+
 - `OneWay` and `OneTime` `{Bind Path}` (single-hop and multi-hop `Order.Customer.Name`, null-safe)
-- `{= CSharpExpr}` inline expressions, `{Visible Flag}`, `{tx:Not Flag}` — **zero `MultiBinding`, zero `IMultiValueConverter`, zero `object[]` boxing**
+- `{= CSharpExpr}` inline expressions, `{Visible Flag}`, `{tx:Not Flag}` use generated C# when supported
 - `TwoWay` on:
   - `TextBox.Text` (`LostFocus`, `PropertyChanged`, and `Debounce=200`)
   - `CheckBox` / `ToggleButton.IsChecked`
@@ -35,9 +36,12 @@ Add to your `.csproj`:
   - `Popup.IsOpen`
 - Inline `DataTemplate`s (`__TxDirectTemplate_*` with `BindingOperations.DisconnectedSource` recycling guards)
 - `StringFormat`, `FallbackValue`, and `TargetNullValue` (strings, booleans, numerics, enums)
-- Automatic `PresentationSource` detach/re-attach (zero GC leaks on closed windows or hidden tabs)
+- Automatic `PresentationSource` detach and reattach. Clearing the data context clears stale values or applies `FallbackValue`.
 
-### Automatic Fallback
+### When WPF handles the binding
+
+Check `TX0241` for coverage per view. WPF handles nested data contexts that need their own binding source, implicit binding modes on custom controls, and searchable ComboBox item sources. WPF also handles `Delay`, explicit source updates, and formats requiring the XAML parser. For a direct text editor with a pause before writing, use `Debounce=200`.
+
 Bindings using `ValidationRules`, `ValidatesOnDataErrors`, `ValidatesOnNotifyDataErrors`, `ValidatesOnExceptions`, custom `Converter`, `RelativeSource`, `ElementName`, `Style` setters/triggers, or `Items.Search`/`SortBy`/`Filter` automatically fall back to stock WPF bindings with zero changes to your XAML.
 
 ---
@@ -91,7 +95,7 @@ public partial class QuickFilterBar : UserControl
 
 ## 3. AI Assistant Rules CLI
 
-Generate a compact, token-efficient reference for Copilot, Claude Code, Codex, Cursor, or Antigravity:
+Run `dotnet typed-xaml ai-rules --stdout` to review the rules. File output creates a new file. If you already maintain instructions, use `--output new-rules.md` and merge the sections you want.
 
 ```powershell
 dotnet typed-xaml ai-rules --format copilot   # .github/copilot-instructions.md

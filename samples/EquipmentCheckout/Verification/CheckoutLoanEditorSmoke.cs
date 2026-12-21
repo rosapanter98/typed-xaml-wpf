@@ -53,10 +53,7 @@ internal static class CheckoutLoanEditorSmoke
             }
         }, original);
         var probe = new CompactLoanEditorProbe();
-        var editor = probe.LoansGrid;
-        probe.Content = null;
-        Require(BindingOperations.IsDataBound(editor, ItemsControl.ItemsSourceProperty), "The grid must bind to Loans.");
-        var typed = Exercise(editor, original);
+        var typed = Exercise(probe.LoansGrid, original, probe);
         Require(stock.Loan == expected && typed.Loan == stock.Loan, "Compact and stock edits must change the same two values.");
         Require(typed.Tab == stock.Tab, $"Tab behavior differs. Stock {stock.Tab}, compact {typed.Tab}.");
         await repository.SaveAsync(typed.Loan);
@@ -68,17 +65,21 @@ internal static class CheckoutLoanEditorSmoke
 
     private readonly record struct TabState(bool Handled, int Column, bool IsEditing);
 
-    private static (Checkout Loan, TabState Tab) Exercise(DataGrid grid, Checkout original)
+    private static (Checkout Loan, TabState Tab) Exercise(DataGrid grid, Checkout original, UserControl? owner = null)
     {
         var loan = new EditableLoan(original);
         var rows = Enumerable.Range(0, 150).Select(i => new EditableLoan(original with
             { Equipment = $"Tool {i}", Borrower = $"Other {i}" })).ToList();
         rows.Insert(0, loan);
         var model = new LoanEditorModel(rows);
-        grid.DataContext = model;
-        if (!BindingOperations.IsDataBound(grid, ItemsControl.ItemsSourceProperty)) grid.ItemsSource = rows;
+        // A direct binder belongs to the view. Exercise the grid in its original namescope.
+        if (owner is null)
+            grid.SetBinding(ItemsControl.ItemsSourceProperty, new Binding(nameof(LoanEditorModel.Loans)));
+        FrameworkElement root = owner is null ? grid : owner;
+        root.DataContext = model;
         grid.RowValidationRules.Add(new BorrowerRule());
-        using var host = new HeadlessWindow(grid, 500, 196);
+        using var host = new HeadlessWindow(root, 500, 196);
+        Require(ReferenceEquals(grid.ItemsSource, model.Loans), "The grid must display the model's own loan list.");
         Select(0);
         Require(!grid.BeginEdit(), "The equipment column must stay read-only.");
         Select(1);

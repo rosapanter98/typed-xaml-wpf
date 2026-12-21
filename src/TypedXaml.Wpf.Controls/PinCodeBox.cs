@@ -31,10 +31,8 @@ public sealed partial class PinCodeBox : Control
 
     partial void OnLengthChanged(int value)
     {
-        var count = Math.Clamp(value, 1, 12);
-        var next = new char[count];
-        Array.Copy(buffer, next, Math.Min(buffer.Length, count));
-        buffer = next;
+        buffer = new char[Math.Clamp(value, 1, 12)];
+        ApplyCodeText(Code ?? string.Empty, notify: false);
         RebuildCells();
     }
 
@@ -45,6 +43,11 @@ public sealed partial class PinCodeBox : Control
     }
 
     partial void OnIsMaskedChanged(bool value) => SyncCellsFromBuffer();
+
+    partial void OnDigitsOnlyChanged(bool value)
+    {
+        if (value) ApplyCodeText(Code ?? string.Empty, notify: false);
+    }
 
     partial void OnPartsApplied() => RebuildCells();
 
@@ -64,15 +67,7 @@ public sealed partial class PinCodeBox : Control
         DetachCells();
         if (CellsHost is not { } host) return;
 
-        var count = Math.Clamp(Length, 1, 12);
-        if (buffer.Length != count)
-        {
-            var next = new char[count];
-            Array.Copy(buffer, next, Math.Min(buffer.Length, count));
-            buffer = next;
-        }
-
-        for (var i = 0; i < count; i++)
+        for (var i = 0; i < buffer.Length; i++)
         {
             var index = i;
             var box = new TextBox
@@ -80,6 +75,8 @@ public sealed partial class PinCodeBox : Control
                 Width = 38,
                 Height = 42,
                 MaxLength = 1,
+                IsUndoEnabled = false,
+                AllowDrop = false,
                 FontSize = 18,
                 FontWeight = FontWeights.SemiBold,
                 HorizontalContentAlignment = HorizontalAlignment.Center,
@@ -93,12 +90,13 @@ public sealed partial class PinCodeBox : Control
             box.PreviewTextInput += OnCellPreviewTextInput;
             box.PreviewKeyDown += OnCellPreviewKeyDown;
             box.GotKeyboardFocus += OnCellGotKeyboardFocus;
+            CommandManager.AddPreviewExecutedHandler(box, OnCellCommand);
             DataObject.AddPastingHandler(box, OnCellPaste);
             cells.Add(box);
             host.Children.Add(box);
         }
 
-        ApplyCodeText(Code ?? string.Empty, notify: false);
+        SyncCellsFromBuffer();
     }
 
     private void DetachCells()
@@ -108,6 +106,7 @@ public sealed partial class PinCodeBox : Control
             box.PreviewTextInput -= OnCellPreviewTextInput;
             box.PreviewKeyDown -= OnCellPreviewKeyDown;
             box.GotKeyboardFocus -= OnCellGotKeyboardFocus;
+            CommandManager.RemovePreviewExecutedHandler(box, OnCellCommand);
             DataObject.RemovePastingHandler(box, OnCellPaste);
         }
         cells.Clear();
@@ -146,7 +145,7 @@ public sealed partial class PinCodeBox : Control
                 buffer[index - 1] = '\0';
                 SyncCellsFromBuffer();
                 CommitBuffer(notifyCompletion: false);
-                cells[index - 1].Focus();
+                if (index <= cells.Count) cells[index - 1].Focus();
             }
         }
         else if (e.Key == Key.Delete)
@@ -178,6 +177,13 @@ public sealed partial class PinCodeBox : Control
     private static void OnCellGotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
         if (sender is TextBox box) box.SelectAll();
+    }
+
+    private static void OnCellCommand(object sender, ExecutedRoutedEventArgs e)
+    {
+        // Editing a cell directly would bypass the code buffer and could expose a masked digit.
+        if (e.Command == ApplicationCommands.Cut || e.Command == ApplicationCommands.Delete)
+            e.Handled = true;
     }
 
     private void OnCellPaste(object sender, DataObjectPastingEventArgs e)

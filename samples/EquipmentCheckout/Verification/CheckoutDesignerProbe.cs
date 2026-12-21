@@ -63,6 +63,17 @@ internal static class CheckoutDesignerProbe
         using var host = new HeadlessWindow(view, 340, 160);
         var readout = (DesignerProbeReadout)((StackPanel)view.Content).Children[1];
         var binding = readout.GetBindingExpression(TextBlock.TextProperty);
+#if CHECKOUT_DIRECT
+        if (compiled)
+        {
+            if (readout.Text != "Checkout design-time draft" || binding is not null)
+                throw new InvalidOperationException("Expected the runtime draft through the direct reader.");
+            view.DataContext = null;
+            if (readout.Text != "")
+                throw new InvalidOperationException("The direct reader retained the previous draft.");
+            return;
+        }
+#endif
         if (readout.Text != "Checkout design-time draft" ||
             binding is not { Status: BindingStatus.Active } ||
             binding.ParentBinding.Path.PathParameters.Count != (compiled ? 1 : 0))

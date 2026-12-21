@@ -1,0 +1,11 @@
+<StackPanel x:Class="WpfBindingBenchmark.StockCard"
+            xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <StackPanel.Resources>
+        <BooleanToVisibilityConverter x:Key="Visible"/>
+    </StackPanel.Resources>
+    <TextBlock Text="{Binding Name, Mode=OneWay}"/>
+    <ProgressBar Value="{Binding Progress, Mode=OneWay}"/>
+    <Border Visibility="{Binding IsActive, Converter={StaticResource Visible}}"/>
+    <Button IsEnabled="{Binding CanRun, Mode=OneWay}"/>
+</StackPanel>

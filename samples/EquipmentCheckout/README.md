@@ -11,6 +11,16 @@ The app opens the Typed XAML editor by default. Use `--stock` to open the stock 
 
 ![Equipment Checkout showing the loan list and the selected checkout editor](checkout.png)
 
+### Check the preview binding modes
+
+The [loan filter](Verification/LoanFilterProbe.xaml) and [its component](Verification/LoanFilterProbe.xaml.cs) exercise collection replacement, computed text, command availability and explicit checkbox updates. With the preview packages available, run the workflow from this directory in a fresh output folder.
+
+```powershell
+dotnet run -c Release -p:CheckoutIncludeVerification=true -p:CheckoutIncludeControls=true -p:CheckoutPackageVersion=3.0.0-preview.2 -p:TypedXamlDirectBindings=true -- --verify-workflow .\checkout-direct
+```
+
+Use `-p:TypedXamlDirectBindings=false` and a second output folder to check the default path. Use `--verify` for the extended suite.
+
 The sample uses [TypedXaml.Wpf 1.8.0](https://www.nuget.org/packages/TypedXaml.Wpf/1.8.0)
 from NuGet by default with the [previous editor](Compatibility/CompiledEditor21.xaml).
 Versions before 0.10 use the [original view](Compatibility/CompiledEditor.xaml).

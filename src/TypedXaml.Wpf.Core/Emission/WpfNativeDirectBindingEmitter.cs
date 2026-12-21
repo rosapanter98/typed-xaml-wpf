@@ -125,6 +125,7 @@ internal static class WpfNativeDirectBindingEmitter
             if (entry.OneTime || entry.Steps.Length <= 1) continue;
             for (var h = 0; h < entry.Steps.Length - 1; h++)
             {
+                if (entry.Steps[h].IsValueType) continue;
                 var field = $"_hop_{i}_{h}";
                 hopFields.Add((i, h, field, entry));
                 sb.Append(indent).Append("        private global::System.ComponentModel.INotifyPropertyChanged? ").Append(field).AppendLine(";");
@@ -206,16 +207,27 @@ internal static class WpfNativeDirectBindingEmitter
         sb.Append(indent).AppendLine("        private void BindSource(object? dataContext)");
         sb.Append(indent).AppendLine("        {");
         sb.Append(indent).AppendLine("            Unsubscribe();");
-        sb.Append(indent).Append("            if (!attached || global::System.Object.ReferenceEquals(dataContext, global::System.Windows.Data.BindingOperations.DisconnectedSource) || dataContext is not ")
-            .Append(sourceTypeName).AppendLine(" typed)");
+        sb.Append(indent).AppendLine("            if (!attached || global::System.Object.ReferenceEquals(dataContext, global::System.Windows.Data.BindingOperations.DisconnectedSource)) return;");
+        sb.Append(indent).Append("            if (dataContext is not ").Append(sourceTypeName).AppendLine(" typed)");
         sb.Append(indent).AppendLine("            {");
-        sb.Append(indent).AppendLine("                source = null;");
+        sb.Append(indent).AppendLine("                ResolveTargets();");
+        // A missing source must release the old row's values, including commands.
+        // Clearing the local value restores WPF styles and property metadata.
+        foreach (var entry in entries)
+        {
+            sb.Append(indent).AppendLine("                {");
+            sb.Append(indent).Append("                    if (").Append(elementFields[entry.ElementName].FieldName).AppendLine(" is { } __target)");
+            sb.Append(indent).AppendLine("                    {");
+            EmitMissingSource(sb, indent + "                        ", entry);
+            sb.Append(indent).AppendLine("                    }");
+            sb.Append(indent).AppendLine("                }");
+        }
         sb.Append(indent).AppendLine("                return;");
         sb.Append(indent).AppendLine("            }");
         sb.Append(indent).AppendLine("            source = typed;");
         if (hasAnyOneWay)
         {
-            sb.Append(indent).AppendLine("            if (typed is global::System.ComponentModel.INotifyPropertyChanged notifier)");
+            sb.Append(indent).AppendLine("            if (dataContext is global::System.ComponentModel.INotifyPropertyChanged notifier)");
             sb.Append(indent).AppendLine("            {");
             sb.Append(indent).AppendLine("                inpc = notifier;");
             sb.Append(indent).AppendLine("                notifier.PropertyChanged += OnSourcePropertyChanged;");
@@ -228,6 +240,7 @@ internal static class WpfNativeDirectBindingEmitter
 
         sb.Append(indent).AppendLine("        private void Unsubscribe()");
         sb.Append(indent).AppendLine("        {");
+        sb.Append(indent).AppendLine("            source = null;");
         if (hasAnyOneWay)
         {
             sb.Append(indent).AppendLine("            if (inpc is not null)");
@@ -255,16 +268,16 @@ internal static class WpfNativeDirectBindingEmitter
             EmitTwoWayWiring(sb, indent, entries, elementFields);
         }
 
-        sb.Append(indent).AppendLine("        private void UpdateAll()");
+        sb.Append(indent).AppendLine("        private void UpdateAll(bool includeOneTime = true)");
         sb.Append(indent).AppendLine("        {");
         sb.Append(indent).AppendLine("            if (source is null) return;");
         // Apply ItemsSource before SelectedItem/SelectedIndex/SelectedValue so Selector selection is never clobbered
         for (var i = 0; i < entries.Count; i++)
             if (entries[i].TargetPropertyName == "ItemsSource")
-                sb.Append(indent).Append("            Update_").Append(i).AppendLine("();");
+                sb.Append(indent).Append(entries[i].OneTime ? "            if (includeOneTime) Update_" : "            Update_").Append(i).AppendLine("();");
         for (var i = 0; i < entries.Count; i++)
             if (entries[i].TargetPropertyName != "ItemsSource")
-                sb.Append(indent).Append("            Update_").Append(i).AppendLine("();");
+                sb.Append(indent).Append(entries[i].OneTime ? "            if (includeOneTime) Update_" : "            Update_").Append(i).AppendLine("();");
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
 
@@ -296,7 +309,7 @@ internal static class WpfNativeDirectBindingEmitter
             }
             sb.Append(indent).AppendLine("                case null:");
             sb.Append(indent).AppendLine("                case \"\":");
-            sb.Append(indent).AppendLine("                    UpdateAll();");
+            sb.Append(indent).AppendLine("                    UpdateAll(includeOneTime: false);");
             sb.Append(indent).AppendLine("                    break;");
             sb.Append(indent).AppendLine("            }");
             sb.Append(indent).AppendLine("        }");
@@ -328,8 +341,6 @@ internal static class WpfNativeDirectBindingEmitter
             var targetField = elementFields[entry.ElementName].FieldName;
             sb.Append(indent).Append("        private void Update_").Append(i).AppendLine("()");
             sb.Append(indent).AppendLine("        {");
-            if (entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None)
-                sb.Append(indent).AppendLine("            if (_writing) return;");
             sb.Append(indent).AppendLine("            if (source is not { } __src) return;");
             sb.Append(indent).Append("            var __target = ").Append(targetField).AppendLine(";");
             sb.Append(indent).AppendLine("            if (__target is null) return;");
@@ -340,12 +351,13 @@ internal static class WpfNativeDirectBindingEmitter
             {
                 if (entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entry.DebounceMilliseconds > 0)
                     sb.Append(indent).Append("            _debounce_").Append(i).AppendLine("?.Stop();");
+                sb.Append(indent).AppendLine("            var wasWriting = _writing;");
                 sb.Append(indent).AppendLine("            _writing = true;");
                 sb.Append(indent).AppendLine("            try");
                 sb.Append(indent).AppendLine("            {");
                 EmitUpdateBody(sb, indent + "                ", i, entry);
                 sb.Append(indent).AppendLine("            }");
-                sb.Append(indent).AppendLine("            finally { _writing = false; }");
+                sb.Append(indent).AppendLine("            finally { _writing = wasWriting; }");
             }
             else
             {
@@ -364,6 +376,20 @@ internal static class WpfNativeDirectBindingEmitter
         IReadOnlyList<WpfNativeDirectBindingPlanner.DirectEntry> entries,
         Dictionary<string, (string FieldName, string TypeName)> elementFields)
     {
+        if (entries.Any(entry => entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged))
+        {
+            // TextChanged includes IME preedit. WPF can consume the final TextInput itself,
+            // so listen even for handled events and read the final text after the class handler.
+            sb.Append(indent).AppendLine("        private static void WireEditor(global::System.Windows.Controls.TextBox editor, global::System.Action write, global::System.Action? pause = null)");
+            sb.Append(indent).AppendLine("        {");
+            sb.Append(indent).AppendLine("            bool composing = false;");
+            sb.Append(indent).AppendLine("            editor.AddHandler(global::System.Windows.Input.TextCompositionManager.PreviewTextInputStartEvent,");
+            sb.Append(indent).AppendLine("                new global::System.Windows.Input.TextCompositionEventHandler((_, _) => { composing = true; pause?.Invoke(); }), true);");
+            sb.Append(indent).AppendLine("            editor.TextChanged += (_, _) => { if (!composing) write(); };");
+            sb.Append(indent).AppendLine("            editor.AddHandler(global::System.Windows.Input.TextCompositionManager.TextInputEvent,");
+            sb.Append(indent).AppendLine("                new global::System.Windows.Input.TextCompositionEventHandler((_, _) => { if (composing) { composing = false; write(); } }), true);");
+            sb.Append(indent).AppendLine("        }");
+        }
         sb.Append(indent).AppendLine("        private void WireTwoWay()");
         sb.Append(indent).AppendLine("        {");
         sb.Append(indent).AppendLine("            _twoWayWired = true;");
@@ -377,12 +403,12 @@ internal static class WpfNativeDirectBindingEmitter
                 case WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged:
                     if (entry.DebounceMilliseconds > 0)
                     {
-                        sb.Append(indent).Append("            if (").Append(field).Append(" is not null) { ").Append(field).Append(".TextChanged += (_, _) => OnWrite_").Append(i).Append("(); ")
+                        sb.Append(indent).Append("            if (").Append(field).Append(" is not null) { WireEditor(").Append(field).Append(", OnWrite_").Append(i).Append(", () => _debounce_").Append(i).Append("?.Stop()); ")
                             .Append(field).Append(".LostFocus += (_, _) => { if (_debounce_").Append(i).Append("?.IsEnabled == true) { _debounce_").Append(i).Append(".Stop(); CommitWrite_").Append(i).AppendLine("(); } }; }");
                     }
                     else
                     {
-                        sb.Append(indent).Append("            if (").Append(field).Append(" is not null) ").Append(field).Append(".TextChanged += (_, _) => OnWrite_").Append(i).AppendLine("();");
+                        sb.Append(indent).Append("            if (").Append(field).Append(" is not null) WireEditor(").Append(field).Append(", OnWrite_").Append(i).AppendLine(");");
                     }
                     break;
                 case WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus:
@@ -445,17 +471,16 @@ internal static class WpfNativeDirectBindingEmitter
             }
             sb.Append(indent).AppendLine("        {");
             sb.Append(indent).Append("            if (_writing || source is not { } __src || ").Append(field).AppendLine(" is null) return;");
-            sb.Append(indent).AppendLine("            _writing = true;");
-            sb.Append(indent).AppendLine("            try");
-            sb.Append(indent).AppendLine("            {");
+            // Source setters may synchronously notify other editors. Only guard
+            // target assignments above, so these notifications reach sibling controls.
             var ownerExpr = "__src";
             for (var h = 0; h < entry.Steps.Length - 1; h++)
             {
                 var step = entry.Steps[h];
                 var v = $"__w{h}";
-                sb.Append(indent).Append("                var ").Append(v).Append(" = ").Append(ownerExpr).Append('.').Append(Id(step.PropertyName)).AppendLine(";");
+                sb.Append(indent).Append("            var ").Append(v).Append(" = ").Append(ownerExpr).Append('.').Append(Id(step.PropertyName)).AppendLine(";");
                 if (!step.IsValueType)
-                    sb.Append(indent).Append("                if (").Append(v).AppendLine(" is null) return;");
+                    sb.Append(indent).Append("            if (").Append(v).AppendLine(" is null) return;");
                 ownerExpr = v;
             }
             var leaf = entry.Steps[entry.Steps.Length - 1];
@@ -463,8 +488,8 @@ internal static class WpfNativeDirectBindingEmitter
             {
                 var propAccess = entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedItem ? ".SelectedItem" : ".SelectedValue";
                 var leafTypeName = leaf.PropertyType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).TrimEnd('?');
-                sb.Append(indent).Append("                var __sel = ").Append(field).Append(propAccess).AppendLine(";");
-                sb.Append(indent).Append("                if (__sel is null || __sel is ").Append(leafTypeName).Append(") ")
+                sb.Append(indent).Append("            var __sel = ").Append(field).Append(propAccess).AppendLine(";");
+                sb.Append(indent).Append("            if (__sel is null || __sel is ").Append(leafTypeName).Append(") ")
                     .Append(ownerExpr).Append('.').Append(Id(leaf.PropertyName)).Append(" = (__sel as ").Append(leafTypeName).AppendLine(")!;");
             }
             else
@@ -480,10 +505,8 @@ internal static class WpfNativeDirectBindingEmitter
                     WpfNativeDirectBindingPlanner.TwoWayKind.PopupOpen => field + ".IsOpen",
                     _ => "default!"
                 };
-                sb.Append(indent).Append("                ").Append(ownerExpr).Append('.').Append(Id(leaf.PropertyName)).Append(" = ").Append(readExpr).AppendLine(";");
+                sb.Append(indent).Append("            ").Append(ownerExpr).Append('.').Append(Id(leaf.PropertyName)).Append(" = ").Append(readExpr).AppendLine(";");
             }
-            sb.Append(indent).AppendLine("            }");
-            sb.Append(indent).AppendLine("            finally { _writing = false; }");
             sb.Append(indent).AppendLine("        }");
             sb.AppendLine();
         }
@@ -524,11 +547,11 @@ internal static class WpfNativeDirectBindingEmitter
             var step = entry.Steps[h];
             var hopVar = $"__v{h}";
             sb.Append(indent).Append("var ").Append(hopVar).Append(" = ").Append(curExpr).Append('.').Append(Id(step.PropertyName)).AppendLine(";");
-            if (!entry.OneTime)
+            if (!entry.OneTime && !step.IsValueType)
             {
                 var field = $"_hop_{entryIndex}_{h}";
                 var handler = $"OnHop_{entryIndex}_{h}";
-                sb.Append(indent).Append("var __n").Append(h).Append(" = ").Append(hopVar).AppendLine(" as global::System.ComponentModel.INotifyPropertyChanged;");
+                sb.Append(indent).Append("var __n").Append(h).Append(" = (object?)").Append(hopVar).AppendLine(" as global::System.ComponentModel.INotifyPropertyChanged;");
                 sb.Append(indent).Append("if (!ReferenceEquals(").Append(field).Append(", __n").Append(h).AppendLine("))");
                 sb.Append(indent).AppendLine("{");
                 sb.Append(indent).Append("    if (").Append(field).Append(" is not null) ").Append(field).Append(".PropertyChanged -= ").Append(handler).AppendLine(";");
@@ -536,7 +559,8 @@ internal static class WpfNativeDirectBindingEmitter
                 sb.Append(indent).Append("    if (__n").Append(h).Append(" is not null) __n").Append(h).Append(".PropertyChanged += ").Append(handler).AppendLine(";");
                 sb.Append(indent).AppendLine("}");
             }
-            if (!step.IsValueType)
+            if (!step.IsValueType || (step.PropertyType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } &&
+                                      entry.Steps[h + 1].PropertyName == "Value"))
             {
                 sb.Append(indent).Append("if (").Append(hopVar).AppendLine(" is null)");
                 sb.Append(indent).AppendLine("{");
@@ -544,6 +568,7 @@ internal static class WpfNativeDirectBindingEmitter
                 {
                     for (var d = h + 1; d < entry.Steps.Length - 1; d++)
                     {
+                        if (entry.Steps[d].IsValueType) continue;
                         var downField = $"_hop_{entryIndex}_{d}";
                         var downHandler = $"OnHop_{entryIndex}_{d}";
                         sb.Append(indent).Append("    if (").Append(downField).Append(" is not null) { ")
@@ -625,6 +650,25 @@ internal static class WpfNativeDirectBindingEmitter
             sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName))
                 .Append(" = ").Append(valueExpr).AppendLine(";");
         }
+    }
+
+    private static void EmitMissingSource(StringBuilder sb, string indent, WpfNativeDirectBindingPlanner.DirectEntry entry)
+    {
+        if (entry.FallbackValue is null)
+        {
+            for (var owner = entry.TargetOwnerType; owner is not null; owner = owner.BaseType)
+            {
+                var name = entry.TargetPropertyName + "Property";
+                if (owner.GetMembers(name).OfType<IFieldSymbol>().Any(f => f.IsStatic &&
+                    f.DeclaredAccessibility == Accessibility.Public && f.Type.ToDisplayString() == "System.Windows.DependencyProperty"))
+                {
+                    sb.Append(indent).Append("__target.ClearValue(").Append(owner.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                        .Append('.').Append(name).AppendLine(");");
+                    return;
+                }
+            }
+        }
+        EmitNullFallback(sb, indent, entry with { TargetNullValue = null });
     }
 
     private static void EmitNullFallback(StringBuilder sb, string indent, WpfNativeDirectBindingPlanner.DirectEntry entry)

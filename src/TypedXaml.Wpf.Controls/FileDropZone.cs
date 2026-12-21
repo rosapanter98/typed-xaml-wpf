@@ -40,17 +40,8 @@ public sealed partial class FileDropZone : Control
 
     private void OnDragOverOrEnter(object sender, DragEventArgs e)
     {
-        var files = ExtractAcceptedFiles(e.Data);
-        if (files.Count > 0)
-        {
-            e.Effects = DragDropEffects.Copy;
-            SetCurrentValue(IsDragOverProperty, true);
-        }
-        else
-        {
-            e.Effects = DragDropEffects.None;
-            SetCurrentValue(IsDragOverProperty, false);
-        }
+        var files = ExtractAcceptedFiles(e);
+        SetCurrentValue(IsDragOverProperty, files.Count > 0);
         e.Handled = true;
     }
 
@@ -62,9 +53,9 @@ public sealed partial class FileDropZone : Control
     private void OnDrop(object sender, DragEventArgs e)
     {
         SetCurrentValue(IsDragOverProperty, false);
-        var files = ExtractAcceptedFiles(e.Data);
+        var files = ExtractAcceptedFiles(e);
         if (files.Count > 0)
-            AcceptFiles(files);
+            PublishFiles(files);
         e.Handled = true;
     }
 
@@ -102,9 +93,7 @@ public sealed partial class FileDropZone : Control
         };
         if (dialog.ShowDialog(Window.GetWindow(this)) == true && dialog.FileNames.Length > 0)
         {
-            var files = FilterFiles(dialog.FileNames, Accept, AllowMultiple);
-            if (files.Count > 0)
-                AcceptFiles(files);
+            AcceptFiles(dialog.FileNames);
         }
     }
 
@@ -112,58 +101,58 @@ public sealed partial class FileDropZone : Control
     public void AcceptFiles(IReadOnlyList<string> paths)
     {
         var filtered = FilterFiles(paths, Accept, AllowMultiple);
-        if (filtered.Count == 0) return;
+        if (filtered.Count > 0) PublishFiles(filtered);
+    }
+
+    private void PublishFiles(IReadOnlyList<string> filtered)
+    {
         SetCurrentValue(SelectedFilesProperty, filtered);
         FilesDropped?.Invoke(this, filtered);
         if (FilesDroppedCommand is { } command && command.CanExecute(filtered))
             command.Execute(filtered);
     }
 
-    private IReadOnlyList<string> ExtractAcceptedFiles(IDataObject data)
+    private IReadOnlyList<string> ExtractAcceptedFiles(DragEventArgs e)
     {
-        if (!data.GetDataPresent(DataFormats.FileDrop)) return Array.Empty<string>();
-        if (data.GetData(DataFormats.FileDrop) is not string[] raw || raw.Length == 0) return Array.Empty<string>();
-        return FilterFiles(raw, Accept, AllowMultiple);
+        e.Effects = DragDropEffects.None;
+        if (!IsEnabled || (e.AllowedEffects & DragDropEffects.Copy) == 0 ||
+            !e.Data.GetDataPresent(DataFormats.FileDrop) ||
+            e.Data.GetData(DataFormats.FileDrop) is not string[] raw || raw.Length == 0)
+            return Array.Empty<string>();
+        var files = FilterFiles(raw, Accept, AllowMultiple);
+        if (files.Count > 0) e.Effects = DragDropEffects.Copy;
+        return files;
     }
 
     internal static IReadOnlyList<string> FilterFiles(IEnumerable<string> paths, string? accept, bool allowMultiple)
     {
-        HashSet<string>? allowed = null;
-        if (!string.IsNullOrWhiteSpace(accept))
-        {
-            allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var token in accept.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries))
-            {
-                var trimmed = token.Trim();
-                if (trimmed.Length == 0 || trimmed == "*" || trimmed == "*.*") { allowed = null; break; }
-                if (trimmed.StartsWith("*.", StringComparison.Ordinal)) trimmed = trimmed.Substring(1);
-                if (!trimmed.StartsWith(".", StringComparison.Ordinal)) trimmed = "." + trimmed;
-                allowed.Add(trimmed);
-            }
-        }
+        var allowed = AcceptedExtensions(accept);
 
         var result = new List<string>();
         foreach (var path in paths)
         {
             if (string.IsNullOrWhiteSpace(path)) continue;
-            if (allowed is not null && !allowed.Contains(Path.GetExtension(path))) continue;
+            if (allowed.Length > 0 && !allowed.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase))) continue;
             result.Add(path);
             if (!allowMultiple) break;
         }
         return result;
     }
 
+    private static string[] AcceptedExtensions(string? accept)
+    {
+        if (string.IsNullOrWhiteSpace(accept)) return [];
+        var tokens = accept.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (tokens.Any(t => t is "*" or "*.*")) return [];
+        return tokens.Select(t => t.StartsWith("*.", StringComparison.Ordinal) ? t[1..] : t.StartsWith('.') ? t : "." + t)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
     private static string BuildDialogFilter(string? accept)
     {
-        if (string.IsNullOrWhiteSpace(accept)) return "All files (*.*)|*.*";
-        var patterns = accept.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries)
-            .Select(t => t.Trim())
-            .Where(t => t.Length > 0 && t != "*" && t != "*.*")
-            .Select(t => t.StartsWith("*.", StringComparison.Ordinal) ? t : t.StartsWith(".", StringComparison.Ordinal) ? "*" + t : "*." + t)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        if (patterns.Length == 0) return "All files (*.*)|*.*";
-        var joined = string.Join(";", patterns);
+        var extensions = AcceptedExtensions(accept);
+        if (extensions.Length == 0 || extensions.Any(e => e.Contains('|'))) return "All files (*.*)|*.*";
+        var joined = string.Join(";", extensions.Select(e => "*" + e));
         return $"Accepted files ({joined})|{joined}|All files (*.*)|*.*";
     }
 }

@@ -16,11 +16,13 @@ public sealed partial class SplitContainer : Control
     [DependencyProperty] public partial object? Pane1 { get; set; }
     [DependencyProperty] public partial object? Pane2 { get; set; }
     [DependencyProperty] public partial GridLength Pane1Length { get; set; }
-    [DependencyProperty(80.0)] public partial double MinPane1Length { get; set; }
-    [DependencyProperty(80.0)] public partial double MinPane2Length { get; set; }
+    [DependencyProperty(80.0, Validate = nameof(ValidSize))] public partial double MinPane1Length { get; set; }
+    [DependencyProperty(80.0, Validate = nameof(ValidSize))] public partial double MinPane2Length { get; set; }
     [DependencyProperty(false)] public partial bool IsPane1Collapsed { get; set; }
     [DependencyProperty(false)] public partial bool IsPane2Collapsed { get; set; }
-    [DependencyProperty(5.0)] public partial double SplitterThickness { get; set; }
+    [DependencyProperty(5.0, Validate = nameof(ValidSize))] public partial double SplitterThickness { get; set; }
+
+    private static bool ValidSize(double value) => double.IsFinite(value);
 
     public SplitContainer()
     {

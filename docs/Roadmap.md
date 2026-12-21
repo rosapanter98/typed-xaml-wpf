@@ -185,18 +185,22 @@ compatible changes. Keep breaking changes behind a separate decision.
 | Retain or retire shorthand, aliases and older targets | Inventory public XAML, C#, diagnostic IDs, MSBuild settings, SDK and IDE support. Require a concrete conflict or maintenance cost for each removal. |
 | Core versus controls | Keep controls and styling opt-in. Require a separate proposal for any new runtime dependency or change to unstyled apps. |
 
-#### First 3.0 Direct Zero-Boxing Binding measurement (.NET 10.0.16)
+#### Direct binding measurements in 3.0.0-preview.2
 
-Measured via `WpfBindingBenchmark --direct-probe` (`tests/WpfBindingBenchmark/DirectBindingProbe.cs`) comparing Stock WPF `{Binding}`, Typed 2.x (`PropertyDescriptor` via `PropertyPath("(0)")`), and a prototype 3.0 Direct Zero-Boxing binder (`INotifyPropertyChanged` `switch (e.PropertyName)` directly setting `TextBlock.Text`, `ProgressBar.Value`, `UIElement.Visibility`, and `Button.IsEnabled`):
+[The binding probe](../tests/WpfBindingBenchmark/DirectBindingProbe.cs) loads real stock and generated XAML cards. It checks the route and the resulting values for text, progress, visibility and button enablement. This replaces the hand-written prototype comparison.
 
-| Workload | Stock `{Binding}` | Typed 2.x (`PropertyDescriptor`) | 3.0 Direct Zero-Boxing | Gain vs. Stock / 2.x |
-|---|---:|---:|---:|---|
-| 50,000 high-frequency updates (time) | 240.6 ms | 331.7 ms | **138.5 ms** | **1.7× / 2.4× faster** |
-| 50,000 high-frequency updates (allocs) | 53.0 MB (1,060 B/op) | 61.4 MB (1,227 B/op) | **8.0 MB (160 B/op)** | **6.6× / 7.7× less GC** |
-| 5,000 row instantiations (time) | 118.7 ms | 133.3 ms | **8.58 ms** | **13.8× / 15.5× faster** |
-| 5,000 row instantiations (allocs) | 71.4 MB (14.3 KB/row) | 75.8 MB (15.2 KB/row) | **17.2 MB (3.4 KB/row)** | **4.2× / 4.4× less memory** |
+Local Release medians on Windows, .NET 10.0.16, with `DOTNET_TieredCompilation=0`. Each package ran in eight fresh processes, alternating order after warmup. Each process measured stock WPF too, for 24 stock samples. MB counts managed allocations on the measuring thread.
 
-These numbers confirm a decisive bottleneck win for an opt-in 3.0 Direct Binding engine on high-frequency updates and virtualized row instantiation (falling back cleanly to stock WPF `Binding` when `ValidationRules` or `BindingGroup` are used).
+| Workload | Stock WPF | 2.10.0 | Preview.2 default | Preview.2 direct |
+|---|---:|---:|---:|---:|
+| 50,000 update cycles, four property assignments each | 282.1 ms | 270.0 ms | 268.8 ms | 118.2 ms |
+| Update allocations | 52.1 MB | 63.3 MB | 63.3 MB | 7.1 MB |
+| Create, bind, verify and clear 1,000 cards | 238.8 ms | 225.1 ms | 223.0 ms | 161.0 ms |
+| Creation allocations | 40.7 MB | 45.1 MB | 45.3 MB | 29.8 MB |
+
+With default tiered compilation the update medians were 346.4, 311.7, 225.7 and 134.1 ms respectively. The WPF paths varied sharply with execution order, so those numbers do not establish a default-mode speedup. The cards are detached. Neither run measures startup, rendering or scrolling.
+
+To reproduce, build `tests/WpfBindingBenchmark` with `BenchmarkPackageId=TypedXaml.Wpf` and the desired `BenchmarkPackageVersion`. Run the resulting DLL with `--direct-probe`. For the direct case set `TypedXamlDirectBindings=true` at build time and add `--direct` at run time. Use `--typed-first` to reverse the order.
 
 Before a breaking preview, record each decision, publish a migration example
 and test opt-out, preview, undo and rollback on an existing Checkout project.

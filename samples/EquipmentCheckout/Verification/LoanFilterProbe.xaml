@@ -1,0 +1,9 @@
+<UserControl>
+    <StackPanel Spacing="8">
+        <TextBox x:Name="Search" Text="{Bind Query, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+        <TextBlock x:Name="Result" Text="{Bind Summary}" />
+        <Button x:Name="ResetButton" Command="{Bind ResetCommand}" Content="Clear" />
+        <CheckBox x:Name="OnlyOpen" Content="On loan only"
+                  IsChecked="{Bind OpenOnly, Mode=TwoWay, UpdateSourceTrigger=Explicit}" />
+    </StackPanel>
+</UserControl>

@@ -182,6 +182,13 @@ internal static class CheckoutDefaultSmoke
         void RequireBinding(DependencyObject target, DependencyProperty property, BindingMode mode)
         {
             var expression = BindingOperations.GetBindingExpression(target, property);
+#if CHECKOUT_DIRECT
+            if (compiled && (target == display || target == preview || target == statusPreview || target == details))
+            {
+                Require(expression is null, "Direct assignments should not install a WPF Binding.");
+                return;
+            }
+#endif
             Require(expression is { Status: BindingStatus.Active } && expression.ParentBinding.Mode == mode &&
                 expression.ParentBinding.Path.PathParameters.Count == (compiled ? 1 : 0),
                 "An active binding must preserve its authored mode and expected path representation.");

@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       publish-vsix:
-        description: Publish the verified Visual Studio extension to Visual Studio Marketplace using Trusted Publishing (OIDC)
+        description: Publish the verified stable VSIX to Visual Studio Marketplace after release (previews remain on GitHub)
         type: boolean
         default: false
       retry-tag-commit:
@@ -986,13 +986,17 @@ jobs:
           & ./eng/Publish-TypedXamlReleaseAssets.ps1 -Version $env:PACKAGE_VERSION -PackageDirectory package -PackageHash $env:PACKAGE_HASH -SymbolsHash $env:SYMBOLS_HASH -ToolingDirectory tooling -VsixHash $env:VSIX_HASH
 
   publish-vsix:
-    needs: [verify]
+    # The VSIX manifest uses the stable channel. Never advertise a NuGet preview as a stable extension.
+    needs: [verify, release-assets]
     if: >-
       !cancelled() &&
       inputs.publish &&
       inputs.publish-vsix &&
       inputs.recover-symbols-run == '' &&
-      needs.verify.result == 'success'
+      github.repository == 'rosapanter98/typed-xaml-wpf' &&
+      needs.verify.result == 'success' &&
+      needs.release-assets.result == 'success' &&
+      !contains(needs.verify.outputs.package-version, '-')
     runs-on: windows-latest
     permissions:
       contents: read
@@ -1011,8 +1015,10 @@ jobs:
         shell: pwsh
         env:
           VSIX_HASH: ${{ needs.verify.outputs.vsix-sha256 }}
+          PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
         run: |
           $ErrorActionPreference = 'Stop'
+          & ./eng/Assert-TypedXamlReleaseTag.ps1 -Version $env:PACKAGE_VERSION
           $vsix = Join-Path tooling 'TypedXaml.Wpf.VisualStudio.vsix'
           if (!(Test-Path -LiteralPath $vsix)) { throw "Missing verified VSIX at $vsix." }
           if ((Get-FileHash -LiteralPath $vsix).Hash -cne $env:VSIX_HASH) {

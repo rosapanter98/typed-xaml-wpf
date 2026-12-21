@@ -1296,7 +1296,15 @@ public sealed class WpfNativeBindingCompiler
             var propertyGrid = optionalControl && node.XmlTypeName == "PropertyGrid";
             var editForm = optionalControl && node.XmlTypeName == "Form";
             List<XamlPropertyAssignment>? rowBehaviors = null, collectionQuery = null;
-            foreach (var authored in node.PropertyAssignments)
+            // Decide ItemsSource ownership before planning direct selection, regardless of XAML order.
+            var assignments = node.PropertyAssignments;
+            if (directPlanner is not null && assignments.Any(a => a.PropertyName is "SelectedItem" or "SelectedValue" or "SelectedIndex"))
+            {
+                var items = assignments.FirstOrDefault(a => a.PropertyName == "ItemsSource");
+                if (items is not null && items != assignments[0])
+                    assignments = assignments.Remove(items).Insert(0, items);
+            }
+            foreach (var authored in assignments)
             {
                 if (isDeclarativeTrigger) continue;
                 var assignment = nativeMarkup.ImplicitProperties?.Resolve(authored, node, scope.Type, context) ?? authored;
@@ -1468,10 +1476,22 @@ public sealed class WpfNativeBindingCompiler
                 if (context.NativePathQuery?.ProbeMember is { } probe && captureValueType is null &&
                     assignment.Value.IndexOf(probe, StringComparison.Ordinal) < 0) continue;
                 if (directPlanner is not null && captureValueType is null && scope.Type is not null &&
-                    setterScope is null && styleScope is null && triggerScope is null &&
-                    (directPlanner.TryPlan(node, scope.Type, assignment, valueContext, isControlTemplate, deferredCalls) ||
-                     directPlanner.TryPlanExpression(node, scope.Type, assignment, valueContext, isControlTemplate, deferredCalls)))
-                    continue;
+                    setterScope is null && styleScope is null && triggerScope is null)
+                {
+                    try
+                    {
+                        if (directPlanner.TryPlan(node, scope.Type, assignment, valueContext, isControlTemplate, deferredCalls) ||
+                            directPlanner.TryPlanExpression(node, scope.Type, assignment, valueContext, isControlTemplate, deferredCalls))
+                            continue;
+                    }
+                    catch (WpfPendingBindingValidationException pending) when (
+                        ReferenceEquals(pending.Session, context.ValidationSession) && !pending.Session.Unsupported)
+                    {
+                        // Collect the rest of this wave, just like BindAttribute.
+                        attributesEvaluated = false;
+                        continue;
+                    }
+                }
                 var evaluated = BindAttribute(node, scope.Type, assignment, valueContext, bindings, namespaceOnly,
                     setterScope, nativeMarkup, triggerScope, typedResource, captureValueType, gridViewColumnRowType,
                     nestedList && WpfNativeMarkupRewriter.IsCanonicalProperty(assignment.PropertyName, assignment.XmlNamespace,

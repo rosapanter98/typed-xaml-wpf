@@ -80,6 +80,9 @@ internal static class AppSmoke
 #if CHECKOUT_VERIFY_SYNTAX_210
         Syntax210Probe.Verify();
 #endif
+#if CHECKOUT_VERIFY_COMPONENTS
+        LoanFilterProbe.Verify(baseline[0]);
+#endif
 #if CHECKOUT_VERIFY_FORMS_22
         CheckoutFormProbe.Verify(output);
 #if CHECKOUT_FORMS_23
@@ -404,7 +407,11 @@ internal static class AppSmoke
         static UpdateSourceTrigger? Trigger(TextBox field) =>
             field.GetBindingExpression(TextBox.TextProperty)?.ParentBinding.UpdateSourceTrigger;
 
+#if CHECKOUT_DIRECT
+        Require(Trigger(live) is null && Trigger(deferred) is null &&
+#else
         Require(Trigger(live) == UpdateSourceTrigger.PropertyChanged && Trigger(deferred) == UpdateSourceTrigger.LostFocus &&
+#endif
                 Trigger(stock) == UpdateSourceTrigger.Default,
             "The view's live-editing default should apply only to typed bindings with an omitted trigger");
         SetText(live, "Tripod");
@@ -521,7 +528,7 @@ internal static class AppSmoke
         HeadlessWindow.Pump();
     }
 
-    private static void Require(bool accepted, string context)
+    internal static void Require(bool accepted, string context)
     {
         if (!accepted)
             throw new InvalidOperationException(context);

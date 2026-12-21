@@ -377,8 +377,13 @@ internal static class BindingSmoke
                 }
             };
 
-            Require(editor.GetBindingExpression(TextBox.TextProperty)!.ParentBinding.Delay == 100,
-                "The actual WPF Binding carries the authored delay.");
+            var binding = editor.GetBindingExpression(TextBox.TextProperty);
+#if CHECKOUT_DIRECT
+            Require(stock ? binding?.ParentBinding.Delay == 100 : binding is null,
+                "The direct editor uses a generated debounce handler and stock WPF uses Delay.");
+#else
+            Require(binding?.ParentBinding.Delay == 100, "The actual WPF Binding carries the authored delay.");
+#endif
             editor.SetCurrentValue(TextBox.TextProperty, "g");
             editor.SetCurrentValue(TextBox.TextProperty, "ge");
             editor.SetCurrentValue(TextBox.TextProperty, "gear");

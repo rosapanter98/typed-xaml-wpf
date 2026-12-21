@@ -56,6 +56,7 @@ public sealed class DirectBindingTests
             private int? optionalRank;
             private double? optionalScore;
             private string _event = "Launch";
+            public MetricPoint Metric => new("Speed", 42);
             public string InitOnlyCode { get; init; } = "INIT";
 
             public string Title { get => title; set { title = value; Raise(nameof(Title)); } }
@@ -246,7 +247,7 @@ public sealed class DirectBindingTests
                 <TextBlock x:Name="StatusText" Text='{= Count > 0 ? $"{Count} active" : "Empty"}' />
                 <Border x:Name="SaveBanner" Visibility="{Visible CanSave}" />
                 <Button x:Name="BusyBtn" IsEnabled="{wx:Not CanSave}" />
-                <ProgressBar x:Name="ScoreBar" Value="{Bind CurrentOrder.Customer.Score, FallbackValue=12.5}" />
+                <ProgressBar x:Name="ScoreBar" Value="{Bind CurrentOrder.Customer.Score, Mode=OneWay, FallbackValue=12.5}" />
                 <Button x:Name="ActiveBtn" IsEnabled="{Bind CurrentOrder.Customer.IsActive, FallbackValue=False}" />
             </StackPanel>
             """);
@@ -628,7 +629,7 @@ public sealed class DirectBindingTests
             <StackPanel>
                 <TextBlock x:Name="KwBlock" Text="{Bind event}" />
                 <TextBox x:Name="KwBox" Text="{Bind event, UpdateSourceTrigger=PropertyChanged}" />
-                <TextBlock><Run x:Name="InlineRun" Text="{Bind Title}" /></TextBlock>
+                <TextBlock><Run x:Name="InlineRun" Text="{Bind Title, Mode=OneWay}" /></TextBlock>
             </StackPanel>
             """);
 
@@ -1242,6 +1243,150 @@ public sealed class DirectBindingTests
         thread.Join();
         if (failure is not null)
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    [Theory]
+    [InlineData("<CheckBox IsChecked=\"{Bind CanSave, UpdateSourceTrigger=Explicit}\" />")]
+    [InlineData("<Slider Value=\"{Bind Progress, UpdateSourceTrigger=LostFocus}\" />")]
+    [InlineData("<ContentControl Content=\"{Bind Count, StringFormat='N0'}\" />")]
+    [InlineData("<ComboBox SelectedItem=\"{Bind SelectedCustomer}\" ItemsSource=\"{Binding Customers}\" />")]
+    [InlineData("<TextBlock Text=\"{Bind Title, TargetNullValue=\\{\\}pending}\" />")]
+    [InlineData("<TextBlock Text=\"{Bind Count, StringFormat=\\{0:D3\\}}\" />")]
+    [InlineData("<MenuItem IsChecked=\"{Bind CanSave}\" />")]
+    [InlineData("<TextBlock><Run Text=\"{Bind Title}\" /></TextBlock>")]
+    [InlineData("<ComboBox xmlns:tx=\"urn:typed-xaml\" tx:ComboBox.Searchable=\"True\" ItemsSource=\"{Bind Customers}\" />")]
+    public void Wpf_owned_target_semantics_are_preserved(string xaml)
+    {
+        var fixture = PrepareDirect(xaml);
+        Assert.True(fixture.Result.Success, string.Join(Environment.NewLine, fixture.Result.Diagnostics));
+        Assert.Contains("__WXSG_Binding_", fixture.Result.PreparedXaml);
+        Assert.DoesNotContain("__TxDirectBinder_", fixture.Result.PreparedXaml);
+        EmitAssembly(fixture);
+    }
+
+    [Fact]
+    public void Nested_context_has_its_own_binding_source_even_when_planned_first()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <StackPanel DataContext="{Binding SelectedCustomer}" x:DataType="local:Customer">
+                    <TextBlock Text="{Bind Name}"/>
+                    <TextBlock Text="{= Name + Name}"/>
+                </StackPanel>
+                <TextBlock Text="{Bind Title}" />
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(3);
+        Assert.Contains("__WXSG_Binding_", fixture.Result.PreparedXaml);
+        Assert.Contains("__TxDirectBinder_", fixture.Result.PreparedXaml);
+        EmitAssembly(fixture);
+    }
+
+    [Fact]
+    public void Value_type_hops_compile_without_interface_casts_or_mutating_copies()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBlock Text="{Bind Metric.Label}"/>
+                <TextBlock Text="{Bind OptionalRank.HasValue}"/>
+                <TextBlock Text="{Bind OptionalRank.Value, FallbackValue=Empty}"/>
+                <TextBlock Text="{Bind CurrentOrder.Customer.Name}"/>
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(4);
+        EmitAssembly(fixture);
+    }
+
+    [Fact]
+    public void A_write_refreshes_sibling_editors_and_detached_controls_cannot_write_back()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBox x:Name="First" Text="{Bind Title, UpdateSourceTrigger=PropertyChanged}"/>
+                <TextBox x:Name="Second" Text="{Bind Title, UpdateSourceTrigger=PropertyChanged}"/>
+                <TextBlock x:Name="Snapshot" Text="{Bind Title, Mode=OneTime}"/>
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(3);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.DirectVm", true)!)!;
+            view.DataContext = vm;
+            var window = new Window { Content = view, ShowInTaskbar = false, ShowActivated = false, Left = -10000 };
+            try
+            {
+                window.Show();
+                PumpDispatcher(20);
+                var first = (TextBox)view.FindName("First");
+                var second = (TextBox)view.FindName("Second");
+                var snapshot = (TextBlock)view.FindName("Snapshot");
+                first.Text = "changed";
+                Assert.Equal("changed", second.Text);
+                vm.RaiseAll();
+                Assert.Equal("Hello", snapshot.Text);
+                view.DataContext = null;
+                Assert.Equal("", first.Text);
+                Assert.Equal("", snapshot.Text);
+                Assert.Equal("changed", (string)vm.Title);
+                view.DataContext = vm;
+                Assert.Equal("changed", second.Text);
+                Assert.Equal("changed", snapshot.Text);
+                window.Content = null;
+                PumpDispatcher(20);
+                first.Text = "after detach";
+                Assert.Equal("changed", (string)vm.Title);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Theory]
+    [InlineData("Debounce=100, Delay=50")]
+    [InlineData("UpdateSourceTrigger=Default, Debounce=10")]
+    [InlineData("Debounce=10, UpdateSourceTrigger=Explicit")]
+    public void Direct_bindings_keep_invalid_delay_diagnostics(string options)
+    {
+        var fixture = PrepareDirect($"<TextBox Text=\"{{Bind Title, {options}}}\" />");
+        Assert.False(fixture.Result.Success);
+        Assert.Contains(fixture.Result.Diagnostics, diagnostic => diagnostic.IsError && diagnostic.Message.Contains("Debounce"));
+    }
+
+    [Fact]
+    public void Direct_expressions_match_serial_validation_for_multiple_distinct_queries()
+    {
+        var fixture = PrepareDirect("""
+            <StackPanel>
+                <TextBlock Text="{= Count + 1}" />
+                <TextBlock Text="{= Count + 2}" />
+                <TextBlock Text="{= Count + 3}" />
+                <TextBlock Text="{= Count + 4}" />
+                <TextBlock Text="{= Count + 5}" />
+                <TextBlock Text="{= Count + 6}" />
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(6);
+        var compiler = new TypedXaml.Wpf.Core.Native.WpfNativeBindingCompiler(
+            useBatchedValidation: false, implicitProperties: true, implicitExtensions: true) { DirectBindings = true };
+        var serial = compiler.Prepare(fixture.Input, fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken);
+        Assert.Equal(serial.GeneratedSource, fixture.Result.GeneratedSource);
+        Assert.Equal(serial.PreparedXaml, fixture.Result.PreparedXaml);
+    }
+
+    [Fact]
+    public void Value_type_template_can_use_the_default_mode()
+    {
+        var fixture = PrepareDirect("""
+            <ItemsControl ItemsSource="{Bind Metrics}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate DataType="{x:Type local:MetricPoint}">
+                        <TextBlock Text="{Bind Label}" />
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            """);
+        fixture.AssertSuccess(2);
+        Assert.Contains("__TxDirectTemplate_", fixture.Result.PreparedXaml);
     }
 
     private static NativeFixture PrepareDirect(string body) =>

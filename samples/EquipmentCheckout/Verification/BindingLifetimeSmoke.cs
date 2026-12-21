@@ -101,7 +101,11 @@ internal static class BindingLifetimeSmoke
                 ReferenceEquals(PresentationSource.FromVisual(view), HwndSource.FromHwnd(handle)),
                 "The view and editor are loaded in the real WPF Window's HWND.");
             Require(ReferenceEquals(view.DataContext, model) && editor.Text == draft.Query &&
+#if CHECKOUT_DIRECT
+                (stock ? binding?.Path.Path == "Leaf.Query" : binding is null),
+#else
                 binding?.Path.Path == (stock ? "Leaf.Query" : "(0).(1)"),
+#endif
                 "The loaded editor uses the expected binding to the retained model.");
 
             var variant = stock ? "stock" : "compiled";
@@ -193,7 +197,12 @@ internal static class BindingLifetimeSmoke
         var sourceBefore = draft.Query;
         delayed.SetCurrentValue(TextBox.TextProperty, pendingText);
         var expression = delayed.GetBindingExpression(TextBox.TextProperty);
-        Require(expression?.IsDirty == true && delayed.Text == pendingText && draft.Query == sourceBefore &&
+        bool pending = expression?.IsDirty == true;
+#if CHECKOUT_DIRECT
+        // Generated debounce handlers have no BindingExpression. The check above verifies the route.
+        pending |= expression is null;
+#endif
+        Require(pending && delayed.Text == pendingText && draft.Query == sourceBefore &&
             sourceBefore != pendingText,
             $"Expected delayed write '{pendingText}'. Dirty={expression?.IsDirty}, status={expression?.Status}, " +
             $"delay={expression?.ParentBinding.Delay}, editor='{delayed.Text}', source before='{sourceBefore}', after='{draft.Query}'.");
@@ -253,8 +262,14 @@ internal static class BindingLifetimeSmoke
         Require(VirtualizingPanel.GetIsVirtualizing(list) &&
             VirtualizingPanel.GetVirtualizationMode(list) == VirtualizationMode.Recycling,
             "The list must use recycling virtualization.");
-        Require(list.GetBindingExpression(ItemsControl.ItemsSourceProperty)?.ParentBinding.Path.Path == (stock ? "Rows" : "(0)"),
+        var items = list.GetBindingExpression(ItemsControl.ItemsSourceProperty);
+#if CHECKOUT_DIRECT
+        Require(stock ? items?.ParentBinding.Path.Path == "Rows" : items is null,
+            "ItemsSource uses the expected stock or direct route.");
+#else
+        Require(items?.ParentBinding.Path.Path == (stock ? "Rows" : "(0)"),
             "ItemsSource uses the expected stock or compiled binding.");
+#endif
         await RequireCollectedAsync(RetireRecycledRows(list, (ProbeModel)view.DataContext, stock));
         Require(list.IsLoaded && ReferenceEquals(list.ItemsSource, ((ProbeModel)view.DataContext).Rows),
             "The same list and ItemsSource stay live while the removed rows are collected.");

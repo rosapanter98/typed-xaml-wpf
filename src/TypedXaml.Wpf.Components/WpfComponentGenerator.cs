@@ -312,7 +312,7 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
             EmitPartial(output, owner.Key, "Properties", members);
         }
         foreach (var owner in reactiveOwners)
-            EmitReactiveComponent(output, compilation, owner);
+            EmitReactiveComponent(output, compilation, owner, reactiveOwners);
         if (views.Count != 0) EmitViews(output, compilation, views, autoRegister);
     }
 

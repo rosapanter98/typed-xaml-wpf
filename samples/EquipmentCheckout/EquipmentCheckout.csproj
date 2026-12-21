@@ -69,8 +69,17 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(CheckoutVerifyForms22)' == 'true' and $([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '2.10.0'))">
     <CheckoutVerifySyntax210>true</CheckoutVerifySyntax210>
+    <CheckoutVerifyComponents Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.0.0'))">true</CheckoutVerifyComponents>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_SYNTAX_210</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutVerifyComponents)' == 'true'">
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_COMPONENTS</DefineConstants>
+    <DefineConstants Condition="'$(TypedXamlDirectBindings)' == 'true'">$(DefineConstants);CHECKOUT_DIRECT</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyComponents)' != 'true'">
+    <Page Remove="Verification\LoanFilterProbe.xaml" />
+    <Compile Remove="Verification\LoanFilterProbe.xaml.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifySyntax210)' != 'true'">
     <Page Remove="Verification\Syntax210Probe.xaml" />
     <Compile Remove="Verification\Syntax210Probe.xaml.cs" />

@@ -95,7 +95,7 @@ internal static class WpfNativeCommandCalls
                 "Declare the command's view-model type with tx:Scope.DataType or x:DataType.");
             return null;
         }
-        if (!WpfNativeEventCalls.TryReadOptions(assignment.Value, out var source, out var guard))
+        if (!WpfNativeEventCalls.TryReadOptions(assignment.Value, context, out var source, out var guard))
         {
             WpfNativeEventCalls.Report(context, assignment, "Use tx:Call Method(arguments) with an optional When expression.");
             return null;

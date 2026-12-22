@@ -8,12 +8,20 @@ internal sealed class ToolkitWorkerPolicy
 {
     private bool foundToolkit;
     private bool unsupported;
+    private string? rejected;
 
     internal bool Eligible => foundToolkit && !unsupported;
+    internal string? RejectedGenerator => unsupported ? rejected : null;
 
     internal void Observe(Type generator, string path)
     {
         if (unsupported) return;
+        Check(generator, path);
+        if (unsupported) rejected = generator.FullName + " in " + Path.GetFileName(path);
+    }
+
+    private void Check(Type generator, string path)
+    {
         var assembly = generator.Assembly;
         var identity = assembly.GetName();
         var name = identity.Name;

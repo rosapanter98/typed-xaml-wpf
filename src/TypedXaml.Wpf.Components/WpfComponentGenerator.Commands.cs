@@ -24,7 +24,8 @@ public sealed partial class WpfComponentGenerator
         public bool FlowExceptions { get; } = flowExceptions;
     }
 
-    private static void EmitCommands(StringBuilder sb, INamedTypeSymbol owner, HashSet<string> generated, List<CommandInfo> commands)
+    private static void EmitCommands(StringBuilder sb, INamedTypeSymbol owner, HashSet<string> generated, List<CommandInfo> commands,
+        bool tracksFieldReads)
     {
         if (commands.Count == 0) return;
         // Keep the public return type local to the owner so two referenced assemblies
@@ -41,7 +42,7 @@ public sealed partial class WpfComponentGenerator
             var typeName = cmd.IsAsync ? asyncType : "__TxCommand";
             sb.Append("    private ").Append(typeName).Append("? ").Append(fieldName).AppendLine(";");
             sb.Append("    public ").Append(cmd.IsAsync ? asyncType : "global::System.Windows.Input.ICommand")
-                .Append(" @").Append(cmd.PropertyName).Append(" => ").Append(fieldName).Append(" ??= new ").Append(typeName).Append('(');
+                .Append(" @").Append(cmd.PropertyName).Append(tracksFieldReads ? " { get { __TrackFieldReads(); return " : " => ").Append(fieldName).Append(" ??= new ").Append(typeName).Append('(');
             // Validate the payload before calling either the command or its guard.
             var argument = "";
             string? condition = null;
@@ -79,7 +80,11 @@ public sealed partial class WpfComponentGenerator
             if (cmd.IsAsync)
                 sb.Append(cmd.AllowConcurrent ? ", true" : ", false").Append(cmd.InjectToken ? ", true" : ", false")
                     .Append(cmd.FlowExceptions ? ", true" : ", false");
-            sb.AppendLine(");");
+            sb.AppendLine(tracksFieldReads ? "); } }" : ");");
+            // For guards that read something the generator cannot follow.
+            var refresh = "Refresh" + cmd.PropertyName;
+            if (cmd.CanExecuteName is { Length: > 0 } && !HasMemberInHierarchy(owner, refresh) && generated.Add(refresh))
+                sb.Append("    private void @").Append(refresh).Append("() => ").Append(fieldName).AppendLine("?.RaiseCanExecuteChanged();");
             if (cmd.CancelName is not null)
                 sb.Append("    public global::System.Windows.Input.ICommand @").Append(cmd.CancelName)
                     .Append(" => @").Append(cmd.PropertyName).AppendLine(".CancelCommand;");
@@ -97,24 +102,40 @@ public sealed partial class WpfComponentGenerator
             _canExecute = canExecute;
         }
 
-        public event global::System.EventHandler? CanExecuteChanged;
-        public void RaiseCanExecuteChanged() => CanExecuteChanged?.Invoke(this, global::System.EventArgs.Empty);
+__RaiseMembers
         public bool CanExecute(object? parameter) => _canExecute is null || _canExecute(parameter);
         public void Execute(object? parameter)
         {
             if (CanExecute(parameter)) _execute(parameter);
         }
     }
-""");
+""".Replace("__RaiseMembers", RaiseSource.Replace("__OwnerCommand", "__TxCommand")));
         if (hasAsync)
         {
             var progress = commands.Any(c => c.Progress);
             sb.AppendLine(AsyncCommandSource
+                .Replace("__RaiseMembers", RaiseSource.Replace("__OwnerCommand", "__CommandType"))
                 .Replace("__ProgressMembers", progress ? ProgressSource : "")
                 .Replace("__EndProgress", progress ? "_reporter = null; _progressToken = default;" : "")
                 .Replace("__CommandType", asyncType));
         }
     }
+
+    // WPF buttons accept CanExecuteChanged only on their own thread. WPF already
+    // moves scalar property changes there, so state can change on a worker thread.
+    private const string RaiseSource = """
+        private readonly global::System.Threading.SynchronizationContext? _context = global::System.Threading.SynchronizationContext.Current;
+        private readonly int _thread = global::System.Environment.CurrentManagedThreadId;
+
+        public event global::System.EventHandler? CanExecuteChanged;
+        public void RaiseCanExecuteChanged()
+        {
+            if (_context is null || _thread == global::System.Environment.CurrentManagedThreadId)
+                CanExecuteChanged?.Invoke(this, global::System.EventArgs.Empty);
+            else
+                _context.Post(static state => ((__OwnerCommand)state!).RaiseCanExecuteChanged(), this);
+        }
+""";
 
     private const string ProgressSource = """
         private static readonly global::System.ComponentModel.PropertyChangedEventArgs ProgressChanged =
@@ -202,8 +223,7 @@ __ProgressMembers
         }
 
         public event global::System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
-        public event global::System.EventHandler? CanExecuteChanged;
-        internal void RaiseCanExecuteChanged() => CanExecuteChanged?.Invoke(this, global::System.EventArgs.Empty);
+__RaiseMembers
         public bool IsRunning => global::System.Threading.Volatile.Read(ref _running) != 0;
         public global::System.Threading.Tasks.Task? ExecutionTask { get; private set; }
         public bool CanBeCanceled
@@ -263,31 +283,35 @@ __ProgressMembers
 
         public void Execute(object? parameter)
         {
-            var task = ExecuteAsync(parameter);
-            if (!_flowExceptions && task.Status != global::System.Threading.Tasks.TaskStatus.RanToCompletion) Propagate(task);
+            var task = Start(parameter, out var source);
+            if (!_flowExceptions && task.Status != global::System.Threading.Tasks.TaskStatus.RanToCompletion) Propagate(task, source);
         }
 
-        private static async void Propagate(global::System.Threading.Tasks.Task task)
+        // Only this command's own cancellation is expected. A timeout inside the
+        // operation also ends as canceled, and it must not disappear.
+        private static async void Propagate(global::System.Threading.Tasks.Task task, global::System.Threading.CancellationTokenSource? source)
         {
 #if NET8_0_OR_GREATER
             await task.ConfigureAwait(global::System.Threading.Tasks.ConfigureAwaitOptions.ContinueOnCapturedContext |
                 global::System.Threading.Tasks.ConfigureAwaitOptions.SuppressThrowing);
-            if (task.IsFaulted) task.GetAwaiter().GetResult();
+            if (task.IsFaulted || task.IsCanceled && source?.IsCancellationRequested != true) task.GetAwaiter().GetResult();
 #else
             try { await task; }
-            catch (global::System.OperationCanceledException) when (task.IsCanceled) { }
+            catch (global::System.OperationCanceledException) when (task.IsCanceled && source?.IsCancellationRequested == true) { }
 #endif
         }
 
-        public global::System.Threading.Tasks.Task ExecuteAsync(object? parameter = null)
+        public global::System.Threading.Tasks.Task ExecuteAsync(object? parameter = null) => Start(parameter, out _);
+
+        private global::System.Threading.Tasks.Task Start(object? parameter, out global::System.Threading.CancellationTokenSource? source)
         {
+            source = null;
             if (!CanExecute(parameter)) return global::System.Threading.Tasks.Task.CompletedTask;
             if (!_allowConcurrent && global::System.Threading.Interlocked.CompareExchange(ref _running, 1, 0) != 0)
                 return global::System.Threading.Tasks.Task.CompletedTask;
             bool first = !_allowConcurrent || global::System.Threading.Interlocked.Increment(ref _running) == 1;
             // A concurrent method may start another execution before returning its own task.
             int sequence = _allowConcurrent ? global::System.Threading.Interlocked.Increment(ref _sequence) : 0;
-            global::System.Threading.CancellationTokenSource? source = null;
             bool becameCancelable = false;
             if (_pending is not null)
             {

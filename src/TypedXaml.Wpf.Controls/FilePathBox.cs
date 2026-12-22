@@ -19,7 +19,7 @@ public sealed partial class FilePathBox : Control
 {
     [Part] private partial Button? BrowseButton { get; }
 
-    [DependencyProperty] public partial string? Path { get; set; }
+    [DependencyProperty(TwoWay = true)] public partial string? Path { get; set; }
     [DependencyProperty(FilePathMode.OpenFile)] public partial FilePathMode Mode { get; set; }
     [DependencyProperty("All files (*.*)|*.*")] public partial string? Filter { get; set; }
     [DependencyProperty("Select a path...")] public partial string? Placeholder { get; set; }

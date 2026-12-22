@@ -73,7 +73,8 @@ internal static class NativeTestSchema
 
     internal static NativeFixture Prepare(string body, string? dataType = "local:Model", string declarations = "",
         bool omittedHeaders = false, string extraSource = "", MetadataReference? reference = null, bool implicitProperties = false,
-        bool implicitExtensions = false, bool directBindings = false, bool directBindingsReport = false)
+        bool implicitExtensions = false, bool directBindings = false, bool directBindingsReport = false,
+        bool directTwoWay = true)
     {
         var trees = new List<SyntaxTree> { CSharpSyntaxTree.ParseText(Source) };
         if (extraSource.Length != 0) trees.Add(CSharpSyntaxTree.ParseText(extraSource));
@@ -87,7 +88,7 @@ internal static class NativeTestSchema
         var input = new XamlFileInput(FilePath, FilePath, "Page", text);
         var options = GeneratorOptions.From(new GlobalOptions(), compilation.AssemblyName);
         var compiler = new WpfNativeBindingCompiler(useBatchedValidation: true, implicitProperties: implicitProperties,
-            implicitExtensions: implicitExtensions) { DirectBindings = directBindings, DirectBindingsReport = directBindingsReport };
+            implicitExtensions: implicitExtensions) { DirectBindings = directBindings, DirectTwoWayBindings = directTwoWay, DirectBindingsReport = directBindingsReport };
         var result = compiler.Prepare(input, compilation, options, TestContext.Current.CancellationToken);
         return new(compilation, input, options, result);
     }

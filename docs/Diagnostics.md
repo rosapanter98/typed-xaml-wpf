@@ -259,7 +259,15 @@ values or layouts that depend on runtime state.
 
 For inline state setters (`Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, `Selected.*`),
 do not combine them with an explicit `<Element.Style>` property element on the same control;
-use `Style="{StaticResource ...}"` (which is preserved via `BasedOn`) or write a full `<Style>`.
+use `Style="{StaticResource ...}"` (which is preserved via `BasedOn`) or write a full `<Style>`. Write the base value as an attribute too. A state setter cannot override a base value
+from a property element such as `<Button.Background>` or a `TemplateBinding`.
+
+State setters compile to a style on the element. On standard WPF controls such as `Button`, `TextBox` and `TextBlock`,
+that style extends the implicit style in scope. WPF has no default style to extend for `Border`, panels, `ListView`
+and custom controls. Give those an explicit `Style` if they also need a shared implicit style.
+
+WPF's stock `Button` template paints its own hover and pressed background, so `Hover.Background` has no visible
+effect there. Use `Hover.Opacity`, another property the template respects, or a template that binds `Background`.
 
 ### TX0227
 
@@ -395,9 +403,22 @@ managers and unresolved state names. Runtime templates remain WPF's responsibili
 
 Generated WPF dependency properties, attached properties, typed view registrations, templated control parts, routed events, and reactive `[Component]` / `[Observable]` / `[State]` / `[Prop]` / `[Command]` members (`TX2507`).
 
+### TX2508
+
+A reactive declaration compiles but has no effect. `[DependsOn]` belongs on a property with a getter body, a command
+guard or a method that one of them calls. `[Component]` sets the data context only for `Window`, `UserControl` and
+`Page`, and only if the class and its base leave `OnInitialized` free. Otherwise set `DataContext` in the constructor.
+
+### TX2509
+
+A computed property or command guard reads a plain field or automatic property. Nothing announces a change to it, so
+the property or button can show an old value. Mark the member `[State]`, or add `[DependsOn]` for the state that changes
+with it. The message also appears if a getter reads a collection's backing field in a class that inherits
+`PropertyChanged`. Read the generated property instead.
+
 ### TX0241
 
-Informational direct-binding coverage summary emitted per view when `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` and `<TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>` are enabled.
+Direct-binding coverage per view, and one message with the reason for each binding that WPF handles. Information only. Emitted when `<TypedXamlDirectBindings>true</TypedXamlDirectBindings>` and `<TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>` are enabled.
 
 See [component diagnostics](Components.md#diagnostics) for property metadata, template parts,
 routed events and conflicts in the view registry.
@@ -464,8 +485,11 @@ A Typed XAML compiler callback failed unexpectedly. The message identifies the s
 
 ### TX0315
 
-Typed XAML could not reserve the intermediate output directory. Wait for the
-other build or Clean to finish, or configure a separate
+Typed XAML could not reserve the intermediate output directory. It waits up to
+three seconds for another process. Wait for the other build or Clean to finish.
+If the message names global properties, one build requested the same project
+twice with different values for them. Pass the same properties to both requests,
+or configure a separate
 `IntermediateOutputPath` for each project and target framework. If the
 diagnostic identifies another project’s publication, use the original project
 to clean its outputs or give this project a fresh intermediate directory.

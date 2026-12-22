@@ -266,7 +266,7 @@ public sealed partial class ReactiveComponentTests
         var assembly = Build("""
             using TypedXaml.Wpf;
             [Component] public partial class Editor : System.Windows.Controls.Grid { }
-            """);
+            """, expected: "TX2508");
         OnSta(() =>
         {
             var editor = (Grid)Activator.CreateInstance(assembly.GetType("Editor")!)!;
@@ -386,7 +386,7 @@ public sealed partial class ReactiveComponentTests
             {
                 [State] private int _count;
             }
-            """, warningsAsErrors: true);
+            """, warningsAsErrors: true, expected: "TX2508");
 
         Assert.NotNull(assembly.GetType("Sample.Box`1"));
         Assert.NotNull(assembly.GetType("Sample.Box_T_"));
@@ -421,10 +421,10 @@ public sealed partial class ReactiveComponentTests
         Assert.Equal(4, result.Diagnostics.Count(d => d.Id == "TX2507"));
     }
 
-    private static Assembly Build(string source, bool warningsAsErrors = false)
+    private static Assembly Build(string source, bool warningsAsErrors = false, string? expected = null)
     {
         var (compilation, result) = WpfComponentGeneratorTests.Compile(source);
-        Assert.Empty(result.Diagnostics);
+        Assert.Equal(expected is null ? [] : new[] { expected }, result.Diagnostics.Select(d => d.Id));
         using var pe = new MemoryStream();
         var emit = compilation.Emit(pe, cancellationToken: TestContext.Current.CancellationToken);
         Assert.True(emit.Success && (!warningsAsErrors || !emit.Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Warning)),

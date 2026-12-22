@@ -171,8 +171,11 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
     private static readonly DiagnosticDescriptor EventRule = Rule("TX2506", "Invalid routed event");
     private static readonly DiagnosticDescriptor ReactiveRule = Rule("TX2507", "Invalid component or reactive member");
 
-    private static DiagnosticDescriptor Rule(string id, string title) =>
-        new(id, title, "{0}", "Typed XAML Components", DiagnosticSeverity.Error, isEnabledByDefault: true,
+    private static readonly DiagnosticDescriptor ReactiveWarning = Rule("TX2508", "Reactive declaration has no effect", DiagnosticSeverity.Warning);
+    private static readonly DiagnosticDescriptor UntrackedRule = Rule("TX2509", "Untracked dependency", DiagnosticSeverity.Info);
+
+    private static DiagnosticDescriptor Rule(string id, string title, DiagnosticSeverity severity = DiagnosticSeverity.Error) =>
+        new(id, title, "{0}", "Typed XAML Components", severity, isEnabledByDefault: true,
             helpLinkUri: "https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Components.md#diagnostics");
 
     public void Initialize(IncrementalGeneratorInitializationContext context)

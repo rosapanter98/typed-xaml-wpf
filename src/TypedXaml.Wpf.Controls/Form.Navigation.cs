@@ -18,20 +18,23 @@ public sealed partial class Form
     private void InitializeNavigation()
     {
         Loaded += (_, _) => SetOwner(Window.GetWindow(this));
-        Unloaded += (_, _) => SetOwner(null);
+        // An unselected tab unloads its form but keeps the draft in the window.
+        Unloaded += (_, _) => { if (Window.GetWindow(this) != ownerWindow) SetOwner(null); };
     }
 
     private void SetOwner(Window? owner)
     {
-        if (ownerWindow != null) ownerWindow.Closing -= OwnerClosing;
+        if (ReferenceEquals(ownerWindow, owner)) return;
+        // The form can leave an unselected tab without another Unloaded, so the window must not keep it alive.
+        if (ownerWindow != null) WeakEventManager<Window, CancelEventArgs>.RemoveHandler(ownerWindow, nameof(Window.Closing), OwnerClosing);
         ownerWindow = owner;
-        if (owner != null) owner.Closing += OwnerClosing;
+        if (owner != null) WeakEventManager<Window, CancelEventArgs>.AddHandler(owner, nameof(Window.Closing), OwnerClosing);
     }
 
     private void OwnerClosing(object? sender, CancelEventArgs e)
     {
         // A later handler can still cancel the close. Leave the draft intact.
-        if (!e.Cancel && IsDirty && ConfirmDiscard && !ConfirmDiscardChanges()) e.Cancel = true;
+        if (!e.Cancel && Window.GetWindow(this) == ownerWindow && IsDirty && ConfirmDiscard && !ConfirmDiscardChanges()) e.Cancel = true;
     }
 
     internal bool ConfirmDiscardChanges()

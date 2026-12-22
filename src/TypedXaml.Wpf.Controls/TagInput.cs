@@ -101,9 +101,11 @@ public sealed partial class TagInput : Control
         }
         else if (e.Key == Key.Back && string.IsNullOrEmpty(input.Text) && Tags is { Count: > 0 } list)
         {
+            // Holding Backspace clears the text, but must not continue into the tags.
+            e.Handled = true;
+            if (e.IsRepeat) return;
             var last = list[list.Count - 1];
             RemoveTag(last);
-            e.Handled = true;
         }
     }
 }

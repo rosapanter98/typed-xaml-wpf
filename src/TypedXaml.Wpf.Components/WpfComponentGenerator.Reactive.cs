@@ -94,6 +94,12 @@ public sealed partial class WpfComponentGenerator
                 $"Nested or file-local class '{owner.Name}' is not supported for [Component], [Observable], [State], [Prop], or [Command]; declare it at namespace scope."));
             return;
         }
+        if (owner.IsRecord)
+        {
+            output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, owner.Locations.FirstOrDefault() ?? Location.None,
+                $"Record '{owner.Name}' cannot use [Component], [Observable], [State], [Prop], or [Command]. Declare it as a partial class."));
+            return;
+        }
         if (!IsPartialClass(owner))
         {
             output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, owner.Locations.FirstOrDefault() ?? Location.None,
@@ -147,11 +153,19 @@ public sealed partial class WpfComponentGenerator
         var seenStateProps = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in owner.GetMembers().OfType<IFieldSymbol>())
         {
-            if (field.IsStatic || field.IsConst) continue;
-            var isReactiveField = field.GetAttributes().Any(a =>
-                a.AttributeClass?.ToDisplayString() is "TypedXaml.Wpf.ObservableAttribute" or "TypedXaml.Wpf.StateAttribute");
-            if (!isReactiveField) continue;
-
+            if (!IsState(field)) continue;
+            if (field.IsStatic || field.IsConst)
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, field.Locations.FirstOrDefault() ?? Location.None,
+                    $"Field '{field.Name}' cannot be static when annotated with [Observable] or [State]."));
+                continue;
+            }
+            if (IsLessAccessible(field.Type, owner))
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, field.Locations.FirstOrDefault() ?? Location.None,
+                    $"Field '{field.Name}' generates a public property, but its type is less accessible than '{owner.Name}'. Make the type public or the class internal."));
+                continue;
+            }
             if (field.IsReadOnly)
             {
                 output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, field.Locations.FirstOrDefault() ?? Location.None,
@@ -216,6 +230,13 @@ public sealed partial class WpfComponentGenerator
 
         var validationAttribute = compilation.GetTypeByMetadataName("System.ComponentModel.DataAnnotations.ValidationAttribute");
         var validated = stateFields.Where(s => HasValidationRule(s.Field.Source, validationAttribute)).ToList();
+        var inherited = new InheritedState(owner, reactiveOwners, inpcSymbol, validationAttribute, compilation);
+        if (validated.Count > 0 && inherited.HasGeneratedValidation)
+        {
+            output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, validated[0].Field.Source.Locations.FirstOrDefault() ?? Location.None,
+                $"A base class of '{owner.Name}' already generates validation. Move the validated state to one class or implement INotifyDataErrorInfo."));
+            return;
+        }
         var hasValidation = validated.Count > 0 && !owner.AllInterfaces.Any(i =>
             i.ToDisplayString() == "System.ComponentModel.INotifyDataErrorInfo");
         if (hasValidation)
@@ -363,6 +384,7 @@ public sealed partial class WpfComponentGenerator
                     var ceProp = GetAccessibleHierarchyMembers(owner, canExecuteName!, compilation).OfType<IPropertySymbol>()
                         .FirstOrDefault(p => !p.IsStatic && p.GetMethod is not null && p.Type.SpecialType == SpecialType.System_Boolean);
                     var ceGenerated = hasValidation && canExecuteName == "HasErrors" || stateFields.Any(s => s.PropertyName == canExecuteName && s.Field.Type.SpecialType == SpecialType.System_Boolean) ||
+                        canExecuteName == "HasErrors" && inherited.HasGeneratedValidation ||
                         HasInheritedReactiveBoolProperty(owner, canExecuteName!, reactiveOwners);
                     if (ceProp is null && !ceGenerated)
                     {
@@ -381,7 +403,8 @@ public sealed partial class WpfComponentGenerator
         var roots = stateFields.ToDictionary(s => s.PropertyName, s => s.Field.Type, StringComparer.Ordinal);
         foreach (var (property, _) in propSymbols) roots.Add(property.Name, property.Type);
         if (hasValidation) roots.Add("HasErrors", compilation.GetSpecialType(SpecialType.System_Boolean));
-        var nested = new NestedDependencies(roots,
+        inherited.Names.ExceptWith(roots.Keys);
+        var nested = new NestedDependencies(owner, inherited, roots,
             stateFields.ToDictionary(s => s.Field.Name, s => s.PropertyName, StringComparer.Ordinal),
             reactiveOwners, inpcSymbol, compilation.GetTypeByMetadataName("System.Collections.Specialized.INotifyCollectionChanged"));
         var nestedRoots = nested.RootNames;
@@ -389,45 +412,51 @@ public sealed partial class WpfComponentGenerator
         var computedDeps = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var prop in owner.GetMembers().OfType<IPropertySymbol>())
         {
-            if (prop.IsStatic || prop.IsIndexer || prop.SetMethod is not null || prop.GetMethod is null) continue;
-            if (propSymbols.Any(p => p.Property.Name == prop.Name)) continue;
+            if (prop.IsStatic || prop.IsIndexer || prop.GetMethod is null || roots.ContainsKey(prop.Name)) continue;
+            // A getter that forwards to state can have a setter. An automatic property has nothing to track.
+            if (!prop.DeclaringSyntaxReferences.Any(r => NestedDependencies.GetterBody(r.GetSyntax(token)) is not null)) continue;
 
             var refs = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var syntaxRef in prop.DeclaringSyntaxReferences)
-            {
-                if (syntaxRef.GetSyntax(token) is not PropertyDeclarationSyntax pds) continue;
-                SyntaxNode? body = pds.ExpressionBody is not null
-                    ? pds.ExpressionBody.Expression
-                    : pds.AccessorList?.Accessors.FirstOrDefault(a => a.IsKind(SyntaxKind.GetAccessorDeclaration));
-                if (body is null) continue;
-                nested.Collect(body, refs);
-            }
-            nested.CollectExplicit(prop, refs, output);
+            var untracked = new HashSet<string>(StringComparer.Ordinal);
+            nested.Collect(prop, refs, untracked, output);
+            if (prop.SetMethod is null) ReportUntracked(prop, refs, untracked);
             if (refs.Count > 0)
                 computedDeps[prop.Name] = refs;
         }
 
+        void ReportUntracked(ISymbol member, HashSet<string> refs, HashSet<string> untracked)
+        {
+            // Without any tracked read, this is an ordinary property that never promised to update.
+            if (untracked.Count == 0 || member.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.DependsOnAttribute") ||
+                member is IPropertySymbol && !refs.Any(name => roots.ContainsKey(name) || inherited.Names.Contains(name)) &&
+                    !commands.Any(c => c.CanExecuteName == member.Name)) return;
+            output.ReportDiagnostic(Diagnostic.Create(UntrackedRule, member.Locations.FirstOrDefault() ?? Location.None,
+                $"'{member.Name}' reads {string.Join(", ", untracked.OrderBy(name => name, StringComparer.Ordinal))}, which does not announce changes. Use [State], or add [DependsOn] for the state that changes with it."));
+        }
+
         // Also walk CanExecute method bodies so [Command(CanExecute = nameof(CanSaveMethod))] auto-tracks dependencies
+        var reportedGuards = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         var canExecuteMethodDeps = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var cmd in commands)
         {
             if (cmd.Guard is not { } ceMethod) continue;
             var refs = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var syntaxRef in ceMethod.DeclaringSyntaxReferences)
-            {
-                if (syntaxRef.GetSyntax(token) is not MethodDeclarationSyntax mds) continue;
-                SyntaxNode? body = (SyntaxNode?)mds.ExpressionBody?.Expression ?? mds.Body;
-                if (body is null) continue;
-                nested.Collect(body, refs);
-            }
-            nested.CollectExplicit(ceMethod, refs, output);
+            var untracked = new HashSet<string>(StringComparer.Ordinal);
+            nested.Collect(ceMethod, refs, untracked, output);
+            if (reportedGuards.Add(ceMethod)) ReportUntracked(ceMethod, refs, untracked);
             if (refs.Count > 0)
                 canExecuteMethodDeps[cmd.PropertyName] = refs;
         }
 
+        foreach (var member in owner.GetMembers())
+            if (!nested.Used.Contains(member) && member.GetAttributes().FirstOrDefault(a =>
+                a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.DependsOnAttribute") is { } unused)
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveWarning, unused.ApplicationSyntaxReference?.GetSyntax(token).GetLocation(),
+                    $"[DependsOn] on '{member.Name}' has no effect. Use it on a property with a getter body, a command guard or a method that one of them calls."));
+
         // Compute transitive reverse dependencies: sourceProp -> ordered list of computed properties to notify
         Dictionary<string, List<string>> dependents = new(StringComparer.Ordinal);
-        foreach (var sourceName in roots.Keys.Concat(nested.Sources))
+        foreach (var sourceName in roots.Keys.Concat(nested.Sources).Concat(inherited.Names))
         {
             var seedNames = new HashSet<string>(StringComparer.Ordinal) { sourceName };
             foreach (var (f, p) in stateFields)
@@ -497,8 +526,36 @@ public sealed partial class WpfComponentGenerator
             EmitValidation(sb, "@" + owner.Name + typeParams, validated, roots, dependents, dependentCommands);
         }
 
-        if (!hasPropertyChangedEvent)
+        // A getter that reads a backing field bypasses the property that starts tracking.
+        // The first listener or command use starts it instead.
+        var fieldReads = stateFields.Where(s => !s.Field.IsPartial &&
+            (nested.RootNames.Contains(s.PropertyName) || MayNotifyCollection(s.Field.Type)) &&
+            computedDeps.Values.Concat(canExecuteMethodDeps.Values).Any(refs => refs.Contains(s.Field.Name))).ToList();
+        if (fieldReads.Count != 0)
+        {
+            sb.AppendLine("    private void __TrackFieldReads()");
+            sb.AppendLine("    {");
+            foreach (var (_, property) in fieldReads)
+                sb.Append("        _ = this.@").Append(property).AppendLine(";");
+            sb.AppendLine("    }");
+            if (hasPropertyChangedEvent)
+                foreach (var (field, property) in fieldReads)
+                    output.ReportDiagnostic(Diagnostic.Create(UntrackedRule, field.Source.Locations.FirstOrDefault() ?? Location.None,
+                        $"A getter or guard reads the field '{field.Name}'. Read '{property}' instead so that its own changes are tracked from the first read."));
+        }
+        var changedEvent = !hasPropertyChangedEvent && fieldReads.Count != 0 ? "__PropertyChanged" : "PropertyChanged";
+        if (changedEvent != "PropertyChanged")
+            sb.AppendLine("""
+                    private event global::System.ComponentModel.PropertyChangedEventHandler? __PropertyChanged;
+                    public event global::System.ComponentModel.PropertyChangedEventHandler? PropertyChanged
+                    {
+                        add { __TrackFieldReads(); __PropertyChanged += value; }
+                        remove => __PropertyChanged -= value;
+                    }
+                """);
+        else if (!hasPropertyChangedEvent)
             sb.AppendLine("    public event global::System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;");
+        if (hasOnPropertyChanged) inherited.Emit(sb, dependents, dependentCommands);
         if (!hasOnPropertyChanged)
         {
             // Cache immutable args for the finite set of generated notifications.
@@ -509,8 +566,8 @@ public sealed partial class WpfComponentGenerator
             for (var index = 0; index < notifications.Length; index++)
                 sb.Append("    private static readonly ").Append(argsType).Append(" __txChanged").Append(index)
                     .Append(" = new ").Append(argsType).Append("(\"").Append(notifications[index]).AppendLine("\");");
-            sb.Append(owner.IsSealed ? "    private" : "    protected").AppendLine(" void OnPropertyChanged(string? propertyName) =>");
-            sb.AppendLine("        PropertyChanged?.Invoke(this, propertyName switch");
+            sb.Append(owner.IsSealed ? "    private" : "    protected virtual").AppendLine(" void OnPropertyChanged(string? propertyName) =>");
+            sb.Append("        ").Append(changedEvent).AppendLine("?.Invoke(this, propertyName switch");
             sb.AppendLine("        {");
             for (var index = 0; index < notifications.Length; index++)
                 sb.Append("            \"").Append(notifications[index]).Append("\" => __txChanged").Append(index).AppendLine(",");
@@ -521,10 +578,10 @@ public sealed partial class WpfComponentGenerator
         var isFrameworkElement = Inherits(owner, feSymbol);
         nested.Emit(sb, isFrameworkElement, dependents, dependentCommands);
         var windowSymbol = compilation.GetTypeByMetadataName("System.Windows.Window");
-        var contentControlSymbol = compilation.GetTypeByMetadataName("System.Windows.Controls.ContentControl");
+        var userControlSymbol = compilation.GetTypeByMetadataName("System.Windows.Controls.UserControl");
         var pageSymbol = compilation.GetTypeByMetadataName("System.Windows.Controls.Page");
         var isWindow = Inherits(owner, windowSymbol);
-        var isContentHost = Inherits(owner, contentControlSymbol) || Inherits(owner, pageSymbol);
+        var isContentHost = Inherits(owner, userControlSymbol) || Inherits(owner, pageSymbol);
         var trackedCollections = new List<(string MemberName, string PropKey, string HandlerName, bool IsField)>();
         foreach (var (field, propName) in stateFields)
             if (MayNotifyCollection(field.Type) && (dependents[propName].Count > 0 || dependentCommands[propName].Count > 0))
@@ -587,7 +644,7 @@ public sealed partial class WpfComponentGenerator
 
         // Auto-wire DataContext on [Component] FrameworkElements without breaking parent [Prop] bindings:
         // - Window: set Window.DataContext = this when unset.
-        // - UserControl/ContentControl: set Content.DataContext = this so outer <local:MyControl Prop="{Bind ...}"/>
+        // - UserControl/Page: set Content.DataContext = this so outer <local:MyControl Prop="{Bind ...}"/>
         //   still evaluates against the parent's inherited DataContext!
         var eventArgsSymbol = compilation.GetTypeByMetadataName("System.EventArgs");
         var hasOwnOnInitialized = owner.GetMembers("OnInitialized").OfType<IMethodSymbol>().Any(m =>
@@ -600,7 +657,17 @@ public sealed partial class WpfComponentGenerator
                 !m.IsStatic && m.IsSealed && m.MethodKind == MethodKind.Ordinary && !m.IsGenericMethod &&
                 m.Parameters.Length == 1 && m.Parameters[0].RefKind == RefKind.None &&
                 SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, eventArgsSymbol));
-        if (isComponent && isFrameworkElement && !hasOwnOnInitialized && !hasSealedBaseOnInitialized)
+        var setsDataContext = isWindow || isContentHost;
+        if (isComponent && isFrameworkElement && !AssignsDataContext(owner, token))
+        {
+            // Replacing the data context of any other control would redirect the bindings its parent sets on it.
+            var reason = !setsDataContext ? "sets the data context only for a Window, UserControl or Page"
+                : hasOwnOnInitialized || hasSealedBaseOnInitialized ? "cannot set the data context because the class or its base owns OnInitialized" : null;
+            if (reason is not null)
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveWarning, owner.Locations.FirstOrDefault() ?? Location.None,
+                    $"[Component] on '{owner.Name}' {reason}. Set DataContext on the content yourself."));
+        }
+        if (isComponent && setsDataContext && !hasOwnOnInitialized && !hasSealedBaseOnInitialized)
         {
             sb.AppendLine("    protected override void OnInitialized(global::System.EventArgs e)");
             sb.AppendLine("    {");
@@ -609,13 +676,9 @@ public sealed partial class WpfComponentGenerator
             {
                 sb.AppendLine("        if (ReadLocalValue(global::System.Windows.FrameworkElement.DataContextProperty) == global::System.Windows.DependencyProperty.UnsetValue) DataContext = this;");
             }
-            else if (isContentHost)
-            {
-                sb.AppendLine("        if (Content is global::System.Windows.FrameworkElement __rc && __rc.ReadLocalValue(global::System.Windows.FrameworkElement.DataContextProperty) == global::System.Windows.DependencyProperty.UnsetValue) __rc.DataContext = this;");
-            }
             else
             {
-                sb.AppendLine("        if (DataContext is null && ReadLocalValue(global::System.Windows.FrameworkElement.DataContextProperty) == global::System.Windows.DependencyProperty.UnsetValue) DataContext = this;");
+                sb.AppendLine("        if (Content is global::System.Windows.FrameworkElement __rc && __rc.ReadLocalValue(global::System.Windows.FrameworkElement.DataContextProperty) == global::System.Windows.DependencyProperty.UnsetValue) __rc.DataContext = this;");
             }
             if (trackedCollections.Count > 0 || nestedRoots.Count > 0)
                 sb.AppendLine("        __EnsureReactiveSourceHook();");
@@ -811,7 +874,7 @@ public sealed partial class WpfComponentGenerator
                 EmitCollectionHandler(sb, prop.Name, prop.Name, batches.Contains(prop.Name), nested.ItemMembers, dependents, dependentCommands);
         }
 
-        EmitCommands(sb, owner, ownerGenerated, commands);
+        EmitCommands(sb, owner, ownerGenerated, commands, fieldReads.Count != 0);
 
         sb.AppendLine("}");
         if (ns.Length != 0) sb.AppendLine("}");
@@ -821,6 +884,11 @@ public sealed partial class WpfComponentGenerator
             : owner.ContainingNamespace.ToDisplayString() + "." + owner.MetadataName;
         output.AddSource("TypedXaml.Reactive." + safeHint + ".g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
     }
+
+    private static bool AssignsDataContext(INamedTypeSymbol owner, System.Threading.CancellationToken token) =>
+        owner.DeclaringSyntaxReferences.Any(r => r.GetSyntax(token).DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(a =>
+            a.Left is IdentifierNameSyntax { Identifier.ValueText: "DataContext" } or
+                MemberAccessExpressionSyntax { Name.Identifier.ValueText: "DataContext" }));
 
     private static bool IsPartialClass(INamedTypeSymbol owner) =>
         owner.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is ClassDeclarationSyntax c &&

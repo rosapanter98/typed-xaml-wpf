@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
@@ -442,8 +443,12 @@ public sealed partial class DirectBindingTests
             implicitProperties: true, implicitExtensions: true, directBindings: true, directBindingsReport: true);
 
         fixture.AssertSuccess(6);
-        var report = Assert.Single(fixture.Result.Diagnostics, d => d.Id == "TX0241");
-        Assert.False(report.IsError);
+        var reports = fixture.Result.Diagnostics.Where(d => d.Id == "TX0241").ToArray();
+        Assert.Equal(2, reports.Length);
+        Assert.All(reports, item => Assert.False(item.IsError));
+        var report = reports[0];
+        Assert.Contains("Text binding. The path or an option needs a WPF binding.", reports[1].Message);
+        Assert.True(reports[1].Line > 1);
         Assert.Contains("5/6", report.Message);
         Assert.Contains("1 fell back", report.Message);
 
@@ -1704,7 +1709,7 @@ public sealed partial class DirectBindingTests
             """);
         fixture.AssertSuccess(6);
         var compiler = new TypedXaml.Wpf.Core.Native.WpfNativeBindingCompiler(
-            useBatchedValidation: false, implicitProperties: true, implicitExtensions: true) { DirectBindings = true };
+            useBatchedValidation: false, implicitProperties: true, implicitExtensions: true) { DirectBindings = true, DirectTwoWayBindings = true };
         var serial = compiler.Prepare(fixture.Input, fixture.Compilation, fixture.Options, TestContext.Current.CancellationToken);
         Assert.Equal(serial.GeneratedSource, fixture.Result.GeneratedSource);
         Assert.Equal(serial.PreparedXaml, fixture.Result.PreparedXaml);

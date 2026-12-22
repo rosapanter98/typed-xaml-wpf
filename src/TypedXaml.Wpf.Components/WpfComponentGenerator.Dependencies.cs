@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace TypedXaml.Wpf.Components;
@@ -12,6 +13,8 @@ public sealed partial class WpfComponentGenerator
     // Store notification paths as additional sources in the existing reverse graph.
     // All reads of the same prefix share one weak listener (Customer, Customer.Address).
     private sealed class NestedDependencies(
+        INamedTypeSymbol owner,
+        InheritedState inherited,
         Dictionary<string, ITypeSymbol> roots,
         Dictionary<string, string> aliases,
         HashSet<INamedTypeSymbol> reactiveOwners,
@@ -31,8 +34,64 @@ public sealed partial class WpfComponentGenerator
         internal IEnumerable<string> Sources => nodes.SelectMany(kv => kv.Value.Members.Select(m => kv.Key + "." + m))
             .Concat(ItemMembers.SelectMany(kv => kv.Value.Select(m => kv.Key + "[]." + m)));
 
-        internal void Collect(SyntaxNode body, HashSet<string> references)
+        // Members with a [DependsOn] that a computed property or guard uses.
+        internal readonly HashSet<ISymbol> Used = new(SymbolEqualityComparer.Default);
+
+        // Follows a getter or guard into the instance methods that it calls.
+        internal void Collect(ISymbol member, HashSet<string> references, HashSet<string> untracked, SourceProductionContext output) =>
+            Collect(member, references, untracked, output, new HashSet<ISymbol>(SymbolEqualityComparer.Default));
+
+        private void Collect(ISymbol member, HashSet<string> references, HashSet<string> untracked, SourceProductionContext output,
+            HashSet<ISymbol> visited)
         {
+            if (!visited.Add(member)) return;
+            var first = Used.Add(member);
+            foreach (var reference in member.DeclaringSyntaxReferences)
+            {
+                var body = GetterBody(reference.GetSyntax(output.CancellationToken));
+                if (body is null) continue;
+                foreach (var id in Collect(body, references))
+                {
+                    var name = id.Identifier.ValueText;
+                    foreach (var target in Declared(name))
+                        if (target is IMethodSymbol { MethodKind: MethodKind.Ordinary, IsStatic: false } method)
+                            Collect(method, references, untracked, output, visited);
+                        else if (IsUntracked(target) && !(id.Parent is AssignmentExpressionSyntax assignment && assignment.Left == id))
+                            untracked.Add(name);
+                }
+            }
+            CollectExplicit(member, references, first ? output : null);
+        }
+
+        private IEnumerable<ISymbol> Declared(string name)
+        {
+            for (var current = owner; current is not null && current.DeclaringSyntaxReferences.Length != 0; current = current.BaseType)
+                if (current.GetMembers(name) is { IsEmpty: false } members) return members;
+            return Array.Empty<ISymbol>();
+        }
+
+        // Nothing announces a change to a plain mutable field or automatic property.
+        private bool IsUntracked(ISymbol member) => !member.IsStatic && !IsState(member) && member switch
+        {
+            IFieldSymbol field => !field.IsConst && !field.IsReadOnly,
+            IPropertySymbol { IsIndexer: false, SetMethod.IsInitOnly: false } property => !roots.ContainsKey(property.Name) &&
+                property.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is PropertyDeclarationSyntax { AccessorList: { } accessors } &&
+                    accessors.Accessors.All(a => a.Body is null && a.ExpressionBody is null)),
+            _ => false
+        };
+
+        internal static SyntaxNode? GetterBody(SyntaxNode syntax) => syntax switch
+        {
+            PropertyDeclarationSyntax { ExpressionBody: { } expression } => expression.Expression,
+            PropertyDeclarationSyntax property => property.AccessorList?.Accessors.FirstOrDefault(a =>
+                a.IsKind(SyntaxKind.GetAccessorDeclaration) && (a.Body is not null || a.ExpressionBody is not null)),
+            MethodDeclarationSyntax method => (SyntaxNode?)method.ExpressionBody?.Expression ?? method.Body,
+            _ => null
+        };
+
+        private List<IdentifierNameSyntax> Collect(SyntaxNode body, HashSet<string> references)
+        {
+            var reads = new List<IdentifierNameSyntax>();
             foreach (var id in body.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
             {
                 // Rows.Count depends on Rows, not on a local Count property.
@@ -41,6 +100,8 @@ public sealed partial class WpfComponentGenerator
                     continue;
                 var name = id.Identifier.ValueText;
                 references.Add(name);
+                reads.Add(id);
+                if (inherited.Fields.TryGetValue(name, out var baseProperty)) references.Add(baseProperty);
                 if (aliases.TryGetValue(name, out var canonical)) name = canonical;
                 if (!roots.ContainsKey(name)) continue;
                 ExpressionSyntax current = id.Parent is MemberAccessExpressionSyntax self && self.Name == id ? self : id;
@@ -73,9 +134,10 @@ public sealed partial class WpfComponentGenerator
                 }
                 if (path != name) AddPath(path, references);
             }
+            return reads;
         }
 
-        internal void CollectExplicit(ISymbol member, HashSet<string> references, SourceProductionContext output)
+        private void CollectExplicit(ISymbol member, HashSet<string> references, SourceProductionContext? output)
         {
             foreach (var attr in member.GetAttributes())
             {
@@ -84,12 +146,17 @@ public sealed partial class WpfComponentGenerator
                 if (path != null && path.Contains("[]"))
                 {
                     if (AddItemPath(path, references)) continue;
-                    output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, attr.ApplicationSyntaxReference?.GetSyntax(output.CancellationToken).GetLocation(),
+                    output?.ReportDiagnostic(Diagnostic.Create(ReactiveRule, attr.ApplicationSyntaxReference?.GetSyntax().GetLocation(),
                         $"[DependsOn] path '{path}' on '{member.Name}' must use Collection[].Property with a notifying collection and a readable property on a notifying item."));
                     continue;
                 }
+                if (path != null && inherited.CanFollow && inherited.Names.Contains(path))
+                {
+                    references.Add(path);
+                    continue;
+                }
                 if (path != null && AddPath(path, references)) continue;
-                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, attr.ApplicationSyntaxReference?.GetSyntax(output.CancellationToken).GetLocation(),
+                output?.ReportDiagnostic(Diagnostic.Create(ReactiveRule, attr.ApplicationSyntaxReference?.GetSyntax().GetLocation(),
                     $"[DependsOn] path '{path}' on '{member.Name}' must name a reactive property or an observable property path rooted in one."));
             }
         }

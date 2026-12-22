@@ -11,6 +11,7 @@ on:
   push:
     branches:
       - main
+      - v3
     paths-ignore:
       - 'docs/**'
       - 'README.md'
@@ -300,6 +301,16 @@ jobs:
           & ./eng/Test-NativeBuildLoop.ps1 -VerificationRoot $verified -OutputRoot $output
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
           if ($result.Passed -ne $true) { throw "Native incremental-build verification failed. See $output." }
+          exit 0
+
+      - name: Test automatic compiler reuse with MVVM Toolkit
+        shell: pwsh
+        run: |
+          $verified = Join-Path $env:RUNNER_TEMP "wxsg-native-$env:GITHUB_RUN_ATTEMPT"
+          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-toolkit-reuse-$env:GITHUB_RUN_ATTEMPT"
+          & ./eng/Test-NativeToolkitReuse.ps1 -VerificationRoot $verified -OutputRoot $output
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if ($result.Passed -ne $true) { throw "Automatic compiler reuse verification failed. See $output." }
           exit 0
 
       - name: Test multi-project WPF resources

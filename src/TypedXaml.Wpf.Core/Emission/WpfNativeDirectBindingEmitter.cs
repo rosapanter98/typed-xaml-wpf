@@ -82,6 +82,8 @@ internal static class WpfNativeDirectBindingEmitter
                 support |= WpfNativeBindingSupport.DirectEditor;
             if (entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedIndex)
                 support |= WpfNativeBindingSupport.DirectIndex;
+            if (entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.RangeBaseValue)
+                support |= WpfNativeBindingSupport.DirectRange;
         }
         return support;
     }
@@ -136,9 +138,8 @@ internal static class WpfNativeDirectBindingEmitter
                     private void OnInitialized(object? sender, global::System.EventArgs e)
                     {
                         view.Initialized -= OnInitialized;
-                        if (resolved || !HasSource) return;
-                        ResolveTargets();
-                        UpdateAll();
+                        if (resolved) return;
+                        ApplyInitialValues();
                     }
 
                     private void OnLoaded(object sender, global::System.Windows.RoutedEventArgs e)
@@ -146,7 +147,19 @@ internal static class WpfNativeDirectBindingEmitter
                         bool needsInitialValues = !resolved;
                         ResolveTargets();
                         Mount();
-                        if (needsInitialValues && HasSource) UpdateAll();
+                        if (needsInitialValues) ApplyInitialValues();
+                    }
+
+                    // Without a source, binding again applies the fallback values to the named targets.
+                    private void ApplyInitialValues()
+                    {
+                        if (!HasSource)
+                        {
+                            BindSource(UsesView ? view : view.DataContext);
+                            return;
+                        }
+                        ResolveTargets();
+                        UpdateAll();
                     }
 
                     private void OnDataContextChanged(object sender, global::System.Windows.DependencyPropertyChangedEventArgs e)
@@ -202,6 +215,41 @@ internal static class WpfNativeDirectBindingEmitter
                 }
                 """);
         }
+        if ((support & WpfNativeBindingSupport.DirectRange) != 0)
+        {
+            // RangeBase coerces Value inside its own Minimum and Maximum callbacks, before
+            // WPF updates bindings to those properties. A difference marks that window.
+            sb.AppendLine("""
+                internal sealed class RangeObserver : global::System.Windows.DependencyObject
+                {
+                    private static readonly global::System.Windows.DependencyProperty MinimumProperty =
+                        global::System.Windows.DependencyProperty.Register("Minimum", typeof(double), typeof(RangeObserver));
+                    private static readonly global::System.Windows.DependencyProperty MaximumProperty =
+                        global::System.Windows.DependencyProperty.Register("Maximum", typeof(double), typeof(RangeObserver));
+                    private readonly global::System.Windows.Controls.Primitives.RangeBase target;
+
+                    internal RangeObserver(global::System.Windows.Controls.Primitives.RangeBase target)
+                    {
+                        this.target = target;
+                        Observe(MinimumProperty, global::System.Windows.Controls.Primitives.RangeBase.MinimumProperty);
+                        Observe(MaximumProperty, global::System.Windows.Controls.Primitives.RangeBase.MaximumProperty);
+                    }
+
+                    internal bool IsChanging => !target.Minimum.Equals(GetValue(MinimumProperty)) ||
+                        !target.Maximum.Equals(GetValue(MaximumProperty));
+
+                    private void Observe(global::System.Windows.DependencyProperty property, global::System.Windows.DependencyProperty source) =>
+                        global::System.Windows.Data.BindingOperations.SetBinding(this, property, new global::System.Windows.Data.Binding
+                        {
+                            Source = target,
+                            Path = new global::System.Windows.PropertyPath(source),
+                            Mode = global::System.Windows.Data.BindingMode.OneWay
+                        });
+                }
+                """);
+        }
+        // Match WPF, which traces a failing getter as error 17.
+        sb.Append(indent).AppendLine("        internal static void ReportFailedRead(global::System.Exception error, string property) => global::System.Diagnostics.PresentationTraceSources.DataBindingSource.TraceEvent(global::System.Diagnostics.TraceEventType.Error, 17, \"Direct binding could not read \" + property + \" (\" + error.GetType().Name + \").\");");
         sb.Append(indent).AppendLine("        internal static bool CanRecover(global::System.Exception error) => error is not (global::System.OutOfMemoryException or global::System.StackOverflowException or global::System.AccessViolationException or global::System.OperationCanceledException);");
         sb.Append(indent).AppendLine("        internal static void RestoreDefault(global::System.Windows.DependencyObject target, global::System.Windows.DependencyProperty property) => target.SetValue(property, property.GetMetadata(target).DefaultValue);");
         if ((support & WpfNativeBindingSupport.DirectEditor) != 0)
@@ -523,6 +571,7 @@ internal static class WpfNativeDirectBindingEmitter
         sb.Append(indent).Append("            if (dataContext is not ").Append(sourceTypeName).AppendLine(" typed)");
         sb.Append(indent).AppendLine("            {");
         sb.Append(indent).AppendLine("                ResolveTargets();");
+        sb.Append(indent).AppendLine("                AwaitNames();");
         if (hasSnapshot)
             sb.Append(indent).AppendLine("                snapshotSource = null;");
         // A missing source must release the old row's values, including commands.
@@ -561,6 +610,11 @@ internal static class WpfNativeDirectBindingEmitter
 
         sb.Append(indent).AppendLine("        protected override void Unsubscribe()");
         sb.Append(indent).AppendLine("        {");
+        // A pending edit belongs to the model that is about to leave.
+        for (var i = 0; i < entries.Count; i++)
+            if (entries[i].TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entries[i].DebounceMilliseconds > 0)
+                sb.Append(indent).Append("            if (_debounce_").Append(i).Append(" is { IsEnabled: true } __pending_").Append(i)
+                    .Append(") { __pending_").Append(i).Append(".Stop(); CommitWrite_").Append(i).AppendLine("(); }");
         sb.Append(indent).AppendLine("            source = null;");
         if (hasAnyOneWay)
         {
@@ -573,8 +627,6 @@ internal static class WpfNativeDirectBindingEmitter
         }
         for (var i = 0; i < entries.Count; i++)
         {
-            if (entries[i].TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entries[i].DebounceMilliseconds > 0)
-                sb.Append(indent).Append("            _debounce_").Append(i).AppendLine("?.Stop();");
             if (NeedsWriteOwner(entries[i]))
                 sb.Append(indent).Append("            _writeOwner_").Append(i).AppendLine(" = null;");
         }
@@ -742,7 +794,10 @@ internal static class WpfNativeDirectBindingEmitter
                     OnRouted("Controls.Primitives.ToggleButton.IndeterminateEvent", write);
                     break;
                 case WpfNativeDirectBindingPlanner.TwoWayKind.RangeBaseValue:
-                    OnRouted("Controls.Primitives.RangeBase.ValueChangedEvent", write);
+                    // Lowering Maximum coerces Value for display. WPF does not send that to the source.
+                    sb.Append(indent).Append("            var __range_").Append(i).Append(" = ").Append(field).Append(" is null ? null : new RangeObserver(")
+                        .Append(field).AppendLine(");");
+                    OnRouted("Controls.Primitives.RangeBase.ValueChangedEvent", $"if (__range_{i}?.IsChanging != true) {write}");
                     break;
                 case WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedIndex:
                     sb.Append(indent).Append("            if (").Append(field).Append(" is not null) WireIndex(").Append(field).Append(", OnWrite_").Append(i).AppendLine(");");
@@ -855,13 +910,15 @@ internal static class WpfNativeDirectBindingEmitter
             sb.Append(indent).AppendLine("            }");
             sb.Append(indent).Append("            ").AppendLine(TransferFailure);
             sb.Append(indent).Append("            { ReportRejectedWrite(error, \"").Append(leaf.PropertyName).AppendLine("\"); return; }");
-            if (entry.TwoWay is WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged or WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus)
-                sb.Append(indent).Append("            if (ReferenceEquals(source, __src)) Update_").Append(i).AppendLine("();");
+            // Show the value that the source accepted, as WPF does.
+            sb.Append(indent).Append("            if (ReferenceEquals(source, __src)) Update_").Append(i).AppendLine("();");
             sb.Append(indent).AppendLine("        }");
             sb.AppendLine();
         }
     }
 
+    // WPF converts a binding result with the target's Language, not the thread culture.
+    private const string TargetCulture = "((global::System.Windows.Markup.XmlLanguage)__target.GetValue(global::System.Windows.FrameworkElement.LanguageProperty)).GetSpecificCulture()";
     private const string TransferFailure = "catch (global::System.Exception error) when (CanRecover(error))";
 
     private static void EmitUpdateBody(StringBuilder sb, string indent, int entryIndex, WpfNativeDirectBindingPlanner.DirectEntry entry)
@@ -883,12 +940,13 @@ internal static class WpfNativeDirectBindingEmitter
                 var rt = entry.ExpressionResultType;
                 if (rt?.SpecialType == SpecialType.System_String)
                     sb.Append(indent).Append("    __exprValue = ").Append(expr).AppendLine(" ?? \"\";");
-                else if (rt is { IsValueType: true })
-                    sb.Append(indent).Append("    __exprValue = ").Append(expr).AppendLine(".ToString() ?? \"\";");
-                else if (rt is null)
-                    sb.Append(indent).Append("    __exprValue = ((object?)").Append(expr).AppendLine(")?.ToString() ?? \"\";");
+                else if (rt?.SpecialType == SpecialType.System_Boolean)
+                    sb.Append(indent).Append("    __exprValue = ").Append(expr).AppendLine(".ToString();");
+                else if (rt?.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double or SpecialType.System_DateTime)
+                    sb.Append(indent).Append("    __exprValue = ").Append(expr).Append(".ToString(").Append(TargetCulture).AppendLine(");");
                 else
-                    sb.Append(indent).Append("    __exprValue = ").Append(expr).AppendLine("?.ToString() ?? \"\";");
+                    sb.Append(indent).Append("    __exprValue = global::System.Convert.ToString((object?)").Append(expr).Append(", ")
+                        .Append(TargetCulture).AppendLine(") ?? \"\";");
             }
             else
             {
@@ -995,6 +1053,7 @@ internal static class WpfNativeDirectBindingEmitter
                 .Append(Id(step.PropertyName)).AppendLine("; }");
             sb.Append(indent).AppendLine(TransferFailure);
             sb.Append(indent).AppendLine("{");
+            sb.Append(indent).Append("    ReportFailedRead(error, \"").Append(step.PropertyName).AppendLine("\");");
             Missing(index);
             sb.Append(indent).AppendLine("}");
         }

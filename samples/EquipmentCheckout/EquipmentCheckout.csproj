@@ -79,6 +79,10 @@
     <CheckoutVerifyComponents Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '3.0.0'))">true</CheckoutVerifyComponents>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_SYNTAX_210</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(TypedXamlDirectBindings)' == 'true' and '$(TypedXamlDirectTwoWayBindings)' == ''">
+    <!-- The direct verification run covers edits too. -->
+    <TypedXamlDirectTwoWayBindings>true</TypedXamlDirectTwoWayBindings>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(CheckoutVerifyComponents)' == 'true'">
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_COMPONENTS</DefineConstants>
     <DefineConstants Condition="'$(TypedXamlDirectBindings)' == 'true'">$(DefineConstants);CHECKOUT_DIRECT</DefineConstants>

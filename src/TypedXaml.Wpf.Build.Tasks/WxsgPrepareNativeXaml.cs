@@ -22,6 +22,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     public bool ImplicitExtensions { get; set; }
     public bool HotReload { get; set; }
     public bool DirectBindings { get; set; }
+    public bool DirectTwoWayBindings { get; set; }
     public bool DirectBindingsReport { get; set; }
     public ITaskItem[] ResourceProjectReferences { get; set; } = Array.Empty<ITaskItem>();
     public ITaskItem[] ResourceDirectProjects { get; set; } = Array.Empty<ITaskItem>();
@@ -163,6 +164,9 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     {
                         if (prior.GetAttribute("PeerFree") == "true") automaticScope = "peer-free";
                         else if (prior.GetAttribute("ToolkitReuse") == "true") automaticScope = sharedInputs;
+                        else if (prior.GetAttribute("ReuseBlockedBy") is { Length: > 0 } blocker)
+                            Log.LogMessage(MessageImportance.Low, "Typed XAML starts a new compiler process because {0} is not known to be safe to reuse. " +
+                                "Set TypedXamlReuseCompilerProcess to true to allow it.", blocker);
                     }
                     if (!RunCompiler(launch, inputs, candidateRoot, warnings, automaticScope)) return false;
                     candidate = LoadXml(Path.Combine(candidateRoot, "outputs.xml"));
@@ -361,6 +365,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         if (ImplicitExtensions) root.SetAttribute("ImplicitExtensions", "true");
         if (HotReload) root.SetAttribute("HotReload", "true");
         if (DirectBindings) root.SetAttribute("DirectBindings", "true");
+        if (DirectBindings && DirectTwoWayBindings) root.SetAttribute("DirectTwoWayBindings", "true");
         if (DirectBindingsReport) root.SetAttribute("DirectBindingsReport", "true");
         Add("Sources", Sources);
         Add("References", References, "Aliases", "EmbedInteropTypes");

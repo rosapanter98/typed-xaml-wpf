@@ -246,6 +246,55 @@ public sealed class NativePreparationTaskTests
         return pages;
     }
 
+    [Fact]
+    public async Task AdditionalFilePathMetadataDoesNotReplaceItsPhysicalPathAndAbandonedStagingIsRemoved()
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml additional files ");
+        try
+        {
+            var root = directory.FullName;
+            var intermediate = Path.Combine(root, "obj");
+            var first = Path.Combine(root, "Loan.xaml");
+            var second = Path.Combine(root, "Return.xaml");
+            File.WriteAllText(first, Dictionary("Loan", "Gold"));
+            File.WriteAllText(second, Dictionary("Return", "Coral"));
+            var text = Path.Combine(root, "words.txt");
+            File.WriteAllText(text, "words");
+            var project = WriteProject(root, intermediate, Selected(first, "Loan.xaml"), Selected(second, "Return.xaml"),
+                new XElement("Words", new XAttribute("Include", text), new XElement("Path", "logical/words.txt")));
+            var definition = XDocument.Load(project);
+            definition.Descendants("WxsgPrepareNativeXaml").Single().SetAttributeValue("AdditionalFiles", "@(Words)");
+            definition.Root!.Add(
+                new XElement("UsingTask", new XAttribute("TaskName", "WxsgAcquireIntermediateLease"),
+                    new XAttribute("AssemblyFile", Path.Combine(AppContext.BaseDirectory, "TypedXaml.Wpf.Build.Tasks.dll"))),
+                new XElement("Target", new XAttribute("Name", "Lease"),
+                    new XElement("WxsgAcquireIntermediateLease", new XAttribute("ProjectFile", Path.Combine(root, "Prepare.csproj")),
+                        new XAttribute("IntermediateDirectory", intermediate))));
+            definition.Save(project);
+
+            var build = await BuildTaskTestHost.Run(project, "Prepare");
+            Assert.True(build.ExitCode == 0, build.Text);
+            var record = Assert.Single(Directory.GetFiles(Path.Combine(intermediate, "wxsg", "native"), "publication_*.xml"));
+            var context = XDocument.Load((string)XDocument.Load(record).Root!.Attribute("ContextManifestPath")!).Root!;
+            var item = Assert.Single(context.Element("AdditionalFiles")!.Elements("Item"));
+            Assert.Equal(text, (string?)item.Attribute("Path"));
+            var metadata = Assert.Single(item.Elements("Metadata"));
+            Assert.Equal(("Path", "logical/words.txt"), ((string?)metadata.Attribute("Name"), (string?)metadata.Attribute("Value")));
+
+            var staging = Path.Combine(intermediate, "wxsg", "native-staging");
+            var abandoned = Directory.CreateDirectory(Path.Combine(staging, Guid.NewGuid().ToString("N"), "candidate")).Parent!;
+            var unrelated = Directory.CreateDirectory(Path.Combine(staging, "keep"));
+            var lease = await BuildTaskTestHost.Run(project, "Lease");
+            Assert.True(lease.ExitCode == 0, lease.Text);
+            Assert.False(Directory.Exists(abandoned.FullName));
+            Assert.True(Directory.Exists(unrelated.FullName));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static (string Path, string Hash, long Timestamp)[] Snapshot(string root) =>
         Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
             .Select(path => (path, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))), File.GetLastWriteTimeUtc(path).Ticks))

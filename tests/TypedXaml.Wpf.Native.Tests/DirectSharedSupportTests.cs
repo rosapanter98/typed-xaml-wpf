@@ -15,7 +15,8 @@ public sealed partial class DirectBindingTests
     private static WpfNativeBindingCompiler SharedCompiler() =>
         new(true, [], [], false, SharedOwner, null, implicitProperties: true, implicitExtensions: true)
         {
-            DirectBindings = true
+            DirectBindings = true,
+            DirectTwoWayBindings = true
         };
 
     [Fact]

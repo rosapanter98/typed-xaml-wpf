@@ -5,6 +5,7 @@ In `3.0.0-rc.1`, WPF bindings remain the default. The core package generates cod
 1. **Direct bindings** (`<TypedXamlDirectBindings>true</TypedXamlDirectBindings>`)
 2. **Reactive Component Authoring** (`[Component]`, `[Observable]` / `[State]`, `[Prop]`, `[Command]`, and collection-aware auto-tracked computed properties)
 3. **AI-Ready Rules CLI** (`dotnet typed-xaml ai-rules`)
+4. **Control defaults** that differ from 2.x
 
 Existing MVVM views can keep their separate view models and `DataType="local:MyViewModel"` declarations.
 
@@ -29,10 +30,17 @@ Add to your `.csproj`:
 ```xml
 <PropertyGroup>
   <TypedXamlDirectBindings>true</TypedXamlDirectBindings>
-  <!-- Optional: emit TX0241 per-view direct vs fallback coverage summary -->
+  <!-- Experimental: also write edits without a WPF binding -->
+  <TypedXamlDirectTwoWayBindings>false</TypedXamlDirectTwoWayBindings>
+  <!-- Optional: emit TX0241 coverage per view and a reason for each WPF binding -->
   <TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>
 </PropertyGroup>
 ```
+
+`TypedXamlDirectBindings` alone covers display bindings (`OneWay` and `OneTime`).
+WPF keeps handling edits. Set `TypedXamlDirectTwoWayBindings` to `true` to include
+the two-way controls listed below. It is experimental, and has no effect
+without `TypedXamlDirectBindings`.
 
 ### Upgrade and rollback
 
@@ -61,7 +69,7 @@ or syntax before returning to 2.x.
 
 - `OneWay` and `OneTime` `{Bind Path}` (single-hop and multi-hop `Order.Customer.Name`, null-safe)
 - `{= CSharpExpr}` inline expressions, `{Visible Flag}`, `{tx:Not Flag}` use generated C# when supported
-- `TwoWay` on:
+- With `TypedXamlDirectTwoWayBindings`, `TwoWay` on:
   - `TextBox.Text` (`LostFocus`, `PropertyChanged`, and `Debounce=200`)
   - `CheckBox` / `ToggleButton.IsChecked`
   - `Slider` / `ScrollBar.Value`
@@ -73,9 +81,11 @@ or syntax before returning to 2.x.
 - `StringFormat`, `FallbackValue`, and `TargetNullValue` (strings, booleans, numerics, enums)
 - Automatic `PresentationSource` detach and reattach. Clearing the data context restores the dependency property default or applies `FallbackValue`. Reattaching to the same model preserves `OneTime` snapshots and pending single-property `LostFocus` edits when the underlying text has not changed.
 
+An edit that waits for `Debounce` is written to its own model if the view closes or its data context changes first.
+
 ### When WPF handles the binding
 
-Check `TX0241` for coverage per view. WPF handles nested data contexts that need their own binding source, implicit binding modes on custom controls, and searchable ComboBox item sources. WPF also handles `Delay`, explicit source updates and default update triggers on derived controls. For one-way numeric text, the direct binder formats non-nullable `double`, `float` and `decimal` values, including simple formats like `StringFormat=N2`. Simple formats also work directly for `int` and `long`. A separate WPF binding observes the target’s inherited `Language` so changing it refreshes the text. For notifying models, WPF still handles composite formats, nullable formatted values, custom converters and object-valued display paths. This preserves inherited `Language`, type converters, `Binding.DoNothing` and `DependencyProperty.UnsetValue`. A property with its own `NameChanged` event or a registered dependency property can use WPF notifications within a checked path. For a direct text editor with a pause before writing, use `Debounce=200`.
+Check `TX0241` for coverage per view and the reason for each binding that uses WPF. Unnamed content inside a control that XAML defines, such as `<local:Card><TextBlock .../></local:Card>`, also uses WPF, because the content is outside the view's name scope. Give the element an `x:Name` only if that control has no XAML of its own. WPF handles nested data contexts that need their own binding source, implicit binding modes on custom controls, and searchable ComboBox item sources. WPF also handles `Delay`, explicit source updates and default update triggers on derived controls. For one-way numeric text, the direct binder formats non-nullable `double`, `float` and `decimal` values, including simple formats like `StringFormat=N2`. Simple formats also work directly for `int` and `long`. A separate WPF binding observes the target’s inherited `Language` so changing it refreshes the text. For notifying models, WPF still handles composite formats, nullable formatted values, custom converters and object-valued display paths. This preserves inherited `Language`, type converters, `Binding.DoNothing` and `DependencyProperty.UnsetValue`. A property with its own `NameChanged` event or a registered dependency property can use WPF notifications within a checked path. For a direct text editor with a pause before writing, use `Debounce=200`.
 
 Direct two-way `SelectedIndex` follows moves, insertions and removals in the selector's item view. Bind both `ItemsSource` and `SelectedIndex` with `{Bind}` to use this path. If either needs WPF, both stay together so switching models preserves the incoming selection.
 
@@ -143,6 +153,7 @@ public partial class QuickFilterBar : UserControl
   source detaches it until reattachment. The generator emits a shared helper
   only for projects with WPF components that track collection changes.
 - **`[Command]`** generates an `ICommand` for a method with zero or one parameter. Changes to tracked dependencies raise `CanExecuteChanged`.
+- **Data context:** `[Component]` sets it for `Window`, `UserControl` and `Page`. On other controls it reports `TX2508` and leaves the context alone, so bindings set by the parent keep working.
 
 ### Validate a form and cancel an async command
 
@@ -187,6 +198,8 @@ values. The single-value hook and the corresponding `Changing` hooks remain
 available. DataAnnotations opt the model into `INotifyDataErrorInfo`. The
 first error query checks initial values. An existing `INotifyDataErrorInfo`
 implementation retains control. Use one validation owner per class hierarchy.
+A non-nullable partial property such as `public partial string Name { get; set; }`
+still starts as `null`. Assign it in the constructor, or use a field with an initializer.
 
 **Editing a form.** Independent rules such as `[Required]`, `[EmailAddress]`
 and numeric `[Range]` can run just for the edited scalar value. This applies
@@ -204,9 +217,15 @@ pass alone does not raise property notifications for direct field writes.
 **Dependencies.** A getter such as `public string Title => Draft.Borrower;`
 tracks a notifying borrower property and follows replacement of the draft.
 The same applies to command guards. Start with a state property or `[Prop]`
-and use public properties on observable intermediate objects. Dependencies
-hidden inside helpers can be declared on the getter's property or guard
+and use public properties on observable intermediate objects. State in a base
+class counts if the derived class can override the base's `OnPropertyChanged`.
+Generated base classes allow it. The generator follows calls to instance methods
+of the same class. Other hidden dependencies can be declared on the getter's property or guard
 method with `[DependsOn(nameof(Email))]` or `[DependsOn("Draft.Borrower")]`.
+`TX2509` points out plain fields and automatic properties that cannot be tracked.
+For anything else, call the generated `RefreshSaveCommand()` to check the guard
+of `SaveCommand` again. Guard changes may come from a worker thread. The command
+raises `CanExecuteChanged` on the thread that first read it.
 Use declared properties when a different generator supplies the nested
 model. Collection membership changes and edits to individual items are
 separate events. A LINQ query over a collection does not subscribe to every item.
@@ -258,7 +277,9 @@ the callback failures as an `AggregateException`.
 Direct callers can await `SendCommand.ExecuteAsync()` and catch exceptions.
 A cancelled execution preserves the token from the underlying task. An
 invalid null task faults that execution and allows retry. For button execution,
-faults normally propagate to the UI context. With
+faults normally propagate to the UI context. So does a cancellation that the
+command did not request, such as an HTTP timeout. Catch it in the method if it
+is expected. With
 `FlowExceptionsToTaskScheduler = true`, observe faults through `ExecutionTask`.
 
 **Upgrading task commands from preview.2.** Rebuild consumers of libraries
@@ -342,3 +363,22 @@ dotnet typed-xaml ai-rules --format cursor    # .cursor/rules/typed-xaml.mdc
 dotnet typed-xaml ai-rules --format llms      # llms.txt
 dotnet typed-xaml ai-rules --stdout           # print to terminal
 ```
+
+---
+
+## 4. Control defaults
+
+These apply to `TypedXaml.Wpf.Controls` even with direct bindings off.
+
+| Property | 2.x | 3.0 |
+|---|---|---|
+| `Rating.Value`, `Pagination.Page`, `FilePathBox.Path`, `Drawer.IsOpen`, `StepBar.StepIndex`, `FileDropZone.SelectedFiles` | Binds one-way unless you set `Mode` | Binds two-way by default |
+| `TimeSpanBox` text without a colon | `90` means 90 days | Rejected as invalid input |
+
+Bindings that already set `Mode=TwoWay` do not change. Add `Mode=OneWay` if the
+source property has no public setter, because WPF rejects a two-way binding to it.
+Also add it if the model should ignore what the user does in the control.
+
+If a test project sees a library's internals through `InternalsVisibleTo` and both use
+the component attributes, the C# compiler can report `CS0436` for them. Each project
+generates its own internal copy, so it is safe to add `CS0436` to `NoWarn` in the test project.

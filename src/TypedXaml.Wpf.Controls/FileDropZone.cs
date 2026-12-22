@@ -16,7 +16,7 @@ public sealed partial class FileDropZone : Control
     [DependencyProperty(true)] public partial bool AllowMultiple { get; set; }
     [DependencyProperty(false)] public partial bool IsDragOver { get; set; }
     [DependencyProperty] public partial ICommand? FilesDroppedCommand { get; set; }
-    [DependencyProperty] public partial IReadOnlyList<string>? SelectedFiles { get; set; }
+    [DependencyProperty(TwoWay = true)] public partial IReadOnlyList<string>? SelectedFiles { get; set; }
 
     /// <summary>Raised when one or more matching files are dropped or picked via the file dialog.</summary>
     public event EventHandler<IReadOnlyList<string>>? FilesDropped;

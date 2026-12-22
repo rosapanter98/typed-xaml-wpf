@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+- **Direct bindings:** Two-way direct bindings now need `TypedXamlDirectTwoWayBindings` as well as `TypedXamlDirectBindings`. Without it, WPF handles edits. Lowering a slider's `Maximum` no longer writes the clamped value to the model. Pending debounced edits are saved when a view closes or changes model. `FallbackValue` applies before the first data context, controls show the value the model kept, and failing getters are traced. Expression text uses the element's `Language`. Views that put content inside another XAML control compile again.
+- **Direct binding report:** `TX0241` names each binding that WPF handles, with its location and reason.
+- **Reactive components:** Computed properties and command guards follow state in base classes, backing fields, helper methods and computed properties with setters. `[Component]` sets the data context only for `Window`, `UserControl` and `Page`. `TX2508` reports declarations with no effect, and `TX2509` reports reads that cannot be tracked. Two classes in one hierarchy that both generate validation report `TX2507`.
+- **Commands:** Guard changes from a worker thread reach the button's thread. A timeout or other cancellation that the command did not request is no longer silent. Call the generated `RefreshSaveCommand()` when a guard reads something the generator cannot track.
+- **Controls with a new default:** `Rating.Value`, `Pagination.Page`, `FilePathBox.Path`, `Drawer.IsOpen`, `StepBar.StepIndex` and `FileDropZone.SelectedFiles` bind two-way by default. `TimeSpanBox` rejects a number without a colon. See [the upgrade guide](docs/Upgrade3.md#4-control-defaults).
+- **Compiler reuse:** A detailed build log names the generator that prevents automatic compiler reuse.
+- **Expressions:** `and`/`or` after `is` follow C# pattern rules, so `Status is null or IsNew` no longer fails or changes meaning. Enum members, casts and type patterns resolve when a property shares its type's name. An unsupported expression reports its location instead of stopping the compiler, and an unterminated quoted option reports `TX0215`.
+- **State setters and `<tx:Await>`:** `Hover.*` and other state setters keep the implicit style of standard WPF controls. Base values from property elements or `TemplateBinding` report `TX0226`. Colors return to a changed base value after a transition. `<tx:Error>` also handles cancelled tasks, and a failed task without `<tx:Error>` no longer leaves the loading view visible.
+- **Forms and input (`TypedXaml.Wpf.Controls`):** A `Form` keeps rejected dates, times, durations and numbers on screen and does not save the previous value in their place. Forms on unselected tabs confirm unsaved changes. `Rating` and `Pagination` accept a value before their maximum, and `Pagination` writes the page back when the count shrinks. Holding Backspace no longer deletes tags, and a notification closes after its action. `ContentDialog` follows its owner's local theme and flow direction.
+- **Build:** An unrelated build in the same `obj` directory gets three seconds to finish before `TX0315`. The message names differing global properties. Projects with Typed XAML disabled no longer reserve `obj`. Interrupted builds no longer leave staging files behind.
+- **Visual Studio:** Squiggles and colors stay in place while you type, and edits in unrelated projects no longer trigger analysis. Setup and database projects in a solution no longer disable diagnostics.
+
 ## [3.0.0-rc.1]
 
 - Shared collections and escaped progress reporters no longer keep discarded

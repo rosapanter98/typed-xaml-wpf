@@ -71,7 +71,7 @@ internal sealed class WpfNativeEventCalls
             return true;
         }
 
-        if (!TryReadOptions(assignment.Value, out var source, out var guard))
+        if (!TryReadOptions(assignment.Value, context, out var source, out var guard))
         {
             Report(context, assignment, "Use tx:Call Method(arguments) with an optional When expression.");
             return true;
@@ -406,7 +406,7 @@ internal sealed class WpfNativeEventCalls
         });
     }
 
-    internal static bool TryReadOptions(string value, out string source, out string? guard)
+    internal static bool TryReadOptions(string value, BindingContext context, out string source, out string? guard)
     {
         source = "";
         guard = null;
@@ -418,7 +418,7 @@ internal sealed class WpfNativeEventCalls
         var condition = XamlQuotedValueSemantics.TrimAndUnquote(option.RawValue ?? option.Value).Trim();
         if (MarkupExpressionEnvelopeSemantics.TryExtractInnerContent(condition, out var inner) && inner.StartsWith("=", StringComparison.Ordinal))
             condition = inner.Substring(1).Trim();
-        guard = CSharpExpressionTextSemantics.NormalizeExpressionCode(condition);
+        guard = WpfExpressionText.Normalize(condition, context);
         return source.Length != 0 && guard.Length != 0;
     }
 

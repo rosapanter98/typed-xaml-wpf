@@ -18,7 +18,7 @@ public sealed partial class Drawer : HeaderedContentControl
 {
     [Part] private partial Button? CloseButton { get; }
 
-    [DependencyProperty] public partial bool IsOpen { get; set; }
+    [DependencyProperty(TwoWay = true)] public partial bool IsOpen { get; set; }
     [DependencyProperty(DrawerPlacement.Right)] public partial DrawerPlacement Placement { get; set; }
     [DependencyProperty(320.0, Validate = nameof(ValidWidth))] public partial double PaneWidth { get; set; }
     [DependencyProperty(true)] public partial bool CloseOnEscape { get; set; }

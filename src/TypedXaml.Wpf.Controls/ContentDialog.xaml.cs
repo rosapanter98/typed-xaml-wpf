@@ -78,10 +78,8 @@ public sealed partial class ContentDialog : Control
             };
             // Owned windows have a separate resource scope. Share the owner's
             // local palettes, including live changes, without exporting its styles.
-            if (owner.Resources is Theme theme) window.Resources.MergedDictionaries.Add(theme);
-            else
-                foreach (var palette in owner.Resources.MergedDictionaries.OfType<Theme>())
-                    window.Resources.MergedDictionaries.Add(palette);
+            if (WindowAppearance.FindLocalTheme(owner) is { } theme) window.Resources.MergedDictionaries.Add(theme);
+            window.SetBinding(FlowDirectionProperty, new Binding(nameof(FlowDirection)) { Source = owner });
             window.SetResourceReference(BackgroundProperty, Theme.Key("Surface"));
             window.SetBinding(Window.TitleProperty, new Binding(nameof(Title)) { Source = this, TargetNullValue = "" });
             window.SetBinding(DataContextProperty, new Binding(nameof(DataContext)) { Source = owner });

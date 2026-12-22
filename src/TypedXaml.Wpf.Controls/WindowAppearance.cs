@@ -26,6 +26,10 @@ public static class WindowAppearance
     public static WindowBackdrop GetBackdrop(Window window) => (WindowBackdrop)window.GetValue(BackdropProperty);
     public static void SetBackdrop(Window window, WindowBackdrop value) => window.SetValue(BackdropProperty, value);
 
+    /// <summary>Finds a theme declared on the window or its root content.</summary>
+    internal static Theme? FindLocalTheme(Window window) => WindowController.FindInDictionary(window.Resources) ??
+        (window.Content is FrameworkElement content ? WindowController.FindInDictionary(content.Resources) : null);
+
     private static readonly DependencyProperty ControllerProperty = DependencyProperty.RegisterAttached(
         "Controller", typeof(WindowController), typeof(WindowAppearance));
 
@@ -177,12 +181,11 @@ public static class WindowAppearance
 
         private static Theme? FindTheme(Window window)
         {
-            if (FindInDictionary(window.Resources) is { } local) return local;
-            if (window.Content is FrameworkElement content && FindInDictionary(content.Resources) is { } inner) return inner;
+            if (FindLocalTheme(window) is { } local) return local;
             return Application.Current is { } app ? FindInDictionary(app.Resources) : null;
         }
 
-        private static Theme? FindInDictionary(ResourceDictionary? dictionary)
+        internal static Theme? FindInDictionary(ResourceDictionary? dictionary)
         {
             if (dictionary is null) return null;
             if (dictionary is Theme theme) return theme;

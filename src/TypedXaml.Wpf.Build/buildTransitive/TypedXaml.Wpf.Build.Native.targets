@@ -43,8 +43,13 @@
           BeforeTargets="BeforeBuild;BuildOnlySettings;BeforeClean;CoreClean;GenerateMSBuildEditorConfigFileShouldRun;MarkupCompilePass1;CoreCompile;IncrementalClean"
           Condition="('$(UseWPF)' == 'true' or '$(_PresentationBuildTasksAssembly)' != '') and '$(IsCrossTargetingBuild)' != 'true' and '$(DesignTimeBuild)' != 'true' and '$(_TargetAssemblyProjectName)' == '' and
                      (Exists('$(_WxsgPackagedTaskAssembly)') or Exists('$(_WxsgSourceTaskAssembly)'))">
+    <PropertyGroup>
+      <_WxsgLeaseEnabled>false</_WxsgLeaseEnabled>
+      <_WxsgLeaseEnabled Condition="'$(TypedXamlEnabled)' == 'true'">true</_WxsgLeaseEnabled>
+    </PropertyGroup>
     <TypedXaml.Wpf.Build.Tasks.WxsgAcquireIntermediateLease
-        ProjectFile="$(MSBuildProjectFullPath)" IntermediateDirectory="$(IntermediateOutputPath)" />
+        ProjectFile="$(MSBuildProjectFullPath)" IntermediateDirectory="$(IntermediateOutputPath)"
+        Enabled="$(_WxsgLeaseEnabled)" />
   </Target>
 
   <UsingTask TaskName="TypedXaml.Wpf.Build.Tasks.WxsgPrepareNativeXaml" AssemblyFile="$(_WxsgPackagedTaskAssembly)"
@@ -432,6 +437,7 @@
         ImplicitExtensions="$(TypedXamlImplicitExtensions)"
         HotReload="$(TypedXamlHotReload)"
         DirectBindings="$(TypedXamlDirectBindings)"
+        DirectTwoWayBindings="$(TypedXamlDirectTwoWayBindings)"
         DirectBindingsReport="$(TypedXamlDirectBindingsReport)"
         LangVersion="$(LangVersion)" DefineConstants="$(DefineConstants)" Nullable="$(Nullable)"
         AllowUnsafeBlocks="$(AllowUnsafeBlocks)" CheckForOverflowUnderflow="$(CheckForOverflowUnderflow)"

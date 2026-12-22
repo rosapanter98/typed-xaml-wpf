@@ -621,6 +621,7 @@ internal static class Program
             // Validate the authored page parsed against the final compilation.
             CaptureValidationDocument = validateBindings,
             DirectBindings = manifest.DirectBindings,
+            DirectTwoWayBindings = manifest.DirectTwoWayBindings,
             DirectBindingsReport = manifest.DirectBindingsReport
         };
         if (manifest.ValidateResourceKeys)
@@ -755,6 +756,7 @@ internal static class Program
         var output = new XElement("NativeOutputs");
         if (peerCandidates.IsEmpty) output.SetAttributeValue("PeerFree", "true");
         else if (reusePolicy.Eligible) output.SetAttributeValue("ToolkitReuse", "true");
+        else output.SetAttributeValue("ReuseBlockedBy", reusePolicy.RejectedGenerator);
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var bindingSupport = WpfNativeBindingSupport.None;
         if (bindingContext is not null) output.SetAttributeValue("BindingContext", bindingContext);

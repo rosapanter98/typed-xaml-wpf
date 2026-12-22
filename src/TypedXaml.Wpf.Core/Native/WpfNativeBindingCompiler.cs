@@ -48,6 +48,7 @@ public sealed class WpfNativeBindingCompiler
     internal int? CompactPreviewLine { get; init; }
     internal bool CaptureValidationDocument { get; init; }
     internal bool DirectBindings { get; init; }
+    internal bool DirectTwoWayBindings { get; init; }
     internal bool DirectBindingsReport { get; init; }
     private readonly bool implicitProperties;
     private readonly bool implicitExtensions;
@@ -414,7 +415,7 @@ public sealed class WpfNativeBindingCompiler
         var boundScopeTypes = ImmutableDictionary.CreateBuilder<(int Line, int Column), INamedTypeSymbol>();
         var directPlanner = DirectBindings && !namespaceOnly && document.IsClassBacked && CompactPreviewLine is null &&
             !preferStockBindings && pathQuery is null
-            ? new WpfNativeDirectBindingPlanner(capture.Document.Root)
+            ? new WpfNativeDirectBindingPlanner(capture.Document.Root, DirectTwoWayBindings)
             : null;
         var visitor = new BindingVisitor(bindings, nativeMarkup, nativeValues, cancellationToken, namespaceOnly,
             eventReceivers, eventCalls, deferredLoad, focus, owningViewBindings, declarativeTriggers, stateMatches,
@@ -736,6 +737,11 @@ public sealed class WpfNativeBindingCompiler
                     $"Direct bindings: {directCount}/{totalCount} ({pct}%)" +
                     (fallbackCount > 0 ? $" — {fallbackCount} fell back to stock WPF Binding." : "."),
                     input.FilePath, 1, 1, false));
+                foreach (var binding in ordered)
+                    diagnostics.Add(new DiagnosticInfo("TX0241",
+                        "WPF handles this " + binding.PropertyName + " binding. " +
+                        directPlanner.FallbackReason(binding.Line, binding.Column),
+                        input.FilePath, binding.Line, binding.Column, false));
             }
         }
 
@@ -1486,8 +1492,7 @@ public sealed class WpfNativeBindingCompiler
                 {
                     try
                     {
-                        if (directPlanner.TryPlan(node, scope.Type, assignment, valueContext, isControlTemplate, deferredCalls) ||
-                            directPlanner.TryPlanExpression(node, scope.Type, assignment, valueContext, isControlTemplate, deferredCalls))
+                        if (directPlanner.TryPlan(node, scope.Type, assignment, valueContext, isControlTemplate, deferredCalls))
                             continue;
                     }
                     catch (WpfPendingBindingValidationException pending) when (
@@ -2212,7 +2217,8 @@ internal enum WpfNativeBindingSupport
     DirectLanguage = 256,
     DirectWrite = 512,
     DirectEditor = 1024,
-    DirectIndex = 2048
+    DirectIndex = 2048,
+    DirectRange = 4096
 }
 
 /// <summary>The fail-closed output of native XAML binding preparation.</summary>

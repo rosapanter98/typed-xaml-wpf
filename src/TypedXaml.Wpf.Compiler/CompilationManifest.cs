@@ -15,6 +15,7 @@ internal sealed class CompilationManifest
     internal bool ImplicitExtensions { get; init; }
     internal bool HotReload { get; init; }
     internal bool DirectBindings { get; init; }
+    internal bool DirectTwoWayBindings { get; init; }
     internal bool DirectBindingsReport { get; init; }
     internal string? SharedInputs { get; init; }
     internal required IReadOnlyDictionary<string, string> PeerHashes { get; init; }
@@ -88,6 +89,7 @@ internal sealed class CompilationManifest
             ImplicitExtensions = (bool?)root.Attribute("ImplicitExtensions") ?? false,
             HotReload = (bool?)root.Attribute("HotReload") ?? false,
             DirectBindings = (bool?)root.Attribute("DirectBindings") ?? false,
+            DirectTwoWayBindings = (bool?)root.Attribute("DirectTwoWayBindings") ?? false,
             DirectBindingsReport = (bool?)root.Attribute("DirectBindingsReport") ?? false,
             Pages = Items(root, "Pages", project),
             ContextPages = Items(root, "ContextPages", project),

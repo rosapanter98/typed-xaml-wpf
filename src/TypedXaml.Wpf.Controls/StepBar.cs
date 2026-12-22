@@ -32,7 +32,7 @@ public sealed partial class StepBar : ItemsControl
     public static StepState GetState(DependencyObject element) => (StepState)element.GetValue(StateProperty);
     public static void SetState(DependencyObject element, StepState value) => element.SetValue(StateProperty, value);
 
-    [DependencyProperty(0)] public partial int StepIndex { get; set; }
+    [DependencyProperty(0, TwoWay = true)] public partial int StepIndex { get; set; }
     [DependencyProperty] public partial bool IsInteractive { get; set; }
 
     public event EventHandler<int>? StepClicked;

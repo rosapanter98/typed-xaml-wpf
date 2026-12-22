@@ -1298,7 +1298,9 @@ Set the GitHub Actions repository variable `NUGET_USER` to that account's
 NuGet.org profile name. The workflow exchanges its GitHub identity for a
 short-lived publishing key.
 
-The optional [controls package](Controls.md) is excluded by default. To include it in a future release, add the exact package ID `TypedXaml.Wpf.Controls` on its own line in the publisher policy before using `include-controls=true`. With publishing disabled this option only verifies and uploads the archive to the run. Verification checks the controls dependency and runs the gallery on a private desktop. Equipment Checkout then restores both verified archives and exercises the optional forms workspace. The default build must still contain zero Typed XAML runtime assemblies. To run the same check locally, pass the output of `Test-Controls.ps1` as `-ControlsRoot` to `Test-EquipmentCheckoutPackage.ps1`. The publish job checks the downloaded archive hash before signing in.
+The [controls package](Controls.md) is published with each release. Add the exact package ID `TypedXaml.Wpf.Controls` on its own line in the publisher policy, or pass `include-controls=false` to leave it out. With publishing disabled this option only verifies and uploads the archive to the run. Verification checks the controls dependency and runs the gallery on a private desktop. Equipment Checkout then restores both verified archives and exercises the optional forms workspace. The default build must still contain zero Typed XAML runtime assemblies. To run the same check locally, pass the output of `Test-Controls.ps1` as `-ControlsRoot` to `Test-EquipmentCheckoutPackage.ps1`. Each publish job checks the downloaded archive hash before signing in.
+
+The library, CLI and controls have separate publish jobs. If one fails, choose **Re-run failed jobs** on the same run. A job succeeds without pushing if nuget.org already serves the same files, and fails if the published files differ.
 
 For a hosted dry run, set `$candidateBranch` to a pushed branch or tag.
 Run the release workflow with publishing disabled. To test an editor change,

@@ -8,6 +8,7 @@
         <StackPanel>
             <TextBlock x:Name="Heading" Text="{tx:Bind Summary}" />
             <TextBox x:Name="Address" Text="{tx:Bind Email, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBox x:Name="RepeatAddress" Text="{tx:Bind Confirmation, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
             <TextBlock x:Name="Recipient" Text="{tx:Bind Destination}" />
             <Button x:Name="Save" Content="Send receipt" Command="{tx:Bind SendCommand}" tx:Button.ShowBusy="True" />
             <Button x:Name="Stop" Content="Cancel" Command="{tx:Bind SendCancelCommand}" />

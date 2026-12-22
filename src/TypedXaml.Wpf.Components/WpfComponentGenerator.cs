@@ -320,8 +320,11 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
             AddProperty(output, compilation, properties, generatedMembers, propertySyntax, propertySymbol, hasAcceptedState);
         }
         var emitPendingCollection = false;
+        var emitLocalValidation = false;
         foreach (var owner in reactiveOwners)
-            EmitReactiveComponent(output, compilation, owner, reactiveOwners, generatedMembers, ref emitPendingCollection);
+            EmitReactiveComponent(output, compilation, owner, reactiveOwners, generatedMembers, ref emitPendingCollection, ref emitLocalValidation);
+        if (emitLocalValidation)
+            output.AddSource("TypedXaml.Validation.g.cs", SourceText.From(LocalValidationSource, Encoding.UTF8));
         if (emitPendingCollection)
             output.AddSource("TypedXaml.PendingCollection.g.cs", SourceText.From(PendingCollectionSource, Encoding.UTF8));
         foreach (var (eventOwner, eventAttr) in pendingEvents)

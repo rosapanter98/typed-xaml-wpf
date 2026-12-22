@@ -95,18 +95,25 @@ fresh processes and ten alternating measured rounds per process after warmup.
 Cells show median time and current-thread allocations per round. The Toolkit
 column comes from the same processes as the revised RC1 model.
 
-| Workload | Previous RC1 | Revised RC1 | Toolkit 8.4.2 |
+| Workload | RC1 at `14baf1b` | Revised RC1 | Toolkit 8.4.2 |
 | --- | ---: | ---: | ---: |
-| 100,000 changes plus repeated writes, computed property and guard | 2.37 ms / 4.80 MB | 1.82 ms / 0 B | 2.00 ms / 0 B |
-| 100,000 commands returning a completed task | 1.30 ms / 0 B | 1.32 ms / 0 B | 1.47 ms / 0 B |
-| 10,000 alternating invalid and valid email edits | Unavailable | 3.80 ms / 4.84 MB | 3.72 ms / 3.32 MB |
+| 100,000 changes plus repeated writes, computed property and guard | 1.91 ms / 0 B | 1.87 ms / 0 B | 2.08 ms / 0 B |
+| 100,000 commands returning a completed task | 1.30 ms / 0 B | 1.27 ms / 0 B | 1.44 ms / 0 B |
+| 10,000 alternating invalid and valid email edits | 3.69 ms / 4.84 MB | 0.98 ms / 1.08 MB | 3.72 ms / 3.32 MB |
+| 10,000 edits between valid addresses | 2.67 ms / 3.28 MB | 0.48 ms / 0 B | 3.09 ms / 1.92 MB |
+| 5,000 email edits and 5,000 note edits with three other validated fields | 11.97 ms / 15.28 MB | 0.66 ms / 0.54 MB | 1.92 ms / 1.78 MB |
 
-Validation used 6.64 MB in the first implementation. Reusing the results
-buffer and removing temporary lists reduced that cost. Validation still
-allocates more than Toolkit in this case. The benchmark excludes rendering,
-database work and asynchronous suspension. A separate private-desktop run
-passed 235 workflow assertions in each binding mode, including WPF validation
-errors, nested draft replacement, busy indicator, cancellation and retry.
+Both builds used the same benchmark source and identical Controls and Toolkit
+DLLs. The earlier RC1 pass removed 4.80 MB of change notifications per round
+and brought email validation from 6.64 MB to 4.84 MB. This pass skips unrelated
+independent rules and reuses their contexts. The generated helper still calls
+each selected DataAnnotations attribute. Changed errors require fresh snapshots.
+
+These are warmed model measurements with prebuilt input strings. They exclude
+startup, rendering, database work and asynchronous suspension. Cross-field and
+custom validation use the full framework path. A separate private-desktop run
+passed 240 Checkout assertions in each binding mode, including a confirmation
+error moving between editors, blocked submission, cancellation and retry.
 
 ### RC1 build and binding measurements
 

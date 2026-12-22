@@ -10,7 +10,7 @@ using TypedXaml.Wpf;
 
 namespace EquipmentCheckout.Verification;
 
-// Both workloads use the same public contracts, subscribers and values.
+// Both implementations use the same public contracts, subscribers and values.
 // The timed region excludes UI rendering, database access and setup.
 internal static class ReactiveBenchmark
 {
@@ -41,6 +41,14 @@ internal static class ReactiveBenchmark
             MeasureAddress("Toolkit", toolkitAddress, value => toolkitAddress.Email = value, round);
             if (round % 2 != 0) MeasureAddress("TypedXaml", typedAddress, value => typedAddress.Email = value, round);
         }
+        var typedForm = new ReactiveReceipt { Borrower = "Ada", Equipment = "Camera", Quantity = 1 };
+        var toolkitForm = new ToolkitReceipt { Borrower = "Ada", Equipment = "Camera", Quantity = 1 };
+        for (int round = 0; round <= 10; round++)
+        {
+            if (round % 2 == 0) MeasureForm("TypedXaml", typedForm, round);
+            MeasureForm("Toolkit", toolkitForm, round);
+            if (round % 2 != 0) MeasureForm("TypedXaml", typedForm, round);
+        }
 #endif
     }
 
@@ -59,11 +67,60 @@ internal static class ReactiveBenchmark
         var validationBytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
         if (invalid != count / 2 || address.HasErrors)
             throw new InvalidOperationException($"{name}: email validation diverged.");
-        if (round > 0)
+        // Keep the address valid while editing. This isolates rule evaluation
+        // from producing messages and publishing error transitions.
+        bytes = GC.GetAllocatedBytesForCurrentThread();
+        start = Stopwatch.GetTimestamp();
+        for (int i = 0; i < count; i++)
         {
-            Console.WriteLine(JsonSerializer.Serialize(new { name, round, count, validationMs, validationBytes }));
+            set(i % 2 == 0 ? "grace@example.org" : "ada@example.org");
+            if (address.HasErrors) throw new InvalidOperationException($"{name}: valid address rejected.");
         }
+        var validMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        var validBytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+        if (round > 0)
+            Console.WriteLine(JsonSerializer.Serialize(new { name, round, count, validationMs, validationBytes, validMs, validBytes }));
     }
+
+#if CHECKOUT_VERIFY_REACTIVE
+    private static void MeasureForm<T>(string name, T form, int round)
+        where T : class, IReceiptEdits, INotifyDataErrorInfo, INotifyPropertyChanged
+    {
+        const int count = 5_000;
+        int emails = 0, notes = 0, errors = 0, invalid = 0;
+        void OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(form.Email)) emails++;
+            if (e.PropertyName == nameof(form.Note)) notes++;
+        }
+        void OnErrorsChanged(object? sender, DataErrorsChangedEventArgs e)
+        {
+            if (e.PropertyName != nameof(form.Email))
+                throw new InvalidOperationException($"{name}: unexpected errors for {e.PropertyName}.");
+            errors++;
+        }
+
+        form.PropertyChanged += OnPropertyChanged;
+        form.ErrorsChanged += OnErrorsChanged;
+        var bytes = GC.GetAllocatedBytesForCurrentThread();
+        var start = Stopwatch.GetTimestamp();
+        for (int i = 0; i < count; i++)
+        {
+            form.Email = i % 2 == 0 ? "bad" : "ada@example.org";
+            form.Note = i % 2 == 0 ? "Send" : "Print";
+            if (form.HasErrors) invalid++;
+        }
+        var formMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        var formBytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+        form.ErrorsChanged -= OnErrorsChanged;
+        form.PropertyChanged -= OnPropertyChanged;
+        if (emails != count || notes != count || errors != count || invalid != count / 2 ||
+            form.HasErrors || form.Email != "ada@example.org" || form.Note != "Print")
+            throw new InvalidOperationException($"{name}: edits {emails}/{notes}, errors {errors}, invalid {invalid}.");
+        if (round > 0)
+            Console.WriteLine(JsonSerializer.Serialize(new { name, round, count, formMs, formBytes }));
+    }
+#endif
 
     private sealed class Workload
     {
@@ -129,6 +186,31 @@ internal static class ReactiveBenchmark
 }
 
 #if CHECKOUT_VERIFY_REACTIVE
+internal interface IReceiptEdits
+{
+    string? Email { get; set; }
+    string? Note { get; set; }
+}
+
+// Hold the other fields valid so only changing Email can raise ErrorsChanged.
+internal sealed partial class ReactiveReceipt : IReceiptEdits
+{
+    [State, Required, EmailAddress] public partial string? Email { get; set; }
+    [State, Required] public partial string? Borrower { get; set; }
+    [State, Required, StringLength(80)] public partial string? Equipment { get; set; }
+    [State, Range(1, 99)] public partial int Quantity { get; set; }
+    [State] public partial string? Note { get; set; }
+}
+
+internal sealed partial class ToolkitReceipt : ObservableValidator, IReceiptEdits
+{
+    [ObservableProperty, NotifyDataErrorInfo, Required, EmailAddress] public partial string? Email { get; set; }
+    [ObservableProperty, NotifyDataErrorInfo, Required] public partial string? Borrower { get; set; }
+    [ObservableProperty, NotifyDataErrorInfo, Required, StringLength(80)] public partial string? Equipment { get; set; }
+    [ObservableProperty, NotifyDataErrorInfo, Range(1, 99)] public partial int Quantity { get; set; }
+    [ObservableProperty] public partial string? Note { get; set; }
+}
+
 internal sealed partial class ReactiveAddress
 {
     [State, Required, EmailAddress]

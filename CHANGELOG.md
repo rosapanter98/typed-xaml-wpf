@@ -4,6 +4,9 @@
 
 - Reactive state supports partial properties, old/new change hooks, DataAnnotations
   validation and nested notification paths. Use `[DependsOn]` for hidden inputs.
+- Editing a scalar with independent validation rules skips unrelated checks
+  and reuses its validation context. Cross-field and custom rules still run
+  on every state edit. Validation also works in static default instances.
 - Task commands expose execution state for `ShowBusy`, accept a trailing cancellation
   token and optionally generate a cancel command. Rebuild dependent projects for
   the [new command property types](docs/Upgrade3.md#validate-a-form-and-cancel-an-async-command).

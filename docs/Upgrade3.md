@@ -185,11 +185,21 @@ field such as `[State, Required] private string? email;` also works. Implement
 `partial void OnEmailChanged(string? oldValue, string? newValue)` for both
 values. The single-value hook and the corresponding `Changing` hooks remain
 available. DataAnnotations opt the model into `INotifyDataErrorInfo`. The
-first error query validates initial values. State edits recheck all annotated
-members so cross-field rules such as `[Compare]` stay current. Call
-`ValidateAllProperties()` to repeat validation explicitly. Use a single
-validation owner in a class hierarchy. An existing `INotifyDataErrorInfo`
-implementation retains control.
+first error query checks initial values. An existing `INotifyDataErrorInfo`
+implementation retains control. Use one validation owner per class hierarchy.
+
+**Editing a form.** Independent rules such as `[Required]`, `[EmailAddress]`
+and numeric `[Range]` can run just for the edited scalar value. This applies
+to generated field wrappers and partial properties on sealed models. The
+generator reuses a validation context per eligible member. Cross-field rules
+such as `[Compare(nameof(Email))]`, custom validators and members with
+`[Display]` on the public property still run on every state edit with fresh
+contexts. An unchanged message list raises no new `ErrorsChanged` event.
+
+Write through the generated properties to update WPF. Call
+`ValidateAllProperties()` to check the entire form again, for example after
+changing the UI culture or loading backing fields directly. A validation
+pass alone does not raise property notifications for direct field writes.
 
 **Dependencies.** A getter such as `public string Title => Draft.Borrower;`
 tracks a notifying borrower property and follows replacement of the draft.

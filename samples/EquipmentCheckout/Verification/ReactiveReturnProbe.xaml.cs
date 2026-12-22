@@ -8,7 +8,8 @@ namespace EquipmentCheckout.Verification;
 public sealed partial class ReturnRequest
 {
     [State] private CheckoutDraft draft = new();
-    [State, Required, EmailAddress] public partial string? Email { get; set; }
+    [State, Required, EmailAddress] private string? email;
+    [State, Required, Compare(nameof(Email))] public partial string? Confirmation { get; set; }
 
     public string Summary => $"Return for {Draft.Borrower}";
     public bool CanSend => !HasErrors && Draft.Borrower.Length > 0;
@@ -44,14 +45,32 @@ public partial class ReactiveReturnProbe : UserControl
         Require(view.Heading.Text == "Return for Ada" && request.HasErrors && !view.Save.IsEnabled,
             "The initial empty address must block sending.");
         SetText(view.Address, "bad");
-        HeadlessWindow.Pump();
-        Require(Validation.GetHasError(view.Address) && !view.Save.IsEnabled, "Show email errors in WPF.");
+        SetText(view.RepeatAddress, "bad");
+        Require(Validation.GetHasError(view.Address) && !Validation.GetHasError(view.RepeatAddress) &&
+            !view.Save.IsEnabled, "Matching addresses must still pass the email rule.");
+
         const string recipient = "ada@example.org";
         SetText(view.Address, recipient);
-        HeadlessWindow.Pump();
-        Require(!Validation.GetHasError(view.Address) && view.Save.IsEnabled &&
-            request.LastChange == ("bad", recipient) && view.Recipient.Text == recipient,
-            "Validation, old/new hooks and explicit dependencies must refresh together.");
+        Require(!Validation.GetHasError(view.Address) && Validation.GetHasError(view.RepeatAddress) &&
+            request.HasErrors && !view.Save.IsEnabled, "The error must move to the untouched confirmation.");
+        Require(request.LastChange == ("bad", recipient) && view.Recipient.Text == recipient,
+            "Old/new hooks and explicit dependencies must refresh together.");
+        SetText(view.RepeatAddress, recipient);
+        Require(!Validation.GetHasError(view.RepeatAddress) && !request.HasErrors && view.Save.IsEnabled,
+            "Confirming a valid address must clear the error and enable sending.");
+
+        SetText(view.Address, "grace@example.org");
+        Require(Validation.GetHasError(view.RepeatAddress) && !view.Save.IsEnabled,
+            "Changing a valid address must invalidate its previous confirmation.");
+        int notifications = 0;
+        request.ErrorsChanged += (_, _) => notifications++;
+        request.ValidateAllProperties();
+        view.Save.Command.Execute(null);
+        Require(notifications == 0 && request.HasErrors && request.Attempts == 0,
+            "An unchanged validation pass must preserve the error and block execution without duplicate events.");
+        SetText(view.RepeatAddress, view.Address.Text);
+        Require(notifications == 1 && !Validation.GetHasError(view.RepeatAddress) && view.Save.IsEnabled,
+            "Correcting the confirmation must clear its error exactly once.");
 
         request.Draft = new CheckoutDraft();
         original.Borrower = "Retired";
@@ -85,6 +104,6 @@ public partial class ReactiveReturnProbe : UserControl
         await request.SendCommand.ExecutionTask!.WaitAsync(TimeSpan.FromSeconds(3));
         CheckBusy(false);
         Require(request.Attempts == 2, "Retry after cancellation failed.");
-        Console.WriteLine("PASS  Reactive validation, nested draft, busy overlay, cancellation and retry.");
+        Console.WriteLine("PASS  Reactive cross-field validation, nested draft, busy overlay, cancellation and retry.");
     }
 }

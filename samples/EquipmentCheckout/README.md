@@ -30,7 +30,12 @@ the order across ten measured rounds after warmup. It checks notifications,
 command availability, execution counts and validation outcomes. Each JSON line
 reports elapsed milliseconds and current-thread allocated bytes. Compare
 medians for the same operation and count. The save workload returns an already
-completed task. This measures command overhead and excludes rendering and I/O.
+completed task. The email workload measures 10,000 alternating invalid and
+valid inputs, then 10,000 changes between two valid addresses.
+The form workload alternates 5,000 email edits with 5,000 unvalidated note
+edits while three other validated fields stay valid. Both models have the
+same property and error listeners in that workload. The benchmark excludes
+initialization, rendering and I/O. See the [RC1 comparison](../../docs/Roadmap.md#reactive-models-and-mvvm-toolkit).
 
 ### Stress the editor on a private desktop
 

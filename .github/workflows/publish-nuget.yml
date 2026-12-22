@@ -1088,7 +1088,7 @@ jobs:
           $galleryTokenResponse = Invoke-RestMethod `
               -Uri 'https://marketplace.visualstudio.com/_apis/gallery/token?api-version=7.2-preview.1' `
               -Method Post `
-              -Headers @{ Authorization = "FederatedToken $($oidcResponse.value)"; Accept = 'application/json' } `
+              -Headers @{ Authorization = "FederatedToken $($oidcResponse.value)"; Accept = 'application/json'; 'X-Market-CI-Provider' = 'github-actions' } `
               -ContentType 'application/json' `
               -Body (@{ publisherName = $manifest.publisher } | ConvertTo-Json -Compress)
           # The gallery returns credential, unlike GitHub's OIDC response (value).

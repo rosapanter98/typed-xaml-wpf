@@ -111,7 +111,7 @@ public sealed partial class WpfComponentGenerator
             var progress = commands.Any(c => c.Progress);
             sb.AppendLine(AsyncCommandSource
                 .Replace("__ProgressMembers", progress ? ProgressSource : "")
-                .Replace("__EndProgress", progress ? "_reporter = null;" : "")
+                .Replace("__EndProgress", progress ? "_reporter = null; _progressToken = default;" : "")
                 .Replace("__CommandType", asyncType));
         }
     }
@@ -122,13 +122,16 @@ public sealed partial class WpfComponentGenerator
         // A reporter identifies one execution. Its weak link can span all
         // executions of this single-flight command without rooting the model.
         private global::System.WeakReference<__CommandType>? _progressOwner;
+        // Token registrations can capture the model. Keep them on the weak side.
+        private global::System.Threading.CancellationToken _progressToken;
         private volatile Reporter? _reporter;
         public double Progress { get; private set; }
 
         internal global::System.IProgress<double> StartProgress(global::System.Threading.CancellationToken token)
         {
             _progressOwner ??= new global::System.WeakReference<__CommandType>(this);
-            var reporter = new Reporter(_progressOwner, token);
+            var reporter = new Reporter(_progressOwner);
+            _progressToken = token;
             _reporter = reporter;
             SetProgress(0);
             return reporter;
@@ -144,21 +147,16 @@ public sealed partial class WpfComponentGenerator
         private sealed class Reporter : global::System.IProgress<double>
         {
             private readonly global::System.WeakReference<__CommandType> _owner;
-            private readonly global::System.Threading.CancellationToken _token;
             private readonly global::System.Threading.SynchronizationContext? _context = global::System.Threading.SynchronizationContext.Current;
             private readonly int _thread = global::System.Environment.CurrentManagedThreadId;
             private double _latest;
             private int _posted;
 
-            internal Reporter(global::System.WeakReference<__CommandType> owner, global::System.Threading.CancellationToken token)
-            {
-                _owner = owner;
-                _token = token;
-            }
+            internal Reporter(global::System.WeakReference<__CommandType> owner) => _owner = owner;
 
             public void Report(double value)
             {
-                if (_token.IsCancellationRequested || !_owner.TryGetTarget(out var owner) || owner._reporter != this) return;
+                if (!_owner.TryGetTarget(out var owner) || owner._reporter != this || owner._progressToken.IsCancellationRequested) return;
                 global::System.Threading.Volatile.Write(ref _latest, value);
                 if (_context is null || _thread == global::System.Environment.CurrentManagedThreadId)
                     owner.SetProgress(value);
@@ -169,7 +167,7 @@ public sealed partial class WpfComponentGenerator
             private void Deliver()
             {
                 global::System.Threading.Interlocked.Exchange(ref _posted, 0);
-                if (!_token.IsCancellationRequested && _owner.TryGetTarget(out var owner) && owner._reporter == this)
+                if (_owner.TryGetTarget(out var owner) && owner._reporter == this && !owner._progressToken.IsCancellationRequested)
                     owner.SetProgress(global::System.Threading.Volatile.Read(ref _latest));
             }
         }

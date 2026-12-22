@@ -1319,12 +1319,13 @@ verified package, and runs the headless workspace and design-time MSBuild checks
 Download the tool package and development VSIX from
 the workflow's `typed-xaml-wpf-tooling` artifact. See [migration and ejection](Migration.md).
 
-To publish, run the workflow from the matching version tag on `main` with the
-publish option enabled. Set `$releaseTag` to the tag for the version in
-`Directory.Build.props`.
+Use a tag matching `Directory.Build.props` on `main` for stable versions.
+Prerelease tags may also point to a commit on `v3`. Set `$releaseTag` to
+the matching tag. For RC1 include Controls with the library and CLI.
+The VSIX goes to the GitHub prerelease. Keep Marketplace publishing disabled.
 
 ```powershell
-gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $releaseTag -f publish=true
+gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $releaseTag -f publish=true -f include-controls=true -f publish-vsix=false
 ```
 
 If a release harness needs a fix after tagging, keep the tag in place.
@@ -1346,5 +1347,6 @@ publishing keys when they rerun.
 
 Create a draft GitHub release for the tag to supply your own release notes.
 The workflow preserves an existing release's notes and draft state. If no
-release exists, it creates one with generated notes. Clone release tags with
+release exists, it uses the matching `## [version]` changelog entry when
+available and otherwise asks GitHub to generate notes. Clone release tags with
 `--recurse-submodules` to fetch the pinned compiler.

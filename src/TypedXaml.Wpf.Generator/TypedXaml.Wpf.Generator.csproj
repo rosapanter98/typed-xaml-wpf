@@ -26,7 +26,7 @@
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>package-icon.png</PackageIcon>
-    <PackageReleaseNotes>Changelog: https://github.com/rosapanter98/typed-xaml-wpf/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes>Changelog: https://github.com/rosapanter98/typed-xaml-wpf/blob/v$(Version)/CHANGELOG.md</PackageReleaseNotes>
     <PackageReleaseNotes Condition="'$(WxsgCompilerSourceRevision)' != ''">$(PackageReleaseNotes) | Shared XAML compiler: https://github.com/rosapanter98/XamlToCSharpGenerator/commit/$(WxsgCompilerSourceRevision)</PackageReleaseNotes>
     <PackageTags>wpf;xaml;xbind;compiled-bindings;mvvm;source-generator;roslyn;intellisense;typed-bindings</PackageTags>
     <PackageProjectUrl Condition="'$(PackageProjectUrl)' == ''">https://github.com/rosapanter98/typed-xaml-wpf</PackageProjectUrl>

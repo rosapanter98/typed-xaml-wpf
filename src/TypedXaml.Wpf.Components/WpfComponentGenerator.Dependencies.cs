@@ -51,8 +51,11 @@ public sealed partial class WpfComponentGenerator
                     if (current.Parent is ConditionalAccessExpressionSyntax optional && optional.Expression == current)
                     {
                         current = optional.WhenNotNull;
-                        while (current is MemberAccessExpressionSyntax next) current = next.Expression;
-                        while (current is ConditionalAccessExpressionSyntax nextOptional) current = nextOptional.Expression;
+                        // Conditional and ordinary accesses can alternate in either order.
+                        while (current is MemberAccessExpressionSyntax or ConditionalAccessExpressionSyntax)
+                            current = current is MemberAccessExpressionSyntax next
+                                ? next.Expression
+                                : ((ConditionalAccessExpressionSyntax)current).Expression;
                         if (current is not MemberBindingExpressionSyntax binding) break;
                         path += "." + binding.Name.Identifier.ValueText;
                     }

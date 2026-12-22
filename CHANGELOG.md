@@ -1,7 +1,13 @@
 # Changelog
 
-## [3.0.0-rc.1] (unreleased)
+## [3.0.0-rc.1]
 
+- Shared collections and escaped progress reporters no longer keep discarded
+  view models alive through event handlers or cancellation callbacks.
+- Computed properties follow paths that mix ordinary and null-conditional
+  navigation, including `Customer?.Address.Country?.Code`.
+- `typed-xaml doctor` respects a project's explicit `UseWPF=false` when
+  a parent `Directory.Build.props` enables WPF.
 - Track individual rows with `[DependsOn("Lines[].Selected")]`. Opt into
   `Batch = true` to defer computed property and command guard notifications.
 - Task commands with `[Command(Progress = true)]` accept `IProgress<double>`
@@ -33,7 +39,7 @@
   first value is null.
 - `typed-xaml ai-rules` now recommends `{tx:Resource Key}` and explains the
   3.0 opt-ins. The shorter `{Resource Key}` fails compilation.
-- The [Checkout suite](samples/EquipmentCheckout/README.md#stress-the-editor-on-a-private-desktop)
+- The [Checkout suite](https://github.com/rosapanter98/typed-xaml-wpf/blob/v3.0.0-rc.1/samples/EquipmentCheckout/README.md#stress-the-editor-on-a-private-desktop)
   runs the workflow, extended binding checks, keyboard and popup probes and
   stress tests on private desktops. See [upgrading to 3.0](docs/Upgrade3.md)
   for the default binding mode and rollback steps.

@@ -211,7 +211,8 @@ Use declared properties when a different generator supplies the nested
 model. Collection membership changes and edits to individual items are
 separate events. A LINQ query over a collection does not subscribe to every item.
 When a listener replaces a collection during an event, a pending notification
-from the old collection is ignored. Custom collection wrappers should raise
+from the old collection is ignored. Shared collections can outlive the view
+model observing them. Custom collection wrappers should raise
 `CollectionChanged` with the wrapper itself as sender.
 
 **Item changes and batches.** Declare the row property that affects your
@@ -259,9 +260,23 @@ A cancelled execution preserves the token from the underlying task. An
 invalid null task faults that execution and allows retry. For button execution,
 faults normally propagate to the UI context. With
 `FlowExceptionsToTaskScheduler = true`, observe faults through `ExecutionTask`.
-Task command properties now expose an owner-specific type implementing
-`ICommand`. Rebuild consumers of libraries exporting those properties when
-upgrading from preview.2.
+
+**Upgrading task commands from preview.2.** Rebuild consumers of libraries
+that export generated task commands. Their properties now return an
+owner-specific command type implementing `ICommand`. If your class previously
+satisfied an interface such as `ISave` through the generated property,
+forward that interface member explicitly.
+
+```csharp
+ICommand ISave.SaveCommand => SaveCommand;
+```
+
+A trailing `CancellationToken` now comes from the command, even when
+`Cancelable` is omitted. If you previously supplied the token through
+`CommandParameter`, that value no longer controls cancellation. Call
+`SaveCommand.Cancel()` or pass your own request object containing the
+token. Remove the injected token from any `CanExecute` guard. A guard
+may take the request object or no parameters.
 
 **Command progress.** Opt in on a task command and bind to its `Progress`.
 Report values in the same units as the progress bar.

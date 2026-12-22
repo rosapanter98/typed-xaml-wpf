@@ -47,11 +47,25 @@ supplies stock and typed editors with the same model and SQLite repository.
 Build separate outputs per package and binding mode. Use `-Probe Suite` for
 functional checks and run `grid-live` in isolation for timings.
 
-- The packaged RC1 build passed 3,576 native tests, 28 MSBuild tests,
+- The repacked RC1 build passed 3,608 native tests, 28 MSBuild tests,
+  21 incremental build phases, single-file and element-source checks,
   Controls smoke, CLI migration and ejection. The Controls and design-time
   assemblies passed API compatibility checks against 2.10.1 and strict
   comparison with preview.2. These checks cover binary surfaces. The
-  compiler and Checkout tests cover XAML and generated behavior.
+  compiler and Checkout tests cover XAML and generated behavior. The
+  final native run passed 3,610 tests including two more cases covering
+  migration from preview.2.
+- In the current Checkout project, the upgrade from 2.10.1 passed 215
+  workflow assertions before, 289 on RC1 in each mode and 215 on rollback.
+  The same test on preview.2 caught a stale collection callback after
+  source replacement. Both RC1 modes passed that check.
+  Two extended direct-mode runs failed at the synthetic Escape gesture.
+  The rerun passed after the harness checked for held modifier keys before
+  sending the event. The original cause remains unconfirmed.
+- The [real-app pilot](NativeDevelopment.md#run-the-real-app-release-gate)
+  passed with stock and typed WPF on a disposable five-project snapshot.
+  The typed build reused the edited output on an unchanged build and
+  shipped no compiler assemblies or runtime dependencies on the tooling.
 - A disposable copy of Checkout moved its repository and row type into a
   second assembly. An in-place upgrade from 2.10.1 passed 215 workflow
   assertions before, 222 on RC1 in each mode and 215 after rollback.
@@ -86,6 +100,15 @@ availability. Medians of 16 paired runs with tiering disabled follow.
 Mounted performance was similar. Before mount, one weak relay per
 subscription forwards events directly. Both RC1 builds released all 100
 discarded components and removed their handlers from a silent source.
+
+The final RC1 pass also tested shared collections on plain view models.
+Keeping a collection or an escaped progress reporter alive allowed its
+discarded owner to be collected, including a pending operation with a
+cancellation callback. The weak collection relay reuses its delegate.
+In five paired Checkout launches, 10,000 source swaps still allocated zero
+bytes and the median rose from 0.283 to 0.304 ms. Keeping the cancellation
+token on the command reduced warmed progress startup from 208 to 200 B.
+Same-thread progress delivery still allocated zero bytes.
 
 ### Reactive models and MVVM Toolkit
 
@@ -198,6 +221,24 @@ Plain starts on that model measured about 5 ns slower. Models without progress
 emit no new field. Their separate pending-command benchmark measured 0.248 ms
 per 2,000 lifetimes in both builds. Toolkit uses a reusable model as the reporter.
 These measurements exclude rendering and do not predict perceived UI latency.
+
+### Packaged release checks with build servers disabled
+
+[Measure-WpfBuild.ps1](../eng/Measure-WpfBuild.ps1) used SDK 10.0.405,
+500 views, three alternating rounds and `--disable-build-servers`.
+Each cell is the median wall time for `dotnet build`. Restore and the
+separate clean step are excluded.
+
+| Build | Rebuild | One XAML edit | Unchanged | Unrelated C# edit |
+| --- | ---: | ---: | ---: | ---: |
+| Stock WPF | 5.41 s | 5.22 s | 0.71 s | 5.03 s |
+| RC1 default | 11.25 s | 8.90 s | 0.96 s | 9.18 s |
+
+All three no-op builds reused the edited XAML outputs. Changing a method body
+in the WPF project triggered preparation in all three rounds. A source
+generator can read that body, so ignoring it unconditionally could leave
+[stale bindings](NativeDevelopment.md#when-a-c-edit-rebuilds-typed-xaml).
+The build-server setting differs from the earlier comparison below.
 
 ### RC1 build and binding measurements
 

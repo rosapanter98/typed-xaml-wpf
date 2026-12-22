@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using CommunityToolkit.Mvvm.Input;
@@ -127,7 +128,15 @@ internal static class AppSmoke
         Require((await repository.ListAsync()).SequenceEqual(baseline), $"{variant}: typing creates no database write");
 #if CHECKOUT_VERIFY_VALIDATION
         if (!useStock)
+        {
+#if CHECKOUT_FORMS_23
+            // A synthetic Escape still uses the host's current modifier keys.
+            // Wait for a plain gesture before raising the one command event.
+            for (int i = 0; i < 100 && Keyboard.Modifiers != ModifierKeys.None; i++)
+                await Task.Delay(20);
+#endif
             CheckEditorCommands(form, model);
+        }
         else
 #endif
             model.CancelCommand.Execute(null);
@@ -238,8 +247,13 @@ internal static class AppSmoke
         var input = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
             PresentationSource.FromVisual(form), 0, System.Windows.Input.Key.Escape)
             { RoutedEvent = System.Windows.Input.Keyboard.KeyDownEvent };
+        var modifiers = Keyboard.Modifiers;
+        if (modifiers != ModifierKeys.None)
+            throw new InvalidOperationException($"Cannot probe plain Escape while {modifiers} is held.");
         form.RaiseEvent(input);
-        Require(input.Handled && !model.IsDirty, "Escape should use Cancel before the editor loses focus.");
+        Require(input.Handled && !model.IsDirty,
+            $"Escape should use Cancel before the editor loses focus. Handled={input.Handled}, " +
+            $"dirty={model.IsDirty}, canEdit={model.CanEdit}, modifiers={Keyboard.Modifiers}.");
 #else
         var cancel = form.InputBindings.OfType<System.Windows.Input.KeyBinding>().Single(k => k.Key == System.Windows.Input.Key.Escape);
         Require(ReferenceEquals(cancel.Command, model.CancelCommand) && cancel.Command.CanExecute(null),

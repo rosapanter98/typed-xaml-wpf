@@ -466,6 +466,21 @@ try {
 
     Push-Location $workspace
     try {
+        $doctorDir = New-Item -ItemType Directory -Path (Join-Path $OutputRoot 'doctor')
+        '<Project><PropertyGroup><UseWPF>true</UseWPF></PropertyGroup></Project>' |
+            Set-Content -LiteralPath (Join-Path $doctorDir 'Directory.Build.props')
+        $doctorProject = Join-Path $doctorDir 'Check.csproj'
+        $doctorXml = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0-windows</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="TypedXaml.Wpf" Version="{0}" /></ItemGroup></Project>' -f $PackageVersion
+        $doctorXml | Set-Content -LiteralPath $doctorProject
+        $doctorArgs = @('typed-xaml','doctor',$doctorProject,'--json')
+        $inherited = Run-DotNet 'doctor-inherited' $doctorArgs | ConvertFrom-Json
+        if (!$inherited.projects[0].UseWpf) { throw 'Doctor missed inherited UseWPF=true.' }
+        $doctorXml.Replace('</PropertyGroup>', '<UseWPF>false</UseWPF></PropertyGroup>') | Set-Content -LiteralPath $doctorProject
+        $disabled = Run-DotNet 'doctor-disabled' $doctorArgs 1 | ConvertFrom-Json
+        if ($disabled.projects[0].UseWpf -ne $false -or $disabled.projects[0].Issues -notmatch 'UseWPF') {
+            throw 'Doctor ignored the project override of inherited UseWPF=true.'
+        }
+
         $rules = Run-DotNet 'rules-stdout' @('typed-xaml','ai-rules','--stdout')
         if (!$rules.Contains('TypedXaml.Wpf')) { throw 'AI rules did not print to stdout.' }
         if (!$rules.Contains('{tx:Resource ') -or $rules.Contains('{Resource ')) {

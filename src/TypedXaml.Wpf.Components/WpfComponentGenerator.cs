@@ -327,19 +327,19 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                 ownerStates.Contains(propertySymbol.Name);
             AddProperty(output, compilation, properties, generatedMembers, propertySyntax, propertySymbol, hasAcceptedState);
         }
-        var emitPendingCollection = false;
+        var emitWeakCollection = false;
         var emitLocalValidation = false;
         var collections = new CollectionFeatures();
         foreach (var owner in reactiveOwners)
-            EmitReactiveComponent(output, compilation, owner, reactiveOwners, generatedMembers, ref emitPendingCollection, ref emitLocalValidation, collections);
+            EmitReactiveComponent(output, compilation, owner, reactiveOwners, generatedMembers, ref emitWeakCollection, ref emitLocalValidation, collections);
         if (collections.Items)
             output.AddSource("TypedXaml.Items.g.cs", SourceText.From(ItemsSource, Encoding.UTF8));
         if (collections.Batch)
             output.AddSource("TypedXaml.Batch.g.cs", SourceText.From(BatchSource, Encoding.UTF8));
         if (emitLocalValidation)
             output.AddSource("TypedXaml.Validation.g.cs", SourceText.From(LocalValidationSource, Encoding.UTF8));
-        if (emitPendingCollection)
-            output.AddSource("TypedXaml.PendingCollection.g.cs", SourceText.From(PendingCollectionSource, Encoding.UTF8));
+        if (emitWeakCollection)
+            output.AddSource("TypedXaml.WeakCollection.g.cs", SourceText.From(WeakCollectionSource, Encoding.UTF8));
         foreach (var (eventOwner, eventAttr) in pendingEvents)
         {
             if (!events.TryGetValue(eventOwner, out var names))

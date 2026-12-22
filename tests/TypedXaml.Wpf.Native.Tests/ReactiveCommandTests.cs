@@ -298,8 +298,39 @@ public sealed partial class ReactiveComponentTests
         Assert.True(fail.CanExecute(null));
     }
 
+    [Fact]
+    public void Task_command_forwards_an_ICommand_interface_and_owns_its_trailing_token()
+    {
+        var assembly = Build("""
+            using System.Threading;
+            using System.Threading.Tasks;
+            using System.Windows.Input;
+            using TypedXaml.Wpf;
+            public interface ISave { ICommand SaveCommand { get; } }
+            public sealed partial class Editor : ISave
+            {
+                ICommand ISave.SaveCommand => SaveCommand;
+                public CancellationToken Received { get; private set; }
+                [Command] private Task SaveAsync(CancellationToken token)
+                {
+                    Received = token;
+                    return Task.CompletedTask;
+                }
+            }
+            """, warningsAsErrors: true);
+        dynamic editor = Activator.CreateInstance(assembly.GetType("Editor")!)!;
+        var contract = assembly.GetType("ISave")!.GetProperty("SaveCommand")!;
+        var command = Assert.IsAssignableFrom<ICommand>(contract.GetValue((object)editor));
+        Assert.Same((object)editor.SaveCommand, command);
+        command.Execute(new CancellationToken(canceled: true));
+        CancellationToken token = editor.Received;
+        Assert.True(token.CanBeCanceled);
+        Assert.False(token.IsCancellationRequested);
+    }
+
     [Theory]
     [InlineData("[Command(Cancelable=true)] Task Save() => Task.CompletedTask;")]
+    [InlineData("[Command(CanExecute=nameof(Allowed))] Task Save(CancellationToken token) => Task.CompletedTask; bool Allowed(CancellationToken token) => true;")]
     [InlineData("[Command(Cancelable=true)] void Save(CancellationToken token) { }")]
     [InlineData("[Command(FlowExceptionsToTaskScheduler=true)] void Save() { }")]
     [InlineData("[Command] Task Save(CancellationToken token, int id) => Task.CompletedTask;")]

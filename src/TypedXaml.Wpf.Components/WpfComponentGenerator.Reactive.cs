@@ -13,46 +13,51 @@ public sealed partial class WpfComponentGenerator
 {
     // One helper per compilation. Let WPF purge abandoned subscriptions, but forward
     // each notification directly since an individual link has only one recipient.
-    private const string PendingCollectionSource = Header + """
+    private const string WeakCollectionSource = Header + """
         namespace TypedXaml.Wpf
         {
             using global::System;
             using global::System.Collections.Specialized;
             using global::System.Windows;
 
-            internal sealed class __TxPendingCollection
+            internal sealed class __TxWeakCollection
             {
                 private readonly Relay relay;
-                private EventHandler<NotifyCollectionChangedEventArgs>? handler;
+                private readonly EventHandler<NotifyCollectionChangedEventArgs> handler;
 
-                internal __TxPendingCollection(INotifyCollectionChanged source, EventHandler<NotifyCollectionChangedEventArgs> handler)
+                internal __TxWeakCollection(EventHandler<NotifyCollectionChangedEventArgs> handler)
                 {
                     this.handler = handler;
-                    relay = new Relay(source, this);
+                    relay = new Relay(this);
                     Cleanup.Current.Add(relay, handler);
                 }
 
-                internal void Detach()
-                {
-                    // A previous listener may replace the collection during the same event.
-                    if (handler is not { } current) return;
-                    handler = null;
-                    Cleanup.Current.Remove(relay, current);
-                }
+                internal void SetSource(INotifyCollectionChanged? source) => relay.SetSource(source);
 
                 private sealed class Relay
                 {
-                    internal readonly INotifyCollectionChanged Source;
-                    private readonly WeakReference<__TxPendingCollection> target;
-                    internal Relay(INotifyCollectionChanged source, __TxPendingCollection owner)
+                    private INotifyCollectionChanged? source;
+                    private readonly NotifyCollectionChangedEventHandler forward;
+                    private readonly WeakReference<__TxWeakCollection> target;
+
+                    internal Relay(__TxWeakCollection owner)
                     {
-                        Source = source;
-                        target = new WeakReference<__TxPendingCollection>(owner);
+                        target = new WeakReference<__TxWeakCollection>(owner);
+                        forward = Forward;
                     }
 
-                    internal void Forward(object? sender, NotifyCollectionChangedEventArgs args)
+                    internal void SetSource(INotifyCollectionChanged? next)
                     {
-                        if (target.TryGetTarget(out var recipient)) recipient.handler?.Invoke(sender, args);
+                        if (source != null) source.CollectionChanged -= forward;
+                        source = next;
+                        if (next != null) next.CollectionChanged += forward;
+                    }
+
+                    private void Forward(object? sender, NotifyCollectionChangedEventArgs args)
+                    {
+                        if (source == null) return;
+                        if (target.TryGetTarget(out var recipient)) recipient.handler(sender, args);
+                        else SetSource(null);
                     }
                 }
 
@@ -69,24 +74,17 @@ public sealed partial class WpfComponentGenerator
                         }
                     }
                     internal void Add(Relay source, Delegate handler) => ProtectedAddHandler(source, handler);
-                    internal void Remove(Relay source, Delegate handler) => ProtectedRemoveHandler(source, handler);
-                    protected override void StartListening(object source)
-                    {
-                        var relay = (Relay)source;
-                        relay.Source.CollectionChanged += relay.Forward;
-                    }
-                    protected override void StopListening(object source)
-                    {
-                        var relay = (Relay)source;
-                        relay.Source.CollectionChanged -= relay.Forward;
-                    }
+                    // SetSource handles live swaps. WPF purges abandoned listeners
+                    // even if the old collection never raises another notification.
+                    protected override void StartListening(object source) { }
+                    protected override void StopListening(object source) => ((Relay)source).SetSource(null);
                 }
             }
         }
         """;
 
     private static void EmitReactiveComponent(SourceProductionContext output, Compilation compilation, INamedTypeSymbol owner,
-        HashSet<INamedTypeSymbol> reactiveOwners, Dictionary<INamedTypeSymbol, HashSet<string>> generatedMembers, ref bool emitPendingCollection, ref bool emitLocalValidation,
+        HashSet<INamedTypeSymbol> reactiveOwners, Dictionary<INamedTypeSymbol, HashSet<string>> generatedMembers, ref bool emitWeakCollection, ref bool emitLocalValidation,
         CollectionFeatures collections)
     {
         var token = output.CancellationToken;
@@ -559,24 +557,24 @@ public sealed partial class WpfComponentGenerator
             else batches.Add(property);
         }
 
-        // Reuse the same instance delegate across collection replacement and remounts.
+        // Models and never-mounted views lack a guaranteed detach event.
+        // Only mounted views can safely use a direct subscription.
+        emitWeakCollection |= trackedCollections.Count > 0;
         foreach (var tc in trackedCollections)
-            sb.AppendLine($"    private global::System.Collections.Specialized.NotifyCollectionChangedEventHandler? __cached{tc.HandlerName};");
+        {
+            sb.AppendLine($"    private global::TypedXaml.Wpf.__TxWeakCollection? __weak{tc.HandlerName};");
+            if (isFrameworkElement)
+                sb.AppendLine($"    private global::System.Collections.Specialized.NotifyCollectionChangedEventHandler? __cached{tc.HandlerName};");
+        }
 
-        // A view can be discarded before it ever reaches a PresentationSource.
-        // Use WPF's weak manager until first mount and direct events on the hot path.
         string CollectionChange(string source, string handler, bool add, string receiver = "")
         {
             var direct = $"{source}.CollectionChanged {(add ? "+=" : "-=")} ({receiver}__cached{handler} ??= {receiver}{handler});";
-            var subscription = direct;
-            if (isFrameworkElement)
-            {
-                var slot = receiver + "__pending" + handler;
-                var weak = add
-                    ? $"{slot} = new global::TypedXaml.Wpf.__TxPendingCollection({source}, {receiver}{handler});"
-                    : $"{{ {slot}?.Detach(); {slot} = null; }}";
-                subscription = $"{{ if ({receiver}__reactiveMounted) {direct} else {weak} }}";
-            }
+            var slot = receiver + "__weak" + handler;
+            var weak = add
+                ? $"({slot} ??= new global::TypedXaml.Wpf.__TxWeakCollection({receiver}{handler})).SetSource({source});"
+                : $"{slot}?.SetSource(null);";
+            var subscription = isFrameworkElement ? $"{{ if ({receiver}__reactiveMounted) {direct} else {weak} }}" : weak;
             if (nested.ItemMembers.Count == 0 && batches.Count == 0) return subscription;
             var key = trackedCollections.First(tc => tc.HandlerName == handler).PropKey;
             var update = !add && batches.Contains(key) ? $"{receiver}__batch{key}?.Discard();" : "";
@@ -625,9 +623,6 @@ public sealed partial class WpfComponentGenerator
         }
         if (isFrameworkElement && (trackedCollections.Count > 0 || nestedRoots.Count > 0))
         {
-            emitPendingCollection |= trackedCollections.Count > 0;
-            foreach (var tc in trackedCollections)
-                sb.Append("    private global::TypedXaml.Wpf.__TxPendingCollection? __pending").Append(tc.HandlerName).AppendLine(";");
             sb.AppendLine("    private bool __reactiveSourceHooked;");
             sb.AppendLine("    private bool __reactiveDetached;");
             sb.AppendLine("    private bool __reactiveMounted;");

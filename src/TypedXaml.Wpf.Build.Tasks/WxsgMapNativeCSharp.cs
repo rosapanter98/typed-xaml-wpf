@@ -365,7 +365,8 @@ public sealed class WxsgMapNativeCSharp : Microsoft.Build.Utilities.Task, ICance
         internal static SourceFile Read(string path, bool isAuthored = false)
         {
             var bytes = isAuthored ? NativeInputFile.ReadAllBytes(path) : File.ReadAllBytes(path);
-            using var reader = new StreamReader(new MemoryStream(bytes), new UTF8Encoding(false, true), true);
+            using var reader = new StreamReader(new MemoryStream(bytes),
+                (isAuthored ? NativeInputFile.DeclaredEncoding(bytes, bytes.Length) : null) ?? new UTF8Encoding(false, true), true);
             var text = reader.ReadToEnd();
             var encoding = reader.CurrentEncoding;
             var signature = encoding.GetPreamble();

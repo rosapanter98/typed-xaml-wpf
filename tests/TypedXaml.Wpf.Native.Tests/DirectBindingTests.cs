@@ -444,13 +444,14 @@ public sealed partial class DirectBindingTests
 
         fixture.AssertSuccess(6);
         var reports = fixture.Result.Diagnostics.Where(d => d.Id == "TX0241").ToArray();
-        Assert.Equal(2, reports.Length);
+        Assert.Equal(3, reports.Length);
         Assert.All(reports, item => Assert.False(item.IsError));
         var report = reports[0];
-        Assert.Contains("Text binding. The path or an option needs a WPF binding.", reports[1].Message);
+        Assert.Contains("IsOpen binding.", reports[1].Message);
+        Assert.Contains("Text binding. The path or an option needs a WPF binding.", reports[2].Message);
         Assert.True(reports[1].Line > 1);
-        Assert.Contains("5/6", report.Message);
-        Assert.Contains("1 fell back", report.Message);
+        Assert.Contains("4/6", report.Message);
+        Assert.Contains("2 fell back", report.Message);
 
         RunOnSta(() =>
         {

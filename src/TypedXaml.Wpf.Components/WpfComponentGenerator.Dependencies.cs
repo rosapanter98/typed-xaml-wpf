@@ -18,6 +18,7 @@ public sealed partial class WpfComponentGenerator
         Dictionary<string, ITypeSymbol> roots,
         Dictionary<string, string> aliases,
         HashSet<INamedTypeSymbol> reactiveOwners,
+        HashSet<string> commandNames,
         INamedTypeSymbol? inpc,
         INamedTypeSymbol? incc)
     {
@@ -46,14 +47,12 @@ public sealed partial class WpfComponentGenerator
         {
             if (!visited.Add(member)) return;
             var first = Used.Add(member);
-            foreach (var reference in member.DeclaringSyntaxReferences)
+            foreach (var body in Bodies(member, output.CancellationToken))
             {
-                var body = GetterBody(reference.GetSyntax(output.CancellationToken));
-                if (body is null) continue;
-                foreach (var id in Collect(body, references))
+                foreach (var id in Collect(body, references, untracked))
                 {
                     var name = id.Identifier.ValueText;
-                    foreach (var target in Declared(name))
+                    foreach (var target in Declared(name, id.Parent is MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax } ? owner.BaseType : owner))
                         if (target is IMethodSymbol { MethodKind: MethodKind.Ordinary, IsStatic: false } method)
                             Collect(method, references, untracked, output, visited);
                         else if (IsUntracked(target) && !(id.Parent is AssignmentExpressionSyntax assignment && assignment.Left == id))
@@ -63,11 +62,33 @@ public sealed partial class WpfComponentGenerator
             CollectExplicit(member, references, first ? output : null);
         }
 
-        private IEnumerable<ISymbol> Declared(string name)
+        // Overloads can sit at several levels. Any other member hides the levels below it.
+        private static IEnumerable<ISymbol> Declared(string name, INamedTypeSymbol? start)
         {
-            for (var current = owner; current is not null && current.DeclaringSyntaxReferences.Length != 0; current = current.BaseType)
-                if (current.GetMembers(name) is { IsEmpty: false } members) return members;
-            return Array.Empty<ISymbol>();
+            var overridden = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            for (var current = start; current is not null && current.DeclaringSyntaxReferences.Length != 0; current = current.BaseType)
+            {
+                var fixedMember = false;
+                foreach (var member in current.GetMembers(name))
+                {
+                    fixedMember |= member is not IMethodSymbol;
+                    if (member is IMethodSymbol { OverriddenMethod: { } replaced }) overridden.Add(replaced.OriginalDefinition);
+                    if (!overridden.Contains(member.OriginalDefinition)) yield return member;
+                }
+                if (fixedMember) yield break;
+            }
+        }
+
+        // A partial member keeps its body on the implementing declaration.
+        internal static IEnumerable<SyntaxNode> Bodies(ISymbol member, System.Threading.CancellationToken token)
+        {
+            var declarations = member.DeclaringSyntaxReferences.Select(r => r.GetSyntax(token));
+            if (member is IMethodSymbol { PartialImplementationPart: { } implementation })
+                declarations = declarations.Concat(implementation.DeclaringSyntaxReferences.Select(r => r.GetSyntax(token)));
+            else if (member is IPropertySymbol && declarations.OfType<PropertyDeclarationSyntax>().Any(p => p.Modifiers.Any(SyntaxKind.PartialKeyword)))
+                declarations = member.ContainingType.DeclaringSyntaxReferences.Select(r => r.GetSyntax(token)).OfType<TypeDeclarationSyntax>()
+                    .SelectMany(type => type.Members).OfType<PropertyDeclarationSyntax>().Where(p => p.Identifier.ValueText == member.Name);
+            return declarations.Select(GetterBody).Where(body => body is not null).Distinct()!;
         }
 
         // Nothing announces a change to a plain mutable field or automatic property.
@@ -75,7 +96,8 @@ public sealed partial class WpfComponentGenerator
         {
             IFieldSymbol field => !field.IsConst && !field.IsReadOnly,
             IPropertySymbol { IsIndexer: false, SetMethod.IsInitOnly: false } property => !roots.ContainsKey(property.Name) &&
-                property.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is PropertyDeclarationSyntax { AccessorList: { } accessors } &&
+                property.DeclaringSyntaxReferences.Any(r => r.GetSyntax() is PropertyDeclarationSyntax { AccessorList: { } accessors } syntax &&
+                    !syntax.Modifiers.Any(SyntaxKind.PartialKeyword) &&
                     accessors.Accessors.All(a => a.Body is null && a.ExpressionBody is null)),
             _ => false
         };
@@ -89,21 +111,61 @@ public sealed partial class WpfComponentGenerator
             _ => null
         };
 
-        private List<IdentifierNameSyntax> Collect(SyntaxNode body, HashSet<string> references)
+        // Parameters and locals can share a name with a field.
+        private static List<(string Name, Microsoft.CodeAnalysis.Text.TextSpan Scope)> Locals(SyntaxNode body)
         {
-            var reads = new List<IdentifierNameSyntax>();
-            foreach (var id in body.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
+            var locals = new List<(string, Microsoft.CodeAnalysis.Text.TextSpan)>();
+            if (body.FirstAncestorOrSelf<MethodDeclarationSyntax>() is { } method)
+                foreach (var parameter in method.ParameterList.Parameters) locals.Add((parameter.Identifier.ValueText, body.Span));
+            foreach (var node in body.DescendantNodes())
+            {
+                var name = node switch
+                {
+                    ParameterSyntax parameter => parameter.Identifier,
+                    VariableDeclaratorSyntax variable => variable.Identifier,
+                    SingleVariableDesignationSyntax designation => designation.Identifier,
+                    ForEachStatementSyntax loop => loop.Identifier,
+                    CatchDeclarationSyntax caught => caught.Identifier,
+                    FromClauseSyntax from => from.Identifier,
+                    LetClauseSyntax let => let.Identifier,
+                    JoinClauseSyntax join => join.Identifier,
+                    _ => default
+                };
+                if (name.ValueText is not { Length: > 0 } text) continue;
+                var scope = node is ForEachStatementSyntax ? node : node.Ancestors().TakeWhile(n => n != body).FirstOrDefault(n => n is BlockSyntax or
+                    ForStatementSyntax or ForEachStatementSyntax or SwitchSectionSyntax or CatchClauseSyntax or QueryExpressionSyntax or
+                    AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax) ?? body;
+                locals.Add((text, scope.Span));
+            }
+            return locals;
+        }
+
+        private List<SimpleNameSyntax> Collect(SyntaxNode body, HashSet<string> references, HashSet<string> untracked)
+        {
+            var reads = new List<SimpleNameSyntax>();
+            var locals = Locals(body);
+            foreach (var id in body.DescendantNodesAndSelf(node => node is not InvocationExpressionSyntax
+                { Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" } }).OfType<SimpleNameSyntax>())
             {
                 // Rows.Count depends on Rows, not on a local Count property.
-                if (id.Parent is MemberBindingExpressionSyntax ||
-                    id.Parent is MemberAccessExpressionSyntax access && access.Name == id && access.Expression is not ThisExpressionSyntax)
+                var qualified = id.Parent is MemberAccessExpressionSyntax access && access.Name == id;
+                if (id.Parent is MemberBindingExpressionSyntax || qualified &&
+                    ((MemberAccessExpressionSyntax)id.Parent!).Expression is not (ThisExpressionSyntax or BaseExpressionSyntax))
                     continue;
                 var name = id.Identifier.ValueText;
+                if (!qualified && locals.Any(local => local.Name == name && local.Scope.Contains(id.Span))) continue;
+                if (id is GenericNameSyntax)
+                {
+                    if (qualified || id.Parent is InvocationExpressionSyntax) reads.Add(id);
+                    continue;
+                }
                 references.Add(name);
                 reads.Add(id);
                 if (inherited.Fields.TryGetValue(name, out var baseProperty)) references.Add(baseProperty);
                 if (aliases.TryGetValue(name, out var canonical)) name = canonical;
-                if (!roots.ContainsKey(name)) continue;
+                var rooted = roots.ContainsKey(name);
+                var foreign = rooted ? null : inherited.Type(baseProperty ?? name);
+                if (!rooted && foreign is null && !commandNames.Contains(name)) continue;
                 ExpressionSyntax current = id.Parent is MemberAccessExpressionSyntax self && self.Name == id ? self : id;
                 var path = name;
                 while (true)
@@ -132,9 +194,55 @@ public sealed partial class WpfComponentGenerator
                     }
                     else break;
                 }
-                if (path != name) AddPath(path, references);
+                if (rooted)
+                {
+                    if (path != name) AddPath(path, references);
+                    switch (current.Parent)
+                    {
+                        case IsPatternExpressionSyntax test when test.Expression == current:
+                            AddPattern(path, test.Pattern, references);
+                            break;
+                        case SwitchExpressionSyntax choice when choice.GoverningExpression == current:
+                            foreach (var arm in choice.Arms) AddPattern(path, arm.Pattern, references);
+                            break;
+                        case SwitchStatementSyntax choice when choice.Expression == current:
+                            foreach (var label in choice.Sections.SelectMany(s => s.Labels).OfType<CasePatternSwitchLabelSyntax>())
+                                AddPattern(path, label.Pattern, references);
+                            break;
+                    }
+                }
+                // Only the class that owns the property can subscribe to what it holds.
+                else if (path != name && (foreign is null || Announces(foreign, path.Split('.')[1]))) untracked.Add(path);
             }
             return reads;
+        }
+
+        private bool Announces(ITypeSymbol type, string member) => type is INamedTypeSymbol { IsReferenceType: true } named &&
+            (SymbolEqualityComparer.Default.Equals(named, incc) || named.AllInterfaces.Contains(incc, SymbolEqualityComparer.Default) ||
+             (reactiveOwners.Contains(named.OriginalDefinition) || named.AllInterfaces.Contains(inpc, SymbolEqualityComparer.Default)) &&
+             ReadableProperty(named, member) is not null);
+
+        // Person is { Name: "x", Address.City: "y" } reads Person.Name and Person.Address.City.
+        private void AddPattern(string path, PatternSyntax pattern, HashSet<string> references)
+        {
+            switch (pattern)
+            {
+                case ParenthesizedPatternSyntax inner: AddPattern(path, inner.Pattern, references); break;
+                case UnaryPatternSyntax not: AddPattern(path, not.Pattern, references); break;
+                case BinaryPatternSyntax both:
+                    AddPattern(path, both.Left, references);
+                    AddPattern(path, both.Right, references);
+                    break;
+                case RecursivePatternSyntax { PropertyPatternClause: { } clause }:
+                    foreach (var part in clause.Subpatterns)
+                    {
+                        if (part.ExpressionColon?.Expression is not { } member) continue;
+                        var next = path + "." + member.ToString().Replace(" ", "");
+                        AddPath(next, references);
+                        AddPattern(next, part.Pattern, references);
+                    }
+                    break;
+            }
         }
 
         private void CollectExplicit(ISymbol member, HashSet<string> references, SourceProductionContext? output)

@@ -182,6 +182,8 @@ internal static class WpfExpressionPaths
             if (node is MemberAccessExpressionSyntax or MemberBindingExpressionSyntax)
             {
                 var symbol = model.GetSymbolInfo(node).Symbol;
+                // A type test reads nothing.
+                if (symbol is INamedTypeSymbol && node.Parent is PatternSyntax) return;
                 if (symbol is IFieldSymbol { IsConst: true, ContainingType.TypeKind: TypeKind.Enum } ||
                     WpfExpressionKnownValues.IsValue(symbol, model.Compilation)) return;
                 failure ??= symbol is IPropertySymbol { IsStatic: true, Type.SpecialType: SpecialType.System_String }

@@ -35,7 +35,11 @@ internal partial class StateOverlay : UserControl
     {
         var moveFocus = host.IsKeyboardFocusWithin;
         if (moveFocus && !IsKeyboardFocusWithin && Keyboard.FocusedElement is UIElement focused)
-            previous = new WeakReference<UIElement>(focused);
+        {
+            // A state that returns at once can find its retiring overlay focused. Keep the editor that it remembers.
+            var retiring = host.Children.OfType<StateOverlay>().FirstOrDefault(o => o != this && o.IsKeyboardFocusWithin);
+            previous = retiring?.previous ?? new WeakReference<UIElement>(focused);
+        }
 
         Message.Text = busy && string.IsNullOrWhiteSpace(text) ? "Loading…" : text ?? "";
         AutomationProperties.SetName(this, Message.Text);

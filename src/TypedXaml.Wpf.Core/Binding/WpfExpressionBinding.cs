@@ -951,14 +951,33 @@ internal static class WpfExpressionBinding
             return base.VisitBinaryExpression(node)!;
         }
 
-        private static ExpressionSyntax CharacterText(ExpressionSyntax operand) =>
-            operand is LiteralExpressionSyntax literal && literal.IsKind(SyntaxKind.CharacterLiteralExpression)
-                ? SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,
-                    SyntaxFactory.Literal(literal.Token.ValueText)).WithTriviaFrom(literal)
-                : operand;
+        private static ExpressionSyntax CharacterText(ExpressionSyntax operand) => operand switch
+        {
+            LiteralExpressionSyntax literal when literal.IsKind(SyntaxKind.CharacterLiteralExpression) =>
+                SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,
+                    SyntaxFactory.Literal(literal.Token.ValueText)).WithTriviaFrom(literal),
+            ParenthesizedExpressionSyntax group => group.WithExpression(CharacterText(group.Expression)),
+            ConditionalExpressionSyntax choice when IsText(choice.WhenTrue) && IsText(choice.WhenFalse) =>
+                choice.WithWhenTrue(CharacterText(choice.WhenTrue)).WithWhenFalse(CharacterText(choice.WhenFalse)),
+            _ => operand
+        };
+
+        // Converting one branch only would leave the two branches without a common type.
+        private static bool IsText(ExpressionSyntax value) => value switch
+        {
+            ParenthesizedExpressionSyntax group => IsText(group.Expression),
+            ConditionalExpressionSyntax choice => IsText(choice.WhenTrue) && IsText(choice.WhenFalse),
+            _ => value.IsKind(SyntaxKind.CharacterLiteralExpression) || value.IsKind(SyntaxKind.StringLiteralExpression)
+        };
 
         public override SyntaxNode VisitCastExpression(CastExpressionSyntax node) =>
             node.WithType(ResolveType(node.Type)).WithExpression((ExpressionSyntax)Visit(node.Expression)!);
+
+        // C# parses a type after "not", "or" or in a switch arm as a constant. A model property is never one.
+        public override SyntaxNode? VisitConstantPattern(ConstantPatternSyntax node) =>
+            node.Expression is IdentifierNameSyntax name
+                ? SyntaxFactory.TypePattern(ResolveType(name)).WithTriviaFrom(node)
+                : base.VisitConstantPattern(node);
 
         public override SyntaxNode VisitTypePattern(TypePatternSyntax node) => node.WithType(ResolveType(node.Type));
 

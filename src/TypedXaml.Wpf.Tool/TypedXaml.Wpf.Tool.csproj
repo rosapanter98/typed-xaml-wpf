@@ -46,6 +46,7 @@
     <Compile Include="..\TypedXaml.Wpf.Compiler\BindingRepairReport.cs" Link="BindingRepairReport.cs" />
     <None Update="Analyze.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativeFileBatch.cs" Link="NativeFileBatch.cs" />
+    <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativeInputFile.cs" Link="NativeInputFile.cs" />
     <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativePublicationStore.cs" Link="NativePublicationStore.cs" />
     <Compile Include="..\TypedXaml.Wpf.Build.Tasks\NativeXamlSourceMap.cs" Link="NativeXamlSourceMap.cs" />
     <None Update="Eject.targets" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

@@ -44,6 +44,41 @@ public sealed class NativeStateStyleRuntimeTests
         Assert.Equal(0.5, styled.Opacity);
     });
 
+    [Theory]
+    [InlineData("ToolBar", "Button")]
+    [InlineData("ToolBar", "ToggleButton")]
+    [InlineData("ToolBar", "Separator")]
+    [InlineData("Menu", "Separator")]
+    [InlineData("StatusBar", "Separator")]
+    public void State_setters_keep_the_style_that_a_container_gives_its_items(string container, string item) => OnSta(() =>
+    {
+        var host = (ItemsControl)Load($"<{container}><{item} /><{item} Disabled.Opacity=\"0.5\" /></{container}>");
+        host.Measure(new Size(400, 200));
+        host.Arrange(new Rect(0, 0, 400, 200));
+        host.UpdateLayout();
+        var plain = (Control)host.Items[0];
+        var state = (Control)host.Items[1];
+        Assert.NotNull(plain.Template);
+        Assert.Same(plain.Template, state.Template);
+        state.IsEnabled = false;
+        Assert.Equal(0.5, state.Opacity);
+    });
+
+    [Fact]
+    public void State_setters_in_a_template_ignore_implicit_text_styles_around_it() => OnSta(() =>
+    {
+        var panel = (StackPanel)Load("""
+            <StackPanel>
+              <StackPanel.Resources><Style TargetType="TextBlock"><Setter Property="FontSize" Value="33" /></Style></StackPanel.Resources>
+              <TextBlock Disabled.Opacity="0.5" />
+              <ContentControl><ContentControl.ContentTemplate><DataTemplate><TextBlock Disabled.Opacity="0.5" /></DataTemplate></ContentControl.ContentTemplate></ContentControl>
+            </StackPanel>
+            """);
+        Assert.Equal(33.0, ((TextBlock)panel.Children[0]).FontSize);
+        var content = (TextBlock)((ContentControl)panel.Children[1]).ContentTemplate.LoadContent();
+        Assert.NotEqual(33.0, content.FontSize);
+    });
+
     [Fact]
     public void An_exit_animation_returns_to_the_value_beneath_it()
     {
@@ -56,17 +91,26 @@ public sealed class NativeStateStyleRuntimeTests
     [Theory]
     [InlineData("<Border Hover.Background=\"Red\"><Border.Background>Blue</Border.Background></Border>")]
     [InlineData("<Border Background=\"{TemplateBinding Background}\" Hover.Background=\"Red\" />")]
-    public void Base_values_that_would_defeat_a_state_are_reported(string markup) =>
+    [InlineData("<CheckBox Disabled.IsMouseOver=\"True\" />")]
+    [InlineData("<CheckBox Disabled.Bogus=\"1\" />")]
+    [InlineData("<CheckBox Disabled.Click=\"Run\" />")]
+    [InlineData("<CheckBox Disabled.Style=\"{x:Null}\" />")]
+    public void State_setters_without_an_effect_are_reported(string markup) =>
         NativeTestSchema.Prepare(markup, dataType: "local:LoadModel", extraSource: Source, implicitProperties: true)
             .AssertFailure("TX0226");
 
     [Fact]
     public void An_owner_qualified_base_value_moves_into_the_style() => OnSta(() =>
     {
-        var border = (Border)Load("<Border Border.Background=\"Blue\" Disabled.Background=\"Red\" />");
-        Assert.Equal(Colors.Blue, ((SolidColorBrush)border.Background).Color);
-        border.IsEnabled = false;
-        Assert.Equal(Colors.Red, ((SolidColorBrush)border.Background).Color);
+        foreach (var markup in new[] { "<Border Border.Background=\"Blue\" Disabled.Background=\"Red\" />",
+                     "<CheckBox Control.Background=\"Blue\" Disabled.Background=\"Red\" />" })
+        {
+            var element = Load(markup);
+            Assert.Equal(Colors.Blue, Background());
+            element.IsEnabled = false;
+            Assert.Equal(Colors.Red, Background());
+            Color Background() => ((SolidColorBrush)element.GetValue(Panel.BackgroundProperty)).Color;
+        }
     });
 
     [Theory]

@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace TypedXaml.Wpf.Build.Tasks;
 
@@ -46,8 +47,34 @@ internal static class NativeInputFile
     internal static string ReadAllText(string path, string expectedHash = "")
     {
         using var stream = OpenRead(path, expectedHash);
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return ReadText(stream);
+    }
+
+    internal static string ReadText(Stream stream)
+    {
+        var start = new byte[200];
+        int count = 0, read;
+        while (count < start.Length && (read = stream.Read(start, count, start.Length - count)) != 0) count += read;
+        stream.Position = 0;
+        using var reader = new StreamReader(stream, DeclaredEncoding(start, count) ?? Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
         return reader.ReadToEnd();
+    }
+
+    // As in WPF, a file without a byte order mark can name a legacy encoding in its XML declaration.
+    internal static Encoding? DeclaredEncoding(byte[] bytes, int count)
+    {
+        var match = Regex.Match(Encoding.ASCII.GetString(bytes, 0, Math.Min(count, 200)),
+            "^<\\?xml\\s[^>]*?encoding\\s*=\\s*[\"']([A-Za-z0-9._-]+)[\"']", RegexOptions.CultureInvariant);
+        if (!match.Success || match.Groups[1].Value.StartsWith("utf", StringComparison.OrdinalIgnoreCase)) return null;
+        try
+        {
+#if NET8_0_OR_GREATER
+            if (CodePagesEncodingProvider.Instance.GetEncoding(match.Groups[1].Value, EncoderFallback.ExceptionFallback,
+                    DecoderFallback.ExceptionFallback) is { } legacy) return legacy;
+#endif
+            return Encoding.GetEncoding(match.Groups[1].Value, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+        }
+        catch (ArgumentException) { return null; }
     }
 
     internal static byte[] ReadAllBytes(string path)

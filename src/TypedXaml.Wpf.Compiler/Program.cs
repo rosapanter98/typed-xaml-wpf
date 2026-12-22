@@ -440,8 +440,7 @@ internal static class Program
                     // Standalone replay has no MSBuild snapshot. Hash the same bytes we parse.
                     var bytes = NativeInputFile.ReadAllBytes(page.Path);
                     replayHashes[page.Path] = Convert.ToHexString(SHA256.HashData(bytes));
-                    using var reader = new StreamReader(new MemoryStream(bytes, writable: false), Encoding.UTF8);
-                    text = reader.ReadToEnd();
+                    text = NativeInputFile.ReadText(new MemoryStream(bytes, writable: false));
                 }
                 else
                 {
@@ -991,9 +990,7 @@ internal static class Program
             var content = Convert.FromBase64String(encoded);
             var digest = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(content));
             if (!string.Equals(digest, page.Get("CatalogDigest"), StringComparison.Ordinal)) return null;
-            using var stream = new MemoryStream(content, writable: false);
-            using var reader = new StreamReader(stream);
-            return reader.ReadToEnd();
+            return NativeInputFile.ReadText(new MemoryStream(content, writable: false));
         }
         catch (FormatException)
         {

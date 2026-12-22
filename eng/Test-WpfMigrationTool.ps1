@@ -480,6 +480,10 @@ try {
         if ($disabled.projects[0].UseWpf -ne $false -or $disabled.projects[0].Issues -notmatch 'UseWPF') {
             throw 'Doctor ignored the project override of inherited UseWPF=true.'
         }
+        foreach ($range in "[$PackageVersion]", '*-*') {
+            $doctorXml.Replace("Version=`"$PackageVersion`"", "Version=`"$range`"") | Set-Content -LiteralPath $doctorProject
+            $null = Run-DotNet 'doctor-range' $doctorArgs
+        }
 
         $rules = Run-DotNet 'rules-stdout' @('typed-xaml','ai-rules','--stdout')
         if (!$rules.Contains('TypedXaml.Wpf')) { throw 'AI rules did not print to stdout.' }

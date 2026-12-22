@@ -12,6 +12,7 @@ public sealed class Audit210RegressionTests
         {
             public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
             public string Text { get; set; } = "ok";
+            public bool Busy { get; set; }
         }
         public sealed class AwaitVm
         {
@@ -98,5 +99,29 @@ public sealed class Audit210RegressionTests
             """, dataType: "local:AwaitVm", extraSource: AwaitVmSource,
             implicitProperties: true, implicitExtensions: true);
         fixture.AssertSuccess(3);
+    }
+
+    [Theory]
+    [InlineData("<wx:Await Task=\"{wx:Bind LoadTask, FallbackValue=1}\"><wx:Loaded><TextBlock /></wx:Loaded></wx:Await>", "without other options")]
+    [InlineData("<TextBlock Text=\"{wx:Expression 'Ready', FallbackValue='open}\" />", "unterminated quoted value")]
+    [InlineData("<Border Hover.Background=\"Red\"><When Condition=\"Busy\" Opacity=\"0.5\" /></Border>", "cannot be combined with inline state setters", "local:AwaitResult")]
+    public void Input_that_would_be_ignored_is_reported(string markup, string message, string dataType = "local:AwaitVm")
+    {
+        var fixture = NativeTestSchema.Prepare(markup, dataType: dataType, extraSource: AwaitVmSource,
+            implicitProperties: true, implicitExtensions: true);
+        Assert.False(fixture.Result.Success);
+        var diagnostic = Assert.Single(fixture.Result.Diagnostics, item => item.IsError);
+        Assert.Contains(message, diagnostic.Message);
+        Assert.True(diagnostic.Line > 1);
+    }
+
+    [Fact]
+    public void Spacing_accepts_a_child_with_a_margin_for_a_state()
+    {
+        var fixture = NativeTestSchema.Prepare(
+            "<StackPanel wx:StackPanel.Spacing=\"8\"><Button /><Button Hover.Margin=\"4\" /></StackPanel>",
+            dataType: "local:AwaitVm", extraSource: AwaitVmSource, implicitProperties: true);
+        Assert.True(fixture.Result.Success, string.Join(System.Environment.NewLine, fixture.Result.Diagnostics));
+        Assert.Contains("0,8,0,0", fixture.Result.PreparedXaml);
     }
 }

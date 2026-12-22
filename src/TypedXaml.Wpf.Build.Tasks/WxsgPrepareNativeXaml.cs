@@ -229,8 +229,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         // Record the exact page examined here for both the cache signature and the worker's snapshot check.
         snapshotHashes.Add(path, BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", string.Empty));
         using var stream = new MemoryStream(bytes, writable: false);
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        var text = reader.ReadToEnd();
+        var text = NativeInputFile.ReadText(stream);
         if (text.Contains(":Resource")) return true;
         if (!text.Contains("&#")) return false;
 

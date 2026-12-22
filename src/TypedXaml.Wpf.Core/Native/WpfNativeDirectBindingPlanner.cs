@@ -44,8 +44,7 @@ internal sealed class WpfNativeDirectBindingPlanner
         SelectorSelectedIndex,
         SelectorSelectedValue,
         DatePickerSelectedDate,
-        ExpanderExpanded,
-        PopupOpen
+        ExpanderExpanded
     }
 
     internal sealed record DirectStep(string PropertyName, ITypeSymbol PropertyType, bool IsValueType, bool Notifies, bool HasPublicSetter);
@@ -134,8 +133,12 @@ internal sealed class WpfNativeDirectBindingPlanner
         BindingContext context, bool inControlTemplate, bool inOtherDeferredScope)
     {
         rejection = null;
-        if (TryPlanBinding(node, targetOwner, assignment, context, inControlTemplate, inOtherDeferredScope) ||
-            TryPlanExpression(node, targetOwner, assignment, context, inControlTemplate, inOtherDeferredScope)) return true;
+        if (TryPlanBinding(node, targetOwner, assignment, context, inControlTemplate, inOtherDeferredScope)) return true;
+        // An expression has its own reason. Fall back to the reason that applies to a plain binding.
+        var bindingReason = rejection;
+        rejection = null;
+        if (TryPlanExpression(node, targetOwner, assignment, context, inControlTemplate, inOtherDeferredScope)) return true;
+        rejection ??= bindingReason;
         if (rejection is not null) fallbackReasons[(assignment.Line, assignment.Column)] = rejection;
         return false;
     }
@@ -209,7 +212,8 @@ internal sealed class WpfNativeDirectBindingPlanner
             // Custom controls can override the inherited dependency property metadata.
             // Let WPF select their direction instead of guessing OneWay.
             if (!WpfKnownTypeResolver.TryResolve("System.Windows.Controls", "Control", context.Compilation, out var control) ||
-                control is null || !SymbolEqualityComparer.Default.Equals(targetOwner.ContainingAssembly, control.ContainingAssembly))
+                control is null || !SymbolEqualityComparer.Default.Equals(targetOwner.ContainingAssembly, control.ContainingAssembly) &&
+                targetOwner.ContainingAssembly.Name != "PresentationCore")
                 return Reject("A custom control can choose its own default Mode. Set Mode explicitly.");
             effectiveMode = WpfCompiledBinding.IsStockEditableTarget(targetOwner, targetProp.Name, context.Compilation)
                 ? "TwoWay" : "OneWay";
@@ -262,6 +266,13 @@ internal sealed class WpfNativeDirectBindingPlanner
                 return Reject("DataGrid commits this edit with its row.");
             if (twoWayKind == TwoWayKind.None)
                 return Reject("This property, source type or trigger has no direct two-way writer.");
+            // WPF updates the source before it raises the event. A direct writer runs after handlers from XAML.
+            if (element.Attributes().FirstOrDefault(attr => ChangeEvents(twoWayKind).Contains(AfterDot(attr.Name.LocalName))) is { } handler)
+                return Reject("The " + AfterDot(handler.Name.LocalName) + " handler expects the source to be updated first.");
+            // Only the runtime type can tell whether the source reports errors.
+            if (validateNotifyErrors && owner.IsAbstract &&
+                context.Compilation.GetTypeByMetadataName("System.ComponentModel.INotifyDataErrorInfo") is not null)
+                return Reject("The source is declared as an abstract type or interface, and its implementation can report validation errors.");
         }
         else
         {
@@ -518,6 +529,18 @@ internal sealed class WpfNativeDirectBindingPlanner
         return null;
     }
 
+    private static string[] ChangeEvents(TwoWayKind kind) => kind switch
+    {
+        TwoWayKind.TextBoxLostFocus => ["LostFocus"],
+        TwoWayKind.TextBoxPropertyChanged => ["TextChanged"],
+        TwoWayKind.ToggleButtonChecked => ["Checked", "Unchecked", "Indeterminate"],
+        TwoWayKind.RangeBaseValue => ["ValueChanged"],
+        TwoWayKind.SelectorSelectedItem or TwoWayKind.SelectorSelectedIndex or TwoWayKind.SelectorSelectedValue => ["SelectionChanged"],
+        TwoWayKind.DatePickerSelectedDate => ["SelectedDateChanged"],
+        TwoWayKind.ExpanderExpanded => ["Expanded", "Collapsed"],
+        _ => []
+    };
+
     private static readonly string[] SelectionProperties = { "SelectedItem", "SelectedValue", "SelectedIndex" };
 
     // WPF rejects names on content nested in a control that XAML itself defines (MC3093).
@@ -532,11 +555,18 @@ internal sealed class WpfNativeDirectBindingPlanner
                 ImmutableArray<string>.Empty, context);
             // Generated code is absent here. A partial class can have a XAML half.
             if (type is null || type.AllInterfaces.Any(i => i.ToDisplayString() == "System.Windows.Markup.IComponentConnector") ||
-                type.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is
-                    Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax declaration &&
-                    declaration.Modifiers.Any(SyntaxKind.PartialKeyword))) return false;
+                HasPartialSource(type)) return false;
         }
         return true;
+    }
+
+    private static bool HasPartialSource(INamedTypeSymbol type)
+    {
+        for (INamedTypeSymbol? current = type; current is { DeclaringSyntaxReferences.IsEmpty: false }; current = current.BaseType)
+            if (current.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is
+                    Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax declaration &&
+                    declaration.Modifiers.Any(SyntaxKind.PartialKeyword))) return true;
+        return false;
     }
 
     private string EnsureElementName(XElement element)
@@ -609,10 +639,7 @@ internal sealed class WpfNativeDirectBindingPlanner
             sourceLeafType.SpecialType == SpecialType.System_Boolean)
             return TwoWayKind.ExpanderExpanded;
 
-        if (targetProp.Name == "IsOpen" && InheritsFrom(targetOwner, "System.Windows.Controls.Primitives.Popup") &&
-            sourceLeafType.SpecialType == SpecialType.System_Boolean)
-            return TwoWayKind.PopupOpen;
-
+        // Popup raises Closed after its animation, so its events are too late to write IsOpen.
         return TwoWayKind.None;
     }
 
@@ -809,9 +836,21 @@ internal sealed class WpfNativeDirectBindingPlanner
         SymbolEqualityComparer.Default.Equals(type, iface) ||
         type.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, iface));
 
-    private static bool RequiresWpfItemsSource(XElement element)
+    private bool? stylesBindSelection;
+
+    private static string AfterDot(string name) => name.Substring(name.LastIndexOf('.') + 1);
+
+    private static bool IsSelection(string property) => property == "Text" || SelectionProperties.Contains(property);
+
+    private bool RequiresWpfItemsSource(XElement element)
     {
-        if (element.Elements().Any(child => child.Name.LocalName.EndsWith(".SelectedIndex", StringComparison.Ordinal)))
+        // WPF writes the old selection and text back when a direct list changes first. That clears the previous model.
+        if (element.Elements().Any(child => IsSelection(AfterDot(child.Name.LocalName)))) return true;
+        if (element.Attributes().Any(attr => AfterDot(attr.Name.LocalName) == "Text" &&
+            attr.Value.TrimStart().StartsWith("{", StringComparison.Ordinal))) return true;
+        if (stylesBindSelection ??= element.Document!.Descendants().Any(setter => setter.Name.LocalName == "Setter" &&
+            (string?)setter.Attribute("Property") is { } property && IsSelection(AfterDot(property.Trim())) &&
+            (setter.Elements().Any() || (string?)setter.Attribute("Value") is { } bound && bound.TrimStart().StartsWith("{", StringComparison.Ordinal))))
             return true;
 
         // Filtering and search temporarily replace ItemsSource and need its binding to survive reload.

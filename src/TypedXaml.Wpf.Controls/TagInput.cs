@@ -1,7 +1,9 @@
 using System.Collections;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 
 namespace TypedXaml.Wpf.Controls;
@@ -14,6 +16,7 @@ public sealed partial class TagInput : Control
 
     [Part]
     [PartEvent(nameof(TextBox.PreviewKeyDown), nameof(OnInputPreviewKeyDown))]
+    [PartEvent(nameof(TextBox.PreviewTextInput), nameof(OnInputPreviewTextInput))]
     private partial TextBox? Input { get; }
 
     [DependencyProperty] public partial IList? Tags { get; set; }
@@ -57,6 +60,7 @@ public sealed partial class TagInput : Control
         }
 
         list.Add(value);
+        RefreshChips(list);
         TagAdded?.Invoke(this, value);
         return true;
     }
@@ -64,9 +68,22 @@ public sealed partial class TagInput : Control
     public bool RemoveTag(object? item)
     {
         if (item is null || Tags is not { } list || list.IsReadOnly || list.IsFixedSize || !list.Contains(item)) return false;
-        list.Remove(item);
-        TagRemoved?.Invoke(this, item.ToString() ?? string.Empty);
+        RemoveAt(list, list.IndexOf(item));
         return true;
+    }
+
+    private void RemoveAt(IList list, int index)
+    {
+        var item = list[index];
+        list.RemoveAt(index);
+        RefreshChips(list);
+        TagRemoved?.Invoke(this, item?.ToString() ?? string.Empty);
+    }
+
+    private static void RefreshChips(IList list)
+    {
+        // A plain list does not tell the chips about the change.
+        if (list is not INotifyCollectionChanged) CollectionViewSource.GetDefaultView(list)?.Refresh();
     }
 
     private void OnRemoveTagExecuted(object sender, ExecutedRoutedEventArgs e)
@@ -79,33 +96,37 @@ public sealed partial class TagInput : Control
     {
         if (Input is not { } input) return;
 
-        if (Keyboard.Modifiers == ModifierKeys.None && e.Key is Key.Enter or Key.OemComma)
-        {
-            var raw = input.Text.Trim();
-            if (raw.Length > 0)
-            {
-                var addedAny = false;
-                foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                {
-                    if (TryAddTag(part))
-                        addedAny = true;
-                }
-                if (addedAny)
-                    input.Clear();
-                e.Handled = true;
-            }
-            else if (e.Key == Key.OemComma)
-            {
-                e.Handled = true;
-            }
-        }
+        if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Enter)
+            e.Handled = CommitInput(input);
         else if (e.Key == Key.Back && string.IsNullOrEmpty(input.Text) && Tags is { Count: > 0 } list)
         {
             // Holding Backspace clears the text, but must not continue into the tags.
             e.Handled = true;
             if (e.IsRepeat) return;
-            var last = list[list.Count - 1];
-            RemoveTag(last);
+            if (list is { IsReadOnly: false, IsFixedSize: false }) RemoveAt(list, list.Count - 1);
         }
+    }
+
+    // The comma key types a letter on some keyboards, so read the character instead.
+    private void OnInputPreviewTextInput(object sender, TextCompositionEventArgs e)
+    {
+        if (e.Text != "," || Input is not { } input) return;
+        CommitInput(input);
+        e.Handled = true;
+    }
+
+    private bool CommitInput(TextBox input)
+    {
+        if (string.IsNullOrWhiteSpace(input.Text)) return false;
+        var added = false;
+        var left = new List<string>();
+        foreach (var part in input.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            if (TryAddTag(part)) added = true;
+            else if (MaxTags > 0 && Tags?.Count >= MaxTags) left.Add(part);
+        if (!added) return true;
+        // Keep what did not fit, so the user can remove a tag and try again.
+        input.Text = string.Join(", ", left);
+        input.CaretIndex = input.Text.Length;
+        return true;
     }
 }

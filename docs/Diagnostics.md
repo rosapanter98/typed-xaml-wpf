@@ -155,7 +155,8 @@ optional `<tx:Else>` branch. `<tx:For>` accepts one item visual and an optional
 `<tx:Empty>` branch (without an explicit `Style` attribute). `<tx:Switch>`
 requires a typed `Value` binding, at least one unique `<tx:Case Is="...">`,
 and an optional `<tx:Default>` branch; when `Value` binds to an enum, every
-`Is` value must match an enum member.
+`Is` value must match an enum member. `<tx:Await>` reads its `Task` once and accepts
+only a path, so options such as `FallbackValue` are reported.
 
 For [automatic forms](SimpleXaml.md#build-a-responsive-form), remove explicit
 row definitions, positions, spans and splitters when using automatic placement.
@@ -260,11 +261,16 @@ values or layouts that depend on runtime state.
 For inline state setters (`Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, `Selected.*`),
 do not combine them with an explicit `<Element.Style>` property element on the same control;
 use `Style="{StaticResource ...}"` (which is preserved via `BasedOn`) or write a full `<Style>`. Write the base value as an attribute too. A state setter cannot override a base value
-from a property element such as `<Button.Background>` or a `TemplateBinding`.
+from a property element such as `<Button.Background>` or a `TemplateBinding`. The property must be a writable
+dependency property. Events, `Style` and read-only properties such as `IsMouseOver` are reported.
 
 State setters compile to a style on the element. On standard WPF controls such as `Button`, `TextBox` and `TextBlock`,
 that style extends the implicit style in scope. WPF has no default style to extend for `Border`, panels, `ListView`
 and custom controls. Give those an explicit `Style` if they also need a shared implicit style.
+
+Buttons and separators directly inside a `ToolBar`, and separators inside a menu or `StatusBar`, keep the style that
+their container gives them. As in WPF, a `TextBlock` inside a template ignores implicit `TextBlock` styles from outside
+the template, unless they are in the application resources.
 
 WPF's stock `Button` template paints its own hover and pressed background, so `Hover.Background` has no visible
 effect there. Use `Hover.Opacity`, another property the template respects, or a template that binds `Background`.
@@ -414,7 +420,9 @@ guard or a method that one of them calls. `[Component]` sets the data context on
 A computed property or command guard reads a plain field or automatic property. Nothing announces a change to it, so
 the property or button can show an old value. Mark the member `[State]`, or add `[DependsOn]` for the state that changes
 with it. The message also appears if a getter reads a collection's backing field in a class that inherits
-`PropertyChanged`. Read the generated property instead.
+`PropertyChanged`. Read the generated property instead. Reading `IsRunning` of a command, or a collection or nested
+model that a base class owns, is reported too. A hand-written property that raises `PropertyChanged` itself does not
+refresh generated properties that read it. Add `[DependsOn]` there.
 
 ### TX0241
 

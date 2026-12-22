@@ -5,6 +5,7 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using XamlToCSharpGenerator.Core.Models;
+using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Core.Native;
 
 namespace TypedXaml.Wpf.Core.Emission;
@@ -75,7 +76,7 @@ internal static class WpfNativeDirectBindingEmitter
         foreach (var entry in entries)
         {
             if (!entry.OneTime) support |= WpfNativeBindingSupport.DirectObservation;
-            if (entry.FormatNumber) support |= WpfNativeBindingSupport.DirectLanguage;
+            if (FollowsLanguage(entry)) support |= WpfNativeBindingSupport.DirectLanguage;
             if (entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None)
                 support |= WpfNativeBindingSupport.DirectWrite;
             if (entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged)
@@ -398,6 +399,24 @@ internal static class WpfNativeDirectBindingEmitter
             """);
     }
 
+    // Whole numbers use the culture for a minus sign only. They read it once per update, without an observer.
+    private static bool FollowsLanguage(WpfNativeDirectBindingPlanner.DirectEntry entry)
+    {
+        if (entry.FormatNumber) return true;
+        if (entry.OneTime || entry.TargetPropertyType.SpecialType != SpecialType.System_String || !IsFrameworkElement(entry.TargetOwnerType)) return false;
+        var type = entry.IsExpression ? entry.ExpressionResultType : entry.Steps[entry.Steps.Length - 1].PropertyType;
+        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable) type = nullable.TypeArguments[0];
+        return entry.StringFormat is not null && type?.SpecialType != SpecialType.System_String ||
+            type?.SpecialType is SpecialType.System_Decimal or SpecialType.System_Double or SpecialType.System_Single or SpecialType.System_DateTime;
+    }
+
+    private static bool IsFrameworkElement(INamedTypeSymbol type)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+            if (current.ToDisplayString() == "System.Windows.FrameworkElement") return true;
+        return false;
+    }
+
     // A notifying row is already retained by its last hop subscription.
     private static bool NeedsWriteOwner(WpfNativeDirectBindingPlanner.DirectEntry entry) =>
         entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entry.Steps.Length > 1 &&
@@ -481,6 +500,7 @@ internal static class WpfNativeDirectBindingEmitter
                 .Select(e => e.ElementName).Distinct(StringComparer.Ordinal))
                 sb.Append(indent).Append("        private bool _writing").Append(elementFields[name].FieldName).AppendLine(";");
             sb.Append(indent).AppendLine("        private bool _twoWayWired;");
+            if (entries.Any(e => e.DebounceMilliseconds > 0)) sb.Append(indent).AppendLine("        private int bindVersion;");
         }
         sb.Append(indent).AppendLine("        protected override bool HasSource => source is not null;");
         if (isSelfComponent)
@@ -490,7 +510,7 @@ internal static class WpfNativeDirectBindingEmitter
         {
             if (NeedsWriteOwner(entries[i]))
                 sb.Append(indent).Append("        private object? _writeOwner_").Append(i).AppendLine(";");
-            if (entries[i].FormatNumber)
+            if (FollowsLanguage(entries[i]))
                 sb.Append(indent).Append("        private LanguageObserver? _language_").Append(i).AppendLine(";");
             if (entries[i].TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entries[i].DebounceMilliseconds > 0)
                 sb.Append(indent).Append("        private global::System.Windows.Threading.DispatcherTimer? _debounce_").Append(i).AppendLine(";");
@@ -538,7 +558,7 @@ internal static class WpfNativeDirectBindingEmitter
         }
         for (var i = 0; i < entries.Count; i++)
         {
-            if (!entries[i].FormatNumber) continue;
+            if (!FollowsLanguage(entries[i])) continue;
             var field = elementFields[entries[i].ElementName].FieldName;
             sb.Append(indent).Append("            if (").Append(field).Append(" is not null) _language_").Append(i)
                 .Append(" ??= new(").Append(field).Append(", Update_").Append(i).AppendLine(");");
@@ -564,7 +584,15 @@ internal static class WpfNativeDirectBindingEmitter
 
         sb.Append(indent).AppendLine("        protected override void BindSource(object? dataContext)");
         sb.Append(indent).AppendLine("        {");
-        sb.Append(indent).AppendLine("            Unsubscribe();");
+        var hasDebounce = entries.Any(e => e.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && e.DebounceMilliseconds > 0);
+        if (hasDebounce)
+        {
+            // Saving a pending edit can replace the data context. The nested call has then bound the newer one.
+            sb.Append(indent).AppendLine("            int version = ++bindVersion;");
+            sb.Append(indent).AppendLine("            Unsubscribe();");
+            sb.Append(indent).AppendLine("            if (version != bindVersion) return;");
+        }
+        else sb.Append(indent).AppendLine("            Unsubscribe();");
         if (hasSnapshot)
             sb.Append(indent).AppendLine("            if (!attached) snapshotSource = null;");
         sb.Append(indent).AppendLine("            if (!attached || global::System.Object.ReferenceEquals(dataContext, global::System.Windows.Data.BindingOperations.DisconnectedSource)) return;");
@@ -813,10 +841,6 @@ internal static class WpfNativeDirectBindingEmitter
                     OnRouted("Controls.Expander.ExpandedEvent", write);
                     OnRouted("Controls.Expander.CollapsedEvent", write);
                     break;
-                case WpfNativeDirectBindingPlanner.TwoWayKind.PopupOpen:
-                    sb.Append(indent).Append("            if (").Append(field).Append(" is not null) { ").Append(field).Append(".Opened += (_, _) => OnWrite_").Append(i).Append("(); ")
-                        .Append(field).Append(".Closed += (_, _) => OnWrite_").Append(i).AppendLine("(); }");
-                    break;
             }
         }
         sb.Append(indent).AppendLine("        }");
@@ -901,7 +925,6 @@ internal static class WpfNativeDirectBindingEmitter
                     WpfNativeDirectBindingPlanner.TwoWayKind.SelectorSelectedIndex => field + ".SelectedIndex",
                     WpfNativeDirectBindingPlanner.TwoWayKind.DatePickerSelectedDate => field + ".SelectedDate",
                     WpfNativeDirectBindingPlanner.TwoWayKind.ExpanderExpanded => field + ".IsExpanded",
-                    WpfNativeDirectBindingPlanner.TwoWayKind.PopupOpen => field + ".IsOpen",
                     _ => "default!"
                 };
             }
@@ -959,11 +982,11 @@ internal static class WpfNativeDirectBindingEmitter
             EmitMissingSource(sb, indent + "    ", entry);
             sb.Append(indent).AppendLine("    return;");
             sb.Append(indent).AppendLine("}");
-            if (entry.TargetPropertyType.IsValueType && DependencyProperty(entry) is { } exprDp)
+            if (entry.TargetPropertyType.SpecialType != SpecialType.System_String && DependencyProperty(entry) is { } exprDp)
             {
                 sb.Append(indent).AppendLine("try");
                 sb.Append(indent).AppendLine("{");
-                sb.Append(indent).Append("    __target.").Append(Id(entry.TargetPropertyName)).AppendLine(" = __exprValue;");
+                sb.Append(indent).Append("    __target.").Append(Id(entry.TargetPropertyName)).AppendLine(entry.TargetPropertyType.IsValueType ? " = __exprValue;" : " = __exprValue!;");
                 sb.Append(indent).AppendLine("}");
                 sb.Append(indent).Append("catch (global::System.ArgumentException) when (!").Append(exprDp)
                     .AppendLine(".IsValidValue(__exprValue))");
@@ -1018,7 +1041,7 @@ internal static class WpfNativeDirectBindingEmitter
         }
         // Only recover from a DP validation failure. An exception raised by an
         // event handler on a valid value must still reach the application.
-        if (entry.TargetPropertyType.IsValueType && DependencyProperty(entry) is { } dp)
+        if (entry.TargetPropertyType.SpecialType != SpecialType.System_String && DependencyProperty(entry) is { } dp)
         {
             var leafType = entry.Steps[entry.Steps.Length - 1].PropertyType;
             var leafCanBeNull = !leafType.IsValueType ||
@@ -1028,12 +1051,12 @@ internal static class WpfNativeDirectBindingEmitter
                 WpfNativeDirectBindingPlanner.TryFormatTypedLiteral(tnv, entry.TargetPropertyType, out var tnvLiteral))
             {
                 var targetTypeName = entry.TargetPropertyType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                sb.Append(indent).Append(targetTypeName).Append(" __assigned = (__value) ?? ").Append(tnvLiteral).AppendLine(";");
+                sb.Append(indent).Append(targetTypeName).Append(entry.TargetPropertyType.IsValueType ? "" : "?").Append(" __assigned = (__value) ?? ").Append(tnvLiteral).AppendLine(";");
                 valueExpr = "__assigned";
             }
             sb.Append(indent).AppendLine("try");
             sb.Append(indent).AppendLine("{");
-            sb.Append(indent).Append("    __target.").Append(Id(entry.TargetPropertyName)).Append(" = ").Append(valueExpr).AppendLine(";");
+            sb.Append(indent).Append("    __target.").Append(Id(entry.TargetPropertyName)).Append(" = ").Append(valueExpr).AppendLine(entry.TargetPropertyType.IsValueType ? ";" : "!;");
             sb.Append(indent).AppendLine("}");
             sb.Append(indent).Append("catch (global::System.ArgumentException) when (!").Append(dp)
                 .Append(".IsValidValue(").Append(valueExpr).AppendLine("))");
@@ -1086,7 +1109,8 @@ internal static class WpfNativeDirectBindingEmitter
         var targetIsString = entry.TargetPropertyType.SpecialType == SpecialType.System_String;
         if (targetIsString)
         {
-            var nullVal = entry.TargetNullValue is not null ? SymbolDisplay.FormatLiteral(entry.TargetNullValue, true) : "\"\"";
+            var nullVal = entry.TargetNullValue is not null ? SymbolDisplay.FormatLiteral(entry.TargetNullValue, true) :
+                KeepsNullText(entry) ? "null!" : "\"\"";
             if (entry.FormatNumber || entry.StringFormat is not null)
             {
                 sb.Append(indent).AppendLine("string __formatted;");
@@ -1131,15 +1155,21 @@ internal static class WpfNativeDirectBindingEmitter
                         .Append(" = ").Append(valueExpr).Append(" ?? ").Append(nullVal).AppendLine(";");
                 }
             }
-            else if (!canBeNull)
+            else if (leafType.SpecialType == SpecialType.System_Boolean)
             {
                 sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName))
                     .Append(" = ").Append(valueExpr).AppendLine(".ToString();");
             }
-            else
+            else if (leafType.SpecialType is >= SpecialType.System_SByte and <= SpecialType.System_Double or SpecialType.System_DateTime)
             {
                 sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName))
-                    .Append(" = (").Append(valueExpr).Append(")?.ToString() ?? ").Append(nullVal).AppendLine(";");
+                    .Append(" = ").Append(valueExpr).Append(".ToString(").Append(TargetCulture).AppendLine(");");
+            }
+            else
+            {
+                sb.Append(indent).Append("__target.").Append(Id(entry.TargetPropertyName)).Append(" = (object?)").Append(valueExpr)
+                    .Append(" is { } __boxed ? global::System.Convert.ToString(__boxed, ").Append(TargetCulture).Append(") ?? \"\" : ")
+                    .Append(nullVal).AppendLine(";");
             }
         }
         else if (canBeNull && entry.TargetNullValue is { } tnv &&
@@ -1154,6 +1184,11 @@ internal static class WpfNativeDirectBindingEmitter
                 .Append(" = ").Append(valueExpr).AppendLine(";");
         }
     }
+
+    // WPF's own text properties turn null into an empty string or reject it. A custom property receives null.
+    private static bool KeepsNullText(WpfNativeDirectBindingPlanner.DirectEntry entry) =>
+        TypeMemberFinder.FindProperty(entry.TargetOwnerType, entry.TargetPropertyName)?.ContainingAssembly?.Name
+            is not (null or "PresentationFramework" or "PresentationCore");
 
     private static string? DependencyProperty(WpfNativeDirectBindingPlanner.DirectEntry entry)
     {

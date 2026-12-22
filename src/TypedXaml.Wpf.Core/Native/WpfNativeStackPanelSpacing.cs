@@ -212,7 +212,8 @@ internal sealed class WpfNativeStackPanelSpacing
         if (property is null) return false;
         var name = candidate is XElement propertyElement ? propertyElement.Name : ((XAttribute)candidate).Name;
         if (!XamlPropertyTokenSemantics.TrySplitOwnerQualifiedProperty(name.LocalName, out var ownerName, out var localName) ||
-            localName != property.Name || ignoredNamespaces.Contains(name.NamespaceName)) return false;
+            localName != property.Name || ignoredNamespaces.Contains(name.NamespaceName) ||
+            candidate is XAttribute && WpfNativeInlineStateSetters.IsDeclaration(name.NamespaceName, name.LocalName)) return false;
         var scope = GetScope(candidate as XElement ?? element);
         var owner = TypeResolver.ResolveOwnerQualifiedTypeSymbolWithNamespace(ownerName, name.NamespaceName,
             element.Name.NamespaceName, scope, out var ownerNamespace, out _);

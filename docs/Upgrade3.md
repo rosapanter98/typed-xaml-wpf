@@ -76,7 +76,6 @@ or syntax before returning to 2.x.
   - `ListBox` / `ComboBox` / `Selector` (`SelectedItem`, `SelectedIndex`, `SelectedValue`)
   - `DatePicker.SelectedDate`
   - `Expander.IsExpanded`
-  - `Popup.IsOpen`
 - Inline `DataTemplate`s (`__TxDirectTemplate_*` with `BindingOperations.DisconnectedSource` recycling guards)
 - `StringFormat`, `FallbackValue`, and `TargetNullValue` (strings, booleans, numerics, enums)
 - Automatic `PresentationSource` detach and reattach. Clearing the data context restores the dependency property default or applies `FallbackValue`. Reattaching to the same model preserves `OneTime` snapshots and pending single-property `LostFocus` edits when the underlying text has not changed.
@@ -85,7 +84,7 @@ An edit that waits for `Debounce` is written to its own model if the view closes
 
 ### When WPF handles the binding
 
-Check `TX0241` for coverage per view and the reason for each binding that uses WPF. Unnamed content inside a control that XAML defines, such as `<local:Card><TextBlock .../></local:Card>`, also uses WPF, because the content is outside the view's name scope. Give the element an `x:Name` only if that control has no XAML of its own. WPF handles nested data contexts that need their own binding source, implicit binding modes on custom controls, and searchable ComboBox item sources. WPF also handles `Delay`, explicit source updates and default update triggers on derived controls. For one-way numeric text, the direct binder formats non-nullable `double`, `float` and `decimal` values, including simple formats like `StringFormat=N2`. Simple formats also work directly for `int` and `long`. A separate WPF binding observes the target’s inherited `Language` so changing it refreshes the text. For notifying models, WPF still handles composite formats, nullable formatted values, custom converters and object-valued display paths. This preserves inherited `Language`, type converters, `Binding.DoNothing` and `DependencyProperty.UnsetValue`. A property with its own `NameChanged` event or a registered dependency property can use WPF notifications within a checked path. For a direct text editor with a pause before writing, use `Debounce=200`.
+Check `TX0241` for coverage per view and the reason for each binding that uses WPF. WPF also handles `Popup.IsOpen`, an `ItemsSource` whose selection or editable text is bound by WPF, a two-way editor with a XAML handler for the same change, such as `TextChanged`, and a two-way path through an interface or abstract class. Unnamed content inside a control that XAML defines, such as `<local:Card><TextBlock .../></local:Card>`, also uses WPF, because the content is outside the view's name scope. Give the element an `x:Name` only if that control has no XAML of its own. WPF handles nested data contexts that need their own binding source, implicit binding modes on custom controls, and searchable ComboBox item sources. WPF also handles `Delay`, explicit source updates and default update triggers on derived controls. For one-way numeric text, the direct binder formats non-nullable `double`, `float` and `decimal` values, including simple formats like `StringFormat=N2`. Simple formats also work directly for `int` and `long`. A separate WPF binding observes the target’s inherited `Language` so changing it refreshes the text. For notifying models, WPF still handles composite formats, nullable formatted values, custom converters and object-valued display paths. This preserves inherited `Language`, type converters, `Binding.DoNothing` and `DependencyProperty.UnsetValue`. A property with its own `NameChanged` event or a registered dependency property can use WPF notifications within a checked path. For a direct text editor with a pause before writing, use `Debounce=200`.
 
 Direct two-way `SelectedIndex` follows moves, insertions and removals in the selector's item view. Bind both `ItemsSource` and `SelectedIndex` with `{Bind}` to use this path. If either needs WPF, both stay together so switching models preserves the incoming selection.
 
@@ -99,6 +98,16 @@ For a display-only copy that should never show validation errors, you can explic
 <TextBox Text="{tx:Bind Draft.Name, Mode=TwoWay}" />
 <TextBlock Text="{tx:Bind Draft.Name, ValidatesOnNotifyDataErrors=False}" />
 ```
+
+The build decides from the XAML and declared types. Keep direct bindings off, or use `{Binding}` for the property, in these cases:
+
+- The model is declared as a class without `INotifyDataErrorInfo`, but a subclass used at runtime adds it. The editor does not show those errors.
+- Code sets the `DataContext` of a child element. A direct binding keeps using the view's model.
+- Code removes part of the view and keeps using it. A direct binding belongs to the view, not to the removed element.
+- A style in another file binds the selection of a list whose `ItemsSource` is direct.
+- A subclass registers its own change handler in its constructor and expects the model to be updated first.
+
+A debounced edit is also saved when the view closes, even if the user dismissed a dialog with Escape. WPF discards it.
 
 Bindings using `ValidationRules`, `ValidatesOnDataErrors`, `ValidatesOnNotifyDataErrors=True`, `ValidatesOnExceptions`, custom `Converter`, `RelativeSource`, `ElementName`, `Style` setters/triggers, or `Items.Search`/`SortBy`/`Filter` automatically fall back to stock WPF bindings with zero changes to your XAML.
 

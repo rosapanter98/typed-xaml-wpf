@@ -62,6 +62,11 @@ internal sealed class WpfNativeInlineStateSetters
                     Report(attribute, $"State '{stateName}' requires a target with an '{triggerProp}' property.");
                     continue;
                 }
+                if (targetType is not null && !CanTarget(targetType, targetProp))
+                {
+                    Report(attribute, $"Cannot set '{targetProp}' on {targetType.Name}. Use a writable dependency property.");
+                    continue;
+                }
                 entries ??= new List<StateEntry>();
                 entries.Add(new StateEntry(attribute, triggerProp, triggerVal, targetProp));
             }
@@ -139,12 +144,31 @@ internal sealed class WpfNativeInlineStateSetters
         return null;
     }
 
-    private static XAttribute? FindBase(XElement element, string property) => element.Attributes().FirstOrDefault(attribute =>
+    private XAttribute? FindBase(XElement element, string property) => element.Attributes().FirstOrDefault(attribute =>
         attribute.Name.Namespace == XNamespace.None &&
         (attribute.Name.LocalName == property || IsBaseProperty(attribute.Name.LocalName, property, element)));
 
-    private static bool IsBaseProperty(string name, string property, XElement element) =>
-        name == element.Name.LocalName + "." + property;
+    private bool IsBaseProperty(string name, string property, XElement element)
+    {
+        if (!name.EndsWith("." + property, StringComparison.Ordinal)) return false;
+        var owner = name.Substring(0, name.Length - property.Length - 1);
+        if (owner == element.Name.LocalName) return true;
+        // Control.Background on a CheckBox sets the same property. The text properties also share theirs with TextElement.
+        if (owner == "TextElement" && property is ("Foreground" or "FontFamily" or "FontSize" or "FontStretch" or "FontStyle" or "FontWeight"))
+            return true;
+        return TypeResolver.ResolveTypeSymbol(element.Name.NamespaceName, element.Name.LocalName, ImmutableArray<string>.Empty, context) is { } type &&
+            TypeResolver.ResolveTypeSymbol(element.Name.NamespaceName, owner, ImmutableArray<string>.Empty, context) is { } declaring &&
+            TypeMemberFinder.IsSameOrDerivedFrom(type, declaring);
+    }
+
+    private bool CanTarget(INamedTypeSymbol type, string property)
+    {
+        if (WpfNativeCompactStyles.CanSet(type, property, context)) return true;
+        // A generator can still add the field behind a property that is declared in this project.
+        return property is not ("Name" or "Style") && TypeMemberFinder.FindProperty(type, property) is
+            { SetMethod.DeclaredAccessibility: Accessibility.Public } member &&
+            SymbolEqualityComparer.Default.Equals(member.ContainingAssembly, context.Compilation.Assembly);
+    }
 
     internal static bool MayContainDeclaration(string text) =>
         text.IndexOf("Hover.", StringComparison.Ordinal) >= 0 ||

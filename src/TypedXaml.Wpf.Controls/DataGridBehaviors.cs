@@ -54,7 +54,8 @@ public static class DataGridBehaviors
             var isVisible = column.Visibility == Visibility.Visible;
             var item = new MenuItem
             {
-                Header = title,
+                // A single underscore would mark an access key.
+                Header = title!.Replace("_", "__"),
                 IsCheckable = true,
                 IsChecked = isVisible,
                 IsEnabled = !isVisible || visibleCount > 1

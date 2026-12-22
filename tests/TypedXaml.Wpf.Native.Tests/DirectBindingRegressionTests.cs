@@ -196,6 +196,103 @@ public sealed partial class DirectBindingTests
         Assert.Contains(report, item => item.Message.Contains("same binding engine", StringComparison.Ordinal));
     }
 
+    private const string EdgeSource = """
+        using System.Collections.ObjectModel;
+        using System.ComponentModel;
+        using System.Windows;
+        namespace NativePrepareFixture;
+        public abstract class Notifier : INotifyPropertyChanged
+        {
+            public event PropertyChangedEventHandler? PropertyChanged;
+            protected void Raise(string name) => PropertyChanged?.Invoke(this, new(name));
+        }
+        public abstract class Contact : Notifier { public string Name { get; set; } = ""; }
+        public sealed class EdgeModel : Notifier
+        {
+            private string? title = "first", query = "", choice = "b";
+            private System.Windows.Media.FontFamily? font = new("Arial");
+            public string? Title { get => title; set { title = value; Raise(nameof(Title)); } }
+            public string? Query { get => query; set { query = value; Raise(nameof(Query)); } }
+            public string? Choice { get => choice; set { choice = value; Raise(nameof(Choice)); } }
+            public System.Windows.Media.FontFamily? Font { get => font; set { font = value; Raise(nameof(Font)); } }
+            public bool Flag { get; set; }
+            public int Index { get; set; }
+            public Contact? Person { get; set; }
+            public ObservableCollection<string> Names { get; } = ["a", "b"];
+        }
+        public class Tile : System.Windows.Controls.Control
+        {
+            public static readonly DependencyProperty LabelProperty = DependencyProperty.Register("Label", typeof(string), typeof(Tile), new PropertyMetadata("default"));
+            public string? Label { get => (string?)GetValue(LabelProperty); set => SetValue(LabelProperty, value); }
+        }
+        """;
+
+    private static NativeFixture PrepareEdge(string body, bool report = false) =>
+        NativeTestSchema.Prepare(body, dataType: "local:EdgeModel", extraSource: EdgeSource,
+            implicitProperties: true, implicitExtensions: true, directBindings: true, directBindingsReport: report, directTwoWay: true);
+
+    [Fact]
+    public void Null_reaches_a_target_as_WPF_would_deliver_it()
+    {
+        var fixture = PrepareEdge("""
+            <StackPanel><TextBlock x:Name="Text" FontFamily="{Bind Font}" /><local:Tile x:Name="Tile" Label="{Bind Title, Mode=OneWay}" /></StackPanel>
+            """);
+        fixture.AssertSuccess(2);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            dynamic model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.EdgeModel", throwOnError: true)!)!;
+            view.DataContext = (object)model;
+            var text = (TextBlock)view.FindName("Text");
+            dynamic tile = view.FindName("Tile");
+            Assert.Equal("Arial", text.FontFamily.Source);
+            Assert.Equal("first", (string)tile.Label);
+            // FontFamily does not accept null. WPF falls back to the default value.
+            model.Font = null;
+            model.Title = null;
+            Assert.NotNull(text.FontFamily);
+            Assert.NotEqual("Arial", text.FontFamily.Source);
+            Assert.Null((string?)tile.Label);
+        });
+    }
+
+    [Fact]
+    public void Saving_a_pending_edit_can_replace_the_model()
+    {
+        var fixture = PrepareEdge("""<TextBox x:Name="Editor" Text="{Bind Query, Debounce=60000}" />""");
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            var type = assembly.GetType("NativePrepareFixture.EdgeModel", throwOnError: true)!;
+            dynamic Create(string query) { dynamic model = Activator.CreateInstance(type)!; model.Query = query; return model; }
+            var first = Create("first");
+            var second = Create("second");
+            var third = Create("third");
+            view.DataContext = (object)first;
+            ((System.ComponentModel.INotifyPropertyChanged)first).PropertyChanged += (_, _) => view.DataContext = (object)third;
+            var editor = (TextBox)view.FindName("Editor");
+            editor.Text = "typed";
+            view.DataContext = (object)second;
+            Assert.Equal("typed", (string)first.Query);
+            Assert.Same((object)third, view.DataContext);
+            Assert.Equal("third", editor.Text);
+        });
+    }
+
+    [Theory]
+    [InlineData("""<ComboBox IsEditable="True" ItemsSource="{Bind Names}" Text="{Bind Choice, Mode=TwoWay}" />""", "selection element")]
+    [InlineData("""<ListBox ItemsSource="{Bind Names}"><ListBox.SelectedItem><Binding Path="Choice" /></ListBox.SelectedItem></ListBox>""", "selection element")]
+    [InlineData("""<ListBox ItemsSource="{Bind Names}"><ListBox.Style><Style TargetType="ListBox"><Setter Property="SelectedItem" Value="{Binding Choice}" /></Style></ListBox.Style></ListBox>""", "selection element")]
+    [InlineData("""<TextBox Text="{Bind Query, UpdateSourceTrigger=PropertyChanged}" TextChanged="OnChanged" />""", "TextChanged handler")]
+    [InlineData("""<CheckBox IsChecked="{Bind Flag}" Unchecked="OnChanged" />""", "Unchecked handler")]
+    [InlineData("""<TextBox Text="{Bind Person.Name}" />""", "abstract type or interface")]
+    public void WPF_keeps_bindings_whose_order_or_errors_depend_on_it(string markup, string reason)
+    {
+        var fixture = PrepareEdge(markup, report: true);
+        Assert.Contains(fixture.Result.Diagnostics, item => item.Id == "TX0241" && item.Message.Contains(reason, StringComparison.Ordinal));
+    }
+
     private static NativeFixture PrepareDirect(string body, bool twoWay) =>
         NativeTestSchema.Prepare(body, dataType: "local:DirectVm", extraSource: ModelSource, implicitProperties: true,
             implicitExtensions: true, directBindings: true, directBindingsReport: true, directTwoWay: twoWay);

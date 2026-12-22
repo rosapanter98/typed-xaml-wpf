@@ -126,7 +126,8 @@ internal sealed class WpfNativeDeferredLoad
             var enumType = valueType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
                 ? nullable.TypeArguments[0]
                 : valueType;
-            var enumMembers = enumType?.TypeKind == TypeKind.Enum
+            // With a converter, the cases compare with its result instead.
+            var enumMembers = enumType?.TypeKind == TypeKind.Enum && !HasConverter(value)
                 ? new HashSet<string>(enumType.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue).Select(f => f.Name), StringComparer.Ordinal)
                 : null;
             if (scope.NativePathQuery is { Members: { } queryMembers, ProbeMember: { } marker } query &&
@@ -178,6 +179,9 @@ internal sealed class WpfNativeDeferredLoad
         admitted.Add(load);
         return new ResolvedPropertyAssignment("Binding", expression, null, null, line, column);
     }
+
+    private static bool HasConverter(string value) => new MarkupExpressionParser().TryParseMarkupExtension(value, out var markup) &&
+        markup.Arguments.Any(argument => argument is { IsNamed: true, Name: "Converter" });
 
     internal void ReportUnbound()
     {

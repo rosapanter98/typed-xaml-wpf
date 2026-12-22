@@ -174,7 +174,9 @@ shorter spelling below. The stock editor flags `{= ...}` as a markup syntax erro
 
 After `is`, lowercase `and` and `or` combine patterns when a pattern follows, as in C#. `Status is null or 'Open'`
 tests two patterns, and `Status is null or IsNew` tests a pattern or a Boolean property. Elsewhere they mean `&&`
-and `||`. A single quoted character is a `char`, as in C#. Use `&quot;x&quot;` for a one-character string.
+and `||`. A single quoted character is a `char`, as in C#. Use `&quot;x&quot;` for a one-character string. In text joined
+with `+`, a character stays text, so `(Ready ? 'a' : 'b') + Age` gives `a5`. A `{Call}` argument such as `'x'` also
+matches a string parameter.
 
 ## Format localized labels
 

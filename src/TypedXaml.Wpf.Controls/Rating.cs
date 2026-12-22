@@ -1,8 +1,12 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 
 namespace TypedXaml.Wpf.Controls;
 
@@ -46,6 +50,8 @@ public sealed partial class Rating : Control
     public static readonly RoutedUICommand SelectStarCommand = new("Select rating", nameof(SelectStarCommand), typeof(Rating));
 
     private bool synchronizing;
+    private bool settling;
+    private bool publishing;
 
     [DependencyProperty(0, TwoWay = true, Coerce = nameof(CoerceRating))] public partial int Value { get; set; }
     [DependencyProperty(5)] public partial int Maximum { get; set; }
@@ -56,7 +62,7 @@ public sealed partial class Rating : Control
     public event EventHandler<int>? ValueChanged;
 
     // Coercion keeps the requested value, so Value can be set or bound before Maximum.
-    private int CoerceRating(int value) => Math.Clamp(value, 0, Math.Max(1, Maximum));
+    private int CoerceRating(int value) => settling ? value : Math.Clamp(value, 0, Math.Max(1, Maximum));
 
     public Rating()
     {
@@ -68,6 +74,54 @@ public sealed partial class Rating : Control
     partial void OnValueChanged(int value) => RebuildStars(raiseEvent: true);
     partial void OnMaximumChanged(int value) => RebuildStars(raiseEvent: false);
 
+    partial void OnIsReadOnlyChanged(bool value) => CommandManager.InvalidateRequerySuggested();
+
+    // As in Pagination, coercion does not update a bound source. After Maximum drops, publish the value
+    // that is shown once a batch of bindings has settled.
+    private void PublishValue()
+    {
+        if (publishing) return;
+        publishing = true;
+        Dispatcher.InvokeAsync(() =>
+        {
+            publishing = false;
+            var shown = Value;
+            if (synchronizing) return;
+            synchronizing = settling = true;
+            try
+            {
+                CoerceValue(ValueProperty);
+                settling = false;
+                if (Value != shown) this.SetEntered(ValueProperty, shown);
+            }
+            finally { synchronizing = settling = false; }
+        }, DispatcherPriority.Loaded);
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+    private sealed class Peer(Rating owner) : FrameworkElementAutomationPeer(owner), IRangeValueProvider
+    {
+        private Rating Rating => (Rating)Owner;
+        protected override string GetClassNameCore() => nameof(Rating);
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Slider;
+        public override object? GetPattern(PatternInterface pattern) =>
+            pattern == PatternInterface.RangeValue ? this : base.GetPattern(pattern);
+        public bool IsReadOnly => Rating.IsReadOnly || !IsEnabled();
+        public double Value => Rating.Value;
+        public double Minimum => 0;
+        public double Maximum => Rating.Maximum;
+        public double SmallChange => 1;
+        public double LargeChange => 1;
+
+        public void SetValue(double value)
+        {
+            if (IsReadOnly) throw new ElementNotEnabledException();
+            if (!(value >= 0 && value <= Maximum)) throw new ArgumentOutOfRangeException(nameof(value));
+            Rating.SetEntered(ValueProperty, (int)Math.Round(value));
+        }
+    }
+
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
@@ -76,19 +130,19 @@ public sealed partial class Rating : Control
         switch (e.Key)
         {
             case Key.Right or Key.Up:
-                SetCurrentValue(ValueProperty, Math.Min(Maximum, Value + 1));
+                this.SetEntered(ValueProperty, Math.Min(Maximum, Value + 1));
                 e.Handled = true;
                 break;
             case Key.Left or Key.Down:
-                SetCurrentValue(ValueProperty, Math.Max(0, Value - 1));
+                this.SetEntered(ValueProperty, Math.Max(0, Value - 1));
                 e.Handled = true;
                 break;
             case Key.Home:
-                SetCurrentValue(ValueProperty, 0);
+                this.SetEntered(ValueProperty, 0);
                 e.Handled = true;
                 break;
             case Key.End:
-                SetCurrentValue(ValueProperty, Maximum);
+                this.SetEntered(ValueProperty, Maximum);
                 e.Handled = true;
                 break;
         }
@@ -100,9 +154,11 @@ public sealed partial class Rating : Control
     {
         if (IsReadOnly || e.Parameter is not int index) return;
         var next = AllowClear && index == Value ? 0 : index;
-        SetCurrentValue(ValueProperty, next);
+        this.SetEntered(ValueProperty, next);
         e.Handled = true;
     }
+
+    private int reported;
 
     private void RebuildStars(bool raiseEvent)
     {
@@ -117,6 +173,7 @@ public sealed partial class Rating : Control
             CoerceValue(ValueProperty);
             var current = Value;
             valueClamped = current != previous;
+            if (current < previous) PublishValue();
 
             var list = Stars ?? (Stars = new ObservableCollection<RatingStar>());
             if (list.Count == max)
@@ -139,6 +196,10 @@ public sealed partial class Rating : Control
             synchronizing = false;
         }
 
-        if (raiseEvent || valueClamped) ValueChanged?.Invoke(this, Value);
+        if (!raiseEvent && !valueClamped) return;
+        ValueChanged?.Invoke(this, Value);
+        if (UIElementAutomationPeer.FromElement(this) is { } peer)
+            peer.RaisePropertyChangedEvent(RangeValuePatternIdentifiers.ValueProperty, (double)reported, (double)Value);
+        reported = Value;
     }
 }

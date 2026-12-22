@@ -141,9 +141,17 @@ public sealed partial class ReactiveComponentTests
     [InlineData("TX2507", "Record", "public partial record A { [State] private int one; }")]
     [InlineData("TX2507", "less accessible", "internal class Hidden { } public partial class A { [State] private System.Collections.Generic.List<Hidden>? one; }")]
     [InlineData("TX2508", "has no effect", "public partial class A { [State] private int one; [DependsOn(\"One\")] public int Two { get; set; } }")]
-    [InlineData("TX2508", "has no effect", "public partial class A { [State] private int one; [DependsOn(\"One\")] public void Two() { } }")]
+    [InlineData("TX2508", "has no effect", "public partial class A { [State] private int one; [DependsOn(\"One\")] private void Two() { } }")]
     [InlineData("TX2508", "sets the data context only", "[Component] public partial class A : System.Windows.Controls.Button { }")]
     [InlineData("TX2508", "owns OnInitialized", "[Component] public partial class A : System.Windows.Controls.UserControl { protected override void OnInitialized(System.EventArgs e) => base.OnInitialized(e); }")]
+    [InlineData("TX2507", "less accessible", "internal partial class A { private enum Kind { X } [State] private Kind one; }")]
+    [InlineData("TX2507", "collides", "public partial class A<Two> { [State] private int two; }")]
+    [InlineData("TX2507", "not a class", "public partial struct A { [State] private int one; }")]
+    [InlineData("TX2508", "hides an inherited member", "public partial class A : System.Windows.Window { [State] private string title = \"\"; }")]
+    [InlineData("TX2508", "hides an inherited member", "public partial class A { [Command] private void Save() { } } public partial class B : A { [Command] private void Save() { } }")]
+    [InlineData("TX2509", "Rows.Count but cannot follow", "public partial class A { [State] private System.Collections.ObjectModel.ObservableCollection<int> rows = new(); } public partial class B : A { [State] private int one; public int Total => Rows.Count + One; }")]
+    [InlineData("TX2509", "LoadCommand.IsRunning but cannot follow", "public partial class A { [State] private int one; [Command] private System.Threading.Tasks.Task LoadAsync() => System.Threading.Tasks.Task.CompletedTask; public bool Busy => One > 0 || LoadCommand.IsRunning; }")]
+    [InlineData("TX2509", "cannot follow Ready", "public partial class A { [State] private bool ready; } public partial class B : A { protected sealed override void OnPropertyChanged(string? name) => base.OnPropertyChanged(name); } public partial class C : B { [State] private int one; public string Two => Ready + \"\" + One; }")]
     [InlineData("TX2509", "reads dirty", "public partial class A { [State] private int one; private bool dirty; public bool Two => One > 0 && dirty; public void Set() => dirty = true; }")]
     [InlineData("TX2509", "reads Dirty", "public partial class A { public bool Dirty { get; set; } private bool CanGo() => Dirty; [Command(CanExecute = nameof(CanGo))] private void Go() { } }")]
     public void Declarations_that_cannot_work_are_reported(string id, string message, string source)
@@ -159,10 +167,19 @@ public sealed partial class ReactiveComponentTests
     [InlineData("public partial class A { [State] private int one; private object? cache; public object Two => cache ??= One; }")]
     [InlineData("public partial class A { [State] private int one; private readonly int step = 2; public int Limit { get; init; } public int Two => One * step + Limit; }")]
     [InlineData("public partial class A { [State] private int one; private int plain; public int Two => plain; public void Set() => plain = 1; }")]
+    [InlineData("public partial class A { [State] private int one; private int dirty; public int Two => System.Linq.Enumerable.Sum(new[] { One }, dirty => dirty) + nameof(dirty).Length; public void Set() => dirty = 1; }")]
+    [InlineData("public partial class A { [State] private string[] tags = []; public int Count => Tags.Length; private bool Can() => Tags.Length > 0; [Command(CanExecute = nameof(Can))] private void Go() { } }")]
+    [InlineData("public partial class A { [State] private System.Collections.ObjectModel.ObservableCollection<int> url = new(); [State] private int uRL; public int Two => Url.Count + URL; }")]
+    [InlineData("namespace My.@event { public partial class @do : System.Windows.Controls.Control { [DependencyProperty] public partial string? A { get; set; } } public partial class @new { [State] private int one; } }")]
+    [InlineData("public partial class Item { [State] private int one; } public partial class ITEM { [State] private int one; }")]
+    [InlineData("public partial class A { [State] private bool one; [DependsOn(\"One\")] protected bool Core() => true; } public partial class B : A { [Command(CanExecute = nameof(Core))] private void Go() { } }")]
+    [InlineData("public class A : System.ComponentModel.INotifyPropertyChanged { public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged; public string One { get; private set; } = \"\"; protected internal virtual void OnPropertyChanged(string? name) => PropertyChanged?.Invoke(this, new(name)); } public partial class B : A { [State] private int two; public int Three => Two; }")]
     public void Working_declarations_are_not_reported(string source)
     {
-        var (_, result) = WpfComponentGeneratorTests.Compile("using TypedXaml.Wpf;\n" + source);
+        var (compilation, result) = WpfComponentGeneratorTests.Compile("using TypedXaml.Wpf;\n" + source);
         Assert.Empty(result.Diagnostics);
+        Assert.All(result.Results, generator => Assert.Null(generator.Exception));
+        Assert.DoesNotContain(compilation.GetDiagnostics(TestContext.Current.CancellationToken), d => d.Severity == DiagnosticSeverity.Error);
     }
 
     [Fact]

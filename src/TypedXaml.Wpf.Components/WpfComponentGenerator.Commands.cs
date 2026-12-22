@@ -25,8 +25,9 @@ public sealed partial class WpfComponentGenerator
     }
 
     private static void EmitCommands(StringBuilder sb, INamedTypeSymbol owner, HashSet<string> generated, List<CommandInfo> commands,
-        bool tracksFieldReads)
+        bool tracksFieldReads, HashSet<string> hiding, bool hasDispatcher)
     {
+        var raise = RaiseSource.Replace("__CurrentContext", hasDispatcher ? DispatcherContext : "global::System.Threading.SynchronizationContext.Current");
         if (commands.Count == 0) return;
         // Keep the public return type local to the owner so two referenced assemblies
         // can both generate commands without exporting conflicting global types.
@@ -41,15 +42,17 @@ public sealed partial class WpfComponentGenerator
             var fieldName = "__cmd_" + cmd.PropertyName;
             var typeName = cmd.IsAsync ? asyncType : "__TxCommand";
             sb.Append("    private ").Append(typeName).Append("? ").Append(fieldName).AppendLine(";");
-            sb.Append("    public ").Append(cmd.IsAsync ? asyncType : "global::System.Windows.Input.ICommand")
-                .Append(" @").Append(cmd.PropertyName).Append(tracksFieldReads ? " { get { __TrackFieldReads(); return " : " => ").Append(fieldName).Append(" ??= new ").Append(typeName).Append('(');
+            sb.Append(hiding.Contains(cmd.PropertyName) ? "    public new " : "    public ").Append(cmd.IsAsync ? asyncType : "global::System.Windows.Input.ICommand")
+                .Append(" @").Append(cmd.PropertyName).Append(tracksFieldReads ? " { get { __TrackFieldReads(); return " : " => ").Append(fieldName)
+                // Two UI threads can ask first at the same time. Both must get the command that is notified later.
+                .Append(" ?? global::System.Threading.Interlocked.CompareExchange(ref ").Append(fieldName).Append(", new ").Append(typeName).Append('(');
             // Validate the payload before calling either the command or its guard.
             var argument = "";
             string? condition = null;
             if (cmd.Method.Parameters.Length > (cmd.InjectToken ? 1 : 0) + (cmd.Progress ? 1 : 0))
             {
                 var type = cmd.Method.Parameters[0].Type;
-                var pattern = type.TypeKind == TypeKind.Dynamic ? "object" : TypeName(UnderlyingType(type));
+                var pattern = type.TypeKind == TypeKind.Dynamic ? "object" : PatternType(UnderlyingType(type));
                 argument = $"({type.ToDisplayString(Signature)})__p!";
                 condition = type switch
                 {
@@ -80,7 +83,7 @@ public sealed partial class WpfComponentGenerator
             if (cmd.IsAsync)
                 sb.Append(cmd.AllowConcurrent ? ", true" : ", false").Append(cmd.InjectToken ? ", true" : ", false")
                     .Append(cmd.FlowExceptions ? ", true" : ", false");
-            sb.AppendLine(tracksFieldReads ? "); } }" : ");");
+            sb.Append("), null) ?? ").Append(fieldName).AppendLine(tracksFieldReads ? "; } }" : ";");
             // For guards that read something the generator cannot follow.
             var refresh = "Refresh" + cmd.PropertyName;
             if (cmd.CanExecuteName is { Length: > 0 } && !HasMemberInHierarchy(owner, refresh) && generated.Add(refresh))
@@ -109,31 +112,95 @@ __RaiseMembers
             if (CanExecute(parameter)) _execute(parameter);
         }
     }
-""".Replace("__RaiseMembers", RaiseSource.Replace("__OwnerCommand", "__TxCommand")));
+""".Replace("__RaiseMembers", raise.Replace("__OwnerCommand", "__TxCommand")));
         if (hasAsync)
         {
             var progress = commands.Any(c => c.Progress);
             sb.AppendLine(AsyncCommandSource
-                .Replace("__RaiseMembers", RaiseSource.Replace("__OwnerCommand", "__CommandType"))
+                .Replace("__RaiseMembers", raise.Replace("__OwnerCommand", "__CommandType"))
                 .Replace("__ProgressMembers", progress ? ProgressSource : "")
                 .Replace("__EndProgress", progress ? "_reporter = null; _progressToken = default;" : "")
                 .Replace("__CommandType", asyncType));
         }
     }
 
+    // "is (int, string)" would test the items one by one and also accept other tuple types.
+    private static string PatternType(ITypeSymbol type) => type is INamedTypeSymbol { IsTupleType: true } tuple
+        ? "global::System.ValueTuple<" + string.Join(", ", tuple.TypeArguments.Select(PatternType)) + ">" : TypeName(type);
+
+    // A thread can build its views before its dispatcher installs a context.
+    private const string DispatcherContext = """
+global::System.Threading.SynchronizationContext.Current ??
+                    (global::System.Windows.Threading.Dispatcher.FromThread(global::System.Threading.Thread.CurrentThread) is { } dispatcher
+                        ? new global::System.Windows.Threading.DispatcherSynchronizationContext(dispatcher) : null)
+""";
+
     // WPF buttons accept CanExecuteChanged only on their own thread. WPF already
     // moves scalar property changes there, so state can change on a worker thread.
+    // Windows on different UI threads can share a command, so each listener keeps its own context.
     private const string RaiseSource = """
-        private readonly global::System.Threading.SynchronizationContext? _context = global::System.Threading.SynchronizationContext.Current;
-        private readonly int _thread = global::System.Environment.CurrentManagedThreadId;
+        private volatile Listener[] _listeners = global::System.Array.Empty<Listener>();
 
-        public event global::System.EventHandler? CanExecuteChanged;
+        public event global::System.EventHandler? CanExecuteChanged
+        {
+            add
+            {
+                if (value is null) return;
+                var listener = new Listener(this, value, __CurrentContext);
+                lock (_execute)
+                {
+                    var next = new Listener[_listeners.Length + 1];
+                    global::System.Array.Copy(_listeners, next, _listeners.Length);
+                    next[_listeners.Length] = listener;
+                    _listeners = next;
+                }
+            }
+            remove
+            {
+                lock (_execute)
+                {
+                    var index = global::System.Array.FindLastIndex(_listeners, listener => listener.Handler == value);
+                    if (index < 0) return;
+                    _listeners[index].Removed = true;
+                    var next = new Listener[_listeners.Length - 1];
+                    global::System.Array.Copy(_listeners, next, index);
+                    global::System.Array.Copy(_listeners, index + 1, next, index, next.Length - index);
+                    _listeners = next;
+                }
+            }
+        }
+
         public void RaiseCanExecuteChanged()
         {
-            if (_context is null || _thread == global::System.Environment.CurrentManagedThreadId)
-                CanExecuteChanged?.Invoke(this, global::System.EventArgs.Empty);
-            else
-                _context.Post(static state => ((__OwnerCommand)state!).RaiseCanExecuteChanged(), this);
+            foreach (var listener in _listeners) listener.Raise();
+        }
+
+        private sealed class Listener
+        {
+            internal readonly global::System.EventHandler Handler;
+            internal volatile bool Removed;
+            private readonly __OwnerCommand _command;
+            private readonly global::System.Threading.SynchronizationContext? _context;
+            private readonly int _thread = global::System.Environment.CurrentManagedThreadId;
+
+            internal Listener(__OwnerCommand command, global::System.EventHandler handler, global::System.Threading.SynchronizationContext? context)
+            {
+                _command = command;
+                Handler = handler;
+                _context = context;
+            }
+
+            internal void Raise()
+            {
+                if (_context is null || _thread == global::System.Environment.CurrentManagedThreadId)
+                    Handler(_command, global::System.EventArgs.Empty);
+                else
+                    _context.Post(static state =>
+                    {
+                        var listener = (Listener)state!;
+                        if (!listener.Removed) listener.Handler(listener._command, global::System.EventArgs.Empty);
+                    }, this);
+            }
         }
 """;
 
@@ -236,7 +303,8 @@ __RaiseMembers
         }
 
         internal global::System.Windows.Input.ICommand CancelCommand =>
-            _cancelCommand ??= new __TxCommand(_ => Cancel(), _ => CanBeCanceled);
+            _cancelCommand ?? global::System.Threading.Interlocked.CompareExchange(ref _cancelCommand,
+                new __TxCommand(_ => Cancel(), _ => CanBeCanceled), null) ?? _cancelCommand;
 
         public void Cancel()
         {
@@ -294,12 +362,17 @@ __RaiseMembers
 #if NET8_0_OR_GREATER
             await task.ConfigureAwait(global::System.Threading.Tasks.ConfigureAwaitOptions.ContinueOnCapturedContext |
                 global::System.Threading.Tasks.ConfigureAwaitOptions.SuppressThrowing);
-            if (task.IsFaulted || task.IsCanceled && source?.IsCancellationRequested != true) task.GetAwaiter().GetResult();
+            if (task.IsCompletedSuccessfully || source?.IsCancellationRequested == true && OnlyCanceled(task)) return;
+            task.GetAwaiter().GetResult();
 #else
             try { await task; }
-            catch (global::System.OperationCanceledException) when (task.IsCanceled && source?.IsCancellationRequested == true) { }
+            catch (global::System.OperationCanceledException) when (source?.IsCancellationRequested == true && OnlyCanceled(task)) { }
 #endif
         }
+
+        // Task.Run without the token reports a cancellation as a fault.
+        private static bool OnlyCanceled(global::System.Threading.Tasks.Task task) => task.IsCanceled ||
+            task.Exception is { } error && global::System.Linq.Enumerable.All(error.InnerExceptions, e => e is global::System.OperationCanceledException);
 
         public global::System.Threading.Tasks.Task ExecuteAsync(object? parameter = null) => Start(parameter, out _);
 

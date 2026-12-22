@@ -114,7 +114,7 @@ internal static class WpfExpressionText
             if (root is "sender" or "args" or "Element" or "Parent" or "Item") return true;
             if (context?.DataType is not { } model) return member is null;
             if (TypeMemberFinder.FindProperty(model, root) is { } property)
-                return member is null || ColorColorEnum(property, member) is null;
+                return member is null ? !SharesEnumName(property) : ColorColorEnum(property, member) is null;
             return TypeMemberFinder.EnumerateInstanceMemberLookupTypes(model).Any(type => !type.GetMembers(root).IsDefaultOrEmpty) ||
                 WpfElementSource.TryResolveDirect(root, context, out _, out _);
         }
@@ -160,6 +160,14 @@ internal static class WpfExpressionText
         {
             "AND" => "&&", "OR" => "||", "LT" => "<", "GT" => ">", "LTE" => "<=", "GTE" => ">=", _ => null
         };
+    }
+
+    // An enum is no Boolean operand, so after "or" this name can only be the type.
+    private static bool SharesEnumName(IPropertySymbol property)
+    {
+        var type = property.Type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+            ? nullable.TypeArguments[0] : property.Type;
+        return type.TypeKind == TypeKind.Enum && type.Name == property.Name;
     }
 
     /// <summary>

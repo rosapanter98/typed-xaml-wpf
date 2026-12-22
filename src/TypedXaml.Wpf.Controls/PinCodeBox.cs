@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -12,7 +13,7 @@ public sealed partial class PinCodeBox : Control
     [Part] private partial Panel? CellsHost { get; }
 
     [DependencyProperty(6)] public partial int Length { get; set; }
-    [DependencyProperty(TwoWay = true)] public partial string? Code { get; set; }
+    [DependencyProperty(TwoWay = true, Coerce = nameof(CoerceCode))] public partial string? Code { get; set; }
     [DependencyProperty(false)] public partial bool IsMasked { get; set; }
     [DependencyProperty(true)] public partial bool DigitsOnly { get; set; }
     [DependencyProperty] public partial ICommand? CompletedCommand { get; set; }
@@ -23,6 +24,7 @@ public sealed partial class PinCodeBox : Control
     private readonly List<TextBox> cells = new();
     private char[] buffer = new char[6];
     private bool updating;
+    private string? entered;
 
     public PinCodeBox()
     {
@@ -33,20 +35,42 @@ public sealed partial class PinCodeBox : Control
     {
         buffer = new char[Math.Clamp(value, 1, 12)];
         RebuildCells();
-        ApplyCodeText(Code, notify: false);
+        Project();
     }
 
     partial void OnCodeChanged(string? value)
     {
-        if (updating) return;
-        ApplyCodeText(value, notify: false);
+        if (!updating) FillBuffer(value);
+    }
+
+    // Coercion keeps the requested code, so Code can be set or bound before Length and DigitsOnly.
+    private string? CoerceCode(string? value)
+    {
+        if (!updating) entered = null;
+        return value is null ? null : new string(value.Where(IsAllowedChar).Take(Math.Clamp(Length, 1, 12)).ToArray());
+    }
+
+    private void Project()
+    {
+        // WPF coerces again from the value that was set or bound, not from what the user entered.
+        if (entered is { } text) SetEnteredCode(text);
+        else CoerceValue(CodeProperty);
+        FillBuffer(Code);
+    }
+
+    private void SetEnteredCode(string text)
+    {
+        updating = true;
+        try { SetCurrentValue(CodeProperty, text); }
+        finally { updating = false; }
+        entered = Code;
     }
 
     partial void OnIsMaskedChanged(bool value) => SyncCellsFromBuffer();
 
     partial void OnDigitsOnlyChanged(bool value)
     {
-        if (value) ApplyCodeText(Code, notify: false);
+        Project();
     }
 
     partial void OnPartsApplied() => RebuildCells();
@@ -59,7 +83,7 @@ public sealed partial class PinCodeBox : Control
     /// <summary>Distributes a pasted or programmatic string across the input cells.</summary>
     public void PasteCode(string? text)
     {
-        ApplyCodeText(text ?? string.Empty, notify: true);
+        ApplyCodeText(text ?? string.Empty);
     }
 
     private void RebuildCells()
@@ -84,6 +108,7 @@ public sealed partial class PinCodeBox : Control
                 Margin = new Thickness(i == 0 ? 0 : 8, 0, 0, 0),
                 Tag = index
             };
+            AutomationProperties.SetName(box, $"{(DigitsOnly ? "Digit" : "Character")} {i + 1} of {buffer.Length}");
             box.SetResourceReference(BackgroundProperty, new ThemeKeyExtension("Surface").ProvideValue(null!));
             box.SetResourceReference(BorderBrushProperty, new ThemeKeyExtension("Border").ProvideValue(null!));
             box.SetResourceReference(ForegroundProperty, new ThemeKeyExtension("Text").ProvideValue(null!));
@@ -192,11 +217,17 @@ public sealed partial class PinCodeBox : Control
         if (e.DataObject.GetDataPresent(DataFormats.UnicodeText) &&
             e.DataObject.GetData(DataFormats.UnicodeText) is string text)
         {
-            ApplyCodeText(text, notify: true);
+            ApplyCodeText(text);
         }
     }
 
-    private void ApplyCodeText(string? text, bool notify)
+    private void ApplyCodeText(string text)
+    {
+        FillBuffer(text);
+        CommitBuffer(notifyCompletion: true);
+    }
+
+    private void FillBuffer(string? text)
     {
         Array.Clear(buffer, 0, buffer.Length);
         var pos = 0;
@@ -210,7 +241,6 @@ public sealed partial class PinCodeBox : Control
             }
         }
         SyncCellsFromBuffer();
-        CommitBuffer(notifyCompletion: notify, preserveNull: !notify && text is null);
     }
 
     private void SyncCellsFromBuffer()
@@ -222,7 +252,7 @@ public sealed partial class PinCodeBox : Control
         }
     }
 
-    private void CommitBuffer(bool notifyCompletion, bool preserveNull = false)
+    private void CommitBuffer(bool notifyCompletion)
     {
         var chars = buffer.Where(c => c != '\0').ToArray();
         var needsCompact = false;
@@ -239,18 +269,7 @@ public sealed partial class PinCodeBox : Control
             SyncCellsFromBuffer();
 
         var joined = new string(chars);
-        if (!(preserveNull && chars.Length == 0 && Code is null))
-        {
-            updating = true;
-            try
-            {
-                SetCurrentValue(CodeProperty, joined);
-            }
-            finally
-            {
-                updating = false;
-            }
-        }
+        SetEnteredCode(joined);
 
         if (notifyCompletion && chars.Length == buffer.Length)
         {

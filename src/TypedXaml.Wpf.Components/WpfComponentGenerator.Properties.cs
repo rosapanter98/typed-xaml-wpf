@@ -103,7 +103,7 @@ public sealed partial class WpfComponentGenerator
             return;
         }
         if (!generatedMembers.TryGetValue(owner, out var generated))
-            generatedMembers.Add(owner, generated = new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            generatedMembers.Add(owner, generated = new HashSet<string>(StringComparer.Ordinal));
         generated.Add(name + "Property");
         if (readOnly) generated.Add(name + "PropertyKey");
         if (attached) generated.Add("Set" + name);

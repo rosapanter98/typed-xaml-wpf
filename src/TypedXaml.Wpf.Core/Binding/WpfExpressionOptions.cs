@@ -151,6 +151,8 @@ internal sealed class WpfExpressionOptions
             {
                 if (argument.Name == "TargetNullValue" && marker is not ("Expression" or "Async" or "TemplateBind"))
                     return Failure("TargetNullValue requires an Expression or Async result that can produce null.");
+                if (WpfCompiledBinding.HasUnclosedQuote(argument.RawValue ?? argument.Value))
+                    return Failure(argument.Name + " has an unterminated quoted value.");
                 string? literal = WpfBindingLiteral.ReadMarkupText(argument);
                 var raw = XamlQuotedValueSemantics.UnquoteWrapped((argument.RawValue ?? argument.Value).Trim());
                 if (raw.StartsWith("{}", StringComparison.Ordinal)) literal = literal.Substring(2);

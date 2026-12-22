@@ -34,4 +34,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\TypedXaml.Wpf.Build.Tasks\TypedXaml.Wpf.Build.Tasks.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\TypedXaml.Wpf.Build.Tasks\NativeInputFile.cs" Link="NativeInputFile.cs" />
+  </ItemGroup>
 </Project>

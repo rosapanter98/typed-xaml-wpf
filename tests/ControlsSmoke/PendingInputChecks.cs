@@ -26,9 +26,14 @@ internal static class PendingInputChecks
         await RejectedText("Meeting", "PART_Time", "25:00", "09:15", draft => draft.Meeting.TimeOfDay == new TimeSpan(9, 15, 0));
         await RejectedText("Due", "PART_TextBox", "nonsense", new DateTime(2026, 3, 4).ToShortDateString(),
             draft => draft.Due == new DateTime(2026, 3, 4));
+        await EnterKeepsRejectedDate();
+        await TimeSurvivesDateChange();
+        await EditorsOutsideFieldsBlockSave();
         await UnselectedTabStillConfirmsDiscard();
         await ValuesBeforeRanges();
         await RepeatedBackspaceKeepsTags();
+        await EditedRowFollowsItsList();
+        await ClosingReturnsFocus();
         await ActionDismissesItsNotification();
     }
 
@@ -68,6 +73,117 @@ internal static class PendingInputChecks
         window.Close();
     }
 
+    private static async Task EnterKeepsRejectedDate()
+    {
+        var draft = new Draft();
+        var form = new Form { SaveCommand = new Command(() => { }), Children = { new Field { Bind = "Due" } }, Edit = draft };
+        var elsewhere = new TextBox();
+        form.Children.Add(elsewhere);
+        var window = Show(form);
+        await Settle();
+        window.Activate();
+        var editor = (Control)((Field)form.Children[0]).Editor!;
+        var input = (TextBox)editor.Template.FindName("PART_TextBox", editor);
+        input.Focus();
+        input.Text = "nonsense";
+        input.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(input)!, 0, Key.Enter) { RoutedEvent = Keyboard.KeyDownEvent });
+        await Settle();
+        Require(input.Text == "nonsense" && form.HasErrors && !await form.TrySaveAsync(), "Enter keeps a rejected date on screen");
+        var accepted = new DateTime(2026, 3, 4).ToShortDateString();
+        input.Text = accepted;
+        elsewhere.Focus();
+        await Settle();
+        Require(input.Text == accepted && draft.Due == new DateTime(2026, 3, 4) && !form.HasErrors, "A valid date replaces the rejected one");
+        window.Close();
+    }
+
+    private static async Task TimeSurvivesDateChange()
+    {
+        var draft = new Draft();
+        var form = new Form { SaveCommand = new Command(() => { }), Children = { new Field { Bind = "Meeting" } }, Edit = draft };
+        var elsewhere = new TextBox();
+        form.Children.Add(elsewhere);
+        var window = Show(form);
+        await Settle();
+        window.Activate();
+        var picker = (DateTimePicker)((Field)form.Children[0]).Editor!;
+        var time = (TextBox)picker.Template.FindName("PART_Time", picker);
+        time.Focus();
+        time.Text = "25:00";
+        elsewhere.Focus();
+        await Settle();
+        ((DatePicker)picker.Template.FindName("PART_Date", picker)).SelectedDate = new DateTime(2026, 5, 5);
+        await Settle();
+        Require(time.Text == "25:00" && form.HasErrors && draft.Meeting == new DateTime(2026, 5, 5, 8, 0, 0),
+            "Picking a date keeps a rejected time on screen");
+        window.Close();
+    }
+
+    private static async Task EditorsOutsideFieldsBlockSave()
+    {
+        var draft = new Draft();
+        var saves = 0;
+        var direct = new NumberBox();
+        direct.SetBinding(NumberBox.ValueProperty, new Binding("Quantity") { Mode = BindingMode.TwoWay });
+        var form = new Form { SaveCommand = new Command(() => saves++), Children = { direct }, Edit = draft };
+        var window = Show(form);
+        await Settle();
+        var input = (TextBox)direct.Template.FindName("PART_Input", direct);
+        input.Text = "abc";
+        Require(form.IsDirty && !await form.TrySaveAsync() && form.HasErrors && saves == 0, "A form reports rejected text in an editor without a Field");
+        input.Text = "42";
+        Require(await form.TrySaveAsync() && draft.Quantity == 42, "Saving commits an editor without a Field");
+        input.Text = "abc";
+        form.Cancel();
+        await Settle();
+        Require(input.Text == "42" && !form.HasErrors, "Cancel restores an editor without a Field");
+        window.Close();
+    }
+
+    private static async Task EditedRowFollowsItsList()
+    {
+        var list = new ObservableCollection<string> { "a", "b" };
+        var editor = new CollectionEditor { ItemsSource = list };
+        var window = Show(editor);
+        await Settle();
+        ((ListBox)editor.Template.FindName("PART_Items", editor)).SelectedIndex = 1;
+        var text = (TextBox)editor.Template.FindName("PART_Text", editor);
+        text.Text = "typed";
+        list.Insert(0, "new");
+        await Settle();
+        list.Add("last");
+        await Settle();
+        Require(text.Text == "typed", "Typed text survives list changes elsewhere");
+        text.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(text)!, 0, Key.Enter) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+        Require(string.Join(",", list) == "new,a,typed,last", "The edit lands in the row that was being edited");
+        window.Close();
+    }
+
+    private static async Task ClosingReturnsFocus()
+    {
+        var opener = new Button { Content = "Open" };
+        var inside = new TextBox();
+        var drawer = new Drawer { ShowCloseButton = false, Content = inside };
+        var host = new NotificationHost();
+        var window = Show(new StackPanel { Children = { opener, drawer, host } });
+        await Settle();
+        window.Activate();
+        opener.Focus();
+        drawer.IsOpen = true;
+        await Settle();
+        Require(inside.IsKeyboardFocused, "A drawer without a close button takes the keyboard");
+        drawer.IsOpen = false;
+        await Settle();
+        Require(opener.IsKeyboardFocused, "Closing a drawer returns the keyboard");
+        host.Show("Saved", duration: TimeSpan.Zero);
+        await Settle();
+        ((Button)host.Template.FindName("PART_Dismiss", host)).Focus();
+        host.Dismiss();
+        await Settle();
+        Require(opener.IsKeyboardFocused, "Dismissing the last notification returns the keyboard");
+        window.Close();
+    }
+
     private static async Task UnselectedTabStillConfirmsDiscard()
     {
         var prompts = 0;
@@ -93,6 +209,35 @@ internal static class PendingInputChecks
         Require(rating.Value == 8, "Rating keeps a value that is set before its maximum");
         rating.Maximum = 5;
         Require(rating.Value == 5, "Rating clamps to a lower maximum");
+        var scored = new Pages { Page = 8 };
+        rating.Maximum = 10;
+        rating.SetBinding(Rating.ValueProperty, new Binding("Page") { Source = scored, Mode = BindingMode.TwoWay });
+        rating.Maximum = 5;
+        await Settle();
+        Require(rating.Value == 5 && scored.Page == 5, "Rating reports the value shown after its maximum drops");
+
+        var pin = new PinCodeBox { Code = "AB345678", Length = 8, DigitsOnly = false };
+        Require(pin.Code == "AB345678", "PinCodeBox keeps a code that is set before its length and policy");
+        pin.PasteCode("12345678");
+        pin.Length = 6;
+        pin.Length = 5;
+        pin.Length = 4;
+        Require(pin.Code == "1234", "PinCodeBox keeps an entered code through several length changes");
+
+        // A second limit change must not bring back the value from before the user's input.
+        var stars = new Rating { Maximum = 6 };
+        ((IRangeValueProvider)UIElementAutomationPeer.CreatePeerForElement(stars).GetPattern(PatternInterface.RangeValue)).SetValue(6);
+        stars.Maximum = 5;
+        stars.Maximum = 4;
+        Require(stars.Value == 4, "Rating keeps an entered value through several maximum changes");
+        var split = new SplitContainer { Pane1 = "a", Pane2 = "b", Pane1Length = new GridLength(100) };
+        var splitWindow = Show(split);
+        await Settle();
+        split.Pane1Length = new GridLength(150);
+        await Settle();
+        Require(((Grid)split.Template.FindName("PART_LayoutGrid", split)).ColumnDefinitions[0].ActualWidth == 150,
+            "SplitContainer follows Pane1Length after it is shown");
+        splitWindow.Close();
 
         var model = new Pages { Page = 8, Total = 10 };
         var pager = new Pagination();

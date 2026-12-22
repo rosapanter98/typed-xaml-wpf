@@ -105,7 +105,20 @@ public sealed partial class CollectionEditor : Control
 
     private void ItemsChanged(object? sender, NotifyCollectionChangedEventArgs args)
     {
-        if (!updating) UpdateEditor();
+        if (updating) return;
+        // Follow the edited row, so text that is still being typed lands in the right place.
+        if (args.Action == NotifyCollectionChangedAction.Add && args.NewStartingIndex >= 0 && args.NewStartingIndex <= editingIndex)
+            editingIndex += args.NewItems!.Count;
+        else if (args.Action == NotifyCollectionChangedAction.Remove && args.OldStartingIndex >= 0 &&
+                 args.OldStartingIndex + args.OldItems!.Count <= editingIndex)
+            editingIndex -= args.OldItems.Count;
+        else if (args.Action == NotifyCollectionChangedAction.Move)
+            editingIndex = args.OldStartingIndex == editingIndex ? args.NewStartingIndex
+                : editingIndex - (args.OldStartingIndex < editingIndex ? 1 : 0) +
+                  (args.NewStartingIndex <= editingIndex - (args.OldStartingIndex < editingIndex ? 1 : 0) ? 1 : 0);
+        // The list box can still report the old index here.
+        UpdateEditor(sameRow: original != null && Items?.SelectedItem as string == original && editingIndex >= 0 &&
+            editingIndex < ItemsSource?.Count && Equals(ItemsSource[editingIndex], original));
     }
 
     private void ResetList(int selection = 0)
@@ -128,11 +141,11 @@ public sealed partial class CollectionEditor : Control
         if (!updating && e.OriginalSource == Items) UpdateEditor();
     }
 
-    private void UpdateEditor()
+    private void UpdateEditor(bool sameRow = false)
     {
         if (Items == null) return;
         var source = ItemsSource;
-        int index = Items.SelectedIndex;
+        int index = sameRow ? editingIndex : Items.SelectedIndex;
         var editable = source is { IsReadOnly: false, IsFixedSize: false };
         Add?.SetCurrentValue(IsEnabledProperty, editable && (CreateItem != null || source is IList<string>));
         Remove?.SetCurrentValue(IsEnabledProperty, editable && index >= 0);
@@ -147,7 +160,7 @@ public sealed partial class CollectionEditor : Control
             Editor.SetCurrentValue(IsEnabledProperty, editable);
         }
         string? value = selected as string;
-        if (index != editingIndex || value != original)
+        if (!sameRow && (index != editingIndex || value != original))
         {
             editingIndex = index;
             original = value;

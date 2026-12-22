@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -166,6 +167,14 @@ public sealed partial class Form
                 }
                 else if (field.ErrorMessage != null) current.Add(new(field.ErrorMessage, field.Bind));
             }
+            foreach (var editor in CustomEditors)
+            {
+                if (!editor.InvalidInput) continue;
+                var field = Enclosing((DependencyObject)editor);
+                var name = AutomationProperties.GetName((DependencyObject)editor);
+                if (string.IsNullOrWhiteSpace(name)) name = field?.Caption ?? "This field";
+                current.Add(new($"{name} needs {editor.InvalidMessage}.", field?.Bind));
+            }
 
             // WPF already reports field errors through the editor. Some models also
             // return every property error when asked for errors on the entire object.
@@ -189,14 +198,23 @@ public sealed partial class Form
 
     /// <summary>Focus the first enabled editor with an error, in form order.</summary>
     public bool FocusFirstError() => Fields.Any(field =>
-        errors.Any(error => error.MemberName == field.Bind) && FocusEditor(field));
+        errors.Any(error => error.MemberName == field.Bind) && FocusEditor(field.Editor)) || FocusInvalidEditor();
 
     internal bool FocusError(FormError error) => Fields.Any(field =>
-        field.Bind == error.MemberName && FocusEditor(field));
+        field.Bind == error.MemberName && FocusEditor(field.Editor)) || error.MemberName == null && FocusInvalidEditor();
 
-    private static bool FocusEditor(Field field)
+    private bool FocusInvalidEditor() => CustomEditors.Any(editor => editor.InvalidInput && FocusEditor((FrameworkElement)editor));
+
+    private static Field? Enclosing(DependencyObject element)
     {
-        if (field.Editor is not { IsVisible: true, IsEnabled: true } editor) return false;
+        for (var current = element; current is not (null or Form); current = VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current))
+            if (current is Field field) return field;
+        return null;
+    }
+
+    private static bool FocusEditor(FrameworkElement? target)
+    {
+        if (target is not { IsVisible: true, IsEnabled: true } editor) return false;
         editor.BringIntoView();
         return editor.IsKeyboardFocusWithin || FocusWithin(editor);
 

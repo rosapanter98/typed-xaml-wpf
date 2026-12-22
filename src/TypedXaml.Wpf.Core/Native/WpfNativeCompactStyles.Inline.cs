@@ -89,7 +89,10 @@ internal sealed partial class WpfNativeCompactStyles
             string.IsNullOrEmpty(prefix) ? owner.Name.LocalName : prefix + ":" + owner.Name.LocalName));
         if (owner.Elements().FirstOrDefault(e => e.Name.LocalName.EndsWith(".Style", StringComparison.Ordinal)) is { } conflict)
         {
-            Report(conflict, "An inline style is already present. Move it to a keyed resource and use Style=\"{StaticResource ...}\".", context);
+            // Hover.* and the other state setters have already become a Style without a source position.
+            if (!((System.Xml.IXmlLineInfo)conflict).HasLineInfo() && owner.Elements(When).FirstOrDefault() is { } when)
+                Report(when, "tx:When cannot be combined with inline state setters such as Hover.Background on the same element. Move one of them to a keyed Style.", context);
+            else Report(conflict, "An inline style is already present. Move it to a keyed resource and use Style=\"{StaticResource ...}\".", context);
             return style;
         }
         if (owner.Attribute("Style") is { } existing)

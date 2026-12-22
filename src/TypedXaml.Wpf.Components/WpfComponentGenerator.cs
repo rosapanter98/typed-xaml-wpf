@@ -380,7 +380,24 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         if (name.Length != 0) source.Append("namespace ").Append(name).Append("\n{\n");
         source.Append(classAttributes).Append("partial class @").Append(owner.Name).Append("\n{\n").Append(members).Append("\n}\n");
         if (name.Length != 0) source.Append("}\n");
-        output.AddSource("TypedXaml." + feature + "." + owner.ToDisplayString() + ".g.cs", SourceText.From(source.ToString(), Encoding.UTF8));
+        output.AddSource(HintName(feature, owner), SourceText.From(source.ToString(), Encoding.UTF8));
+    }
+
+    // Roslyn compares generated file names without case and rejects the @ of an escaped identifier.
+    private static string HintName(string feature, INamedTypeSymbol owner)
+    {
+        var name = "TypedXaml." + feature + "." + (owner.ContainingNamespace.IsGlobalNamespace ? "" : owner.ContainingNamespace.ToDisplayString() + ".") +
+            owner.MetadataName;
+        for (INamespaceOrTypeSymbol current = owner; current.ContainingNamespace is { } parent; current = parent)
+        {
+            if (!parent.GetMembers().Any(other => other.MetadataName != current.MetadataName &&
+                string.Equals(other.MetadataName, current.MetadataName, StringComparison.OrdinalIgnoreCase))) continue;
+            var hash = 2166136261u;
+            foreach (var letter in name) hash = unchecked((hash ^ letter) * 16777619u);
+            name += "." + hash.ToString("x8", System.Globalization.CultureInfo.InvariantCulture);
+            break;
+        }
+        return name.Replace("@", "") + ".g.cs";
     }
 
     private static bool Inherits(INamedTypeSymbol? type, INamedTypeSymbol? expected)

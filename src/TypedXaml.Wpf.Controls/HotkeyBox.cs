@@ -1,5 +1,8 @@
 using System.Text;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
 
@@ -24,6 +27,22 @@ public sealed partial class HotkeyBox : Control
         LostKeyboardFocus += (_, _) => SetCurrentValue(IsRecordingProperty, false);
         MouseLeftButtonDown += OnMouseLeftButtonDown;
         PreviewKeyDown += OnPreviewKeyDown;
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+    private sealed class Peer(HotkeyBox owner) : FrameworkElementAutomationPeer(owner), IValueProvider
+    {
+        protected override string GetClassNameCore() => nameof(HotkeyBox);
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Edit;
+        protected override string GetNameCore() =>
+            base.GetNameCore() is { Length: > 0 } name ? name : ((HotkeyBox)Owner).Placeholder ?? "";
+        public override object? GetPattern(PatternInterface pattern) =>
+            pattern == PatternInterface.Value ? this : base.GetPattern(pattern);
+        // A shortcut is recorded from the keyboard, not typed as text.
+        public bool IsReadOnly => true;
+        public string Value => ((HotkeyBox)Owner).DisplayText ?? "";
+        public void SetValue(string value) => throw new InvalidOperationException("Press the shortcut to record it.");
     }
 
     private void OnMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -98,8 +117,12 @@ public sealed partial class HotkeyBox : Control
         }
     }
 
-    private void UpdateDisplayText(KeyGesture? gesture) =>
+    private void UpdateDisplayText(KeyGesture? gesture)
+    {
+        var previous = DisplayText;
         SetCurrentValue(DisplayTextProperty, FormatGesture(gesture));
+        UIElementAutomationPeer.FromElement(this)?.RaisePropertyChangedEvent(ValuePatternIdentifiers.ValueProperty, previous, DisplayText);
+    }
 
     internal static string FormatGesture(KeyGesture? gesture)
     {

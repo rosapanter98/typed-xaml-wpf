@@ -39,7 +39,8 @@ public sealed partial class SplitContainer : Control
     {
         savedPane1Length = null;
         savedPane2Length = null;
-        RebuildLayout();
+        // The grid still holds the previous length, or one the user dragged. The new one replaces it.
+        RebuildLayout(keepSizes: false);
     }
     partial void OnMinPane1LengthChanged(double value) => RebuildLayout();
     partial void OnMinPane2LengthChanged(double value) => RebuildLayout();
@@ -52,12 +53,12 @@ public sealed partial class SplitContainer : Control
         RebuildLayout();
     }
 
-    private void RebuildLayout()
+    private void RebuildLayout(bool keepSizes = true)
     {
         if (LayoutGrid is not { } grid || Pane1Host is not { } p1 || Pane2Host is not { } p2 || Splitter is not { } splitter)
             return;
 
-        if (activeOrientation is { } prevOrientation &&
+        if (keepSizes && activeOrientation is { } prevOrientation &&
             p1.Visibility == Visibility.Visible &&
             p2.Visibility == Visibility.Visible)
         {

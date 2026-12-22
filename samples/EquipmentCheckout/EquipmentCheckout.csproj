@@ -85,7 +85,7 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(CheckoutVerifyComponents)' == 'true' and !$([System.String]::Copy('$(CheckoutPackageVersion)').StartsWith('3.0.0-preview'))">
     <CheckoutVerifyReactive>true</CheckoutVerifyReactive>
-    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_REACTIVE</DefineConstants>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_REACTIVE;CHECKOUT_VERIFY_SHORTCUT_MOVE</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(CheckoutVerifyReactive)' != 'true'">
     <Page Remove="Verification\ReactiveReturnProbe.xaml" />

@@ -244,13 +244,14 @@ internal static class AppSmoke
 #if CHECKOUT_FORMS_23
         var save = Named<Button>(form, "SaveButton");
         Require(Equals(save.ToolTip, "Ctrl+S"), "Show the active Save shortcut.");
-        var input = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
-            PresentationSource.FromVisual(form), 0, System.Windows.Input.Key.Escape)
-            { RoutedEvent = System.Windows.Input.Keyboard.KeyDownEvent };
+        // Start at the edited field so the probe also exercises the TextBox's input handling.
+        var editor = Named<TextBox>(form, "EquipmentField");
+        var input = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(editor),
+            Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.KeyDownEvent };
         var modifiers = Keyboard.Modifiers;
         if (modifiers != ModifierKeys.None)
             throw new InvalidOperationException($"Cannot probe plain Escape while {modifiers} is held.");
-        form.RaiseEvent(input);
+        editor.RaiseEvent(input);
         Require(input.Handled && !model.IsDirty,
             $"Escape should use Cancel before the editor loses focus. Handled={input.Handled}, " +
             $"dirty={model.IsDirty}, canEdit={model.CanEdit}, modifiers={Keyboard.Modifiers}.");

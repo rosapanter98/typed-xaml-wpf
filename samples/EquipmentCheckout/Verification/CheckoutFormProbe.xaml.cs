@@ -50,11 +50,12 @@ public partial class CheckoutFormProbe : UserControl
             if (!passed) throw new InvalidOperationException(reason);
         }
 
-        bool Press(Key key)
+        bool Press(Key key, UIElement? origin = null)
         {
-            var input = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(view), 0, key)
+            origin ??= view.Asset;
+            var input = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(origin), 0, key)
                 { RoutedEvent = Keyboard.KeyDownEvent };
-            view.Asset.RaiseEvent(input);
+            origin.RaiseEvent(input);
             return input.Handled;
         }
 
@@ -114,6 +115,19 @@ public partial class CheckoutFormProbe : UserControl
         panel.Children.Add(view.Save);
         HeadlessWindow.Pump();
         Check(Press(Key.F5) && model.Saved.Count == 2, "A reloaded shortcut runs once.");
+#if CHECKOUT_VERIFY_SHORTCUT_MOVE
+        var other = new StackPanel { DataContext = model };
+        using var second = new HeadlessWindow(other, 560, 380);
+        panel.Children.Remove(view.Save);
+        other.Children.Add(view.Save);
+        other.UpdateLayout();
+        // Loaded and Unloaded are deferred. Route once before either can clean up the old handler.
+        Check(view.Save.IsVisible && !Press(Key.F5) && model.Saved.Count == 2,
+            "The old window must not save after the button has moved.");
+        HeadlessWindow.Pump();
+        Check(!Press(Key.F5) && Press(Key.F5, other) && model.Saved.Count == 3,
+            "Only the new window can invoke the shortcut after the move.");
+#endif
         Console.WriteLine("PASS  Responsive checkout form matches stock WPF, validates and routes shortcuts.");
     }
 }

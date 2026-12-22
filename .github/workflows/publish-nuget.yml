@@ -1057,6 +1057,34 @@ jobs:
           if (Test-Path -LiteralPath $tools) { Remove-Item -LiteralPath $tools -Recurse -Force }
           Expand-Archive -LiteralPath $archive -DestinationPath $tools -Force
           $publisher = Join-Path $tools 'tools/vssdk/bin/VsixPublisher.exe'
+          $msalPath = Join-Path (Split-Path $publisher -Parent) 'lib\Microsoft.Identity.Client.dll'
+          if (Test-Path -LiteralPath $msalPath) {
+              $msalVersion = [System.Reflection.AssemblyName]::GetAssemblyName($msalPath).Version.ToString()
+              $configPath = "$publisher.config"
+              $config = [xml](Get-Content -LiteralPath $configPath -Raw)
+              $asmNs = 'urn:schemas-microsoft-com:asm.v1'
+              $nsMgr = [System.Xml.XmlNamespaceManager]::new($config.NameTable)
+              $nsMgr.AddNamespace('asm', $asmNs)
+              $binding = $config.SelectSingleNode('/configuration/runtime/asm:assemblyBinding', $nsMgr)
+              $dep = $config.SelectSingleNode("/configuration/runtime/asm:assemblyBinding/asm:dependentAssembly[asm:assemblyIdentity/@name='Microsoft.Identity.Client']", $nsMgr)
+              if (!$dep) {
+                  $dep = $config.CreateElement('dependentAssembly', $asmNs)
+                  $id = $config.CreateElement('assemblyIdentity', $asmNs)
+                  $id.SetAttribute('name', 'Microsoft.Identity.Client')
+                  $id.SetAttribute('publicKeyToken', '0a613f4dd989e8ae')
+                  $id.SetAttribute('culture', 'neutral')
+                  [void]$dep.AppendChild($id)
+                  [void]$binding.AppendChild($dep)
+              }
+              $redir = $dep.SelectSingleNode('asm:bindingRedirect', $nsMgr)
+              if (!$redir) {
+                  $redir = $config.CreateElement('bindingRedirect', $asmNs)
+                  [void]$dep.AppendChild($redir)
+              }
+              $redir.SetAttribute('oldVersion', "0.0.0.0-$msalVersion")
+              $redir.SetAttribute('newVersion', $msalVersion)
+              $config.Save($configPath)
+          }
           Write-Host "Using Microsoft.VSSDK.BuildTools 18.12.1606, VsixPublisher $((Get-Item -LiteralPath $publisher).VersionInfo.FileVersion)"
           if (!$env:ACTIONS_ID_TOKEN_REQUEST_URL -or !$env:ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
               throw 'GitHub OIDC token environment variables are missing.'

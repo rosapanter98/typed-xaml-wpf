@@ -11,6 +11,169 @@ namespace TypedXaml.Wpf.Native.Tests;
 public sealed partial class ReactiveComponentTests
 {
     [Fact]
+    public async Task Cancellation_preserves_the_operation_token_and_raises_one_change_per_transition()
+    {
+        var assembly = Build("""
+            using System.Threading;
+            using System.Threading.Tasks;
+            using TypedXaml.Wpf;
+            public sealed partial class Editor
+            {
+                public CancellationToken Token { get; private set; }
+                [Command(Cancelable = true)] private Task SendAsync(CancellationToken token)
+                {
+                    Token = token;
+                    return Task.Delay(Timeout.Infinite, token);
+                }
+            }
+            """, warningsAsErrors: true);
+        dynamic editor = Activator.CreateInstance(assembly.GetType("Editor")!)!;
+        dynamic send = editor.SendCommand;
+        var changes = new List<bool>();
+        ((INotifyPropertyChanged)send).PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == "CanBeCanceled") changes.Add((bool)send.CanBeCanceled);
+        };
+        Task pending = send.ExecuteAsync();
+        send.Cancel();
+        send.Cancel();
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal((CancellationToken)editor.Token, error.CancellationToken);
+        Assert.Equal(new[] { true, false }, changes);
+        Assert.False((bool)send.IsRunning);
+    }
+
+    [Fact]
+    public async Task Throwing_cancellation_callback_does_not_strand_concurrent_operations()
+    {
+        var assembly = Build("""
+            using System.Threading;
+            using System.Threading.Tasks;
+            using TypedXaml.Wpf;
+            public sealed partial class Editor
+            {
+                [Command(AllowConcurrentExecutions = true)] private Task SendAsync(bool fail, CancellationToken token)
+                {
+                    if (fail) token.Register(() => throw new System.InvalidOperationException("callback"));
+                    return Task.Delay(Timeout.Infinite, token);
+                }
+            }
+            """, warningsAsErrors: true);
+        dynamic editor = Activator.CreateInstance(assembly.GetType("Editor")!)!;
+        dynamic send = editor.SendCommand;
+        Task first = send.ExecuteAsync(true);
+        Task second = send.ExecuteAsync(false);
+        var failure = Assert.Throws<AggregateException>(() => { send.Cancel(); });
+        Assert.Equal("callback", Assert.Single(failure.Flatten().InnerExceptions).Message);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(TimeSpan.FromSeconds(3)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => second.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.False((bool)send.IsRunning);
+        Assert.False((bool)send.CanBeCanceled);
+    }
+
+    [Fact]
+    public async Task A_reentrant_concurrent_start_keeps_the_latest_execution()
+    {
+        var assembly = Build("""
+            using System.Threading.Tasks;
+            using TypedXaml.Wpf;
+            public sealed partial class Editor
+            {
+                public TaskCompletionSource Outer { get; } = new();
+                public TaskCompletionSource Inner { get; } = new();
+                public Task? Nested { get; private set; }
+                [Command(AllowConcurrentExecutions = true)]
+                private Task SendAsync(bool nest)
+                {
+                    if (!nest) return Inner.Task;
+                    Nested = SendCommand.ExecuteAsync(false);
+                    return Outer.Task;
+                }
+            }
+            """, warningsAsErrors: true);
+        dynamic editor = Activator.CreateInstance(assembly.GetType("Editor")!)!;
+        Task first = editor.SendCommand.ExecuteAsync(true);
+        Task latest = editor.Nested;
+        editor.Outer.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Same(latest, (Task)editor.SendCommand.ExecutionTask);
+        Assert.True((bool)editor.SendCommand.IsRunning);
+        editor.Inner.SetResult();
+        await latest.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False((bool)editor.SendCommand.IsRunning);
+    }
+
+    [Fact]
+    public async Task Missing_task_faults_the_command_without_permanently_disabling_retry()
+    {
+        var assembly = Build("""
+            using System.Threading.Tasks;
+            using TypedXaml.Wpf;
+            public sealed partial class Editor
+            {
+                private int attempts;
+                [Command] private Task SendAsync() => ++attempts == 1 ? null! : Task.CompletedTask;
+            }
+            """, warningsAsErrors: true);
+        dynamic editor = Activator.CreateInstance(assembly.GetType("Editor")!)!;
+        Task first = editor.SendCommand.ExecuteAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => first);
+        Assert.False((bool)editor.SendCommand.IsRunning);
+        Task retry = editor.SendCommand.ExecuteAsync();
+        Assert.True(retry.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task Suspended_commands_forward_all_faults_and_restore_availability()
+    {
+        var assembly = Build("""
+            using System.Threading.Tasks;
+            using TypedXaml.Wpf;
+            public sealed partial class Editor
+            {
+                public TaskCompletionSource Gate { get; } = new();
+                [Command] private Task SaveAsync() => Gate.Task;
+            }
+            """, warningsAsErrors: true);
+        dynamic editor = Activator.CreateInstance(assembly.GetType("Editor")!)!;
+        Task task = editor.SaveCommand.ExecuteAsync();
+        var faults = new Exception[] { new InvalidOperationException(), new ArgumentException() };
+        ((TaskCompletionSource)editor.Gate).SetException(faults);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => task.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.Equal(faults, task.Exception!.InnerExceptions);
+        Assert.True((bool)editor.SaveCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void A_replaced_collection_cannot_invalidate_the_new_model_mid_notification()
+    {
+        var assembly = Build("""
+            using System.Collections.ObjectModel;
+            using TypedXaml.Wpf;
+            public sealed partial class Editor
+            {
+                [State] private ObservableCollection<int> rows = new();
+                public int Count => Rows.Count;
+                [Command(CanExecute = nameof(HasRows))] private void Save() { }
+                private bool HasRows => Count > 0;
+            }
+            """, warningsAsErrors: true);
+        dynamic editor = Activator.CreateInstance(assembly.GetType("Editor")!)!;
+        var old = new System.Collections.ObjectModel.ObservableCollection<int>();
+        var current = new System.Collections.ObjectModel.ObservableCollection<int>();
+        old.CollectionChanged += (_, _) => editor.Rows = current;
+        editor.Rows = old;
+        int changes = 0, guards = 0;
+        ((INotifyPropertyChanged)editor).PropertyChanged += (_, e) => { if (e.PropertyName == "Count") changes++; };
+        ICommand save = editor.SaveCommand;
+        save.CanExecuteChanged += (_, _) => guards++;
+        old.Add(1);
+        current.Add(2);
+        Assert.Equal((2, 2), (changes, guards));
+        Assert.True(save.CanExecute(null));
+    }
+
+    [Fact]
     public async Task Task_commands_report_running_cancel_and_recover_with_a_typed_payload()
     {
         var assembly = Build("""

@@ -210,19 +210,86 @@ method with `[DependsOn(nameof(Email))]` or `[DependsOn("Draft.Borrower")]`.
 Use declared properties when a different generator supplies the nested
 model. Collection membership changes and edits to individual items are
 separate events. A LINQ query over a collection does not subscribe to every item.
+When a listener replaces a collection during an event, a pending notification
+from the old collection is ignored. Custom collection wrappers should raise
+`CollectionChanged` with the wrapper itself as sender.
+
+**Item changes and batches.** Declare the row property that affects your
+summary. Use `Batch = true` if the user can change many rows at once.
+
+```csharp
+[State(Batch = true)]
+private ObservableCollection<Line> lines = new();
+
+[DependsOn("Lines[].Selected")]
+public int SelectedCount => Lines.Count(line => line.Selected);
+
+public void SelectAll()
+{
+    using (DeferLinesNotifications())
+        foreach (var line in Lines) line.Selected = true;
+}
+```
+
+`Lines[].Selected` watches one readable property on each notifying row.
+You can also put it on a command guard method. The generator follows rows
+added, removed or replaced in the collection. Duplicate references share
+one listener. Without the item path, only membership changes trigger the
+collection dependency.
+
+`Batch` works independently on a notifying collection declared with `[State]`,
+`[Observable]` or `[Prop]` and used by a computed property or command guard.
+The outermost scope refreshes each affected dependent and command once.
+You can still read current values inside the scope. Individual row events
+and the collection's own events continue immediately, including those seen
+by WPF controls. Replacing the collection refreshes immediately and clears
+pending changes from the old collection.
 
 **Async commands.** A trailing `CancellationToken` is supplied by the generated
 command. A payload can precede it. `Cancelable = true` also generates a cancel
 command. `IsRunning` stays true until all active operations finish. When
 `AllowConcurrentExecutions = true`, cancellation requests stop all currently
 cancellable executions and `ExecutionTask` represents the latest execution.
-The operation must observe its token. Direct callers can await
-`SendCommand.ExecuteAsync()` and catch exceptions. For button execution,
+The operation must observe its token. If a cancellation callback throws,
+`Cancel()` still signals the other operations in its snapshot before reporting
+the callback failures as an `AggregateException`.
+
+Direct callers can await `SendCommand.ExecuteAsync()` and catch exceptions.
+A cancelled execution preserves the token from the underlying task. An
+invalid null task faults that execution and allows retry. For button execution,
 faults normally propagate to the UI context. With
 `FlowExceptionsToTaskScheduler = true`, observe faults through `ExecutionTask`.
 Task command properties now expose an owner-specific type implementing
 `ICommand`. Rebuild consumers of libraries exporting those properties when
 upgrading from preview.2.
+
+**Command progress.** Opt in on a task command and bind to its `Progress`.
+Report values in the same units as the progress bar.
+
+```csharp
+[Command(Progress = true, Cancelable = true)]
+private async Task UploadAsync(IProgress<double> progress, CancellationToken token)
+{
+    var files = Files.ToArray();
+    for (int i = 0; i < files.Length; i++)
+    {
+        await UploadFileAsync(files[i], token);
+        progress.Report(100d * (i + 1) / files.Length);
+    }
+}
+```
+
+```xml
+<ProgressBar Maximum="100" Value="{tx:Bind UploadCommand.Progress}" />
+```
+
+An optional command parameter comes first, followed by `IProgress<double>`
+and an optional cancellation token. Start on the UI thread so worker reports
+can use its synchronization context. Queued updates may coalesce. The last
+delivered value stays visible until the next run resets it to zero. Reports
+after cancellation or completion are ignored. Use a single execution per
+progress command. With `Progress` omitted, an existing `IProgress<double>`
+argument remains an ordinary command parameter.
 
 ### Prevent double submissions
 

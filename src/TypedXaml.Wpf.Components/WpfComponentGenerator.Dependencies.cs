@@ -27,7 +27,9 @@ public sealed partial class WpfComponentGenerator
 
         private readonly Dictionary<string, Node> nodes = new(StringComparer.Ordinal);
         internal readonly HashSet<string> RootNames = new(StringComparer.Ordinal);
-        internal IEnumerable<string> Sources => nodes.SelectMany(kv => kv.Value.Members.Select(m => kv.Key + "." + m));
+        internal readonly Dictionary<string, HashSet<string>> ItemMembers = new(StringComparer.Ordinal);
+        internal IEnumerable<string> Sources => nodes.SelectMany(kv => kv.Value.Members.Select(m => kv.Key + "." + m))
+            .Concat(ItemMembers.SelectMany(kv => kv.Value.Select(m => kv.Key + "[]." + m)));
 
         internal void Collect(SyntaxNode body, HashSet<string> references)
         {
@@ -76,10 +78,40 @@ public sealed partial class WpfComponentGenerator
             {
                 if (attr.AttributeClass?.ToDisplayString() != "TypedXaml.Wpf.DependsOnAttribute") continue;
                 var path = attr.ConstructorArguments.FirstOrDefault().Value as string;
+                if (path != null && path.Contains("[]"))
+                {
+                    if (AddItemPath(path, references)) continue;
+                    output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, attr.ApplicationSyntaxReference?.GetSyntax(output.CancellationToken).GetLocation(),
+                        $"[DependsOn] path '{path}' on '{member.Name}' must use Collection[].Property with a notifying collection and a readable property on a notifying item."));
+                    continue;
+                }
                 if (path != null && AddPath(path, references)) continue;
                 output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, attr.ApplicationSyntaxReference?.GetSyntax(output.CancellationToken).GetLocation(),
                     $"[DependsOn] path '{path}' on '{member.Name}' must name a reactive property or an observable property path rooted in one."));
             }
+        }
+
+        private bool AddItemPath(string path, HashSet<string> references)
+        {
+            var split = path.IndexOf("[].", StringComparison.Ordinal);
+            if (split < 1) return false;
+            var root = path.Substring(0, split);
+            var property = path.Substring(split + 3);
+            if (!roots.TryGetValue(root, out var collection) || !collection.IsReferenceType ||
+                !collection.AllInterfaces.Contains(incc, SymbolEqualityComparer.Default)) return false;
+            var sequences = collection.AllInterfaces.Where(i =>
+                i.OriginalDefinition.SpecialType == SpecialType.System_Collections_Generic_IEnumerable_T).ToArray();
+            if (sequences.Length != 1 || sequences[0].TypeArguments[0] is not INamedTypeSymbol item ||
+                !item.IsReferenceType || ReadableProperty(item, property) is null ||
+                (!item.AllInterfaces.Contains(inpc, SymbolEqualityComparer.Default) && !reactiveOwners.Contains(item.OriginalDefinition)))
+                return false;
+
+            if (!ItemMembers.TryGetValue(root, out var members))
+                ItemMembers.Add(root, members = new HashSet<string>(StringComparer.Ordinal));
+            members.Add(property);
+            references.Add(root);
+            references.Add(path);
+            return true;
         }
 
         private bool AddPath(string path, HashSet<string> references)

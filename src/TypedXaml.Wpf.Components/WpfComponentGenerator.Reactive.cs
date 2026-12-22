@@ -86,7 +86,8 @@ public sealed partial class WpfComponentGenerator
         """;
 
     private static void EmitReactiveComponent(SourceProductionContext output, Compilation compilation, INamedTypeSymbol owner,
-        HashSet<INamedTypeSymbol> reactiveOwners, Dictionary<INamedTypeSymbol, HashSet<string>> generatedMembers, ref bool emitPendingCollection, ref bool emitLocalValidation)
+        HashSet<INamedTypeSymbol> reactiveOwners, Dictionary<INamedTypeSymbol, HashSet<string>> generatedMembers, ref bool emitPendingCollection, ref bool emitLocalValidation,
+        CollectionFeatures collections)
     {
         var token = output.CancellationToken;
         if (owner.ContainingType is not null || owner.IsFileLocal)
@@ -295,6 +296,21 @@ public sealed partial class WpfComponentGenerator
             var injectToken = isAsync && cancellationSymbol is not null && method.Parameters.Length != 0 &&
                 SymbolEqualityComparer.Default.Equals(method.Parameters.Last().Type, cancellationSymbol);
             var payloadCount = method.Parameters.Length - (injectToken ? 1 : 0);
+            var progress = attr.NamedArguments.Any(kv => kv.Key == "Progress" && kv.Value.Value is true);
+            if (progress)
+            {
+                if (!isAsync || payloadCount == 0 ||
+                    method.Parameters[payloadCount - 1].Type is not INamedTypeSymbol reporter ||
+                    !SymbolEqualityComparer.Default.Equals(reporter.OriginalDefinition, compilation.GetTypeByMetadataName("System.IProgress`1")) ||
+                    reporter.TypeArguments[0].SpecialType != SpecialType.System_Double ||
+                    attr.NamedArguments.Any(kv => kv.Key == "AllowConcurrentExecutions" && kv.Value.Value is true))
+                {
+                    output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, method.Locations.FirstOrDefault() ?? Location.None,
+                        $"[Command(Progress = true)] on '{method.Name}' requires a non-concurrent Task method with IProgress<double> before the optional trailing CancellationToken."));
+                    continue;
+                }
+                payloadCount--;
+            }
             if (method.IsStatic || method.IsGenericMethod || payloadCount > 1 ||
                 injectToken && payloadCount == 1 && SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, cancellationSymbol) ||
                 method.Parameters.Any(p => p.RefKind != RefKind.None || p.Type.IsRefLikeType || p.Type.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer))
@@ -361,7 +377,7 @@ public sealed partial class WpfComponentGenerator
             ownerGenerated.Add(cmdPropName);
             if (cancelName is not null) ownerGenerated.Add(cancelName);
             commands.Add(new CommandInfo(method, cmdPropName, isAsync, canExecuteName, guard, allowConcurrent,
-                injectToken, cancelName, flowExceptions));
+                injectToken, cancelName, flowExceptions, progress));
         }
 
         var roots = stateFields.ToDictionary(s => s.PropertyName, s => s.Field.Type, StringComparer.Ordinal);
@@ -519,17 +535,56 @@ public sealed partial class WpfComponentGenerator
             if (MayNotifyCollection(prop.Type) && (dependents[prop.Name].Count > 0 || dependentCommands[prop.Name].Count > 0))
                 trackedCollections.Add((prop.Name, prop.Name, "__On" + prop.Name + "CollectionChanged", false));
 
+        var batches = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (field, property) in stateFields)
+            CheckBatch(field.Source, property);
+        foreach (var (property, _) in propSymbols)
+            CheckBatch(property, property.Name);
+        collections.Batch |= batches.Count != 0;
+        collections.Items |= nested.ItemMembers.Count != 0;
+
+        void CheckBatch(ISymbol member, string property)
+        {
+            var attr = member.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() is
+                "TypedXaml.Wpf.StateAttribute" or "TypedXaml.Wpf.ObservableAttribute" or "TypedXaml.Wpf.PropAttribute");
+            if (attr is null || !attr.NamedArguments.Any(k => k.Key == "Batch" && k.Value.Value is true)) return;
+            var method = "Defer" + property + "Notifications";
+            if (!trackedCollections.Any(tc => tc.PropKey == property) ||
+                !roots[property].AllInterfaces.Contains(notifyCollectionSymbol, SymbolEqualityComparer.Default))
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, member.Locations.FirstOrDefault() ?? Location.None,
+                    $"Batch on '{property}' requires a notifying collection used by a computed property or command guard."));
+            else if (method == owner.Name || HasMemberInHierarchy(owner, method) || !ownerGenerated.Add(method))
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, member.Locations.FirstOrDefault() ?? Location.None,
+                    $"Generated collection method '{method}' collides with an existing member."));
+            else batches.Add(property);
+        }
+
+        // Reuse the same instance delegate across collection replacement and remounts.
+        foreach (var tc in trackedCollections)
+            sb.AppendLine($"    private global::System.Collections.Specialized.NotifyCollectionChangedEventHandler? __cached{tc.HandlerName};");
+
         // A view can be discarded before it ever reaches a PresentationSource.
         // Use WPF's weak manager until first mount and direct events on the hot path.
         string CollectionChange(string source, string handler, bool add, string receiver = "")
         {
-            var direct = $"{source}.CollectionChanged {(add ? "+=" : "-=")} {receiver}{handler};";
-            if (!isFrameworkElement) return direct;
-            var slot = receiver + "__pending" + handler;
-            var weak = add
-                ? $"{slot} = new global::TypedXaml.Wpf.__TxPendingCollection({source}, {receiver}{handler});"
-                : $"{{ {slot}?.Detach(); {slot} = null; }}";
-            return $"{{ if ({receiver}__reactiveMounted) {direct} else {weak} }}";
+            var direct = $"{source}.CollectionChanged {(add ? "+=" : "-=")} ({receiver}__cached{handler} ??= {receiver}{handler});";
+            var subscription = direct;
+            if (isFrameworkElement)
+            {
+                var slot = receiver + "__pending" + handler;
+                var weak = add
+                    ? $"{slot} = new global::TypedXaml.Wpf.__TxPendingCollection({source}, {receiver}{handler});"
+                    : $"{{ {slot}?.Detach(); {slot} = null; }}";
+                subscription = $"{{ if ({receiver}__reactiveMounted) {direct} else {weak} }}";
+            }
+            if (nested.ItemMembers.Count == 0 && batches.Count == 0) return subscription;
+            var key = trackedCollections.First(tc => tc.HandlerName == handler).PropKey;
+            var update = !add && batches.Contains(key) ? $"{receiver}__batch{key}?.Discard();" : "";
+            if (nested.ItemMembers.ContainsKey(key))
+                update += add
+                    ? $"({receiver}__items{key} ??= new global::TypedXaml.Wpf.__TxItems(item => {receiver}__Publish{key}(item))).Reset((global::System.Collections.IEnumerable){source});"
+                    : $"{receiver}__items{key}?.Reset(null);";
+            return update.Length == 0 ? subscription : $"{{ {subscription} {update} }}";
         }
 
         // Auto-wire DataContext on [Component] FrameworkElements without breaking parent [Prop] bindings:
@@ -603,7 +658,7 @@ public sealed partial class WpfComponentGenerator
                 if (tc.IsField)
                     sb.Append("            __colInit_").Append(tc.PropKey).AppendLine(" = true;");
                 sb.Append("            if (this.@").Append(tc.MemberName).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __rc_").Append(tc.MemberName)
-                    .Append(") __rc_").Append(tc.MemberName).Append(".CollectionChanged += ").Append(tc.HandlerName).AppendLine(";");
+                    .Append(") ").AppendLine(CollectionChange("__rc_" + tc.MemberName, tc.HandlerName, add: true));
             }
             // Restore every subscription before user code can read or replace another collection.
             var reattachNotifiedProps = new HashSet<string>(StringComparer.Ordinal);
@@ -697,15 +752,7 @@ public sealed partial class WpfComponentGenerator
             sb.Append("    partial void On").Append(propName).Append("Changing(").Append(typeName).Append(" oldValue, ").Append(typeName).AppendLine(" newValue);");
             sb.Append("    partial void On").Append(propName).Append("Changed(").Append(typeName).Append(" oldValue, ").Append(typeName).AppendLine(" newValue);");
             if (trackCollection)
-            {
-                sb.Append("    private void __On").Append(propName).AppendLine("CollectionChanged(object? sender, global::System.Collections.Specialized.NotifyCollectionChangedEventArgs e)");
-                sb.AppendLine("    {");
-                foreach (var dep in deps)
-                    sb.Append("        OnPropertyChanged(nameof(@").Append(dep).AppendLine("));");
-                foreach (var cmd in cmds)
-                    sb.Append("        __cmd_").Append(cmd.PropertyName).AppendLine("?.RaiseCanExecuteChanged();");
-                sb.AppendLine("    }");
-            }
+                EmitCollectionHandler(sb, propName, field.Name, batches.Contains(propName), nested.ItemMembers, dependents, dependentCommands);
         }
 
         // Emit [Prop] DependencyProperties that also notify computed properties
@@ -766,15 +813,7 @@ public sealed partial class WpfComponentGenerator
             sb.AppendLine("    }");
             sb.Append("    partial void On").Append(prop.Name).Append("Changed(").Append(typeName).AppendLine(" value);");
             if (trackCollection)
-            {
-                sb.Append("    private void __On").Append(prop.Name).AppendLine("CollectionChanged(object? sender, global::System.Collections.Specialized.NotifyCollectionChangedEventArgs e)");
-                sb.AppendLine("    {");
-                foreach (var dep in deps)
-                    sb.Append("        OnPropertyChanged(nameof(@").Append(dep).AppendLine("));");
-                foreach (var cmd in cmds)
-                    sb.Append("        __cmd_").Append(cmd.PropertyName).AppendLine("?.RaiseCanExecuteChanged();");
-                sb.AppendLine("    }");
-            }
+                EmitCollectionHandler(sb, prop.Name, prop.Name, batches.Contains(prop.Name), nested.ItemMembers, dependents, dependentCommands);
         }
 
         EmitCommands(sb, owner, ownerGenerated, commands);

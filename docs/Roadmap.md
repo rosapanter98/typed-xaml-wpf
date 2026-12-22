@@ -115,6 +115,66 @@ custom validation use the full framework path. A separate private-desktop run
 passed 240 Checkout assertions in each binding mode, including a confirmation
 error moving between editors, blocked submission, cancellation and retry.
 
+### Pending commands, cancellation and collections
+
+Checkout's `--benchmark-reactive-work` comparison used the same .NET 11
+Release methodology, alternating the baseline and candidate launch order
+across five pairs. Each process ran ten measured rounds after warmup.
+Times and current-thread allocations are medians. The two builds used
+identical benchmark inputs, Controls and Toolkit assemblies.
+
+| Workload | RC1 at `028a572` | Revised RC1 | Toolkit 8.4.2 |
+| --- | ---: | ---: | ---: |
+| 2,000 pending commands completed | 0.269 ms / 640 KB | 0.253 ms / 480 KB | 0.260 ms / 528 KB |
+| 2,000 pending commands cancelled | 4.335 ms / 2,544 KB | 0.597 ms / 1,360 KB | 0.425 ms / 1,248 KB |
+| 10,000 add/remove events | 0.329 ms / 960 KB | 0.343 ms / 960 KB | 0.303 ms / 960 KB |
+| 10,000 source swaps | 0.360 ms / 1,120 KB | 0.292 ms / 0 B | 0.239 ms / 0 B |
+
+Both command workloads use pending tasks completed on the measuring thread.
+This measures command overhead and excludes scheduler latency, I/O and UI
+rendering. The generated command hands back a task that reflects completion
+after restoring command state. Cancellation still costs more than Toolkit.
+
+Each collection change refreshes the count and a command guard. The source
+swap alternates between existing lists of 4,096 and 2,048 entries. Toolkit
+uses explicit forwarding with a cached handler. Generated code now caches
+its handler too and checks for events from a replaced source. Ordinary
+add/remove processing took about 14 microseconds more per 10,000 events
+than the baseline. The separate WPF workflow passed 268 checks in each
+binding mode, including reentrant source replacement and five cancel/retry cycles.
+
+### Item tracking, batching and command progress
+
+Checkout measured five .NET 11 Release launches with tiered compilation off,
+one warmup and ten measured rounds per launch. The table shows median
+elapsed time and current-thread allocation. Setup, rendering and I/O are
+excluded. Both models use the same row type and counting logic.
+
+| Workload | RC1 | Toolkit 8.4.2 with manual forwarding |
+| --- | ---: | ---: |
+| Select 1,024 rows, recount on every edit | 9.753 ms / 41,000 B | 9.568 ms / 41,000 B |
+| Clear 1,024 rows, recount once | 0.030 ms / 104 B | 0.019 ms / 104 B |
+| Start and complete 2,000 pending commands with progress | 0.510 ms / 640,000 B | 0.383 ms / 528,000 B |
+| Deliver 100,000 progress changes on the same thread | 0.523 ms / 0 B | 0.597 ms / 0 B |
+
+Batching saves repeated reads of a linear-time aggregate. Both paths still
+edit every row. The first item-tracking prototype used WPF's property change
+manager for every event and took 0.205 ms / 41,240 B in the batched workload.
+The revised tracker forwards events through weak links and uses WPF for
+cleanup. The Toolkit example manually wires a fixed list and one batch flag.
+
+Progress adds 80 B per execution relative to an ordinary RC1 command. Toolkit
+uses one reusable model as its reporter. The generated reporter rejects late
+updates and can post back to the UI thread. The separate Checkout workflow
+checks background reports, cancellation and retry. It passed 289 assertions
+in each binding mode. Same-thread delivery numbers exclude dispatcher costs.
+
+In a separate paired rerun of the previous workload, the builds before and
+after adding these opt-ins allocated identical amounts for ordinary pending
+commands, cancellation, membership edits and source swaps. The revised
+medians were 0.257, 0.637, 0.367 and 0.300 ms respectively. The Toolkit
+control times varied across launches, so small timing changes are inconclusive.
+
 ### RC1 build and binding measurements
 
 Local Release builds with SDK 10.0.405 used 500 views, each referencing a

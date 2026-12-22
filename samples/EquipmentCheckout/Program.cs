@@ -56,6 +56,23 @@ internal static class Program
         }
 
 #if CHECKOUT_VERIFY_COMPONENTS
+#if CHECKOUT_VERIFY_REACTIVE
+        if (args is ["--benchmark-reactive-progress"])
+        {
+            ReactiveProgressBenchmark.Run();
+            return 0;
+        }
+        if (args is ["--benchmark-reactive-items"])
+        {
+            ReactiveItemsBenchmark.Run();
+            return 0;
+        }
+        if (args is ["--benchmark-reactive-work"])
+        {
+            ReactiveWorkBenchmark.Run();
+            return 0;
+        }
+#endif
         if (args is ["--benchmark-reactive"])
         {
             ReactiveBenchmark.Run();

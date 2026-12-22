@@ -121,14 +121,21 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
             internal sealed class ComponentAttribute : global::System.Attribute { }
 
             [global::System.AttributeUsage(global::System.AttributeTargets.Field | global::System.AttributeTargets.Property)]
-            internal sealed class ObservableAttribute : global::System.Attribute { }
+            internal sealed class ObservableAttribute : global::System.Attribute
+            {
+                public bool Batch { get; set; }
+            }
 
             [global::System.AttributeUsage(global::System.AttributeTargets.Field | global::System.AttributeTargets.Property)]
-            internal sealed class StateAttribute : global::System.Attribute { }
+            internal sealed class StateAttribute : global::System.Attribute
+            {
+                public bool Batch { get; set; }
+            }
 
             [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
             internal sealed class PropAttribute : global::System.Attribute
             {
+                public bool Batch { get; set; }
                 public PropAttribute() { }
                 public PropAttribute(object? value) => Default = value;
                 public object? Default { get; set; }
@@ -141,6 +148,7 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                 public string? CanExecute { get; set; }
                 public bool AllowConcurrentExecutions { get; set; }
                 public bool Cancelable { get; set; }
+                public bool Progress { get; set; }
                 public bool FlowExceptionsToTaskScheduler { get; set; }
             }
 
@@ -321,8 +329,13 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
         }
         var emitPendingCollection = false;
         var emitLocalValidation = false;
+        var collections = new CollectionFeatures();
         foreach (var owner in reactiveOwners)
-            EmitReactiveComponent(output, compilation, owner, reactiveOwners, generatedMembers, ref emitPendingCollection, ref emitLocalValidation);
+            EmitReactiveComponent(output, compilation, owner, reactiveOwners, generatedMembers, ref emitPendingCollection, ref emitLocalValidation, collections);
+        if (collections.Items)
+            output.AddSource("TypedXaml.Items.g.cs", SourceText.From(ItemsSource, Encoding.UTF8));
+        if (collections.Batch)
+            output.AddSource("TypedXaml.Batch.g.cs", SourceText.From(BatchSource, Encoding.UTF8));
         if (emitLocalValidation)
             output.AddSource("TypedXaml.Validation.g.cs", SourceText.From(LocalValidationSource, Encoding.UTF8));
         if (emitPendingCollection)

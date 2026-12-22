@@ -37,6 +37,29 @@ edits while three other validated fields stay valid. Both models have the
 same property and error listeners in that workload. The benchmark excludes
 initialization, rendering and I/O. See the [RC1 comparison](../../docs/Roadmap.md#reactive-models-and-mvvm-toolkit).
 
+Run `dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-reactive-work`
+for the [async and collection comparison](Verification/ReactiveWorkBenchmark.cs).
+Each measured round suspends and completes 2,000 commands, cancels another
+2,000, then measures 10,000 add/remove events and 10,000 source replacements.
+A controlled gate completes inline so current-thread allocation counts include
+the command continuation. Both models use the same gate. Toolkit forwards
+collection changes with a cached handler and cached count notification.
+The separate WPF workflow covers dispatcher delivery, repeated cancellation,
+retry and changes to a 1,024-item list.
+
+Run `dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-reactive-progress`
+for the [progress comparison](Verification/ReactiveProgressBenchmark.cs).
+It measures 2,000 command lifetimes and 100,000 same-thread reports separately.
+The Toolkit model implements `IProgress<double>` itself and reuses the reporter.
+The WPF workflow checks worker-thread delivery and stale reports after cancellation.
+
+Run `dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-reactive-items`
+for the [row selection comparison](Verification/ReactiveItemsBenchmark.cs).
+Each round changes 1,024 rows individually, then clears them in one batch.
+A listener reads the selection count on each notification. Both models must
+produce 1,024 live reads and one batched read. Toolkit uses hand-written
+listeners for this fixed set of rows. The timed loops exclude setup and UI rendering.
+
 ### Stress the editor on a private desktop
 
 From this folder, use PowerShell 7 on Windows with the candidate packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.

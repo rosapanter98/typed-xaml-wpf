@@ -11,7 +11,12 @@ namespace EquipmentCheckout.Verification;
 [Component]
 public sealed partial class LoanFilterProbe : UserControl
 {
-    [Prop] public partial ObservableCollection<Checkout>? Loans { get; set; }
+#if CHECKOUT_VERIFY_REACTIVE
+    [Prop(Batch = true)]
+#else
+    [Prop]
+#endif
+    public partial ObservableCollection<Checkout>? Loans { get; set; }
     [State] private string query = "";
     [State] private bool openOnly;
 
@@ -54,6 +59,40 @@ public sealed partial class LoanFilterProbe : UserControl
         changes = 0;
         parent.Clear();
         AppSmoke.Require(changes == 0 && view.Result.Text == "0 matches", "Retired collections stop notifying.");
+        // A previously registered listener can replace the source during event dispatch.
+        view.OpenOnly = false;
+        var batch = new ObservableCollection<Checkout>(Enumerable.Repeat(loan, 1024));
+        var retired = new ObservableCollection<Checkout>();
+        retired.CollectionChanged += (_, _) => view.SetCurrentValue(LoansProperty, batch);
+        view.SetCurrentValue(LoansProperty, retired);
+        changes = 0;
+        retired.Add(loan);
+        AppSmoke.Require(changes == 1 && view.Result.Text == "1024 matches",
+            "A callback from the retired source refreshed the replacement a second time.");
+
+        var empty = new ObservableCollection<Checkout>();
+        changes = 0;
+        for (int i = 0; i < 100; i++)
+        {
+            batch.Add(loan);
+            batch.RemoveAt(batch.Count - 1);
+            view.SetCurrentValue(LoansProperty, empty);
+            batch.Move(0, 1);
+            view.SetCurrentValue(LoansProperty, batch);
+        }
+        HeadlessWindow.Pump();
+        AppSmoke.Require(changes == 400 && view.Result.Text == "1024 matches",
+            $"Expected 400 live changes after repeated swaps. Got {changes}.");
+#if CHECKOUT_VERIFY_REACTIVE
+        changes = 0;
+        using (view.DeferLoansNotifications())
+        {
+            for (int i = 0; i < 100; i++) batch.Add(loan);
+            AppSmoke.Require(changes == 0, "Collection dependents refreshed inside a batch.");
+        }
+        HeadlessWindow.Pump();
+        AppSmoke.Require(changes == 1 && view.Result.Text == "1124 matches", "Batched WPF inputs did not refresh once.");
+#endif
         Console.WriteLine("PASS  Reactive loan filter, parent input, command, explicit commit and collection replacement.");
     }
 }

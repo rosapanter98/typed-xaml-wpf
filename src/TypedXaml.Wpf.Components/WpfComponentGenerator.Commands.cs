@@ -10,7 +10,7 @@ public sealed partial class WpfComponentGenerator
 {
     private sealed class CommandInfo(
         IMethodSymbol method, string propertyName, bool isAsync, string? canExecuteName, IMethodSymbol? guard,
-        bool allowConcurrent, bool injectToken, string? cancelName, bool flowExceptions)
+        bool allowConcurrent, bool injectToken, string? cancelName, bool flowExceptions, bool progress)
     {
         public IMethodSymbol Method { get; } = method;
         public string PropertyName { get; } = propertyName;
@@ -19,6 +19,7 @@ public sealed partial class WpfComponentGenerator
         public IMethodSymbol? Guard { get; } = guard;
         public bool AllowConcurrent { get; } = allowConcurrent;
         public bool InjectToken { get; } = injectToken;
+        public bool Progress { get; } = progress;
         public string? CancelName { get; } = cancelName;
         public bool FlowExceptions { get; } = flowExceptions;
     }
@@ -44,7 +45,7 @@ public sealed partial class WpfComponentGenerator
             // Validate the payload before calling either the command or its guard.
             var argument = "";
             string? condition = null;
-            if (cmd.Method.Parameters.Length > (cmd.InjectToken ? 1 : 0))
+            if (cmd.Method.Parameters.Length > (cmd.InjectToken ? 1 : 0) + (cmd.Progress ? 1 : 0))
             {
                 var type = cmd.Method.Parameters[0].Type;
                 var pattern = type.TypeKind == TypeKind.Dynamic ? "object" : TypeName(UnderlyingType(type));
@@ -60,7 +61,12 @@ public sealed partial class WpfComponentGenerator
                 };
             }
             sb.Append(cmd.IsAsync ? "(__p, __token) => this.@" : "__p => this.@").Append(cmd.Method.Name).Append('(').Append(argument);
-            if (cmd.InjectToken) sb.Append(argument.Length == 0 ? "__token" : ", __token");
+            if (cmd.Progress)
+            {
+                if (argument.Length != 0) sb.Append(", ");
+                sb.Append("this.@").Append(cmd.PropertyName).Append(".StartProgress(__token)");
+            }
+            if (cmd.InjectToken) sb.Append(argument.Length == 0 && !cmd.Progress ? "__token" : ", __token");
             sb.Append(')');
             if (!string.IsNullOrEmpty(cmd.CanExecuteName))
             {
@@ -100,8 +106,70 @@ public sealed partial class WpfComponentGenerator
         }
     }
 """);
-        if (hasAsync) sb.AppendLine(AsyncCommandSource.Replace("__CommandType", asyncType));
+        if (hasAsync)
+        {
+            var progress = commands.Any(c => c.Progress);
+            sb.AppendLine(AsyncCommandSource
+                .Replace("__ProgressMembers", progress ? ProgressSource : "")
+                .Replace("__EndProgress", progress ? "_reporter = null;" : "")
+                .Replace("__CommandType", asyncType));
+        }
     }
+
+    private const string ProgressSource = """
+        private static readonly global::System.ComponentModel.PropertyChangedEventArgs ProgressChanged =
+            new global::System.ComponentModel.PropertyChangedEventArgs(nameof(Progress));
+        private volatile Reporter? _reporter;
+        public double Progress { get; private set; }
+
+        internal global::System.IProgress<double> StartProgress(global::System.Threading.CancellationToken token)
+        {
+            var reporter = new Reporter(this, token);
+            _reporter = reporter;
+            SetProgress(0);
+            return reporter;
+        }
+
+        private void SetProgress(double value)
+        {
+            if (Progress.Equals(value)) return;
+            Progress = value;
+            PropertyChanged?.Invoke(this, ProgressChanged);
+        }
+
+        private sealed class Reporter : global::System.IProgress<double>
+        {
+            private readonly global::System.WeakReference<__CommandType> _owner;
+            private readonly global::System.Threading.CancellationToken _token;
+            private readonly global::System.Threading.SynchronizationContext? _context = global::System.Threading.SynchronizationContext.Current;
+            private readonly int _thread = global::System.Environment.CurrentManagedThreadId;
+            private double _latest;
+            private int _posted;
+
+            internal Reporter(__CommandType command, global::System.Threading.CancellationToken token)
+            {
+                _owner = new global::System.WeakReference<__CommandType>(command);
+                _token = token;
+            }
+
+            public void Report(double value)
+            {
+                if (_token.IsCancellationRequested || !_owner.TryGetTarget(out var owner) || owner._reporter != this) return;
+                global::System.Threading.Volatile.Write(ref _latest, value);
+                if (_context is null || _thread == global::System.Environment.CurrentManagedThreadId)
+                    owner.SetProgress(value);
+                else if (global::System.Threading.Interlocked.Exchange(ref _posted, 1) == 0)
+                    _context.Post(static state => ((Reporter)state!).Deliver(), this);
+            }
+
+            private void Deliver()
+            {
+                global::System.Threading.Interlocked.Exchange(ref _posted, 0);
+                if (!_token.IsCancellationRequested && _owner.TryGetTarget(out var owner) && owner._reporter == this)
+                    owner.SetProgress(global::System.Threading.Volatile.Read(ref _latest));
+            }
+        }
+""";
 
     private const string AsyncCommandSource = """
     public sealed class __CommandType : global::System.Windows.Input.ICommand, global::System.ComponentModel.INotifyPropertyChanged
@@ -115,7 +183,11 @@ public sealed partial class WpfComponentGenerator
         private readonly bool _flowExceptions;
         private readonly global::System.Collections.Generic.List<global::System.Threading.CancellationTokenSource>? _pending;
         private __TxCommand? _cancelCommand;
+__ProgressMembers
         private int _running;
+        private int _sequence;
+        private Completion? _active;
+        private global::System.Action? _resume;
 
         internal __CommandType(global::System.Func<object?, global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task> execute,
             global::System.Func<object?, bool>? canExecute, bool allowConcurrent, bool injectToken, bool flowExceptions)
@@ -147,20 +219,41 @@ public sealed partial class WpfComponentGenerator
         public void Cancel()
         {
             if (_pending is null) return;
-            global::System.Threading.CancellationTokenSource[] active;
+            global::System.Threading.CancellationTokenSource? single = null;
+            global::System.Threading.CancellationTokenSource[]? batch = null;
             lock (_pending)
             {
                 if (_pending.Count == 0) return;
-                active = _pending.ToArray();
+                if (_pending.Count == 1) single = _pending[0];
+                else batch = _pending.ToArray();
                 _pending.Clear();
             }
-            // Cancellation callbacks can complete operations or start new ones.
-            foreach (var source in active)
+            // A callback may complete its own operation, start another or throw.
+            // Never hold the list lock while invoking user code.
+            try
             {
-                try { source.Cancel(); }
-                catch (global::System.ObjectDisposedException) { /* Operation completed after the snapshot. */ }
+                if (single is not null) RequestCancellation(single);
+                else
+                {
+                    global::System.Collections.Generic.List<global::System.Exception>? failures = null;
+                    foreach (var source in batch!)
+                    {
+                        try { RequestCancellation(source); }
+                        catch (global::System.AggregateException error)
+                        {
+                            (failures ??= new global::System.Collections.Generic.List<global::System.Exception>()).AddRange(error.InnerExceptions);
+                        }
+                    }
+                    if (failures is not null) throw new global::System.AggregateException(failures);
+                }
             }
-            NotifyCancellation();
+            finally { NotifyCancellation(); }
+        }
+
+        private static void RequestCancellation(global::System.Threading.CancellationTokenSource source)
+        {
+            try { source.Cancel(); }
+            catch (global::System.ObjectDisposedException) { /* Completion won the race. */ }
         }
 
         public bool CanExecute(object? parameter) =>
@@ -174,8 +267,14 @@ public sealed partial class WpfComponentGenerator
 
         private static async void Propagate(global::System.Threading.Tasks.Task task)
         {
+#if NET8_0_OR_GREATER
+            await task.ConfigureAwait(global::System.Threading.Tasks.ConfigureAwaitOptions.ContinueOnCapturedContext |
+                global::System.Threading.Tasks.ConfigureAwaitOptions.SuppressThrowing);
+            if (task.IsFaulted) task.GetAwaiter().GetResult();
+#else
             try { await task; }
             catch (global::System.OperationCanceledException) when (task.IsCanceled) { }
+#endif
         }
 
         public global::System.Threading.Tasks.Task ExecuteAsync(object? parameter = null)
@@ -184,15 +283,26 @@ public sealed partial class WpfComponentGenerator
             if (!_allowConcurrent && global::System.Threading.Interlocked.CompareExchange(ref _running, 1, 0) != 0)
                 return global::System.Threading.Tasks.Task.CompletedTask;
             bool first = !_allowConcurrent || global::System.Threading.Interlocked.Increment(ref _running) == 1;
+            // A concurrent method may start another execution before returning its own task.
+            int sequence = _allowConcurrent ? global::System.Threading.Interlocked.Increment(ref _sequence) : 0;
             global::System.Threading.CancellationTokenSource? source = null;
+            bool becameCancelable = false;
             if (_pending is not null)
             {
                 source = new global::System.Threading.CancellationTokenSource();
-                lock (_pending) _pending.Add(source);
+                lock (_pending)
+                {
+                    becameCancelable = _pending.Count == 0;
+                    _pending.Add(source);
+                }
             }
 
             global::System.Threading.Tasks.Task operation;
-            try { operation = _execute(parameter, source?.Token ?? default); }
+            try
+            {
+                operation = _execute(parameter, source?.Token ?? default) ??
+                    throw new global::System.InvalidOperationException("An async command must return a non-null Task.");
+            }
             catch (global::System.OperationCanceledException error) when (error.CancellationToken.IsCancellationRequested)
             {
                 operation = global::System.Threading.Tasks.Task.FromCanceled(error.CancellationToken);
@@ -201,39 +311,95 @@ public sealed partial class WpfComponentGenerator
 
             // Only pending operations need a completion signal. The returned task
             // completes after the command's busy and cancellation state is restored.
-            var completion = operation.IsCompleted ? null : new global::System.Threading.Tasks.TaskCompletionSource<object?>(
-                global::System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+            var completion = operation.IsCompleted ? null : new Completion(this, operation, source);
             var task = completion?.Task ?? operation;
-            ExecutionTask = task;
+            if (!_allowConcurrent) ExecutionTask = task;
+            else
+            {
+                // The delegate is private to this command. Serialize publication only,
+                // never user code or property notifications.
+                lock (_execute)
+                    if (sequence == global::System.Threading.Volatile.Read(ref _sequence)) ExecutionTask = task;
+            }
             if (first) NotifyRunning();
-            if (source is not null) NotifyCancellation();
-            PropertyChanged?.Invoke(this, TaskChanged);
+            if (becameCancelable && CanBeCanceled) NotifyCancellation();
+            if (global::System.Object.ReferenceEquals(ExecutionTask, task)) NotifyTaskChanged();
             if (completion is null) Finish(source);
-            else Observe(operation, completion, source);
+            else if (operation.IsCompleted) completion.FinishOperation();
+            else if (_allowConcurrent) operation.GetAwaiter().OnCompleted(completion.FinishOperation);
+            else
+            {
+                _active = completion;
+                operation.GetAwaiter().OnCompleted(_resume ??= FinishCurrent);
+            }
             return task;
         }
 
-        private async void Observe(global::System.Threading.Tasks.Task operation,
-            global::System.Threading.Tasks.TaskCompletionSource<object?> completion, global::System.Threading.CancellationTokenSource? source)
+        private void FinishCurrent()
         {
-            try { await operation; }
-            catch (global::System.Exception) { /* Transfer the original fault or cancellation below. */ }
-            Finish(source);
-            if (operation.IsCanceled) completion.SetCanceled();
-            else if (operation.IsFaulted) completion.SetException(operation.Exception!.InnerExceptions);
-            else completion.SetResult(null);
-            if (global::System.Object.ReferenceEquals(ExecutionTask, completion.Task)) PropertyChanged?.Invoke(this, TaskChanged);
+            // The next execution can start inside a completion notification.
+            var current = _active!;
+            _active = null;
+            current.FinishOperation();
         }
+
+        // TaskAwaiter captures the WPF context. Transfer the outcome without
+        // throwing and catching a cancellation exception just to observe it.
+#if NET9_0_OR_GREATER
+        private sealed class Completion : global::System.Threading.Tasks.TaskCompletionSource
+#else
+        private sealed class Completion : global::System.Threading.Tasks.TaskCompletionSource<object?>
+#endif
+        {
+            private readonly __CommandType _owner;
+            private readonly global::System.Threading.Tasks.Task _operation;
+            private readonly global::System.Threading.CancellationTokenSource? _source;
+
+            internal Completion(__CommandType owner, global::System.Threading.Tasks.Task operation,
+                global::System.Threading.CancellationTokenSource? source)
+                : base(global::System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously)
+            {
+                _owner = owner;
+                _operation = operation;
+                _source = source;
+            }
+
+            internal void FinishOperation()
+            {
+                try { _owner.Finish(_source); }
+                finally
+                {
+#if NET9_0_OR_GREATER
+                    SetFromTask(_operation);
+#else
+                    if (_operation.IsCanceled)
+                    {
+                        try { _operation.GetAwaiter().GetResult(); }
+                        catch (global::System.OperationCanceledException error) { TrySetCanceled(error.CancellationToken); }
+                    }
+                    else if (_operation.IsFaulted) SetException(_operation.Exception!.InnerExceptions);
+                    else SetResult(null);
+#endif
+                }
+                if (global::System.Object.ReferenceEquals(_owner.ExecutionTask, Task))
+                    _owner.NotifyTaskChanged();
+            }
+        }
+
+        private void NotifyTaskChanged() => PropertyChanged?.Invoke(this, TaskChanged);
 
         private void Finish(global::System.Threading.CancellationTokenSource? source)
         {
+            __EndProgress
+            bool lastCancelable = false;
             if (source is not null)
             {
-                lock (_pending!) _pending.Remove(source);
+                lock (_pending!) lastCancelable = _pending.Remove(source) && _pending.Count == 0;
                 source.Dispose();
-                NotifyCancellation();
             }
-            if (global::System.Threading.Interlocked.Decrement(ref _running) == 0) NotifyRunning();
+            bool last = global::System.Threading.Interlocked.Decrement(ref _running) == 0;
+            if (lastCancelable) NotifyCancellation();
+            if (last) NotifyRunning();
         }
 
         private void NotifyRunning()

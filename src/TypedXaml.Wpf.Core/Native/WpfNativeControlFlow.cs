@@ -471,6 +471,8 @@ internal sealed class WpfNativeControlFlow
         }
     }
 
+    private const string ErrorTemplateKey = "__tx_await_error";
+
     internal void Apply()
     {
         // Synthetic attributes have no authored line number. Add them only after
@@ -554,18 +556,39 @@ internal sealed class WpfNativeControlFlow
                 errorTemplate.SetAttributeValue("TargetType", targetType);
                 errorTemplate.Remove();
                 errorContainer!.Remove();
-                var errorTrigger = new XElement(Wpf + "DataTrigger",
+            }
+            // A cancelled task never completes, so it must leave the loading view too.
+            foreach (var status in new[] { "Faulted", "Canceled" })
+            {
+                if (errorTemplate is null && loadingTemplate is null) break;
+                var failed = new XElement(Wpf + "DataTrigger",
                     new XAttribute("Binding", "{" + wpfPrefix + "Binding Tag, RelativeSource={" + wpfPrefix + "RelativeSource Self}}"),
-                    new XAttribute("Value", "Faulted"));
-                if (loadingTemplate is null)
-                    errorTrigger.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Visibility"), new XAttribute("Value", "Visible")));
-                errorTrigger.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Template"),
-                    new XElement(Wpf + "Setter.Value", errorTemplate)));
-                triggers.Add(errorTrigger);
+                    new XAttribute("Value", status));
+                if (errorTemplate is null || loadingTemplate is null)
+                    failed.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Visibility"),
+                        new XAttribute("Value", errorTemplate is null ? "Collapsed" : "Visible")));
+                if (errorTemplate is not null)
+                    failed.Add(new XElement(Wpf + "Setter", new XAttribute("Property", "Template"),
+                        new XAttribute("Value", "{" + wpfPrefix + "StaticResource " + ErrorTemplateKey + "}")));
+                triggers.Add(failed);
             }
 
             style.Add(triggers);
             host.AddFirst(new XElement(Wpf + "ContentControl.Style", style));
+            if (errorTemplate is not null)
+            {
+                // Both triggers share one template. Later passes still edit its original elements.
+                errorTemplate.SetAttributeValue(XNamespace.Get(WpfXmlNamespaces.Xaml) + "Key", ErrorTemplateKey);
+                if (host.Element(Wpf + "ContentControl.Resources") is { } resources)
+                {
+                    resources.Remove();
+                    host.AddFirst(resources);
+                    var dictionary = resources.Element(Wpf + "ResourceDictionary") ?? resources;
+                    dictionary.Add(errorTemplate);
+                }
+                else
+                    host.AddFirst(new XElement(Wpf + "ContentControl.Resources", errorTemplate));
+            }
         }
         // Preserve the original Each attribute coordinates until its binding is emitted.
         foreach (var source in collections)

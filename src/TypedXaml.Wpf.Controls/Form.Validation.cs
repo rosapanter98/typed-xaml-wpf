@@ -154,8 +154,8 @@ public sealed partial class Form
             {
                 if (field.Editor is { } editor)
                 {
-                    if (editor is NumberBox { InvalidInput: true } number)
-                        current.Add(new($"{field.Caption} needs a {(number.IsInteger ? "whole number" : "number")}.", field.Bind));
+                    if (editor is IPendingInputEditor { InvalidInput: true } invalid)
+                        current.Add(new($"{field.Caption} needs {invalid.InvalidMessage}.", field.Bind));
                     IEnumerable<ValidationError> bindingErrors = Validation.GetErrors(editor);
                     if (field.EditorTemplate != null) bindingErrors = bindingErrors.Concat(TemplateErrors(editor));
                     foreach (var error in bindingErrors)

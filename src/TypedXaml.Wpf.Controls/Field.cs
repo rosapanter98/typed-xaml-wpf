@@ -15,6 +15,9 @@ namespace TypedXaml.Wpf.Controls;
 internal interface IPendingInputEditor
 {
     bool HasPendingInput { get; }
+    /// <summary>The last commit could not read the text. A Form must not save the previous value in its place.</summary>
+    bool InvalidInput { get; }
+    string InvalidMessage { get; }
     event EventHandler? PendingChanged;
     void CommitInput();
     void DiscardInput();
@@ -167,10 +170,10 @@ public sealed partial class Field : Control
 
     private void OnEdited(object? sender, EventArgs args)
     {
-        if (Editor is NumberBox number)
-            ErrorMessage = number.InvalidInput
-                ? $"{Caption} needs a {(number.IsInteger ? "whole number" : "number")}."
-                : Validation.GetErrors(number).FirstOrDefault()?.ErrorContent?.ToString();
+        if (Editor is IPendingInputEditor pending)
+            ErrorMessage = pending.InvalidInput
+                ? $"{Caption} needs {pending.InvalidMessage}."
+                : Validation.GetErrors(Editor).FirstOrDefault()?.ErrorContent?.ToString();
         Form.Owner(this)?.Edited();
     }
 
@@ -229,7 +232,7 @@ public sealed partial class Field : Control
         if (type == typeof(DateTime) && property.GetCustomAttribute<DataTypeAttribute>()?.DataType == DataType.DateTime)
             return (new DateTimePicker(), DateTimePicker.ValueProperty);
         if (type == typeof(DateTime))
-            return (new DatePicker { MinHeight = 30 }, DatePicker.SelectedDateProperty);
+            return (new DateField { MinHeight = 30 }, DatePicker.SelectedDateProperty);
         if (type == typeof(string))
         {
             int length = property.GetCustomAttribute<MaxLengthAttribute>()?.Length ??

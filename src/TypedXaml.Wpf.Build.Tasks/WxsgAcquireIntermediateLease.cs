@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security;
+using System.Threading;
 using Microsoft.Build.Framework;
 
 namespace TypedXaml.Wpf.Build.Tasks;
@@ -11,9 +12,11 @@ namespace TypedXaml.Wpf.Build.Tasks;
 public sealed class WxsgAcquireIntermediateLease : Microsoft.Build.Utilities.Task
 {
     private const RegisteredTaskObjectLifetime Lifetime = RegisteredTaskObjectLifetime.Build;
+    private static readonly TimeSpan ContentionWait = TimeSpan.FromSeconds(3);
 
     [Required] public string ProjectFile { get; set; } = string.Empty;
     [Required] public string IntermediateDirectory { get; set; } = string.Empty;
+    public bool Enabled { get; set; } = true;
 
     public override bool Execute()
     {
@@ -33,16 +36,22 @@ public sealed class WxsgAcquireIntermediateLease : Microsoft.Build.Utilities.Tas
             var properties = engine.GetGlobalProperties();
             if (engine.GetRegisteredTaskObject(key, Lifetime) is Lease current)
             {
-                return current.Owns(project, properties) ||
-                    Error(NativePublicationStore.BuildLeaseContentionMessage + " " + intermediate);
+                return current.Conflict(project, properties) is not { } conflict ||
+                    Error(NativePublicationStore.BuildLeaseContentionMessage + " " + intermediate + ". " + conflict);
             }
 
+            // With Typed XAML disabled, there is nothing to protect until an enabled build has used this directory.
+            if (!Enabled && !File.Exists(NativePublicationStore.BuildLeasePath(intermediate)) &&
+                !Directory.Exists(new NativePublicationStore(intermediate).WxsgRoot)) return true;
+
             // A junction to this directory contends on the same OS handle.
-            handle = NativePublicationStore.OpenBuildLease(intermediate, sharedRead: false);
+            handle = OpenLease(intermediate);
 
             // Check the last publication before the selector or SDK Clean can touch the directory.
             var store = new NativePublicationStore(intermediate);
             var owner = store.ReadOwner(Path.GetDirectoryName(project)!, Path.GetFileNameWithoutExtension(project));
+            // Without a committed record, staging can be the only proof of ownership that Clean has.
+            if (owner is not null) store.RemoveAbandonedStaging();
 
             // Keep the handle through failed builds, WPF temporary compilation, Csc,
             // and SDK cleanup. MSBuild disposes it when the build ends.
@@ -62,6 +71,17 @@ public sealed class WxsgAcquireIntermediateLease : Microsoft.Build.Utilities.Tas
         finally
         {
             handle?.Dispose();
+        }
+    }
+
+    // Another process, such as Visual Studio, often releases the directory within moments.
+    private static FileStream OpenLease(string intermediate)
+    {
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            try { return NativePublicationStore.OpenBuildLease(intermediate, sharedRead: false); }
+            catch (NativeBuildLeaseContentionException) when (started.Elapsed < ContentionWait) { Thread.Sleep(100); }
         }
     }
 
@@ -86,10 +106,19 @@ public sealed class WxsgAcquireIntermediateLease : Microsoft.Build.Utilities.Tas
 
         internal NativePublication? TakeOwner() => System.Threading.Interlocked.Exchange(ref snapshot, null);
 
-        internal bool Owns(string candidate, IReadOnlyDictionary<string, string> candidateProperties) =>
-            string.Equals(project, candidate, StringComparison.OrdinalIgnoreCase) &&
-            properties.Count == candidateProperties.Count &&
-            properties.All(pair => candidateProperties.TryGetValue(pair.Key, out var value) && pair.Value == value);
+        internal string? Conflict(string candidate, IReadOnlyDictionary<string, string> candidateProperties)
+        {
+            if (!string.Equals(project, candidate, StringComparison.OrdinalIgnoreCase))
+                return "This build already uses it for " + project + ".";
+            // Name the properties only. Their values can contain credentials.
+            var changed = properties.Keys.Union(candidateProperties.Keys, StringComparer.OrdinalIgnoreCase)
+                .Where(name => !properties.TryGetValue(name, out var first) ||
+                    !candidateProperties.TryGetValue(name, out var second) || first != second)
+                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
+            return changed.Length == 0 ? null :
+                "This build also requested the same project with different global properties: " +
+                string.Join(", ", changed) + ".";
+        }
 
         public void Dispose() => handle.Dispose();
     }

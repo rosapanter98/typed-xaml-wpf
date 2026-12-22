@@ -64,17 +64,21 @@ internal static class XamlProjectOwnership
                 if (IsSolutionFolder(hierarchy))
                     continue;
 
+                // Other project types, such as setup or database projects, may not answer
+                // file queries. Only a C# project can own a Typed XAML view.
                 if (hierarchy is not IVsProject project ||
-                    project.IsDocumentInProject(moniker, out var found, priority, out var itemId) < 0)
+                    project.GetMkDocument(VSConstants.VSITEMID_ROOT, out var projectPath) < 0 ||
+                    !IsAbsoluteFilePath(projectPath) ||
+                    !string.Equals(Path.GetExtension(projectPath), ".csproj", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (project.IsDocumentInProject(moniker, out var found, priority, out var itemId) < 0)
                     return null;
 
                 if (found == 0)
                     continue;
 
-                if (itemId == VSConstants.VSITEMID_NIL ||
-                    project.GetMkDocument(VSConstants.VSITEMID_ROOT, out var projectPath) < 0 ||
-                    !IsAbsoluteFilePath(projectPath) ||
-                    !string.Equals(Path.GetExtension(projectPath), ".csproj", StringComparison.OrdinalIgnoreCase))
+                if (itemId == VSConstants.VSITEMID_NIL)
                     return null;
 
                 owners.Add(Path.GetFullPath(projectPath));

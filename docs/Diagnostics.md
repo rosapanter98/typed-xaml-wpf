@@ -258,7 +258,15 @@ values or layouts that depend on runtime state.
 
 For inline state setters (`Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, `Selected.*`),
 do not combine them with an explicit `<Element.Style>` property element on the same control;
-use `Style="{StaticResource ...}"` (which is preserved via `BasedOn`) or write a full `<Style>`.
+use `Style="{StaticResource ...}"` (which is preserved via `BasedOn`) or write a full `<Style>`. Write the base value as an attribute too. A state setter cannot override a base value
+from a property element such as `<Button.Background>` or a `TemplateBinding`.
+
+State setters compile to a style on the element. On standard WPF controls such as `Button`, `TextBox` and `TextBlock`,
+that style extends the implicit style in scope. WPF has no default style to extend for `Border`, panels, `ListView`
+and custom controls. Give those an explicit `Style` if they also need a shared implicit style.
+
+WPF's stock `Button` template paints its own hover and pressed background, so `Hover.Background` has no visible
+effect there. Use `Hover.Opacity`, another property the template respects, or a template that binds `Background`.
 
 ### TX0227
 
@@ -456,8 +464,11 @@ A Typed XAML compiler callback failed unexpectedly. The message identifies the s
 
 ### TX0315
 
-Typed XAML could not reserve the intermediate output directory. Wait for the
-other build or Clean to finish, or configure a separate
+Typed XAML could not reserve the intermediate output directory. It waits up to
+three seconds for another process. Wait for the other build or Clean to finish.
+If the message names global properties, one build requested the same project
+twice with different values for them. Pass the same properties to both requests,
+or configure a separate
 `IntermediateOutputPath` for each project and target framework. If the
 diagnostic identifies another project’s publication, use the original project
 to clean its outputs or give this project a fresh intermediate directory.

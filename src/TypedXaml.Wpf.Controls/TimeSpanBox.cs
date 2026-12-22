@@ -22,6 +22,9 @@ public sealed partial class TimeSpanBox : TextBox, IPendingInputEditor
     private bool pending;
 
     public bool HasPendingInput => pending;
+    internal bool InvalidInput { get; private set; }
+    bool IPendingInputEditor.InvalidInput => InvalidInput;
+    string IPendingInputEditor.InvalidMessage => "a duration such as 01:30:00";
     public event EventHandler? PendingChanged;
 
     public void CommitInput() => Commit();
@@ -39,12 +42,26 @@ public sealed partial class TimeSpanBox : TextBox, IPendingInputEditor
     protected override void OnTextChanged(TextChangedEventArgs e)
     {
         base.OnTextChanged(e);
-        if (!refreshing)
-            SetPending(!string.Equals(Text, Value?.ToString("c", CultureInfo.InvariantCulture) ?? "", StringComparison.Ordinal));
+        if (refreshing) return;
+        bool corrected = InvalidInput;
+        InvalidInput = false;
+        bool changed = pending;
+        SetPending(!string.Equals(Text, Value?.ToString("c", CultureInfo.InvariantCulture) ?? "", StringComparison.Ordinal));
+        if (corrected && changed == pending) PendingChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void RejectInput()
+    {
+        if (Form.Owner(this) == null) { Refresh(); return; }
+        // Keep rejected text across focus loss. Save must never submit the previous duration.
+        InvalidInput = true;
+        pending = true;
+        PendingChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void Refresh()
     {
+        InvalidInput = false;
         refreshing = true;
         try
         {
@@ -84,7 +101,7 @@ public sealed partial class TimeSpanBox : TextBox, IPendingInputEditor
         {
             if (!TimeSpan.TryParseExact(Text.Trim(), "c", CultureInfo.InvariantCulture, out var duration))
             {
-                Refresh();
+                RejectInput();
                 return;
             }
             value = duration;

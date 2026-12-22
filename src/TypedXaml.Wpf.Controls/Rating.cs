@@ -47,13 +47,16 @@ public sealed partial class Rating : Control
 
     private bool synchronizing;
 
-    [DependencyProperty(0)] public partial int Value { get; set; }
+    [DependencyProperty(0, Coerce = nameof(CoerceRating))] public partial int Value { get; set; }
     [DependencyProperty(5)] public partial int Maximum { get; set; }
     [DependencyProperty] public partial bool IsReadOnly { get; set; }
     [DependencyProperty(true)] public partial bool AllowClear { get; set; }
     [DependencyProperty] public partial ObservableCollection<RatingStar>? Stars { get; private set; }
 
     public event EventHandler<int>? ValueChanged;
+
+    // Coercion keeps the requested value, so Value can be set or bound before Maximum.
+    private int CoerceRating(int value) => Math.Clamp(value, 0, Math.Max(1, Maximum));
 
     public Rating()
     {
@@ -110,12 +113,10 @@ public sealed partial class Rating : Control
         {
             var max = Math.Max(1, Maximum);
             if (Maximum != max) SetCurrentValue(MaximumProperty, max);
-            var current = Math.Clamp(Value, 0, max);
-            if (Value != current)
-            {
-                SetCurrentValue(ValueProperty, current);
-                valueClamped = true;
-            }
+            var previous = Value;
+            CoerceValue(ValueProperty);
+            var current = Value;
+            valueClamped = current != previous;
 
             var list = Stars ?? (Stars = new ObservableCollection<RatingStar>());
             if (list.Count == max)

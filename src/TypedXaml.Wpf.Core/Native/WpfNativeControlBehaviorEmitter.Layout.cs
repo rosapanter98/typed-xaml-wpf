@@ -180,12 +180,15 @@ internal static partial class WpfNativeControlBehaviorEmitter
             if (element.IsLoaded) RegisterShortcut(element, null);
         }
 
+        private static global::System.Windows.UIElement ShortcutRoot(global::System.Windows.Controls.Control element) =>
+            global::System.Windows.PresentationSource.FromVisual(element)?.RootVisual as global::System.Windows.UIElement
+                ?? global::System.Windows.Window.GetWindow(element);
+
         private static void RegisterShortcut(object sender, global::System.Windows.RoutedEventArgs args)
         {
             var element = (global::System.Windows.Controls.Control)sender;
             DetachShortcut(element);
-            var window = global::System.Windows.PresentationSource.FromVisual(element)?.RootVisual as global::System.Windows.UIElement
-                ?? global::System.Windows.Window.GetWindow(element);
+            var window = ShortcutRoot(element);
             if (window == null) return;
             var value = GetShortcut(element);
             if (string.IsNullOrEmpty(value)) return;
@@ -193,6 +196,8 @@ internal static partial class WpfNativeControlBehaviorEmitter
             global::System.Windows.Input.KeyEventHandler execute = (s, e) =>
             {
                 if (e.Handled || e.IsRepeat || !element.IsEnabled || !gesture.Matches(element, e)) return;
+                // Unloaded can still be pending after a move to a different presentation source.
+                if (!global::System.Object.ReferenceEquals(window, ShortcutRoot(element))) return;
                 if (element is global::System.Windows.Controls.Button button)
                 {
                     if (!button.IsVisible) return;

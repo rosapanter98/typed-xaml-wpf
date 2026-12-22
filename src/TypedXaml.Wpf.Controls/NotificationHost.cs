@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using System.Windows.Input;
 
@@ -13,6 +14,7 @@ public sealed class NotificationHost : InfoBar
     private readonly Queue<Entry> queue = new();
     private readonly DispatcherTimer timer;
     private TimeSpan duration;
+    private Entry? current;
 
     static NotificationHost() =>
         IsOpenProperty.OverrideMetadata(typeof(NotificationHost), new FrameworkPropertyMetadata(false));
@@ -21,6 +23,7 @@ public sealed class NotificationHost : InfoBar
     {
         timer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
         timer.Tick += (_, _) => Dismiss();
+        AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(OnActionClick));
         MouseEnter += (_, _) => UpdateTimer();
         MouseLeave += (_, _) => UpdateTimer();
         IsKeyboardFocusWithinChanged += (_, _) => UpdateTimer();
@@ -51,6 +54,13 @@ public sealed class NotificationHost : InfoBar
         if (!IsOpen) ShowNext();
     }
 
+    private void OnActionClick(object sender, RoutedEventArgs args)
+    {
+        if (current is not { Command: { } command } entry || args.OriginalSource is not ButtonBase button || button.Command != command) return;
+        // WPF raises Click before it runs the command. Close afterwards, before more input can repeat the action.
+        Dispatcher.InvokeAsync(() => { if (ReferenceEquals(current, entry)) Dismiss(); }, DispatcherPriority.Send);
+    }
+
     public void Clear()
     {
         VerifyAccess();
@@ -69,6 +79,7 @@ public sealed class NotificationHost : InfoBar
     {
         timer.Stop();
         queue.TryDequeue(out var entry);
+        current = entry;
         SetCurrentValue(ActionCommandProperty, null);
         SetCurrentValue(ActionTextProperty, entry?.ActionText);
         SetCurrentValue(ActionParameterProperty, entry?.Parameter);

@@ -555,6 +555,12 @@ internal static class WpfCompiledBinding
             var isFallbackOption = name is "FallbackValue" or "TargetNullValue";
             var isConversionOption = name is "Converter" or "ConverterParameter";
             var isLiteralOption = IsLiteralValueOption(name);
+            if (!objectForm && (isLiteralOption || name == "ConverterParameter") &&
+                HasUnclosedQuote(option.RawValue ?? option.Value))
+            {
+                SetOptionFailure(option, name + " has an unterminated quoted value.");
+                continue;
+            }
             // Quotes inside an XML attribute are data. Only markup-extension
             // arguments use quotes to delimit a literal value.
             var preserveXmlValue = objectForm && (isConversionOption || isLiteralOption);
@@ -1402,6 +1408,12 @@ internal static class WpfCompiledBinding
         }
         return setters.OfType<IMethodSymbol>().Any(method =>
             method.IsStatic && method.DeclaredAccessibility == Accessibility.Public && method.Parameters.Length == 2);
+    }
+
+    internal static bool HasUnclosedQuote(string raw)
+    {
+        var text = raw.Trim();
+        return text.Length > 0 && text[0] is '\'' or '"' && !XamlQuotedValueSemantics.IsWrapped(text);
     }
 
     private static bool IsRuntimeShaped(INamedTypeSymbol type, bool explicitSource)

@@ -248,7 +248,7 @@ internal static class MarkupExtensionResolver
                 out _,
                 out _))
         {
-            csharpExpression = CSharpExpressionTextSemantics.NormalizeExpressionCode(rawParsedExpression);
+            csharpExpression = WpfExpressionText.Normalize(rawParsedExpression, context);
             if (csharpExpression.Length > 0)
             {
                 return true;
@@ -281,8 +281,8 @@ internal static class MarkupExtensionResolver
             return false;
         }
 
-        csharpExpression = CSharpExpressionTextSemantics.NormalizeExpressionCode(
-            XamlQuotedValueSemantics.TrimAndUnquote(rawMarkupExpression));
+        csharpExpression = WpfExpressionText.Normalize(
+            XamlQuotedValueSemantics.TrimAndUnquote(rawMarkupExpression), context);
         return csharpExpression.Length > 0;
     }
 
@@ -307,8 +307,8 @@ internal static class MarkupExtensionResolver
 
             if (expression is not null)
             {
-                csharpExpression = CSharpExpressionTextSemantics.NormalizeExpressionCode(
-                    XamlQuotedValueSemantics.TrimAndUnquote(expression.Trim()));
+                csharpExpression = WpfExpressionText.Normalize(
+                    XamlQuotedValueSemantics.TrimAndUnquote(expression.Trim()), null);
                 if (csharpExpression.Length > 0)
                 {
                     return true;
@@ -339,8 +339,8 @@ internal static class MarkupExtensionResolver
             return false;
         }
 
-        csharpExpression = CSharpExpressionTextSemantics.NormalizeExpressionCode(
-            XamlQuotedValueSemantics.TrimAndUnquote(expressionBody.Trim()));
+        csharpExpression = WpfExpressionText.Normalize(
+            XamlQuotedValueSemantics.TrimAndUnquote(expressionBody.Trim()), null);
         return csharpExpression.Length > 0;
     }
 

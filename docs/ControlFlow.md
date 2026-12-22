@@ -101,6 +101,8 @@ When `Value` binds to an enum, every `<tx:Case Is="...">` is validated against t
 
 `<tx:Await>` observes any `Task<T>` property using the compiled `{tx:Async}` helper (zero runtime DLLs). `<tx:Loading>` and `<tx:Error>` are optional and bind to the outer model; `<tx:Loaded>` automatically infers its `DataContext` type as **`T`** so every binding inside it is compile-time checked against the awaited result.
 
+`<tx:Error>` appears if the task faults or is cancelled. Without it, the host collapses in both cases.
+
 `Loans` belongs to the outer model. `Borrower` belongs to each loan.
 The compiler uses the same item type inference as a WPF `ItemsControl`
 with an inline `DataTemplate`. WPF observes inserts and removals from

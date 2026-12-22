@@ -209,7 +209,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 break;
             case "Button.Shortcut":
             case "MenuItem.Shortcut":
-                if (!IsShortcut(value, context))
+                if (!TryParseShortcut(value, context, out var canonicalGesture))
                 {
                     Fail("requires a literal key gesture such as Ctrl+S, F5 or Escape.");
                     return;
@@ -232,7 +232,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                         return;
                     }
                 }
-                CheckShortcut(assignment, value, context);
+                CheckShortcut(assignment, value, canonicalGesture, context);
                 behaviors |= WpfControlBehavior.Shortcut;
                 break;
             case "Items.LoadingText":

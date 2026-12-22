@@ -67,6 +67,14 @@ internal sealed class WpfNativeInlineStateSetters
             }
             if (entries is null) continue;
 
+            // WPF ranks local values above Style triggers. A base value that cannot move into the
+            // generated Style would silently disable its state setter, or fail when the view loads.
+            if (FindUnsupportedBase(element, entries) is { } unsupported)
+            {
+                Report(unsupported.Source, unsupported.Message);
+                continue;
+            }
+
             if (WpfXmlNamespaces.IsTypedXaml(element.Name.NamespaceName) &&
                 (element.Name.LocalName is "If" or "Switch" or "Await" ||
                  (element.Name.LocalName == "For" && element.Elements().Any(c => WpfXmlNamespaces.IsTypedXaml(c.Name.NamespaceName) && c.Name.LocalName == "Empty"))))
@@ -116,6 +124,27 @@ internal sealed class WpfNativeInlineStateSetters
             plans.Add(new ElementPlan(element, targetTypeMarkup, existingStyle, transitionAttr, transitionDuration, entries));
         }
     }
+
+    private (XObject Source, string Message)? FindUnsupportedBase(XElement element, List<StateEntry> entries)
+    {
+        foreach (var name in entries.Select(entry => entry.TargetProperty).Distinct(StringComparer.Ordinal))
+        {
+            if (element.Elements().FirstOrDefault(child => IsBaseProperty(child.Name.LocalName, name, element)) is { } value)
+                return (value, $"Set {name} as an attribute when it also has an inline state setter. A property element would override the state.");
+            if (FindBase(element, name) is { } attribute && attribute.Value.TrimStart().StartsWith("{", StringComparison.Ordinal) &&
+                MarkupParser.TryParseMarkupExtension(attribute.Value.Trim(), out var markup) &&
+                markup.Name.Substring(markup.Name.IndexOf(':') + 1) is "TemplateBinding" or "TemplateBindingExtension")
+                return (attribute, $"TemplateBinding cannot be the base value of {name} beside an inline state setter. Use a ControlTemplate trigger instead.");
+        }
+        return null;
+    }
+
+    private static XAttribute? FindBase(XElement element, string property) => element.Attributes().FirstOrDefault(attribute =>
+        attribute.Name.Namespace == XNamespace.None &&
+        (attribute.Name.LocalName == property || IsBaseProperty(attribute.Name.LocalName, property, element)));
+
+    private static bool IsBaseProperty(string name, string property, XElement element) =>
+        name == element.Name.LocalName + "." + property;
 
     internal static bool MayContainDeclaration(string text) =>
         text.IndexOf("Hover.", StringComparison.Ordinal) >= 0 ||
@@ -249,6 +278,7 @@ internal sealed class WpfNativeInlineStateSetters
                 style.Add(new XAttribute("BasedOn", plan.ExistingStyleAttr.Value));
                 plan.ExistingStyleAttr.Remove();
             }
+            else WpfNativeImplicitStyle.Extend(style, element, context);
 
             // Move any matching local base attributes into base Style Setters so WPF
             // dependency property value precedence lets the Style.Triggers override them.
@@ -256,20 +286,17 @@ internal sealed class WpfNativeInlineStateSetters
             plan.TransitionAttr?.Remove();
 
             var targetedProperties = new HashSet<string>(plan.Entries.Select(e => e.TargetProperty), StringComparer.Ordinal);
-            var baseLiteralValues = new Dictionary<string, string>(StringComparer.Ordinal);
             var baseFiniteDoubles = new HashSet<string>(StringComparer.Ordinal);
             var mutableBrushProps = new HashSet<string>(StringComparer.Ordinal);
             if (duration is not null)
             {
                 foreach (var propName in targetedProperties)
                 {
-                    var baseAttr = element.Attributes()
-                        .FirstOrDefault(a => a.Name.Namespace == XNamespace.None && a.Name.LocalName == propName);
+                    var baseAttr = FindBase(element, propName);
                     if (baseAttr is null) continue;
                     if (IsBrushProperty(propName) && IsLiteralColor(baseAttr.Value) &&
                         plan.Entries.Where(e => e.TargetProperty == propName).All(e => IsLiteralColor(e.Attribute.Value)))
                     {
-                        baseLiteralValues[propName] = baseAttr.Value.Trim();
                         mutableBrushProps.Add(propName);
                     }
                     else if (IsDoubleProperty(propName) && IsFiniteDouble(baseAttr.Value))
@@ -281,8 +308,7 @@ internal sealed class WpfNativeInlineStateSetters
 
             foreach (var propName in targetedProperties)
             {
-                var baseAttr = element.Attributes()
-                    .FirstOrDefault(a => a.Name.Namespace == XNamespace.None && a.Name.LocalName == propName);
+                var baseAttr = FindBase(element, propName);
                 if (baseAttr is not null)
                 {
                     if (mutableBrushProps.Contains(propName))
@@ -332,7 +358,7 @@ internal sealed class WpfNativeInlineStateSetters
                         exitAnims ??= new List<XElement>();
                         var propPath = entry.TargetProperty + ".Color";
                         enterAnims.Add(CreateColorAnimation(attachedNs, propPath, entry.Attribute.Value.Trim(), duration));
-                        exitAnims.Add(CreateColorAnimation(attachedNs, propPath, baseLiteralValues[entry.TargetProperty], duration));
+                        exitAnims.Add(CreateColorAnimation(attachedNs, propPath, null, duration));
                     }
                     else
                     {
@@ -377,12 +403,14 @@ internal sealed class WpfNativeInlineStateSetters
         return anim;
     }
 
-    private static XElement CreateColorAnimation(XNamespace attachedNs, string propertyPath, string toColor, string duration)
+    private static XElement CreateColorAnimation(XNamespace attachedNs, string propertyPath, string? toColor, string duration)
     {
         var anim = new XElement(Presentation + "ColorAnimation",
             new XAttribute(attachedNs + "Storyboard.TargetProperty", propertyPath),
-            new XAttribute("To", toColor),
             new XAttribute("Duration", duration));
+        // Without To, an exit animates back to the value beneath it. That can be another active state.
+        if (toColor is not null)
+            anim.Add(new XAttribute("To", toColor));
         anim.Add(new XElement(Presentation + "ColorAnimation.EasingFunction",
             new XElement(Presentation + "CubicEase", new XAttribute("EasingMode", "EaseOut"))));
         return anim;

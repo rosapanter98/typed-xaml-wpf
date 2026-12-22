@@ -172,6 +172,10 @@ shorter spelling below. The stock editor flags `{= ...}` as a markup syntax erro
 <TextBlock Text='{= ItemCount is > 0 ? "Items ready" : "No items"}' />
 ```
 
+After `is`, lowercase `and` and `or` combine patterns when a pattern follows, as in C#. `Status is null or 'Open'`
+tests two patterns, and `Status is null or IsNew` tests a pattern or a Boolean property. Elsewhere they mean `&&`
+and `||`. A single quoted character is a `char`, as in C#. Use `&quot;x&quot;` for a one-character string.
+
 ## Format localized labels
 
 Use `string.Format` with an observable ViewModel format string or a
@@ -201,6 +205,10 @@ The explicit `DisplayCulture` argument also controls the number and date
 formatting. Changes to `Count` or `Total` refresh the label independently.
 With the shorter `string.Format(res:Strings.ItemsSummary, Count, Total)`,
 changing the thread culture takes effect on the next binding update.
+
+The culture depends on who formats the value. `{= Price}` returns a number, and WPF converts it with the element's
+`Language`, which is US English unless the app sets it. In `{= $"{Price}"}`, C# formats the number with the thread's
+current culture. Pass a culture to `string.Format`, or set `Language` at the window, if both appear in one view.
 
 A malformed format string or a null array passed as the explicit `params` argument uses
 the binding fallback and reports [TX0401](Diagnostics.md#tx0401) when tracing

@@ -81,6 +81,8 @@ public sealed class WxsgRestoreNativeAdditionalFiles : Microsoft.Build.Utilities
                 var item = new TaskItem(path);
                 foreach (XmlAttribute attribute in entry.Attributes)
                     if (attribute.Name != "Path") item.SetMetadata(attribute.Name, attribute.Value);
+                foreach (XmlElement custom in entry.SelectNodes("Metadata")!)
+                    item.SetMetadata(custom.GetAttribute("Name"), custom.GetAttribute("Value"));
                 files.Add(item);
             }
             AdditionalFiles = files.ToArray();

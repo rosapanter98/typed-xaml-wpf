@@ -24,17 +24,36 @@ public sealed partial class DateTimePicker : Control, IPendingInputEditor
     private bool synchronizing;
     private bool pending;
 
-    public bool HasPendingInput => pending;
+    private PendingDateInput? typedDate;
+    private DatePicker? typedPicker;
+    private bool invalidTime;
+
+    public bool HasPendingInput => pending || typedDate?.HasPendingInput == true;
+    internal bool InvalidInput => invalidTime || typedDate?.InvalidInput == true;
+    bool IPendingInputEditor.InvalidInput => InvalidInput;
+    string IPendingInputEditor.InvalidMessage => typedDate?.InvalidInput == true ? "a valid date" : "a time such as 14:30";
     public event EventHandler? PendingChanged;
 
     public void CommitInput() => Commit();
-    public void DiscardInput() => Refresh();
+    public void DiscardInput()
+    {
+        typedDate?.Discard();
+        Refresh();
+    }
 
     static partial void OnStyleInitialized() =>
         FocusableProperty.OverrideMetadata(typeof(DateTimePicker), new FrameworkPropertyMetadata(false));
 
     partial void OnValueChanged(DateTime? value) => Refresh();
-    partial void OnPartsApplied() => Refresh();
+    partial void OnPartsApplied()
+    {
+        if (!ReferenceEquals(typedPicker, Date))
+        {
+            typedPicker = Date;
+            typedDate = Date == null ? null : new PendingDateInput(Date, () => PendingChanged?.Invoke(this, EventArgs.Empty));
+        }
+        Refresh();
+    }
 
     private void SetPending(bool value)
     {
@@ -46,11 +65,19 @@ public sealed partial class DateTimePicker : Control, IPendingInputEditor
     private void TimeTextChanged(object sender, TextChangedEventArgs e)
     {
         if (synchronizing || Time == null) return;
-        SetPending(!string.Equals(Time.Text, Value?.ToString("HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture) ?? "", StringComparison.Ordinal));
+        bool corrected = invalidTime;
+        invalidTime = false;
+        bool changed = pending;
+        SetPending(TimeEdited);
+        if (corrected && changed == pending) PendingChanged?.Invoke(this, EventArgs.Empty);
     }
+
+    private bool TimeEdited => Time != null && !string.Equals(Time.Text,
+        Value?.ToString("HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture) ?? "", StringComparison.Ordinal);
 
     private void Refresh()
     {
+        invalidTime = false;
         synchronizing = true;
         try
         {
@@ -87,10 +114,24 @@ public sealed partial class DateTimePicker : Control, IPendingInputEditor
 
     private void Commit()
     {
-        if (synchronizing || Time == null || Value is not { } previous) return;
-        if (DateTime.TryParseExact(Time.Text.Trim(), ["H:mm", "H:mm:ss", "H:mm:ss.FFFFFFF"],
+        if (synchronizing || Time == null) return;
+        // Applying a typed date refreshes the time box. Read an edited time first.
+        var time = TimeEdited ? Time.Text : null;
+        if (typedDate?.Commit() == false) return;
+        if (time == null || Value is not { } previous) { Refresh(); return; }
+        if (DateTime.TryParseExact(time.Trim(), ["H:mm", "H:mm:ss", "H:mm:ss.FFFFFFF"],
                 CultureInfo.InvariantCulture, DateTimeStyles.NoCurrentDateDefault, out var clock))
             SetCurrentValue(ValueProperty, previous.Date + clock.TimeOfDay);
+        else if (Form.Owner(this) != null)
+        {
+            // Keep rejected text across focus loss. Save must never submit the previous time.
+            synchronizing = true;
+            try { Time.SetCurrentValue(TextBox.TextProperty, time); }
+            finally { synchronizing = false; }
+            invalidTime = pending = true;
+            PendingChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         Refresh();
     }
 }

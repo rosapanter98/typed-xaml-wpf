@@ -35,6 +35,7 @@ internal static class Program
                 await FormChecks.Run();
                 await FormValidationChecks.Run();
                 await FormNavigationChecks.Run();
+                await PendingInputChecks.Run();
                 await SearchChecks.Run();
                 await Navigation27Checks.Run();
                 await CommandPaletteChecks.Run();

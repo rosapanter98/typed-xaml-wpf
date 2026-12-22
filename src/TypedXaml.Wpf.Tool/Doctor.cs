@@ -183,8 +183,9 @@ internal static class Doctor
 
         var tfm = AnyProp("TargetFrameworks") ?? AnyProp("TargetFramework") ?? "(unspecified)";
         var projectDir = Path.GetDirectoryName(path) ?? ".";
-        var useWpf = string.Equals(UnconditionalProp("UseWPF") ?? AnyProp("UseWPF"), "true", StringComparison.OrdinalIgnoreCase) ||
-            InheritsUseWpfFromDirectoryProps(projectDir);
+        var useWpf = bool.TryParse(AnyProp("UseWPF"), out var projectUseWpf)
+            ? projectUseWpf
+            : InheritsUseWpfFromDirectoryProps(projectDir);
         var compact = AnyProp("TypedXamlCompact");
         var hotReload = AnyProp("TypedXamlHotReload");
         var backend = UnconditionalProp("TypedXamlBackend");

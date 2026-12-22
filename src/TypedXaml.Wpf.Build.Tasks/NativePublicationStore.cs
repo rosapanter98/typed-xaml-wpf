@@ -269,6 +269,21 @@ internal sealed class NativePublicationStore
         if (Directory.Exists(full)) Directory.Delete(full, recursive: true);
     }
 
+    // Call only with the exclusive build lease. A killed build can leave its candidate behind.
+    internal void RemoveAbandonedStaging()
+    {
+        try
+        {
+            if (!Directory.Exists(StagingRoot)) return;
+            foreach (var path in Directory.GetDirectories(StagingRoot))
+                if (Path.GetFileName(path) is { Length: 32 } name && name.All(Uri.IsHexDigit)) RemoveStagingDirectory(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            // Cleanup can wait for the next build.
+        }
+    }
+
     internal NativePublication Prepare(XmlDocument request, string signature, XmlDocument candidate,
         string candidateRoot, string stagingDirectory, NativePublication? previous = null)
     {

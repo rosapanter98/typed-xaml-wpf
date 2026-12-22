@@ -192,8 +192,9 @@ internal sealed partial class WpfNativeMarkupRewriter
         grid.SetAttributeValue(XName.Get(behaviorOwner + "." + feature, ns), settings);
     }
 
-    private static bool IsShortcut(string value, BindingContext context)
+    private static bool TryParseShortcut(string value, BindingContext context, out string canonical)
     {
+        canonical = string.Empty;
         var tokens = value.Split('+');
         var modifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var token in tokens.Take(tokens.Length - 1))
@@ -214,7 +215,12 @@ internal sealed partial class WpfNativeMarkupRewriter
             if (key.Length == 1 || (key.Length == 2 && key[0] == 'D' && char.IsDigit(key[1])) ||
                 key == "SPACE" || key.StartsWith("OEM", StringComparison.Ordinal) || key.StartsWith("NUMPAD", StringComparison.Ordinal))
                 return false;
-        return context.Compilation.GetTypeByMetadataName("System.Windows.Input.Key") is { } keys &&
-            keys.GetMembers().Any(m => m.IsStatic && string.Equals(m.Name, key, StringComparison.OrdinalIgnoreCase));
+        var keys = context.Compilation.GetTypeByMetadataName("System.Windows.Input.Key");
+        if (keys?.GetMembers().FirstOrDefault(m => m.IsStatic && string.Equals(m.Name, key, StringComparison.OrdinalIgnoreCase))
+            is not Microsoft.CodeAnalysis.IFieldSymbol { ConstantValue: int keyValue }) return false;
+
+        // WPF compares the numeric key, so Enter and Return share a gesture.
+        canonical = string.Join("+", modifiers.OrderBy(m => m, StringComparer.Ordinal)) + "+" + keyValue.ToString(CultureInfo.InvariantCulture);
+        return true;
     }
 }

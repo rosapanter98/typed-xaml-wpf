@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Windows.Controls;
+using System.Windows.Threading;
 
 namespace TypedXaml.Wpf.Controls;
 
@@ -8,13 +9,15 @@ namespace TypedXaml.Wpf.Controls;
 public sealed partial class Pagination : Control
 {
     private bool synchronizing;
+    private bool publishing;
+    private bool settling;
 
     [Part] private partial Button? FirstButton { get; }
     [Part] private partial Button? PreviousButton { get; }
     [Part] private partial Button? NextButton { get; }
     [Part] private partial Button? LastButton { get; }
 
-    [DependencyProperty(1)] public partial int Page { get; set; }
+    [DependencyProperty(1, Coerce = nameof(CoercePage))] public partial int Page { get; set; }
     [DependencyProperty(1)] public partial int TotalPages { get; set; }
     [DependencyProperty(0)] public partial int TotalItems { get; set; }
     [DependencyProperty(25)] public partial int PageSize { get; set; }
@@ -23,6 +26,9 @@ public sealed partial class Pagination : Control
     [DependencyProperty] public partial bool CanGoNext { get; private set; }
 
     public event EventHandler<int>? PageChanged;
+
+    // Coercion keeps the requested page, so Page can be set or bound before TotalPages.
+    private int CoercePage(int value) => settling ? value : Math.Clamp(value, 1, Math.Max(1, TotalPages));
 
     public Pagination() => Synchronize(raiseEvent: false);
 
@@ -43,6 +49,29 @@ public sealed partial class Pagination : Control
     [OnClick(nameof(LastButton))]
     private void OnLastClick() => SetCurrentValue(PageProperty, Math.Max(1, TotalPages));
 
+    // Coercion does not update a bound source. After the page count shrinks, tell the source which page is
+    // shown, but only once a batch of bindings has settled. Replacing a model can lower the count first.
+    private void PublishPage()
+    {
+        if (publishing) return;
+        publishing = true;
+        Dispatcher.InvokeAsync(() =>
+        {
+            publishing = false;
+            var shown = Page;
+            if (synchronizing) return;
+            synchronizing = settling = true;
+            try
+            {
+                // A binding only writes when the effective value changes. Lift the coercion, then settle on the shown page.
+                CoerceValue(PageProperty);
+                settling = false;
+                if (Page != shown) SetCurrentValue(PageProperty, shown);
+            }
+            finally { synchronizing = settling = false; }
+        }, DispatcherPriority.Loaded);
+    }
+
     private void Synchronize(bool raiseEvent, bool fromTotalItems = false)
     {
         if (synchronizing) return;
@@ -56,12 +85,11 @@ public sealed partial class Pagination : Control
                 ? Math.Max(1, (int)Math.Ceiling(TotalItems / (double)size))
                 : fromTotalItems ? 1 : Math.Max(1, TotalPages);
             if (TotalPages != total) SetCurrentValue(TotalPagesProperty, total);
-            var current = Math.Clamp(Page, 1, total);
-            if (Page != current)
-            {
-                SetCurrentValue(PageProperty, current);
-                pageClamped = true;
-            }
+            var previous = Page;
+            CoerceValue(PageProperty);
+            var current = Page;
+            pageClamped = current != previous;
+            if (current < previous) PublishPage();
 
             CanGoPrevious = current > 1;
             CanGoNext = current < total;

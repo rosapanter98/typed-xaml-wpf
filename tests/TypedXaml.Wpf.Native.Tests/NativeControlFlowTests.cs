@@ -270,9 +270,7 @@ public sealed class NativeControlFlowTests
         var view = XDocument.Parse(fixture.Result.PreparedXaml);
         var host = Assert.Single(view.Descendants(Wpf + "ContentControl"));
         var triggers = host.Descendants(Wpf + "DataTrigger").ToArray();
-        Assert.Equal(2, triggers.Length);
-        Assert.Equal("RanToCompletion", (string?)triggers[0].Attribute("Value"));
-        Assert.Equal("Faulted", (string?)triggers[1].Attribute("Value"));
+        Assert.Equal(["RanToCompletion", "Faulted", "Canceled"], triggers.Select(trigger => (string?)trigger.Attribute("Value")));
         Assert.DoesNotContain(view.Descendants(), e => e.Name.Namespace == Tx);
     }
 

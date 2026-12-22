@@ -101,6 +101,7 @@ internal sealed partial class WpfNativeCompactStyles
             existing.Remove();
             style.Add(basedOn);
         }
+        else WpfNativeImplicitStyle.Extend(style, owner, context);
         var property = new XElement(Wpf + (owner.Name.LocalName + ".Style"), style);
         // Owner resources must precede references from BasedOn or inline setters.
         if (owner.Elements().FirstOrDefault(e => e.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal)) is { } resources)

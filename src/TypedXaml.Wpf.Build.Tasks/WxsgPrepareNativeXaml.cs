@@ -364,12 +364,26 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     ? metadata.Concat(item.CloneCustomMetadata().Keys.Cast<string>()).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(key => key, StringComparer.Ordinal)
                     : metadata.AsEnumerable();
                 foreach (var key in keys)
-                    entry.SetAttribute(key, item.GetMetadata(key switch
+                {
+                    // AdditionalFiles can declare their own Path. Keep it separate from
+                    // the physical input path and avoid changing the XML namespace.
+                    if (name == "AdditionalFiles" && (key.Equals("Path", StringComparison.OrdinalIgnoreCase) ||
+                        key.Equals("xmlns", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var custom = xml.CreateElement("Metadata");
+                        custom.SetAttribute("Name", key);
+                        custom.SetAttribute("Value", item.GetMetadata(key));
+                        entry.AppendChild(custom);
+                        continue;
+                    }
+                    var sourceKey = name is "Pages" or "ContextPages" ? key switch
                     {
                         "PhysicalTargetPath" => "WxsgPhysicalTargetPath",
                         "NamespaceOnly" => "WxsgNamespaceOnly",
                         _ => key
-                    }));
+                    } : key;
+                    entry.SetAttribute(key, item.GetMetadata(sourceKey));
+                }
                 group.AppendChild(entry);
             }
         }

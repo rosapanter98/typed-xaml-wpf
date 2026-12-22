@@ -84,8 +84,8 @@ Style interactive states without 20-line `Style.Triggers` blocks, and switch or 
 ```xml
 <Button Content="Save"
         Background="#2563EB"
-        Hover.Background="#1D4ED8"
-        Pressed.Opacity="0.9"
+        Hover.Opacity="0.9"
+        Pressed.Opacity="0.75"
         Transition="150ms"
         Command="{Call SaveAsync()}" />
 

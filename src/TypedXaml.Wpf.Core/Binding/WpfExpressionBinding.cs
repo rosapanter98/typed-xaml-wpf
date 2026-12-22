@@ -90,7 +90,7 @@ internal static class WpfExpressionBinding
                 expression = "new global::System.Windows.Data.Binding()";
                 return true;
             }
-            code = CSharpExpressionTextSemantics.NormalizeExpressionCode(declarativeTriggerCode ?? options!.Code);
+            code = WpfExpressionText.Normalize(declarativeTriggerCode ?? options!.Code, context);
             explicitExpression = true;
         }
         else if (!TryGetExpressionCode(assignment.Value, context, out code, out explicitExpression)) return false;
@@ -185,7 +185,7 @@ internal static class WpfExpressionBinding
         var recordProperty = context.NativePathQuery?.RecordExpressionProperty;
         var identifiers = recordProperty is null ? null :
             syntax.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().ToArray();
-        var rewritten = rewriter.Visit(identifiers is null ? syntax : syntax.TrackNodes(identifiers))!;
+        var rewritten = rewriter.Rewrite(identifiers is null ? syntax : syntax.TrackNodes(identifiers));
         var sourceExpression = rewritten;
         if (rewriter.Error is not null)
         {
@@ -709,9 +709,9 @@ internal static class WpfExpressionBinding
             var markedOptions = templateParent ? WpfExpressionOptions.ParseTemplateParent(marked, context) :
                 WpfExpressionOptions.Parse(marked, context);
             if (markedOptions is { Error: null } options)
-                markedCode = CSharpExpressionTextSemantics.NormalizeExpressionCode(options.Code);
+                markedCode = WpfExpressionText.Normalize(options.Code, context);
             else if (!TryGetExpressionCode(marked, context, out markedCode, out _))
-                markedCode = declarativeTrigger ? CSharpExpressionTextSemantics.NormalizeExpressionCode(marked.Trim()) : "";
+                markedCode = declarativeTrigger ? WpfExpressionText.Normalize(marked, context) : "";
 
             if (markedCode == expected) return new TextSpan(rawIndex, token.Length);
             // A preceding option or markup head may contain the property name too.
@@ -746,7 +746,7 @@ internal static class WpfExpressionBinding
         }
         if (explicitExpression) code = code.Substring(1).Trim();
         else if (!context.ImplicitCSharpExpressionsEnabled) return false;
-        code = CSharpExpressionTextSemantics.NormalizeExpressionCode(code);
+        code = WpfExpressionText.Normalize(code, context);
         return true;
     }
 
@@ -755,7 +755,7 @@ internal static class WpfExpressionBinding
     {
         var rewriter = new PropertyRewriter(context.DataType!, context.Compilation.GetSpecialType(SpecialType.System_Object),
             context, explicitElement: null, allowDirectElements: false, eventOperands, parentCall, rowCall);
-        var rewritten = (ExpressionSyntax)rewriter.Visit(expression)!;
+        var rewritten = rewriter.Rewrite(expression);
         error = rewriter.Error;
         return error is null ? rewritten : null;
     }
@@ -798,6 +798,17 @@ internal static class WpfExpressionBinding
         public string? Error { get; private set; }
         public SyntaxToken? MissingModelMember { get; private set; }
 
+        public ExpressionSyntax Rewrite(ExpressionSyntax expression)
+        {
+            try { return (ExpressionSyntax)Visit(expression)!; }
+            catch (InvalidCastException)
+            {
+                // Roslyn casts rewritten children to the kind each slot requires.
+                Error ??= "This C# syntax is not supported in a binding expression.";
+                return expression;
+            }
+        }
+
         public override SyntaxNode? Visit(SyntaxNode? node)
         {
             if (node is not null && WpfExpressionPaths.GetUnsupportedRead(node) is { } unsupportedRead)
@@ -814,8 +825,8 @@ internal static class WpfExpressionBinding
                 return SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,
                     SyntaxFactory.Literal(string.Empty)).WithTriviaFrom(empty);
             if (node is MemberAccessExpressionSyntax member &&
-                (TryRewriteTargetEnum(member, out var constant) || TryRewriteKnownValue(member, out constant) ||
-                 TryRewriteEnum(member, out constant)))
+                (TryRewriteColorColorEnum(member, out var constant) || TryRewriteTargetEnum(member, out constant) ||
+                 TryRewriteKnownValue(member, out constant) || TryRewriteEnum(member, out constant)))
                 return constant;
             if (node is InvocationExpressionSyntax invocation && IsFormatCall(invocation))
                 return invocation.WithArgumentList((ArgumentListSyntax)Visit(invocation.ArgumentList)!);
@@ -843,7 +854,62 @@ internal static class WpfExpressionBinding
                     return node.WithLeft(left).WithRight((ExpressionSyntax)Visit(node.Right)!);
             }
 
+            if (node.IsKind(SyntaxKind.IsExpression) && node.Right is TypeSyntax type)
+            {
+                var operand = (ExpressionSyntax)Visit(node.Left)!;
+                // C# parses "Kind is Kind.A" as a type test. Bind a constant before treating it as a type.
+                if (type is QualifiedNameSyntax or AliasQualifiedNameSyntax &&
+                    SyntaxFactory.ParseExpression(type.ToString()) is MemberAccessExpressionSyntax access &&
+                    (TryRewriteColorColorEnum(access, out var constant) || TryRewriteEnum(access, out constant)))
+                    // Parentheses keep the reparsed operand a constant pattern.
+                    return SyntaxFactory.IsPatternExpression(operand, node.OperatorToken,
+                        SyntaxFactory.ConstantPattern(SyntaxFactory.ParenthesizedExpression(constant.WithoutTrivia())
+                            .WithTriviaFrom(type)));
+                return node.WithLeft(operand).WithRight(ResolveType(type));
+            }
+
+            // Adding a one-character literal means text here, never its UTF-16 code.
+            if (node.IsKind(SyntaxKind.AddExpression))
+                node = node.WithLeft(CharacterText(node.Left)).WithRight(CharacterText(node.Right));
+
             return base.VisitBinaryExpression(node)!;
+        }
+
+        private static ExpressionSyntax CharacterText(ExpressionSyntax operand) =>
+            operand is LiteralExpressionSyntax literal && literal.IsKind(SyntaxKind.CharacterLiteralExpression)
+                ? SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,
+                    SyntaxFactory.Literal(literal.Token.ValueText)).WithTriviaFrom(literal)
+                : operand;
+
+        public override SyntaxNode VisitCastExpression(CastExpressionSyntax node) =>
+            node.WithType(ResolveType(node.Type)).WithExpression((ExpressionSyntax)Visit(node.Expression)!);
+
+        public override SyntaxNode VisitTypePattern(TypePatternSyntax node) => node.WithType(ResolveType(node.Type));
+
+        public override SyntaxNode VisitDeclarationPattern(DeclarationPatternSyntax node) => node.WithType(ResolveType(node.Type));
+
+        /// <summary>Type positions never read a model property, even one with the same name.</summary>
+        private TypeSyntax ResolveType(TypeSyntax type)
+        {
+            var name = type is NullableTypeSyntax optional ? optional.ElementType : type;
+            if (name is not IdentifierNameSyntax identifier ||
+                FindReadableModelProperty(identifier.Identifier.ValueText) is not { Type: var propertyType }) return type;
+            if (propertyType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+                propertyType = nullable.TypeArguments[0];
+            return propertyType.TypeKind == TypeKind.Enum && propertyType.Name == identifier.Identifier.ValueText
+                ? SyntaxFactory.ParseTypeName(propertyType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) +
+                    (type is NullableTypeSyntax ? "?" : "")).WithTriviaFrom(type)
+                : type;
+        }
+
+        private bool TryRewriteColorColorEnum(MemberAccessExpressionSyntax member, out ExpressionSyntax constant)
+        {
+            constant = member;
+            if (member is not { Expression: IdentifierNameSyntax root, Name: IdentifierNameSyntax name } ||
+                FindReadableModelProperty(root.Identifier.ValueText) is not { } property ||
+                WpfExpressionText.ColorColorEnum(property, name.Identifier.ValueText) is not { } field) return false;
+            constant = EnumConstant(field, member);
+            return true;
         }
 
         private ExpressionSyntax? InferEnumConstant(ExpressionSyntax operand, ExpressionSyntax candidate)

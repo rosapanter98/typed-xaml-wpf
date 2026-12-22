@@ -1363,11 +1363,24 @@ Marketplace extension, use the command below. For a prerelease, set
 gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $releaseTag -f publish=true -f include-controls=true -f publish-vsix=true
 ```
 
-If a release harness needs a fix after tagging, keep the tag in place.
-From `main`, supply the full tagged commit in `retry-tag-commit`.
-The workflow permits only the release workflow, tag check, live host entry
-point and diagnostics observer to differ. It builds and reproduces the
-original tagged source and checks the resulting package and VSIX. All
+To retry a stable release after fixing its test or publishing scripts, keep
+the tag in place. Run from `main` with the full 40-character tagged commit
+in `retry-tag-commit`. That commit must be an ancestor of the workflow commit.
+Run symbol recovery separately. The [retry check](../.github/workflows/publish-nuget.yml)
+allows changes only in these paths.
+
+- `.github/workflows/**` and `docs/site/**`
+- `eng/Assert-TypedXamlReleaseTag.ps1` and `eng/Publish-TypedXaml*.ps1`
+- `eng/Test-NativeAtomicPublication.ps1`, `eng/Test-NativeUpgrade.ps1`,
+  `eng/Test-NativeToolkitReuse.ps1` and `eng/Test-VisualStudioLive.ps1`
+- `tests/ControlsSmoke/StateChecks.cs`
+- `tests/VisualStudioLiveSmoke/Host/Program.cs`,
+  `tests/VisualStudioLiveSmoke/Host/DesignerScenario.cs` and
+  `tests/VisualStudioLiveSmoke/Observer/DiagnosticsObserver.cs`
+
+The workflow builds and reproduces the original tagged source. The consumer
+job runs the upgrade and Toolkit reuse scripts from the workflow commit
+against the verified package from the tag, checking its hash first. All
 release checks still apply. A separate Windows CI run tests its selected
 ref and cannot publish packages.
 

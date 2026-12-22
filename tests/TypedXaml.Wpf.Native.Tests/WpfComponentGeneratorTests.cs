@@ -1014,6 +1014,19 @@ public sealed class WpfComponentGeneratorTests
     }
 
     [Fact]
+    public void Keyword_names_and_names_that_differ_in_case_generate_separate_files()
+    {
+        var (compilation, result) = Compile("""
+            using TypedXaml.Wpf;
+            namespace My.@event { public partial class @do : System.Windows.Controls.Control { [DependencyProperty] public partial string? A { get; set; } } }
+            public partial class Item : System.Windows.Controls.Control { [DependencyProperty] public partial string? A { get; set; } }
+            public partial class ITEM : System.Windows.Controls.Control { [DependencyProperty] public partial string? A { get; set; } }
+            """);
+        Assert.All(result.Results, generator => Assert.Null(generator.Exception));
+        Assert.DoesNotContain(compilation.GetDiagnostics(TestContext.Current.CancellationToken), d => d.Severity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public void Cross_assembly_generated_components_bind_and_validate_in_consuming_app()
     {
         var (library, _) = Compile(Declarations);

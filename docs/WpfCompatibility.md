@@ -1,8 +1,9 @@
 # Typed XAML and standard WPF
 
 Native prepares selected XAML before the standard WPF markup build.
-Typed XAML has used Native exclusively since 1.0. For [2.0](Upgrade2.md),
-review the new shorthand defaults and opt-out settings before upgrading.
+Typed XAML has used Native exclusively since 1.0. Before upgrading, review
+[compact syntax in 2.0](Upgrade2.md) and [Controls defaults in 3.0](Upgrade3.md#4-control-defaults).
+In 3.0 WPF still handles bindings unless you opt into direct bindings.
 
 ## What stays compatible in 1.x
 
@@ -18,7 +19,7 @@ a new major version and migration notes.
 | Diagnostics | The meaning of existing [TX diagnostic IDs](Diagnostics.md). Wording, fixes and source spans can improve. |
 | CLI | The documented [commands and options](Migration.md), exit codes and preview-before-apply behavior. Human-readable reports can change. |
 
-### Project settings
+## Project settings
 
 Install the package directly in each C# WPF project that uses it. Native is
 the only compiler. No backend or language setting is needed.
@@ -33,6 +34,9 @@ the only compiler. No backend or language setting is needed.
 | `TypedXamlImplicitExtensions` | New in 1.2. [Omit the prefix on Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible). Defaults to the compact preset. |
 | `TypedXamlImplicitProperties` | Since 1.1. [Enable prefix-free control properties, styles and templates](NativeDevelopment.md#control-properties-without-the-tx-prefix). Defaults to the compact preset. |
 | `TypedXamlValidateBindings`, `TypedXamlValidateResourceKeys` | Enable extra checks for ordinary bindings or resource keys. |
+| `TypedXamlDirectBindings` | Enable [direct display bindings](Upgrade3.md#1-opt-in-direct-bindings) for eligible targets. Off by default. |
+| `TypedXamlDirectTwoWayBindings` | Also enable experimental direct edits. Requires `TypedXamlDirectBindings`. Off by default. |
+| `TypedXamlDirectBindingsReport` | Request [TX0241](Diagnostics.md#tx0241) coverage and fallback reasons with direct bindings enabled. |
 | `TypedXamlEmitGeneratedFiles`, `TypedXamlMapDiagnostics` | Inspect generated output or control source mapping. |
 | `TypedXamlCompilerTimeoutSeconds`, `TypedXamlMappingTimeoutSeconds` | Set positive timeouts for preparation and generated C# mapping. |
 | `TypedXamlSkipGenerators` | Skip selected peer generators during XAML preparation. The regular C# build still runs them. |
@@ -40,16 +44,16 @@ the only compiler. No backend or language setting is needed.
 
 See [upgrading project settings](Migration.md#upgrading-project-settings) for
 older names. [Compiler process reuse](NativeDevelopment.md#optional-compiler-process-reuse)
-is automatic in 1.8 for eligible local Windows edits without peer generators.
-Explicit reuse with generators remains experimental. Worker lifetime and caching strategy
-may change within 1.x.
+is automatic for eligible local Windows edits without peer generators
+and for supported CommunityToolkit.Mvvm 8.4.2 configurations in 3.0.
+Forcing reuse with other generators remains experimental.
 
 ### Implementation details
 
 Avoid referencing generated helper types, even when WPF needs them to be
 public for BAML. The editor schema, analyzer and task assemblies, internal
-targets, intermediate files and cache formats can change. Applications need
-no Typed XAML runtime DLL. The optional VSIX can evolve independently of
+targets, intermediate files and cache formats can change. The core package adds
+no runtime DLL. The optional Controls package adds one assembly. The optional VSIX can evolve independently of
 the XAML compiler, including completion ordering, colors and preview behavior.
 
 ### Build hosts

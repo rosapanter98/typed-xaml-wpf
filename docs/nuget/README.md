@@ -93,14 +93,15 @@ Run `dotnet run`. Typing updates the view model and the label. Misspelling
 Native also accepts `{= ...}` at build time. The stock Visual Studio XAML editor
 accepts the quoted `tx:Expression` spelling used above.
 
-## What's new in 2.9
+## What's new in 3.0
 
-- Opt-in `#if DEBUG`-only Hot Reload shims (`<TypedXamlHotReload>true</TypedXamlHotReload>`) for `{tx:Bind}`, `{tx:Visible}`, and `{tx:Call}` with zero runtime DLLs.
-- `Shortcut` on `MenuItem` (sets `InputGestureText` and registers the live window gesture) and `<WrapPanel Spacing="8">`.
-- Optional [TypedXaml.Wpf.Controls](https://www.nuget.org/packages/TypedXaml.Wpf.Controls) adds Windows 11 `WindowAppearance` (`SyncTitleBar` + `Mica`/`Acrylic`), `<ui:Theme ApplyToStockControls="True" />` with full Dark Mode stock controls, and 14 new controls (`Skeleton`, `ProgressRing`, `Drawer`, `TagInput`, `FilePathBox`, `CopyButton`, `SegmentedControl`, `Badge`, `Pagination`, `StepBar`, `Avatar`, `Rating`, `TextHighlight`, `DataGridBehaviors.ColumnChooser`).
-- Install the companion [Visual Studio Extension](https://marketplace.visualstudio.com/items?itemName=rosapanter98.TypedXamlWpf) for Go to Definition, Rename, completion, and Quick Actions in VS 2022 (`17.8+`) & VS 2026.
+- WPF still handles bindings by default. Enable `TypedXamlDirectBindings` for eligible display bindings. Experimental direct edits also require `TypedXamlDirectTwoWayBindings`.
+- Generate observable state, computed property notifications and commands with `[State]` and `[Command]`. Use `[Component]` for a view that owns its state.
+- Set `Editable="True"` on compact DataGrid columns for text, numbers and Boolean values, including nullable numbers and Booleans.
 
 ## Upgrading & Compatibility
+
+- **Upgrading from 2.x or a 3.0 prerelease** — review [new Controls defaults, binding settings and rollback](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md) before updating.
 
 - **Upgrading from 1.x:** Version 2.0 enables compact XAML by default (existing `tx:` markup still works). Set `<TypedXamlCompact>false</TypedXamlCompact>` to keep 1.x defaults, or see the [upgrade guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade2.md).
 - **Native compiler only:** If your project requires SourceGen, stay on [0.9.0](https://www.nuget.org/packages/TypedXaml.Wpf/0.9.0). Visual Basic projects should stay on [0.7.0](https://www.nuget.org/packages/TypedXaml.Wpf/0.7.0).

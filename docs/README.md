@@ -2,16 +2,16 @@
 
 Find examples by task below. For release history, see the [changelog](../CHANGELOG.md).
 
-Trying 3.0? The [3.0 upgrade guide](Upgrade3.md) covers direct bindings, a working filter component and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
+The [3.0 upgrade guide](Upgrade3.md) covers [Controls defaults](Upgrade3.md#4-control-defaults), [direct bindings](Upgrade3.md#1-opt-in-direct-bindings), a [filter component](Upgrade3.md#2-reactive-component-authoring) and [how to prevent double submissions](Upgrade3.md#prevent-double-submissions).
 
-## Compact syntax in 2.x
+## Compact syntax
 
 Compact syntax is enabled by default starting with 2.0. The explicit
 forms below still work.
 
 | Task | Guide |
 | --- | --- |
-| Upgrade an existing app | [Preview conflicts and keep 1.x defaults](Upgrade2.md#upgrade-an-existing-project) · [Visual Studio settings](EditorCompatibility.md) |
+| Upgrade an existing app | [Check 3.0 defaults and rollback](Upgrade3.md) · [Preview conflicts and keep 1.x defaults](Upgrade2.md#upgrade-an-existing-project) · [Visual Studio settings](EditorCompatibility.md) |
 | Shorten a view | [Infer the class and model](Upgrade2.md#try-a-compact-view) · [Omit control prefixes](NativeDevelopment.md#control-properties-without-the-tx-prefix) · [Shorten Bind, Call and Visible](SimpleXaml.md#omit-the-prefix-on-bind-call-and-visible) |
 | Browse records (2.5) | [Search, filter, sort and group](SimpleXaml.md#search-and-group-a-collection) · [Defer thumbnails](SimpleXaml.md#defer-thumbnail-bindings) · [Checkout example](../samples/EquipmentCheckout/Views/LoanBrowser.xaml) |
 | Protect a draft or edit a grid cell | [Form, Section, FormActions, ValidationSummary, ConfirmButton, Lookup and Editor](Forms.md) |

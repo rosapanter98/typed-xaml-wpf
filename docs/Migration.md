@@ -32,6 +32,12 @@ specific to the retired SourceGen backend, see the
 
 ## Upgrading project settings
 
+For 3.0, see the [upgrade and rollback steps](Upgrade3.md#upgrade-and-rollback).
+No project switch is needed to keep using WPF bindings. If you use Controls,
+check [binding defaults and duration input](Upgrade3.md#4-control-defaults).
+The [`ai-rules` command](Upgrade3.md#3-ai-assistant-rules-cli) can print
+guidance for the repository with `dotnet typed-xaml ai-rules --stdout`.
+
 [2.0 enables compact syntax by default](Upgrade2.md). Set `TypedXamlCompact`
 to `false` before upgrading to keep 1.x defaults. Preview a change with
 `dotnet typed-xaml opt-out MyApp.csproj` or [Visual Studio](EditorCompatibility.md).

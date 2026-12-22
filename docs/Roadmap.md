@@ -4,7 +4,16 @@ Read the [3.0 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
 
-## 3.0 RC2 work in progress
+## 3.0.0
+
+The [3.0.0 changelog](../CHANGELOG.md#300) lists changes since RC1.
+WPF bindings remain the default. Direct display bindings and reactive
+components are separate options. Experimental direct edits require
+[both binding switches](Upgrade3.md#1-opt-in-direct-bindings). Check
+[Controls defaults](Upgrade3.md#4-control-defaults) even if you use
+ordinary WPF bindings.
+
+### Compiler and shortcut changes since RC1
 
 - A button moved between windows stops responding to shortcuts from its old
   window immediately, even before WPF delivers `Unloaded`.
@@ -38,7 +47,9 @@ and 1.21 s reused under `dotnet msbuild`, and 2.01 s fresh and 1.25 s reused
 under Visual Studio 2026 MSBuild. Each host produced byte-identical fresh
 and warm assemblies for each caption.
 
-## 3.0 RC1 — Compatibility before new syntax
+## 3.0 RC1 — Compatibility review and measurements
+
+The following checklist and measurements refer to RC1. They predate the final 3.0.0 packages.
 
 See the [upgrade guide](Upgrade3.md) for the binding modes, component examples
 and rollback path. The candidate keeps native WPF bindings as the default.
@@ -67,9 +78,6 @@ Before tagging a candidate, review these areas against the **packaged** build.
 - **Distribution.** Keep prerelease VSIX files on GitHub. Reserve Marketplace
   publication for stable versions. Recover a failed extension upload without
   repeating a successful NuGet publication.
-
-RC2 is for regressions uncovered during RC1. Expand the binding implementation
-after 3.0. Keep ordinary `{Binding}` available, including in third-party controls.
 
 <details>
 <summary>Local RC1 checks, benchmark results and limitations</summary>

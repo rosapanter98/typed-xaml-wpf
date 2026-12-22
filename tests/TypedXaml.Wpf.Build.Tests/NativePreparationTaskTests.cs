@@ -277,9 +277,9 @@ public sealed class NativePreparationTaskTests
             var record = Assert.Single(Directory.GetFiles(Path.Combine(intermediate, "wxsg", "native"), "publication_*.xml"));
             var context = XDocument.Load((string)XDocument.Load(record).Root!.Attribute("ContextManifestPath")!).Root!;
             var item = Assert.Single(context.Element("AdditionalFiles")!.Elements("Item"));
-            Assert.Equal(text, (string?)item.Attribute("Path"));
+            Assert.Equal(text, item.Attribute("Path")?.Value);
             var metadata = Assert.Single(item.Elements("Metadata"));
-            Assert.Equal(("Path", "logical/words.txt"), ((string?)metadata.Attribute("Name"), (string?)metadata.Attribute("Value")));
+            Assert.Equal(("Path", "logical/words.txt"), (metadata.Attribute("Name")?.Value, metadata.Attribute("Value")?.Value));
 
             var staging = Path.Combine(intermediate, "wxsg", "native-staging");
             var abandoned = Directory.CreateDirectory(Path.Combine(staging, Guid.NewGuid().ToString("N"), "candidate")).Parent!;

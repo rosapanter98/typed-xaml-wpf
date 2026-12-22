@@ -21,6 +21,14 @@ The optional `TypedXaml.Wpf.Controls` package adds one WPF assembly and brings i
 </UserControl>
 ```
 
+## Upgrading from 2.x
+
+In 3.0, `Rating.Value`, `Pagination.Page`, `FilePathBox.Path`, `Drawer.IsOpen`,
+`StepBar.StepIndex` and `FileDropZone.SelectedFiles` bind two-way by default.
+Set `Mode=OneWay` for a read-only source or a display-only binding.
+`TimeSpanBox` requires a colon in nonempty input. Enter `01:30:00` for 90 minutes.
+See the [3.0 upgrade guide](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#4-control-defaults).
+
 ## Choose a control
 
 | Control | Use it for |

@@ -413,7 +413,8 @@ Generated WPF dependency properties, attached properties, typed view registratio
 
 A reactive declaration compiles but has no effect. `[DependsOn]` belongs on a property with a getter body, a command
 guard or a method that one of them calls. `[Component]` sets the data context only for `Window`, `UserControl` and
-`Page`, and only if the class and its base leave `OnInitialized` free. Otherwise set `DataContext` in the constructor.
+`Page`, and only if the class and its base leave `OnInitialized` free. On a `UserControl` or `Page`, set
+`DataContext` on the root content element to preserve the parent's bindings on the control.
 
 ### TX2509
 

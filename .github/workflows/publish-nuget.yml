@@ -103,6 +103,8 @@ jobs:
               ':!eng/Assert-TypedXamlReleaseTag.ps1'
               ':!eng/Publish-TypedXaml*.ps1'
               ':!eng/Test-NativeAtomicPublication.ps1'
+              ':!eng/Test-NativeUpgrade.ps1'
+              ':!eng/Test-NativeToolkitReuse.ps1'
               ':!eng/Test-VisualStudioLive.ps1'
               ':!tests/ControlsSmoke/StateChecks.cs'
               ':!tests/VisualStudioLiveSmoke/Host/Program.cs'
@@ -599,10 +601,11 @@ jobs:
         shell: pwsh
         run: '"VERIFIED_ROOT=$env:RUNNER_TEMP/consumer-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_ENV'
 
+      # On a retry use the preflight-approved consumer tests from the dispatch commit.
+      # The package under test still comes from the verified tag artifact.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ env.RELEASE_SOURCE_SHA }}
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -935,6 +938,7 @@ jobs:
       contents: read
     outputs:
       run-id: ${{ steps.source.outputs.run-id }}
+      release-sha: ${{ steps.source.outputs.release-sha }}
       artifact-id: ${{ steps.source.outputs.artifact-id }}
       package-version: ${{ steps.source.outputs.package-version }}
       archive: ${{ steps.source.outputs.archive }}
@@ -984,15 +988,34 @@ jobs:
               throw 'The original run must match the current release tag on the selected main history.'
           }
 
-          $jobs = (Get-ReleaseApi "actions/runs/$($run.id)/attempts/$($run.run_attempt)/jobs?per_page=100").jobs
-          $publisher = @($jobs | Where-Object { $_.name -ceq 'publish' -and $_.conclusion -ceq 'success' })
+          # Re-running failed jobs can leave verify, publish and release-assets in
+          # different attempts. Use the latest execution of each job, failing
+          # closed if the latest evidence is incomplete or inconsistent.
+          $publisher = $null
+          $producerAttempt = $null
+          for ($attempt = $run.run_attempt; $attempt -ge 1; $attempt--) {
+              $page = Get-ReleaseApi "actions/runs/$($run.id)/attempts/$attempt/jobs?per_page=100"
+              if ($page.total_count -ne @($page.jobs).Count) { throw 'Incomplete release job history.' }
+              if (!$publisher) {
+                  $publisher = @($page.jobs | Where-Object { $_.name -ceq 'publish' })
+              }
+              $producer = @($page.jobs | Where-Object { $_.name -ceq 'verify' })
+              if ($producer.Count) {
+                  if ($producer.Count -ne 1 -or $producer[0].conclusion -cne 'success') {
+                      throw 'The release package verification did not succeed.'
+                  }
+                  $producerAttempt = $attempt
+                  break
+              }
+          }
           $trustedSteps = @($publisher.steps | Where-Object { $_.conclusion -ceq 'success' })
-          if ($publisher.Count -ne 1 -or $trustedSteps.name -cnotcontains 'Sign in to NuGet with Trusted Publishing' -or
+          if (!$producerAttempt -or $publisher.Count -ne 1 -or $publisher[0].conclusion -cne 'success' -or
+              $trustedSteps.name -cnotcontains 'Sign in to NuGet with Trusted Publishing' -or
               $trustedSteps.name -cnotcontains 'Publish the verified package') {
               throw 'The original run did not successfully upload the package using Trusted Publishing.'
           }
 
-          $name = "typed-xaml-wpf-$($run.run_attempt)"
+          $name = "typed-xaml-wpf-$producerAttempt"
           $artifacts = (Get-ReleaseApi "actions/runs/$($run.id)/artifacts?name=$name").artifacts
           $artifact = @($artifacts | Where-Object { $_.name -ceq $name })
           if ($artifact.Count -ne 1 -or $artifact[0].expired -ne $false -or
@@ -1019,6 +1042,7 @@ jobs:
           $archiveHash = Get-AssetHash $archive
           $symbolsHash = Get-AssetHash $symbols
           "run-id=$($run.id)" >> $env:GITHUB_OUTPUT
+          "release-sha=$sha" >> $env:GITHUB_OUTPUT
           "artifact-id=$($artifact[0].id)" >> $env:GITHUB_OUTPUT
           "package-version=$version" >> $env:GITHUB_OUTPUT
           "archive=$archive" >> $env:GITHUB_OUTPUT
@@ -1035,8 +1059,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
+      contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.recover-symbols-source.outputs.artifact-id || needs.verify.outputs.artifact-id }}
@@ -1051,6 +1080,7 @@ jobs:
       - name: Check the package and symbols before signing in
         shell: pwsh
         env:
+          TYPED_XAML_RETRY_SHA: ${{ needs.recover-symbols-source.outputs.release-sha || inputs.retry-tag-commit }}
           PACKAGE_VERSION: ${{ needs.recover-symbols-source.outputs.package-version || needs.verify.outputs.package-version }}
           PACKAGE_FILE: ${{ needs.recover-symbols-source.outputs.archive || needs.verify.outputs.archive }}
           PACKAGE_HASH: ${{ needs.recover-symbols-source.outputs.sha256 || needs.verify.outputs.sha256 }}
@@ -1072,6 +1102,7 @@ jobs:
           if ((Get-FileHash -LiteralPath $symbols).Hash -cne $env:SYMBOLS_HASH) {
               throw 'The downloaded symbols do not match the verified archive.'
           }
+          & ./eng/Assert-TypedXamlReleaseTag.ps1 -Version $env:PACKAGE_VERSION
 
       - name: Sign in to NuGet with Trusted Publishing
         id: nuget

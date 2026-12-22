@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- An explicit -p:WxsgReleaseVersion still works for older sample scripts. -->
-    <WxsgReleaseVersion>1.8.0</WxsgReleaseVersion>
+    <WxsgReleaseVersion>2.10.2</WxsgReleaseVersion>
     <CheckoutPackageVersion Condition="'$(CheckoutPackageVersion)' == ''">$(WxsgReleaseVersion)</CheckoutPackageVersion>
     <CheckoutUsesPublishedSettings Condition="'$(CheckoutPackageVersion)' == '0.1.0'">true</CheckoutUsesPublishedSettings>
     <CheckoutUsesDevelopmentEditor Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(CheckoutPackageVersion)', '0.10.0'))">true</CheckoutUsesDevelopmentEditor>
@@ -90,7 +90,7 @@
   <PropertyGroup Condition="'$(CheckoutVerifyComponents)' == 'true' and !$([System.String]::Copy('$(CheckoutPackageVersion)').StartsWith('3.0.0-preview'))">
     <CheckoutVerifyReactive>true</CheckoutVerifyReactive>
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_REACTIVE</DefineConstants>
-    <!-- Local candidates can still carry the RC1 version until the next release is stamped. -->
+    <!-- Published RC1 predates shortcut moves. The candidate harness explicitly checks that feature. -->
     <DefineConstants Condition="'$(CheckoutPackageVersion)' != '3.0.0-rc.1' or '$(CheckoutVerifyShortcutMove)' == 'true'">$(DefineConstants);CHECKOUT_VERIFY_SHORTCUT_MOVE</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(CheckoutVerifyReactive)' != 'true'">

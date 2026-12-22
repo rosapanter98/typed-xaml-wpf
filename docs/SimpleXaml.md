@@ -328,10 +328,11 @@ for a runtime-only path that the compiler cannot verify.
 
 ## Bind to a named element or ancestor
 
-In a selected Native view, direct bindings can use `ElementName`,
+In a selected Native view, `{tx:Bind}` can use `ElementName`,
 `RelativeSource Self`, or `RelativeSource FindAncestor`. The compiler
 checks the property path against the selected source type. WPF resolves
-the source at runtime and observes its properties.
+the source at runtime and observes its properties, even when
+[direct bindings](Upgrade3.md#1-opt-in-direct-bindings) are enabled.
 
 ```xml
 <StackPanel Tag="Checkout details">
@@ -349,7 +350,7 @@ before the page's name.
 
 ## Bind to an indexed item
 
-In a direct Native binding, use one nonnegative integer or one double-quoted
+In a `{tx:Bind}` path, use one nonnegative integer or one double-quoted
 string literal per pair of brackets. The compiler checks the chosen indexer,
 the rest of the path, and the setter for `Mode=TwoWay`.
 

@@ -1,32 +1,45 @@
 # Changelog
 
-## [Unreleased]
+## [3.0.0]
 
-- **Direct bindings:** Two-way direct bindings now need `TypedXamlDirectTwoWayBindings` as well as `TypedXamlDirectBindings`. Without it, WPF handles edits. Lowering a slider's `Maximum` no longer writes the clamped value to the model. Pending debounced edits are saved when a view closes or changes model. `FallbackValue` applies before the first data context, controls show the value the model kept, and failing getters are traced. Expression text uses the element's `Language`. Views that put content inside another XAML control compile again.
-- **Direct binding report:** `TX0241` names each binding that WPF handles, with its location and reason.
-- **Reactive components:** Computed properties and command guards follow state in base classes, backing fields, helper methods and computed properties with setters. `[Component]` sets the data context only for `Window`, `UserControl` and `Page`. `TX2508` reports declarations with no effect, and `TX2509` reports reads that cannot be tracked. Two classes in one hierarchy that both generate validation report `TX2507`.
-- **Commands:** Guard changes from a worker thread reach the button's thread. Windows on different UI threads always share one command object. A timeout or other cancellation that the command did not request is no longer silent. Call the generated `RefreshSaveCommand()` when a guard reads something the generator cannot track.
-- **Controls with a new default:** `Rating.Value`, `Pagination.Page`, `FilePathBox.Path`, `Drawer.IsOpen`, `StepBar.StepIndex` and `FileDropZone.SelectedFiles` bind two-way by default. `TimeSpanBox` rejects a number without a colon. See [the upgrade guide](docs/Upgrade3.md#4-control-defaults).
-- **Compiler reuse:** A detailed build log names the generator that prevents automatic compiler reuse.
-- **Expressions:** `and`/`or` after `is` follow C# pattern rules, so `Status is null or IsNew` no longer fails or changes meaning. Enum members, casts and type patterns resolve when a property shares its type's name. An unsupported expression reports its location instead of stopping the compiler, and an unterminated quoted option reports `TX0215`.
-- **State setters and `<tx:Await>`:** `Hover.*` and other state setters keep the implicit style of standard WPF controls. Base values from property elements or `TemplateBinding` report `TX0226`. Colors return to a changed base value after a transition. `<tx:Error>` also handles cancelled tasks, and a failed task without `<tx:Error>` no longer leaves the loading view visible.
-- **Forms and input (`TypedXaml.Wpf.Controls`):** A `Form` keeps rejected dates, times, durations and numbers on screen and does not save the previous value in their place. Forms on unselected tabs confirm unsaved changes. `Rating` and `Pagination` accept a value before their maximum, and `Pagination` writes the page back when the count shrinks. Holding Backspace no longer deletes tags, and a notification closes after its action. `ContentDialog` follows its owner's local theme and flow direction.
-- **Build:** An unrelated build in the same `obj` directory gets three seconds to finish before `TX0315`. The message names differing global properties. Projects with Typed XAML disabled no longer reserve `obj`. Interrupted builds no longer leave staging files behind.
-- **Direct binding parity:** A null value gives the target the same result as WPF, numbers follow the target's `Language`, and saving a pending edit can safely replace the model. WPF now handles `Popup.IsOpen`, editable or selected lists whose write order matters, two-way editors that also have a XAML change handler, and models typed as an interface or abstract class.
-- **Expressions and calls:** Type names work after `not`, `or` and in `switch` arms. A `char` joined with `+` stays text. `{Call}` accepts single-quoted text of any length, including one character. An option value with a missing quote is reported.
-- **More state setter fixes:** `Hover.*` and similar attributes keep the look of buttons and separators in a `ToolBar`, menu or `StatusBar`. Setting a state on an event, a read-only property or `Style` reports `TX0226`, and `Spacing` accepts a child with `Hover.Margin`. `<tx:Await>` reports options it would ignore.
-- **Input controls:** An unbound `Rating`, `Pagination`, `NumberBox` or `PinCodeBox` no longer loses what the user entered when its limits change twice. Typing a date keeps the time of day. Pending dates and numbers outside a `Field` also block saving. `Rating`, `PinCodeBox`, `TagInput`, `NumberBox`, `HotkeyBox`, `SplitContainer` and `FileDropZone` have fixes for keyboard use, screen readers and values set from code. `Drawer`, `NotificationHost` and `StateOverlay` return focus where it was.
-- **Command line:** `typed-xaml eject` keeps a file's line endings and XML declaration, and handles files that declare a legacy encoding. `typed-xaml doctor` compares the restored version when a project uses a version range, and names solution projects that are missing on disk.
-- **Encodings:** The build follows the encoding in a XAML file's XML declaration. Text in `windows-1252` files no longer turns into replacement characters.
-- **Disabled projects:** Building with `TypedXamlEnabled=false` no longer creates `obj/.../wxsg`, and building it twice with different properties no longer reports `TX0315`.
-- **Generated components:** Class or namespace names that are C# keywords, or that differ only in case, no longer stop the generator.
-- **Visual Studio:** Squiggles and colors stay in place while you type, and edits in unrelated projects no longer trigger analysis. Setup and database projects in a solution no longer disable diagnostics.
-- **Changed:** Enter and Escape reach the form or dialog when `NumberBox`, `TimeSpanBox`, `DateTimePicker`, `ColorPicker` or `CollectionEditor` has no edit to save or undo.
-- **Changed:** `NumberBox` marks a stored value outside its limits, and entering the displayed limit now saves it. Read `IsOutOfRange` to react to it.
-- **Changed:** `MaskedTextBox` shows a stored value that does not fit the mask. It used to look empty or keep the previous record's text.
-- **Changed:** `Form.FocusFirstError` selects the tab that holds the editor.
-- **Changed:** Tab no longer stops on the frame around `TagInput` and `FilePathBox`.
-- **Changed:** A direct binding with `Debounce` discards the waiting edit when a modal dialog is cancelled.
+WPF bindings remain the default. The core package adds no runtime DLL.
+See the [upgrade guide](docs/Upgrade3.md) for package versions, changed
+Controls defaults and how to roll back.
+
+### New since 2.x
+
+- Enable `TypedXamlDirectBindings` to generate C# for eligible display bindings. Direct edits are experimental and require a second setting, `TypedXamlDirectTwoWayBindings`.
+- Generate observable state, computed notifications, validation and commands with [reactive components](docs/Upgrade3.md#2-reactive-component-authoring). Task commands support cancellation and progress.
+- Use [editable compact DataGrid columns](docs/SimpleXaml.md#edit-compact-columns) for text, numbers and Booleans. Nullable numbers and Booleans are supported.
+- Run `dotnet typed-xaml ai-rules --stdout` to review project guidance for coding assistants.
+
+### Changes since RC1
+
+- **Editing** — Enter and Escape reach the form or dialog when `NumberBox`, `TimeSpanBox`, `DateTimePicker`, `ColorPicker` or `CollectionEditor` has no pending edit. Cancelling a modal dialog discards pending debounced direct edits.
+- **Stored values** — `NumberBox.IsOutOfRange` flags values outside the limits. Entering the displayed limit saves it. `MaskedTextBox` shows stored values even when they do not fit the mask.
+- **Keyboard navigation** — `Form.FocusFirstError` opens the tab containing the editor. Tab skips the frames around `TagInput` and `FilePathBox`.
+
+- **Direct bindings** — If you used the RC1 direct binding setting alone, WPF now handles edits. Lowering a slider's `Maximum` no longer writes the clamped value to the model. Pending debounced edits are saved when a view closes or changes model. `FallbackValue` applies before the first data context, controls show the value the model kept, and failing getters are traced. Expression text uses the element's `Language`. Views that put content inside another XAML control compile again.
+- **Direct binding report** — `TX0241` names each binding that WPF handles, with its location and reason.
+- **Reactive components** — Computed properties and command guards follow state in base classes, backing fields, helper methods and computed properties with setters. `[Component]` sets the data context only for `Window`, `UserControl` and `Page`. `TX2508` reports declarations with no effect, and `TX2509` reports reads that cannot be tracked. Two classes in one hierarchy that both generate validation report `TX2507`.
+- **Commands** — Guard changes from a worker thread reach the button's thread. Windows on different UI threads can share a command on the same model. A timeout or other cancellation that the command did not request is no longer silent. Call the generated `RefreshSaveCommand()` when a guard reads something the generator cannot track.
+- **Controls with a new default** — `Rating.Value`, `Pagination.Page`, `FilePathBox.Path`, `Drawer.IsOpen`, `StepBar.StepIndex` and `FileDropZone.SelectedFiles` bind two-way by default. `TimeSpanBox` rejects a number without a colon. See [the upgrade guide](docs/Upgrade3.md#4-control-defaults).
+- **Compiler reuse** — Eligible local XAML edits with CommunityToolkit.Mvvm 8.4.2 can [reuse the compiler process](docs/NativeDevelopment.md#optional-compiler-process-reuse). A detailed build log names the generator that prevents automatic reuse.
+- **Shortcuts** — Moving a control between windows unregisters its old shortcut. `Ctrl+Enter` and `Ctrl+Return` now count as duplicates.
+- **Build inputs** — `AdditionalFiles` can carry their own `Path` metadata.
+- **Expressions** — `and`/`or` after `is` follow C# pattern rules, so `Status is null or IsNew` no longer fails or changes meaning. Enum members, casts and type patterns resolve when a property shares its type's name. An unsupported expression reports its location instead of stopping the compiler, and an unterminated quoted option reports `TX0215`.
+- **State setters and `<tx:Await>`** — `Hover.*` and other state setters keep the implicit style of standard WPF controls. Base values from property elements or `TemplateBinding` report `TX0226`. Colors return to a changed base value after a transition. `<tx:Error>` also handles cancelled tasks, and a failed task without `<tx:Error>` no longer leaves the loading view visible.
+- **Forms and input (`TypedXaml.Wpf.Controls`)** — A `Form` keeps rejected dates, times, durations and numbers on screen and does not save the previous value in their place. Forms on unselected tabs confirm unsaved changes. `Rating` and `Pagination` accept a value before their maximum, and `Pagination` writes the page back when the count shrinks. Holding Backspace no longer deletes tags, and a notification closes after its action. `ContentDialog` follows its owner's local theme and flow direction.
+- **Build** — An unrelated build in the same `obj` directory gets three seconds to finish before `TX0315`. The message names differing global properties. Projects with Typed XAML disabled no longer reserve `obj`. Interrupted builds no longer leave staging files behind.
+- **Direct binding parity** — A null value gives the target the same result as WPF, numbers follow the target's `Language`, and saving a pending edit can safely replace the model. WPF now handles `Popup.IsOpen`, editable or selected lists whose write order matters, two-way editors that also have a XAML change handler, and models typed as an interface or abstract class.
+- **Expressions and calls** — Type names work after `not`, `or` and in `switch` arms. A `char` joined with `+` stays text. `{Call}` accepts single-quoted text of any length, including one character. An option value with a missing quote is reported.
+- **More state setter fixes** — `Hover.*` and similar attributes keep the look of buttons and separators in a `ToolBar`, menu or `StatusBar`. Setting a state on an event, a read-only property or `Style` reports `TX0226`, and `Spacing` accepts a child with `Hover.Margin`. `<tx:Await>` reports options it would ignore.
+- **Input controls** — An unbound `Rating`, `Pagination`, `NumberBox` or `PinCodeBox` no longer loses what the user entered when its limits change twice. Typing a date keeps the time of day. Pending dates and numbers outside a `Field` also block saving. `Rating`, `PinCodeBox`, `TagInput`, `NumberBox`, `HotkeyBox`, `SplitContainer` and `FileDropZone` have fixes for keyboard use, screen readers and values set from code. `Drawer`, `NotificationHost` and `StateOverlay` return focus where it was.
+- **Command line** — `typed-xaml eject` keeps a file's line endings and XML declaration, and handles files that declare a legacy encoding. `typed-xaml doctor` respects `UseWPF=false`, compares the restored version when a project uses a version range and names solution projects that are missing on disk.
+- **Encodings** — The build follows the encoding in a XAML file's XML declaration. Text in `windows-1252` files no longer turns into replacement characters.
+- **Disabled projects** — Building with `TypedXamlEnabled=false` no longer creates `obj/.../wxsg`, and building it twice with different properties no longer reports `TX0315`.
+- **Generated components** — Class or namespace names that are C# keywords, or that differ only in case, no longer stop the generator.
+- **Visual Studio** — Squiggles and colors stay in place while you type, and edits in unrelated projects no longer trigger analysis. Setup and database projects in a solution no longer disable diagnostics.
 
 ## [3.0.0-rc.1]
 
@@ -102,6 +115,13 @@
 - **AI-Ready Rules CLI (`dotnet typed-xaml ai-rules`):**
   - Generates compact, token-efficient TypedXaml 2.10 / 3.0 rules via `--format agents|copilot|cursor|llms|stdout` (`--output <path>`).
 - **Upgrade Guide:** Added [docs/Upgrade3.md](docs/Upgrade3.md) and documented `TX0241` & `TX2507` in [docs/Diagnostics.md](docs/Diagnostics.md).
+
+## [2.10.2]
+
+- **Inline state setters & `Transition` (`TypedXaml.Wpf`):** Emit local mutable `SolidColorBrush` elements for `ColorAnimation` (avoiding `Style.Seal()` frozen-brush crashes), require finite base values for `Width`/`Height`/`MaxWidth`/`MaxHeight` `DoubleAnimation`, validate `IsPressed`/`IsChecked`/`IsSelected` on the target type, and reject non-`StaticResource`/`x:Null` styles in `Style.BasedOn`.
+- **Control flow, bindings & resources (`TypedXaml.Wpf`):** Preserve `xmlns:*` declarations on `<tx:Else>`, `<tx:Case>`, `<tx:Default>`, `<tx:Loading>`, `<tx:Error>`, `<tx:Loaded>`, and `<tx:Empty>`; support quoted `StringFormat='{0:C}'` in `{tx:Bind}`; track `tx:Switch` and `{tx:Async}` in Rename / Find References; pass `document.XmlNamespaces` in migration analysis & quick fixes; fix `TypedXamlGlobalXmlnsPrefixes` with `clr-namespace:...;assembly=...`, global `clr-namespace:;assembly=...`, dotted `x:Static` types, `<local:Array />` disambiguation, and `{tx:Resource}` unescaping.
+- **Compiler, MSBuild & CLI (`TypedXaml.Wpf`, `TypedXaml.Wpf.Tool`):** Force UTF-8 pipe encoding in non-worker compiler mode so non-ASCII paths/diagnostics don't corrupt on OEM Windows code pages; handle duplicate `FullPath` linked pages and case-insensitive `.dll`/`.json`/`.exe` cache inputs; fix `dotnet typed-xaml doctor` for `Directory.Build.props` `<UseWPF>` inheritance and CPM `VersionOverride`.
+- **Controls & Themes (`TypedXaml.Wpf.Controls`):** Fix `Avatar.Source` not rendering on `ImageBrush` (`{Binding RelativeSource=TemplatedParent}`), `Form` (`AutoGenerate`) leaking rebuilt `PropertyGrid` fields, `WindowAppearance` & `Layout.HideBelow` weak-event cleanup, `Grid.MinColumnWidth`/`StackBelow` & `Image.ImagePhase` handler leaks and NREs, `CommandPalette`/`DataGridBehaviors` binding preservation, `TagInput.RemoveTagCommand` `CanExecute`, and `Pagination`/`Rating` clamp notifications.
 
 ## [2.10.0]
 

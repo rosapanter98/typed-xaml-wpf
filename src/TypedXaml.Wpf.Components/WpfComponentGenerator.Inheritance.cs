@@ -159,7 +159,7 @@ public sealed partial class WpfComponentGenerator
                 Accessibility.ProtectedAndInternal => "private protected",
                 _ => "protected"
             };
-            if (target == byArgs)
+            if (SymbolEqualityComparer.Default.Equals(target, byArgs))
             {
                 Follow(access, "global::System.ComponentModel.PropertyChangedEventArgs e", "e.PropertyName", "e");
                 return;

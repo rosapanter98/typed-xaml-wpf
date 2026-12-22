@@ -5,6 +5,10 @@ Use the same `TypedXaml.Wpf` package as the views in your project. Import
 WPF's temporary assembly build. It adds no runtime DLL. A project without
 component attributes gets no component declarations.
 
+For a view with its own state, start with the [3.0 filter component](Upgrade3.md#2-reactive-component-authoring).
+A separate view model can also use [generated state, validation and commands](Upgrade3.md#validate-a-form-and-cancel-an-async-command)
+without `[Component]`.
+
 ## Generate a dependency property
 
 With a C# 13 or newer compiler, declare a partial property on a partial
@@ -250,3 +254,6 @@ template lookup. Set the content to a `CustomerViewModel` instance.
 | TX2504 | Remove the duplicate registration field or setter, or keep the manual implementation and remove the attribute. |
 | TX2505 | Use a partial WPF control with nullable private part getters. Check part names, event signatures and conflicts with generated template methods. |
 | TX2506 | Choose a unique routed event name and a valid routing strategy. Leave the event, field and raise method to the generator. |
+| TX2507 | Check reactive member signatures, dependencies and validation ownership. Only one class in a hierarchy can generate validation. |
+| [TX2508](Diagnostics.md#tx2508) | Check where you put `[DependsOn]` or assign the component's content data context explicitly. |
+| [TX2509](Diagnostics.md#tx2509) | Use observable state or declare the dependency that changes with the value. |

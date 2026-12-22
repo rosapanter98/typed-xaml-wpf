@@ -1,31 +1,34 @@
 # Upgrading to TypedXaml.Wpf 3.0
 
-In `3.0.0-rc.1`, WPF bindings remain the default. The core package generates code in your application without adding a runtime DLL. The optional `TypedXaml.Wpf.Controls` package ships a separate assembly.
+WPF bindings remain the default. Keep your view models, `DataType` declarations
+and ordinary `{Binding}` expressions. The core package adds no runtime DLL.
+The optional Controls package adds one assembly.
 
-1. **Direct bindings** (`<TypedXamlDirectBindings>true</TypedXamlDirectBindings>`)
-2. **Reactive Component Authoring** (`[Component]`, `[Observable]` / `[State]`, `[Prop]`, `[Command]`, and collection-aware auto-tracked computed properties)
-3. **AI-Ready Rules CLI** (`dotnet typed-xaml ai-rules`)
-4. **Control defaults** that differ from 2.x
+| Starting point | What to check |
+| --- | --- |
+| 1.x | Review [compact syntax and how to opt out](Upgrade2.md) before upgrading. |
+| 2.x | Review [six new two-way defaults and duration input](#4-control-defaults) if you use Controls. |
+| 3.0 preview | Rebuild libraries that expose [generated task commands](#validate-a-form-and-cancel-an-async-command) and their callers. Also check the RC1 changes below. |
+| 3.0 RC1 | Review [direct edits](#1-opt-in-direct-bindings), [component data contexts](#2-reactive-component-authoring) and [Controls](#4-control-defaults). |
 
-Existing MVVM views can keep their separate view models and `DataType="local:MyViewModel"` declarations.
+## Install 3.0.0
 
-## Install the candidate
-
-Use an explicit version inside your WPF project. A versionless install
-selects a stable package. For a local build, add the folder containing
-the candidate packages to your NuGet sources first.
+Update the package references your WPF project already uses. If you use a local
+build, add its package folder to your NuGet sources first.
 
 ```powershell
-dotnet add package TypedXaml.Wpf --version 3.0.0-rc.1
+dotnet add package TypedXaml.Wpf --version 3.0.0
 # Only if the app uses the optional controls
-dotnet add package TypedXaml.Wpf.Controls --version 3.0.0-rc.1
+dotnet add package TypedXaml.Wpf.Controls --version 3.0.0
 ```
 
 ---
 
 ## 1. Opt-in direct bindings
 
-Add to your `.csproj`:
+If you enabled direct bindings in RC1, WPF now handles edits unless you
+also enable `TypedXamlDirectTwoWayBindings`. To try display bindings and
+see which properties use WPF, add this to your `.csproj`.
 
 ```xml
 <PropertyGroup>
@@ -63,7 +66,10 @@ defined in shared templates outside the group or writes to non-notifying models.
 To return to the default path, remove `TypedXamlDirectBindings` or set it to
 `false` and rebuild. To roll back a version-only upgrade, restore your previous
 package references and rebuild. Revert any use of 3.0-only component attributes
-or syntax before returning to 2.x.
+or syntax before returning to 2.x. For example, replace `Editable="True"` on
+string and non-nullable Boolean columns with `IsReadOnly="False"`. Use WPF
+columns for [numeric and nullable edits](SimpleXaml.md#edit-compact-columns)
+when rolling back. Restore the previous CLI version if you updated it.
 
 ### Eligible bindings
 
@@ -107,15 +113,15 @@ The build decides from the XAML and declared types. Keep direct bindings off, or
 - A style in another file binds the selection of a list whose `ItemsSource` is direct.
 - A subclass registers its own change handler in its constructor and expects the model to be updated first.
 
-A debounced edit is also saved when the view closes, where WPF discards it. A modal dialog that closes without `DialogResult = true` discards it too.
+Closing a view normally saves a pending debounced edit. Cancelling a modal dialog with Escape, Cancel or the close button discards the edit. Set `DialogResult = true` to accept the dialog. WPF discards pending debounced edits on close.
 
 Bindings using `ValidationRules`, `ValidatesOnDataErrors`, `ValidatesOnNotifyDataErrors=True`, `ValidatesOnExceptions`, custom `Converter`, `RelativeSource`, `ElementName`, `Style` setters/triggers, or `Items.Search`/`SortBy`/`Filter` automatically fall back to stock WPF bindings with zero changes to your XAML.
 
 ---
 
-## 2. Reactive `[Component]` Authoring
+## 2. Reactive component authoring
 
-Add these two files to a .NET 10 WPF project with the candidate package. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
+Add these two files to a .NET 10 WPF project with TypedXaml.Wpf 3.0.0. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
 
 **`QuickFilterBar.xaml`**
 ```xml
@@ -155,14 +161,23 @@ public partial class QuickFilterBar : UserControl
 }
 ```
 
-- **No `DataType="..."` required:** `[Component]` automatically infers the root XAML `DataType` for the compiler, Direct Bindings, and Visual Studio IntelliSense.
+- **`[Component]`** lets the compiler infer the root `DataType` from the view class.
 - **`[Observable]` and `[State]`** are interchangeable aliases on private fields and partial properties.
 - WPF components observe tracked collections weakly before first mount.
   Mounted components use direct events. Removing a component from its presentation
   source detaches it until reattachment. The generator emits a shared helper
   only for projects with WPF components that track collection changes.
-- **`[Command]`** generates an `ICommand` for a method with zero or one parameter. Changes to tracked dependencies raise `CanExecuteChanged`.
-- **Data context:** `[Component]` sets it for `Window`, `UserControl` and `Page`. On other controls it reports `TX2508` and leaves the context alone, so bindings set by the parent keep working.
+- **`[Command]`** generates an `ICommand` with up to one caller-supplied parameter. Task commands can also receive progress and cancellation arguments. Changes to tracked dependencies raise `CanExecuteChanged`.
+- **Data context** — A `[Component]` window sets its own `DataContext`. A `UserControl` or `Page` sets it on its root content element so the parent can still bind `Source`. A local value or binding on that target takes precedence.
+
+If you used `[Component]` on another control in RC1, set the data context
+of its inner content yourself. Do the same if you override `OnInitialized`
+or a base class seals it. See [TX2508](Diagnostics.md#tx2508).
+
+If a test project sees a library's internals through `InternalsVisibleTo` and
+both projects generate component attributes, you may see `CS0436`. Check
+that both named types are generated copies of the same attribute before
+suppressing the warning locally.
 
 ### Validate a form and cancel an async command
 
@@ -233,8 +248,11 @@ of the same class. Other hidden dependencies can be declared on the getter's pro
 method with `[DependsOn(nameof(Email))]` or `[DependsOn("Draft.Borrower")]`.
 `TX2509` points out plain fields and automatic properties that cannot be tracked.
 For anything else, call the generated `RefreshSaveCommand()` to check the guard
-of `SaveCommand` again. Guard changes may come from a worker thread. The command
-raises `CanExecuteChanged` on the thread that first read it.
+of `SaveCommand` again. Each `CanExecuteChanged` listener captures its own
+synchronization context or WPF dispatcher when subscribing. A worker thread
+can change the guard and each button receives the update on its own UI thread.
+A listener without either context runs on the thread raising the event.
+
 Use declared properties when a different generator supplies the nested
 model. Collection membership changes and edits to individual items are
 separate events. A LINQ query over a collection does not subscribe to every item.
@@ -356,7 +374,7 @@ the repository.
 
 ```powershell
 dotnet new tool-manifest  # Skip if the repository already has one
-dotnet tool install TypedXaml.Wpf.Tool --local --version 3.0.0-rc.1
+dotnet tool install TypedXaml.Wpf.Tool --local --version 3.0.0
 ```
 
 If the manifest already lists the tool, use `dotnet tool update` in place of
@@ -388,6 +406,5 @@ Bindings that already set `Mode=TwoWay` do not change. Add `Mode=OneWay` if the
 source property has no public setter, because WPF rejects a two-way binding to it.
 Also add it if the model should ignore what the user does in the control.
 
-If a test project sees a library's internals through `InternalsVisibleTo` and both use
-the component attributes, the C# compiler can report `CS0436` for them. Each project
-generates its own internal copy, so it is safe to add `CS0436` to `NoWarn` in the test project.
+Enter `01:30:00` for 90 minutes or `90.00:00:00` for 90 days. Clearing a
+nullable [duration editor](Specialized.md#date-duration-and-identifiers) sets it to null.

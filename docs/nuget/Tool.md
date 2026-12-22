@@ -8,7 +8,7 @@ On Windows, run these commands from your repository with the .NET 10 or 11 SDK.
 Replace `MyApp.csproj` with your project path.
 
 ~~~powershell
-dotnet tool install --global TypedXaml.Wpf.Tool
+dotnet tool install --global TypedXaml.Wpf.Tool --version 3.0.0
 dotnet typed-xaml doctor .\MyApp.sln
 dotnet typed-xaml analyze .\MyApp.sln --broken-only --fail-on-broken
 dotnet typed-xaml analyze .\MyApp.sln --summary --json
@@ -40,6 +40,9 @@ For a Native project, `dotnet typed-xaml expand .\Views\Editor.xaml`
 prints the prepared WPF markup and generated C# without editing the source.
 Add `--json` for one result per target framework. Run it on trusted projects
 because it builds the application.
+
+Run `dotnet typed-xaml ai-rules --stdout` to review guidance for a coding assistant.
+See the [output formats and file locations](https://github.com/rosapanter98/typed-xaml-wpf/blob/main/docs/Upgrade3.md#3-ai-assistant-rules-cli) before writing a rules file.
 
 Use the same version of the CLI and the library for Native projects.
 

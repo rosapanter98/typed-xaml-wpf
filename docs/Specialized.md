@@ -14,9 +14,9 @@ These examples use the compact syntax in a typed view.
 
 - Bind `DateTimePicker.Value` to a nullable `DateTime`. The calendar uses WPF's date picker. Changing the date retains the time and the existing `DateTime.Kind`. Clearing it sets the value to null. Select a date before entering a 24-hour time such as `17:30` or `17:30:25.5`. There is no timezone conversion.
 - Bind `TimeSpanBox.Value` to a nullable `TimeSpan`. Input uses the invariant .NET constant format, for example `1.02:30:00` for 26 hours and 30 minutes. Clear the text for null. Up and Down adjust the value by the positive `Step`, initially one minute.
-- Both time editors commit with Enter or when leaving the input. Escape restores the committed value.
+- Both time editors commit with Enter or when leaving the input. Escape restores the committed value. Without an edit, both keys reach the surrounding form or dialog.
 - Malformed input is restored when a standalone editor loses focus. Inside a [`Form`](Forms.md), the text stays, the field reports the problem and the form does not save until the user corrects it.
-- `MaskedTextBox` uses `MaskedTextProvider` mask syntax. For example, `0` requires a digit and `L` requires a letter. Entering `123456` with the mask above produces `123-456`. The `Text` property includes intervening literals. An incomplete entry is valid during editing. Use the read-only `IsComplete` property to detect when all required positions are filled.
+- `MaskedTextBox` uses `MaskedTextProvider` mask syntax. For example, `0` requires a digit and `L` requires a letter. Entering `123456` with the mask above produces `123-456`. The `Text` property includes intervening literals. An incomplete entry is valid during editing. Use the read-only `IsComplete` property to detect when all required positions are filled. A bound value that does not fit the mask stays visible, and the user can edit it freely until it fits.
 
 ## Intervals and colors
 

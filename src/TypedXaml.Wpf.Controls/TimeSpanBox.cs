@@ -84,8 +84,9 @@ public sealed partial class TimeSpanBox : TextBox, IPendingInputEditor
         if (e.Handled || Keyboard.Modifiers != ModifierKeys.None || IsReadOnly) return;
         switch (e.Key)
         {
-            case Key.Enter: Commit(); break;
-            case Key.Escape: Refresh(); break;
+            // Without an edit, the keys belong to the surrounding form or dialog.
+            case Key.Enter when pending: Commit(); break;
+            case Key.Escape when pending: Refresh(); break;
             case Key.Up: Commit(1); break;
             case Key.Down: Commit(-1); break;
             default: return;

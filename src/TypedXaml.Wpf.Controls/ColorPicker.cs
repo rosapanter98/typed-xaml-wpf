@@ -51,13 +51,14 @@ public sealed partial class ColorPicker : Control
                 Swatches.SetCurrentValue(ItemsControl.ItemsSourceProperty, Palette);
                 Swatches.SetCurrentValue(ListBox.SelectedItemProperty, Swatches.Items.Contains(SelectedColor) ? SelectedColor : null);
             }
-            var color = SelectedColor;
-            Hex?.SetCurrentValue(TextBox.TextProperty, color.A == 255
-                ? $"#{color.R:X2}{color.G:X2}{color.B:X2}"
-                : $"#{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}");
+            Hex?.SetCurrentValue(TextBox.TextProperty, HexText);
         }
         finally { synchronizing = false; }
     }
+
+    private string HexText => SelectedColor is { A: 255 } color
+        ? $"#{color.R:X2}{color.G:X2}{color.B:X2}"
+        : $"#{SelectedColor.A:X2}{SelectedColor.R:X2}{SelectedColor.G:X2}{SelectedColor.B:X2}";
 
     private void SelectColor(object sender, SelectionChangedEventArgs args)
     {
@@ -68,6 +69,8 @@ public sealed partial class ColorPicker : Control
 
     private void HexKey(object sender, KeyEventArgs e)
     {
+        // Without an edit, the keys belong to the surrounding form or dialog.
+        if (Hex == null || Hex.Text == HexText) return;
         if (e.Key == Key.Enter) Commit();
         else if (e.Key == Key.Escape) Refresh();
         else return;

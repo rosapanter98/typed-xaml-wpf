@@ -21,26 +21,38 @@ public sealed partial class MaskedTextBox : TextBox
     private MaskedTextProvider? provider;
     private string previous = "";
     private bool formatting;
+    private bool unmasked;
+    private bool assigning;
 
     partial void OnMaskChanged(string value)
     {
         provider = value.Length == 0 ? null : new MaskedTextProvider(value, CultureInfo.CurrentCulture);
         previous = "";
-        Format();
+        Format(entered: false);
+    }
+
+    // A binding or code raises TextChanged while it sets Text. Typing raises it afterwards.
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        bool outer = assigning;
+        assigning |= e.Property == TextProperty;
+        try { base.OnPropertyChanged(e); }
+        finally { assigning = outer; }
     }
 
     protected override void OnTextChanged(TextChangedEventArgs e)
     {
         if (formatting) return;
-        Format();
+        Format(entered: !assigning);
         base.OnTextChanged(e);
     }
 
-    private void Format()
+    private void Format(bool entered)
     {
         if (provider == null)
         {
             IsComplete = true;
+            unmasked = false;
             return;
         }
 
@@ -53,6 +65,15 @@ public sealed partial class MaskedTextBox : TextBox
             if (!string.Equals(stripped, input, StringComparison.Ordinal))
                 valid = provider.Set(stripped);
         }
+        // Show a stored value that does not fit, and let the user correct it one key at a time.
+        if (!valid && (!entered || unmasked))
+        {
+            unmasked = true;
+            previous = "";
+            IsComplete = false;
+            return;
+        }
+        unmasked = false;
         if (!valid) provider.Set(previous);
         string formatted = provider.LastAssignedPosition < 0
             ? "" : provider.ToString(false, true, 0, provider.LastAssignedPosition + 1);

@@ -177,8 +177,10 @@ public sealed partial class CollectionEditor : Control
 
     private void EditKey(object sender, KeyEventArgs e)
     {
+        // Without an edit, the keys belong to the surrounding form or dialog.
+        if (Text == null || Text.Text == (original ?? "")) return;
         if (e.Key == Key.Enter) Commit();
-        else if (e.Key == Key.Escape && Text != null) Text.SetCurrentValue(TextBox.TextProperty, original ?? "");
+        else if (e.Key == Key.Escape) Text.SetCurrentValue(TextBox.TextProperty, original ?? "");
         else return;
         e.Handled = true;
     }

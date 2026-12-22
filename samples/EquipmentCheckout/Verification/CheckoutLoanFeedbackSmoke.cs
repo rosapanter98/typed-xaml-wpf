@@ -68,7 +68,7 @@ internal static class CheckoutLoanFeedbackSmoke
         }
     }
 
-    private static T CheckOverlay<T>(FrameworkElement control, bool visible) where T : FrameworkElement
+    internal static T CheckOverlay<T>(FrameworkElement control, bool visible) where T : FrameworkElement
     {
         HeadlessWindow.Pump();
         var overlay = AdornerLayer.GetAdornerLayer(control).GetAdorners(control)?

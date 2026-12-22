@@ -16,7 +16,7 @@ using Xunit;
 
 namespace TypedXaml.Wpf.Native.Tests;
 
-public sealed class ReactiveComponentTests
+public sealed partial class ReactiveComponentTests
 {
     [Fact]
     public void Derived_state_and_base_state_publish_to_the_same_event()
@@ -400,7 +400,7 @@ public sealed class ReactiveComponentTests
     }
 
     [Fact]
-    public void Reactive_generator_diagnoses_invalid_fields_reserved_names_and_async_void_commands()
+    public void Reactive_generator_diagnoses_invalid_fields_and_guards_but_accepts_async_void()
     {
         var (_, result) = WpfComponentGeneratorTests.Compile("""
             using TypedXaml.Wpf;
@@ -412,13 +412,13 @@ public sealed class ReactiveComponentTests
                 [State] private int _1;
                 [Observable] private string? _propertyChanged;
                 [Observable] private string? _onPropertyChanged;
-                [Command] private async void BadAsyncVoid() { await System.Threading.Tasks.Task.Yield(); }
+                [Command] private async void CompatibleAsyncVoid() { await System.Threading.Tasks.Task.Yield(); }
                 [Command(CanExecute = nameof(ValidString))] private void BadDynamic(dynamic value) { }
                 private bool ValidString(string s) => s.Length > 0;
             }
             """);
 
-        Assert.Equal(5, result.Diagnostics.Count(d => d.Id == "TX2507"));
+        Assert.Equal(4, result.Diagnostics.Count(d => d.Id == "TX2507"));
     }
 
     private static Assembly Build(string source, bool warningsAsErrors = false)

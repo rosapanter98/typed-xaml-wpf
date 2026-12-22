@@ -32,10 +32,12 @@ internal static class AiRules
 
         ## Reactive components (3.0)
         - Import `TypedXaml.Wpf`. `[Component]` on `partial class MyCard : UserControl` auto-implements `INotifyPropertyChanged`, sets the content DataContext to the component while preserving the parent context on the control, and auto-infers root XAML `DataType` (no `DataType="..."` attribute needed).
-        - `[Observable]` (or `[State]`) on private fields generates notifying properties and **auto-tracks** get-only computed properties (`public string Summary => $"{Count}";`) without `[NotifyPropertyChangedFor]`.
+        - `[Observable]` (or `[State]`) on private fields or partial properties generates notifying properties and **auto-tracks** get-only computed properties (`public string Summary => $"{Count}";`) without `[NotifyPropertyChangedFor]`.
         - `[Prop]` on `partial` properties generates WPF `DependencyProperty` + computed-property notifications.
         - Collection-aware: `[Observable]`/`[Prop]` collections implementing `INotifyCollectionChanged` automatically notify dependent computed properties & command `CanExecute` when items are added/removed.
         - `[Command(CanExecute = nameof(CanSave))]` on `Save` or `SaveAsync` generates `SaveCommand` with automatic `CanExecuteChanged`. Use `void` for synchronous work and `Task` for asynchronous work. Only a returned task lets the command block repeat execution while pending. An `async void` command can run twice.
+        - Task commands expose `IsRunning` and `ExecutionTask`. Use `tx:Button.ShowBusy="True"`. Add a trailing `CancellationToken` and `[Command(Cancelable = true)]` to generate `SaveCancelCommand` for `SaveAsync`.
+        - For validation use `[State, Required] public partial string? Email { get; set; }` with DataAnnotations. Depend on `!HasErrors` in a computed guard. Add `[DependsOn(nameof(Email))]` to a computed property if a helper hides its dependency.
 
         ## Templated controls
         - `[TemplatedControl]`, `[DependencyProperty]`, `[Part]`, `[OnClick(nameof(Part))]` for custom templated controls.

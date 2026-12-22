@@ -137,12 +137,82 @@ public partial class QuickFilterBar : UserControl
 ```
 
 - **No `DataType="..."` required:** `[Component]` automatically infers the root XAML `DataType` for the compiler, Direct Bindings, and Visual Studio IntelliSense.
-- **`[Observable]` and `[State]`** are interchangeable aliases on private fields.
+- **`[Observable]` and `[State]`** are interchangeable aliases on private fields and partial properties.
 - WPF components observe tracked collections weakly before first mount.
   Mounted components use direct events. Removing a component from its presentation
   source detaches it until reattachment. The generator emits a shared helper
   only for projects with WPF components that track collection changes.
 - **`[Command]`** generates an `ICommand` for a method with zero or one parameter. Changes to tracked dependencies raise `CanExecuteChanged`.
+
+### Validate a form and cancel an async command
+
+The [Checkout return form](../samples/EquipmentCheckout/Verification/ReactiveReturnProbe.xaml.cs)
+uses a reactive view model and an existing Toolkit `CheckoutDraft` in the same
+view. For a smaller version, put this model in your WPF project.
+
+```csharp
+using System.ComponentModel.DataAnnotations;
+using System.Threading;
+using System.Threading.Tasks;
+using TypedXaml.Wpf;
+
+public sealed partial class ReturnRequest
+{
+    [State, Required, EmailAddress]
+    public partial string? Email { get; set; }
+
+    public bool CanSend => !HasErrors;
+
+    [Command(CanExecute = nameof(CanSend), Cancelable = true)]
+    private Task SendAsync(CancellationToken token) =>
+        Task.Delay(1500, token); // Replace with the receipt service.
+}
+```
+
+Set the view's DataContext to a `ReturnRequest` instance and declare its type
+with `tx:Scope.DataType`. These controls use the standard `urn:typed-xaml` prefix.
+
+```xml
+<StackPanel>
+    <TextBox Text="{tx:Bind Email, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+    <Button Content="Send" Command="{tx:Bind SendCommand}" tx:Button.ShowBusy="True" />
+    <Button Content="Cancel" Command="{tx:Bind SendCancelCommand}" />
+</StackPanel>
+```
+
+**State and validation.** Partial properties require C# 13 or newer. A private
+field such as `[State, Required] private string? email;` also works. Implement
+`partial void OnEmailChanged(string? oldValue, string? newValue)` for both
+values. The single-value hook and the corresponding `Changing` hooks remain
+available. DataAnnotations opt the model into `INotifyDataErrorInfo`. The
+first error query validates initial values. State edits recheck all annotated
+members so cross-field rules such as `[Compare]` stay current. Call
+`ValidateAllProperties()` to repeat validation explicitly. Use a single
+validation owner in a class hierarchy. An existing `INotifyDataErrorInfo`
+implementation retains control.
+
+**Dependencies.** A getter such as `public string Title => Draft.Borrower;`
+tracks a notifying borrower property and follows replacement of the draft.
+The same applies to command guards. Start with a state property or `[Prop]`
+and use public properties on observable intermediate objects. Dependencies
+hidden inside helpers can be declared on the getter's property or guard
+method with `[DependsOn(nameof(Email))]` or `[DependsOn("Draft.Borrower")]`.
+Use declared properties when a different generator supplies the nested
+model. Collection membership changes and edits to individual items are
+separate events. A LINQ query over a collection does not subscribe to every item.
+
+**Async commands.** A trailing `CancellationToken` is supplied by the generated
+command. A payload can precede it. `Cancelable = true` also generates a cancel
+command. `IsRunning` stays true until all active operations finish. When
+`AllowConcurrentExecutions = true`, cancellation requests stop all currently
+cancellable executions and `ExecutionTask` represents the latest execution.
+The operation must observe its token. Direct callers can await
+`SendCommand.ExecuteAsync()` and catch exceptions. For button execution,
+faults normally propagate to the UI context. With
+`FlowExceptionsToTaskScheduler = true`, observe faults through `ExecutionTask`.
+Task command properties now expose an owner-specific type implementing
+`ICommand`. Rebuild consumers of libraries exporting those properties when
+upgrading from preview.2.
 
 ### Prevent double submissions
 

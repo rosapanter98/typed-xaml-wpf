@@ -47,7 +47,7 @@ supplies stock and typed editors with the same model and SQLite repository.
 Build separate outputs per package and binding mode. Use `-Probe Suite` for
 functional checks and run `grid-live` in isolation for timings.
 
-- The packaged RC1 build passed 3,551 native tests, 28 MSBuild tests,
+- The packaged RC1 build passed 3,576 native tests, 28 MSBuild tests,
   Controls smoke, CLI migration and ejection. The Controls and design-time
   assemblies passed API compatibility checks against 2.10.1 and strict
   comparison with preview.2. These checks cover binary surfaces. The
@@ -86,6 +86,27 @@ availability. Medians of 16 paired runs with tiering disabled follow.
 Mounted performance was similar. Before mount, one weak relay per
 subscription forwards events directly. Both RC1 builds released all 100
 discarded components and removed their handlers from a silent source.
+
+### Reactive models and MVVM Toolkit
+
+The [Checkout comparison](../samples/EquipmentCheckout/README.md#compare-reactive-models-with-mvvm-toolkit)
+ran in .NET 11 Release with tiered compilation disabled. Each build used five
+fresh processes and ten alternating measured rounds per process after warmup.
+Cells show median time and current-thread allocations per round. The Toolkit
+column comes from the same processes as the revised RC1 model.
+
+| Workload | Previous RC1 | Revised RC1 | Toolkit 8.4.2 |
+| --- | ---: | ---: | ---: |
+| 100,000 changes plus repeated writes, computed property and guard | 2.37 ms / 4.80 MB | 1.82 ms / 0 B | 2.00 ms / 0 B |
+| 100,000 commands returning a completed task | 1.30 ms / 0 B | 1.32 ms / 0 B | 1.47 ms / 0 B |
+| 10,000 alternating invalid and valid email edits | Unavailable | 3.80 ms / 4.84 MB | 3.72 ms / 3.32 MB |
+
+Validation used 6.64 MB in the first implementation. Reusing the results
+buffer and removing temporary lists reduced that cost. Validation still
+allocates more than Toolkit in this case. The benchmark excludes rendering,
+database work and asynchronous suspension. A separate private-desktop run
+passed 235 workflow assertions in each binding mode, including WPF validation
+errors, nested draft replacement, busy indicator, cancellation and retry.
 
 ### RC1 build and binding measurements
 

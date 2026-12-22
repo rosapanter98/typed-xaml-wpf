@@ -83,6 +83,14 @@
     <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_COMPONENTS</DefineConstants>
     <DefineConstants Condition="'$(TypedXamlDirectBindings)' == 'true'">$(DefineConstants);CHECKOUT_DIRECT</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CheckoutVerifyComponents)' == 'true' and !$([System.String]::Copy('$(CheckoutPackageVersion)').StartsWith('3.0.0-preview'))">
+    <CheckoutVerifyReactive>true</CheckoutVerifyReactive>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_REACTIVE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CheckoutVerifyReactive)' != 'true'">
+    <Page Remove="Verification\ReactiveReturnProbe.xaml" />
+    <Compile Remove="Verification\ReactiveReturnProbe.xaml.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(CheckoutVerifyComponents)' != 'true'">
     <Page Remove="Verification\GridStressLight.xaml" />
     <Page Remove="Verification\LoanFilterProbe.xaml" />

@@ -21,6 +21,17 @@ dotnet run -c Release -p:CheckoutIncludeVerification=true -p:CheckoutIncludeCont
 
 Use `-p:TypedXamlDirectBindings=false` and a second output folder to check the default path. Use `--verify` for the extended suite.
 
+### Compare reactive models with MVVM Toolkit
+
+Build the verification configuration below with the RC1 packages. Run
+`dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-reactive`
+in a fresh process. The [benchmark](Verification/ReactiveBenchmark.cs) alternates
+the order across ten measured rounds after warmup. It checks notifications,
+command availability, execution counts and validation outcomes. Each JSON line
+reports elapsed milliseconds and current-thread allocated bytes. Compare
+medians for the same operation and count. The save workload returns an already
+completed task. This measures command overhead and excludes rendering and I/O.
+
 ### Stress the editor on a private desktop
 
 From this folder, use PowerShell 7 on Windows with the candidate packages available. If you packed them locally, pass `-p:CheckoutLocalFeed=<absolute-feed-path>` to the build. Choose a fresh output directory for each run.

@@ -83,6 +83,9 @@ internal static class AppSmoke
 #if CHECKOUT_VERIFY_COMPONENTS
         LoanFilterProbe.Verify(baseline[0]);
 #endif
+#if CHECKOUT_VERIFY_REACTIVE
+        await ReactiveReturnProbe.VerifyAsync();
+#endif
 #if CHECKOUT_VERIFY_FORMS_22
         CheckoutFormProbe.Verify(output);
 #if CHECKOUT_FORMS_23

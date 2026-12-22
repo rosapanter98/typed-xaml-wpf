@@ -2,6 +2,11 @@
 
 ## [3.0.0-rc.1] (unreleased)
 
+- Reactive state supports partial properties, old/new change hooks, DataAnnotations
+  validation and nested notification paths. Use `[DependsOn]` for hidden inputs.
+- Task commands expose execution state for `ShowBusy`, accept a trailing cancellation
+  token and optionally generate a cancel command. Rebuild dependent projects for
+  the [new command property types](docs/Upgrade3.md#validate-a-form-and-cancel-an-async-command).
 - When a background update replaces a nested model, pending direct edits no
   longer overwrite the new model before the UI processes its notification.
 - Two-way editors on notifying paths inside a `BindingGroup` or `ItemBindingGroup` now

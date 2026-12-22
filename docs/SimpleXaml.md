@@ -1757,7 +1757,7 @@ The button keeps its content, template and command. With
 ~~~
 
 Use a `tx:Call` command or a command with a public Boolean `IsRunning`
-property that raises `PropertyChanged`, such as MVVM Toolkit's
+property that raises `PropertyChanged`, such as a [generated Task command](Upgrade3.md#validate-a-form-and-cancel-an-async-command) or MVVM Toolkit's
 `AsyncRelayCommand`. A `Click` handler alone has no command state to observe.
 The indicator uses the window's adorner layer. In a custom host, add an
 `AdornerDecorator` around the view.

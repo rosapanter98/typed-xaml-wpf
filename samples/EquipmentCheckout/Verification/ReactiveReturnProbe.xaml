@@ -1,0 +1,17 @@
+<UserControl x:Class="EquipmentCheckout.Verification.ReactiveReturnProbe"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:EquipmentCheckout.Verification"
+             xmlns:tx="urn:typed-xaml"
+             tx:Scope.DataType="local:ReturnRequest">
+    <AdornerDecorator>
+        <StackPanel>
+            <TextBlock x:Name="Heading" Text="{tx:Bind Summary}" />
+            <TextBox x:Name="Address" Text="{tx:Bind Email, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBlock x:Name="Recipient" Text="{tx:Bind Destination}" />
+            <Button x:Name="Save" Content="Send receipt" Command="{tx:Bind SendCommand}" tx:Button.ShowBusy="True" />
+            <Button x:Name="Stop" Content="Cancel" Command="{tx:Bind SendCancelCommand}" />
+            <TextBlock x:Name="Status" Text="Sending" IsEnabled="{tx:Bind SendCommand.IsRunning}" />
+        </StackPanel>
+    </AdornerDecorator>
+</UserControl>

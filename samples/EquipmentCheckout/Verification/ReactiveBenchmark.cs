@@ -1,5 +1,6 @@
 #if CHECKOUT_VERIFY_COMPONENTS
 using System.ComponentModel;
+using System.ComponentModel.DataAnnotations;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Windows.Input;
@@ -30,6 +31,37 @@ internal static class ReactiveBenchmark
         {
             cases[round % 2].Measure(round, 100_000);
             cases[1 - round % 2].Measure(round, 100_000);
+        }
+#if CHECKOUT_VERIFY_REACTIVE
+        var typedAddress = new ReactiveAddress();
+        var toolkitAddress = new ToolkitAddress();
+        for (int round = 0; round <= 10; round++)
+        {
+            if (round % 2 == 0) MeasureAddress("TypedXaml", typedAddress, value => typedAddress.Email = value, round);
+            MeasureAddress("Toolkit", toolkitAddress, value => toolkitAddress.Email = value, round);
+            if (round % 2 != 0) MeasureAddress("TypedXaml", typedAddress, value => typedAddress.Email = value, round);
+        }
+#endif
+    }
+
+    private static void MeasureAddress(string name, INotifyDataErrorInfo address, Action<string> set, int round)
+    {
+        const int count = 10_000;
+        int invalid = 0;
+        var bytes = GC.GetAllocatedBytesForCurrentThread();
+        var start = Stopwatch.GetTimestamp();
+        for (int i = 0; i < count; i++)
+        {
+            set(i % 2 == 0 ? "bad" : "ada@example.org");
+            if (address.HasErrors) invalid++;
+        }
+        var validationMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        var validationBytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+        if (invalid != count / 2 || address.HasErrors)
+            throw new InvalidOperationException($"{name}: email validation diverged.");
+        if (round > 0)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { name, round, count, validationMs, validationBytes }));
         }
     }
 
@@ -95,6 +127,20 @@ internal static class ReactiveBenchmark
         }
     }
 }
+
+#if CHECKOUT_VERIFY_REACTIVE
+internal sealed partial class ReactiveAddress
+{
+    [State, Required, EmailAddress]
+    public partial string? Email { get; set; }
+}
+
+internal sealed partial class ToolkitAddress : ObservableValidator
+{
+    [ObservableProperty, NotifyDataErrorInfo, Required, EmailAddress]
+    public partial string? Email { get; set; }
+}
+#endif
 
 internal sealed partial class ReactiveLoan
 {

@@ -40,9 +40,13 @@ public sealed class WxsgAcquireIntermediateLease : Microsoft.Build.Utilities.Tas
                     Error(NativePublicationStore.BuildLeaseContentionMessage + " " + intermediate + ". " + conflict);
             }
 
-            // With Typed XAML disabled, there is nothing to protect until an enabled build has used this directory.
-            if (!Enabled && !File.Exists(NativePublicationStore.BuildLeasePath(intermediate)) &&
-                !Directory.Exists(new NativePublicationStore(intermediate).WxsgRoot)) return true;
+            // With Typed XAML disabled, only files from an enabled build need protection. An empty lock file
+            // stays behind after those are gone. Open it once, in case an enabled build is running right now.
+            if (!Enabled && !HasFiles(new NativePublicationStore(intermediate).WxsgRoot))
+            {
+                if (File.Exists(NativePublicationStore.BuildLeasePath(intermediate))) OpenLease(intermediate).Dispose();
+                if (!HasFiles(new NativePublicationStore(intermediate).WxsgRoot)) return true;
+            }
 
             // A junction to this directory contends on the same OS handle.
             handle = OpenLease(intermediate);
@@ -73,6 +77,9 @@ public sealed class WxsgAcquireIntermediateLease : Microsoft.Build.Utilities.Tas
             handle?.Dispose();
         }
     }
+
+    private static bool HasFiles(string directory) =>
+        Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any();
 
     // Another process, such as Visual Studio, often releases the directory within moments.
     private static FileStream OpenLease(string intermediate)

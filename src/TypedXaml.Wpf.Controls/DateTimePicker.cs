@@ -99,7 +99,21 @@ public sealed partial class DateTimePicker : Control, IPendingInputEditor
         DateTime? next = Date?.SelectedDate is { } day
             ? DateTime.SpecifyKind(day.Date, Value?.Kind ?? DateTimeKind.Unspecified) + (Value?.TimeOfDay ?? TimeSpan.Zero)
             : null;
+        // The new date refreshes the time box. Keep a time that is still being corrected.
+        var time = TimeEdited ? Time!.Text : null;
+        var invalid = invalidTime;
         SetCurrentValue(ValueProperty, next);
+        if (time != null && next != null) KeepTime(time, invalid);
+    }
+
+    private void KeepTime(string text, bool invalid)
+    {
+        synchronizing = true;
+        try { Time!.SetCurrentValue(TextBox.TextProperty, text); }
+        finally { synchronizing = false; }
+        invalidTime = invalid;
+        pending = true;
+        PendingChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void TimeBlur(object sender, KeyboardFocusChangedEventArgs e) => Commit();
@@ -125,11 +139,7 @@ public sealed partial class DateTimePicker : Control, IPendingInputEditor
         else if (Form.Owner(this) != null)
         {
             // Keep rejected text across focus loss. Save must never submit the previous time.
-            synchronizing = true;
-            try { Time.SetCurrentValue(TextBox.TextProperty, time); }
-            finally { synchronizing = false; }
-            invalidTime = pending = true;
-            PendingChanged?.Invoke(this, EventArgs.Empty);
+            KeepTime(time, invalid: true);
             return;
         }
         Refresh();

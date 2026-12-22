@@ -29,7 +29,11 @@ internal static class Doctor
 
         foreach (var projectPath in projects)
         {
-            if (!File.Exists(projectPath)) continue;
+            if (!File.Exists(projectPath))
+            {
+                Console.Error.WriteLine($"Skipping {projectPath} because the file does not exist.");
+                continue;
+            }
             var projectDir = Path.GetDirectoryName(projectPath)!;
             if (!centralCache.TryGetValue(projectDir, out var centralVersions))
             {
@@ -208,21 +212,39 @@ internal static class Doctor
         var coreVersion = PackageVer("TypedXaml.Wpf");
         var controlsVersion = PackageVer("TypedXaml.Wpf.Controls");
         var issues = new List<string>();
+        var resolvedCore = ResolvedVersion(projectDir, "TypedXaml.Wpf", coreVersion);
+        var resolvedControls = ResolvedVersion(projectDir, "TypedXaml.Wpf.Controls", controlsVersion);
 
         if ((coreVersion is not null || controlsVersion is not null) && !useWpf)
             issues.Add("References TypedXaml.Wpf* but <UseWPF>true</UseWPF> is not set in the project file.");
-        if (coreVersion is not null && controlsVersion is not null &&
-            !coreVersion.StartsWith("$", StringComparison.Ordinal) && !controlsVersion.StartsWith("$", StringComparison.Ordinal) &&
-            !string.Equals(coreVersion, "(implicit)", StringComparison.Ordinal) && !string.Equals(controlsVersion, "(implicit)", StringComparison.Ordinal) &&
-            !string.Equals(coreVersion, controlsVersion, StringComparison.OrdinalIgnoreCase))
-            issues.Add($"Version mismatch: TypedXaml.Wpf ({coreVersion}) != TypedXaml.Wpf.Controls ({controlsVersion}).");
+        if (resolvedCore is not null && resolvedControls is not null &&
+            !string.Equals(resolvedCore, resolvedControls, StringComparison.OrdinalIgnoreCase))
+            issues.Add($"Version mismatch: TypedXaml.Wpf ({resolvedCore}) != TypedXaml.Wpf.Controls ({resolvedControls}).");
         if (string.Equals(backend, "SourceGen", StringComparison.OrdinalIgnoreCase))
             issues.Add("TypedXamlBackend=SourceGen was retired in 1.0; remove TypedXamlBackend to use Native mode.");
-        if (coreVersion is not null && !coreVersion.StartsWith("$", StringComparison.Ordinal) &&
-            !string.Equals(coreVersion, "(implicit)", StringComparison.Ordinal) &&
-            !string.Equals(coreVersion, toolVersion, StringComparison.OrdinalIgnoreCase))
-            issues.Add($"CLI tool version ({toolVersion}) differs from TypedXaml.Wpf ({coreVersion}).");
+        if (resolvedCore is not null && !string.Equals(resolvedCore, toolVersion, StringComparison.OrdinalIgnoreCase))
+            issues.Add($"CLI tool version ({toolVersion}) differs from TypedXaml.Wpf ({resolvedCore}).");
 
         return new ProjectHealth(path, tfm, useWpf, coreVersion, controlsVersion, compact, hotReload, issues);
+    }
+
+    // Returns null when the project file alone does not decide the version.
+    private static string? ResolvedVersion(string projectDir, string id, string? declared)
+    {
+        if (declared is null || declared == "(implicit)" || declared.Contains('$')) return null;
+        if (declared.IndexOfAny(['[', '(', ']', ')', ',', '*']) < 0) return declared;
+        if (declared.StartsWith('[') && declared.EndsWith(']') && !declared.Contains(',')) return declared[1..^1].Trim();
+        // Only a restore knows which version a range or floating version selects.
+        try
+        {
+            using var stream = File.OpenRead(Path.Combine(projectDir, "obj", "project.assets.json"));
+            using var assets = JsonDocument.Parse(stream);
+            return assets.RootElement.GetProperty("libraries").EnumerateObject().Select(library => library.Name.Split('/'))
+                .FirstOrDefault(name => name.Length == 2 && name[0].Equals(id, StringComparison.OrdinalIgnoreCase))?[1];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            return null;
+        }
     }
 }

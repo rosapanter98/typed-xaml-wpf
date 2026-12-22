@@ -31,8 +31,24 @@ public sealed partial class Drawer : HeaderedContentControl
 
     partial void OnIsOpenChanged(bool value)
     {
-        if (value && IsLoaded)
-            Dispatcher.BeginInvoke(DispatcherPriority.Input, () => CloseButton?.Focus());
+        if (!value) focus.Restore();
+        else if (IsLoaded)
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+            {
+                if (!IsOpen || CloseButton is { IsVisible: true } close && close.Focus() || IsKeyboardFocusWithin) return;
+                // Escape reaches the drawer only while it has the keyboard.
+                if (!MoveFocus(new TraversalRequest(FocusNavigationDirection.First)) || !IsKeyboardFocusWithin) Focus();
+            });
+    }
+
+    private readonly FocusReturn focus;
+
+    public Drawer() => focus = new FocusReturn(this);
+
+    protected override void OnPreviewGotKeyboardFocus(KeyboardFocusChangedEventArgs e)
+    {
+        focus.Entering(e.OldFocus);
+        base.OnPreviewGotKeyboardFocus(e);
     }
 
     protected override void OnKeyDown(KeyEventArgs e)

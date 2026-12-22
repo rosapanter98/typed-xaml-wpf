@@ -53,6 +53,8 @@ public sealed class NativeTypedCallTests
     [Theory]
     [InlineData("""<Button Click="{wx:Call Record(sender, args)}" />""", "Button", "Click", false)]
     [InlineData("""<TextBox KeyDown="{wx:Call SearchAsync(sender, args)}" />""", "TextBox", "KeyDown", false)]
+    [InlineData("""<Button Click="{wx:Call Remember('camera', 2)}" />""", "Button", "Click", false)]
+    [InlineData("""<Button Click="{wx:Call Remember('x', 2)}" />""", "Button", "Click", false)]
     [InlineData("""<Button Click='{wx:Call Remember("camera, thermal", 2), When="CanEdit && Selection.Length > 0"}' />""", "Button", "Click", true)]
     public void Rewrites_a_valid_call_to_a_stock_event_and_compilable_partial_handler(
         string markup, string control, string eventName, bool guarded)

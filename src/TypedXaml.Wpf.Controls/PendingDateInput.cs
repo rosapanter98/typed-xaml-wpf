@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Threading;
 
 namespace TypedXaml.Wpf.Controls;
 
@@ -21,8 +22,17 @@ internal sealed class PendingDateInput
     {
         this.picker = picker;
         this.changed = changed;
-        picker.DateValidationError += (_, args) => rejected = args.Text;
-        picker.SelectedDateChanged += (_, _) => Update();
+        picker.DateValidationError += (_, args) =>
+        {
+            // Enter and the calendar button also reject text, without a focus change.
+            rejected = args.Text;
+            picker.Dispatcher.InvokeAsync(RestoreRejected, DispatcherPriority.Normal);
+        };
+        picker.SelectedDateChanged += (_, _) =>
+        {
+            rejected = null;
+            Update();
+        };
         picker.Loaded += (_, _) =>
         {
             picker.ApplyTemplate();
@@ -66,6 +76,7 @@ internal sealed class PendingDateInput
 
     internal void Discard()
     {
+        rejected = null;
         if (input != null && HasPendingInput)
         {
             restoring = true;
@@ -86,7 +97,9 @@ internal sealed class PendingDateInput
         Set(!TryRead(out var date) || date != picker.SelectedDate?.Date, invalid: false);
     }
 
-    private void OnLostFocus(object sender, RoutedEventArgs args)
+    private void OnLostFocus(object sender, RoutedEventArgs args) => RestoreRejected();
+
+    private void RestoreRejected()
     {
         var text = rejected;
         rejected = null;

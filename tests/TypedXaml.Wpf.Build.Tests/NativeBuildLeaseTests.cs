@@ -33,10 +33,16 @@ public sealed class NativeBuildLeaseTests
             Assert.False(File.Exists(Path.Combine(intermediate, LeaseName)));
 
             // An earlier enabled build leaves files that a disabled build must still protect.
-            Directory.CreateDirectory(Path.Combine(intermediate, "wxsg"));
+            var storage = Directory.CreateDirectory(Path.Combine(intermediate, "wxsg")).FullName;
+            File.WriteAllText(Path.Combine(storage, "native.inputs.xml"), "<NativeCompilation />");
             result = await BuildTaskTestHost.Run(project, "Disabled");
             Assert.True(result.ExitCode == 0, result.Text);
             Assert.True(File.Exists(Path.Combine(intermediate, LeaseName)));
+
+            // Once they are gone, the leftover lock file and directory reserve nothing.
+            File.Delete(Path.Combine(storage, "native.inputs.xml"));
+            result = await BuildTaskTestHost.Run(project, "DisabledTwice");
+            Assert.True(result.ExitCode == 0, result.Text);
         });
     }
 
@@ -72,6 +78,9 @@ public sealed class NativeBuildLeaseTests
                     new XAttribute("AssemblyFile", Path.Combine(AppContext.BaseDirectory, "TypedXaml.Wpf.Build.Tasks.dll"))),
                 new XElement("Target", new XAttribute("Name", "Acquire"), Acquire("true")),
                 new XElement("Target", new XAttribute("Name", "Disabled"), Acquire("false")),
+                new XElement("Target", new XAttribute("Name", "DisabledTwice"), Acquire("false"),
+                    new XElement("MSBuild", new XAttribute("Projects", project), new XAttribute("Targets", "Disabled"),
+                        new XAttribute("Properties", "Flavor=other"))),
                 new XElement("Target", new XAttribute("Name", "Twice"), Acquire("true"),
                     new XElement("MSBuild", new XAttribute("Projects", project), new XAttribute("Targets", "Acquire"),
                         new XAttribute("Properties", "Flavor=private-value")))).Save(project);

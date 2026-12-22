@@ -76,6 +76,12 @@ public sealed partial class AutoCompleteBox : Control
     {
         if (Input != null && Input.Text != value) Input.SetCurrentValue(TextBox.TextProperty, value ?? "");
         if (_synchronizing) return;
+        // Bindings can deliver an empty Text after SelectedItem. The selection decides the initial text.
+        if (!IsLoaded && string.IsNullOrEmpty(value) && SelectedItem != null)
+        {
+            SelectionChanged();
+            return;
+        }
         _synchronizing = true;
         try { SetCurrentValue(SelectedItemProperty, null); }
         finally { _synchronizing = false; }

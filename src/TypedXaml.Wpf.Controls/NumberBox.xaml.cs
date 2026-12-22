@@ -157,13 +157,22 @@ public sealed partial class NumberBox : Control, IPendingInputEditor
         PendingChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    private static bool TryParse(string text, out decimal value)
+    {
+        if (decimal.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value)) return true;
+        // Hebrew, Arabic and Persian put an invisible mark in front of the minus sign. Keyboards do not type it.
+        var format = (NumberFormatInfo)NumberFormatInfo.CurrentInfo.Clone();
+        format.NegativeSign = "-";
+        return decimal.TryParse(text, NumberStyles.Float, format, out value);
+    }
+
     private void Commit(decimal delta = 0)
     {
         decimal? value = Value;
         if (pending != null)
         {
             if (string.IsNullOrWhiteSpace(pending)) value = null;
-            else if (decimal.TryParse(pending, NumberStyles.Float, CultureInfo.CurrentCulture, out var parsed) &&
+            else if (TryParse(pending, out var parsed) &&
                      (!IsInteger || parsed == decimal.Truncate(parsed))) value = parsed;
             else { RejectInput(); return; }
         }
@@ -177,7 +186,7 @@ public sealed partial class NumberBox : Control, IPendingInputEditor
             value = Normalize(value.Value);
             if (value is null) { RejectInput(); return; }
         }
-        SetCurrentValue(ValueProperty, value);
+        this.SetEntered(ValueProperty, value);
         ShowValue();
     }
 }

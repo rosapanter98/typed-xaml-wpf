@@ -128,7 +128,7 @@ internal sealed class WpfNativeEventCalls
     {
         if (context.NativePathQuery?.ProbeMember is { } probe && (source == probe || source == "Parent." + probe))
             source += "()";
-        return SyntaxFactory.ParseExpression(source, options: context.Compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions)
+        return SyntaxFactory.ParseExpression(WpfExpressionText.Normalize(source, context), options: context.Compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions)
             as InvocationExpressionSyntax;
     }
 
@@ -172,6 +172,14 @@ internal sealed class WpfNativeEventCalls
             CollectCallMembers(validation, candidate, query, eventOperands, parentCall, rowCall);
         if (FirstError(validation) is { } invocationError)
         {
+            // 'x' is a char, as in C#. When no overload takes it, read it as one-character text.
+            var characters = invocation.ArgumentList.Arguments.Select(argument => argument.Expression)
+                .Where(argument => argument.IsKind(SyntaxKind.CharacterLiteralExpression)).ToArray();
+            if (characters.Length != 0)
+                return TryValidateInvocation(assignment, context, invocation.ReplaceNodes(characters, (_, literal) =>
+                    SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,
+                        SyntaxFactory.Literal(((LiteralExpressionSyntax)literal).Token.ValueText))), parameters,
+                    eventOperands, out rewritten, out awaits, parentCall, rowCall);
             Report(context, assignment, invocationError);
             return false;
         }

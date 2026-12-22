@@ -15,12 +15,14 @@ public sealed class NotificationHost : InfoBar
     private readonly DispatcherTimer timer;
     private TimeSpan duration;
     private Entry? current;
+    private readonly FocusReturn focus;
 
     static NotificationHost() =>
         IsOpenProperty.OverrideMetadata(typeof(NotificationHost), new FrameworkPropertyMetadata(false));
 
     public NotificationHost()
     {
+        focus = new FocusReturn(this);
         timer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
         timer.Tick += (_, _) => Dismiss();
         AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(OnActionClick));
@@ -69,6 +71,12 @@ public sealed class NotificationHost : InfoBar
         Dismiss();
     }
 
+    protected override void OnPreviewGotKeyboardFocus(KeyboardFocusChangedEventArgs e)
+    {
+        focus.Entering(e.OldFocus);
+        base.OnPreviewGotKeyboardFocus(e);
+    }
+
     protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs args)
     {
         base.OnPropertyChanged(args);
@@ -83,7 +91,11 @@ public sealed class NotificationHost : InfoBar
         SetCurrentValue(ActionCommandProperty, null);
         SetCurrentValue(ActionTextProperty, entry?.ActionText);
         SetCurrentValue(ActionParameterProperty, entry?.Parameter);
-        if (entry == null) return;
+        if (entry == null)
+        {
+            focus.Restore();
+            return;
+        }
         SetCurrentValue(ActionCommandProperty, entry.Command);
         duration = entry.Duration;
         SetCurrentValue(SeverityProperty, entry.Severity);

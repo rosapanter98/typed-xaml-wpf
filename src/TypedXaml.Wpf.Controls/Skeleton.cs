@@ -13,12 +13,13 @@ public sealed partial class Skeleton : Control
     [Part] private partial Border? Surface { get; }
 
     [DependencyProperty(true)] public partial bool IsAnimating { get; set; }
-    [DependencyProperty] public partial CornerRadius CornerRadius { get; set; }
+    [DependencyProperty(DefaultMember = nameof(DefaultRadius))] public partial CornerRadius CornerRadius { get; set; }
     [DependencyProperty] public partial bool IsCircular { get; set; }
+
+    private static CornerRadius DefaultRadius => new(4);
 
     public Skeleton()
     {
-        CornerRadius = new CornerRadius(4);
         IsVisibleChanged += (_, _) => UpdateAnimation();
         Loaded += (_, _) => UpdateAnimation();
         Unloaded += (_, _) => StopAnimation();

@@ -216,7 +216,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-controls-$env:GITHUB_RUN_ATTEMPT"
+          # The path ends up in the DLLs. Keep the attempt number out, so a full rerun packs the same contents
+          # and recognizes a package that is already on nuget.org. Every attempt has a new runner.
+          $output = Join-Path $env:RUNNER_TEMP 'typed-xaml-controls'
           # On a retry, overlay only the test. Both packages still build from the tag.
           $harness = 'tests/ControlsSmoke/StateChecks.cs'
           if ($env:TYPED_XAML_RETRY_SHA) {
@@ -255,7 +257,7 @@ jobs:
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-checkout-$env:GITHUB_RUN_ATTEMPT"
           $options = @{}
           if ('${{ inputs.include-controls }}' -eq 'true') {
-              $options.ControlsRoot = Join-Path $env:RUNNER_TEMP "typed-xaml-controls-$env:GITHUB_RUN_ATTEMPT"
+              $options.ControlsRoot = Join-Path $env:RUNNER_TEMP 'typed-xaml-controls'
           }
           & ./eng/Test-EquipmentCheckoutPackage.ps1 -VerificationRoot $verified -OutputRoot $output @options
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
@@ -474,7 +476,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
           $candidate = Get-Content -LiteralPath (Join-Path $verified 'result.json') -Raw | ConvertFrom-Json
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-migration-$env:GITHUB_RUN_ATTEMPT"
+          # As with the controls package, the output path must not change between attempts.
+          $output = Join-Path $env:RUNNER_TEMP 'typed-xaml-migration'
           $buildSdk = (Get-Content -LiteralPath (Join-Path $verified 'sdk.log') -Raw).Trim()
           & ./eng/Test-WpfMigrationTool.ps1 -OutputRoot $output -ConsumerSdk $buildSdk -LibraryPackage $env:VERIFIED_ARCHIVE -PackageVersion $candidate.PackageVersion
           $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json

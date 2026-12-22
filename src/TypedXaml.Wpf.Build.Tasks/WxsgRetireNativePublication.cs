@@ -26,6 +26,10 @@ public sealed class WxsgRetireNativePublication : Microsoft.Build.Utilities.Task
             var intermediate = Path.GetFullPath(Path.IsPathRooted(IntermediateDirectory)
                 ? IntermediateDirectory : Path.Combine(project, IntermediateDirectory));
             var store = new NativePublicationStore(intermediate);
+            // Nothing to retire. Taking the lease would create the directory.
+            if (Attributes(store.WxsgRoot) is null) return true;
+            // Leave no empty directory behind. Another build may have started to use it.
+            using var cleanup = new RemoveWhenEmpty(store.WxsgRoot);
             using var mutation = store.AcquireMutation();
             var roots = new[]
             {
@@ -121,6 +125,15 @@ public sealed class WxsgRetireNativePublication : Microsoft.Build.Utilities.Task
         {
             Log.LogError(null, "TX0306", null, null, 0, 0, 0, 0, error.Message);
             return false;
+        }
+    }
+
+    private sealed class RemoveWhenEmpty(string directory) : IDisposable
+    {
+        public void Dispose()
+        {
+            try { if (Directory.Exists(directory)) Directory.Delete(directory); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
     }
 

@@ -86,7 +86,7 @@ internal sealed class WpfNativeControlFlow
             if (isAwait)
             {
                 if (!TryExtractAwaitTaskPath(element, source.Value, out var taskPath))
-                    return Fail("tx:Await Task requires a Task<T> property path or {tx:Bind TaskProperty}.");
+                    return Fail("tx:Await Task requires a Task<T> property path or {tx:Bind TaskProperty} without other options.");
                 if (!node.PropertyElements.IsEmpty || element.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)))
                     return Fail("tx:Await accepts only tx:Loaded and optional tx:Loading / tx:Error children.");
                 if (element.Attributes().Any(a => !a.IsNamespaceDeclaration && a != source &&
@@ -655,11 +655,10 @@ internal sealed class WpfNativeControlFlow
                 else
                 {
                     var key = part.Substring(0, eq).Trim();
-                    if (string.Equals(key, "Path", StringComparison.Ordinal))
-                    {
-                        candidate = part.Substring(eq + 1).Trim();
-                        break;
-                    }
+                    var option = part.Substring(eq + 1).Trim();
+                    if (key == "Path" && candidate is null) candidate = option;
+                    // The generated binding is one-way already. It cannot carry any other option.
+                    else if (key != "Mode" || option != "OneWay") return false;
                 }
             }
             if (candidate is null) return false;

@@ -125,7 +125,7 @@ internal static partial class Program
                 if (!page.Provenance.MatchesSnapshots(original.Text, prepared.Text))
                     throw new InvalidDataException($"Native compiled a different XAML snapshot for {page.OriginalPath}. Run eject again.");
                 var stockMarkup = PreserveRootDesignHints(original.Text, prepared.Text);
-                var edit = new PreparedMigration(page.OriginalPath, original.Bytes, original.Encode(stockMarkup));
+                var edit = new PreparedMigration(page.OriginalPath, original.Bytes, original.Encode(MatchSourceStyle(original.Text, stockMarkup)));
                 CheckCurrent(edit);
                 if (!edit.Updated.AsSpan().SequenceEqual(original.Bytes) && !changes.TryAdd(edit.File, edit))
                     throw new InvalidDataException($"Native export listed {page.OriginalPath} more than once.");

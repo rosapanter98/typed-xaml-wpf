@@ -21,7 +21,7 @@ Receipts.Show("Check the missing charger.", Severity.Warning, TimeSpan.Zero);
 
 Call `Show` on the UI thread. Messages stay in order. The default timeout is five seconds. Moving the pointer over the host or focusing it pauses dismissal. The full timeout restarts when both leave. Use `TimeSpan.Zero` to keep a message visible until dismissed. `Dismiss()` advances to the next message. `Clear()` and unloading the host discard the queue.
 
-Add an action to a queued message. The action uses WPF command routing and `CanExecute`. It stays available until dismissal. The next message gets its own action or hides the button.
+Add an action to a queued message. The action uses WPF command routing and `CanExecute`. It runs once and then dismisses its message. The next message gets its own action or hides the button.
 
 ~~~csharp
 Receipts.ShowAction("Loan removed", "Undo", UndoCommand, loanId, duration: TimeSpan.Zero);

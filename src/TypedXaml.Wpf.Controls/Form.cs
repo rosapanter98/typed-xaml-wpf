@@ -62,6 +62,8 @@ public sealed partial class Form : FrameworkElement
         resetting = true;
         try
         {
+            // Rejected text belongs to the previous draft.
+            foreach (var editor in CustomEditors.ToArray()) editor.DiscardInput();
             content.DataContext = current;
             GenerateFields();
         }
@@ -129,11 +131,43 @@ public sealed partial class Form : FrameworkElement
             ((Form?)args.OldValue)?.Detach(field);
             ((Form?)args.NewValue)?.Track(field);
         }
+        if (sender is IPendingInputEditor editor)
+        {
+            ((Form?)args.OldValue)?.Release(editor);
+            ((Form?)args.NewValue)?.Adopt(editor);
+        }
         if (sender is FormActions actions)
             actions.Attach((Form?)args.NewValue);
     }
 
-    internal IEnumerable<Field> Fields => fields.Keys;
+    // The dictionary reuses freed slots, so it cannot hold the order for errors and focus.
+    internal IEnumerable<Field> Fields => order;
+    private readonly List<Field> order = [];
+    private readonly List<IPendingInputEditor> editors = [];
+
+    // Editors inside a template or directly in the form. A Field reports the editor that it created.
+    private IEnumerable<IPendingInputEditor> CustomEditors =>
+        editors.Where(editor => !order.Any(field => ReferenceEquals(field.Editor, editor)));
+
+    private void Adopt(IPendingInputEditor editor)
+    {
+        editors.Add(editor);
+        editor.PendingChanged += CustomEdited;
+        if (editor.HasPendingInput) Edited();
+    }
+
+    private void Release(IPendingInputEditor editor)
+    {
+        if (!editors.Remove(editor)) return;
+        editor.PendingChanged -= CustomEdited;
+        if (editor.HasPendingInput) Edited();
+    }
+
+    private void CustomEdited(object? sender, EventArgs args)
+    {
+        if (CustomEditors.Contains(sender)) Edited();
+    }
+
     private readonly Dictionary<Field, Snapshot?> fields = [];
 
     // Capture only displayed editable leaves. Restoring a draft must leave unrelated properties alone.
@@ -164,12 +198,14 @@ public sealed partial class Form : FrameworkElement
             !fields.Values.Any(s => ReferenceEquals(s?.Owner, notifying)))
             PropertyChangedEventManager.AddHandler(notifying, ModelChanged, "");
         fields[field] = snapshot;
+        if (!order.Contains(field)) order.Add(field);
         Edited();
     }
 
     private void Detach(Field field, bool rebuilding = false)
     {
         if (!fields.Remove(field, out var snapshot)) return;
+        if (!rebuilding) order.Remove(field);
         if (snapshot?.Owner is INotifyPropertyChanged notifying &&
             !fields.Values.Any(s => ReferenceEquals(s?.Owner, notifying)))
             PropertyChangedEventManager.RemoveHandler(notifying, ModelChanged, "");
@@ -201,7 +237,8 @@ public sealed partial class Form : FrameworkElement
             pair.Key.EditBinding?.IsDirty == true ||
             pair.Key is { EditorTemplate: not null, Editor: { } custom } &&
                 TemplateErrors(custom).Any(e => e.BindingInError is BindingExpressionBase { IsDirty: true }) ||
-            pair.Key.Editor is IPendingInputEditor { HasPendingInput: true }));
+            pair.Key.Editor is IPendingInputEditor { HasPendingInput: true })) ||
+            CustomEditors.Any(editor => editor.HasPendingInput);
         RefreshActions();
     }
 
@@ -227,6 +264,7 @@ public sealed partial class Form : FrameworkElement
                         if (error.BindingInError is BindingExpressionBase binding) binding.UpdateTarget();
                 if (field.Editor is IPendingInputEditor pending) pending.DiscardInput();
             }
+            foreach (var editor in CustomEditors.ToArray()) editor.DiscardInput();
         }
         finally
         {
@@ -250,9 +288,8 @@ public sealed partial class Form : FrameworkElement
         VerifyAccess();
         cancellationToken.ThrowIfCancellationRequested();
         if (IsValidating || Edit is not { } draft || SaveCommand is not { } command) return false;
-        foreach (var field in Fields.ToArray())
+        foreach (var pending in Fields.Select(field => field.Editor).OfType<IPendingInputEditor>().Concat(CustomEditors).ToArray())
         {
-            if (field.Editor is not IPendingInputEditor pending) continue;
             pending.CommitInput();
             if (!ReferenceEquals(draft, Edit)) return false;
         }

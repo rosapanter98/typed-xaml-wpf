@@ -9,6 +9,31 @@ public sealed class NativeRetirementTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task RetirementLeavesNoEmptyStorage(bool exists)
+    {
+        var directory = Directory.CreateTempSubdirectory("typed xaml retire ");
+        try
+        {
+            var project = Path.Combine(directory.FullName, "App.csproj");
+            var storage = Path.Combine(directory.FullName, "obj", "wxsg");
+            if (exists) Directory.CreateDirectory(storage);
+            new XElement("Project",
+                new XElement("UsingTask", new XAttribute("TaskName", "WxsgRetireNativePublication"),
+                    new XAttribute("AssemblyFile", Path.Combine(System.AppContext.BaseDirectory, "TypedXaml.Wpf.Build.Tasks.dll"))),
+                new XElement("Target", new XAttribute("Name", "Retire"),
+                    new XElement("WxsgRetireNativePublication", new XAttribute("ProjectDirectory", directory.FullName),
+                        new XAttribute("IntermediateDirectory", "obj"), new XAttribute("ProjectName", "App"),
+                        new XAttribute("AssemblyName", "App")))).Save(project);
+            var result = await BuildTaskTestHost.Run(project, "Retire");
+            Assert.True(result.ExitCode == 0, result.Text);
+            Assert.False(Directory.Exists(storage));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task CleanAfterRenameProtectsOtherProjectsSharingTheDirectory(bool oldProjectStillExists)
     {
         var directory = Directory.CreateTempSubdirectory("typed xaml clean ");

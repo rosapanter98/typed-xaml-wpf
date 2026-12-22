@@ -54,6 +54,8 @@ public sealed partial class StepBar : ItemsControl
         e.Handled = true;
     }
 
+    partial void OnIsInteractiveChanged(bool value) => CommandManager.InvalidateRequerySuggested();
+
     partial void OnStepIndexChanged(int value) => UpdateStepStates();
 
     protected override void OnItemsChanged(NotifyCollectionChangedEventArgs e)

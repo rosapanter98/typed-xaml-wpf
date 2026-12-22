@@ -66,6 +66,7 @@ public static class WindowAppearance
         private Theme? trackedTheme;
         private EventHandler? themeChangedHandler;
         private bool appliedBackdropBackground;
+        private bool syncedTitleBar;
         private Color? originalCompositionBackground;
 
         internal WindowController(Window window)
@@ -104,9 +105,11 @@ public static class WindowAppearance
             if (handle == IntPtr.Zero) return;
 
             var mode = theme?.EffectiveMode ?? (SystemParameters.HighContrast ? PaletteMode.HighContrast : PaletteMode.Light);
-            if (GetSyncTitleBar(window))
+            var sync = GetSyncTitleBar(window);
+            if (sync || syncedTitleBar)
             {
-                int dark = mode == PaletteMode.Dark ? 1 : 0;
+                syncedTitleBar = sync;
+                int dark = sync && mode == PaletteMode.Dark ? 1 : 0;
                 if (DwmSetWindowAttribute(handle, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int)) != 0)
                     _ = DwmSetWindowAttribute(handle, DwmwaUseImmersiveDarkModeLegacy, ref dark, sizeof(int));
             }

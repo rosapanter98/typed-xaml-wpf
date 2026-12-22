@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml;
+using TypedXaml.Wpf.Build.Tasks;
 
 namespace TypedXaml.Wpf.Tool;
 
@@ -224,16 +225,31 @@ internal static partial class Program
 
     private static SourceDocument DecodeSourceDocument(string file, byte[] bytes)
     {
-        using var reader = new StreamReader(new MemoryStream(bytes, writable: false),
+        using var reader = new StreamReader(new MemoryStream(bytes, writable: false), NativeInputFile.DeclaredEncoding(bytes, bytes.Length) ??
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
             detectEncodingFromByteOrderMarks: true);
-        var text = reader.ReadToEnd();
+        string text;
+        try { text = reader.ReadToEnd(); }
+        catch (DecoderFallbackException error)
+        {
+            throw new InvalidDataException($"Could not read {file}. Save it as UTF-8, or name its encoding in the XML declaration. {error.Message}", error);
+        }
         var encoding = reader.CurrentEncoding;
         var preamble = encoding.GetPreamble();
         var document = new SourceDocument(bytes, text, encoding, bytes.AsSpan().StartsWith(preamble) ? preamble : []);
         if (!document.Encode(text).AsSpan().SequenceEqual(bytes))
             throw new InvalidDataException($"The encoding of {file} does not round-trip through the source reader.");
         return document;
+    }
+
+    // The compiler writes Windows line endings and no XML declaration. Keep the style of the authored file.
+    private static string MatchSourceStyle(string original, string updated)
+    {
+        if (original.StartsWith("<?xml", StringComparison.Ordinal) && !updated.StartsWith("<?xml", StringComparison.Ordinal) &&
+            original.IndexOf("?>", StringComparison.Ordinal) is > 0 and var end)
+            updated = original[..(end + 2)] + updated;
+        return original.Contains('\n') && !original.Contains("\r\n", StringComparison.Ordinal)
+            ? updated.Replace("\r\n", "\n", StringComparison.Ordinal) : updated;
     }
 
     private static void EnsureOrdinaryFile(string file)

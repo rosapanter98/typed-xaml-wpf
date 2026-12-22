@@ -54,10 +54,7 @@ public sealed partial class RangeSlider : Control
         if (synchronizing) return;
         var property = sender == Lower ? LowerValueProperty : UpperValueProperty;
         var value = sender == Lower ? Math.Min(UpperValue, e.NewValue) : Math.Max(LowerValue, e.NewValue);
-        // SetCurrentValue is itself a coercion. A subsequent bounds change would
-        // otherwise resurrect the previous unbound local value.
-        if (DependencyPropertyHelper.GetValueSource(this, property).IsExpression) SetCurrentValue(property, value);
-        else SetValue(property, value);
+        this.SetEntered(property, value);
         Synchronize();
     }
 

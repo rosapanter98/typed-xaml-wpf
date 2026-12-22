@@ -38,12 +38,20 @@ public partial class InfoBar : Control
         finally { initializing = false; }
     }
 
-    public void Dismiss() => SetCurrentValue(IsOpenProperty, false);
+    public void Dismiss()
+    {
+        dismissing = true;
+        try { SetCurrentValue(IsOpenProperty, false); }
+        finally { dismissing = false; }
+    }
+
+    private bool dismissing;
 
     partial void OnIsOpenChanged(bool value)
     {
-        // Notify listeners while the closing message is still current, skipping initial XAML load.
-        if (!value && !initializing) RaiseDismissed();
+        // Notify listeners while the closing message is still current. A value that arrives
+        // from XAML or a binding before the bar is shown dismisses nothing.
+        if (!value && !initializing && (IsLoaded || dismissing)) RaiseDismissed();
     }
 
     [OnClick(nameof(DismissButton))]

@@ -1,7 +1,11 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace TypedXaml.Wpf.Controls;
@@ -25,8 +29,6 @@ public sealed partial class FileDropZone : Control
 
     public FileDropZone()
     {
-        AllowDrop = true;
-        Focusable = true;
         Cursor = Cursors.Hand;
         DragEnter += OnDragOverOrEnter;
         DragOver += OnDragOverOrEnter;
@@ -38,6 +40,29 @@ public sealed partial class FileDropZone : Control
         LostMouseCapture += (_, _) => pressedInside = false;
         IsEnabledChanged += (_, _) => pressedInside = false;
         KeyDown += OnKeyDown;
+    }
+
+    // Defaults rather than local values, so a style can still turn them off.
+    static partial void OnStyleInitialized() =>
+        AllowDropProperty.OverrideMetadata(typeof(FileDropZone), new FrameworkPropertyMetadata(true));
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+    private sealed class Peer(FileDropZone owner) : FrameworkElementAutomationPeer(owner), IInvokeProvider
+    {
+        protected override string GetClassNameCore() => nameof(FileDropZone);
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Button;
+        protected override string GetNameCore() =>
+            base.GetNameCore() is { Length: > 0 } name ? name : ((FileDropZone)Owner).Title ?? "";
+        public override object? GetPattern(PatternInterface pattern) =>
+            pattern == PatternInterface.Invoke ? this : base.GetPattern(pattern);
+
+        public void Invoke()
+        {
+            if (!IsEnabled()) throw new ElementNotEnabledException();
+            // The dialog is modal. Return to the screen reader first.
+            Owner.Dispatcher.InvokeAsync(((FileDropZone)Owner).Browse, DispatcherPriority.Input);
+        }
     }
 
     private void OnDragOverOrEnter(object sender, DragEventArgs e)

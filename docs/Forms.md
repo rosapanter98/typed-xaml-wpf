@@ -26,6 +26,8 @@ For a quick editor, replace the section and its fields with `AutoGenerate="True"
 
 `IsDirty` tracks editable Field values and pending input. Snapshots are shallow. Use a separate draft for nested object replacement, mutable collections or edits outside those fields. Use `INotifyPropertyChanged` for changes made in code.
 
+Removing a Field from the form also stops tracking it. Its earlier edits no longer count toward `IsDirty`, and `Cancel()` does not restore them. Hide a Field with `Visibility` to keep it tracked.
+
 `ConfirmDiscard` guards the owner window's close and the form's discard action. It does not intercept arbitrary view-model assignments. Before changing selection, call `TryDiscard()` and restore the selected row on refusal. [Checkout](../samples/EquipmentCheckout/Views/LoanWorkspace.xaml.cs) uses a one-way selection binding for that reason. Supply `DiscardPrompt` for a custom decision or a headless host.
 
 ## Validate before saving

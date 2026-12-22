@@ -38,16 +38,16 @@ public sealed partial class Pagination : Control
     partial void OnPageSizeChanged(int value) => Synchronize(raiseEvent: false);
 
     [OnClick(nameof(FirstButton))]
-    private void OnFirstClick() => SetCurrentValue(PageProperty, 1);
+    private void OnFirstClick() => this.SetEntered(PageProperty, 1);
 
     [OnClick(nameof(PreviousButton))]
-    private void OnPreviousClick() => SetCurrentValue(PageProperty, Math.Max(1, Page - 1));
+    private void OnPreviousClick() => this.SetEntered(PageProperty, Math.Max(1, Page - 1));
 
     [OnClick(nameof(NextButton))]
-    private void OnNextClick() => SetCurrentValue(PageProperty, Math.Min(Math.Max(1, TotalPages), Page + 1));
+    private void OnNextClick() => this.SetEntered(PageProperty, Math.Min(Math.Max(1, TotalPages), Page + 1));
 
     [OnClick(nameof(LastButton))]
-    private void OnLastClick() => SetCurrentValue(PageProperty, Math.Max(1, TotalPages));
+    private void OnLastClick() => this.SetEntered(PageProperty, Math.Max(1, TotalPages));
 
     // Coercion does not update a bound source. After the page count shrinks, tell the source which page is
     // shown, but only once a batch of bindings has settled. Replacing a model can lower the count first.
@@ -66,7 +66,7 @@ public sealed partial class Pagination : Control
                 // A binding only writes when the effective value changes. Lift the coercion, then settle on the shown page.
                 CoerceValue(PageProperty);
                 settling = false;
-                if (Page != shown) SetCurrentValue(PageProperty, shown);
+                if (Page != shown) this.SetEntered(PageProperty, shown);
             }
             finally { synchronizing = settling = false; }
         }, DispatcherPriority.Loaded);

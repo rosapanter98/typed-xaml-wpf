@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.10.2]
+
+- **Inline state setters & `Transition` (`TypedXaml.Wpf`):** Emit local mutable `SolidColorBrush` elements for `ColorAnimation` (avoiding `Style.Seal()` frozen-brush crashes), require finite base values for `Width`/`Height`/`MaxWidth`/`MaxHeight` `DoubleAnimation`, validate `IsPressed`/`IsChecked`/`IsSelected` on the target type, and reject non-`StaticResource`/`x:Null` styles in `Style.BasedOn`.
+- **Control flow, bindings & resources (`TypedXaml.Wpf`):** Preserve `xmlns:*` declarations on `<tx:Else>`, `<tx:Case>`, `<tx:Default>`, `<tx:Loading>`, `<tx:Error>`, `<tx:Loaded>`, and `<tx:Empty>`; support quoted `StringFormat='{0:C}'` in `{tx:Bind}`; track `tx:Switch` and `{tx:Async}` in Rename / Find References; pass `document.XmlNamespaces` in migration analysis & quick fixes; fix `TypedXamlGlobalXmlnsPrefixes` with `clr-namespace:...;assembly=...`, global `clr-namespace:;assembly=...`, dotted `x:Static` types, `<local:Array />` disambiguation, and `{tx:Resource}` unescaping.
+- **Compiler, MSBuild & CLI (`TypedXaml.Wpf`, `TypedXaml.Wpf.Tool`):** Force UTF-8 pipe encoding in non-worker compiler mode so non-ASCII paths/diagnostics don't corrupt on OEM Windows code pages; handle duplicate `FullPath` linked pages and case-insensitive `.dll`/`.json`/`.exe` cache inputs; fix `dotnet typed-xaml doctor` for `Directory.Build.props` `<UseWPF>` inheritance and CPM `VersionOverride`.
+- **Controls & Themes (`TypedXaml.Wpf.Controls`):** Fix `Avatar.Source` not rendering on `ImageBrush` (`{Binding RelativeSource=TemplatedParent}`), `Form` (`AutoGenerate`) leaking rebuilt `PropertyGrid` fields, `WindowAppearance` & `Layout.HideBelow` weak-event cleanup, `Grid.MinColumnWidth`/`StackBelow` & `Image.ImagePhase` handler leaks and NREs, `CommandPalette`/`DataGridBehaviors` binding preservation, `TagInput.RemoveTagCommand` `CanExecute`, and `Pagination`/`Rating` clamp notifications.
+
 ## [2.10.0]
 
 - **Inline state setters & CSS-style `Transition` (`TypedXaml.Wpf`):** Added compile-time `Hover.*`, `Focus.*`, `Pressed.*`, `Disabled.*`, `Checked.*`, and `Selected.*` attributes (zero runtime DLLs) plus optional `Transition="150ms"` (`0.2s`, `0:0:0.15`) smooth easing animations (`ColorAnimation` + `DoubleAnimation` with `CubicEase`, automatically emitting mutable `SolidColorBrush` base setters). Expands into native WPF `Style` triggers, promotes matching local base attributes into base `Setter`s, preserves existing `Style="..."` via `BasedOn`, and reports `TX0226` with attribute spans on conflicts or invalid durations.

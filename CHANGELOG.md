@@ -15,6 +15,8 @@ Controls defaults and how to roll back.
 
 ### Changes since RC1
 
+- **Validation** — `FocusFirstError` buttons can open inactive tabs and target a named `TypedXaml.Wpf.Controls.Form` directly.
+
 - **Editing** — Enter and Escape reach the form or dialog when `NumberBox`, `TimeSpanBox`, `DateTimePicker`, `ColorPicker` or `CollectionEditor` has no pending edit. Cancelling a modal dialog discards pending debounced direct edits.
 - **Stored values** — `NumberBox.IsOutOfRange` flags values outside the limits. Entering the displayed limit saves it. `MaskedTextBox` shows stored values even when they do not fit the mask.
 - **Keyboard navigation** — `Form.FocusFirstError` opens the tab containing the editor. Tab skips the frames around `TagInput` and `FilePathBox`.

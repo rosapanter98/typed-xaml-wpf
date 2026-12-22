@@ -555,8 +555,16 @@ Use an explicit `UpdateSourceTrigger` on individual bindings to override
 default. Choose one root default, either `LiveEditing` or
 `tx:Scope.DefaultUpdateSourceTrigger`.
 
-For both error navigation options, name a Panel, Border or GroupBox in the
-same namescope. The summary owns its items and displays the first message
+Name a Panel, Border or GroupBox in the same namescope. The button checks
+visible errors first, then looks inside inactive tabs with explicit `TabItem`
+content. It opens nested tabs to focus the invalid input and skips hidden
+or disabled fields. It does not create editors from data templates on other tabs.
+
+The button can also target a named [Controls Form](Forms.md) directly.
+In that case it calls the form's `FocusFirstError()` method, which uses the
+form's field errors and pending editor input.
+
+The summary owns its items and displays the first message
 per invalid field in visual order. Tab goes directly to error links and skips
 the empty list by default. Selecting an entry requests focus on
 that field. Keep the summary outside the input area and omit item templates

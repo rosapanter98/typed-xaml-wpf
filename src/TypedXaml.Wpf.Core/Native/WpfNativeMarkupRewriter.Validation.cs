@@ -19,6 +19,10 @@ internal sealed partial class WpfNativeMarkupRewriter
     {
         void Fail(string reason) => Report(context, assignment.Line, assignment.Column, "tx:" + assignment.PropertyName + " " + reason);
         var name = assignment.Value.Trim();
+        var summary = assignment.PropertyName == "Form.ValidationSummary";
+        bool IsControlsForm(Microsoft.CodeAnalysis.INamedTypeSymbol type) =>
+            !summary && type.Name == "Form" && type.ContainingAssembly.Name == "TypedXaml.Wpf.Controls" &&
+            type.ToDisplayString() == "TypedXaml.Wpf.Controls.Form";
         if (context.NativePathQuery is { ProbeMember: { } marker } query && name == marker &&
             context.NativeElementNames is { } scope)
         {
@@ -26,19 +30,20 @@ internal sealed partial class WpfNativeMarkupRewriter
                 if (candidate.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase) &&
                     SyntaxFacts.IsValidIdentifier(candidate) &&
                     WpfElementSource.Resolve(candidate, context, out _) is { } control &&
-                    WpfExpressionBinding.IsFormContainer(control, context.Compilation))
+                    (WpfExpressionBinding.IsFormContainer(control, context.Compilation) || IsControlsForm(control)))
                     query.Members!.Add(candidate);
             return;
         }
 
         if (!SyntaxFacts.IsValidIdentifier(name) || WpfElementSource.Resolve(name, context, out _) is not { } form ||
-            !WpfExpressionBinding.IsFormContainer(form, context.Compilation))
+            !(WpfExpressionBinding.IsFormContainer(form, context.Compilation) || IsControlsForm(form)))
         {
-            Fail("requires the name of a Panel, Border or GroupBox in the same page.");
+            Fail(summary ? "requires the name of a Panel, Border or GroupBox in the same page." :
+                "requires the name of a Panel, Border, GroupBox or TypedXaml.Wpf.Controls.Form in the same page.");
             return;
         }
 
-        var summary = assignment.PropertyName == "Form.ValidationSummary";
+        if (IsControlsForm(form)) behaviors |= WpfControlBehavior.ControlsFormFocus;
         if (summary && (node.ChildObjects.Length != 0 || !string.IsNullOrWhiteSpace(node.TextContent) ||
             node.PropertyAssignments.Any(p => OwnsSummaryItems(p.PropertyName)) || node.PropertyElements.Any(p => OwnsSummaryItems(p.PropertyName))))
         {

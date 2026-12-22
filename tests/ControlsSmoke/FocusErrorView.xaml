@@ -1,0 +1,22 @@
+<UserControl x:Class="ControlsSmoke.FocusErrorView" DataType="FocusErrorView"
+             xmlns:tx="urn:typed-xaml"
+             xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.Controls">
+    <StackPanel>
+        <Grid x:Name="Editor">
+            <TabControl x:Name="Tabs">
+                <TabItem Header="First"><TextBox /></TabItem>
+                <TabItem x:Name="Details" Header="Details">
+                    <StackPanel>
+                        <Border x:Name="Container">
+                            <TextBox x:Name="Amount" Tag="10"
+                                     Text="{Binding Tag, RelativeSource={RelativeSource Self}, Mode=OneWay}" />
+                        </Border>
+                        <ui:Form x:Name="Draft" />
+                    </StackPanel>
+                </TabItem>
+            </TabControl>
+        </Grid>
+        <Button x:Name="Review" Content="Review first error" FocusFirstError="Editor" />
+        <Button x:Name="ReviewDraft" Content="Review draft" tx:Button.FocusFirstError="Draft" />
+    </StackPanel>
+</UserControl>

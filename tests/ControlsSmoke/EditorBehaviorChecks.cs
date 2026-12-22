@@ -10,6 +10,11 @@ using TypedXaml.Wpf.Controls;
 
 namespace ControlsSmoke;
 
+public partial class FocusErrorView : UserControl
+{
+    public FocusErrorView() => InitializeComponent();
+}
+
 internal static class EditorBehaviorChecks
 {
     internal static async Task Run()
@@ -18,6 +23,7 @@ internal static class EditorBehaviorChecks
         await StoredNumberOutsideLimits();
         await StoredTextOutsideMask();
         await FirstErrorOpensItsTab();
+        await FirstErrorButtonOpensItsTab();
         await FramesAreNotTabStops();
     }
 
@@ -98,10 +104,13 @@ internal static class EditorBehaviorChecks
     private static async Task FirstErrorOpensItsTab()
     {
         var hidden = new Field { Bind = nameof(Record.Amount) };
-        var page = new Form { SaveCommand = new Command(), Edit = new Record(), Children = { hidden } };
-        var second = new TabItem { Header = "Second", Content = page };
-        var tabs = new TabControl { Items = { new TabItem { Header = "First", Content = new TextBox() }, second } };
-        var window = Show(tabs);
+        var view = new FocusErrorView();
+        var page = view.Draft;
+        page.SaveCommand = new Command();
+        page.Edit = new Record();
+        page.Children.Add(hidden);
+        var tabs = view.Tabs;
+        var window = Show(view);
         window.Activate();
         tabs.SelectedIndex = 1;
         await Settle();
@@ -114,14 +123,84 @@ internal static class EditorBehaviorChecks
         Require(page.FocusFirstError() && tabs.SelectedIndex == 1 && hidden.Editor!.IsKeyboardFocusWithin,
             "Focusing the first error selects its tab");
         tabs.SelectedIndex = 0;
+        await Settle();
+        view.ReviewDraft.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Settle();
+        Require(tabs.SelectedIndex == 1 && hidden.Editor!.IsKeyboardFocusWithin,
+            "A button targeting a Controls Form uses the form's own editor errors");
+        tabs.SelectedIndex = 0;
         hidden.Visibility = Visibility.Collapsed;
         await Settle();
         Require(!page.FocusFirstError() && tabs.SelectedIndex == 0, "An editor that stays hidden does not change the tab");
         hidden.Visibility = Visibility.Visible;
-        second.IsEnabled = false;
+        view.Details.IsEnabled = false;
         await Settle();
         Require(!page.FocusFirstError() && tabs.SelectedIndex == 0, "A disabled tab is not selected");
         window.Close();
+    }
+
+    private static async Task FirstErrorButtonOpensItsTab()
+    {
+        var view = new FocusErrorView();
+        var window = Show(view);
+        try
+        {
+            window.Activate();
+            view.Tabs.SelectedIndex = 1;
+            await Settle();
+            var binding = view.Amount.GetBindingExpression(TextBox.TextProperty)!;
+            Validation.MarkInvalid(binding, new ValidationError(new ExceptionValidationRule(), binding));
+            view.Tabs.SelectedIndex = 0;
+            await Review();
+            Require(view.Tabs.SelectedIndex == 1 && view.Amount.IsKeyboardFocused,
+                "The generated button must select the inactive tab and focus the invalid input");
+
+            view.Tabs.SelectedIndex = 0;
+            view.Container.Visibility = Visibility.Collapsed;
+            await Review();
+            Require(view.Tabs.SelectedIndex == 0 && view.Review.IsKeyboardFocused,
+                "A collapsed parent must not cause a tab change");
+            view.Container.Visibility = Visibility.Visible;
+            view.Details.IsEnabled = false;
+            await Review();
+            Require(view.Tabs.SelectedIndex == 0, "The button skips disabled tabs");
+            view.Details.IsEnabled = true;
+            Validation.ClearInvalid(binding);
+            await Review();
+            Require(view.Tabs.SelectedIndex == 0 && view.Review.IsKeyboardFocused,
+                "A corrected input must not move selection or focus");
+
+            // Both tab bodies are detached. Selecting the outer one must preserve
+            // the application's two-way selection binding.
+            view.Container.Child = null;
+            var inner = new TabControl
+            {
+                Items = { new TabItem { Header = "Other" }, new TabItem { Header = "Amount", Content = view.Amount } },
+                SelectedIndex = 0
+            };
+            view.Container.Child = inner;
+            view.Tag = 0;
+            view.Tabs.SetBinding(TabControl.SelectedIndexProperty, new Binding(nameof(FrameworkElement.Tag))
+            {
+                Source = view, Mode = BindingMode.TwoWay
+            });
+            Validation.MarkInvalid(binding, new ValidationError(new ExceptionValidationRule(), binding));
+            await Review();
+            Require(view.Tag is 1 && inner.SelectedIndex == 1 && view.Amount.IsKeyboardFocused,
+                "Open nested tabs from the outside in and update the bound selection");
+            view.Tag = 0;
+            await Settle();
+            Require(view.Tabs.SelectedIndex == 0, "The selection binding survives error navigation");
+        }
+        finally { window.Close(); }
+
+        async Task Review()
+        {
+            await Settle();
+            view.Review.Focus();
+            view.Review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Settle();
+        }
     }
 
     private static async Task FramesAreNotTabStops()

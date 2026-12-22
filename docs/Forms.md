@@ -21,7 +21,7 @@ Declare `xmlns:ui="clr-namespace:TypedXaml.Wpf.Controls;assembly=TypedXaml.Wpf.C
 For a quick editor, replace the section and its fields with `AutoGenerate="True"` on the form. This uses [PropertyGrid](InputControls.md) and its supported properties. For custom buttons, bind to the form's `SubmitCommand` and `DiscardCommand` by element name.
 
 - **Save** or **Ctrl+S** commits pending numbers, checks errors, awaits the validator and invokes the enabled save command. `TrySaveAsync()` returns whether it dispatched the command. After persistence succeeds, replace `Edit` or call `AcceptChanges()`. Keep editing disabled while writing.
-- `FocusFirstError()` and the validation summary open the tab that holds the editor.
+- `FocusFirstError()` and the validation summary open the tab that holds the editor. For a form named `Editor`, use `<Button Content="Review errors" FocusFirstError="Editor" />` to call the same method from XAML.
 - **Cancel** or **Escape** requests discard. `TryDiscard()` returns false if the user declines. `Cancel()` restores the tracked field values directly. A child editor can consume Escape first.
 - **Enter** advances from a single-line text box when `EnterMovesNext` is enabled. Multiline editors keep their normal behavior.
 

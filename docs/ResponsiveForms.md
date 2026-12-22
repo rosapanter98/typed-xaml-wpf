@@ -52,7 +52,7 @@ Duplicate shortcuts in the same view produce build warning [TX0237](Diagnostics.
 | `Required="True"` | `tx:TextBox.Required="True"` | Add a visible required marker and `AutomationProperties.IsRequiredForForm`. |
 | `ShowValidation="True"` | `tx:TextBox.ShowValidation="True"` | Show the first WPF validation error below the field while invalid. |
 | `ValidationSummary="Editor"` | `tx:Form.ValidationSummary="Editor"` | Populate an `ItemsControl` with clickable error entries that focus each invalid field. |
-| `FocusFirstError="Editor"` | `tx:Button.FocusFirstError="Editor"` | Scroll to and focus the first invalid input inside the named form on click. |
+| `FocusFirstError="Editor"` | `tx:Button.FocusFirstError="Editor"` | Focus the first available invalid input, opening its tab if needed. A named Controls Form uses its own field validation. |
 | `Shortcut="Ctrl+S"` | `tx:Button.Shortcut="Ctrl+S"` | Invoke the enabled, visible button's command from a keyboard gesture. |
 | `ShowShortcut="True"` | `tx:Button.ShowShortcut="True"` | Display the shortcut gesture as the button's tooltip. |
 

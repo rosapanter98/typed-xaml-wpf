@@ -11,7 +11,8 @@ internal enum WpfControlBehavior
     Searchable = 8192, Selectable = 16384, RememberPlacement = 32768,
     EmptyText = 65536, ShowBusy = 131072, StackBelow = 262144, Shortcut = 524288,
     MinColumnWidth = 1048576, ValidationSummary = 2097152, FocusFirstError = 4194304,
-    CollectionQuery = 8388608, Loading = 16777216, LoadingText = 33554432, ImagePhase = 67108864
+    CollectionQuery = 8388608, Loading = 16777216, LoadingText = 33554432, ImagePhase = 67108864,
+    ControlsFormFocus = 1 << 27
 }
 
 internal static partial class WpfNativeControlBehaviorEmitter

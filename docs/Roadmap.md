@@ -163,7 +163,7 @@ manager for every event and took 0.205 ms / 41,240 B in the batched workload.
 The revised tracker forwards events through weak links and uses WPF for
 cleanup. The Toolkit example manually wires a fixed list and one batch flag.
 
-Progress adds 80 B per execution relative to an ordinary RC1 command. Toolkit
+Before caching, progress added 80 B per execution over a plain command. Toolkit
 uses one reusable model as its reporter. The generated reporter rejects late
 updates and can post back to the UI thread. The separate Checkout workflow
 checks background reports, cancellation and retry. It passed 289 assertions
@@ -174,6 +174,30 @@ after adding these opt-ins allocated identical amounts for ordinary pending
 commands, cancellation, membership edits and source swaps. The revised
 medians were 0.257, 0.637, 0.367 and 0.300 ms respectively. The Toolkit
 control times varied across launches, so small timing changes are inconclusive.
+
+### Warm command startup
+
+Checkout's `--benchmark-reactive-progress` also times just the call to
+`ExecuteAsync` on 100 independent, warmed instances, repeated 20 times.
+Each call returns a pending task. Gate setup, completion, checks and UI
+work stay outside that timer. The lifetime measurement includes setup and
+completion. The table gives per-operation medians from ten paired .NET 11
+Release launches with tiering off, ten rounds per launch and alternating
+launch order. Toolkit numbers come from the candidate process.
+
+| Operation | RC1 at `daa6ca0` | Cached weak reference | Toolkit 8.4.2 |
+| --- | ---: | ---: | ---: |
+| Start a progress command | 90.9 ns / 232 B | 67.3 ns / 208 B | 83.8 ns / 176 B |
+| Start a plain command on the same model type | 55.7 ns / 152 B | 60.5 ns / 152 B | 86.0 ns / 176 B |
+| Complete progress command lifetime | 167.9 ns / 320 B | 135.5 ns / 296 B | 153.1 ns / 264 B |
+
+The first progress execution creates the weak reference. Each later run
+reuses it and gets its own reporter so a queued update cannot affect a retry.
+The shared command type gains one reference field on models with progress.
+Plain starts on that model measured about 5 ns slower. Models without progress
+emit no new field. Their separate pending-command benchmark measured 0.248 ms
+per 2,000 lifetimes in both builds. Toolkit uses a reusable model as the reporter.
+These measurements exclude rendering and do not predict perceived UI latency.
 
 ### RC1 build and binding measurements
 

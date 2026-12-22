@@ -49,7 +49,10 @@ retry and changes to a 1,024-item list.
 
 Run `dotnet ./bin/Release/net11.0-windows/EquipmentCheckout.dll --benchmark-reactive-progress`
 for the [progress comparison](Verification/ReactiveProgressBenchmark.cs).
-It measures 2,000 command lifetimes and 100,000 same-thread reports separately.
+Each round isolates 2,000 warmed `ExecuteAsync` calls for plain and progress
+commands (`plainMs` and `progressMs`). It also measures 2,000 complete command
+lifetimes (`startMs`) and 100,000 same-thread reports (`reportMs`).
+See the [startup comparison](../../docs/Roadmap.md#warm-command-startup).
 The Toolkit model implements `IProgress<double>` itself and reuses the reporter.
 The WPF workflow checks worker-thread delivery and stale reports after cancellation.
 

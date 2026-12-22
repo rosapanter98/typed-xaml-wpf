@@ -119,12 +119,16 @@ public sealed partial class WpfComponentGenerator
     private const string ProgressSource = """
         private static readonly global::System.ComponentModel.PropertyChangedEventArgs ProgressChanged =
             new global::System.ComponentModel.PropertyChangedEventArgs(nameof(Progress));
+        // A reporter identifies one execution. Its weak link can span all
+        // executions of this single-flight command without rooting the model.
+        private global::System.WeakReference<__CommandType>? _progressOwner;
         private volatile Reporter? _reporter;
         public double Progress { get; private set; }
 
         internal global::System.IProgress<double> StartProgress(global::System.Threading.CancellationToken token)
         {
-            var reporter = new Reporter(this, token);
+            _progressOwner ??= new global::System.WeakReference<__CommandType>(this);
+            var reporter = new Reporter(_progressOwner, token);
             _reporter = reporter;
             SetProgress(0);
             return reporter;
@@ -146,9 +150,9 @@ public sealed partial class WpfComponentGenerator
             private double _latest;
             private int _posted;
 
-            internal Reporter(__CommandType command, global::System.Threading.CancellationToken token)
+            internal Reporter(global::System.WeakReference<__CommandType> owner, global::System.Threading.CancellationToken token)
             {
-                _owner = new global::System.WeakReference<__CommandType>(command);
+                _owner = owner;
                 _token = token;
             }
 

@@ -28,15 +28,67 @@ internal static class ReactiveProgressBenchmark
         }
     }
 
+    // Independent models let us time ExecuteAsync alone. Warm both command
+    // instances before measuring and keep gate creation and retirement outside.
+    private sealed class Startup
+    {
+        private readonly IUpload[] models = new IUpload[100];
+        private readonly Func<object?, Task>[] actions = new Func<object?, Task>[100];
+        private readonly Task[] operations = new Task[100];
+
+        internal Startup(bool toolkit, bool progress)
+        {
+            for (int i = 0; i < models.Length; i++)
+            {
+                if (toolkit)
+                {
+                    var model = new ToolkitUpload();
+                    models[i] = model;
+                    actions[i] = progress ? model.UploadCommand.ExecuteAsync : model.PlainCommand.ExecuteAsync;
+                }
+                else
+                {
+                    var model = new ReceiptUpload();
+                    models[i] = model;
+                    actions[i] = progress ? model.UploadCommand.ExecuteAsync : model.PlainCommand.ExecuteAsync;
+                }
+            }
+        }
+
+        internal (double Ms, long Bytes) Measure(int count)
+        {
+            long ticks = 0, bytes = 0;
+            for (int n = 0; n < count; n += models.Length)
+            {
+                foreach (var model in models) model.Gate = new TaskCompletionSource();
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                long start = Stopwatch.GetTimestamp();
+                for (int i = 0; i < actions.Length; i++) operations[i] = actions[i](null);
+                ticks += Stopwatch.GetTimestamp() - start;
+                bytes += GC.GetAllocatedBytesForCurrentThread() - before;
+                for (int i = 0; i < operations.Length; i++)
+                {
+                    if (operations[i].IsCompleted) throw new InvalidOperationException("Expected a pending command.");
+                    models[i].Gate.SetResult();
+                    if (!operations[i].IsCompletedSuccessfully) throw new InvalidOperationException("Command failed to retire.");
+                }
+            }
+            return (ticks * 1000d / Stopwatch.Frequency, bytes);
+        }
+    }
+
     private sealed class Work
     {
         private readonly string name;
         private readonly IUpload model;
         private readonly Func<object?, Task> execute;
+        private readonly Startup plain, progress;
         private int changes;
 
         internal Work(string name, IUpload model, Func<object?, Task> execute, INotifyPropertyChanged source)
         {
+            plain = new Startup(model is ToolkitUpload, false);
+            progress = new Startup(model is ToolkitUpload, true);
             this.name = name;
             this.model = model;
             this.execute = execute;
@@ -46,6 +98,8 @@ internal static class ReactiveProgressBenchmark
         internal void Measure(int round)
         {
             const int starts = 2000, reports = 100000;
+            var (plainMs, plainBytes) = plain.Measure(starts);
+            var (progressMs, progressBytes) = progress.Measure(starts);
             long start = Stopwatch.GetTimestamp();
             long bytes = GC.GetAllocatedBytesForCurrentThread();
             for (int i = 0; i < starts; i++)
@@ -72,7 +126,8 @@ internal static class ReactiveProgressBenchmark
             if (!pending.IsCompletedSuccessfully || changes != reports || model.Progress != 100)
                 throw new InvalidOperationException(name + " lost progress updates");
             if (round > 0)
-                Console.WriteLine(JsonSerializer.Serialize(new { name, round, starts, startMs, startBytes, reports, reportMs, reportBytes }));
+                Console.WriteLine(JsonSerializer.Serialize(new { name, round, starts, plainMs, plainBytes, progressMs, progressBytes,
+                    startMs, startBytes, reports, reportMs, reportBytes }));
         }
     }
 }
@@ -90,6 +145,8 @@ internal sealed partial class ReceiptUpload : IUpload
     public IProgress<double> Reporter { get; private set; } = null!;
     public double Progress => UploadCommand.Progress;
 
+    [Command] private Task PlainAsync() => Gate.Task;
+
     [Command(Progress = true)]
     private Task UploadAsync(IProgress<double> progress)
     {
@@ -106,6 +163,8 @@ internal sealed partial class ToolkitUpload : ObservableObject, IUpload, IProgre
     public IProgress<double> Reporter => this;
     [ObservableProperty] public partial double Progress { get; set; }
     public void Report(double value) => Progress = value;
+
+    [RelayCommand] private Task PlainAsync() => Gate.Task;
 
     [RelayCommand]
     private Task UploadAsync()

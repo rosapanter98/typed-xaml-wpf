@@ -219,6 +219,81 @@ public sealed partial class ReactiveComponentTests
         Assert.Equal(60d, (double)send.Progress);
     }
 
+    private static Type ProgressEditor() => Build("""
+            using System;
+            using System.Threading.Tasks;
+            using TypedXaml.Wpf;
+            public sealed partial class Editor
+            {
+                public IProgress<double>? Reporter { get; private set; }
+                [Command(Progress = true)]
+                private Task SendAsync(IProgress<double> progress)
+                {
+                    Reporter = progress;
+                    return Operation;
+                }
+                public Task Operation { get; set; } = Task.CompletedTask;
+            }
+            """, warningsAsErrors: true).GetType("Editor")!;
+
+    [Fact]
+    public void Queued_progress_cannot_overwrite_a_later_run_after_success()
+    {
+        var type = ProgressEditor();
+        OnSta(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+            dynamic editor = Activator.CreateInstance(type)!;
+            dynamic send = editor.SendCommand;
+            var first = new TaskCompletionSource();
+            editor.Operation = first.Task;
+            Task operation = send.ExecuteAsync();
+            IProgress<double> old = editor.Reporter;
+            var worker = new Thread(() => old.Report(80));
+            worker.Start();
+            worker.Join();
+            first.SetResult();
+            Assert.True(operation.IsCompletedSuccessfully);
+
+            var second = new TaskCompletionSource();
+            editor.Operation = second.Task;
+            Task retry = send.ExecuteAsync();
+            IProgress<double> current = editor.Reporter;
+            current.Report(25);
+            dispatcher.Invoke(static () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            old.Report(90);
+            Assert.Equal(25d, (double)send.Progress);
+            second.SetResult();
+            Assert.True(retry.IsCompletedSuccessfully);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Escaped_progress_reporter_does_not_retain_completed_or_abandoned_editor(bool pending)
+    {
+        var editor = Run(ProgressEditor(), pending, out var reporter);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.False(editor.IsAlive);
+        reporter.Report(90);
+        GC.KeepAlive(reporter);
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static WeakReference Run(Type type, bool pending, out IProgress<double> reporter)
+        {
+            dynamic editor = Activator.CreateInstance(type)!;
+            if (pending) editor.Operation = new TaskCompletionSource().Task;
+            Task task = editor.SendCommand.ExecuteAsync();
+            Assert.Equal(!pending, task.IsCompletedSuccessfully);
+            reporter = editor.Reporter;
+            return new WeakReference((object)editor);
+        }
+    }
+
     [Fact]
     public void Existing_progress_payloads_and_plain_collections_stay_opt_in()
     {

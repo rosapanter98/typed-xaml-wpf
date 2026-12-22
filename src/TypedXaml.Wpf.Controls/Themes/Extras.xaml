@@ -77,6 +77,7 @@
     </Style>
 
     <Style TargetType="{x:Type ui:TagInput}">
+        <Setter Property="IsTabStop" Value="False"/>
         <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
         <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
         <Setter Property="Background" Value="{DynamicResource {ui:ThemeKey Surface}}"/>
@@ -214,6 +215,7 @@
     </Style>
 
     <Style TargetType="{x:Type ui:FilePathBox}">
+        <Setter Property="IsTabStop" Value="False"/>
         <Setter Property="FontFamily" Value="{DynamicResource {ui:ThemeKey Font}}"/>
         <Setter Property="FontSize" Value="{DynamicResource {ui:ThemeKey FontSize}}"/>
         <Setter Property="Foreground" Value="{DynamicResource {ui:ThemeKey Text}}"/>

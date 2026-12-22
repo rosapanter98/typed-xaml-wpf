@@ -163,6 +163,9 @@ internal static class WpfNativeDirectBindingEmitter
                         UpdateAll();
                     }
 
+                    // Cancel and Escape close a modal dialog with a false result.
+                    protected bool Dismissed => global::System.Windows.Window.GetWindow(view) is { DialogResult: false };
+
                     private void OnDataContextChanged(object sender, global::System.Windows.DependencyPropertyChangedEventArgs e)
                     {
                         if (!UsesView) BindSource(e.NewValue);
@@ -642,7 +645,7 @@ internal static class WpfNativeDirectBindingEmitter
         for (var i = 0; i < entries.Count; i++)
             if (entries[i].TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entries[i].DebounceMilliseconds > 0)
                 sb.Append(indent).Append("            if (_debounce_").Append(i).Append(" is { IsEnabled: true } __pending_").Append(i)
-                    .Append(") { __pending_").Append(i).Append(".Stop(); CommitWrite_").Append(i).AppendLine("(); }");
+                    .Append(") { __pending_").Append(i).Append(".Stop(); if (!Dismissed) CommitWrite_").Append(i).AppendLine("(); }");
         sb.Append(indent).AppendLine("            source = null;");
         if (hasAnyOneWay)
         {

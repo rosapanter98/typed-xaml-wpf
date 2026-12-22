@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -212,9 +213,32 @@ public sealed partial class Form
         return null;
     }
 
+    // Only the selected tab has visible content. Selecting the others brings the editor on screen.
+    private static bool ShowTab(FrameworkElement editor)
+    {
+        var tabs = new List<(TabControl Owner, object? Selected, TabItem Tab)>();
+        for (DependencyObject? current = editor; current != null; current = LogicalTreeHelper.GetParent(current) ?? VisualTreeHelper.GetParent(current))
+            if (current is TabItem { IsSelected: false } tab)
+            {
+                if (tab is not { IsEnabled: true, Visibility: Visibility.Visible } ||
+                    ItemsControl.ItemsControlFromItemContainer(tab) is not TabControl owner) return false;
+                tabs.Add((owner, owner.SelectedItem, tab));
+            }
+        if (tabs.Count == 0) return false;
+        for (int i = tabs.Count - 1; i >= 0; i--)
+        {
+            tabs[i].Tab.SetCurrentValue(TabItem.IsSelectedProperty, true);
+            tabs[i].Owner.UpdateLayout();
+        }
+        if (editor.IsVisible) return true;
+        // Something else hides the editor. Keep the user on the tab they were using.
+        foreach (var (owner, selected, _) in tabs) owner.SetCurrentValue(Selector.SelectedItemProperty, selected);
+        return false;
+    }
+
     private static bool FocusEditor(FrameworkElement? target)
     {
-        if (target is not { IsVisible: true, IsEnabled: true } editor) return false;
+        if (target is not { IsEnabled: true } editor || !editor.IsVisible && !ShowTab(editor)) return false;
         editor.BringIntoView();
         return editor.IsKeyboardFocusWithin || FocusWithin(editor);
 

@@ -90,7 +90,9 @@ format outside editing and exposes the stored number on focus. Enter or
 leaving the editor commits the value and clamps it to the configured range.
 Empty input commits null. Escape or malformed input restores the previous
 value. Up and Down step by a positive `Increment`. Set `IsInteger="True"` for
-whole-number input. Fractional steps round up to the next whole step.
+whole-number input. A bound value outside the limits stays in the model until the
+user enters a number. The editor shows the nearest limit with a warning, and
+`IsOutOfRange` is true. Fractional steps round up to the next whole step.
 
 `Precision` sets the number of decimal places (0–28) and rounds the value,
 with ties rounded away from zero. `Format` controls the unfocused display

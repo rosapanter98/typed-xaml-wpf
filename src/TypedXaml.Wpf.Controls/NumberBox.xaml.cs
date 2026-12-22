@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 
 namespace TypedXaml.Wpf.Controls;
@@ -31,6 +32,9 @@ public sealed partial class NumberBox : Control, IPendingInputEditor
     public partial int? Precision { get; set; }
 
     [DependencyProperty] public partial string? Unit { get; set; }
+
+    /// <summary>The bound value is outside the limits, so the editor shows a different number until the user enters one.</summary>
+    [DependencyProperty] public partial bool IsOutOfRange { get; private set; }
     public decimal? Min { get => Minimum; set => Minimum = value; }
     public decimal? Max { get => Maximum; set => Maximum = value; }
 
@@ -71,7 +75,12 @@ public sealed partial class NumberBox : Control, IPendingInputEditor
         else ShowValue();
     }
 
-    private decimal? CoerceNumber(decimal? value) => value.HasValue ? Normalize(value.Value) : null;
+    private decimal? CoerceNumber(decimal? value)
+    {
+        // Without a binding, the clamped number is the only one.
+        IsOutOfRange = (value < Minimum || value > Maximum) && BindingOperations.IsDataBound(this, ValueProperty);
+        return value.HasValue ? Normalize(value.Value) : null;
+    }
 
     private decimal? Normalize(decimal value)
     {
@@ -130,7 +139,12 @@ public sealed partial class NumberBox : Control, IPendingInputEditor
         PendingChanged?.Invoke(this, EventArgs.Empty);
     }
     private void OnInputFocus(object sender, KeyboardFocusChangedEventArgs args) { if (pending == null) ShowValue(); }
-    private void OnInputBlur(object sender, KeyboardFocusChangedEventArgs args) => Commit();
+    private void OnInputBlur(object sender, KeyboardFocusChangedEventArgs args)
+    {
+        if (pending != null) Commit();
+        else ShowValue();
+    }
+
     [OnClick(nameof(Increase))]
     private void OnIncrease() => Commit(Increment);
     [OnClick(nameof(Decrease))]
@@ -142,8 +156,9 @@ public sealed partial class NumberBox : Control, IPendingInputEditor
         {
             case Key.Up: Commit(Increment); break;
             case Key.Down: Commit(-Increment); break;
-            case Key.Enter: Commit(); break;
-            case Key.Escape when pending != null || Form.Owner(this) == null: ShowValue(); break;
+            // Without an edit, the keys belong to the surrounding form or dialog.
+            case Key.Enter when pending != null: Commit(); break;
+            case Key.Escape when pending != null: ShowValue(); break;
             default: return;
         }
         args.Handled = true;
@@ -186,7 +201,10 @@ public sealed partial class NumberBox : Control, IPendingInputEditor
             value = Normalize(value.Value);
             if (value is null) { RejectInput(); return; }
         }
+        bool replace = IsOutOfRange;
         this.SetEntered(ValueProperty, value);
+        // The displayed number was already the limit, so WPF sees no change to save.
+        if (replace) BindingOperations.GetBindingExpressionBase(this, ValueProperty)?.UpdateSource();
         ShowValue();
     }
 }

@@ -120,6 +120,8 @@ public sealed partial class DateTimePicker : Control, IPendingInputEditor
 
     private void TimeKey(object sender, KeyEventArgs e)
     {
+        // Without an edit, the keys belong to the surrounding form or dialog.
+        if (!HasPendingInput) return;
         if (e.Key == Key.Enter) Commit();
         else if (e.Key == Key.Escape) Refresh();
         else return;

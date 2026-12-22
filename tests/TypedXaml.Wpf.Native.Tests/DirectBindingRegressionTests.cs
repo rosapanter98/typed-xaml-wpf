@@ -83,6 +83,32 @@ public sealed partial class DirectBindingTests
     }
 
     [Theory]
+    [InlineData(true, "typed")]
+    [InlineData(false, "")]
+    [InlineData(null, "")]
+    public void A_cancelled_dialog_discards_a_debounced_edit(bool? result, string expected)
+    {
+        var fixture = PrepareRange("""<TextBox x:Name="Editor" Text="{Bind Note, Debounce=60000}" />""");
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (assembly, view) = LoadLiveView(fixture);
+            dynamic model = Activator.CreateInstance(assembly.GetType("NativePrepareFixture.RangeModel", throwOnError: true)!)!;
+            view.DataContext = (object)model;
+            var window = new Window { Content = view, Left = -10000, Top = -10000, ShowInTaskbar = false, ShowActivated = false };
+            window.ContentRendered += (_, _) =>
+            {
+                ((TextBox)view.FindName("Editor")).Text = "typed";
+                if (result is { } value) window.DialogResult = value;
+                else window.Close();
+            };
+            window.ShowDialog();
+            PumpDispatcher(20);
+            Assert.Equal(expected, (string)model.Note);
+        });
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void A_debounced_edit_reaches_its_own_model_before_the_view_leaves_it(bool close)

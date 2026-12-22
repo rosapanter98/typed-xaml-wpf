@@ -23,6 +23,8 @@
                             </UniformGrid>
                             <TextBlock DockPanel.Dock="Right" Text="{TemplateBinding Unit}" VerticalAlignment="Center"
                                        Foreground="{DynamicResource {local:ThemeKey Muted}}" Margin="0,0,6,0"/>
+                            <TextBlock x:Name="RangeWarning" DockPanel.Dock="Right" Text="!" FontWeight="Bold" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource {local:ThemeKey Warning}}" Margin="0,0,8,0" Visibility="Collapsed"/>
                             <TextBox x:Name="PART_Input" Padding="{DynamicResource {local:ThemeKey Padding}}" Background="Transparent" BorderThickness="0"
                                      VerticalContentAlignment="Center" Foreground="{TemplateBinding Foreground}"
                                      CaretBrush="{TemplateBinding Foreground}"
@@ -32,6 +34,12 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsKeyboardFocusWithin" Value="True">
                             <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource {local:ThemeKey Focus}}"/>
+                        </Trigger>
+                        <Trigger Property="IsOutOfRange" Value="True">
+                            <Setter TargetName="RangeWarning" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource {local:ThemeKey Warning}}"/>
+                            <Setter TargetName="Frame" Property="ToolTip" Value="The saved value is outside the allowed range."/>
+                            <Setter TargetName="PART_Input" Property="AutomationProperties.HelpText" Value="The saved value is outside the allowed range."/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Frame" Property="Opacity" Value="0.6"/>

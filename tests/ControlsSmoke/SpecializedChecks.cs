@@ -66,7 +66,8 @@ internal static class SpecializedChecks
             mask.Clear();
             mask.Text = "123456";
             Require(mask.IsComplete && mask.Text == "123-456", "mask inserts separator");
-            mask.Text = "1x";
+            mask.SelectAll();
+            mask.SelectedText = "1x";
             Require(mask.Text == "123-456", "bad character rejected");
             mask.Text = "12";
             Require(!mask.IsComplete && mask.Text == "12", "incomplete is distinct from invalid");

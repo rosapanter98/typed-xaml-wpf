@@ -107,7 +107,7 @@ The build decides from the XAML and declared types. Keep direct bindings off, or
 - A style in another file binds the selection of a list whose `ItemsSource` is direct.
 - A subclass registers its own change handler in its constructor and expects the model to be updated first.
 
-A debounced edit is also saved when the view closes, even if the user dismissed a dialog with Escape. WPF discards it.
+A debounced edit is also saved when the view closes, where WPF discards it. A modal dialog that closes without `DialogResult = true` discards it too.
 
 Bindings using `ValidationRules`, `ValidatesOnDataErrors`, `ValidatesOnNotifyDataErrors=True`, `ValidatesOnExceptions`, custom `Converter`, `RelativeSource`, `ElementName`, `Style` setters/triggers, or `Items.Search`/`SortBy`/`Filter` automatically fall back to stock WPF bindings with zero changes to your XAML.
 

@@ -21,6 +21,12 @@
 - **Disabled projects:** Building with `TypedXamlEnabled=false` no longer creates `obj/.../wxsg`, and building it twice with different properties no longer reports `TX0315`.
 - **Generated components:** Class or namespace names that are C# keywords, or that differ only in case, no longer stop the generator.
 - **Visual Studio:** Squiggles and colors stay in place while you type, and edits in unrelated projects no longer trigger analysis. Setup and database projects in a solution no longer disable diagnostics.
+- **Changed:** Enter and Escape reach the form or dialog when `NumberBox`, `TimeSpanBox`, `DateTimePicker`, `ColorPicker` or `CollectionEditor` has no edit to save or undo.
+- **Changed:** `NumberBox` marks a stored value outside its limits, and entering the displayed limit now saves it. Read `IsOutOfRange` to react to it.
+- **Changed:** `MaskedTextBox` shows a stored value that does not fit the mask. It used to look empty or keep the previous record's text.
+- **Changed:** `Form.FocusFirstError` selects the tab that holds the editor.
+- **Changed:** Tab no longer stops on the frame around `TagInput` and `FilePathBox`.
+- **Changed:** A direct binding with `Debounce` discards the waiting edit when a modal dialog is cancelled.
 
 ## [3.0.0-rc.1]
 

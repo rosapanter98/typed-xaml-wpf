@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using System.Xml.Linq;
 using Xunit;
@@ -23,6 +24,24 @@ public sealed class NativeProductivityTests
         Assert.Equal("Ctrl+Shift+S", (string?)buttons[0].Attribute("ToolTip"));
         Assert.Null(buttons[1].Attribute("ToolTip"));
         Assert.Equal("Save to disk", (string?)buttons[2].Attribute("ToolTip"));
+    }
+
+    [Theory]
+    [InlineData("Enter", "Return")]
+    [InlineData("Prior", "PageUp")]
+    [InlineData("1", "D1")]
+    public void Shortcut_conflicts_use_the_WPF_key_value(string first, string alias)
+    {
+        var fixture = NativeTestSchema.Prepare($$"""
+            <StackPanel>
+              <Button Shortcut="Ctrl+{{first}}" Command="{Binding Save}"/>
+              <Button Shortcut="Ctrl+{{alias}}" Command="{Binding Send}"/>
+              <Button Shortcut="Alt+{{alias}}" Command="{Binding Store}"/>
+            </StackPanel>
+            """, dataType: null, implicitProperties: true);
+        Assert.True(fixture.Result.Success, string.Join("\n", fixture.Result.Diagnostics));
+        var conflict = Assert.Single(fixture.Result.Diagnostics, d => d.Id == "TX0237");
+        Assert.Contains("Ctrl+" + alias, conflict.Message, StringComparison.Ordinal);
     }
 
     [Theory]

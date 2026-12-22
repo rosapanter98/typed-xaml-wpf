@@ -17,6 +17,7 @@ internal sealed class CompilationManifest
     internal bool DirectBindings { get; init; }
     internal bool DirectBindingsReport { get; init; }
     internal string? SharedInputs { get; init; }
+    internal required IReadOnlyDictionary<string, string> PeerHashes { get; init; }
     internal string? PreviousBindingContext { get; init; }
     internal IReadOnlyDictionary<string, string>? PreviousObjects { get; init; }
     internal required string ProjectDirectory { get; init; }
@@ -70,6 +71,8 @@ internal sealed class CompilationManifest
             Arguments = CSharpCommandLineParser.Default.Parse(arguments, project, sdkDirectory: null, additionalReferenceDirectories: null),
             Sources = sources, References = Items(root, "References", project), Analyzers = Items(root, "Analyzers", project),
             AdditionalFiles = Items(root, "AdditionalFiles", project), AnalyzerConfigs = Items(root, "AnalyzerConfigs", project),
+            PeerHashes = root.Elements(XName.Get("PeerFile", NativeInputFile.SnapshotNamespace))
+                .ToDictionary(file => Required(file, "Path"), file => Required(file, "SHA256"), StringComparer.OrdinalIgnoreCase),
             ResourceConstantFingerprints = ReadResourceConstantSnapshot(root),
             // A standalone export must be self-contained even when replaying a private build request.
             SharedInputs = reusePages

@@ -24,12 +24,14 @@ public sealed class BuildEdit : Task
             .ToDictionary(v => v.Key, v => v.Value, StringComparer.OrdinalIgnoreCase);
         var assembly = Path.Combine(globals["ArtifactsPath"], "bin", "NativeBuildBenchmark", "release", "NativeBuildBenchmark.dll");
         using var manager = new BuildManager();
+        var continuous = globals.TryGetValue("BenchContinuous", out var mode) && bool.TryParse(mode, out var enabled) && enabled;
+        var requests = 0;
         for (var pair = 0; pair <= Pairs; pair++)
         {
             // Each mode must produce both versions of the same assembly.
             foreach (var tag in new[] { "left", "right" })
             {
-                var reuse = (pair % 2 == 0) == (tag == "right");
+                var reuse = continuous || (pair % 2 == 0) == (tag == "right");
                 if (reuse && globals.TryGetValue("BenchAutomatic", out var automatic) &&
                     string.Equals(automatic, "true", StringComparison.OrdinalIgnoreCase))
                     globals.Remove("TypedXamlReuseCompilerProcess");
@@ -49,7 +51,7 @@ public sealed class BuildEdit : Task
                 var result = manager.Build(parameters, request);
                 watch.Stop();
                 if (result.OverallResult != BuildResultCode.Success || logger.Duration <= 0 ||
-                    logger.Reused != (reuse && pair > 0) || logger.Markers != (reuse ? 1 : 0) ||
+                    logger.Reused != (reuse && requests != 0) || logger.Markers != (reuse ? 1 : 0) ||
                     (reuse && (!uint.TryParse(logger.Worker, out var pid) || pid == 0)))
                 {
                     Log.LogError($"Unexpected build or worker state for {pair}-{tag}: {logger.Worker}, reused={logger.Reused}");
@@ -57,12 +59,16 @@ public sealed class BuildEdit : Task
                 }
                 // Sample between requests, outside the timer. A fresh process has already exited.
                 long privateBytes = 0;
-                if (reuse)
+                // The node closes its job immediately after request 32.
+                if (reuse) requests = (requests + 1) % 32;
+                if (reuse && requests != 0)
                 {
                     using var worker = Process.GetProcessById(int.Parse(logger.Worker, System.Globalization.CultureInfo.InvariantCulture));
                     privateBytes = worker.PrivateMemorySize64;
                 }
-                var digest = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(assembly)));
+                using var sha = SHA256.Create();
+                using var output = File.OpenRead(assembly);
+                var digest = BitConverter.ToString(sha.ComputeHash(output)).Replace("-", "");
                 Log.LogMessage(MessageImportance.High, FormattableString.Invariant(
                     $"Sample {pair} {tag} {reuse} {logger.Duration} {watch.Elapsed.Ticks} {(reuse ? logger.Worker : "-")} {digest} {privateBytes} {logger.MarkupTicks} {logger.CscTicks}"));
             }
@@ -99,12 +105,14 @@ public sealed class BuildEdit : Task
             };
             events.TaskFinished += (_, e) =>
             {
-                if (!starts.Remove((e.BuildEventContext.ProjectContextId, e.BuildEventContext.TaskId), out var began))
-                    return;
+                var key = (e.BuildEventContext.ProjectContextId, e.BuildEventContext.TaskId);
+                if (!starts.TryGetValue(key, out var began)) return;
+                starts.Remove(key);
                 long ticks = (e.Timestamp - began).Ticks;
                 if (e.TaskName == "Csc") CscTicks += ticks;
                 else MarkupTicks += ticks;
             };
+            events.WarningRaised += (_, e) => Console.Error.WriteLine($"{e.File} warning {e.Code}: {e.Message}");
             events.ErrorRaised += (_, e) => Console.Error.WriteLine($"{e.File} {e.Code} {e.Message}");
             events.MessageRaised += (_, e) =>
             {

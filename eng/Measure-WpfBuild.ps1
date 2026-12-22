@@ -256,7 +256,7 @@ function Measure-CompilerReuse($Fixture, [int]$Count, [int]$ChangedView) {
                 CscMilliseconds = [long]$Matches[10] / 10000.0
                 ElapsedMilliseconds = [long]$Matches[5] / 10000.0
                 WorkerPid = $Matches[6]; Log = $log
-                WorkerPrivateBytes = if ($mode -eq 'Reused') { [long]$Matches[8] } else { $null }
+                WorkerPrivateBytes = if ($mode -eq 'Reused' -and [long]$Matches[8] -gt 0) { [long]$Matches[8] } else { $null }
             })
         }
     }

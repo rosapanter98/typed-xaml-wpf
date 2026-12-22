@@ -470,8 +470,9 @@ internal static class Program
         // need generated model members.
         var peerCandidates = inputs.Length != 0 && skippedPeers?.Contains("*") != true
             ? manifest.Analyzers : ImmutableArray<ManifestItem>.Empty;
-        using var loader = new PeerAnalyzerAssemblyLoader(collectible: worker is not null);
+        using var loader = new PeerAnalyzerAssemblyLoader(manifest.PeerHashes, collectible: worker is not null);
         var generators = ImmutableArray.CreateBuilder<ISourceGenerator>();
+        var reusePolicy = new ToolkitWorkerPolicy();
 
         (XamlFrameworkParserSettings Settings, SimpleXamlDocumentParser Parser,
             ImmutableArray<XamlDocumentModel> Documents, Compilation Compilation) PrepareContext()
@@ -501,6 +502,8 @@ internal static class Program
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (skippedPeers?.Contains(Path.GetFileName(item.Path)) == true) continue;
+                // Roslyn reads the metadata before deciding whether to invoke the loader.
+                using var pin = loader.PinForDiscovery(item.Path);
                 var reference = new AnalyzerFileReference(item.Path, loader);
                 reference.AnalyzerLoadFailed += (_, failure) =>
                 {
@@ -511,6 +514,7 @@ internal static class Program
                 foreach (var generator in reference.GetGenerators(LanguageNames.CSharp))
                 {
                     var type = generator.GetGeneratorType();
+                    reusePolicy.Observe(type, item.Path);
                     if (type.FullName == "TypedXaml.Wpf.Generator.WpfXamlSourceGenerator" &&
                         type.Assembly.GetName().Name == "TypedXaml.Wpf.Generator") continue;
                     if (seen.Add(type)) generators.Add(generator);
@@ -750,6 +754,7 @@ internal static class Program
         var outputManifestPath = Confined(outputRoot, "outputs.xml");
         var output = new XElement("NativeOutputs");
         if (peerCandidates.IsEmpty) output.SetAttributeValue("PeerFree", "true");
+        else if (reusePolicy.Eligible) output.SetAttributeValue("ToolkitReuse", "true");
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var bindingSupport = WpfNativeBindingSupport.None;
         if (bindingContext is not null) output.SetAttributeValue("BindingContext", bindingContext);

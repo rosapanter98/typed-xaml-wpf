@@ -123,7 +123,8 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 constantEvidence = constants.Snapshot;
             }
             var manifest = CreateManifest(referencedResources, constantEvidence);
-            var signature = InputSignature(manifest, launch, snapshotHashes, out var sharedInputs);
+            var peerHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var signature = InputSignature(manifest, launch, snapshotHashes, peerHashes, out var sharedInputs);
             NativePublication? publication;
             using (store.AcquireMutation(ThrowIfCancelled))
             {
@@ -151,15 +152,19 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 {
                     var inputs = Path.Combine(staging, NativeTemporaryContext.ManifestFileName);
                     WriteIfChanged(inputs, CompilerRequest(manifest, referencedResources, constantEvidence, snapshotHashes,
-                        sharedInputs, publication));
+                        peerHashes, sharedInputs, publication));
                     var warnings = new List<BuildWarningEventArgs>();
-                    // Only a verified previous compilation can prove that the effective
-                    // analyzer configuration skipped peer discovery. Any shared input
-                    // change (including analyzer configs) requires a fresh process.
+                    // Only the previous verified publication knows which generators ran.
+                    // Keep Toolkit workers isolated from peer-free and explicit workers.
                     var prior = publication?.Document.DocumentElement;
-                    var automatic = AutomaticCompilerReuse && prior?.GetAttribute("PeerFree") == "true" &&
-                        prior.GetAttribute("SharedInputs") == sharedInputs;
-                    if (!RunCompiler(launch, inputs, candidateRoot, warnings, automatic)) return false;
+                    string? automaticScope = null;
+                    if (AutomaticCompilerReuse && !ReuseCompilerProcess && prior != null &&
+                        prior.GetAttribute("SharedInputs") == sharedInputs)
+                    {
+                        if (prior.GetAttribute("PeerFree") == "true") automaticScope = "peer-free";
+                        else if (prior.GetAttribute("ToolkitReuse") == "true") automaticScope = sharedInputs;
+                    }
+                    if (!RunCompiler(launch, inputs, candidateRoot, warnings, automaticScope)) return false;
                     candidate = LoadXml(Path.Combine(candidateRoot, "outputs.xml"));
                     RecordWarnings(candidate, warnings);
                     candidate.DocumentElement!.SetAttribute("SharedInputs", sharedInputs);
@@ -250,7 +255,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     }
 
     private static string CompilerRequest(XmlDocument manifest, ITaskItem[] referencedResources, string constantEvidence,
-        Dictionary<string, string> snapshotHashes, string sharedInputs, NativePublication? previous)
+        Dictionary<string, string> snapshotHashes, Dictionary<string, string> peerHashes, string sharedInputs, NativePublication? previous)
     {
         var request = (XmlDocument)manifest.CloneNode(deep: true);
         // Forward the complete non-page input signature, including reference contents.
@@ -289,6 +294,15 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                 file.SetAttribute("SHA256", entry.Value.Digest);
                 request.DocumentElement!.AppendChild(file);
             }
+        }
+
+        // Keep the analyzer probe set private to this request, including sibling DLLs.
+        foreach (var peer in peerHashes)
+        {
+            var file = request.CreateElement("PeerFile", NativeInputFile.SnapshotNamespace);
+            file.SetAttribute("Path", peer.Key);
+            file.SetAttribute("SHA256", peer.Value);
+            request.DocumentElement!.AppendChild(file);
         }
 
         // Tie preparation to the text bytes already hashed into the signature.
@@ -371,19 +385,33 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     ? metadata.Concat(item.CloneCustomMetadata().Keys.Cast<string>()).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(key => key, StringComparer.Ordinal)
                     : metadata.AsEnumerable();
                 foreach (var key in keys)
-                    entry.SetAttribute(key, item.GetMetadata(key switch
+                {
+                    // AdditionalFiles can declare their own Path. Keep it separate from
+                    // the physical input path and avoid changing the XML namespace.
+                    if (name == "AdditionalFiles" && (key.Equals("Path", StringComparison.OrdinalIgnoreCase) ||
+                        key.Equals("xmlns", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var custom = xml.CreateElement("Metadata");
+                        custom.SetAttribute("Name", key);
+                        custom.SetAttribute("Value", item.GetMetadata(key));
+                        entry.AppendChild(custom);
+                        continue;
+                    }
+                    var sourceKey = name is "Pages" or "ContextPages" ? key switch
                     {
                         "PhysicalTargetPath" => "WxsgPhysicalTargetPath",
                         "NamespaceOnly" => "WxsgNamespaceOnly",
                         _ => key
-                    }));
+                    } : key;
+                    entry.SetAttribute(key, item.GetMetadata(sourceKey));
+                }
                 group.AppendChild(entry);
             }
         }
     }
 
     private string InputSignature(XmlDocument manifest, NativeCompilerLaunch? launch,
-        Dictionary<string, string> snapshotHashes, out string sharedInputs)
+        Dictionary<string, string> snapshotHashes, Dictionary<string, string> peerHashes, out string sharedInputs)
     {
         sharedInputs = string.Empty;
         using var hash = SHA256.Create();
@@ -417,16 +445,27 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             if (group is "References" or "Analyzers") projectText.Remove(path);
         }
 
+        // A generator or dependency can be replaced without changing its timestamp
+        // or length. Fingerprint the same DLL search paths as PeerAnalyzerAssemblyLoader.
+        var analyzerPaths = Analyzers.Select(item => FullPath(item.ItemSpec)).ToArray();
+        var fingerprintPeers = preparePeers && analyzerPaths.Any(path =>
+            string.Equals(Path.GetFileName(path), "CommunityToolkit.Mvvm.SourceGenerators.dll", StringComparison.OrdinalIgnoreCase));
+        var contentPaths = new HashSet<string>(snapshotPaths, StringComparer.OrdinalIgnoreCase);
+        if (fingerprintPeers)
+            foreach (var path in analyzerPaths) peerHashes[path] = NativeInputFile.MissingSnapshot;
+
         // Keep both compiler directories and preserve any existing coverage of the
         // task's own directory when it also contains a declared analyzer.
         var taskFolder = Path.GetDirectoryName(taskAssembly);
-        foreach (var folder in Analyzers.Select(item => Path.GetDirectoryName(FullPath(item.ItemSpec))!)
-                     .Where(folder => preparePeers || string.Equals(folder, taskFolder, StringComparison.OrdinalIgnoreCase))
+        var analyzerFolders = new HashSet<string>(analyzerPaths.Select(path => Path.GetDirectoryName(path)!),
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var folder in analyzerFolders.Where(folder => preparePeers || string.Equals(folder, taskFolder, StringComparison.OrdinalIgnoreCase))
                      .Append(Path.GetDirectoryName(CompilerAssembly)!)
                      .Append(Path.GetDirectoryName(launch.CompilerAssembly)!)
                      .Distinct(StringComparer.OrdinalIgnoreCase))
         {
             if (!Directory.Exists(folder)) continue;
+            var analyzerFolder = analyzerFolders.Contains(folder);
             foreach (var file in Directory.EnumerateFiles(folder))
             {
                 var ext = Path.GetExtension(file);
@@ -435,14 +474,21 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
                     ext.Equals(".exe", StringComparison.OrdinalIgnoreCase))
                 {
                     paths.Add(file);
+                    if (fingerprintPeers && ext.Equals(".dll", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Host assemblies can satisfy a peer dependency before directory probing.
+                        contentPaths.Add(file);
+                        if (analyzerFolder) peerHashes[file] = NativeInputFile.MissingSnapshot;
+                    }
                     projectText.Remove(file);
                 }
             }
         }
+        contentPaths.UnionWith(peerHashes.Keys);
         var projectConfig = Path.Combine(ProjectDirectory, "xaml-sourcegen.config.json");
         paths.Add(projectConfig);
         // Project text inputs and reference assemblies can change without changing file length or timestamp.
-        var contentPaths = new HashSet<string>(snapshotPaths, StringComparer.OrdinalIgnoreCase) { projectConfig };
+        contentPaths.Add(projectConfig);
         if (!string.IsNullOrWhiteSpace(RuleSet))
         {
             var ruleSetPath = FullPath(RuleSet);
@@ -490,6 +536,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
             var text = selected.Contains(path) ? pageInputs : commonInputs;
             text.Append('\n').Append(path).Append('|').Append(metadata);
             if (snapshotPaths.Contains(path)) snapshotHashes[path] = digest ?? NativeInputFile.MissingSnapshot;
+            if (peerHashes.ContainsKey(path)) peerHashes[path] = digest ?? NativeInputFile.MissingSnapshot;
             if (digest != null) text.Append('|').Append(digest);
         }
         sharedInputs = HashText(hash, commonInputs.ToString());
@@ -555,7 +602,7 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     }
 
     private bool RunCompiler(NativeCompilerLaunch launch, string inputsPath, string candidateDirectory,
-        List<BuildWarningEventArgs> warnings, bool automatic)
+        List<BuildWarningEventArgs> warnings, string? automaticScope)
     {
         const int maxErrorDetailLength = 8192;
         var errorDetail = new StringBuilder();
@@ -579,9 +626,9 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
 
         // Process lifetime is independent of the publication cache. Only run when
         // preparation already needs a new candidate, never for an unchanged build.
-        var exitCode = ReuseCompilerProcess || automatic
+        var exitCode = ReuseCompilerProcess || automaticScope != null
             ? launch.RunReusablePreparation(ProjectDirectory, TimeoutSeconds, ThrowIfCancelled, OnLine,
-                inputsPath, candidateDirectory, message => Log.LogMessage(MessageImportance.Normal, "{0}", message), automatic)
+                inputsPath, candidateDirectory, message => Log.LogMessage(MessageImportance.Normal, "{0}", message), automaticScope)
             : launch.RunPreparation(ProjectDirectory, TimeoutSeconds, ThrowIfCancelled, OnLine, inputsPath, candidateDirectory);
         if (exitCode == 0) return !Log.HasLoggedErrors;
         if (errorDetail.Length > 0)

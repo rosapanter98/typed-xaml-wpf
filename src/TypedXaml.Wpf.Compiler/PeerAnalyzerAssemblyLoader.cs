@@ -2,11 +2,12 @@ using System.Reflection;
 using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
+using TypedXaml.Wpf.Build.Tasks;
 
 namespace TypedXaml.Wpf.Compiler;
 
 // This executable is compiler tooling. Analyzer loading is never emitted into a consumer.
-internal sealed class PeerAnalyzerAssemblyLoader(bool collectible) : IAnalyzerAssemblyLoader, IDisposable
+internal sealed class PeerAnalyzerAssemblyLoader(IReadOnlyDictionary<string, string> hashes, bool collectible) : IAnalyzerAssemblyLoader, IDisposable
 {
     private readonly List<AnalyzerContext>? contexts = collectible ? [] : null;
     private readonly List<string> directories = [];
@@ -18,12 +19,36 @@ internal sealed class PeerAnalyzerAssemblyLoader(bool collectible) : IAnalyzerAs
         if (!directories.Contains(directory, StringComparer.OrdinalIgnoreCase)) directories.Add(directory);
     }
 
+    // Keep the verified bytes stable across Roslyn's metadata scan and LoadFromPath.
+    // A normal generator load never holds the file open past discovery.
+    internal FileStream? PinForDiscovery(string path) => hashes.Count == 0 ? null : OpenVerified(path, hashes);
+
+    private static FileStream OpenVerified(string path, IReadOnlyDictionary<string, string> hashes)
+    {
+        var stream = File.OpenRead(path);
+        try
+        {
+            if (hashes.Count != 0)
+            {
+                if (!hashes.TryGetValue(path, out var expected) || NativeFileBatch.Hash(stream) != expected)
+                    throw new NativeInputChangedException(path);
+                stream.Position = 0;
+            }
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
     public Assembly LoadFromPath(string fullPath)
     {
         fullPath = Path.GetFullPath(fullPath);
         AddDependencyLocation(fullPath);
         if (loaded.TryGetValue(fullPath, out var assembly)) return assembly;
-        var context = new AnalyzerContext(Path.GetDirectoryName(fullPath)!, directories, contexts is not null);
+        var context = new AnalyzerContext(Path.GetDirectoryName(fullPath)!, directories, hashes, contexts is not null);
         contexts?.Add(context);
         using var stream = File.OpenRead(fullPath);
         return loaded[fullPath] = context.LoadFromStream(stream);
@@ -35,7 +60,7 @@ internal sealed class PeerAnalyzerAssemblyLoader(bool collectible) : IAnalyzerAs
         foreach (var context in contexts) context.Unload();
     }
 
-    private sealed class AnalyzerContext(string primaryDirectory, IReadOnlyList<string> directories, bool collectible)
+    private sealed class AnalyzerContext(string primaryDirectory, IReadOnlyList<string> directories, IReadOnlyDictionary<string, string> hashes, bool collectible)
         : AssemblyLoadContext(isCollectible: collectible)
     {
         protected override Assembly? Load(AssemblyName name)
@@ -53,11 +78,10 @@ internal sealed class PeerAnalyzerAssemblyLoader(bool collectible) : IAnalyzerAs
             foreach (var directory in new[] { primaryDirectory }.Concat(directories).Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 var candidate = Path.Combine(directory, name.Name + ".dll");
-                if (File.Exists(candidate) && AssemblyName.ReferenceMatchesDefinition(AssemblyName.GetAssemblyName(candidate), name))
-                {
-                    using var stream = File.OpenRead(candidate);
+                if (hashes.Count == 0 ? !File.Exists(candidate) : !hashes.ContainsKey(candidate)) continue;
+                using var stream = OpenVerified(candidate, hashes);
+                if (AssemblyName.ReferenceMatchesDefinition(AssemblyName.GetAssemblyName(candidate), name))
                     return LoadFromStream(stream);
-                }
             }
             return null;
         }

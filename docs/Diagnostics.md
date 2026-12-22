@@ -360,7 +360,8 @@ See the [2.0 example](Upgrade2.md#try-a-compact-view).
 Two buttons in the same view declare the same shortcut. The warning points to
 the second button and names the first line. Use distinct gestures if both
 buttons can run at once. `Ctrl+Shift+S` and `Shift+Control+S` count as the same
-gesture. The check skips templates, resources, popups and context menus.
+gesture. WPF key aliases such as `Ctrl+Enter` and `Ctrl+Return` also conflict.
+The check skips templates, resources, popups and context menus.
 It cannot detect conflicts across separate views in a window.
 See [form shortcuts](SimpleXaml.md#build-a-responsive-form).
 

@@ -1,7 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <EnableDefaultItems>false</EnableDefaultItems>
+    <LangVersion>latest</LangVersion>
     <TargetFramework>net$(NETCoreSdkVersion.Split('.')[0]).0</TargetFramework>
+    <TargetFramework Condition="'$(MSBuildRuntimeType)' == 'Full'">net48</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="BuildEdit.cs" />

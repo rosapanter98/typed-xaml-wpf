@@ -296,17 +296,32 @@ compiled behavior separately.
 
 ### Optional compiler process reuse
 
-With no setting, a local Windows build can reuse a compiler process for XAML edits
-when the previous verified build had **no peer generator candidates** and the
-shared inputs still match. This covers projects with no analyzers and projects
-already configured to skip all peer generators. C# edits, reference changes and
-analyzer configuration changes require a fresh preparation. Builds with
-`ContinuousIntegrationBuild=true` or `CI=true` skip automatic reuse.
+Leave `TypedXamlReuseCompilerProcess` unset for automatic reuse on local
+Windows builds. The first preparation runs in a fresh process. The next XAML
+edit can start a worker, and later edits in the same MSBuild node can reuse
+it. The previous successful build must have seen one of these configurations.
 
-Keep the default if your views rely on generated members. Disabling generators
-to obtain a warm process can break bindings. Set `TypedXamlReuseCompilerProcess`
-to `false` to force a fresh process or explicitly opt in to experimental reuse
-with generators in the project or `Directory.Build.props`.
+- No peer generator candidates, including projects already configured to skip
+  all peer generators.
+- CommunityToolkit.Mvvm 8.4.2 with only the packaged Typed XAML generators
+  and supported .NET 8–11 SDK generators alongside it. The compiler checks
+  the actual C# generators it discovers. Analyzer-only packages such as EF
+  Core analyzers do not disqualify the project.
+
+Other Toolkit versions or an unrecognized generator use a fresh process.
+Keep generators enabled when bindings use generated properties or commands.
+Each request loads generators again and runs them against the current inputs.
+For Toolkit builds, the shared input hash covers analyzer binaries and DLLs
+in their dependency search directories, even if a replacement keeps its
+length and timestamp. If a generator changes between fingerprinting and
+discovery, rebuild after the file finishes updating. The compiler rejects the
+stale request with `TX0306`. A C# edit, reference or generator configuration change
+forces fresh preparation. CI builds with `ContinuousIntegrationBuild=true`
+or `CI=true` skip automatic reuse.
+
+Set `TypedXamlReuseCompilerProcess` to `false` to force fresh processes.
+Setting it to `true` explicitly opts into experimental reuse even with
+unrecognized generators. Use this only if your generators tolerate process reuse.
 
 ```xml
 <PropertyGroup>
@@ -314,9 +329,16 @@ with generators in the project or `Directory.Build.props`.
 </PropertyGroup>
 ```
 
-Automatic and explicit workers never share a process. Each request still reads
-a new input snapshot, creates a compilation, runs any configured peer generators
-and validates the candidate before publication. For projects with 128 or more
+Automatic Toolkit, automatic peer-free and explicit workers use separate
+processes. Run `eng/Test-NativeToolkitReuse.ps1 -VerificationRoot $verified -OutputRoot $fresh`
+with a local `Test-Native.ps1` result and a new output directory to verify
+worker identity, generated members, diagnostics and fallback behavior.
+Pass `-MSBuildPath <path-to-MSBuild.exe>` to run under Visual Studio's desktop
+build host. Add `-Stress` to check identical output for 34 consecutive edits,
+including worker retirement after request 32 and a new worker's first warm edit.
+
+Each request reads a new input snapshot, creates a compilation, runs any
+configured peer generators and validates the candidate before publication. For projects with 128 or more
 distinct additional files, Native verifies their snapshots in parallel and
 delivers the results and any read failures in manifest order. For projects with
 128 or more distinct C# source files, Native also reads, checks and parses

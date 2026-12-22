@@ -46,6 +46,9 @@ public sealed class PeerConfigGenerator : ISourceGenerator
             const string marker = "build_metadata.AdditionalFiles.PeerSource";
             if (metadata.Keys.Contains(marker, StringComparer.OrdinalIgnoreCase) &&
                 metadata.TryGetValue(marker, out var enabled) && enabled == "true" &&
+                metadata.TryGetValue("build_metadata.AdditionalFiles.Path", out var path) && path == "peer-label" &&
+                metadata.TryGetValue("build_metadata.AdditionalFiles.PhysicalTargetPath", out var target) && target == "peer-target" &&
+                metadata.TryGetValue("build_metadata.AdditionalFiles.NamespaceOnly", out var scope) && scope == "peer-namespace" &&
                 file.GetText(context.CancellationToken) is { } source)
                 context.AddSource("PeerLabel.g.cs", source.ToString());
         }

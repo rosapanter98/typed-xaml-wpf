@@ -74,20 +74,13 @@ internal sealed partial class WpfNativeMarkupRewriter
         QueuePropertyAttribute(assignment, context, XName.Get("ToolTip"));
     }
 
-    private void CheckShortcut(XamlPropertyAssignment assignment, string gesture, BindingContext context)
+    private void CheckShortcut(XamlPropertyAssignment assignment, string gesture, string canonical, BindingContext context)
     {
         if (!attributes.TryGetValue((assignment.Line, assignment.Column), out var matches) || matches.Length != 1 ||
             matches[0].Parent!.Ancestors().Any(e => e.Name.LocalName is "ControlTemplate" or "DataTemplate" or
                 "HierarchicalDataTemplate" or "Template" or "ResourceDictionary" or "ContextMenu" or "Popup" ||
                 e.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal))) return;
 
-        var keys = gesture.Split('+').Select(part => part.Trim().ToUpperInvariant()).ToArray();
-        for (int i = 0; i < keys.Length - 1; i++)
-            if (keys[i] == "CONTROL") keys[i] = "CTRL";
-        Array.Sort(keys, 0, keys.Length - 1, StringComparer.Ordinal);
-        var key = keys[keys.Length - 1];
-        if (key.Length == 1 && char.IsDigit(key[0])) keys[keys.Length - 1] = "D" + key;
-        var canonical = string.Join("+", keys);
         shortcuts ??= new(StringComparer.Ordinal);
         if (shortcuts.TryGetValue(canonical, out var firstLine))
             context.Diagnostics.Add(new DiagnosticInfo("TX0237",

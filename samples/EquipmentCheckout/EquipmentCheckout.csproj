@@ -85,7 +85,9 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(CheckoutVerifyComponents)' == 'true' and !$([System.String]::Copy('$(CheckoutPackageVersion)').StartsWith('3.0.0-preview'))">
     <CheckoutVerifyReactive>true</CheckoutVerifyReactive>
-    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_REACTIVE;CHECKOUT_VERIFY_SHORTCUT_MOVE</DefineConstants>
+    <DefineConstants>$(DefineConstants);CHECKOUT_VERIFY_REACTIVE</DefineConstants>
+    <!-- Local candidates can still carry the RC1 version until the next release is stamped. -->
+    <DefineConstants Condition="'$(CheckoutPackageVersion)' != '3.0.0-rc.1' or '$(CheckoutVerifyShortcutMove)' == 'true'">$(DefineConstants);CHECKOUT_VERIFY_SHORTCUT_MOVE</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(CheckoutVerifyReactive)' != 'true'">
     <Page Remove="Verification\ReactiveReturnProbe.xaml" />

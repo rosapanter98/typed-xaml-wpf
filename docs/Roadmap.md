@@ -4,6 +4,40 @@ Read the [3.0 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
 
+## 3.0 RC2 work in progress
+
+- A button moved between windows stops responding to shortcuts from its old
+  window immediately, even before WPF delivers `Unloaded`.
+- [TX0237](Diagnostics.md#tx0237) recognizes WPF key aliases. For example,
+  `Ctrl+Enter` and `Ctrl+Return` trigger the same shortcut.
+- Custom generators receive the original `AdditionalFiles` metadata in WPF's
+  temporary build. A metadata field named `Path` can coexist with the file path.
+- Local XAML edits with CommunityToolkit.Mvvm 8.4.2 can
+  [reuse the compiler process](NativeDevelopment.md#optional-compiler-process-reuse)
+  without a project setting. Generated properties and commands are rebuilt
+  on each preparation. An unknown generator keeps the default fresh process.
+
+In the .NET 11 Checkout demo with Controls, alternating the Save button's
+caption and generated command in one MSBuild node gave these medians.
+The first pair was excluded. Shared C# compilation was enabled throughout.
+
+| Checkout edit | XAML preparation | Whole build |
+| --- | ---: | ---: |
+| Before, default at `7fc6949` (8 edits) | 1.22 s | 2.03 s |
+| After, forced fresh (4 edits) | 1.17 s | 1.93 s |
+| After, automatic (4 warm edits) | 0.41 s | 1.16 s |
+
+For each input the new package produced identical DLLs with fresh and reused
+workers. In six alternating unchanged builds per package, elapsed time was
+about 0.90 s for both. The preparation check rose from 25 to 28 ms. Separate
+CLI invocations may launch new MSBuild nodes and miss the warm edit benefit.
+
+With generator snapshot checks enabled, a separate caption-only run measured
+five pairs per host after warmup. Median Checkout builds took 1.93 s fresh
+and 1.21 s reused under `dotnet msbuild`, and 2.01 s fresh and 1.25 s reused
+under Visual Studio 2026 MSBuild. Each host produced byte-identical fresh
+and warm assemblies for each caption.
+
 ## 3.0 RC1 — Compatibility before new syntax
 
 See the [upgrade guide](Upgrade3.md) for the binding modes, component examples

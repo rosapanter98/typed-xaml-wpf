@@ -1,0 +1,234 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$VerificationRoot,
+    [Parameter(Mandatory)][string]$OutputRoot,
+    [string]$MSBuildPath,
+    [switch]$Stress
+)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+if (!$IsWindows) { throw 'Native WPF verification requires Windows.' }
+. (Join-Path $PSScriptRoot 'WxsgPackage.Helpers.ps1')
+. (Join-Path $PSScriptRoot 'NativePublication.Helpers.ps1')
+
+if (![IO.Path]::IsPathFullyQualified($OutputRoot) -or (Test-Path -LiteralPath $OutputRoot)) {
+    throw 'Use a fresh absolute OutputRoot.'
+}
+$receipt = Get-Content -LiteralPath (Join-Path $VerificationRoot 'result.json') -Raw | ConvertFrom-Json
+$version = [string]$receipt.PackageVersion
+if ($receipt.Passed -ne $true -or $receipt.PackageId -cne 'TypedXaml.Wpf' -or
+    $version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or
+    (Get-FileHash -LiteralPath $receipt.PackagePath).Hash -cne $receipt.PackageSHA256) {
+    throw 'Expected an intact TypedXaml.Wpf package from Test-Native.ps1 (including -PackOnly).'
+}
+
+$feed = Join-Path $OutputRoot 'feed'
+$artifacts = Join-Path $OutputRoot 'artifacts'
+$source = Join-Path $OutputRoot 'source'
+$app = Join-Path $source 'NativeBuildBenchmark'
+$project = Join-Path $app 'NativeBuildBenchmark.csproj'
+$view = Join-Path $app 'MainWindow.xaml'
+$peer = Join-Path $source 'NativePeerConfigGenerator'
+$temp = Join-Path $OutputRoot 'tmp'
+New-Item -ItemType Directory -Path $feed,$app,$peer,$temp | Out-Null
+Copy-Item -LiteralPath $receipt.PackagePath -Destination $feed
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../global.json') -Destination $source
+Write-WpfConsumerConfig (Join-Path $source 'NuGet.Config') $feed $receipt.PackageId @('*')
+
+$tests = Join-Path $PSScriptRoot '../tests'
+foreach ($file in 'BuildEdit.csproj','BuildEdit.cs') {
+    Copy-Item -LiteralPath (Join-Path $tests "NativeCompilerReuseBenchmark/$file") -Destination $source
+}
+Copy-Item -LiteralPath (Join-Path $tests 'NativePeerConfigGenerator/NativePeerConfigGenerator.csproj') -Destination $peer
+Copy-Item -LiteralPath (Join-Path $tests 'NativePeerDiagnosticAnalyzer/ProbeLabelAnalyzer.cs') -Destination $peer
+$fixture = Join-Path $tests 'NativeDesktopToolkitSmoke'
+$major = ([version](Get-Content -LiteralPath (Join-Path $source 'global.json') -Raw | ConvertFrom-Json).sdk.version).Major
+Copy-WpfFixtureProject (Join-Path $fixture 'NameDemo.csproj') $project "net$major.0-windows"
+Copy-Item -LiteralPath (Join-Path $fixture 'Program.cs') -Destination $app
+$xaml = [IO.File]::ReadAllText((Join-Path $fixture 'MainWindow.xaml'))
+[IO.File]::WriteAllText((Join-Path $source 'left.txt'), $xaml)
+[IO.File]::WriteAllText((Join-Path $source 'right.txt'), $xaml.Replace('Name.Length is > 0', 'Name.Length is > 1'))
+
+$environment = @{
+    TEMP = $temp; TMP = $temp; NUGET_PACKAGES = Join-Path $OutputRoot 'packages'
+    NUGET_HTTP_CACHE_PATH = Join-Path $OutputRoot 'http-cache'
+    NUGET_SCRATCH = Join-Path $OutputRoot 'nuget-scratch'
+    DOTNET_CLI_HOME = Join-Path $OutputRoot 'cli'
+    DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = 'false'; DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
+    DOTNET_CLI_TELEMETRY_OPTOUT = 'true'; DOTNET_NOLOGO = 'true'
+    CI = 'false'; ContinuousIntegrationBuild = 'false'
+}
+$common = @('-m:1','-nr:false','-tl:off','-p:Configuration=Release','-p:UseSharedCompilation=false',
+    "-p:ArtifactsPath=$artifacts",'-p:UseArtifactsOutput=true','-p:NuGetAudit=false',"-p:TypedXamlFixtureVersion=$version")
+
+if ($MSBuildPath) { $MSBuildPath = (Get-Item -LiteralPath $MSBuildPath).FullName }
+function Invoke-Probe([string[]]$Arguments) {
+    if ($MSBuildPath -and $Arguments[0] -eq 'msbuild') {
+        $remaining = $Arguments[1..($Arguments.Length - 1)]
+        & $MSBuildPath @remaining
+    } else { & dotnet @Arguments }
+}
+
+function Invoke-Step([string]$Step, [string[]]$Arguments) {
+    $log = Join-Path $OutputRoot "$Step.log"
+    Invoke-Probe $Arguments *> $log
+    if ($LASTEXITCODE -ne 0 -or (Select-String -LiteralPath $log -Pattern 'warning (CS9057|CS8032|CS8784|CS8785|AD0001):' -Quiet)) {
+        Get-Content -LiteralPath $log -Tail 20 | Write-Host
+        throw "$Step failed. See $log"
+    }
+    Get-Content -LiteralPath $log -Raw
+}
+
+function Assert-FreshBuild([string]$Step, [string[]]$Options, [switch]$KeepXaml) {
+    if (!$KeepXaml) { [IO.File]::WriteAllText($view, $xaml.Replace('<StackPanel>', "<StackPanel Tag=""$Step"">")) }
+    $probe = Join-Path $OutputRoot "$Step.txt"
+    $log = Invoke-Step $Step (@('msbuild',$project,'-v:normal',"-p:ToolkitProbeLog=$probe") + $common + $Options)
+    if ($log -match 'Native compiler worker pid=' -or (Get-Content -LiteralPath $probe -Raw).Trim() -ine 'NativeBuildBenchmark|false') {
+        throw "Expected one fresh Native preparation in $Step."
+    }
+}
+
+$previous = @{}
+Push-Location $source
+try {
+    foreach ($name in $environment.Keys) {
+        $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        [Environment]::SetEnvironmentVariable($name, $environment[$name], 'Process')
+    }
+    $null = Invoke-Step 'restore' (@('msbuild',$project,'-t:Restore') + $common)
+    $restored = Join-Path $env:NUGET_PACKAGES "typedxaml.wpf/$version/typedxaml.wpf.$version.nupkg"
+    if ((Get-FileHash -LiteralPath $restored).Hash -cne $receipt.PackageSHA256) { throw 'Restored package mismatch.' }
+    # Seed an unused sibling before selection, whichever Roslyn asset this SDK picks.
+    $siblings = @(Get-ChildItem (Join-Path $env:NUGET_PACKAGES 'communitytoolkit.mvvm') -Recurse -Filter 'CommunityToolkit.Mvvm.SourceGenerators.dll' |
+        ForEach-Object { Join-Path $_.DirectoryName 'ProbeDependency.dll' })
+    foreach ($path in $siblings) { [IO.File]::WriteAllBytes($path, @(1,2,3)) }
+    Assert-FreshBuild 'cold'
+    Assert-FreshBuild 'ci' @('-p:CI=true')
+    Assert-FreshBuild 'continuous' @('-p:ContinuousIntegrationBuild=true')
+    Assert-FreshBuild 'disabled' @('-p:TypedXamlReuseCompilerProcess=false')
+
+    # BuildEdit asserts worker markers for each build, including initial launch and warm reuse.
+    $samples = Invoke-Step 'edits' (@('msbuild','BuildEdit.csproj','-restore','-t:Measure','-v:minimal',
+        '-p:BenchView=MainWindow.xaml','-p:BenchPairs=2','-p:BenchAutomatic=true') + $common)
+    $rows = [regex]::Matches($samples, 'Sample [012] (left|right) (True|False) \d+ \d+ (\d+|-) ([A-F0-9]{64})')
+    $hashes = @{}
+    $workers = @(foreach ($row in $rows) {
+        $tag = $row.Groups[1].Value
+        $hash = $row.Groups[4].Value
+        if ($hashes[$tag] -and $hashes[$tag] -cne $hash) { throw "Fresh and automatic assemblies differ for $tag." }
+        $hashes[$tag] = $hash
+        if ($row.Groups[2].Value -eq 'True') { $row.Groups[3].Value }
+    })
+    if ($rows.Count -ne 6 -or $hashes.Count -ne 2 -or $workers.Count -ne 3 -or
+        @($workers | Sort-Object -Unique).Count -ne 1 -or $hashes.left -eq $hashes.right) {
+        throw 'Expected two different page versions and a single automatic worker across edits.'
+    }
+    $assembly = Join-Path $artifacts 'bin/NativeBuildBenchmark/release/NativeBuildBenchmark.dll'
+    $null = Invoke-Step 'runtime' @($assembly)
+    $rotation = $null
+    if ($Stress) {
+        # Exercise retirement, a fresh start and another warm edit in the same MSBuild node.
+        # Keep Csc isolated too so its server cannot pin the scratch directory.
+        $session = Invoke-Step 'continuous' (@('msbuild','BuildEdit.csproj','-t:Measure','-v:minimal',
+            '-p:BenchView=MainWindow.xaml','-p:BenchPairs=16','-p:BenchAutomatic=true','-p:BenchContinuous=true') + $common)
+        $edits = [regex]::Matches($session, 'Sample \d+ (left|right) True \d+ \d+ (\d+) ([A-F0-9]{64}) (\d+)')
+        if ($edits.Count -ne 34) { throw 'Expected 34 consecutive compiler requests.' }
+        foreach ($edit in $edits) {
+            if ($hashes[$edit.Groups[1].Value] -cne $edit.Groups[3].Value) { throw 'Assembly changed during continuous edits.' }
+        }
+        $rotation = [pscustomobject]@{
+            Requests = $edits.Count
+            FirstWorker = $edits[0].Groups[2].Value
+            NextWorker = $edits[32].Groups[2].Value
+            PeakSampledPrivateBytes = ($edits | ForEach-Object { [long]$_.Groups[4].Value } | Measure-Object -Maximum).Maximum
+        }
+    }
+
+    foreach ($path in $siblings) {
+        $stamp = [IO.File]::GetLastWriteTimeUtc($path)
+        [IO.File]::WriteAllBytes($path, @(3,2,1))
+        [IO.File]::SetLastWriteTimeUtc($path, $stamp)
+    }
+    Assert-FreshBuild 'same-stamp-replacement'
+
+    # A generated property rename invalidates the shared inputs even with unchanged XAML.
+    $model = Join-Path $app 'Program.cs'
+    $updated = [IO.File]::ReadAllText($model).Replace('private string name =', 'private string displayName =')
+    [IO.File]::WriteAllText($model, ($updated -creplace '\bName\b', 'DisplayName'))
+    $stale = Join-Path $OutputRoot 'stale.log'
+    Invoke-Probe (@('msbuild',$project,'-v:normal') + $common) *> $stale
+    if ($LASTEXITCODE -eq 0 -or (Select-String -LiteralPath $stale -SimpleMatch 'Native compiler worker pid=' -Quiet) -or
+        !(Select-String -LiteralPath $stale -Pattern 'MainWindow\.xaml\(.+error TX0215:' -Quiet) -or
+        !(Select-String -LiteralPath $stale -Pattern 'MainWindow\.xaml\(.+error TX0201:' -Quiet)) {
+        throw "Expected fresh diagnostics on the stale Toolkit binding and expression. See $stale."
+    }
+    $xaml = $xaml -creplace '\bName\b', 'DisplayName'
+    Assert-FreshBuild 'repair'
+    $null = Invoke-Step 'repaired-runtime' @($assembly)
+
+    # Build two versions of the same assembly. Only the second contains a C# generator.
+    $peerBuild = @('msbuild','NativePeerConfigGenerator/NativePeerConfigGenerator.csproj','-p:NoWarn=RS2008') + $common
+    $peerOutput = Join-Path $artifacts 'bin/NativePeerConfigGenerator/release/NativePeerConfigGenerator.dll'
+    $null = Invoke-Step 'analyzer' ($peerBuild + '-restore')
+    $analyzerBytes = [IO.File]::ReadAllBytes($peerOutput)
+    Copy-Item -LiteralPath (Join-Path $tests 'NativePeerConfigGenerator/PeerConfigGenerator.cs') -Destination $peer
+    $null = Invoke-Step 'peer' ($peerBuild + '-t:Rebuild')
+    $generatorBytes = [IO.File]::ReadAllBytes($peerOutput)
+    # PE readers ignore trailing zeroes. Keep the path, size and write time identical.
+    $length = [Math]::Max($analyzerBytes.Length, $generatorBytes.Length)
+    [Array]::Resize([ref]$analyzerBytes, $length)
+    [Array]::Resize([ref]$generatorBytes, $length)
+    $installed = Join-Path $artifacts 'NativePeerConfigGenerator.dll'
+    [IO.File]::WriteAllBytes($installed, $analyzerBytes)
+    @'
+<Project>
+  <ItemGroup>
+    <Analyzer Include="$(ArtifactsPath)/NativePeerConfigGenerator.dll" />
+  </ItemGroup>
+</Project>
+'@ | Set-Content -LiteralPath (Join-Path $app 'Directory.Build.targets')
+    Assert-FreshBuild 'analyzer-added'
+    [IO.File]::WriteAllText($view, $xaml)
+    $eligible = Invoke-Step 'analyzer-edit' (@('msbuild',$project,'-v:normal') + $common)
+    if ($eligible -notmatch 'Native compiler worker pid=') { throw 'Analyzer-only peer prevented automatic reuse.' }
+    $unchanged = Join-Path $OutputRoot 'analyzer-unchanged.txt'
+    $null = Invoke-Step 'analyzer-unchanged' (@('msbuild',$project,"-p:ToolkitProbeLog=$unchanged") + $common)
+    if ((Get-Content -LiteralPath $unchanged -Raw).Trim() -ine 'NativeBuildBenchmark|true') {
+        throw 'The analyzer-only build did not stabilize before replacement.'
+    }
+
+    # Replay a captured request after replacement to exercise the gap between
+    # the task's signature pass and Roslyn's generator metadata scan.
+    $publication = Read-WxsgPublication (Join-Path $artifacts 'obj/NativeBuildBenchmark/release/wxsg')
+    [xml]$request = Get-Content -LiteralPath $publication.InputsPath -Raw
+    foreach ($item in $request.SelectNodes('/NativeCompilation/Analyzers/Item')) {
+        $file = $request.CreateElement('PeerFile', 'urn:typed-xaml:native-input-snapshot')
+        $file.SetAttribute('Path', $item.Path)
+        $file.SetAttribute('SHA256', (Get-FileHash -LiteralPath $item.Path).Hash)
+        [void]$request.DocumentElement.AppendChild($file)
+    }
+    $captured = Join-Path $OutputRoot 'captured.xml'
+    $request.Save($captured)
+    $stamp = [IO.File]::GetLastWriteTimeUtc($installed)
+    [IO.File]::WriteAllBytes($installed, $generatorBytes)
+    [IO.File]::SetLastWriteTimeUtc($installed, $stamp)
+    $compiler = Join-Path (Split-Path -Parent $restored) 'buildTransitive/native/net8.0/TypedXaml.Wpf.Compiler.dll'
+    $replay = Join-Path $OutputRoot 'replay.log'
+    $candidate = Join-Path $request.NativeCompilation.IntermediateDirectory 'wxsg/native-staging/captured/candidate'
+    & dotnet $compiler $captured --candidate $candidate *> $replay
+    if ($LASTEXITCODE -eq 0 -or !(Select-String -LiteralPath $replay -Pattern 'NativePeerConfigGenerator\.dll.*TX0306.*input changed' -Quiet)) {
+        throw "Changed generator was not rejected during discovery. See $replay."
+    }
+    Assert-FreshBuild 'peer-replaced' -KeepXaml
+    Assert-FreshBuild 'peer-edit'
+    [pscustomobject]@{ Passed = $true; PackageVersion = $version; WorkerPid = $workers[0]; AssemblyHashes = $hashes; Rotation = $rotation } |
+        ConvertTo-Json | Tee-Object -FilePath (Join-Path $OutputRoot 'result.json')
+} finally {
+    Pop-Location
+    foreach ($name in $previous.Keys) {
+        $value = $previous[$name]
+        if ($null -eq $value) { $value = [NullString]::Value }
+        [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+    }
+}

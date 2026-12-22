@@ -16,7 +16,11 @@
     <ProjectReference Include="../NativePeerConfigGenerator/NativePeerConfigGenerator.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="PeerSource" />
-    <AdditionalFiles Include="PeerLabel.cs.txt" PeerSource="true" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="Path" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="PhysicalTargetPath" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="NamespaceOnly" />
+    <AdditionalFiles Include="PeerLabel.cs.txt" PeerSource="true" Path="peer-label"
+                     PhysicalTargetPath="peer-target" NamespaceOnly="peer-namespace" />
     <Analyzer Include="$(NativePeerSmokeAnalyzer)" Condition="'$(NativePeerSmokeAnalyzer)' != ''" />
   </ItemGroup>
   <Target Name="RecordCscDiagnostics" BeforeTargets="CoreCompile"

@@ -310,6 +310,7 @@ try {
     $checkTreeNavigation = $releaseVersion -ge [version]'1.3.0'
     $checkControls14 = $releaseVersion -ge [version]'1.4.0'
     $checkSharedRow = $releaseVersion -ge [version]'1.5.0'
+    if (!$Published) { $common += '-p:CheckoutVerifyShortcutMove=true' }
     if ($ControlsRoot) { $common += '-p:CheckoutIncludeControls=true' }
     if ($checkCompactSyntax) { $common += '-p:TypedXamlImplicitProperties=true' }
     if ($checkControls12) { $common += '-p:TypedXamlImplicitExtensions=true' }

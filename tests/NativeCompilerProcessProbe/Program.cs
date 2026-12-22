@@ -155,7 +155,7 @@ public static class Program
     private static void VerifyWorker(string host, string worker, string root)
     {
         var project = Directory.CreateDirectory(Path.Combine(root, "first project")).FullName;
-        string Request(string name, int expected = 0, int seconds = 10, bool automatic = false)
+        string Request(string name, int expected = 0, int seconds = 10, string? automaticScope = null)
         {
             var candidate = Path.Combine(project, name);
             var lines = new List<(string Text, bool Error)>();
@@ -167,7 +167,7 @@ public static class Program
             }, (line, error) =>
             {
                 if (line.Length != 0) lines.Add((line, error));
-            }, Path.Combine(project, "cømpile request.xml"), candidate, _ => { }, automatic);
+            }, Path.Combine(project, "cømpile request.xml"), candidate, _ => { }, automaticScope);
             Require(code == expected && lines.Count == 3 &&
                     lines.Contains(("TXEND 00000000000000000000000000000000 42", false)) &&
                     lines.Contains(("out " + name, false)) && lines.Contains(("err " + name, true)),
@@ -183,12 +183,16 @@ public static class Program
         Require(File.ReadAllText(first) == File.ReadAllText(second) && IsAlive(second),
             "Consecutive Native preparation requests did not share a worker.");
 
-        var cold = Request("automatic first", automatic: true);
+        var cold = Request("automatic first", automaticScope: "peer-free");
         Retired(first);
-        var warm = Request("automatic second", automatic: true);
+        var warm = Request("automatic second", automaticScope: "peer-free");
         Require(File.ReadAllText(cold) == File.ReadAllText(warm), "Automatic worker was not reused.");
-        first = Request("explicit again");
+        var toolkit = Request("toolkit", automaticScope: "project-context-1");
         Retired(warm);
+        var changed = Request("changed toolkit context", automaticScope: "project-context-2");
+        Retired(toolkit);
+        first = Request("explicit again");
+        Retired(changed);
 
         project = Directory.CreateDirectory(Path.Combine(root, "second project")).FullName;
         var next = Request("different project");

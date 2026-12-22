@@ -15,6 +15,10 @@ on:
         description: Publish the verified Visual Studio extension to Visual Studio Marketplace using Trusted Publishing (OIDC)
         type: boolean
         default: false
+      recover-vsix:
+        description: 'Marketplace only from main: vX.Y.Z@sha256:<VSIX digest> (enable publish-vsix only)'
+        type: string
+        default: ''
       retry-tag-commit:
         description: Full tagged commit to rebuild from main after a release harness fix
         type: string
@@ -33,7 +37,7 @@ env:
 
 jobs:
   verify:
-    if: inputs.recover-symbols-run == '' || inputs.retry-tag-commit != ''
+    if: inputs.recover-vsix == '' && (inputs.recover-symbols-run == '' || inputs.retry-tag-commit != '')
     runs-on: windows-latest
     env:
       ContinuousIntegrationBuild: 'true'
@@ -782,7 +786,7 @@ jobs:
           exit $LASTEXITCODE
 
   recover-symbols-source:
-    if: inputs.recover-symbols-run != '' && inputs.retry-tag-commit == '' && github.repository == 'rosapanter98/typed-xaml-wpf'
+    if: inputs.recover-vsix == '' && inputs.recover-symbols-run != '' && inputs.retry-tag-commit == '' && github.repository == 'rosapanter98/typed-xaml-wpf'
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -984,10 +988,12 @@ jobs:
     needs: [verify]
     if: >-
       !cancelled() &&
-      inputs.publish &&
       inputs.publish-vsix &&
       inputs.recover-symbols-run == '' &&
-      needs.verify.result == 'success'
+      ((inputs.recover-vsix == '' && inputs.publish && needs.verify.result == 'success') ||
+       (inputs.recover-vsix != '' && !inputs.publish && !inputs.include-controls &&
+        inputs.retry-tag-commit == '' && github.ref == 'refs/heads/main' &&
+        github.repository == 'rosapanter98/typed-xaml-wpf' && needs.verify.result == 'skipped'))
     runs-on: windows-latest
     permissions:
       contents: read
@@ -998,14 +1004,42 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.recover-vsix == ''
         with:
           artifact-ids: ${{ needs.verify.outputs.tooling-artifact-id }}
           path: tooling
 
+      - name: Download the pinned VSIX from a published stable release
+        if: inputs.recover-vsix != ''
+        id: recovery
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECOVER_VSIX: ${{ inputs.recover-vsix }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RECOVER_VSIX -cnotmatch '\Av(\d+\.\d+\.\d+)@sha256:([a-fA-F0-9]{64})\z') {
+              throw 'Expected vX.Y.Z@sha256:<VSIX digest>.'
+          }
+          $tag = "v$($Matches[1])"
+          $hash = $Matches[2].ToUpperInvariant()
+          $name = 'TypedXaml.Wpf.VisualStudio.vsix'
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $release.tag_name -cne $tag -or $release.draft -ne $false -or $release.prerelease -ne $false) {
+              throw 'Expected a published stable GitHub release.'
+          }
+          $asset = @($release.assets | Where-Object { $_.name -ceq $name -and $_.state -ceq 'uploaded' })
+          if ($asset.Count -ne 1 -or $asset[0].digest -ne "sha256:$hash") {
+              throw 'Release VSIX does not match the requested SHA-256 digest.'
+          }
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $name --dir tooling
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the release VSIX.' }
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+
       - name: Publish verified VSIX to Visual Studio Marketplace
         shell: pwsh
         env:
-          VSIX_HASH: ${{ needs.verify.outputs.vsix-sha256 }}
+          VSIX_HASH: ${{ steps.recovery.outputs.sha256 || needs.verify.outputs.vsix-sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           $vsix = Join-Path tooling 'TypedXaml.Wpf.VisualStudio.vsix'
@@ -1028,11 +1062,14 @@ jobs:
           $galleryTokenResponse = Invoke-RestMethod `
               -Uri 'https://marketplace.visualstudio.com/_apis/gallery/token?api-version=7.2-preview.1' `
               -Method Post `
-              -Headers @{ Authorization = "FederatedToken $($oidcResponse.value)" } `
+              -Headers @{ Authorization = "FederatedToken $($oidcResponse.value)"; Accept = 'application/json' } `
               -ContentType 'application/json' `
               -Body (@{ publisherName = $manifest.publisher } | ConvertTo-Json -Compress)
-          $marketplaceToken = $galleryTokenResponse.token
-          if (!$marketplaceToken) { throw 'Marketplace OIDC token exchange did not return a token.' }
+          # The gallery returns credential, unlike GitHub's OIDC response (value).
+          $marketplaceToken = $galleryTokenResponse.credential
+          if ($marketplaceToken -isnot [string] -or [string]::IsNullOrWhiteSpace($marketplaceToken) -or $marketplaceToken -match '[\r\n]') {
+              throw 'Marketplace OIDC exchange returned an invalid credential.'
+          }
           Write-Host "::add-mask::$marketplaceToken"
           & $publisher publish -payload $vsix -publishManifest src/TypedXaml.Wpf.VisualStudio/publishManifest.json -personalAccessToken $marketplaceToken
           exit $LASTEXITCODE

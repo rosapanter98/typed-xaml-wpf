@@ -1,4 +1,7 @@
 name: Publish TypedXaml.Wpf
+run-name: >-
+  ${{ inputs.recover-vsix != '' && 'Recover VSIX' || inputs.recover-symbols-run != '' && 'Recover symbols' ||
+      inputs.publish && 'Publish' || 'Verify only' }} · ${{ github.ref_name }} · Controls ${{ inputs.include-controls }} · Marketplace ${{ inputs.publish-vsix }}
 
 on:
   workflow_dispatch:
@@ -49,6 +52,7 @@ jobs:
       symbols-sha256: ${{ steps.verify.outputs.symbols-sha256 }}
       artifact-id: ${{ steps.artifact.outputs.artifact-id }}
       package-version: ${{ steps.verify.outputs.package-version }}
+      consumer-receipt: ${{ steps.verify.outputs.consumer-receipt }}
       build-sdk: ${{ steps.verify.outputs.build-sdk }}
       vsix-sha256: ${{ steps.quick-action.outputs.vsix-sha256 }}
       tool-archive: ${{ steps.migration.outputs.tool-archive }}
@@ -112,6 +116,24 @@ jobs:
           & ./eng/Assert-TypedXamlReleaseTag.ps1 -Version $version
           git checkout --detach $sha
           if ($LASTEXITCODE -ne 0) { throw 'Failed to check out the tagged source.' }
+
+      - name: Validate release selection before building
+        shell: pwsh
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          MARKETPLACE: ${{ inputs.publish-vsix }}
+          NUGET_USER: ${{ vars.NUGET_USER }}
+        run: |
+          $version = ([xml](Get-Content -Raw Directory.Build.props)).Project.PropertyGroup.WxsgReleaseVersion
+          if ($env:MARKETPLACE -eq 'true' -and ($env:PUBLISH -ne 'true' -or $version.Contains('-'))) {
+              throw 'Marketplace requires a stable release with publish enabled. For a dry run or prerelease, disable publish-vsix.'
+          }
+          if ($env:PUBLISH -eq 'true') {
+              if (!$env:NUGET_USER) { throw 'Set the NUGET_USER repository variable before publishing.' }
+              if (!$env:TYPED_XAML_RETRY_SHA -and $env:GITHUB_REF -cne "refs/tags/v$version") {
+                  throw "Select v$version to publish, or disable publish for verification only."
+              }
+          }
 
       - name: Test Native MSBuild tasks
         run: dotnet run --project tests/TypedXaml.Wpf.Build.Tests/TypedXaml.Wpf.Build.Tests.csproj
@@ -189,6 +211,8 @@ jobs:
           $buildSdk = (Get-Content -LiteralPath (Join-Path $output 'sdk.log') -Raw).Trim()
           if ($buildSdk -notmatch '^\d+\.\d+\.\d+$') { throw 'Could not determine the producer SDK.' }
           "package-version=$version" >> $env:GITHUB_OUTPUT
+          $receipt = $result | Select-Object Passed,PackageId,PackageVersion,PackageSHA256 | ConvertTo-Json -Compress
+          "consumer-receipt=$receipt" >> $env:GITHUB_OUTPUT
           "build-sdk=$buildSdk" >> $env:GITHUB_OUTPUT
           "archive-path=$archive" >> $env:GITHUB_OUTPUT
           "archive-name=$([IO.Path]::GetFileName($archive))" >> $env:GITHUB_OUTPUT
@@ -203,13 +227,6 @@ jobs:
           $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
           $output = Join-Path $env:RUNNER_TEMP "typed-xaml-vb-$env:GITHUB_RUN_ATTEMPT"
           & ./eng/Test-VisualBasicRetirement.ps1 -VerificationRoot $verified -OutputRoot $output
-
-      - name: Upgrade a WPF app from the previous stable package without a clean build
-        shell: pwsh
-        run: |
-          $verified = Join-Path $env:RUNNER_TEMP "wxsg-package-$env:GITHUB_RUN_ATTEMPT"
-          $output = Join-Path $env:RUNNER_TEMP "typed-xaml-upgrade-$env:GITHUB_RUN_ATTEMPT"
-          & ./eng/Test-NativeUpgrade.ps1 -VerificationRoot $verified -OutputRoot $output
 
       - name: Test the optional WPF controls against the verified core
         if: inputs.include-controls
@@ -534,6 +551,23 @@ jobs:
           }
           "path=$directory" >> $env:GITHUB_OUTPUT
 
+      - name: Check all selected NuGet versions before the first upload
+        if: inputs.publish
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.verify.outputs.package-version }}
+          CORE: ${{ steps.verify.outputs.archive-path }}
+          TOOL: ${{ steps.migration.outputs.tool-package }}
+          CONTROLS: ${{ steps.controls.outputs.archive }}
+          INCLUDE_CONTROLS: ${{ inputs.include-controls }}
+        run: |
+          $check = './eng/Publish-TypedXamlPackage.ps1'
+          & $check -CheckOnly -PackageId TypedXaml.Wpf -Version $env:VERSION -PackagePath $env:CORE
+          & $check -CheckOnly -PackageId TypedXaml.Wpf.Tool -Version $env:VERSION -PackagePath $env:TOOL
+          if ($env:INCLUDE_CONTROLS -eq 'true') {
+              & $check -CheckOnly -PackageId TypedXaml.Wpf.Controls -Version $env:VERSION -PackagePath $env:CONTROLS
+          }
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: tooling-artifact
         with:
@@ -549,6 +583,74 @@ jobs:
             ${{ steps.verify.outputs.archive-path }}
             ${{ steps.verify.outputs.symbols-path }}
           if-no-files-found: error
+
+  # Run against the original archive alongside reproduction and ARM64. A failure
+  # here can be retried without rebuilding the full Windows verification job.
+  consumer-compatibility:
+    needs: verify
+    runs-on: windows-latest
+    env:
+      DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: 'false'
+    steps:
+      - name: Set isolated consumer directory
+        shell: pwsh
+        run: '"VERIFIED_ROOT=$env:RUNNER_TEMP/consumer-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_ENV'
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.RELEASE_SOURCE_SHA }}
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ needs.verify.outputs.build-sdk }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          path: ${{ env.VERIFIED_ROOT }}/feed
+
+      - name: Check the downloaded release package
+        shell: pwsh
+        env:
+          RECEIPT: ${{ needs.verify.outputs.consumer-receipt }}
+          VERSION: ${{ needs.verify.outputs.package-version }}
+          HASH: ${{ needs.verify.outputs.sha256 }}
+        run: |
+          $receipt = $env:RECEIPT | ConvertFrom-Json -AsHashtable
+          if ($receipt.Passed -ne $true -or $receipt.PackageId -cne 'TypedXaml.Wpf' -or
+              $env:VERSION -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or
+              $receipt.PackageVersion -cne $env:VERSION -or $receipt.PackageSHA256 -cne $env:HASH) {
+              throw 'The consumer receipt does not match the verified package.'
+          }
+          $receipt.PackagePath = Join-Path $env:VERIFIED_ROOT "feed/TypedXaml.Wpf.$env:VERSION.nupkg"
+          if ((Get-FileHash -LiteralPath $receipt.PackagePath).Hash -cne $env:HASH) {
+              throw 'The consumer received different package bytes.'
+          }
+          $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:VERIFIED_ROOT 'result.json')
+
+      - name: Upgrade and roll back real WPF builds without cleaning
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.package-version }}
+        run: |
+          $baselines = @('2.10.2','1.5.0')
+          if ($env:VERSION -ceq '3.0.0') { $baselines += '3.0.0-rc.1' }
+          foreach ($baseline in $baselines) {
+              $output = "$env:VERIFIED_ROOT-upgrade-$baseline"
+              & ./eng/Test-NativeUpgrade.ps1 -VerificationRoot $env:VERIFIED_ROOT -Baseline $baseline -OutputRoot $output
+              Add-Content $env:GITHUB_STEP_SUMMARY "Passed WPF upgrade and rollback from $baseline to $env:VERSION and back."
+          }
+
+      - name: Verify MVVM Toolkit reuse and compiler retirement
+        shell: pwsh
+        run: |
+          $output = "$env:VERIFIED_ROOT-toolkit"
+          & ./eng/Test-NativeToolkitReuse.ps1 -VerificationRoot $env:VERIFIED_ROOT -OutputRoot $output -Stress
+          $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+          if (!$result.Passed -or $result.Rotation.Requests -ne 34) { throw 'Incomplete Toolkit reuse checks.' }
+          Add-Content $env:GITHUB_STEP_SUMMARY "Passed 34 Toolkit edits including worker retirement."
+          exit 0
 
   reproduce:
     needs: verify
@@ -645,13 +747,14 @@ jobs:
       sha256: ${{ needs.verify.outputs.sha256 }}
 
   publish:
-    needs: [verify, reproduce, native-package-arm64]
+    needs: [verify, consumer-compatibility, reproduce, native-package-arm64]
     if: >-
       !cancelled() &&
       inputs.publish &&
       inputs.recover-symbols-run == '' &&
       github.repository == 'rosapanter98/typed-xaml-wpf' &&
       needs.verify.result == 'success' &&
+      needs.consumer-compatibility.result == 'success' &&
       needs.reproduce.result == 'success' &&
       needs.native-package-arm64.result == 'success'
     runs-on: ubuntu-latest

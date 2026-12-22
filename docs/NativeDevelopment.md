@@ -1313,6 +1313,16 @@ gh workflow run windows-ci.yml --repo rosapanter98/typed-xaml-wpf --ref $candida
 
 The workflow builds and tests the selected commit and its pinned compiler
 with Git line endings. It produces the package and symbols for review.
+
+For 3.0.0, rehearse the stable version on the integrated commit with
+`publish=false` and `publish-vsix=false`. The consumer job runs in parallel
+with reproduction and ARM64 verification. It checks the exact package hash,
+upgrades a .NET 10 WPF app from 1.5.0, 2.10.2 and 3.0.0-rc.1 and rolls back
+each time without clearing `bin` or `obj`. It also checks 34 consecutive
+Toolkit edits across compiler retirement. These checks block publication.
+A publishing run checks all selected NuGet IDs for conflicting contents
+before uploading the first package. Each job rechecks its own package on retry.
+
 The release gate matches portable PDBs to the packaged WPF generator, binding
 engine, shared compiler,
 Native compiler host, MSBuild tasks, and design-time schema. It verifies that
@@ -1345,11 +1355,12 @@ the workflow's `typed-xaml-wpf-tooling` artifact. See [migration and ejection](M
 
 Use a tag matching `Directory.Build.props` on `main` for stable versions.
 Prerelease tags may also point to a commit on `v3`. Set `$releaseTag` to
-the matching tag. For RC1 include Controls with the library and CLI.
-The VSIX goes to the GitHub prerelease. Keep Marketplace publishing disabled.
+the matching tag. For a stable release with all three packages and the
+Marketplace extension, use the command below. For a prerelease, set
+`publish-vsix=false` to keep the extension on the GitHub prerelease.
 
 ```powershell
-gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $releaseTag -f publish=true -f include-controls=true -f publish-vsix=false
+gh workflow run publish-nuget.yml --repo rosapanter98/typed-xaml-wpf --ref $releaseTag -f publish=true -f include-controls=true -f publish-vsix=true
 ```
 
 If a release harness needs a fix after tagging, keep the tag in place.

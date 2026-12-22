@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$VerificationRoot,
-    [Parameter(Mandatory)][string]$OutputRoot
+    [Parameter(Mandatory)][string]$OutputRoot,
+    [ValidateSet('1.5.0','2.10.2','3.0.0-rc.1')][string]$Baseline = '2.10.2'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,12 +17,12 @@ if ($run.StartsWith($verifiedRoot + [IO.Path]::DirectorySeparatorChar, [StringCo
     throw 'Use an OutputRoot outside VerificationRoot.'
 }
 $verified = Get-Content -LiteralPath (Join-Path $verifiedRoot 'result.json') -Raw | ConvertFrom-Json
-$baseline = '1.5.0'
 $candidate = [string]$verified.PackageVersion
 $archive = [string]$verified.PackagePath
 if ($verified.Passed -ne $true -or $verified.PackageId -cne 'TypedXaml.Wpf' -or
     $candidate -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -or
-    [version]($candidate.Split('-')[0]) -le [version]$baseline -or
+    ([version]($candidate.Split('-')[0]) -lt [version]($Baseline.Split('-')[0])) -or
+    ($candidate.Split('-')[0] -eq $Baseline.Split('-')[0] -and (!$Baseline.Contains('-') -or $candidate.Contains('-'))) -or
     (Get-FileHash -LiteralPath $archive).Hash -cne $verified.PackageSHA256) {
     throw "Expected a verified TypedXaml.Wpf package newer than $baseline."
 }
@@ -99,14 +100,20 @@ try {
     }
     $sdk = (& dotnet --version | Out-String).Trim()
     if ($LASTEXITCODE -or $sdk -notmatch '^10\.0\.\d+$') { throw "Expected a .NET 10 SDK, found $sdk." }
-    $before = Test-ConsumerVersion $baseline 'https://api.nuget.org/v3/index.json'
+    $nuget = 'https://api.nuget.org/v3/index.json'
+    $before = Test-ConsumerVersion $Baseline $nuget
     $after = Test-ConsumerVersion $candidate (Split-Path -LiteralPath $archive)
     if ($before.InputSignature -ceq $after.InputSignature) {
         throw 'The Native compiler reused the earlier package publication after the upgrade.'
     }
+    # The downgrade must discard the candidate's generated files without deleting bin or obj.
+    $rollback = Test-ConsumerVersion $Baseline $nuget
+    if ($rollback.PackageSHA256 -cne $before.PackageSHA256 -or $rollback.InputSignature -ceq $after.InputSignature) {
+        throw "Rollback did not restore the original $Baseline package and invalidate the candidate publication."
+    }
     [pscustomobject]@{
         Passed = $true; PackageId = $verified.PackageId; PackageVersion = $candidate; PackageSHA256 = $after.PackageSHA256
-        SdkVersion = $sdk; TargetFramework = 'net10.0-windows'; Before = $before; After = $after
+        SdkVersion = $sdk; TargetFramework = 'net10.0-windows'; Before = $before; After = $after; Rollback = $rollback
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'result.json')
 } finally {
     Pop-Location

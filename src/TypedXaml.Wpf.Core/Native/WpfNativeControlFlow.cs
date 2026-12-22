@@ -85,15 +85,14 @@ internal sealed class WpfNativeControlFlow
             var (line, column) = WpfBindingMigrationEdits.Position(source);
             if (isAwait)
             {
-                if (!TryExtractAwaitTaskPath(source.Value, out var taskPath))
+                if (!TryExtractAwaitTaskPath(element, source.Value, out var taskPath))
                     return Fail("tx:Await Task requires a Task<T> property path or {tx:Bind TaskProperty}.");
                 if (!node.PropertyElements.IsEmpty || element.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)))
                     return Fail("tx:Await accepts only tx:Loaded and optional tx:Loading / tx:Error children.");
                 if (element.Attributes().Any(a => !a.IsNamespaceDeclaration && a != source &&
                     (WpfNativeDeferredLoad.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
-                     WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
-                     (a.Name.Namespace == XNamespace.None &&
-                      a.Name.LocalName is "Template" or "Style" or "Visibility" or "Content" or "ContentTemplate" or "Tag"))))
+                     WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName, implicitProperties) ||
+                     HostPropertyName(a) is "Template" or "Style" or "Visibility" or "Content" or "ContentTemplate" or "Tag")))
                     return Fail("Remove conflicting host properties or use an explicit WPF control.");
 
                 XElement? loadingContainer = null, errorContainer = null, loadedContainer = null;
@@ -141,6 +140,7 @@ internal sealed class WpfNativeControlFlow
                 var asyncStatusMarkup = "{" + txPrefix + ":Async " + taskPath + ", Status=True}";
 
                 var loadedVisual = loadedContainer.Elements().Single();
+                PreserveNamespaces(loadedContainer, loadedVisual);
                 loadedVisual.Remove();
                 loadedContainer.Remove();
                 var loadedDataTemplate = new XElement(Wpf + "DataTemplate", loadedVisual);
@@ -149,6 +149,7 @@ internal sealed class WpfNativeControlFlow
                 if (loadingContainer is not null)
                 {
                     var v = loadingContainer.Elements().Single();
+                    PreserveNamespaces(loadingContainer, v);
                     v.Remove();
                     loadingTemplate = new XElement(Wpf + "ControlTemplate", v);
                     loadingContainer.Add(loadingTemplate);
@@ -157,6 +158,7 @@ internal sealed class WpfNativeControlFlow
                 if (errorContainer is not null)
                 {
                     var v = errorContainer.Elements().Single();
+                    PreserveNamespaces(errorContainer, v);
                     v.Remove();
                     errorTemplate = new XElement(Wpf + "ControlTemplate", v);
                     errorContainer.Add(errorTemplate);
@@ -208,9 +210,8 @@ internal sealed class WpfNativeControlFlow
                     return Fail("tx:Switch accepts only tx:Case and optional tx:Default children.");
                 if (element.Attributes().Any(a => !a.IsNamespaceDeclaration && a != source &&
                     (WpfNativeDeferredLoad.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
-                     WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
-                     (a.Name.Namespace == XNamespace.None &&
-                      a.Name.LocalName is "Template" or "Style" or "Visibility" or "Content" or "ContentTemplate"))))
+                     WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName, implicitProperties) ||
+                     HostPropertyName(a) is "Template" or "Style" or "Visibility" or "Content" or "ContentTemplate")))
                     return Fail("Remove conflicting host properties or use an explicit WPF control.");
 
                 var caseList = new List<SwitchCase>();
@@ -231,12 +232,13 @@ internal sealed class WpfNativeControlFlow
                             childNode is null || childNode.ChildObjects.Length != 1 || !childNode.PropertyElements.IsEmpty)
                             return Fail("tx:Case requires an Is attribute and exactly one visual child.");
                         var caseVisual = child.Elements().Single();
+                        PreserveNamespaces(child, caseVisual);
                         caseVisual.Remove();
                         var caseTemplate = new XElement(Wpf + "ControlTemplate", caseVisual);
                         child.Add(caseTemplate);
                         templateElements.Add(caseTemplate);
                         caseList.Add(new SwitchCase(isAttr.Value, child, isAttr));
-                        templateNodes.Add(Synthetic("ControlTemplate") with { ChildObjects = ImmutableArray.Create(childNode.ChildObjects[0]) });
+                        templateNodes.Add(Synthetic("ControlTemplate") with { XmlNamespaces = childNode.XmlNamespaces, ChildObjects = ImmutableArray.Create(childNode.ChildObjects[0]) });
                     }
                     else if (child.Name == Tx + "Default")
                     {
@@ -248,12 +250,13 @@ internal sealed class WpfNativeControlFlow
                             childNode is null || childNode.ChildObjects.Length != 1 || !childNode.PropertyElements.IsEmpty)
                             return Fail("tx:Default requires exactly one visual child and no attributes.");
                         var defaultVisual = child.Elements().Single();
+                        PreserveNamespaces(child, defaultVisual);
                         defaultVisual.Remove();
                         var defaultTemplate = new XElement(Wpf + "ControlTemplate", defaultVisual);
                         child.Add(defaultTemplate);
                         templateElements.Add(defaultTemplate);
                         defaultContainer = child;
-                        templateNodes.Add(Synthetic("ControlTemplate") with { ChildObjects = ImmutableArray.Create(childNode.ChildObjects[0]) });
+                        templateNodes.Add(Synthetic("ControlTemplate") with { XmlNamespaces = childNode.XmlNamespaces, ChildObjects = ImmutableArray.Create(childNode.ChildObjects[0]) });
                     }
                     else
                     {
@@ -320,8 +323,8 @@ internal sealed class WpfNativeControlFlow
                     if (emptyNode is null || emptyNode.ChildObjects.Length != 1 || !emptyNode.PropertyElements.IsEmpty)
                         return Fail("tx:Empty requires exactly one visual child.");
                     if (element.Attributes().Any(a =>
-                        (a.Name.Namespace == XNamespace.None && a.Name.LocalName == "Style") ||
-                        WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName)))
+                        HostPropertyName(a) == "Style" ||
+                        WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName, implicitProperties)))
                         return Fail("tx:Empty cannot be combined with an explicit Style or inline state setters on tx:For.");
                 }
             }
@@ -334,10 +337,10 @@ internal sealed class WpfNativeControlFlow
                 return Fail("Supply exactly one visual child. Wrap multiple children in a panel.");
             if (!wrap && element.Attributes().Any(a => !a.IsNamespaceDeclaration && a != source &&
                 (WpfNativeDeferredLoad.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName) ||
-                 (!repeat && WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName)) ||
-                 (a.Name.Namespace == XNamespace.None && (repeat
-                     ? a.Name.LocalName is "ItemsSource" or "Items" or "ItemTemplate" or "ItemTemplateSelector" or "DisplayMemberPath"
-                     : a.Name.LocalName is "Template" or "Style" or "Visibility" or "Content" or "ContentTemplate")))))
+                 (!repeat && WpfNativeInlineStateSetters.IsDeclaration(a.Name.NamespaceName, a.Name.LocalName, implicitProperties)) ||
+                 (repeat
+                     ? HostPropertyName(a) is "ItemsSource" or "Items" or "ItemTemplate" or "ItemTemplateSelector" or "DisplayMemberPath"
+                     : HostPropertyName(a) is "Template" or "Style" or "Visibility" or "Content" or "ContentTemplate"))))
                 return Fail("Remove conflicting host properties or use an explicit WPF control.");
 
             var hostName = repeat ? "ItemsControl" : "ContentControl";
@@ -351,6 +354,7 @@ internal sealed class WpfNativeControlFlow
             if (elseElement is not null)
             {
                 var elseVisual = elseElement.Elements().Single();
+                PreserveNamespaces(elseElement, elseVisual);
                 elseVisual.Remove();
                 elseTemplate = new XElement(Wpf + templateName, elseVisual);
                 elseElement.Add(elseTemplate);
@@ -359,6 +363,7 @@ internal sealed class WpfNativeControlFlow
             if (emptyElement is not null)
             {
                 var emptyVisual = emptyElement.Elements().Single();
+                PreserveNamespaces(emptyElement, emptyVisual);
                 emptyVisual.Remove();
                 emptyTemplate = new XElement(Wpf + "ControlTemplate", emptyVisual);
                 emptyElement.Add(emptyTemplate);
@@ -572,7 +577,26 @@ internal sealed class WpfNativeControlFlow
         }
     }
 
-    private static bool TryExtractAwaitTaskPath(string raw, out string path)
+    private static void PreserveNamespaces(XElement container, XElement target)
+    {
+        foreach (var ns in container.Attributes().Where(a => a.IsNamespaceDeclaration))
+            if (target.Attribute(ns.Name) is null)
+                target.Add(new XAttribute(ns.Name, ns.Value));
+    }
+
+    private static string? HostPropertyName(XAttribute attribute)
+    {
+        if (attribute.Name.Namespace != XNamespace.None) return null;
+        var name = attribute.Name.LocalName;
+        var dot = name.IndexOf('.');
+        if (dot < 0) return name;
+        var owner = name.Substring(0, dot);
+        return owner is "UIElement" or "FrameworkElement" or "Control" or "ContentControl" or "ItemsControl"
+            ? name.Substring(dot + 1)
+            : null;
+    }
+
+    private static bool TryExtractAwaitTaskPath(XElement element, string raw, out string path)
     {
         path = string.Empty;
         var text = raw.Trim();
@@ -585,6 +609,12 @@ internal sealed class WpfNativeControlFlow
             if (space <= 0) return false;
             var head = inner.Substring(0, space);
             var colon = head.IndexOf(':');
+            if (colon >= 0)
+            {
+                var prefix = head.Substring(0, colon);
+                var ns = element.GetNamespaceOfPrefix(prefix);
+                if (ns is null || !WpfXmlNamespaces.IsTypedXaml(ns.NamespaceName)) return false;
+            }
             var ext = colon >= 0 ? head.Substring(colon + 1) : head;
             if (ext is not ("Bind" or "Async")) return false;
             var body = inner.Substring(space).Trim();
@@ -596,7 +626,8 @@ internal sealed class WpfNativeControlFlow
                 var eq = IndexOfTopLevelEquals(part);
                 if (eq < 0)
                 {
-                    candidate ??= part;
+                    if (candidate is not null) return false;
+                    candidate = part;
                 }
                 else
                 {
@@ -610,10 +641,11 @@ internal sealed class WpfNativeControlFlow
             }
             if (candidate is null) return false;
             candidate = candidate.Trim('\'', '"');
-            if (candidate.Length == 0) return false;
+            if (candidate.Length == 0 || candidate.IndexOfAny([',', '=', '{', '}']) >= 0) return false;
             path = candidate;
             return true;
         }
+        if (text.IndexOfAny([',', '=', '{', '}', ' ', '\t', '\r', '\n']) >= 0) return false;
         path = text;
         return true;
     }

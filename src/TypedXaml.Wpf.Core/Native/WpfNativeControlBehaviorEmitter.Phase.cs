@@ -12,13 +12,22 @@ internal static partial class WpfNativeControlBehaviorEmitter
             public static void SetImagePhase(global::System.Windows.Controls.Image image, string path) =>
                 image.SetValue(ImagePhaseProperty, path);
 
+            private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.Image, global::System.Action> ImagePhaseCleanups =
+                new global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.Image, global::System.Action>();
+
             private static void StartImagePhase(global::System.Windows.DependencyObject target,
                 global::System.Windows.DependencyPropertyChangedEventArgs args)
             {
                 // The compiler emits a single literal path. Event handlers and the queued
                 // operation belong to this image alone, even inside a shared template.
                 var image = (global::System.Windows.Controls.Image)target;
-                var path = (string)args.NewValue;
+                if (ImagePhaseCleanups.TryGetValue(image, out var existing))
+                {
+                    ImagePhaseCleanups.Remove(image);
+                    existing();
+                }
+                if (args.NewValue is not string path || path.Length == 0) return;
+
                 global::System.Windows.Threading.DispatcherOperation pending = null;
                 global::System.Windows.Data.Binding installed = null;
 
@@ -58,16 +67,31 @@ internal static partial class WpfNativeControlBehaviorEmitter
                 var context = global::System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
                     global::System.Windows.FrameworkElement.DataContextProperty, typeof(global::System.Windows.Controls.Image));
                 void Changed(object sender, global::System.EventArgs change) => Queue();
-                image.Loaded += (sender, e) =>
+                void OnLoaded(object sender, global::System.Windows.RoutedEventArgs e)
                 {
+                    context.RemoveValueChanged(image, Changed);
                     context.AddValueChanged(image, Changed);
                     Queue();
-                };
-                image.Unloaded += (sender, e) =>
+                }
+                void OnUnloaded(object sender, global::System.Windows.RoutedEventArgs e)
                 {
                     context.RemoveValueChanged(image, Changed);
                     Clear();
-                };
+                }
+                ImagePhaseCleanups.Add(image, () =>
+                {
+                    image.Loaded -= OnLoaded;
+                    image.Unloaded -= OnUnloaded;
+                    context.RemoveValueChanged(image, Changed);
+                    Clear();
+                });
+                image.Loaded += OnLoaded;
+                image.Unloaded += OnUnloaded;
+                if (image.IsLoaded)
+                {
+                    context.AddValueChanged(image, Changed);
+                    Queue();
+                }
             }
         """;
 }

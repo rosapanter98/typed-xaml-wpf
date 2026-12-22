@@ -85,7 +85,7 @@ internal static partial class WpfBindingPathValidator
     {
         if (!document.IsValid) return ImmutableArray<WpfBindingMigrationFinding>.Empty;
         var findings = ImmutableArray.CreateBuilder<WpfBindingMigrationFinding>();
-        var authored = WpfBindingMigrationEdits.TryRead(authoredXaml);
+        var authored = WpfBindingMigrationEdits.TryRead(authoredXaml, document.XmlNamespaces);
         ValidateCore(document, compilation, cancellationToken, resourceDictionary: false, nativeRowTypes: true, findings,
             authored, observe: observe, implicitExtensions: implicitExtensions);
         return findings.ToImmutable().Sort(static (left, right) =>

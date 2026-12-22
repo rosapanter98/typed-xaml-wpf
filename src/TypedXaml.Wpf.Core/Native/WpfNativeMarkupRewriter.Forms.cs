@@ -211,7 +211,9 @@ internal sealed partial class WpfNativeMarkupRewriter
             "LEFTSHIFT" or "RIGHTSHIFT") return false;
         if (key.Length == 1 && key[0] is >= '0' and <= '9') key = "D" + key;
         if (modifiers.Count == 0 || modifiers.Count == 1 && modifiers.Contains("SHIFT"))
-            if (key.Length == 1 || key.Length == 2 && key[0] == 'D' && char.IsDigit(key[1])) return false;
+            if (key.Length == 1 || (key.Length == 2 && key[0] == 'D' && char.IsDigit(key[1])) ||
+                key == "SPACE" || key.StartsWith("OEM", StringComparison.Ordinal) || key.StartsWith("NUMPAD", StringComparison.Ordinal))
+                return false;
         return context.Compilation.GetTypeByMetadataName("System.Windows.Input.Key") is { } keys &&
             keys.GetMembers().Any(m => m.IsStatic && string.Equals(m.Name, key, StringComparison.OrdinalIgnoreCase));
     }

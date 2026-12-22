@@ -107,8 +107,8 @@ internal sealed class WpfBindingMigrationEdits
             var typedName = attribute.Name.Namespace == TypedXaml &&
                 string.CompareOrdinal(source, start, "tx:", 0, 3) == 0;
             if (!typedName && !(value.StartsWith("{tx:", StringComparison.Ordinal) &&
-                value.Substring(4).Split(' ', '\t', '\r', '\n', '}')[0] is
-                    "Bind" or "Expression" or "Format" or "Not" or "Visible" or "Call" or "Resource"))
+                value.Substring(4).Split(' ', '\t', '\r', '\n', '}', ',')[0] is
+                    "Bind" or "Expression" or "Format" or "Not" or "Visible" or "Call" or "Resource" or "Error" or "Async" or "TemplateBind"))
                 return null;
             var insertion = xml.NameEnd(xml.Root);
             if (insertion < 0) return null;

@@ -141,7 +141,12 @@ internal static class WpfStaticMemberBinder
         }
         else
         {
-            if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(memberName, '.', out var ownerToken, out memberName))
+            var dot = memberName.LastIndexOf('.');
+            if (dot <= 0 || dot >= memberName.Length - 1)
+                return ReferenceError(node, context, "Member must be Type.Member when MemberType is omitted.", member);
+            var ownerToken = memberName.Substring(0, dot).Trim();
+            memberName = memberName.Substring(dot + 1).Trim();
+            if (ownerToken.Length == 0 || memberName.Length == 0)
                 return ReferenceError(node, context, "Member must be Type.Member when MemberType is omitted.", member);
             resolvedOwner = ResolveReferenceTypeToken(ownerToken, context, out var ambiguous);
             if (ambiguous)

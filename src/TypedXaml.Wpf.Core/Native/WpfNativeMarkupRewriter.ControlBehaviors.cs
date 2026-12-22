@@ -148,10 +148,19 @@ internal sealed partial class WpfNativeMarkupRewriter
                     preview[0].Remove();
                 return;
             }
-            if (name != "Items.EmptyText" && host.Name is not ("ListBox" or "ListView" or "DataGrid"))
+            if (name != "Items.EmptyText" &&
+                !InheritsFromMetadata(host, "System.Windows.Controls.ListBox") &&
+                !InheritsFromMetadata(host, "System.Windows.Controls.ListView") &&
+                !InheritsFromMetadata(host, "System.Windows.Controls.DataGrid"))
             {
                 Fail("requires a ListBox, ListView or DataGrid.");
                 return;
+            }
+            static bool InheritsFromMetadata(INamedTypeSymbol? type, string metadataName)
+            {
+                for (var cur = type; cur is not null; cur = cur.BaseType)
+                    if (cur.ContainingNamespace?.ToDisplayString() + "." + cur.Name == metadataName) return true;
+                return false;
             }
         }
         var value = assignment.Value.Trim();
@@ -207,7 +216,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 }
                 if (name == "Button.Shortcut")
                 {
-                    if (!node.PropertyAssignments.Any(a => a.PropertyName == "Command") &&
+                    if (!node.PropertyAssignments.Any(a => a.PropertyName is "Command" or "ButtonBase.Command" or "Button.Command") &&
                         !node.PropertyElements.Any(p => p.PropertyName.EndsWith(".Command", System.StringComparison.Ordinal)))
                     {
                         Fail("requires an explicit Button.Command.");
@@ -216,7 +225,7 @@ internal sealed partial class WpfNativeMarkupRewriter
                 }
                 else
                 {
-                    if (!node.PropertyAssignments.Any(a => a.PropertyName is "Command" or "Click") &&
+                    if (!node.PropertyAssignments.Any(a => a.PropertyName is "Command" or "Click" or "MenuItem.Command" or "MenuItem.Click" or "ButtonBase.Command" or "ButtonBase.Click") &&
                         !node.PropertyElements.Any(p => p.PropertyName.EndsWith(".Command", System.StringComparison.Ordinal)))
                     {
                         Fail("requires an explicit MenuItem.Command or Click handler.");

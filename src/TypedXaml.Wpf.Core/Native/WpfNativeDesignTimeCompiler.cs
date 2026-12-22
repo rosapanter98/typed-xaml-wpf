@@ -224,7 +224,7 @@ public sealed class WpfNativeDesignTimeCompiler
             }
             else if (!isRoot)
             {
-                if (WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) && node.XmlTypeName is "Bind" or "When" or "Set" or "Column") return;
+                if (WpfXmlNamespaces.IsTypedXaml(node.XmlNamespace) && node.XmlTypeName is "Bind" or "When" or "Set" or "Column" or "Case" or "Default") return;
                 node = WpfNativeCompactStyles.NormalizeOwner(node, ImplicitProperties);
             }
 

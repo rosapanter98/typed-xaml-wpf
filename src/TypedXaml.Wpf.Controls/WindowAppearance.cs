@@ -60,6 +60,7 @@ public static class WindowAppearance
 
         private readonly Window window;
         private Theme? trackedTheme;
+        private EventHandler? themeChangedHandler;
         private bool appliedBackdropBackground;
         private Color? originalCompositionBackground;
 
@@ -155,9 +156,23 @@ public static class WindowAppearance
         private void WatchTheme(Theme? theme)
         {
             if (ReferenceEquals(trackedTheme, theme)) return;
-            if (trackedTheme is not null) trackedTheme.EffectiveModeChanged -= OnThemeChanged;
+            if (trackedTheme is not null && themeChangedHandler is not null)
+                trackedTheme.EffectiveModeChanged -= themeChangedHandler;
             trackedTheme = theme;
-            if (trackedTheme is not null) trackedTheme.EffectiveModeChanged += OnThemeChanged;
+            themeChangedHandler = null;
+            if (trackedTheme is not null)
+            {
+                var weak = new WeakReference<WindowController>(this);
+                var currentTheme = trackedTheme;
+                EventHandler? relay = null;
+                relay = (s, e) =>
+                {
+                    if (weak.TryGetTarget(out var target)) target.OnThemeChanged(s, e);
+                    else currentTheme.EffectiveModeChanged -= relay;
+                };
+                themeChangedHandler = relay;
+                currentTheme.EffectiveModeChanged += relay;
+            }
         }
 
         private static Theme? FindTheme(Window window)

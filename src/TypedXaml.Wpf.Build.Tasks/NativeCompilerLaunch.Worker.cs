@@ -160,6 +160,7 @@ internal sealed partial class NativeCompilerLaunch
                 throwIfCancelled();
                 // A long path can exceed the pipe buffer. Include submission in the deadline.
                 var send = Task.Run(() => request.Write(data, 0, data.Length));
+                _ = send.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
                 var streams = 0;
                 int? exitCode = null;
                 while (streams != 3)

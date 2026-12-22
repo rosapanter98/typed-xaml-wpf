@@ -696,8 +696,9 @@ internal static class MarkupExtensionResolver
                         normalizedArgument = normalizedStatic;
                     break;
                 case XamlMarkupExtensionKind.Unknown:
-                    if (TryBuildUnknownMarkupExtensionEncoding(nestedInfo, context, out var encoding, line, column))
-                        normalizedArgument = encoding;
+                    if (TryBuildUnknownMarkupExtensionEncoding(nestedInfo, context, out var encoding, line, column) &&
+                        Emission.CodeGenUtilities.TryUnquote(encoding, out var normalizedUnknown))
+                        normalizedArgument = normalizedUnknown;
                     break;
             }
             if (normalizedArgument is not null && normalizedArgument != argRaw)
@@ -784,7 +785,10 @@ internal static class MarkupExtensionResolver
     {
         foreach (var argument in markup.Arguments)
         {
-            if (!argument.IsNamed || !string.Equals(argument.Name, "AncestorType", StringComparison.OrdinalIgnoreCase))
+            var isAncestorType = argument.IsNamed
+                ? string.Equals(argument.Name, "AncestorType", StringComparison.OrdinalIgnoreCase)
+                : argument.Position == 1;
+            if (!isAncestorType)
                 continue;
             var original = argument.RawValue ?? argument.Value;
             var normalized = NormalizeAncestorType(original, context, line, column);
@@ -851,16 +855,17 @@ internal static class MarkupExtensionResolver
     {
         normalizedMarkup = string.Empty;
 
-        string? rawTypeToken = TryExtractRawTypeMarkupToken(rawMarkup);
+        string? rawTypeToken = null;
         if (markupInfo.NamedArguments.TryGetValue("Type", out var namedTypeToken) ||
             markupInfo.NamedArguments.TryGetValue("TypeName", out namedTypeToken))
         {
-            rawTypeToken ??= namedTypeToken;
+            rawTypeToken = namedTypeToken;
         }
         else if (markupInfo.PositionalArguments.Length > 0)
         {
-            rawTypeToken ??= markupInfo.PositionalArguments[0];
+            rawTypeToken = markupInfo.PositionalArguments[0];
         }
+        rawTypeToken ??= TryExtractRawTypeMarkupToken(rawMarkup);
 
         if (rawTypeToken is null)
         {

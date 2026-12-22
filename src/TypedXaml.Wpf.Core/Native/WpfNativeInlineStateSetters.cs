@@ -7,6 +7,7 @@ using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using XamlToCSharpGenerator.Core.Models;
+using XamlToCSharpGenerator.Core.Parsing;
 using TypedXaml.Wpf.Core.Binding;
 using TypedXaml.Wpf.Core.Framework;
 using TypedXaml.Wpf.Core.Parsing;
@@ -35,6 +36,9 @@ internal sealed class WpfNativeInlineStateSetters
             if (element.AncestorsAndSelf().Any(node => ignoredNamespaces.Contains(node.Name.NamespaceName)))
                 continue;
 
+            var targetType = TypeResolver.ResolveTypeSymbol(element.Name.NamespaceName, element.Name.LocalName,
+                ImmutableArray<string>.Empty, context);
+
             List<StateEntry>? entries = null;
             foreach (var attribute in element.Attributes())
             {
@@ -50,6 +54,12 @@ internal sealed class WpfNativeInlineStateSetters
                 if (IsTypedMarkupValue(element, attribute.Value))
                 {
                     Report(attribute, "Inline state setter values must be literals or WPF resource references; use <tx:When> for bound state triggers.");
+                    continue;
+                }
+                if (targetType is not null && triggerProp is "IsPressed" or "IsChecked" or "IsSelected" &&
+                    TypeMemberFinder.FindProperty(targetType, triggerProp) is null)
+                {
+                    Report(attribute, $"State '{stateName}' requires a target with an '{triggerProp}' property.");
                     continue;
                 }
                 entries ??= new List<StateEntry>();
@@ -80,7 +90,15 @@ internal sealed class WpfNativeInlineStateSetters
                     : "{" + xamlPrefix + ":Type " + prefix + ":" + element.Name.LocalName + "}";
 
             var existingStyle = element.Attributes()
-                .FirstOrDefault(a => a.Name.Namespace == XNamespace.None && a.Name.LocalName == "Style");
+                .FirstOrDefault(a => a.Name.Namespace == XNamespace.None &&
+                    (a.Name.LocalName == "Style" ||
+                     a.Name.LocalName == "FrameworkElement.Style" ||
+                     a.Name.LocalName == element.Name.LocalName + ".Style"));
+            if (existingStyle is not null && !IsValidBasedOnStyle(existingStyle.Value, context))
+            {
+                Report(existingStyle, "Inline state setters can only extend a StaticResource or x:Null Style; move DynamicResource or bound styles into an explicit Style.");
+                continue;
+            }
 
             var transitionAttr = element.Attributes().FirstOrDefault(a =>
                 (WpfXmlNamespaces.IsTypedXaml(a.Name.NamespaceName) || (implicitProperties && a.Name.Namespace == XNamespace.None)) &&
@@ -239,20 +257,24 @@ internal sealed class WpfNativeInlineStateSetters
 
             var targetedProperties = new HashSet<string>(plan.Entries.Select(e => e.TargetProperty), StringComparer.Ordinal);
             var baseLiteralValues = new Dictionary<string, string>(StringComparer.Ordinal);
+            var baseFiniteDoubles = new HashSet<string>(StringComparer.Ordinal);
             var mutableBrushProps = new HashSet<string>(StringComparer.Ordinal);
             if (duration is not null)
             {
-                foreach (var entry in plan.Entries)
+                foreach (var propName in targetedProperties)
                 {
-                    if (IsBrushProperty(entry.TargetProperty) && IsLiteralColor(entry.Attribute.Value))
+                    var baseAttr = element.Attributes()
+                        .FirstOrDefault(a => a.Name.Namespace == XNamespace.None && a.Name.LocalName == propName);
+                    if (baseAttr is null) continue;
+                    if (IsBrushProperty(propName) && IsLiteralColor(baseAttr.Value) &&
+                        plan.Entries.Where(e => e.TargetProperty == propName).All(e => IsLiteralColor(e.Attribute.Value)))
                     {
-                        var baseAttr = element.Attributes()
-                            .FirstOrDefault(a => a.Name.Namespace == XNamespace.None && a.Name.LocalName == entry.TargetProperty);
-                        if (baseAttr is not null && IsLiteralColor(baseAttr.Value))
-                        {
-                            baseLiteralValues[entry.TargetProperty] = baseAttr.Value.Trim();
-                            mutableBrushProps.Add(entry.TargetProperty);
-                        }
+                        baseLiteralValues[propName] = baseAttr.Value.Trim();
+                        mutableBrushProps.Add(propName);
+                    }
+                    else if (IsDoubleProperty(propName) && IsFiniteDouble(baseAttr.Value))
+                    {
+                        baseFiniteDoubles.Add(propName);
                     }
                 }
             }
@@ -265,12 +287,11 @@ internal sealed class WpfNativeInlineStateSetters
                 {
                     if (mutableBrushProps.Contains(propName))
                     {
-                        // Emit a fresh mutable SolidColorBrush so ColorAnimation never hits a frozen brush.
-                        style.Add(new XElement(Presentation + "Setter",
-                            new XAttribute("Property", propName),
-                            new XElement(Presentation + "Setter.Value",
-                                new XElement(Presentation + "SolidColorBrush",
-                                    new XAttribute("Color", baseAttr.Value.Trim())))));
+                        // Keep a local mutable SolidColorBrush on the element (Style.Setter.Value freezes
+                        // Freezables on Style.Seal(), which would break ColorAnimation on Background.Color).
+                        element.AddFirst(new XElement(element.Name.Namespace + (element.Name.LocalName + "." + propName),
+                            new XElement(Presentation + "SolidColorBrush",
+                                new XAttribute("Color", baseAttr.Value.Trim()))));
                     }
                     else
                     {
@@ -296,9 +317,8 @@ internal sealed class WpfNativeInlineStateSetters
                 foreach (var entry in group)
                 {
                     if (duration is not null && IsDoubleProperty(entry.TargetProperty) &&
-                        double.TryParse(entry.Attribute.Value.Trim(), System.Globalization.NumberStyles.Float,
-                            System.Globalization.CultureInfo.InvariantCulture, out var parsedDouble) &&
-                        !double.IsInfinity(parsedDouble) && !double.IsNaN(parsedDouble))
+                        (!RequiresExplicitBaseDouble(entry.TargetProperty) || baseFiniteDoubles.Contains(entry.TargetProperty)) &&
+                        IsFiniteDouble(entry.Attribute.Value))
                     {
                         enterAnims ??= new List<XElement>();
                         exitAnims ??= new List<XElement>();
@@ -370,6 +390,27 @@ internal sealed class WpfNativeInlineStateSetters
 
     private static bool IsDoubleProperty(string name) =>
         name is "Opacity" or "Width" or "Height" or "FontSize" or "MinWidth" or "MinHeight" or "MaxWidth" or "MaxHeight";
+
+    private static bool RequiresExplicitBaseDouble(string name) =>
+        name is "Width" or "Height" or "MaxWidth" or "MaxHeight";
+
+    private static bool IsFiniteDouble(string raw) =>
+        double.TryParse(raw.Trim(), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var value) &&
+        !double.IsInfinity(value) && !double.IsNaN(value);
+
+    private static readonly MarkupExpressionParser MarkupParser = new();
+
+    private static bool IsValidBasedOnStyle(string raw, BindingContext context)
+    {
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0 || trimmed[0] != '{' || trimmed.StartsWith("{}", StringComparison.Ordinal))
+            return false;
+        if (!MarkupParser.TryParseMarkupExtension(trimmed, out var ext))
+            return false;
+        var kind = WpfMarkupExtensionSemantics.Classify(ext.Name, context);
+        return kind is XamlMarkupExtensionKind.StaticResource or XamlMarkupExtensionKind.Null;
+    }
 
     private static bool IsBrushProperty(string name) =>
         name is "Background" or "Foreground" or "BorderBrush" or "Fill" or "Stroke";

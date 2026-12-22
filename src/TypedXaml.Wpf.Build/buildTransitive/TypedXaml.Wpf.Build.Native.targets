@@ -359,13 +359,16 @@
       <_WxsgNativeMarkupAssemblyVersion>$(AssemblyVersion)</_WxsgNativeMarkupAssemblyVersion>
       <_WxsgNativeMarkupIdentityCaptured>true</_WxsgNativeMarkupIdentityCaptured>
     </PropertyGroup>
+    <PropertyGroup>
+      <_WxsgNativeIntermediateOutputPath>$([MSBuild]::EnsureTrailingSlash('$(IntermediateOutputPath)'))</_WxsgNativeIntermediateOutputPath>
+    </PropertyGroup>
     <TypedXaml.Wpf.Build.Tasks.WxsgSelectXaml Pages="@(Page)" Applications="@(ApplicationDefinition)"
         DefaultCompile="$(TypedXamlDefaultCompile)" GlobalXmlnsPrefixes="$(TypedXamlGlobalXmlnsPrefixes)"
         Compact="$(TypedXamlCompact)"
         ImplicitProperties="$(TypedXamlImplicitProperties)"
         ImplicitExtensions="$(TypedXamlImplicitExtensions)"
         ProjectDirectory="$(MSBuildProjectDirectory)"
-        ManifestFile="$(IntermediateOutputPath)wxsg/native.selection.inputs" WriteManifest="true">
+        ManifestFile="$(_WxsgNativeIntermediateOutputPath)wxsg/native.selection.inputs" WriteManifest="true">
       <Output TaskParameter="SelectedPages" ItemName="_WxsgNativeSelectedPage" />
       <Output TaskParameter="SelectedResourceDictionaries" ItemName="_WxsgNativeSelectedResourceDictionary" />
       <Output TaskParameter="SelectedApplications" ItemName="_WxsgNativeSelectedApplication" />
@@ -374,7 +377,7 @@
       <Output TaskParameter="NativeApplications" ItemName="_WxsgNativeContextApplication" />
       <Output TaskParameter="SelectionChanged" PropertyName="_WxsgNativeSelectionChanged" />
     </TypedXaml.Wpf.Build.Tasks.WxsgSelectXaml>
-    <Delete Files="$(IntermediateOutputPath)$(AssemblyName)_MarkupCompile.cache;$(IntermediateOutputPath)$(AssemblyName)_MarkupCompile.i.cache;$(IntermediateOutputPath)$(AssemblyName)_MarkupCompile.lref"
+    <Delete Files="$(_WxsgNativeIntermediateOutputPath)$(AssemblyName)_MarkupCompile.cache;$(_WxsgNativeIntermediateOutputPath)$(AssemblyName)_MarkupCompile.i.cache;$(_WxsgNativeIntermediateOutputPath)$(AssemblyName)_MarkupCompile.lref"
             Condition="'$(_WxsgNativeSelectionChanged)' == 'true'" />
     <ItemGroup>
       <_WxsgNativeSelectedPage><SourceItemGroup>Page</SourceItemGroup></_WxsgNativeSelectedPage>
@@ -384,7 +387,7 @@
       <_WxsgNativeContextApplication><SourceItemGroup>ApplicationDefinition</SourceItemGroup></_WxsgNativeContextApplication>
       <_WxsgNativeOriginal Include="@(_WxsgNativeSelectedPage);@(_WxsgNativeSelectedApplication);@(_WxsgNativeSelectedResourceDictionary)" />
       <_WxsgNativeCompilationContext Include="@(_WxsgNativeOriginal);@(_WxsgNativeContextPage);@(_WxsgNativeContextApplication)" />
-      <AdditionalFiles Remove="@(_WxsgNativeOriginal)" />
+      <AdditionalFiles Remove="@(_WxsgNativeOriginal)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
       <AdditionalFiles Include="@(_WxsgNativeOriginal)">
         <SourceItemGroup Condition="'%(_WxsgNativeOriginal.WxsgNamespaceOnly)' != 'true'">WxsgNativePage</SourceItemGroup>
         <SourceItemGroup Condition="'%(_WxsgNativeOriginal.WxsgNamespaceOnly)' == 'true'">WxsgNativeResourceDictionary</SourceItemGroup>
@@ -443,7 +446,7 @@
       <ApplicationDefinition Include="@(_WxsgNativePrepared)" Condition="'%(_WxsgNativePrepared.SourceItemGroup)' == 'ApplicationDefinition'" />
       <Compile Include="@(_WxsgNativeBindingCode);@(_WxsgNativeContextCode)" />
       <_GeneratedCodeFiles Include="@(_WxsgNativeBindingCode);@(_WxsgNativeContextCode)" />
-      <FileWrites Include="$(IntermediateOutputPath)wxsg/native.selection.inputs" />
+      <FileWrites Include="$(_WxsgNativeIntermediateOutputPath)wxsg/native.selection.inputs" />
     </ItemGroup>
   </Target>
   <Target Name="_WxsgRecordNativeAssemblyInfoVersion" AfterTargets="GenerateAssemblyInfo"

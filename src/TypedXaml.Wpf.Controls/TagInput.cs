@@ -26,7 +26,12 @@ public sealed partial class TagInput : Control
 
     public TagInput()
     {
-        CommandBindings.Add(new CommandBinding(RemoveTagCommand, OnRemoveTagExecuted));
+        CommandBindings.Add(new CommandBinding(RemoveTagCommand, OnRemoveTagExecuted, OnRemoveTagCanExecute));
+    }
+
+    private void OnRemoveTagCanExecute(object sender, CanExecuteRoutedEventArgs e)
+    {
+        e.CanExecute = Tags is { IsReadOnly: false, IsFixedSize: false };
     }
 
     public bool TryAddTag(string? raw)

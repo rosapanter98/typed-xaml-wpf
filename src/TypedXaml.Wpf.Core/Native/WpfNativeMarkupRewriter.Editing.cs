@@ -64,7 +64,7 @@ internal sealed partial class WpfNativeMarkupRewriter
         }
         var shortcut = button.Attributes().FirstOrDefault(a =>
             ResolvedName(a) == XName.Get("Button.Shortcut", WpfXmlNamespaces.TypedXaml));
-        if (shortcut is null || button.Attributes().Any(a => a.Name.LocalName is "ToolTip" or "ToolTipService.ToolTip") ||
+        if (shortcut is null || button.Attributes().Any(a => a.Name.LocalName is "ToolTip" or "ToolTipService.ToolTip" or "FrameworkElement.ToolTip" or "Button.ToolTip" or "ButtonBase.ToolTip") ||
             button.Elements().Any(e => e.Name.LocalName.EndsWith(".ToolTip", StringComparison.Ordinal)))
         {
             Report(context, assignment.Line, assignment.Column, "ShowShortcut requires Shortcut and cannot replace a local ToolTip.");

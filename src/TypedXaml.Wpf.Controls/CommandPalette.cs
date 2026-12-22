@@ -96,7 +96,7 @@ public sealed partial class CommandPalette : ListBox
                 row.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
         }
         HasMatches = any;
-        SelectedIndex = -1;
+        SetCurrentValue(SelectedIndexProperty, -1);
         MoveSelection(1);
     }
 
@@ -106,7 +106,7 @@ public sealed partial class CommandPalette : ListBox
         for (int i = start + step; i >= 0 && i < Items.Count; i += step)
         {
             if (Items[i] is not PaletteCommand { CanInvoke: true } command || !Matches(command)) continue;
-            SelectedIndex = i;
+            SetCurrentValue(SelectedIndexProperty, i);
             ScrollIntoView(command);
             break;
         }

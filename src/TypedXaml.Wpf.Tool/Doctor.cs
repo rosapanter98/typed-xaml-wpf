@@ -119,23 +119,53 @@ internal static class Doctor
             var props = Path.Combine(current.FullName, "Directory.Packages.props");
             if (File.Exists(props))
             {
+                var hasParentImport = false;
                 try
                 {
                     var doc = XDocument.Load(props);
                     foreach (var item in doc.Descendants().Where(e => e.Name.LocalName == "PackageVersion"))
                     {
-                        var id = (string?)item.Attribute("Include");
-                        var ver = (string?)item.Attribute("Version");
-                        if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(ver))
+                        var id = ((string?)item.Attribute("Include") ?? (string?)item.Attribute("Update"))?.Trim();
+                        var ver = ((string?)item.Attribute("Version") ?? item.Elements().FirstOrDefault(e => e.Name.LocalName == "Version")?.Value)?.Trim();
+                        if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(ver) && !map.ContainsKey(id))
                             map[id] = ver;
                     }
+                    hasParentImport = doc.Descendants().Any(e => e.Name.LocalName == "Import");
                 }
                 catch { }
-                break;
+                if (!hasParentImport) break;
             }
             current = current.Parent;
         }
         return map;
+    }
+
+    private static bool InheritsUseWpfFromDirectoryProps(string startDir)
+    {
+        var current = new DirectoryInfo(startDir);
+        while (current is not null)
+        {
+            var props = Path.Combine(current.FullName, "Directory.Build.props");
+            if (File.Exists(props))
+            {
+                var hasParentImport = false;
+                try
+                {
+                    var doc = XDocument.Load(props);
+                    var val = doc.Descendants()
+                        .Where(e => e.Name.LocalName == "PropertyGroup")
+                        .SelectMany(g => g.Elements())
+                        .LastOrDefault(e => e.Name.LocalName.Equals("UseWPF", StringComparison.OrdinalIgnoreCase))?.Value.Trim();
+                    if (string.Equals(val, "true", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                    hasParentImport = doc.Descendants().Any(e => e.Name.LocalName == "Import");
+                }
+                catch { }
+                if (!hasParentImport) break;
+            }
+            current = current.Parent;
+        }
+        return false;
     }
 
     private static ProjectHealth InspectProject(string path, string toolVersion, Dictionary<string, string> centralVersions)
@@ -152,7 +182,9 @@ internal static class Doctor
         string? AnyProp(string name) => UnconditionalProp(name) ?? allProps.LastOrDefault(e => e.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase))?.Value.Trim();
 
         var tfm = AnyProp("TargetFrameworks") ?? AnyProp("TargetFramework") ?? "(unspecified)";
-        var useWpf = string.Equals(UnconditionalProp("UseWPF") ?? AnyProp("UseWPF"), "true", StringComparison.OrdinalIgnoreCase);
+        var projectDir = Path.GetDirectoryName(path) ?? ".";
+        var useWpf = string.Equals(UnconditionalProp("UseWPF") ?? AnyProp("UseWPF"), "true", StringComparison.OrdinalIgnoreCase) ||
+            InheritsUseWpfFromDirectoryProps(projectDir);
         var compact = AnyProp("TypedXamlCompact");
         var hotReload = AnyProp("TypedXamlHotReload");
         var backend = UnconditionalProp("TypedXamlBackend");
@@ -161,12 +193,15 @@ internal static class Doctor
         {
             var elem = doc.Descendants()
                 .Where(e => e.Name.LocalName == "PackageReference")
-                .FirstOrDefault(e => string.Equals((string?)e.Attribute("Include"), id, StringComparison.OrdinalIgnoreCase));
+                .FirstOrDefault(e => string.Equals(((string?)e.Attribute("Include") ?? (string?)e.Attribute("Update"))?.Trim(), id, StringComparison.OrdinalIgnoreCase));
             if (elem is null) return null;
-            var v = (string?)elem.Attribute("Version") ?? elem.Elements().FirstOrDefault(e => e.Name.LocalName == "Version")?.Value?.Trim();
+            var v = ((string?)elem.Attribute("VersionOverride") ??
+                     elem.Elements().FirstOrDefault(e => e.Name.LocalName == "VersionOverride")?.Value ??
+                     (string?)elem.Attribute("Version") ??
+                     elem.Elements().FirstOrDefault(e => e.Name.LocalName == "Version")?.Value)?.Trim();
             if (string.IsNullOrWhiteSpace(v) && centralVersions.TryGetValue(id, out var central))
                 v = central;
-            return v ?? "(implicit)";
+            return string.IsNullOrWhiteSpace(v) ? "(implicit)" : v;
         }
 
         var coreVersion = PackageVer("TypedXaml.Wpf");
@@ -177,6 +212,7 @@ internal static class Doctor
             issues.Add("References TypedXaml.Wpf* but <UseWPF>true</UseWPF> is not set in the project file.");
         if (coreVersion is not null && controlsVersion is not null &&
             !coreVersion.StartsWith("$", StringComparison.Ordinal) && !controlsVersion.StartsWith("$", StringComparison.Ordinal) &&
+            !string.Equals(coreVersion, "(implicit)", StringComparison.Ordinal) && !string.Equals(controlsVersion, "(implicit)", StringComparison.Ordinal) &&
             !string.Equals(coreVersion, controlsVersion, StringComparison.OrdinalIgnoreCase))
             issues.Add($"Version mismatch: TypedXaml.Wpf ({coreVersion}) != TypedXaml.Wpf.Controls ({controlsVersion}).");
         if (string.Equals(backend, "SourceGen", StringComparison.OrdinalIgnoreCase))

@@ -147,7 +147,8 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
             string.Equals(node.XmlTypeName, "Type", StringComparison.Ordinal))
             return WpfTypeObjectBinder.Bind(node, context) with { FieldModifier = node.FieldModifier };
 
-        if (string.Equals(node.XmlTypeName, "Array", StringComparison.Ordinal))
+        if (string.Equals(node.XmlNamespace, Framework.WpfXmlNamespaces.Xaml, StringComparison.Ordinal) &&
+            string.Equals(node.XmlTypeName, "Array", StringComparison.Ordinal))
         {
             return BindXamlArrayNode(node, context);
         }
@@ -1363,6 +1364,8 @@ public sealed class WpfSemanticBinder : IXamlSemanticBinder
                     return "(object)(" + WpfStaticMemberBinder.BindMarkup(markup, context, line, column).FactoryExpression + ")";
             }
         }
+        if (value.StartsWith("{}", StringComparison.Ordinal))
+            return CodeGenUtilities.EscapeStringLiteral(value.Substring(2));
         return CodeGenUtilities.EscapeStringLiteral(value);
     }
 

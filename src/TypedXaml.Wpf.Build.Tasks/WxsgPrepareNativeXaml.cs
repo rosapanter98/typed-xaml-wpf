@@ -256,8 +256,12 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         if (prior is not null && prior.GetAttribute("SharedInputs") == sharedInputs &&
             prior.HasAttribute("BindingContext") && prior.SelectSingleNode("Warning") is null)
         {
-            var pages = prior.SelectNodes("Page")!.Cast<XmlElement>()
-                .ToDictionary(page => page.GetAttribute("OriginalPath"), StringComparer.OrdinalIgnoreCase);
+            var pages = new Dictionary<string, XmlElement>(StringComparer.OrdinalIgnoreCase);
+            foreach (var page in prior.SelectNodes("Page")!.Cast<XmlElement>())
+            {
+                var orig = page.GetAttribute("OriginalPath");
+                if (!pages.ContainsKey(orig)) pages.Add(orig, page);
+            }
             request.DocumentElement!.SetAttribute("PreviousBindingContext", NativeInputFile.SnapshotNamespace,
                 prior.GetAttribute("BindingContext"));
             foreach (XmlElement item in request.SelectNodes("/NativeCompilation/Pages/Item")!)
@@ -417,11 +421,16 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
         {
             if (!Directory.Exists(folder)) continue;
             foreach (var file in Directory.EnumerateFiles(folder))
-                if (Path.GetExtension(file) is ".dll" or ".json" or ".exe")
+            {
+                var ext = Path.GetExtension(file);
+                if (ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) ||
+                    ext.Equals(".json", StringComparison.OrdinalIgnoreCase) ||
+                    ext.Equals(".exe", StringComparison.OrdinalIgnoreCase))
                 {
                     paths.Add(file);
                     projectText.Remove(file);
                 }
+            }
         }
         var projectConfig = Path.Combine(ProjectDirectory, "xaml-sourcegen.config.json");
         paths.Add(projectConfig);
@@ -492,14 +501,22 @@ public sealed class WxsgPrepareNativeXaml : Microsoft.Build.Utilities.Task, ICan
     private void SetOutputs(NativePublication publication)
     {
         var xml = publication.Document;
-        var originals = Pages.ToDictionary(item => FullPath(item.ItemSpec), StringComparer.OrdinalIgnoreCase);
+        var originals = new Dictionary<string, Queue<ITaskItem>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in Pages)
+        {
+            var full = FullPath(item.ItemSpec);
+            if (!originals.TryGetValue(full, out var queue))
+                originals.Add(full, queue = new Queue<ITaskItem>());
+            queue.Enqueue(item);
+        }
         var pages = new List<ITaskItem>(Pages.Length);
         foreach (XmlElement entry in xml.SelectNodes("/NativeOutputs/Page")!)
         {
             var original = FullPath(entry.GetAttribute("OriginalPath"));
-            if (!originals.TryGetValue(original, out var input))
+            if (!originals.TryGetValue(original, out var queue) || queue.Count == 0)
                 throw new InvalidOperationException("Native output does not match a selected original Page.");
-            originals.Remove(original);
+            var input = queue.Dequeue();
+            if (queue.Count == 0) originals.Remove(original);
             var item = new TaskItem(entry.GetAttribute("Path"));
             input.CopyMetadataTo(item);
             item.SetMetadata("WxsgOriginalPath", original);

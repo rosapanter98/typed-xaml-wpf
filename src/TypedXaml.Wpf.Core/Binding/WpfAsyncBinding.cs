@@ -100,6 +100,18 @@ internal static class WpfAsyncBinding
                 return "Async result conversion must use a standard implicit conversion.";
         }
 
+        if (context.NativePathQuery?.RecordPathProperty is { } recordPathProperty && assignment.Condition is null)
+        {
+            INamedTypeSymbol? currentType = dataType;
+            for (var index = 0; index < members.Length && currentType is not null; index++)
+            {
+                var prop = TypeMemberFinder.FindProperty(currentType, members[index]);
+                if (prop is null) break;
+                recordPathProperty(assignment, index, members.Length, prop);
+                currentType = prop.Type as INamedTypeSymbol;
+            }
+        }
+
         var authored = new WpfAuthoredLocation(context.Document.FilePath, assignment.Line, assignment.Column);
         var binding = WpfExpressionPaths.EmitBinding(paths[0], elementName: null, authored, context);
         var reader = boxDirectly ? Completed + " => (object)(" + read + ")" :

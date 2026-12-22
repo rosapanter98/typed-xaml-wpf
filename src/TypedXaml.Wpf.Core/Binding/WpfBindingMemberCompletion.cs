@@ -155,15 +155,12 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
         // for instance, has Length even though it isn't an INotifyPropertyChanged model.
         if (context.Compilation.SyntaxTrees.FirstOrDefault() is not { } tree) return;
         var model = context.Compilation.GetSemanticModel(tree);
-        var receiver = context.DataType!;
+        ITypeSymbol receiver = context.DataType!;
         var steps = new List<(string Name, bool Conditional)>();
         foreach (var part in parts)
         {
             if (steps.Count != 0)
-            {
-                if (WpfExpressionPaths.UnwrapNullable(receiver) is not INamedTypeSymbol unwrapped) return;
-                receiver = unwrapped;
-            }
+                receiver = WpfExpressionPaths.UnwrapNullable(receiver);
             steps.Clear();
             if (!Append(part)) return;
             foreach (var (name, conditional) in steps)
@@ -171,8 +168,7 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                 if (conditional)
                 {
                     if (receiver.IsValueType && receiver.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T) return;
-                    if (WpfExpressionPaths.UnwrapNullable(receiver) is not INamedTypeSymbol underlying) return;
-                    receiver = underlying;
+                    receiver = WpfExpressionPaths.UnwrapNullable(receiver);
                 }
                 var properties = model.LookupSymbols(0, receiver).OfType<IPropertySymbol>()
                     .Where(property => property.CanBeReferencedByName && WpfExpressionPaths.IsObservableProperty(property));
@@ -185,8 +181,8 @@ public sealed record WpfBindingMemberCompletion(TextSpan Span, ImmutableArray<st
                     return;
                 }
                 var candidates = properties.Where(property => property.Name == name).Take(2).ToArray();
-                if (candidates.Length != 1 || candidates[0].Type is not INamedTypeSymbol next) return;
-                receiver = next;
+                if (candidates.Length != 1) return;
+                receiver = candidates[0].Type;
             }
         }
 

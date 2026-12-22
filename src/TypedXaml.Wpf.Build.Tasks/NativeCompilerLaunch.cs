@@ -139,7 +139,7 @@ internal sealed partial class NativeCompilerLaunch
     {
         var eventName = cooperativeCancellation ? @"Local\TypedXaml.NativeCancel." + Guid.NewGuid().ToString("N") : null;
         using var cancellationSignal = eventName is null ? null : new EventWaitHandle(false, EventResetMode.ManualReset, eventName);
-        var outputEncoding = Console.OutputEncoding;
+        var outputEncoding = Encoding.UTF8;
         using var stdout = WindowsProcess.OpenPipe(out var childStdout);
         using var stdoutHandle = childStdout;
         using var stderr = WindowsProcess.OpenPipe(out var childStderr);

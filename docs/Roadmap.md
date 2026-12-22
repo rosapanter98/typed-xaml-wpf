@@ -1,8 +1,219 @@
 # Typed XAML for WPF roadmap
 
-The 2.0 tag includes the 1.9 work. Read the [upgrade guide](Upgrade2.md)
+Read the [3.0 upgrade guide](Upgrade3.md) and [previous defaults](Upgrade2.md)
 before changing defaults. The [syntax index](README.md) lists examples
 and the [release procedure](NativeDevelopment.md#release-a-version) covers publication.
+
+## 3.0 RC1 — Compatibility before new syntax
+
+See the [upgrade guide](Upgrade3.md) for the binding modes, component examples
+and rollback path. The candidate keeps native WPF bindings as the default.
+Direct bindings and reactive components are independent opt-ins. Keep existing
+MVVM, shorthand and canonical XAML working. The core adds no runtime DLL.
+Controls and styling remain optional.
+
+Before tagging a candidate, review these areas against the **packaged** build.
+
+- **Public contracts.** Compare XAML, C# attributes, diagnostic IDs, CLI
+  options and MSBuild properties with preview.2. Document any incompatible
+  change. Keep accepting asynchronous `void` commands and recommend `Task`
+  when the command must prevent concurrent execution.
+- **Correctness.** Compare Checkout with stock WPF, including validation,
+  group commit and cancel, focus loss, model swaps, recycling and abandoned
+  views. Test collection replacement, computed properties and command state
+  before load, after detach and after reattachment.
+- **Upgrade.** Exercise a 2.10.1 consumer without rewriting its views. Test
+  default and direct modes, then restore the original packages. Check the
+  optional Controls package, CLI and Visual Studio 2026 extension together.
+  Separate live Designer and Hot Reload results from build-only checks.
+- **Performance.** Compare stock WPF, 2.10.1, preview.2 and RC1 on the same
+  machine. Record full, one-view and unchanged builds on 500 views, assembly
+  size, mounted updates, startup, edit latency and allocations on a virtualized
+  grid. Use multiple runs. Report regressions and noisy results explicitly.
+- **Distribution.** Keep prerelease VSIX files on GitHub. Reserve Marketplace
+  publication for stable versions. Recover a failed extension upload without
+  repeating a successful NuGet publication.
+
+RC2 is for regressions uncovered during RC1. Expand the binding implementation
+after 3.0. Keep ordinary `{Binding}` available, including in third-party controls.
+
+<details>
+<summary>Local RC1 checks, benchmark results and limitations</summary>
+
+### RC1 local qualification
+
+One [Checkout app](../samples/EquipmentCheckout/README.md#stress-the-editor-on-a-private-desktop)
+supplies stock and typed editors with the same model and SQLite repository.
+Build separate outputs per package and binding mode. Use `-Probe Suite` for
+functional checks and run `grid-live` in isolation for timings.
+
+- The packaged RC1 build passed 3,551 native tests, 28 MSBuild tests,
+  Controls smoke, CLI migration and ejection. The Controls and design-time
+  assemblies passed API compatibility checks against 2.10.1 and strict
+  comparison with preview.2. These checks cover binary surfaces. The
+  compiler and Checkout tests cover XAML and generated behavior.
+- A disposable copy of Checkout moved its repository and row type into a
+  second assembly. An in-place upgrade from 2.10.1 passed 215 workflow
+  assertions before, 222 on RC1 in each mode and 215 after rollback.
+  This checks a multi-project consumer of the packages on .NET 11.
+- Each RC1 mode passed the extended suite, 2,048 model swaps per path,
+  keyboard focus, composition, popup and memory checks. Three additional
+  seeds (`133742`, `8675309`, `2147483646`) ran 5,000 mixed operations
+  per mode and seed. On one million rows, the stock and compiled template
+  grids and the stock and lightweight text columns realized at most 30
+  rows each across 512 steps and released all 48 tracked retired rows.
+- Visual Studio 2026 18.13 loaded the RC1 VSIX against the initial RC1
+  package. It passed 29 completion commits, Quick Actions, navigation,
+  undo and four Designer previews. Quick Info content was checked through
+  the provider. The private desktop could not confirm tooltip visibility.
+  The final collection subscription optimization was tested separately.
+  The SDK 8 C# Hot Reload probe updated an existing WPF process. Live
+  XAML Hot Reload in Visual Studio remains unverified.
+
+### Reactive collection cost
+
+A shared, idle collection retained 100 of 100 never-mounted components
+with preview.2 and zero with RC1 after GC and dispatcher cleanup. Mounted
+components still subscribe directly. A .NET 10 probe replaced an observable
+collection item 50,000 times and observed a computed value and command
+availability. Medians of 16 paired runs with tiering disabled follow.
+
+| Component state | Initial RC1 | Revised RC1 |
+| --- | ---: | ---: |
+| Mounted | 1.97 ms / 6.0 MB | 1.92 ms / 6.0 MB |
+| Never mounted | 8.68 ms / 15.6 MB | 2.03 ms / 6.0 MB |
+
+Mounted performance was similar. Before mount, one weak relay per
+subscription forwards events directly. Both RC1 builds released all 100
+discarded components and removed their handlers from a silent source.
+
+### RC1 build and binding measurements
+
+Local Release builds with SDK 10.0.405 used 500 views, each referencing a
+local control and two properties. Numbers are medians of three interleaved
+rounds of `dotnet build --no-restore` after setup. Each round rebuilt the
+project, changed the tag on one view and built again without changes.
+Size is the output assembly, excluding the compiler.
+
+| Build | Rebuild | One XAML edit | Unchanged | DLL (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Stock WPF | 2.48 s | 2.52 s | 0.70 s | 646 |
+| 2.10.1 | 8.57 s | 4.72 s | 0.92 s | 1,469 |
+| Preview.2 default | 5.82 s | 4.70 s | 0.91 s | 1,471 |
+| RC1 default | 6.09 s | 4.50 s | 0.88 s | 1,461 |
+| Preview.2 direct | 5.95 s | 4.80 s | 0.87 s | 1,654 |
+| RC1 direct | 5.50 s | 4.61 s | 0.88 s | 1,654 |
+
+Stock WPF built faster. Preview.2 and RC1 timings overlapped. The default
+rebuild median rose while edit times fell. Three rounds do not establish a
+consistent change.
+
+The [mounted card probe](../tests/WpfBindingBenchmark/DirectBindingProbe.cs)
+measured 50,000 synchronous updates on .NET 10.0.16 with tiering disabled.
+Six processes per package and mode alternated the order of the stock and
+typed cards. Stock is the median of all 30 paired runs.
+
+| Binding path | Time | Thread allocations |
+| --- | ---: | ---: |
+| Stock WPF | 322 ms | 58.1 MB |
+| 2.10.1 | 319 ms | 69.3 MB |
+| Preview.2 default | 320 ms | 69.3 MB |
+| RC1 default | 319 ms | 69.3 MB |
+| Preview.2 direct | 173 ms | 13.1 MB |
+| RC1 direct | 181 ms | 13.1 MB |
+
+The two direct builds generated byte-identical binding code for this card.
+One RC1 direct run took 538 ms. The medians describe this probe, without
+rendering or scrolling. They cannot predict whole-app speed.
+
+### Checkout grid and startup
+
+The live grid used 250,000 rows, 256 steps and seed 72931. These are
+medians of per-run medians for a complete edit, with average UI thread
+allocations per edit. Compare matching column types. The lightweight text
+columns defer writes to commit while the templates update on each keystroke.
+
+| Editor | Runs | Edit | Bytes per edit |
+| --- | ---: | ---: | ---: |
+| Stock WPF template | 3 | 4.43 ms | 146,120 |
+| 2.10.1 template | 3 | 4.06 ms | 150,507 |
+| Preview.2 default template | 7 | 4.91 ms | 146,300 |
+| RC1 default template | 7 | 5.46 ms | 146,300 |
+| Stock WPF text column | 3 | 5.34 ms | 157,870 |
+| Preview.2 lightweight, direct enabled | 3 | 5.06 ms | 131,865 |
+| RC1 lightweight, direct enabled | 3 | 4.58 ms | 131,865 |
+
+RC1 template edits took longer in four of seven pairs. Median live updates
+were 5.96 ms versus 5.94 ms. Generated bindings matched apart from the test
+directory paths. Track commit latency in the next comparison. The three-run
+lightweight comparison does not establish a speedup.
+
+A [paired comparison](../samples/EquipmentCheckout/eng/Compare-CheckoutGrid.ps1)
+of the initial and revised RC1 direct template grids used the same workload.
+Across eight pairs with alternating order, median edits took 4.62 ms in both
+builds. Median updates went from 5.79 to 5.71 ms and UI allocations per edit
+from 147,100 to 147,072 bytes. Both realized at most 30 rows. The changes
+protect pending writes and group transactions. These timings show no clear
+speed difference for live edits.
+
+The two-project Checkout probe timed process launch through the populated
+window's first `ContentRendered` on a private desktop. Medians after a warmup
+and three launches were 792 ms for the stock editor, 787 ms for 2.10.1,
+779 ms for preview.2 default, 822 ms for RC1 default, 789 ms for preview.2
+direct and 762 ms for RC1 direct. The same 2.10.1 editor measured 926 ms
+on rollback. Startup varied too much to rank the packages.
+
+</details>
+
+## 3.1 — Explain binding choices and remove common bottlenecks
+
+1. Extend the opt-in `TX0241` view summary with per-binding explanations.
+   Include a stable reason code, the authored XAML span and a safe alternative
+   when one exists. Expose the same information through editor hover and JSON
+   diagnostics. Explain which changes refresh computed values and `CanExecute`.
+2. Rank fallback causes in Checkout and a multi-project application by actual
+   update frequency and cost. Start with simple named sources (`ElementName`)
+   if the data supports it. Test namescope boundaries, deferred templates,
+   source replacement and recycling.
+3. Measure duplicate listeners along shared paths. Prototype one subscription
+   per source and property within a view. Check collection after unload,
+   reentrant setters and independent update triggers before enabling reuse.
+
+Success means a developer can explain an unexpected result and a measured
+workload improves without changing its behavior. A higher direct-binding
+percentage by itself is insufficient.
+
+## 3.2 — Cover more editing and source scenarios
+
+- Prototype direct notify-data validation on simple editors. Compare error
+  display, clearing, asynchronous errors, rejected writes and model swaps
+  against WPF. Preserve exception validation and explicit validation rules.
+- Investigate `RelativeSource` for self and ancestors, including reparenting,
+  templates and disconnected controls. Retain WPF when the source is ambiguous.
+- Evaluate generated calls to explicitly supplied converters and typed
+  multi-input expressions. Verify culture changes, null handling, sentinels,
+  reverse conversion and update order before expanding eligibility.
+- Keep `BindingGroup`, advanced `MultiBinding` and consumers of native
+  `BindingExpression` objects on WPF until their contracts can be satisfied.
+  Direct setters alone cannot participate in WPF transactions.
+
+## 3.3 — Reduce update costs and decide on defaults
+
+- Use the 3.1 measurements to decide where to share subscriptions. Reduce
+  per-edit allocations and redundant generated code in large forms and grids.
+- Experiment with opt-in batching for repeated updates. Preserve ordering,
+  reentrancy, validation and immediate reads. Cancel retired callbacks and
+  retain weak lifetimes. Keep synchronous behavior when batching is unsafe.
+- Compare UI-thread allocations, input and frame latency, startup, code size
+  and build time on both the stress suite and a real application. Include
+  never-mounted, loaded, detached and recycled views.
+- Consider broader defaults only for demonstrated compatible cases with a
+  measurable benefit. Preview affected bindings and document opt-out and
+  rollback first. If a change could
+  break an existing app, leave it opt-in and revisit at a major version.
+
+These are engineering targets. They do not require a WPF fork, a new renderer,
+a runtime dependency for the core package or a replacement for every native binding.
 
 ## 2.8 — Component authoring and tooling
 
@@ -128,10 +339,10 @@ the ordinary binding Quick Action and four Designer fixtures on a private
 desktop. See the [editor matrix](EditorCompatibility.md#editor-verification)
 for the separate C# Hot Reload check and remaining XAML limitations.
 
-## Proposed path from 2.8 to 3.0
+## Earlier proposals from 2.8 to 3.0
 
-2.9 is a prioritization point. We can use 2.10 and later minors for
-compatible changes. Keep breaking changes behind a separate decision.
+These proposals informed the 2.9 and 2.10 releases. See the [changelog](../CHANGELOG.md)
+for shipped features. The RC1 checklist above supersedes these planning notes.
 
 ### 2.9 — Finish the component workflow
 
@@ -175,7 +386,7 @@ compatible changes. Keep breaking changes behind a separate decision.
   Assess Marketplace packaging, signing and updates separately from Rider
   support. Publish a matrix tied to actual editor and SDK test results.
 
-### 3.0 — Decisions before changing the programming model
+### Background to the 3.0 preview decisions
 
 | Decision | Evidence required before changing the default |
 |---|---|

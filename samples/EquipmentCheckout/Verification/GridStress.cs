@@ -25,6 +25,7 @@ internal static partial class GridStress
 
     internal static async Task RunAsync()
     {
+        CheckRowGroups();
         var stock = await RunAsync(new GridStressStock());
         var typed = await RunAsync(new GridStressTyped());
         Require(stock.SequenceEqual(typed), "Stock and typed grids produced different final rows.");

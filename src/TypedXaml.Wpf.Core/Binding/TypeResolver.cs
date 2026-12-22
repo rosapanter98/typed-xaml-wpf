@@ -152,7 +152,7 @@ internal static class TypeResolver
         string? assemblyName, Compilation compilation, XmlnsDefinitionCacheEntry map, out bool ambiguous)
     {
         ambiguous = false;
-        var metadataName = clrNamespace + "." + metadataTypeName;
+        var metadataName = string.IsNullOrEmpty(clrNamespace) ? metadataTypeName : clrNamespace + "." + metadataTypeName;
         INamedTypeSymbol? result = null;
         foreach (var assembly in map.EnumerateAssemblies(compilation))
         {
@@ -211,7 +211,7 @@ internal static class TypeResolver
         string? assemblySimpleName,
         Compilation compilation)
     {
-        var metadataName = clrNamespace + "." + metadataTypeName;
+        var metadataName = string.IsNullOrEmpty(clrNamespace) ? metadataTypeName : clrNamespace + "." + metadataTypeName;
 
         if (!string.IsNullOrWhiteSpace(assemblySimpleName))
         {
@@ -299,7 +299,7 @@ internal static class TypeResolver
         {
             foreach (var method in lookupType.GetMembers("Set" + propertyName).OfType<IMethodSymbol>())
             {
-                if (method.IsStatic && method.Parameters.Length >= 2)
+                if (method.IsStatic && method.DeclaredAccessibility == Accessibility.Public && method.Parameters.Length == 2)
                 {
                     return method.Parameters[1].Type;
                 }
@@ -307,7 +307,7 @@ internal static class TypeResolver
 
             foreach (var method in lookupType.GetMembers("Get" + propertyName).OfType<IMethodSymbol>())
             {
-                if (method.IsStatic)
+                if (method.IsStatic && method.DeclaredAccessibility == Accessibility.Public && method.Parameters.Length == 1)
                 {
                     return method.ReturnType;
                 }
@@ -315,7 +315,7 @@ internal static class TypeResolver
 
             var staticProperty = lookupType.GetMembers(propertyName)
                 .OfType<IPropertySymbol>()
-                .FirstOrDefault(property => property.IsStatic);
+                .FirstOrDefault(property => property.IsStatic && property.DeclaredAccessibility == Accessibility.Public);
             if (staticProperty is not null)
             {
                 return staticProperty.Type;
@@ -323,7 +323,7 @@ internal static class TypeResolver
 
             var propertyField = lookupType.GetMembers(propertyName + "Property")
                 .OfType<IFieldSymbol>()
-                .FirstOrDefault(field => field.IsStatic);
+                .FirstOrDefault(field => field.IsStatic && field.DeclaredAccessibility == Accessibility.Public);
             if (propertyField is not null)
             {
                 if (propertyField.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) != "global::System.Windows.DependencyProperty")

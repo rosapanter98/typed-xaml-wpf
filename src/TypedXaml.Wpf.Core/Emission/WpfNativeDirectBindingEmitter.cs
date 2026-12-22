@@ -208,21 +208,22 @@ internal static class WpfNativeDirectBindingEmitter
         {
             // TextChanged includes IME preedit. WPF can consume the final TextInput itself,
             // so listen even for handled events and read the final text after the class handler.
-            sb.Append(indent).AppendLine("        internal static void WireEditor(global::System.Windows.Controls.TextBox editor, global::System.Action write, global::System.Action? pause = null)");
+            sb.Append(indent).AppendLine("        internal static void WireEditor(global::System.Windows.Controls.TextBox editor, global::System.Action write, global::System.Func<bool>? pause = null, global::System.Action? resume = null)");
             sb.Append(indent).AppendLine("        {");
             sb.Append(indent).AppendLine("            bool composing = false;");
+            sb.Append(indent).AppendLine("            bool paused = false;");
             sb.Append(indent).AppendLine("            editor.AddHandler(global::System.Windows.Input.TextCompositionManager.PreviewTextInputStartEvent,");
-            sb.Append(indent).AppendLine("                new global::System.Windows.Input.TextCompositionEventHandler((sender, e) => { if (ReferenceEquals(sender, e.OriginalSource)) { composing = true; pause?.Invoke(); } }), true);");
+            sb.Append(indent).AppendLine("                new global::System.Windows.Input.TextCompositionEventHandler((sender, e) => { if (ReferenceEquals(sender, e.OriginalSource)) { composing = true; if (pause is not null && pause()) paused = true; } }), true);");
             sb.Append(indent).AppendLine("            editor.AddHandler(global::System.Windows.Input.TextCompositionManager.PreviewTextInputUpdateEvent,");
-            sb.Append(indent).AppendLine("                new global::System.Windows.Input.TextCompositionEventHandler((sender, e) => { if (composing && ReferenceEquals(sender, e.OriginalSource) && string.IsNullOrEmpty(e.TextComposition?.CompositionText)) composing = false; }), true);");
+            sb.Append(indent).AppendLine("                new global::System.Windows.Input.TextCompositionEventHandler((sender, e) => { if (composing && ReferenceEquals(sender, e.OriginalSource) && string.IsNullOrEmpty(e.TextComposition?.CompositionText)) { composing = false; if (paused) { paused = false; resume?.Invoke(); } } }), true);");
             sb.Append(indent).AppendLine("            editor.AddHandler(global::System.Windows.Input.TextCompositionManager.PreviewTextInputEvent,");
             sb.Append(indent).AppendLine("                new global::System.Windows.Input.TextCompositionEventHandler((sender, e) => { if (composing && ReferenceEquals(sender, e.OriginalSource)) composing = false; }), true);");
             sb.Append(indent).AppendLine("            editor.AddHandler(global::System.Windows.Input.Keyboard.LostKeyboardFocusEvent,");
-            sb.Append(indent).AppendLine("                new global::System.Windows.Input.KeyboardFocusChangedEventHandler((_, _) => { composing = false; }), true);");
+            sb.Append(indent).AppendLine("                new global::System.Windows.Input.KeyboardFocusChangedEventHandler((_, _) => { composing = false; if (paused) { paused = false; resume?.Invoke(); } }), true);");
             sb.Append(indent).AppendLine("            editor.AddHandler(global::System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent,");
-            sb.Append(indent).AppendLine("                new global::System.Windows.RoutedEventHandler((sender, e) => { if (!composing && ReferenceEquals(sender, e.OriginalSource)) write(); }), true);");
+            sb.Append(indent).AppendLine("                new global::System.Windows.RoutedEventHandler((sender, e) => { if (!composing && ReferenceEquals(sender, e.OriginalSource)) { paused = false; write(); } }), true);");
             sb.Append(indent).AppendLine("            editor.AddHandler(global::System.Windows.Input.TextCompositionManager.TextInputEvent,");
-            sb.Append(indent).AppendLine("                new global::System.Windows.Input.TextCompositionEventHandler((sender, e) => { if (composing && ReferenceEquals(sender, e.OriginalSource)) { composing = false; write(); } }), true);");
+            sb.Append(indent).AppendLine("                new global::System.Windows.Input.TextCompositionEventHandler((sender, e) => { if (composing && ReferenceEquals(sender, e.OriginalSource)) { composing = false; paused = false; write(); } }), true);");
             sb.Append(indent).AppendLine("        }");
         }
         if ((support & WpfNativeBindingSupport.DirectIndex) != 0)
@@ -349,6 +350,11 @@ internal static class WpfNativeDirectBindingEmitter
             """);
     }
 
+    // A notifying row is already retained by its last hop subscription.
+    private static bool NeedsWriteOwner(WpfNativeDirectBindingPlanner.DirectEntry entry) =>
+        entry.TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entry.Steps.Length > 1 &&
+        !entry.Steps[entry.Steps.Length - 1].Notifies;
+
     private static bool CanResumeEdit(WpfNativeDirectBindingPlanner.DirectEntry entry) =>
         entry.TwoWay == WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus && entry.Steps.Length == 1;
 
@@ -434,6 +440,8 @@ internal static class WpfNativeDirectBindingEmitter
 
         for (var i = 0; i < entries.Count; i++)
         {
+            if (NeedsWriteOwner(entries[i]))
+                sb.Append(indent).Append("        private object? _writeOwner_").Append(i).AppendLine(";");
             if (entries[i].FormatNumber)
                 sb.Append(indent).Append("        private LanguageObserver? _language_").Append(i).AppendLine(";");
             if (entries[i].TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entries[i].DebounceMilliseconds > 0)
@@ -567,6 +575,8 @@ internal static class WpfNativeDirectBindingEmitter
         {
             if (entries[i].TwoWay != WpfNativeDirectBindingPlanner.TwoWayKind.None && entries[i].DebounceMilliseconds > 0)
                 sb.Append(indent).Append("            _debounce_").Append(i).AppendLine("?.Stop();");
+            if (NeedsWriteOwner(entries[i]))
+                sb.Append(indent).Append("            _writeOwner_").Append(i).AppendLine(" = null;");
         }
         sb.Append(indent).AppendLine("        }");
         sb.AppendLine();
@@ -712,7 +722,9 @@ internal static class WpfNativeDirectBindingEmitter
                 case WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxPropertyChanged:
                     if (entry.DebounceMilliseconds > 0)
                     {
-                        sb.Append(indent).Append("            if (").Append(field).Append(" is not null) WireEditor(").Append(field).Append(", OnWrite_").Append(i).Append(", () => _debounce_").Append(i).AppendLine("?.Stop());");
+                        sb.Append(indent).Append("            if (").Append(field).Append(" is not null) WireEditor(").Append(field).Append(", OnWrite_").Append(i)
+                            .Append(", () => { if (_debounce_").Append(i).Append(" is { IsEnabled: true } __pending) { __pending.Stop(); return true; } return false; }, OnWrite_")
+                            .Append(i).AppendLine(");");
                         OnRouted("UIElement.LostFocusEvent", $"if (_debounce_{i} is {{ IsEnabled: true }} __pending) {{ __pending.Stop(); CommitWrite_{i}(); }}", handledEventsToo: false);
                     }
                     else
@@ -722,7 +734,7 @@ internal static class WpfNativeDirectBindingEmitter
                     break;
                 case WpfNativeDirectBindingPlanner.TwoWayKind.TextBoxLostFocus:
                     OnRouted("Controls.Primitives.TextBoxBase.TextChangedEvent", $"if (!_writing{field}) _edited_{i} = source is not null;");
-                    OnRouted("UIElement.LostFocusEvent", $"if (!_edited_{i}) return; _edited_{i} = false; {write}", handledEventsToo: false);
+                    OnRouted("UIElement.LostFocusEvent", $"if (!_edited_{i} || source is null) return; _edited_{i} = false; {write}", handledEventsToo: false);
                     break;
                 case WpfNativeDirectBindingPlanner.TwoWayKind.ToggleButtonChecked:
                     OnRouted("Controls.Primitives.ToggleButton.CheckedEvent", write);
@@ -797,6 +809,14 @@ internal static class WpfNativeDirectBindingEmitter
                 if (!step.IsValueType)
                     sb.Append(bodyIndent).Append("            if (").Append(v).AppendLine(" is null) return;");
                 ownerExpr = v;
+            }
+            // A worker can replace the row before its notification reaches the
+            // dispatcher. Only commit to the owner that supplied the editor value.
+            if (entry.Steps.Length > 1)
+            {
+                var expected = NeedsWriteOwner(entry) ? $"_writeOwner_{i}" : $"_hop_{i}_{entry.Steps.Length - 2}?.Source";
+                sb.Append(bodyIndent).Append("            if (!ReferenceEquals(").Append(ownerExpr)
+                    .Append(", ").Append(expected).AppendLine(")) return;");
             }
             var leaf = entry.Steps[entry.Steps.Length - 1];
             string value;
@@ -899,6 +919,8 @@ internal static class WpfNativeDirectBindingEmitter
             }
             return;
         }
+        if (NeedsWriteOwner(entry))
+            sb.Append(indent).Append("_writeOwner_").Append(entryIndex).AppendLine(" = null;");
         var curExpr = "__src";
         for (var h = 0; h < entry.Steps.Length - 1; h++)
         {
@@ -926,6 +948,8 @@ internal static class WpfNativeDirectBindingEmitter
             }
             curExpr = hopVar;
         }
+        if (NeedsWriteOwner(entry))
+            sb.Append(indent).Append("_writeOwner_").Append(entryIndex).Append(" = ").Append(curExpr).AppendLine(";");
         Read(entry.Steps.Length - 1, curExpr, "__value");
         if (CanResumeEdit(entry))
         {

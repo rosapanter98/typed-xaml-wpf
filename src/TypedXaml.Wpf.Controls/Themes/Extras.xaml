@@ -504,7 +504,7 @@
                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         <Ellipse x:Name="Photo">
                             <Ellipse.Fill>
-                                <ImageBrush ImageSource="{TemplateBinding Source}" Stretch="UniformToFill"/>
+                                <ImageBrush ImageSource="{Binding Source, RelativeSource={RelativeSource TemplatedParent}}" Stretch="UniformToFill"/>
                             </Ellipse.Fill>
                         </Ellipse>
                     </Grid>

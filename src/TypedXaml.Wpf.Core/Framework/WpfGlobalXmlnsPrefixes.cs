@@ -13,13 +13,25 @@ internal static class WpfGlobalXmlnsPrefixes
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
         if (string.IsNullOrWhiteSpace(rawValue)) return aliases;
 
+        string? lastKey = null;
         foreach (var entry in rawValue!.Split(Separators, StringSplitOptions.RemoveEmptyEntries))
         {
             var separator = entry.IndexOf('=');
             if (separator < 0) continue;
+            var key = entry.Substring(0, separator).Trim();
             var xmlNamespace = entry.Substring(separator + 1).Trim();
-            if (xmlNamespace.Length != 0)
-                aliases[entry.Substring(0, separator).Trim()] = xmlNamespace;
+            if (xmlNamespace.Length == 0) continue;
+            if (string.Equals(key, "assembly", StringComparison.OrdinalIgnoreCase) &&
+                lastKey is not null &&
+                aliases.TryGetValue(lastKey, out var previous) &&
+                previous.StartsWith("clr-namespace:", StringComparison.OrdinalIgnoreCase) &&
+                previous.IndexOf(";assembly=", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                aliases[lastKey] = previous + ";assembly=" + xmlNamespace;
+                continue;
+            }
+            aliases[key] = xmlNamespace;
+            lastKey = key;
         }
 
         return aliases;

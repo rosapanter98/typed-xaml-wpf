@@ -55,6 +55,13 @@ internal static class Program
             };
         }
 
+#if CHECKOUT_VERIFY_COMPONENTS
+        if (args is ["--benchmark-reactive"])
+        {
+            ReactiveBenchmark.Run();
+            return 0;
+        }
+#endif
 #if CHECKOUT_VERIFY_SYNTAX_210
         if (args is ["--verify-stress", var stressCase])
         {

@@ -646,8 +646,8 @@ public sealed class WpfNativeBindingCompiler
         }
 
         spacing?.Apply();
-        inlineStates?.Apply();
         nativeMarkup.ApplyPropertyAttributeNames();
+        inlineStates?.Apply();
         if (HasErrors(diagnostics)) return WithDiagnosticSpans(Failure(diagnostics));
 
         // Structural lowering adds attributes only after all original-source

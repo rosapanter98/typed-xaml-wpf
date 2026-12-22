@@ -1,0 +1,49 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$BeforeDll,
+    [Parameter(Mandatory)][string]$AfterDll,
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [ValidateSet('compiled','stock','light','native')][string]$Variant = 'compiled',
+    [ValidateRange(1,100)][int]$Pairs = 4
+)
+
+$ErrorActionPreference = 'Stop'
+$apps = @{
+    Before = (Resolve-Path -LiteralPath $BeforeDll).Path
+    After = (Resolve-Path -LiteralPath $AfterDll).Path
+}
+if ($apps.Before -eq $apps.After) { throw 'Supply separate build outputs.' }
+$folder = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
+$previous = $env:CHECKOUT_GRID_VARIANT
+$reference = $null
+try {
+    $env:CHECKOUT_GRID_VARIANT = $Variant
+    for ($pair = 1; $pair -le $Pairs; $pair++) {
+        $order = if ($pair % 2) { 'Before','After' } else { 'After','Before' }
+        foreach ($side in $order) {
+            $out = Join-Path $folder "$pair-$side"
+            $lines = & "$PSScriptRoot/Test-CheckoutPopups.ps1" -AppDll $apps[$side] -Probe Stress -StressCase grid-live -OutputDirectory $out
+            $results = @($lines | Where-Object { $_ -like 'GRID *' })
+            if ($results.Count -ne 1) { throw "Expected one grid measurement in $out." }
+            $run = $results[0].Substring(5) | ConvertFrom-Json
+            if (!$reference) { $reference = $run }
+            foreach ($key in 'Grid','Rows','Steps','Seed') {
+                if ($null -eq $run.$key -or $reference.$key -ne $run.$key) { throw "Inconsistent $key in $out." }
+            }
+            [pscustomobject]@{
+                Pair = $pair
+                Build = $side
+                UpdateMs = $run.Updates.MedianMs
+                BeginMs = $run.BeginEdit.MedianMs
+                CommitMs = $run.Commit.MedianMs
+                EditMs = $run.Edits.MedianMs
+                EditBytes = $run.Edits.UiBytesPerBatch
+                PeakRows = $run.PeakRealized
+            }
+        }
+    }
+}
+finally {
+    $env:CHECKOUT_GRID_VARIANT = $previous
+}

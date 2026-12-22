@@ -41,6 +41,7 @@ public static class Layout
     {
         private readonly FrameworkElement child;
         private Panel? parent;
+        private SizeChangedEventHandler? parentSizeChanged;
         private bool hidden;
 
         internal WidthRule(FrameworkElement child)
@@ -76,15 +77,31 @@ public static class Layout
 
         private void TrackParent()
         {
-            if (parent is not null) parent.SizeChanged -= ParentSizeChanged;
+            if (parent is not null && parentSizeChanged is not null)
+                parent.SizeChanged -= parentSizeChanged;
             parent = VisualTreeHelper.GetParent(child) as Panel;
-            if (parent is not null) parent.SizeChanged += ParentSizeChanged;
+            parentSizeChanged = null;
+            if (parent is not null)
+            {
+                var weak = new WeakReference<WidthRule>(this);
+                var currentParent = parent;
+                SizeChangedEventHandler? relay = null;
+                relay = (s, e) =>
+                {
+                    if (weak.TryGetTarget(out var target)) target.ParentSizeChanged(s, e);
+                    else currentParent.SizeChanged -= relay;
+                };
+                parentSizeChanged = relay;
+                currentParent.SizeChanged += relay;
+            }
         }
 
         private void StopTracking()
         {
-            if (parent is not null) parent.SizeChanged -= ParentSizeChanged;
+            if (parent is not null && parentSizeChanged is not null)
+                parent.SizeChanged -= parentSizeChanged;
             parent = null;
+            parentSizeChanged = null;
             Hide(false);
         }
 

@@ -440,9 +440,9 @@ internal static class CodeGenUtilities
                 if (__directTypeToken.Contains('.'))
                 {
                     var __resolvedRt = ResolveRuntimeType(__directTypeToken);
-                    if (__resolvedRt is not null)
+                    if (__resolvedRt is not null && !__resolvedRt.IsGenericType && __resolvedRt.FullName is { } __resolvedFullName && __resolvedFullName.IndexOf('`') < 0)
                     {
-                        return "typeof(" + QualifyType(__resolvedRt.FullName) + ")";
+                        return "typeof(" + QualifyType(__resolvedFullName.Replace('+', '.')) + ")";
                     }
                 }
 
@@ -567,7 +567,7 @@ internal static class CodeGenUtilities
             }
         }
 
-        if (normalizedType == "string" || normalizedType == "System.String" || normalizedType == "object" || normalizedType == "System.Object")
+        if (normalizedType is "string" or "System.String" or "string?" or "System.String?" or "object" or "System.Object" or "object?" or "System.Object?")
         {
             return valueExpression;
         }
@@ -587,9 +587,9 @@ internal static class CodeGenUtilities
                 if (__literal.IndexOf('.') >= 0)
                 {
                     var __rt = ResolveRuntimeType(__literal);
-                    if (__rt is not null)
+                    if (__rt is not null && !__rt.IsGenericType && __rt.FullName is { } __rtFullName && __rtFullName.IndexOf('`') < 0)
                     {
-                        return "typeof(" + QualifyType(__rt.FullName) + ")";
+                        return "typeof(" + QualifyType(__rtFullName.Replace('+', '.')) + ")";
                     }
                 }
             }
@@ -683,14 +683,14 @@ internal static class CodeGenUtilities
                 // XAML image paths may be expressed relative to the .xaml file (for example
                 // "../Resources/foo.png"). WPF pack URIs address project resources from the
                 // assembly root; collapse leading relative navigation segments.
-                while (normalizedPath.StartsWith("../", StringComparison.Ordinal))
+                while (true)
                 {
-                    normalizedPath = normalizedPath.Substring(3);
-                }
-
-                while (normalizedPath.StartsWith("./", StringComparison.Ordinal))
-                {
-                    normalizedPath = normalizedPath.Substring(2);
+                    if (normalizedPath.StartsWith("../", StringComparison.Ordinal))
+                        normalizedPath = normalizedPath.Substring(3);
+                    else if (normalizedPath.StartsWith("./", StringComparison.Ordinal))
+                        normalizedPath = normalizedPath.Substring(2);
+                    else
+                        break;
                 }
 
                 // WPF resource keys in .g.resources are normalized to lower-case paths

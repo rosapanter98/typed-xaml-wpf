@@ -1,5 +1,25 @@
 # Changelog
 
+## [3.0.0-rc.1] (unreleased)
+
+- When a background update replaces a nested model, pending direct edits no
+  longer overwrite the new model before the UI processes its notification.
+- Two-way editors on notifying paths inside a `BindingGroup` or `ItemBindingGroup` now
+  participate in commit and cancellation. Inline DataGrid templates also
+  commit pending text edits with the row. Immediate edits outside declared groups
+  remain eligible for direct updates.
+- Shared collections no longer keep discarded WPF components alive before
+  first mount. Mounted components use direct events. A rejected collection
+  replacement keeps notifications working on the original collection.
+- Panel components preserve an explicit `DataContext` binding even if its
+  first value is null.
+- `typed-xaml ai-rules` now recommends `{tx:Resource Key}` and explains the
+  3.0 opt-ins. The shorter `{Resource Key}` fails compilation.
+- The [Checkout suite](samples/EquipmentCheckout/README.md#stress-the-editor-on-a-private-desktop)
+  runs the workflow, extended binding checks, keyboard and popup probes and
+  stress tests on private desktops. See [upgrading to 3.0](docs/Upgrade3.md)
+  for the default binding mode and rollback steps.
+
 ## [3.0.0-preview.2]
 
 - Direct bindings now respect nested data contexts, clear stale values when a model disappears, and refresh sibling editors after writes. Unsupported update triggers, searchable lists, and custom control defaults stay with WPF.

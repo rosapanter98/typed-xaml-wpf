@@ -129,6 +129,8 @@ public sealed class NativeEditableColumnTests
     [InlineData("Editable='True'", false, true, false)]
     [InlineData("Editable='False'", false, false, true)]
     [InlineData("IsReadOnly='True'", false, false, true)]
+    [InlineData("Format='N2'", false, false, false)]
+    [InlineData("Editor='{StaticResource Template}'", false, false, false)]
     public void Completion_respects_explicit_editability(string flag, bool editable, bool editor, bool format)
     {
         var fixture = Prepare($"<Column Bind='Name' {flag} />");

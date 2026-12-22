@@ -640,10 +640,12 @@ internal static class WpfCompiledBinding
             if (isConversionOption ? context.NativeBindingArguments is null : !isLiteralOption)
             { failure ??= "Option '" + name + "' is not supported; use Binding for this behavior."; continue; }
             // Normalization can turn an escaped opening brace into a literal brace.
+            var rawToken = preserveXmlValue ? option.Value : (option.RawValue ?? option.Value).Trim();
+            var isQuotedStringFormat = !preserveXmlValue && name == "StringFormat" && XamlQuotedValueSemantics.IsWrapped(rawToken);
             var rawValue = preserveXmlValue ? option.Value :
                 XamlQuotedValueSemantics.TrimAndUnquote(option.RawValue ?? option.Value);
             if (rawValue.StartsWith("{}", StringComparison.Ordinal)) value = value.Substring(2);
-            else if (rawValue.StartsWith("{", StringComparison.Ordinal))
+            else if (!isQuotedStringFormat && rawValue.StartsWith("{", StringComparison.Ordinal))
             {
                 if ((objectForm || name != "StringFormat") && Parser.TryParseMarkupExtension(rawValue, out var nested))
                 {
@@ -762,7 +764,7 @@ internal static class WpfCompiledBinding
             return true;
         }
         if (context.NativePathQuery?.RecordPathProperty is { } recordPathProperty &&
-            requiresDependencyPropertyTarget && !explicitSource && !ambientDependencyPath && !objectForm && !attached &&
+            !explicitSource && !ambientDependencyPath && !objectForm && !attached &&
             assignment.Condition is null && (generatedControlTarget || assignment.XmlNamespace.Length == 0) &&
             indexedAccess is null && steps.Count == memberNames.Length)
         {

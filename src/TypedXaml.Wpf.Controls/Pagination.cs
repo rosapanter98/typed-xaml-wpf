@@ -28,7 +28,7 @@ public sealed partial class Pagination : Control
 
     partial void OnPageChanged(int value) => Synchronize(raiseEvent: true);
     partial void OnTotalPagesChanged(int value) => Synchronize(raiseEvent: false);
-    partial void OnTotalItemsChanged(int value) => Synchronize(raiseEvent: false);
+    partial void OnTotalItemsChanged(int value) => Synchronize(raiseEvent: false, fromTotalItems: true);
     partial void OnPageSizeChanged(int value) => Synchronize(raiseEvent: false);
 
     [OnClick(nameof(FirstButton))]
@@ -43,20 +43,25 @@ public sealed partial class Pagination : Control
     [OnClick(nameof(LastButton))]
     private void OnLastClick() => SetCurrentValue(PageProperty, Math.Max(1, TotalPages));
 
-    private void Synchronize(bool raiseEvent)
+    private void Synchronize(bool raiseEvent, bool fromTotalItems = false)
     {
         if (synchronizing) return;
         synchronizing = true;
+        var pageClamped = false;
         try
         {
             var size = Math.Max(1, PageSize);
             if (PageSize != size) SetCurrentValue(PageSizeProperty, size);
             var total = TotalItems > 0
                 ? Math.Max(1, (int)Math.Ceiling(TotalItems / (double)size))
-                : Math.Max(1, TotalPages);
+                : fromTotalItems ? 1 : Math.Max(1, TotalPages);
             if (TotalPages != total) SetCurrentValue(TotalPagesProperty, total);
             var current = Math.Clamp(Page, 1, total);
-            if (Page != current) SetCurrentValue(PageProperty, current);
+            if (Page != current)
+            {
+                SetCurrentValue(PageProperty, current);
+                pageClamped = true;
+            }
 
             CanGoPrevious = current > 1;
             CanGoNext = current < total;
@@ -67,6 +72,6 @@ public sealed partial class Pagination : Control
             synchronizing = false;
         }
 
-        if (raiseEvent) PageChanged?.Invoke(this, Page);
+        if (raiseEvent || pageClamped) PageChanged?.Invoke(this, Page);
     }
 }

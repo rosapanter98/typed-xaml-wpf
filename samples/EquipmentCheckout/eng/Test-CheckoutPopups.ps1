@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$AppDll,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateSet('Popups', 'KeyboardFocus', 'Composition', 'WindowLifetime', 'Controls', 'Workflow', 'Stress')][string]$Probe = 'Popups',
+    [ValidateSet('Popups', 'KeyboardFocus', 'Composition', 'WindowLifetime', 'Controls', 'Workflow', 'Extended', 'Stress', 'Suite')][string]$Probe = 'Popups',
     [ValidateSet('grid', 'grid-live', 'swap', 'memory', 'mixed')][string[]]$StressCase = @('grid', 'swap', 'memory', 'mixed')
 )
 
@@ -62,7 +62,7 @@ public static class CheckoutPopupDesktop
 
 $dll = (Resolve-Path -LiteralPath $AppDll).Path
 $dotnet = (Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source
-$timeoutMs = if ($Probe -eq 'Stress') { 300000 } else { 45000 }
+$timeoutMs = if ($Probe -in 'Stress', 'Extended', 'Suite') { 300000 } else { 45000 }
 $directory = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 function Invoke-CheckoutDesktopProbe([string]$argument, [string]$logName) {
     $logPath = Join-Path $directory $logName
@@ -93,6 +93,7 @@ function Invoke-CheckoutDesktopProbe([string]$argument, [string]$logName) {
         }
         if ([CheckoutPopupDesktop]::WaitForSingleObject($process.Process, $timeoutMs) -ne 0) {
             [CheckoutPopupDesktop]::TerminateProcess($process.Process, 1) | Out-Null
+            [CheckoutPopupDesktop]::WaitForSingleObject($process.Process, 5000) | Out-Null
             throw "The private probe process did not finish. See $logPath"
         }
         if (![CheckoutPopupDesktop]::GetExitCodeProcess($process.Process, [ref]$code)) {
@@ -109,7 +110,18 @@ function Invoke-CheckoutDesktopProbe([string]$argument, [string]$logName) {
     if ($code -ne 0) { throw "The private probe process exited with $code. See $logPath" }
 }
 
-$cases = switch ($Probe) {
+# Extended runs the shared Checkout workflow, including LoanWorkspace when enabled.
+# Controls is a separate executable (ControlsSmoke.dll).
+$probes = if ($Probe -eq 'Suite') {
+    'Extended', 'KeyboardFocus', 'WindowLifetime', 'Composition', 'Popups', 'Stress'
+} else {
+    $Probe
+}
+if ('Extended' -in $probes -and $env:CHECKOUT_MYSQL) {
+    throw 'Clear CHECKOUT_MYSQL to run the extended suite with a private SQLite database.'
+}
+$cases = switch ($probes) {
+    'Extended' { @{ Argument = '--verify "' + (Join-Path $directory 'workflow') + '"'; Log = 'extended.log' } }
     'Stress' {
         foreach ($name in $StressCase) {
             @{ Argument = "--verify-stress $name"; Log = "stress-$name.log" }

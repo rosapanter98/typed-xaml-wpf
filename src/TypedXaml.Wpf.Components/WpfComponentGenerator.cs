@@ -120,10 +120,10 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
             [global::System.AttributeUsage(global::System.AttributeTargets.Class, Inherited = false)]
             internal sealed class ComponentAttribute : global::System.Attribute { }
 
-            [global::System.AttributeUsage(global::System.AttributeTargets.Field)]
+            [global::System.AttributeUsage(global::System.AttributeTargets.Field | global::System.AttributeTargets.Property)]
             internal sealed class ObservableAttribute : global::System.Attribute { }
 
-            [global::System.AttributeUsage(global::System.AttributeTargets.Field)]
+            [global::System.AttributeUsage(global::System.AttributeTargets.Field | global::System.AttributeTargets.Property)]
             internal sealed class StateAttribute : global::System.Attribute { }
 
             [global::System.AttributeUsage(global::System.AttributeTargets.Property)]
@@ -140,6 +140,15 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
             {
                 public string? CanExecute { get; set; }
                 public bool AllowConcurrentExecutions { get; set; }
+                public bool Cancelable { get; set; }
+                public bool FlowExceptionsToTaskScheduler { get; set; }
+            }
+
+            [global::System.AttributeUsage(global::System.AttributeTargets.Property | global::System.AttributeTargets.Method, AllowMultiple = true)]
+            internal sealed class DependsOnAttribute : global::System.Attribute
+            {
+                public DependsOnAttribute(string path) => Path = path;
+                public string Path { get; }
             }
         }
         """;
@@ -170,7 +179,7 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                 or "OnKeyDown" or "OnKeyDownAttribute" or "VisualState" or "VisualStateAttribute"
                 or "Component" or "ComponentAttribute" or "Observable" or "ObservableAttribute"
                 or "State" or "StateAttribute" or "Prop" or "PropAttribute"
-                or "Command" or "CommandAttribute",
+                or "Command" or "CommandAttribute" or "DependsOn" or "DependsOnAttribute",
             static (syntax, _) => (AttributeSyntax)syntax.Node);
         var register = context.AnalyzerConfigOptionsProvider.Select(static (options, _) =>
             !options.GlobalOptions.TryGetValue("build_property.TypedXamlAutoRegisterViews", out var value) ||
@@ -264,6 +273,15 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                             fieldDecl.Declaration.Variables.FirstOrDefault() is { } fieldVar &&
                             semantic.GetDeclaredSymbol(fieldVar, token)?.ContainingType is { } fieldOwner)
                             reactiveOwners.Add(fieldOwner);
+                        else if (declaration is PropertyDeclarationSyntax state &&
+                            semantic.GetDeclaredSymbol(state, token)?.ContainingType is { } stateOwner)
+                            reactiveOwners.Add(stateOwner);
+                        break;
+                    case "DependsOnAttribute":
+                        emitReactive = true;
+                        if (declaration is MemberDeclarationSyntax dependency &&
+                            semantic.GetDeclaredSymbol(dependency, token)?.ContainingType is { } dependencyOwner)
+                            reactiveOwners.Add(dependencyOwner);
                         break;
                     case "PropAttribute":
                         emitReactive = true;
@@ -301,8 +319,11 @@ public sealed partial class WpfComponentGenerator : IIncrementalGenerator
                 ownerStates.Contains(propertySymbol.Name);
             AddProperty(output, compilation, properties, generatedMembers, propertySyntax, propertySymbol, hasAcceptedState);
         }
+        var emitPendingCollection = false;
         foreach (var owner in reactiveOwners)
-            EmitReactiveComponent(output, compilation, owner, reactiveOwners, generatedMembers);
+            EmitReactiveComponent(output, compilation, owner, reactiveOwners, generatedMembers, ref emitPendingCollection);
+        if (emitPendingCollection)
+            output.AddSource("TypedXaml.PendingCollection.g.cs", SourceText.From(PendingCollectionSource, Encoding.UTF8));
         foreach (var (eventOwner, eventAttr) in pendingEvents)
         {
             if (!events.TryGetValue(eventOwner, out var names))

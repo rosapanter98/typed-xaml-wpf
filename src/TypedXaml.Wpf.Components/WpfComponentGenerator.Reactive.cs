@@ -11,8 +11,82 @@ namespace TypedXaml.Wpf.Components;
 
 public sealed partial class WpfComponentGenerator
 {
+    // One helper per compilation. Let WPF purge abandoned subscriptions, but forward
+    // each notification directly since an individual link has only one recipient.
+    private const string PendingCollectionSource = Header + """
+        namespace TypedXaml.Wpf
+        {
+            using global::System;
+            using global::System.Collections.Specialized;
+            using global::System.Windows;
+
+            internal sealed class __TxPendingCollection
+            {
+                private readonly Relay relay;
+                private EventHandler<NotifyCollectionChangedEventArgs>? handler;
+
+                internal __TxPendingCollection(INotifyCollectionChanged source, EventHandler<NotifyCollectionChangedEventArgs> handler)
+                {
+                    this.handler = handler;
+                    relay = new Relay(source, this);
+                    Cleanup.Current.Add(relay, handler);
+                }
+
+                internal void Detach()
+                {
+                    // A previous listener may replace the collection during the same event.
+                    if (handler is not { } current) return;
+                    handler = null;
+                    Cleanup.Current.Remove(relay, current);
+                }
+
+                private sealed class Relay
+                {
+                    internal readonly INotifyCollectionChanged Source;
+                    private readonly WeakReference<__TxPendingCollection> target;
+                    internal Relay(INotifyCollectionChanged source, __TxPendingCollection owner)
+                    {
+                        Source = source;
+                        target = new WeakReference<__TxPendingCollection>(owner);
+                    }
+
+                    internal void Forward(object? sender, NotifyCollectionChangedEventArgs args)
+                    {
+                        if (target.TryGetTarget(out var recipient)) recipient.handler?.Invoke(sender, args);
+                    }
+                }
+
+                private sealed class Cleanup : WeakEventManager
+                {
+                    internal static Cleanup Current
+                    {
+                        get
+                        {
+                            if (GetCurrentManager(typeof(Cleanup)) is Cleanup existing) return existing;
+                            var manager = new Cleanup();
+                            SetCurrentManager(typeof(Cleanup), manager);
+                            return manager;
+                        }
+                    }
+                    internal void Add(Relay source, Delegate handler) => ProtectedAddHandler(source, handler);
+                    internal void Remove(Relay source, Delegate handler) => ProtectedRemoveHandler(source, handler);
+                    protected override void StartListening(object source)
+                    {
+                        var relay = (Relay)source;
+                        relay.Source.CollectionChanged += relay.Forward;
+                    }
+                    protected override void StopListening(object source)
+                    {
+                        var relay = (Relay)source;
+                        relay.Source.CollectionChanged -= relay.Forward;
+                    }
+                }
+            }
+        }
+        """;
+
     private static void EmitReactiveComponent(SourceProductionContext output, Compilation compilation, INamedTypeSymbol owner,
-        HashSet<INamedTypeSymbol> reactiveOwners, Dictionary<INamedTypeSymbol, HashSet<string>> generatedMembers)
+        HashSet<INamedTypeSymbol> reactiveOwners, Dictionary<INamedTypeSymbol, HashSet<string>> generatedMembers, ref bool emitPendingCollection)
     {
         var token = output.CancellationToken;
         if (owner.ContainingType is not null || owner.IsFileLocal)
@@ -35,15 +109,20 @@ public sealed partial class WpfComponentGenerator
 
         // Members generated for another source class are not in this compilation yet.
         // Reuse its event and notification method, including through generic base classes.
-        var reactiveBase = owner.BaseType;
-        while (reactiveBase is not null && !reactiveOwners.Contains(reactiveBase.OriginalDefinition))
-            reactiveBase = reactiveBase.BaseType;
-        var baseWillEmitInpc = reactiveBase is not null && reactiveBase.ContainingType is null &&
-            !reactiveBase.OriginalDefinition.IsFileLocal &&
-            IsPartialClass(reactiveBase.OriginalDefinition) &&
-            !HasMemberInHierarchy(reactiveBase.OriginalDefinition, "PropertyChanged");
-        var baseWillEmitOnPropertyChanged = baseWillEmitInpc &&
-            !HasAccessibleOnPropertyChanged(reactiveBase!.OriginalDefinition, compilation);
+        var baseWillEmitInpc = false;
+        var baseWillEmitOnPropertyChanged = false;
+        for (var cur = owner.BaseType; cur is not null; cur = cur.BaseType)
+        {
+            var def = cur.OriginalDefinition;
+            if (!reactiveOwners.Contains(def) || cur.ContainingType is not null || def.IsFileLocal || !IsPartialClass(def))
+                continue;
+            var curEmitsInpc = !HasMemberInHierarchy(def, "PropertyChanged");
+            var curOwnsInpc = def.GetMembers("PropertyChanged").Length > 0;
+            if (curEmitsInpc)
+                baseWillEmitInpc = true;
+            if (!cur.IsSealed && (curEmitsInpc || curOwnsInpc) && !HasAccessibleOnPropertyChanged(def, compilation))
+                baseWillEmitOnPropertyChanged = true;
+        }
         var implementsInpc = baseWillEmitInpc || inpcSymbol is not null && (
             SymbolEqualityComparer.Default.Equals(owner, inpcSymbol) ||
             owner.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, inpcSymbol)));
@@ -59,9 +138,13 @@ public sealed partial class WpfComponentGenerator
 
         if (!generatedMembers.TryGetValue(owner, out var ownerGenerated))
             generatedMembers.Add(owner, ownerGenerated = new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        if (!hasPropertyChangedEvent)
+            ownerGenerated.Add("PropertyChanged");
+        if (!hasOnPropertyChanged)
+            ownerGenerated.Add("OnPropertyChanged");
 
         // Collect [Observable] / [State] fields
-        var stateFields = new List<(IFieldSymbol Field, string PropertyName)>();
+        var stateFields = new List<(StateStorage Field, string PropertyName)>();
         var seenStateProps = new HashSet<string>(StringComparer.Ordinal);
         foreach (var field in owner.GetMembers().OfType<IFieldSymbol>())
         {
@@ -76,8 +159,14 @@ public sealed partial class WpfComponentGenerator
                     $"Field '{field.Name}' cannot be readonly when annotated with [Observable] or [State]."));
                 continue;
             }
+            if (!ValidType(field.Type))
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, field.Locations.FirstOrDefault() ?? Location.None,
+                    $"Field '{field.Name}' has an unsupported type for [Observable] or [State]."));
+                continue;
+            }
             var propName = DerivePropertyName(field.Name);
-            if (string.IsNullOrEmpty(propName) || propName == field.Name)
+            if (string.IsNullOrEmpty(propName) || propName == field.Name || !SyntaxFacts.IsValidIdentifier(propName))
             {
                 output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, field.Locations.FirstOrDefault() ?? Location.None,
                     $"Field '{field.Name}' must be lowercase or underscore-prefixed so a distinct PascalCase property can be generated."));
@@ -91,7 +180,54 @@ public sealed partial class WpfComponentGenerator
                 continue;
             }
             ownerGenerated.Add(propName);
-            stateFields.Add((field, propName));
+            stateFields.Add((new StateStorage(field, field.Type, field.Name), propName));
+        }
+
+        // Partial state properties keep their attributes on the public member.
+        foreach (var prop in owner.GetMembers().OfType<IPropertySymbol>())
+        {
+            if (!prop.GetAttributes().Any(a =>
+                a.AttributeClass?.ToDisplayString() is "TypedXaml.Wpf.ObservableAttribute" or "TypedXaml.Wpf.StateAttribute"))
+                continue;
+            if (prop.IsStatic || !IsPartialProperty(prop, token) || prop.IsIndexer || prop.IsVirtual || prop.IsOverride ||
+                prop.IsAbstract || prop.IsRequired || prop.ReturnsByRef || prop.ReturnsByRefReadonly ||
+                prop.DeclaredAccessibility != Accessibility.Public ||
+                prop.GetMethod?.DeclaredAccessibility != Accessibility.Public ||
+                prop.SetMethod is not { DeclaredAccessibility: Accessibility.Public or Accessibility.Private, IsInitOnly: false } ||
+                !ValidType(prop.Type) || prop.GetAttributes().Any(a =>
+                    a.AttributeClass?.ToDisplayString() is "TypedXaml.Wpf.PropAttribute" or "TypedXaml.Wpf.DependencyPropertyAttribute") ||
+                prop.DeclaringSyntaxReferences.Any(r => r.GetSyntax(token) is PropertyDeclarationSyntax ps &&
+                    (ps.Initializer is not null || ps.AccessorList is null ||
+                     ps.AccessorList.Accessors.Any(a => a.Body is not null || a.ExpressionBody is not null))))
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, prop.Locations.FirstOrDefault() ?? Location.None,
+                    $"[State] or [Observable] on '{prop.Name}' requires a public partial instance property with get; set; or get; private set; and no initializer or dependency property attribute."));
+                continue;
+            }
+
+            var storage = "__state_" + prop.Name;
+            if (!owner.GetMembers(storage).IsEmpty || !ownerGenerated.Add(storage))
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, prop.Locations.FirstOrDefault() ?? Location.None,
+                    $"Generated backing field '{storage}' for '{prop.Name}' collides with an existing member."));
+                continue;
+            }
+            stateFields.Add((new StateStorage(prop, prop.Type, storage), prop.Name));
+        }
+
+        var validationAttribute = compilation.GetTypeByMetadataName("System.ComponentModel.DataAnnotations.ValidationAttribute");
+        var validated = stateFields.Where(s => HasValidationRule(s.Field.Source, validationAttribute)).ToList();
+        var hasValidation = validated.Count > 0 && !owner.AllInterfaces.Any(i =>
+            i.ToDisplayString() == "System.ComponentModel.INotifyDataErrorInfo");
+        if (hasValidation)
+        {
+            foreach (var name in new[] { "HasErrors", "GetErrors", "ErrorsChanged", "ValidateAllProperties" })
+            {
+                if (!HasMemberInHierarchy(owner, name) && ownerGenerated.Add(name)) continue;
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, owner.Locations.FirstOrDefault() ?? Location.None,
+                    $"Generated validation member '{name}' collides with an existing member. Implement INotifyDataErrorInfo to supply custom validation."));
+                return;
+            }
         }
 
         // Collect [Prop] partial properties
@@ -149,6 +285,12 @@ public sealed partial class WpfComponentGenerator
                 a.AttributeClass?.ToDisplayString() == "TypedXaml.Wpf.CommandAttribute");
             if (attr is null) continue;
             var isAsync = taskSymbol is not null && Inherits(method.ReturnType as INamedTypeSymbol, taskSymbol);
+            if (method.IsAsync && method.ReturnsVoid)
+            {
+                output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, method.Locations.FirstOrDefault() ?? Location.None,
+                    $"[Command] method '{method.Name}' cannot be async void; return Task instead."));
+                continue;
+            }
             if (!method.ReturnsVoid && !isAsync)
             {
                 output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, method.Locations.FirstOrDefault() ?? Location.None,
@@ -178,22 +320,26 @@ public sealed partial class WpfComponentGenerator
             IMethodSymbol? guard = null;
             if (!string.IsNullOrEmpty(canExecuteName))
             {
-                var candidates = owner.GetMembers(canExecuteName!).OfType<IMethodSymbol>()
-                    .Where(m => !m.IsStatic && !m.IsGenericMethod && m.ReturnType.SpecialType == SpecialType.System_Boolean);
+                var candidates = GetAccessibleHierarchyMembers(owner, canExecuteName!, compilation).OfType<IMethodSymbol>()
+                    .Where(m => !m.IsStatic && !m.IsGenericMethod && m.ReturnType.SpecialType == SpecialType.System_Boolean)
+                    .ToArray();
                 guard = candidates.FirstOrDefault(m => m.Parameters.Length == 0);
                 if (guard is null && method.Parameters.Length == 1)
                 {
                     var parameter = method.Parameters[0].Type;
                     var compatible = candidates.Where(m => m.Parameters.Length == 1 && m.Parameters[0].RefKind == RefKind.None &&
-                        compilation.ClassifyConversion(parameter, m.Parameters[0].Type) is { IsImplicit: true, IsUserDefined: false }).ToArray();
+                        (parameter.TypeKind == TypeKind.Dynamic
+                            ? m.Parameters[0].Type.SpecialType == SpecialType.System_Object || m.Parameters[0].Type.TypeKind == TypeKind.Dynamic
+                            : compilation.ClassifyConversion(parameter, m.Parameters[0].Type) is { IsImplicit: true, IsUserDefined: false })).ToArray();
                     guard = compatible.Length == 1 ? compatible[0] : compatible.FirstOrDefault(m =>
                         SymbolEqualityComparer.Default.Equals(parameter, m.Parameters[0].Type));
                 }
                 if (guard is null)
                 {
-                    var ceProp = owner.GetMembers(canExecuteName!).OfType<IPropertySymbol>()
+                    var ceProp = GetAccessibleHierarchyMembers(owner, canExecuteName!, compilation).OfType<IPropertySymbol>()
                         .FirstOrDefault(p => !p.IsStatic && p.GetMethod is not null && p.Type.SpecialType == SpecialType.System_Boolean);
-                    var ceGenerated = stateFields.Any(s => s.PropertyName == canExecuteName && s.Field.Type.SpecialType == SpecialType.System_Boolean);
+                    var ceGenerated = stateFields.Any(s => s.PropertyName == canExecuteName && s.Field.Type.SpecialType == SpecialType.System_Boolean) ||
+                        HasInheritedReactiveBoolProperty(owner, canExecuteName!, reactiveOwners);
                     if (ceProp is null && !ceGenerated)
                     {
                         output.ReportDiagnostic(Diagnostic.Create(ReactiveRule, method.Locations.FirstOrDefault() ?? Location.None,
@@ -207,6 +353,7 @@ public sealed partial class WpfComponentGenerator
             commands.Add(new CommandInfo(method, cmdPropName, isAsync, canExecuteName, guard, allowConcurrent));
         }
 
+        var nestedRoots = new HashSet<string>(StringComparer.Ordinal);
         // Build static dependency graph for get-only / expression-bodied computed properties
         static void CollectReferences(SyntaxNode body, HashSet<string> references)
         {
@@ -326,8 +473,21 @@ public sealed partial class WpfComponentGenerator
             sb.AppendLine("    public event global::System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;");
         if (!hasOnPropertyChanged)
         {
+            // Cache immutable args for the finite set of generated notifications.
+            // Preserve the string overload for custom and inherited notifications.
+            var notifications = dependents.Keys.Concat(dependents.Values.SelectMany(names => names))
+                .Distinct(StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+            const string argsType = "global::System.ComponentModel.PropertyChangedEventArgs";
+            for (var index = 0; index < notifications.Length; index++)
+                sb.Append("    private static readonly ").Append(argsType).Append(" __txChanged").Append(index)
+                    .Append(" = new ").Append(argsType).Append("(\"").Append(notifications[index]).AppendLine("\");");
             sb.Append(owner.IsSealed ? "    private" : "    protected").AppendLine(" void OnPropertyChanged(string? propertyName) =>");
-            sb.AppendLine("        PropertyChanged?.Invoke(this, new global::System.ComponentModel.PropertyChangedEventArgs(propertyName));");
+            sb.AppendLine("        PropertyChanged?.Invoke(this, propertyName switch");
+            sb.AppendLine("        {");
+            for (var index = 0; index < notifications.Length; index++)
+                sb.Append("            \"").Append(notifications[index]).Append("\" => __txChanged").Append(index).AppendLine(",");
+            sb.AppendLine("            _ => new global::System.ComponentModel.PropertyChangedEventArgs(propertyName)");
+            sb.AppendLine("        });");
         }
 
         var isFrameworkElement = Inherits(owner, feSymbol);
@@ -344,16 +504,35 @@ public sealed partial class WpfComponentGenerator
             if (MayNotifyCollection(prop.Type) && (dependents[prop.Name].Count > 0 || dependentCommands[prop.Name].Count > 0))
                 trackedCollections.Add((prop.Name, prop.Name, "__On" + prop.Name + "CollectionChanged", false));
 
+        // A view can be discarded before it ever reaches a PresentationSource.
+        // Use WPF's weak manager until first mount and direct events on the hot path.
+        string CollectionChange(string source, string handler, bool add, string receiver = "")
+        {
+            var direct = $"{source}.CollectionChanged {(add ? "+=" : "-=")} {receiver}{handler};";
+            if (!isFrameworkElement) return direct;
+            var slot = receiver + "__pending" + handler;
+            var weak = add
+                ? $"{slot} = new global::TypedXaml.Wpf.__TxPendingCollection({source}, {receiver}{handler});"
+                : $"{{ {slot}?.Detach(); {slot} = null; }}";
+            return $"{{ if ({receiver}__reactiveMounted) {direct} else {weak} }}";
+        }
+
         // Auto-wire DataContext on [Component] FrameworkElements without breaking parent [Prop] bindings:
         // - Window: set Window.DataContext = this when unset.
         // - UserControl/ContentControl: set Content.DataContext = this so outer <local:MyControl Prop="{Bind ...}"/>
         //   still evaluates against the parent's inherited DataContext!
         var eventArgsSymbol = compilation.GetTypeByMetadataName("System.EventArgs");
-        if (isComponent && isFrameworkElement &&
-            !owner.GetMembers("OnInitialized").OfType<IMethodSymbol>().Any(m =>
-                !m.IsStatic && m.MethodKind == MethodKind.Ordinary && !m.IsGenericMethod &&
+        var hasOwnOnInitialized = owner.GetMembers("OnInitialized").OfType<IMethodSymbol>().Any(m =>
+            !m.IsStatic && m.MethodKind == MethodKind.Ordinary && !m.IsGenericMethod &&
+            m.Parameters.Length == 1 && m.Parameters[0].RefKind == RefKind.None &&
+            SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, eventArgsSymbol));
+        var hasSealedBaseOnInitialized = false;
+        for (var cur = owner.BaseType; cur is not null && !hasSealedBaseOnInitialized; cur = cur.BaseType)
+            hasSealedBaseOnInitialized = cur.GetMembers("OnInitialized").OfType<IMethodSymbol>().Any(m =>
+                !m.IsStatic && m.IsSealed && m.MethodKind == MethodKind.Ordinary && !m.IsGenericMethod &&
                 m.Parameters.Length == 1 && m.Parameters[0].RefKind == RefKind.None &&
-                SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, eventArgsSymbol)))
+                SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, eventArgsSymbol));
+        if (isComponent && isFrameworkElement && !hasOwnOnInitialized && !hasSealedBaseOnInitialized)
         {
             sb.AppendLine("    protected override void OnInitialized(global::System.EventArgs e)");
             sb.AppendLine("    {");
@@ -368,7 +547,7 @@ public sealed partial class WpfComponentGenerator
             }
             else
             {
-                sb.AppendLine("        if (DataContext is null) DataContext = this;");
+                sb.AppendLine("        if (DataContext is null && ReadLocalValue(global::System.Windows.FrameworkElement.DataContextProperty) == global::System.Windows.DependencyProperty.UnsetValue) DataContext = this;");
             }
             if (trackedCollections.Count > 0)
                 sb.AppendLine("        __EnsureReactiveSourceHook();");
@@ -376,35 +555,44 @@ public sealed partial class WpfComponentGenerator
         }
         if (isFrameworkElement && trackedCollections.Count > 0)
         {
+            emitPendingCollection = true;
+            foreach (var tc in trackedCollections)
+                sb.Append("    private global::TypedXaml.Wpf.__TxPendingCollection? __pending").Append(tc.HandlerName).AppendLine(";");
             sb.AppendLine("    private bool __reactiveSourceHooked;");
             sb.AppendLine("    private bool __reactiveDetached;");
+            sb.AppendLine("    private bool __reactiveMounted;");
             sb.AppendLine("    private void __EnsureReactiveSourceHook()");
             sb.AppendLine("    {");
             sb.AppendLine("        if (__reactiveSourceHooked) return;");
             sb.AppendLine("        __reactiveSourceHooked = true;");
+            sb.AppendLine("        __reactiveMounted = global::System.Windows.PresentationSource.FromVisual(this) is not null;");
             sb.AppendLine("        global::System.Windows.PresentationSource.AddSourceChangedHandler(this, __OnReactiveSourceChanged);");
             sb.AppendLine("    }");
             sb.AppendLine("    private void __OnReactiveSourceChanged(object? sender, global::System.Windows.SourceChangedEventArgs e)");
             sb.AppendLine("    {");
-            sb.AppendLine("        __reactiveDetached = e.NewSource is null;");
-            sb.AppendLine("        if (__reactiveDetached)");
+            sb.AppendLine("        if (!__reactiveDetached)");
             sb.AppendLine("        {");
             foreach (var tc in trackedCollections)
                 sb.Append("            if (this.@").Append(tc.MemberName).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __dc_").Append(tc.MemberName)
-                    .Append(") __dc_").Append(tc.MemberName).Append(".CollectionChanged -= ").Append(tc.HandlerName).AppendLine(";");
+                    .Append(") ").AppendLine(CollectionChange("__dc_" + tc.MemberName, tc.HandlerName, add: false));
             sb.AppendLine("        }");
-            sb.AppendLine("        else");
+            sb.AppendLine("        __reactiveMounted = e.NewSource is not null;");
+            sb.AppendLine("        __reactiveDetached = !__reactiveMounted;");
+            sb.AppendLine("        if (__reactiveMounted)");
             sb.AppendLine("        {");
-            var reattachNotifiedProps = new HashSet<string>(StringComparer.Ordinal);
-            var reattachNotifiedCmds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var tc in trackedCollections)
             {
                 // A first getter after attachment must not subscribe for a second time.
                 if (tc.IsField)
                     sb.Append("            __colInit_").Append(tc.PropKey).AppendLine(" = true;");
                 sb.Append("            if (this.@").Append(tc.MemberName).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __rc_").Append(tc.MemberName)
-                    .Append(") { __rc_").Append(tc.MemberName).Append(".CollectionChanged -= ").Append(tc.HandlerName)
-                    .Append("; __rc_").Append(tc.MemberName).Append(".CollectionChanged += ").Append(tc.HandlerName).AppendLine("; }");
+                    .Append(") __rc_").Append(tc.MemberName).Append(".CollectionChanged += ").Append(tc.HandlerName).AppendLine(";");
+            }
+            // Restore every subscription before user code can read or replace another collection.
+            var reattachNotifiedProps = new HashSet<string>(StringComparer.Ordinal);
+            var reattachNotifiedCmds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var tc in trackedCollections)
+            {
                 foreach (var dep in dependents[tc.PropKey])
                     if (reattachNotifiedProps.Add(dep))
                         sb.Append("            OnPropertyChanged(nameof(@").Append(dep).AppendLine("));");
@@ -423,9 +611,12 @@ public sealed partial class WpfComponentGenerator
             var deps = dependents[propName];
             var cmds = dependentCommands[propName];
             var trackCollection = MayNotifyCollection(field.Type) && (deps.Count > 0 || cmds.Count > 0);
+            var handler = "__On" + propName + "CollectionChanged";
             if (trackCollection)
                 sb.Append("    private bool __colInit_").Append(propName).AppendLine(";");
-            sb.Append("    public ").Append(typeName).Append(" @").Append(propName).AppendLine();
+            if (field.IsPartial)
+                sb.Append("    private ").Append(typeName).Append(" @").Append(field.Name).AppendLine(" = default!;");
+            sb.Append(field.IsPartial ? "    public partial " : "    public ").Append(typeName).Append(" @").Append(propName).AppendLine();
             sb.AppendLine("    {");
             if (trackCollection)
             {
@@ -434,9 +625,9 @@ public sealed partial class WpfComponentGenerator
                 sb.Append("            if (!__colInit_").Append(propName).AppendLine(")");
                 sb.AppendLine("            {");
                 sb.Append("                __colInit_").Append(propName).AppendLine(" = true;");
-                sb.Append("                if (").Append(isFrameworkElement ? "!__reactiveDetached && " : "").Append("this.@").Append(field.Name).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __initCol) __initCol.CollectionChanged += __On").Append(propName).AppendLine("CollectionChanged;");
                 if (isFrameworkElement)
                     sb.AppendLine("                __EnsureReactiveSourceHook();");
+                sb.Append("                if (").Append(isFrameworkElement ? "!__reactiveDetached && " : "").Append("this.@").Append(field.Name).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __initCol) ").AppendLine(CollectionChange("__initCol", handler, add: true));
                 sb.AppendLine("            }");
                 sb.Append("            return this.@").Append(field.Name).AppendLine(";");
                 sb.AppendLine("        }");
@@ -445,24 +636,28 @@ public sealed partial class WpfComponentGenerator
             {
                 sb.Append("        get => this.@").Append(field.Name).AppendLine(";");
             }
-            sb.AppendLine("        set");
+            sb.AppendLine(field.Source is IPropertySymbol { SetMethod.DeclaredAccessibility: Accessibility.Private }
+                ? "        private set" : "        set");
             sb.AppendLine("        {");
             sb.Append("            if (global::System.Collections.Generic.EqualityComparer<").Append(typeName)
                 .Append(">.Default.Equals(this.@").Append(field.Name).AppendLine(", value)) return;");
+            sb.Append("            var __oldValue = this.@").Append(field.Name).AppendLine(";");
+            sb.Append("            On").Append(propName).AppendLine("Changing(value);");
+            sb.Append("            On").Append(propName).AppendLine("Changing(__oldValue, value);");
             if (trackCollection)
             {
-                sb.Append("            if (__colInit_").Append(propName).Append(" && this.@").Append(field.Name).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __oldCol) __oldCol.CollectionChanged -= __On").Append(propName).AppendLine("CollectionChanged;");
+                sb.Append("            if (__colInit_").Append(propName).Append(" && this.@").Append(field.Name).Append(" is global::System.Collections.Specialized.INotifyCollectionChanged __oldCol) ").AppendLine(CollectionChange("__oldCol", handler, add: false));
                 sb.Append("            __colInit_").Append(propName).AppendLine(" = true;");
             }
-            sb.Append("            On").Append(propName).AppendLine("Changing(value);");
             sb.Append("            this.@").Append(field.Name).AppendLine(" = value;");
             if (trackCollection)
             {
-                sb.Append("            if (").Append(isFrameworkElement ? "!__reactiveDetached && " : "").Append("value is global::System.Collections.Specialized.INotifyCollectionChanged __newCol) __newCol.CollectionChanged += __On").Append(propName).AppendLine("CollectionChanged;");
                 if (isFrameworkElement)
                     sb.AppendLine("            __EnsureReactiveSourceHook();");
+                sb.Append("            if (").Append(isFrameworkElement ? "!__reactiveDetached && " : "").Append("value is global::System.Collections.Specialized.INotifyCollectionChanged __newCol) ").AppendLine(CollectionChange("__newCol", handler, add: true));
             }
             sb.Append("            On").Append(propName).AppendLine("Changed(value);");
+            sb.Append("            On").Append(propName).AppendLine("Changed(__oldValue, value);");
             sb.Append("            OnPropertyChanged(nameof(@").Append(propName).AppendLine("));");
             foreach (var dep in deps)
                 sb.Append("            OnPropertyChanged(nameof(@").Append(dep).AppendLine("));");
@@ -472,6 +667,8 @@ public sealed partial class WpfComponentGenerator
             sb.AppendLine("    }");
             sb.Append("    partial void On").Append(propName).Append("Changing(").Append(typeName).AppendLine(" value);");
             sb.Append("    partial void On").Append(propName).Append("Changed(").Append(typeName).AppendLine(" value);");
+            sb.Append("    partial void On").Append(propName).Append("Changing(").Append(typeName).Append(" oldValue, ").Append(typeName).AppendLine(" newValue);");
+            sb.Append("    partial void On").Append(propName).Append("Changed(").Append(typeName).Append(" oldValue, ").Append(typeName).AppendLine(" newValue);");
             if (trackCollection)
             {
                 sb.Append("    private void __On").Append(propName).AppendLine("CollectionChanged(object? sender, global::System.Collections.Specialized.NotifyCollectionChangedEventArgs e)");
@@ -526,10 +723,11 @@ public sealed partial class WpfComponentGenerator
             sb.Append("        if (d is not @").Append(owner.Name).Append(typeParams).AppendLine(" owner) return;");
             if (trackCollection)
             {
-                sb.Append("        if (e.OldValue is global::System.Collections.Specialized.INotifyCollectionChanged __oldCol) __oldCol.CollectionChanged -= owner.__On").Append(prop.Name).AppendLine("CollectionChanged;");
-                sb.Append("        if (").Append(isFrameworkElement ? "!owner.__reactiveDetached && " : "").Append("e.NewValue is global::System.Collections.Specialized.INotifyCollectionChanged __newCol) __newCol.CollectionChanged += owner.__On").Append(prop.Name).AppendLine("CollectionChanged;");
+                var handler = "__On" + prop.Name + "CollectionChanged";
                 if (isFrameworkElement)
                     sb.AppendLine("        owner.__EnsureReactiveSourceHook();");
+                sb.Append("        if (e.OldValue is global::System.Collections.Specialized.INotifyCollectionChanged __oldCol) ").AppendLine(CollectionChange("__oldCol", handler, add: false, "owner."));
+                sb.Append("        if (").Append(isFrameworkElement ? "!owner.__reactiveDetached && " : "").Append("e.NewValue is global::System.Collections.Specialized.INotifyCollectionChanged __newCol) ").AppendLine(CollectionChange("__newCol", handler, add: true, "owner."));
             }
             sb.Append("        owner.On").Append(prop.Name).Append("Changed((").Append(typeName).AppendLine(")e.NewValue);");
             sb.Append("        owner.OnPropertyChanged(nameof(@").Append(prop.Name).AppendLine("));");
@@ -645,8 +843,9 @@ public sealed partial class WpfComponentGenerator
         sb.AppendLine("}");
         if (ns.Length != 0) sb.AppendLine("}");
 
-        var safeHint = owner.ToDisplayString()
-            .Replace('<', '_').Replace('>', '_').Replace(',', '_').Replace(" ", string.Empty);
+        var safeHint = owner.ContainingNamespace.IsGlobalNamespace
+            ? owner.MetadataName
+            : owner.ContainingNamespace.ToDisplayString() + "." + owner.MetadataName;
         output.AddSource("TypedXaml.Reactive." + safeHint + ".g.cs", SourceText.From(sb.ToString(), Encoding.UTF8));
     }
 
@@ -697,6 +896,42 @@ public sealed partial class WpfComponentGenerator
                 if (m.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal)
                     return true;
                 if (sameAssembly && m.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedAndInternal)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static IEnumerable<ISymbol> GetAccessibleHierarchyMembers(INamedTypeSymbol type, string name, Compilation compilation)
+    {
+        for (var cur = type; cur is not null; cur = cur.BaseType)
+        {
+            var isSelf = SymbolEqualityComparer.Default.Equals(cur, type);
+            var sameAssembly = SymbolEqualityComparer.Default.Equals(cur.ContainingAssembly, compilation.Assembly);
+            foreach (var member in cur.GetMembers(name))
+            {
+                if (isSelf ||
+                    member.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal ||
+                    (sameAssembly && member.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedAndInternal))
+                    yield return member;
+            }
+        }
+    }
+
+    private static bool HasInheritedReactiveBoolProperty(INamedTypeSymbol type, string propName, HashSet<INamedTypeSymbol> reactiveOwners)
+    {
+        for (var cur = type.BaseType; cur is not null; cur = cur.BaseType)
+        {
+            var def = cur.OriginalDefinition;
+            if (!reactiveOwners.Contains(def) || cur.ContainingType is not null || def.IsFileLocal || !IsPartialClass(def))
+                continue;
+            foreach (var field in def.GetMembers().OfType<IFieldSymbol>())
+            {
+                if (field.IsStatic || field.IsConst || field.IsReadOnly) continue;
+                if (field.Type.SpecialType != SpecialType.System_Boolean) continue;
+                if (!field.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() is "TypedXaml.Wpf.ObservableAttribute" or "TypedXaml.Wpf.StateAttribute"))
+                    continue;
+                if (DerivePropertyName(field.Name) == propName)
                     return true;
             }
         }

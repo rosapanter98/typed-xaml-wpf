@@ -117,14 +117,18 @@ internal sealed partial class WpfNativeResourceLookup
                     var token = argument.RawValue ?? argument.Value;
                     // WPF unescapes delimiters in a literal markup argument. Keep the original
                     // spelling for nested extensions, whose own parser consumes their escapes.
-                    if (!typed && !XamlQuotedValueSemantics.TrimAndUnquote(token).StartsWith("{", StringComparison.Ordinal))
+                    if (!XamlQuotedValueSemantics.TrimAndUnquote(token).StartsWith("{", StringComparison.Ordinal))
                         inventory.References.Add(XamlQuotedValueSemantics.TrimAndUnquote(argument.Value));
                     else ReadKey(XamlQuotedValueSemantics.TrimAndUnquote(token), scoped);
                 }
                 else inventory.HasUnresolvedReferences = true;
             }
             foreach (var argument in markup.Arguments)
-                ReadMarkup(XamlQuotedValueSemantics.TrimAndUnquote(argument.RawValue ?? argument.Value), scoped);
+            {
+                var rawArg = (argument.RawValue ?? argument.Value).Trim();
+                if (!XamlQuotedValueSemantics.IsWrapped(rawArg))
+                    ReadMarkup(rawArg, scoped);
+            }
         }
 
         void ReadKey(string raw, BindingContext scoped)

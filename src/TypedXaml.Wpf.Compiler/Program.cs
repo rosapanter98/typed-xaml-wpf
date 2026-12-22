@@ -88,6 +88,8 @@ internal static class Program
 
     private static int Run(string[] args, NativeCSharpSourceParser.WorkerCache? worker)
     {
+        if (worker is null)
+            Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         var manifestPath = "WXSG native compiler";
         NativePreparationTimings? timings = null;
         FileStream? standaloneLease = null;
@@ -437,7 +439,7 @@ internal static class Program
                 {
                     // Standalone replay has no MSBuild snapshot. Hash the same bytes we parse.
                     var bytes = NativeInputFile.ReadAllBytes(page.Path);
-                    replayHashes.Add(page.Path, Convert.ToHexString(SHA256.HashData(bytes)));
+                    replayHashes[page.Path] = Convert.ToHexString(SHA256.HashData(bytes));
                     using var reader = new StreamReader(new MemoryStream(bytes, writable: false), Encoding.UTF8);
                     text = reader.ReadToEnd();
                 }
@@ -445,7 +447,7 @@ internal static class Program
                 {
                     text = page.ReadInputText();
                 }
-                if (selected) pageText.Add(key, text);
+                if (selected) pageText[key] = text;
             }
             return new XamlFileInput(page.Path, page.Get("TargetPath"), page.Get("SourceItemGroup"), text);
         }

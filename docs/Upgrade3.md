@@ -1,12 +1,24 @@
 # Upgrading to TypedXaml.Wpf 3.0
 
-In `3.0.0-preview.2`, WPF bindings remain the default. The core package generates code in your application without adding a runtime DLL. The optional `TypedXaml.Wpf.Controls` package ships a separate assembly.
+In `3.0.0-rc.1`, WPF bindings remain the default. The core package generates code in your application without adding a runtime DLL. The optional `TypedXaml.Wpf.Controls` package ships a separate assembly.
 
 1. **Direct bindings** (`<TypedXamlDirectBindings>true</TypedXamlDirectBindings>`)
 2. **Reactive Component Authoring** (`[Component]`, `[Observable]` / `[State]`, `[Prop]`, `[Command]`, and collection-aware auto-tracked computed properties)
 3. **AI-Ready Rules CLI** (`dotnet typed-xaml ai-rules`)
 
 Existing MVVM views can keep their separate view models and `DataType="local:MyViewModel"` declarations.
+
+## Install the candidate
+
+Use an explicit version inside your WPF project. A versionless install
+selects a stable package. For a local build, add the folder containing
+the candidate packages to your NuGet sources first.
+
+```powershell
+dotnet add package TypedXaml.Wpf --version 3.0.0-rc.1
+# Only if the app uses the optional controls
+dotnet add package TypedXaml.Wpf.Controls --version 3.0.0-rc.1
+```
 
 ---
 
@@ -21,6 +33,29 @@ Add to your `.csproj`:
   <TypedXamlDirectBindingsReport>true</TypedXamlDirectBindingsReport>
 </PropertyGroup>
 ```
+
+### Upgrade and rollback
+
+Start by changing only the package version. Match the Controls version if you
+use it. Keep direct bindings off and exercise an existing edit, validation
+error, save and cancel. Then enable direct bindings and the report above,
+rebuild and compare the same actions. Check the output for `TX0241`.
+
+A direct target has no WPF binding expression for that property. Keep ordinary
+`{Binding}` on properties where application or control code calls
+`GetBindingExpression`, `UpdateSource` or `UpdateTarget`. WPF owns two-way
+edits on notifying paths inside a declared `BindingGroup` or `ItemBindingGroup`
+so that commit and cancel act on the same pending values. In inline DataGrid
+cell and row detail templates, pending text edits also use WPF so a row can
+commit before focus moves. Explicit `UpdateSourceTrigger=PropertyChanged`
+without a delay remains eligible for direct updates outside declared groups.
+Use ordinary WPF bindings for groups introduced only at runtime, editors
+defined in shared templates outside the group or writes to non-notifying models.
+
+To return to the default path, remove `TypedXamlDirectBindings` or set it to
+`false` and rebuild. To roll back a version-only upgrade, restore your previous
+package references and rebuild. Revert any use of 3.0-only component attributes
+or syntax before returning to 2.x.
 
 ### Eligible bindings
 
@@ -61,7 +96,7 @@ Bindings using `ValidationRules`, `ValidatesOnDataErrors`, `ValidatesOnNotifyDat
 
 ## 2. Reactive `[Component]` Authoring
 
-Add these two files to a .NET 10 WPF project with the preview package. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
+Add these two files to a .NET 10 WPF project with the candidate package. Bind a list of names from the parent to `Source`. The component owns the query and reset command.
 
 **`QuickFilterBar.xaml`**
 ```xml
@@ -103,6 +138,10 @@ public partial class QuickFilterBar : UserControl
 
 - **No `DataType="..."` required:** `[Component]` automatically infers the root XAML `DataType` for the compiler, Direct Bindings, and Visual Studio IntelliSense.
 - **`[Observable]` and `[State]`** are interchangeable aliases on private fields.
+- WPF components observe tracked collections weakly before first mount.
+  Mounted components use direct events. Removing a component from its presentation
+  source detaches it until reattachment. The generator emits a shared helper
+  only for projects with WPF components that track collection changes.
 - **`[Command]`** generates an `ICommand` for a method with zero or one parameter. Changes to tracked dependencies raise `CanExecuteChanged`.
 
 ### Prevent double submissions
@@ -119,6 +158,18 @@ This generates `SaveCommand`. The compiler still accepts `async void` for compat
 ---
 
 ## 3. AI Assistant Rules CLI
+
+Install the CLI separately. A local tool manifest pins its version for
+the repository.
+
+```powershell
+dotnet new tool-manifest  # Skip if the repository already has one
+dotnet tool install TypedXaml.Wpf.Tool --local --version 3.0.0-rc.1
+```
+
+If the manifest already lists the tool, use `dotnet tool update` in place of
+`dotnet tool install`. After cloning a repository with a tool manifest, run
+`dotnet tool restore`.
 
 Run `dotnet typed-xaml ai-rules --stdout` to review the rules. File output creates a new file. If you already maintain instructions, use `--output new-rules.md` and merge the sections you want.
 

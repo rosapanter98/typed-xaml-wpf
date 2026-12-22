@@ -47,11 +47,12 @@ internal sealed class WpfNativeStackPanelSpacing
             return IsDeclaration(name.NamespaceName, name.LocalName) &&
                 !WpfNativeTypeScopeEnricher.IsInIgnoredElement(attribute, ignoredNamespaces);
         }).ToArray();
-        foreach (var property in elements.Where(element => element.Name.LocalName == "StackPanel.Spacing" &&
+        foreach (var property in elements.Where(element => element.Name.LocalName is "StackPanel.Spacing" or "WrapPanel.Spacing" &&
                      WpfXmlNamespaces.IsTypedXaml(element.Name.NamespaceName) && !IsIgnored(element)))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Report(property, "Use tx:StackPanel.Spacing as an attribute on a WPF StackPanel.");
+            var ownerName = property.Name.LocalName.StartsWith("WrapPanel.", StringComparison.Ordinal) ? "WrapPanel" : "StackPanel";
+            Report(property, $"Use tx:{ownerName}.Spacing as an attribute on a WPF {ownerName}.");
         }
         if (spacingAttributes.Length == 0) return;
 

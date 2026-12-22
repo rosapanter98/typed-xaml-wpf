@@ -151,7 +151,7 @@ internal static class TypeMemberFinder
 
             foreach (var member in namedType.GetMembers("Add").OfType<IMethodSymbol>())
             {
-                if (!member.IsStatic && member.Parameters.Length >= 1)
+                if (!member.IsStatic && member.DeclaredAccessibility == Accessibility.Public && member.Parameters.Length >= 1)
                 {
                     return true;
                 }

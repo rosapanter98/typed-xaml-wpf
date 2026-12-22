@@ -40,6 +40,127 @@ public sealed partial class DirectBindingTests
             """).AssertFailure("TX0215");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Grouped_editors_commit_with_stock_bindings_while_unrelated_fields_stay_direct(bool resource)
+    {
+        var attribute = resource ? "BindingGroup=\"{StaticResource Draft}\"" : "";
+        var property = resource ? "" : "<StackPanel.BindingGroup><BindingGroup /></StackPanel.BindingGroup>";
+        var fixture = PrepareDirect($$"""
+            <StackPanel>
+              <StackPanel.Resources><BindingGroup x:Key="Draft" /></StackPanel.Resources>
+              <TextBox x:Name="Outside" Text="{Bind Title, Mode=TwoWay}"/>
+              <StackPanel x:Name="Form" {{attribute}}>
+                {{property}}
+                <TextBox x:Name="Typed" Text="{Bind Title, Mode=TwoWay}"/>
+                <TextBox x:Name="Stock" Text="{Binding Query, Mode=TwoWay}"/>
+              </StackPanel>
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(2);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.DirectVm", true)!)!;
+            view.DataContext = vm;
+            PumpDispatcher(15);
+            var group = ((StackPanel)view.FindName("Form")).BindingGroup;
+            var typed = (TextBox)view.FindName("Typed");
+            var stock = (TextBox)view.FindName("Stock");
+            var outside = (TextBox)view.FindName("Outside");
+            Assert.Null(outside.GetBindingExpression(TextBox.TextProperty));
+            group.BeginEdit();
+            typed.SetCurrentValue(TextBox.TextProperty, "changed");
+            stock.SetCurrentValue(TextBox.TextProperty, "changed");
+            Assert.Equal("Hello", (string)vm.Title);
+            Assert.Empty((string)vm.Query);
+            Assert.True(group.CommitEdit());
+            Assert.Equal("changed", (string)vm.Query);
+            Assert.Equal("changed", (string)vm.Title);
+            Assert.Equal("changed", outside.Text);
+
+            group.BeginEdit();
+            typed.SetCurrentValue(TextBox.TextProperty, "discard");
+            stock.SetCurrentValue(TextBox.TextProperty, "discard");
+            group.CancelEdit();
+            Assert.Equal("changed", stock.Text);
+            Assert.Equal("changed", typed.Text);
+        });
+    }
+
+    [Theory]
+    [InlineData("ItemBindingGroup=\"{StaticResource Draft}\"", "")]
+    [InlineData("", "<ListBox.ItemBindingGroup><BindingGroup /></ListBox.ItemBindingGroup>")]
+    public void Inline_item_editors_participate_in_the_declared_group(string attribute, string property)
+    {
+        var fixture = PrepareDirect($$"""
+            <StackPanel>
+              <StackPanel.Resources><BindingGroup x:Key="Draft" /></StackPanel.Resources>
+              <ListBox {{attribute}}>
+                {{property}}
+                <ListBox.ItemTemplate>
+                  <DataTemplate DataType="{x:Type local:DirectVm}">
+                    <TextBox Text="{Bind Title, Mode=TwoWay}"/>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
+            """);
+        fixture.AssertSuccess(1);
+        Assert.DoesNotContain("__TxDirectTemplate_", fixture.Result.PreparedXaml);
+        Assert.Contains("__WXSG_Binding_", fixture.Result.PreparedXaml);
+    }
+
+    [Theory]
+    [InlineData("UpdateSourceTrigger=LostFocus", "Customer")]
+    [InlineData("Debounce=1000", "Customer")]
+    [InlineData("UpdateSourceTrigger=LostFocus", "PlainCustomer")]
+    [InlineData("Debounce=1000", "PlainCustomer")]
+    public void Pending_edit_does_not_follow_a_background_row_replacement(string trigger, string rowType)
+    {
+        var fixture = PrepareParity($$"""
+            <TextBox x:Name="Editor" Text="{Bind Row.Name, Mode=TwoWay, {{trigger}}}"/>
+            """, $$"""
+            public sealed class PlainCustomer { public string Name { get; set; } = "Ada"; }
+            public sealed class TransferVm : INotifyPropertyChanged
+            {
+                private {{rowType}} row = new();
+                public {{rowType}} Row
+                {
+                    get => row;
+                    set { row = value; PropertyChanged?.Invoke(this, new(nameof(Row))); }
+                }
+                public event PropertyChangedEventHandler? PropertyChanged;
+            }
+            """);
+        fixture.AssertSuccess(1);
+        RunOnSta(() =>
+        {
+            var (asm, view) = LoadLiveView(fixture);
+            dynamic vm = Activator.CreateInstance(asm.GetType("NativePrepareFixture.TransferVm", true)!)!;
+            dynamic next = Activator.CreateInstance(asm.GetType("NativePrepareFixture." + rowType, true)!)!;
+            next.Name = "incoming";
+            view.DataContext = vm;
+            var editor = (TextBox)view.FindName("Editor");
+            Assert.Equal("Ada", editor.Text);
+            editor.Text = "stale draft";
+
+            // Focus can leave before the dispatcher handles the queued row change.
+            var worker = new System.Threading.Thread(() => vm.Row = next);
+            worker.Start();
+            worker.Join();
+            editor.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+            Assert.Equal("incoming", (string)next.Name);
+
+            PumpDispatcher(15);
+            Assert.Equal("incoming", editor.Text);
+            editor.Text = "current draft";
+            editor.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+            Assert.Equal("current draft", (string)next.Name);
+        });
+    }
+
     [Fact]
     public void Keywords_dynamic_selection_and_custom_trigger_metadata_compile_and_round_trip()
     {
@@ -283,6 +404,7 @@ public sealed partial class DirectBindingTests
             var draft = (TextBox)view.FindName("Draft");
             draft.SetCurrentValue(TextBox.TextProperty, "pending");
             host.RootVisual = null;
+            draft.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
             host.RootVisual = view;
             Assert.Equal("pending", draft.Text);
             Assert.Equal("Hello", (string)first.Title);
@@ -290,12 +412,12 @@ public sealed partial class DirectBindingTests
             Assert.Equal("pending", (string)first.Title);
             draft.SetCurrentValue(TextBox.TextProperty, "private");
             host.RootVisual = null;
-            second.Title = "pending";
+            second.Title = "untouched";
             view.DataContext = second;
             host.RootVisual = view;
-            Assert.Equal("pending", draft.Text);
+            Assert.Equal("untouched", draft.Text);
             draft.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
-            Assert.Equal("pending", (string)second.Title);
+            Assert.Equal("untouched", (string)second.Title);
             host.RootVisual = null;
             view.DataContext = first;
             second.Title = "fresh";

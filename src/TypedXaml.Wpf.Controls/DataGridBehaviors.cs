@@ -31,8 +31,13 @@ public static class DataGridBehaviors
         var menu = BuildColumnChooserMenu(grid);
         if (menu.Items.Count == 0) return;
 
-        header.ContextMenu = menu;
         menu.PlacementTarget = header;
+        menu.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(header.ContextMenu, menu))
+                header.ClearValue(FrameworkElement.ContextMenuProperty);
+        };
+        header.ContextMenu = menu;
         menu.IsOpen = true;
         e.Handled = true;
     }
@@ -40,13 +45,12 @@ public static class DataGridBehaviors
     internal static ContextMenu BuildColumnChooserMenu(DataGrid grid)
     {
         var menu = new ContextMenu();
-        var visibleCount = grid.Columns.Count(c => c.Visibility == Visibility.Visible);
+        var namedColumns = grid.Columns.Where(c => !string.IsNullOrWhiteSpace(c.Header?.ToString())).ToList();
+        var visibleCount = namedColumns.Count(c => c.Visibility == Visibility.Visible);
 
-        foreach (var column in grid.Columns)
+        foreach (var column in namedColumns)
         {
-            var title = column.Header?.ToString();
-            if (string.IsNullOrWhiteSpace(title)) continue;
-
+            var title = column.Header!.ToString();
             var isVisible = column.Visibility == Visibility.Visible;
             var item = new MenuItem
             {
@@ -59,21 +63,21 @@ public static class DataGridBehaviors
             item.Click += (_, _) =>
             {
                 var currentlyVisible = captured.Visibility == Visibility.Visible;
-                if (currentlyVisible && grid.Columns.Count(c => c.Visibility == Visibility.Visible) <= 1)
+                if (currentlyVisible && namedColumns.Count(c => c.Visibility == Visibility.Visible) <= 1)
                     return;
-                captured.Visibility = currentlyVisible ? Visibility.Collapsed : Visibility.Visible;
+                captured.SetCurrentValue(DataGridColumn.VisibilityProperty, currentlyVisible ? Visibility.Collapsed : Visibility.Visible);
             };
             menu.Items.Add(item);
         }
 
-        if (menu.Items.Count > 0 && visibleCount < grid.Columns.Count)
+        if (menu.Items.Count > 0 && visibleCount < namedColumns.Count)
         {
             menu.Items.Add(new Separator());
             var reset = new MenuItem { Header = "Show all columns" };
             reset.Click += (_, _) =>
             {
-                foreach (var column in grid.Columns)
-                    column.Visibility = Visibility.Visible;
+                foreach (var column in namedColumns)
+                    column.SetCurrentValue(DataGridColumn.VisibilityProperty, Visibility.Visible);
             };
             menu.Items.Add(reset);
         }

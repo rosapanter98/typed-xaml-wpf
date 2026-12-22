@@ -24,6 +24,7 @@ internal sealed class WpfNativeDirectBindingPlanner
     private readonly HashSet<string> usedNames = new(StringComparer.Ordinal);
     private readonly HashSet<XAttribute> registeredAttributes = new();
     private readonly HashSet<XElement> contextBoundaries = new();
+    private readonly HashSet<XElement>? bindingGroupOwners;
     private readonly List<DirectEntry> rootEntries = new();
     private readonly Dictionary<XElement, TemplateGroup> templateGroups = new();
     private readonly List<TemplateGroup> orderedTemplateGroups = new();
@@ -89,6 +90,10 @@ internal sealed class WpfNativeDirectBindingPlanner
         {
             if (element.Parent is { } owner && element.Name.LocalName.EndsWith(".DataContext", StringComparison.Ordinal))
                 contextBoundaries.Add(owner);
+            if (element.Parent is { } groupOwner &&
+                (element.Name.LocalName.EndsWith(".BindingGroup", StringComparison.Ordinal) ||
+                 element.Name.LocalName.EndsWith(".ItemBindingGroup", StringComparison.Ordinal)))
+                (bindingGroupOwners ??= new()).Add(groupOwner);
             var elLoc = WpfBindingMigrationEdits.Position(element);
             if (!elementsByLocation.ContainsKey(elLoc))
                 elementsByLocation.Add(elLoc, element);
@@ -102,6 +107,8 @@ internal sealed class WpfNativeDirectBindingPlanner
                 if (attr.Name == "DataContext" || attr.Name == Xaml + "DataType" ||
                     attr.Name == "DataType" || WpfNativeTypeScopeEnricher.IsDataType(attr.Name))
                     contextBoundaries.Add(element);
+                if (attr.Name == "BindingGroup" || attr.Name == "ItemBindingGroup")
+                    (bindingGroupOwners ??= new()).Add(element);
                 var attrLoc = WpfBindingMigrationEdits.Position(attr);
                 if (!attributesByLocation.ContainsKey(attrLoc))
                     attributesByLocation.Add(attrLoc, attr);
@@ -196,6 +203,12 @@ internal sealed class WpfNativeDirectBindingPlanner
         var twoWayKind = TwoWayKind.None;
         if (effectiveMode == "TwoWay")
         {
+            // CommitEdit and CancelEdit operate on WPF BindingExpressions. A direct
+            // writer would silently bypass the enclosing form's transaction.
+            // Preserve direct-only paths that fail WPF's notification checks.
+            if (bindingGroupOwners is not null && element.AncestorsAndSelf().Any(bindingGroupOwners.Contains) &&
+                steps.All(step => step.Notifies))
+                return false;
             if (stringFormat is not null || targetNull is not null || fallback is not null)
                 return false;
             // A struct receiver is a copy. Writing its property cannot update the owner.
@@ -207,6 +220,15 @@ internal sealed class WpfNativeDirectBindingPlanner
                 !SymbolEqualityComparer.Default.Equals(targetOwner.ContainingAssembly, targetProp.ContainingAssembly))
                 return false;
             twoWayKind = ResolveTwoWayKind(targetOwner, targetProp, leaf.PropertyType, effectiveTrigger, debounceMs);
+            // DataGrid commits its row BindingGroup before a pending text edit
+            // necessarily loses focus. Explicit live writes need no such handoff.
+            if ((twoWayKind == TwoWayKind.TextBoxLostFocus || debounceMs > 0) &&
+                dataTemplateRoot?.Parent?.Parent is { } slot &&
+                (slot.Name == Presentation + "DataGridTemplateColumn.CellEditingTemplate" ||
+                 slot.Name == Presentation + "DataGridTemplateColumn.CellTemplate" ||
+                 slot.Name == Presentation + "DataGrid.RowDetailsTemplate") &&
+                steps.All(step => step.Notifies))
+                return false;
             if (twoWayKind == TwoWayKind.None)
                 return false;
         }

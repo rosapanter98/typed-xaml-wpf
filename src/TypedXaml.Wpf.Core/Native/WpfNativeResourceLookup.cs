@@ -88,13 +88,14 @@ internal sealed partial class WpfNativeResourceLookup
             return false;
         var argument = markup.Arguments[0];
         var token = (argument.RawValue ?? argument.Value).Trim();
-        var key = XamlQuotedValueSemantics.TrimAndUnquote(token);
-        if (key.Length == 0 || key[0] == '{')
+        var rawKey = XamlQuotedValueSemantics.TrimAndUnquote(token);
+        if (rawKey.Length == 0 || rawKey[0] == '{')
         {
             if (!typed) return false;
             Report("Resource requires a literal string key. Use StaticResource for a key supplied by another extension.");
             return true;
         }
+        var key = XamlQuotedValueSemantics.TrimAndUnquote(argument.Value.Trim());
 
         verifiedToken = token;
         var requestingDocument = context.Document;
@@ -947,7 +948,13 @@ internal sealed partial class WpfNativeResourceLookup
             if (!IsBefore(entry, before)) continue;
             if (key.StyleTarget is { } target)
             {
-                if (entry.Key is not null && !entry.Key.StartsWith("{", StringComparison.Ordinal)) continue;
+                if (entry.Key is not null)
+                {
+                    if (!entry.Key.StartsWith("{", StringComparison.Ordinal) ||
+                        !parser.TryParseMarkupExtension(entry.Key, out var keyMarkup) ||
+                        WpfMarkupExtensionSemantics.Classify(keyMarkup.Name, context.WithXmlNamespaces(entry.XmlNamespaces)) != XamlMarkupExtensionKind.Type)
+                        continue;
+                }
                 var style = WpfNativeCompactStyles.NormalizeOwner(entry, CompactStyles?.ImplicitProperties == true);
                 var styleType = ResolveType(style, assemblyName);
                 if (styleType is null || !IsWpfType(styleType, "Style")) continue;
@@ -989,14 +996,17 @@ internal sealed partial class WpfNativeResourceLookup
     private static (string Owner, string Name)? ReadStaticMember(MarkupExtensionInfo markup, BindingContext context)
     {
         if (!XamlTokenSplitSemantics.TrySplitAtFirstSeparator(markup.Name, ':', out var extensionAlias, out var extension) ||
-            extension != "Static" || !context.XmlNamespaces.TryGetValue(extensionAlias, out var extensionNamespace) ||
-            extensionNamespace != WpfXmlNamespaces.Xaml || markup.Arguments.Length != 1 ||
+            extension is not ("Static" or "StaticExtension") || !context.XmlNamespaces.TryGetValue(extensionAlias, out var extensionNamespace) ||
+            extensionNamespace is not (WpfXmlNamespaces.Xaml or "http://schemas.microsoft.com/winfx/2009/xaml") || markup.Arguments.Length != 1 ||
             markup.Arguments[0] is { IsNamed: true, Name: not "Member" })
             return null;
 
         var member = XamlQuotedValueSemantics.TrimAndUnquote(markup.Arguments[0].Value);
-        return XamlTokenSplitSemantics.TrySplitAtFirstSeparator(member, '.', out var owner, out var name)
-            ? (owner, name) : null;
+        var dot = member.LastIndexOf('.');
+        if (dot <= 0 || dot >= member.Length - 1) return null;
+        var owner = member.Substring(0, dot).Trim();
+        var name = member.Substring(dot + 1).Trim();
+        return owner.Length > 0 && name.Length > 0 ? (owner, name) : null;
     }
 
     private static bool IsSystemColorResourceKey(string owner, string name, BindingContext context)
@@ -1037,7 +1047,7 @@ internal sealed partial class WpfNativeResourceLookup
             ownerAssembly = references[0];
         }
 
-        var metadataName = clrNamespace + "." + ownerName;
+        var metadataName = string.IsNullOrEmpty(clrNamespace) ? ownerName : clrNamespace + "." + ownerName;
         if (ownerAssembly.GetTypeByMetadataName(metadataName) is not { DeclaredAccessibility: Accessibility.Public, Arity: 0 } ownerType ||
             !SymbolEqualityComparer.Default.Equals(ownerAssembly, ownerType.ContainingAssembly)) return null;
         var members = ownerType.GetMembers(fieldName);

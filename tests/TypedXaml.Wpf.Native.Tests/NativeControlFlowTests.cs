@@ -311,7 +311,7 @@ public sealed class NativeControlFlowTests
                             <TextBlock Text="{Bind EmptyMessage}" />
                         </wx:Loading>
                         <wx:Loaded>
-                            <Border Background="#111111" Hover.Background="#222222" Pressed.Background="#333333" Transition="120ms">
+                            <Border Background="#111111" Hover.Background="#222222" Disabled.Background="#333333" Transition="120ms">
                                 <wx:If When="{Bind Flag}">
                                     <TextBlock Text="{Bind CustomerName}" />
                                     <wx:Else>

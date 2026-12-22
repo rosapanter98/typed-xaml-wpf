@@ -148,6 +148,139 @@ public sealed class ReactiveComponentTests
     }
 
     [Fact]
+    public void Shared_collections_do_not_keep_a_never_mounted_component_alive()
+    {
+        var assembly = Build("""
+            using System.Collections.ObjectModel;
+            using TypedXaml.Wpf;
+            [Component] public partial class Editor : System.Windows.Controls.UserControl
+            {
+                [State] private ObservableCollection<string> rows = new();
+                [Prop] public partial ObservableCollection<string>? Other { get; set; }
+                public bool CanSave => Rows.Count > 0 && Other?.Count > 0;
+                [Command(CanExecute = nameof(CanSave))] public void Save() { }
+            }
+            """);
+
+        OnSta(() =>
+        {
+            var rows = new ObservableCollection<string>();
+            var other = new ObservableCollection<string>();
+            var weak = CreateEditor(assembly, rows, other);
+            for (var i = 0; i < 5 && weak.IsAlive; i++)
+            {
+                Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+            }
+            Assert.False(weak.IsAlive);
+            GC.KeepAlive(rows);
+            GC.KeepAlive(other);
+        });
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static WeakReference CreateEditor(Assembly assembly, ObservableCollection<string> rows, ObservableCollection<string> other)
+        {
+            dynamic editor = Activator.CreateInstance(assembly.GetType("Editor")!)!;
+            editor.Rows = rows;
+            editor.Other = other;
+            ICommand command = editor.SaveCommand;
+            var changes = 0;
+            command.CanExecuteChanged += (_, _) => changes++;
+            Assert.False(command.CanExecute(null));
+            rows.Add("one");
+            other.Add("two");
+            Assert.True(command.CanExecute(null));
+            Assert.Equal(2, changes);
+            return new WeakReference((object)editor);
+        }
+    }
+
+    [Fact]
+    public void Rejected_collection_replacement_keeps_notifying_for_the_original_collection()
+    {
+        var assembly = Build("""
+            using System.Collections.ObjectModel;
+            using TypedXaml.Wpf;
+            public partial class Editor
+            {
+                [State] private ObservableCollection<string> rows = new();
+                public int Count => Rows.Count;
+                partial void OnRowsChanging(ObservableCollection<string> value) => throw new System.ArgumentException();
+            }
+            """);
+        dynamic editor = Activator.CreateInstance(assembly.GetType("Editor")!)!;
+        ObservableCollection<string> rows = editor.Rows;
+        var changes = 0;
+        ((INotifyPropertyChanged)editor).PropertyChanged += (_, e) => { if (e.PropertyName == "Count") changes++; };
+        Assert.Throws<ArgumentException>(() => { editor.Rows = new ObservableCollection<string>(); });
+        rows.Add("one");
+        Assert.Equal(1, changes);
+    }
+
+    [Fact]
+    public void Reentrant_collection_replacement_observes_only_the_final_value()
+    {
+        var assembly = Build("""
+            using System.Collections.ObjectModel;
+            using TypedXaml.Wpf;
+            [Component] public partial class Editor : System.Windows.Controls.UserControl
+            {
+                [State] private ObservableCollection<string> rows = new();
+                public ObservableCollection<string> Interim { get; } = new();
+                public int Count => Rows.Count;
+                partial void OnRowsChanging(ObservableCollection<string> value)
+                {
+                    if (value != Interim) Rows = Interim;
+                }
+            }
+            """);
+        OnSta(() =>
+        {
+            dynamic editor = Activator.CreateInstance(assembly.GetType("Editor")!)!;
+            ObservableCollection<string> original = editor.Rows;
+            var final = new ObservableCollection<string>();
+            var replacement = new ObservableCollection<string>();
+            final.CollectionChanged += (_, _) => editor.Rows = replacement;
+            editor.Rows = final;
+            var changes = 0;
+            ((INotifyPropertyChanged)editor).PropertyChanged += (_, e) => { if (e.PropertyName == "Count") changes++; };
+            original.Add("first");
+            editor.Interim.Add("second");
+            Assert.Equal(0, changes);
+            GC.Collect();
+            // The earlier listener replaces Rows with Interim and then replacement.
+            // The old relay in the invocation list must not cause a third notification.
+            final.Add("third");
+            Assert.Equal(2, changes);
+            replacement.Add("fourth");
+            Assert.Equal(3, changes);
+            GC.KeepAlive(editor);
+        });
+    }
+
+    [Fact]
+    public void Panel_component_preserves_an_explicit_context_binding_that_initially_returns_null()
+    {
+        var assembly = Build("""
+            using TypedXaml.Wpf;
+            [Component] public partial class Editor : System.Windows.Controls.Grid { }
+            """);
+        OnSta(() =>
+        {
+            var editor = (Grid)Activator.CreateInstance(assembly.GetType("Editor")!)!;
+            var source = new Border();
+            editor.BeginInit();
+            editor.SetBinding(FrameworkElement.DataContextProperty, new System.Windows.Data.Binding("Tag") { Source = source });
+            editor.EndInit();
+            Assert.Null(editor.DataContext);
+            source.Tag = new object();
+            Assert.Same(source.Tag, editor.DataContext);
+        });
+    }
+
+    [Fact]
     public void First_read_after_attachment_and_replacement_while_detached_keep_one_subscription()
     {
         var assembly = Build("""
@@ -205,6 +338,87 @@ public sealed class ReactiveComponentTests
             other.Clear();
             Assert.Equal(0, changes);
         });
+    }
+
+    [Fact]
+    public void Reactive_generator_handles_hint_collisions_inheritance_and_command_edge_cases()
+    {
+        var assembly = Build("""
+            using System;
+            using System.ComponentModel;
+            using System.Threading.Tasks;
+            using System.Windows.Controls;
+            using TypedXaml.Wpf;
+
+            namespace Sample;
+
+            public partial class Box<T> { [Observable] private T? _value; }
+            public partial class Box_T_ { [Observable] private int _value; }
+
+            public partial class ManualEventBase : INotifyPropertyChanged
+            {
+                public event PropertyChangedEventHandler? PropertyChanged;
+                [Observable] private string _name = "";
+                [State] private bool _canRun = true;
+                public bool CanAct => _canRun;
+                public bool CanCheck(string s) => !string.IsNullOrEmpty(s);
+            }
+
+            public partial class ManualEventDerived : ManualEventBase
+            {
+                [State] private bool _active;
+                [Command(CanExecute = nameof(CanAct))] private void RunProp() { }
+                [Command(CanExecute = nameof(CanRun))] private void RunState() { }
+                [Command(CanExecute = nameof(CanCheck))] private void RunParam(string s) { }
+            }
+
+            public partial class GrandBase { [Observable] private string? _x; }
+            public partial class MidPrivate : GrandBase { [Observable] private string? _y; private new void OnPropertyChanged(string? n) { } }
+            public partial class LeafDerived : MidPrivate { [State] private bool _z; }
+
+            public class SealedInitBase : UserControl
+            {
+                protected sealed override void OnInitialized(EventArgs e) => base.OnInitialized(e);
+            }
+
+            [Component]
+            public partial class SealedInitDerived : SealedInitBase
+            {
+                [State] private int _count;
+            }
+            """, warningsAsErrors: true);
+
+        Assert.NotNull(assembly.GetType("Sample.Box`1"));
+        Assert.NotNull(assembly.GetType("Sample.Box_T_"));
+        dynamic derived = Activator.CreateInstance(assembly.GetType("Sample.ManualEventDerived", true)!)!;
+        Assert.True(((System.Windows.Input.ICommand)derived.RunPropCommand).CanExecute(null));
+        Assert.True(((System.Windows.Input.ICommand)derived.RunStateCommand).CanExecute(null));
+        Assert.True(((System.Windows.Input.ICommand)derived.RunParamCommand).CanExecute("ok"));
+        Assert.False(((System.Windows.Input.ICommand)derived.RunParamCommand).CanExecute(""));
+        Assert.NotNull(assembly.GetType("Sample.LeafDerived"));
+        Assert.NotNull(assembly.GetType("Sample.SealedInitDerived"));
+    }
+
+    [Fact]
+    public void Reactive_generator_diagnoses_invalid_fields_reserved_names_and_async_void_commands()
+    {
+        var (_, result) = WpfComponentGeneratorTests.Compile("""
+            using TypedXaml.Wpf;
+
+            namespace Sample;
+
+            public partial class BadVm
+            {
+                [State] private int _1;
+                [Observable] private string? _propertyChanged;
+                [Observable] private string? _onPropertyChanged;
+                [Command] private async void BadAsyncVoid() { await System.Threading.Tasks.Task.Yield(); }
+                [Command(CanExecute = nameof(ValidString))] private void BadDynamic(dynamic value) { }
+                private bool ValidString(string s) => s.Length > 0;
+            }
+            """);
+
+        Assert.Equal(5, result.Diagnostics.Count(d => d.Id == "TX2507"));
     }
 
     private static Assembly Build(string source, bool warningsAsErrors = false)

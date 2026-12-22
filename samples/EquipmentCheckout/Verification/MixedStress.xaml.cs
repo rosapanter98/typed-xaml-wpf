@@ -267,6 +267,9 @@ public partial class MixedStress : UserControl
                         break;
                     case 12:
                         await Task.Run(() => model.Equipment = $"Worker {i}");
+                        // WPF can split worker notifications across several ContextIdle
+                        // callbacks. Assert after those batches, even with a busy editor.
+                        await view.Dispatcher.InvokeAsync(static () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
                         break;
                     case 13:
                         model.Loans[random.Next(model.Loans.Count)] = new CheckoutDraft { Equipment = $"New {i}" };
@@ -291,7 +294,7 @@ public partial class MixedStress : UserControl
                 }
                 HeadlessWindow.Pump();
                 Require(view.IsLoaded && view.Editor.Text == model.Equipment && view.Echo.Text == model.Equipment,
-                    "Editor or WPF echo diverged.");
+                    $"Loaded={view.IsLoaded}, model='{model.Equipment}', editor='{view.Editor.Text}', WPF='{view.Echo.Text}'.");
                 Require(view.Check.IsChecked == model.Returned && view.Calendar.SelectedDate == model.Due &&
                     view.Level.Value == model.Charge && view.Gauge.Value == model.Charge &&
                     view.Details.IsExpanded == model.Expanded, "Editor values diverged.");

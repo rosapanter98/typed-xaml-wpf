@@ -72,19 +72,48 @@ public sealed partial class Form : FrameworkElement
 
     partial void OnAutoGenerateChanged(bool value) => GenerateFields();
 
+    private readonly HashSet<Field> generatedFields = [];
+
     private void GenerateFields()
     {
         if (generated != null)
         {
+            if (generated.Rows is System.Collections.Specialized.INotifyCollectionChanged oldRows)
+                oldRows.CollectionChanged -= OnGeneratedRowsChanged;
             Children.Remove(generated);
-            foreach (var field in generated.Fields) field.ClearValue(ScopeProperty);
+            foreach (var field in generatedFields) field.ClearValue(ScopeProperty);
+            generatedFields.Clear();
             generated = null;
         }
         if (!AutoGenerate || Edit == null) return;
         generated = new PropertyGrid { SelectedObject = Edit, ShowCategories = true };
+        if (generated.Rows is System.Collections.Specialized.INotifyCollectionChanged newRows)
+            newRows.CollectionChanged += OnGeneratedRowsChanged;
         // PropertyGrid's rows are realized by its template later. Start tracking now.
-        foreach (var field in generated.Fields) field.SetValue(ScopeProperty, this);
+        SyncGeneratedFields();
         Children.Insert(0, generated);
+    }
+
+    private void OnGeneratedRowsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    {
+        SyncGeneratedFields();
+        RefreshDirty();
+    }
+
+    private void SyncGeneratedFields()
+    {
+        if (generated is null) return;
+        var current = new HashSet<Field>(generated.Fields);
+        foreach (var stale in generatedFields.Where(f => !current.Contains(f)).ToArray())
+        {
+            stale.ClearValue(ScopeProperty);
+            generatedFields.Remove(stale);
+        }
+        foreach (var field in current)
+        {
+            if (generatedFields.Add(field))
+                field.SetValue(ScopeProperty, this);
+        }
     }
 
     private static readonly DependencyProperty ScopeProperty = DependencyProperty.RegisterAttached(

@@ -48,7 +48,7 @@ Keep your WPF controls, styles, and ordinary `{Binding}` expressions. **TypedXam
 <Grid Rows="Auto,*" Columns="*,Auto" RowSpacing="10" ColumnSpacing="8">
     <TextBox Text="{Bind Query, Debounce=250}" Placeholder="Search..." />
     <Button Column="1" Content="Clear" Command="{Call Clear(), When='HasFilter'}" Shortcut="Escape" />
-    <TextBlock Row="1" ColumnSpan="2"
+    <TextBlock Row="1" Grid.ColumnSpan="2"
                Text='{= Count > 0 ? $"{Count} active loans" : "No matches"}' />
 </Grid>
 ```

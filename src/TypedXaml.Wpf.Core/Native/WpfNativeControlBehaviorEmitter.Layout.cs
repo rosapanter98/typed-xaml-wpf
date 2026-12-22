@@ -4,107 +4,152 @@ internal static partial class WpfNativeControlBehaviorEmitter
 {
     private const string AutoFitGrid = """
 
+        private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.Grid, global::System.Action> AutoFitCleanups =
+            new global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.Grid, global::System.Action>();
+
         private static void OnMinColumnWidthChanged(global::System.Windows.DependencyObject target, global::System.Windows.DependencyPropertyChangedEventArgs args)
         {
-            ((global::System.Windows.Controls.Grid)target).Loaded += InitializeAutoFit;
-        }
-
-        private static void InitializeAutoFit(object sender, global::System.Windows.RoutedEventArgs args)
-        {
-            var grid = (global::System.Windows.Controls.Grid)sender;
-            grid.Loaded -= InitializeAutoFit;
-            var settings = GetMinColumnWidth(grid).Split(';');
-            var culture = global::System.Globalization.CultureInfo.InvariantCulture;
-            var minimum = double.Parse(settings[0], culture);
-            var rowGap = double.Parse(settings[1], culture);
-            var columnGap = double.Parse(settings[2], culture);
-            // The compiler initially emits one Auto row per child.
-            var columns = 1;
-            void Resize()
+            var grid = (global::System.Windows.Controls.Grid)target;
+            if (AutoFitCleanups.TryGetValue(grid, out var existing))
             {
-                var fit = (grid.ActualWidth + columnGap) / (minimum + columnGap);
-                var next = (int)global::System.Math.Max(1, global::System.Math.Min(grid.Children.Count, fit));
-                if (next == columns) return;
-                columns = next;
-                grid.ColumnDefinitions.Clear();
-                grid.RowDefinitions.Clear();
-                for (var column = 0; column < columns; column++)
-                {
-                    if (column > 0 && columnGap > 0)
-                        grid.ColumnDefinitions.Add(new global::System.Windows.Controls.ColumnDefinition { Width = new global::System.Windows.GridLength(columnGap) });
-                    grid.ColumnDefinitions.Add(new global::System.Windows.Controls.ColumnDefinition());
-                }
-                for (var i = 0; i < grid.Children.Count; i++)
-                {
-                    if (i % columns == 0)
-                    {
-                        if (i > 0 && rowGap > 0)
-                            grid.RowDefinitions.Add(new global::System.Windows.Controls.RowDefinition { Height = new global::System.Windows.GridLength(rowGap) });
-                        grid.RowDefinitions.Add(new global::System.Windows.Controls.RowDefinition { Height = global::System.Windows.GridLength.Auto });
-                    }
-                    global::System.Windows.Controls.Grid.SetRow(grid.Children[i], grid.RowDefinitions.Count - 1);
-                    global::System.Windows.Controls.Grid.SetColumn(grid.Children[i], i % columns * (columnGap > 0 ? 2 : 1));
-                }
+                AutoFitCleanups.Remove(grid);
+                existing();
             }
-            grid.SizeChanged += (s, e) => { if (e.WidthChanged) Resize(); };
-            Resize();
+            if (args.NewValue is not string raw || raw.Length == 0) return;
+
+            global::System.Windows.SizeChangedEventHandler sizeChanged = null;
+            void Setup()
+            {
+                var current = GetMinColumnWidth(grid);
+                if (string.IsNullOrEmpty(current)) return;
+                var settings = current.Split(';');
+                var culture = global::System.Globalization.CultureInfo.InvariantCulture;
+                var minimum = double.Parse(settings[0], culture);
+                var rowGap = double.Parse(settings[1], culture);
+                var columnGap = double.Parse(settings[2], culture);
+                // The compiler initially emits one Auto row per child.
+                var columns = 1;
+                void Resize()
+                {
+                    var fit = (grid.ActualWidth + columnGap) / (minimum + columnGap);
+                    var next = (int)global::System.Math.Max(1, global::System.Math.Min(grid.Children.Count, fit));
+                    if (next == columns) return;
+                    columns = next;
+                    grid.ColumnDefinitions.Clear();
+                    grid.RowDefinitions.Clear();
+                    for (var column = 0; column < columns; column++)
+                    {
+                        if (column > 0 && columnGap > 0)
+                            grid.ColumnDefinitions.Add(new global::System.Windows.Controls.ColumnDefinition { Width = new global::System.Windows.GridLength(columnGap) });
+                        grid.ColumnDefinitions.Add(new global::System.Windows.Controls.ColumnDefinition());
+                    }
+                    for (var i = 0; i < grid.Children.Count; i++)
+                    {
+                        if (i % columns == 0)
+                        {
+                            if (i > 0 && rowGap > 0)
+                                grid.RowDefinitions.Add(new global::System.Windows.Controls.RowDefinition { Height = new global::System.Windows.GridLength(rowGap) });
+                            grid.RowDefinitions.Add(new global::System.Windows.Controls.RowDefinition { Height = global::System.Windows.GridLength.Auto });
+                        }
+                        global::System.Windows.Controls.Grid.SetRow(grid.Children[i], grid.RowDefinitions.Count - 1);
+                        global::System.Windows.Controls.Grid.SetColumn(grid.Children[i], i % columns * (columnGap > 0 ? 2 : 1));
+                    }
+                }
+                sizeChanged = (s, e) => { if (e.WidthChanged) Resize(); };
+                grid.SizeChanged += sizeChanged;
+                Resize();
+            }
+            void OnLoaded(object sender, global::System.Windows.RoutedEventArgs e)
+            {
+                grid.Loaded -= OnLoaded;
+                Setup();
+            }
+            AutoFitCleanups.Add(grid, () =>
+            {
+                grid.Loaded -= OnLoaded;
+                if (sizeChanged != null) grid.SizeChanged -= sizeChanged;
+            });
+            if (grid.IsLoaded) Setup();
+            else grid.Loaded += OnLoaded;
         }
     """;
 
     private const string ResponsiveGrid = """
 
+        private static readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.Grid, global::System.Action> ResponsiveCleanups =
+            new global::System.Runtime.CompilerServices.ConditionalWeakTable<global::System.Windows.Controls.Grid, global::System.Action>();
+
         private static void OnStackBelowChanged(global::System.Windows.DependencyObject target, global::System.Windows.DependencyPropertyChangedEventArgs args)
         {
             var grid = (global::System.Windows.Controls.Grid)target;
-            grid.Loaded += InitializeGrid;
-        }
-
-        private static void InitializeGrid(object sender, global::System.Windows.RoutedEventArgs args)
-        {
-            var grid = (global::System.Windows.Controls.Grid)sender;
-            grid.Loaded -= InitializeGrid;
-            var settings = GetStackBelow(grid).Split(';');
-            var culture = global::System.Globalization.CultureInfo.InvariantCulture;
-            var threshold = double.Parse(settings[0], culture);
-            var gap = double.Parse(settings[1], culture);
-            var columns = global::System.Linq.Enumerable.ToArray(grid.ColumnDefinitions);
-            var rows = global::System.Linq.Enumerable.ToArray(grid.RowDefinitions);
-            var positions = new global::System.Collections.Generic.Dictionary<global::System.Windows.UIElement, global::System.Tuple<int, int>>();
-            foreach (global::System.Windows.UIElement child in grid.Children)
-                positions.Add(child, global::System.Tuple.Create(global::System.Windows.Controls.Grid.GetRow(child), global::System.Windows.Controls.Grid.GetColumn(child)));
-
-            bool stacked = false;
-            global::System.Action resize = () =>
+            if (ResponsiveCleanups.TryGetValue(grid, out var existing))
             {
-                var narrow = grid.ActualWidth < threshold;
-                if (stacked == narrow) return;
-                stacked = narrow;
-                grid.RowDefinitions.Clear();
-                grid.ColumnDefinitions.Clear();
-                if (!stacked)
-                {
-                    foreach (var column in columns) grid.ColumnDefinitions.Add(column);
-                    foreach (var row in rows) grid.RowDefinitions.Add(row);
-                }
+                ResponsiveCleanups.Remove(grid);
+                existing();
+            }
+            if (args.NewValue is not string raw || raw.Length == 0) return;
+
+            global::System.Windows.SizeChangedEventHandler sizeChanged = null;
+            void Setup()
+            {
+                var current = GetStackBelow(grid);
+                if (string.IsNullOrEmpty(current)) return;
+                var settings = current.Split(';');
+                var culture = global::System.Globalization.CultureInfo.InvariantCulture;
+                var threshold = double.Parse(settings[0], culture);
+                var gap = double.Parse(settings[1], culture);
+                var columns = global::System.Linq.Enumerable.ToArray(grid.ColumnDefinitions);
+                var rows = global::System.Linq.Enumerable.ToArray(grid.RowDefinitions);
+                var positions = new global::System.Collections.Generic.Dictionary<global::System.Windows.UIElement, global::System.Tuple<int, int>>();
                 foreach (global::System.Windows.UIElement child in grid.Children)
+                    positions.Add(child, global::System.Tuple.Create(global::System.Windows.Controls.Grid.GetRow(child), global::System.Windows.Controls.Grid.GetColumn(child)));
+
+                bool stacked = false;
+                global::System.Action resize = () =>
                 {
-                    if (stacked)
+                    var narrow = grid.ActualWidth < threshold;
+                    if (stacked == narrow) return;
+                    stacked = narrow;
+                    grid.RowDefinitions.Clear();
+                    grid.ColumnDefinitions.Clear();
+                    if (!stacked)
                     {
-                        if (gap > 0 && grid.RowDefinitions.Count > 0)
-                            grid.RowDefinitions.Add(new global::System.Windows.Controls.RowDefinition { Height = new global::System.Windows.GridLength(gap) });
-                        global::System.Windows.Controls.Grid.SetRow(child, grid.RowDefinitions.Count);
-                        global::System.Windows.Controls.Grid.SetColumn(child, 0);
-                        grid.RowDefinitions.Add(new global::System.Windows.Controls.RowDefinition { Height = global::System.Windows.GridLength.Auto });
+                        foreach (var column in columns) grid.ColumnDefinitions.Add(column);
+                        foreach (var row in rows) grid.RowDefinitions.Add(row);
                     }
-                    else if (positions.TryGetValue(child, out var position))
+                    foreach (global::System.Windows.UIElement child in grid.Children)
                     {
-                        global::System.Windows.Controls.Grid.SetRow(child, position.Item1);
-                        global::System.Windows.Controls.Grid.SetColumn(child, position.Item2);
+                        if (stacked)
+                        {
+                            if (gap > 0 && grid.RowDefinitions.Count > 0)
+                                grid.RowDefinitions.Add(new global::System.Windows.Controls.RowDefinition { Height = new global::System.Windows.GridLength(gap) });
+                            global::System.Windows.Controls.Grid.SetRow(child, grid.RowDefinitions.Count);
+                            global::System.Windows.Controls.Grid.SetColumn(child, 0);
+                            grid.RowDefinitions.Add(new global::System.Windows.Controls.RowDefinition { Height = global::System.Windows.GridLength.Auto });
+                        }
+                        else if (positions.TryGetValue(child, out var position))
+                        {
+                            global::System.Windows.Controls.Grid.SetRow(child, position.Item1);
+                            global::System.Windows.Controls.Grid.SetColumn(child, position.Item2);
+                        }
                     }
-                }
-            };
-            grid.SizeChanged += (s, e) => { if (e.WidthChanged) resize(); };
-            resize();
+                };
+                sizeChanged = (s, e) => { if (e.WidthChanged) resize(); };
+                grid.SizeChanged += sizeChanged;
+                resize();
+            }
+            void OnLoaded(object sender, global::System.Windows.RoutedEventArgs e)
+            {
+                grid.Loaded -= OnLoaded;
+                Setup();
+            }
+            ResponsiveCleanups.Add(grid, () =>
+            {
+                grid.Loaded -= OnLoaded;
+                if (sizeChanged != null) grid.SizeChanged -= sizeChanged;
+            });
+            if (grid.IsLoaded) Setup();
+            else grid.Loaded += OnLoaded;
         }
     """;
 

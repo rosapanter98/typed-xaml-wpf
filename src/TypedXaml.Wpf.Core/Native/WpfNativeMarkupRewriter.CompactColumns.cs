@@ -96,13 +96,13 @@ internal sealed partial class WpfNativeMarkupRewriter
                 if (!Has(name) && name.StartsWith(query.Prefix, StringComparison.OrdinalIgnoreCase))
                     members.Add(name);
             }
-            if (flag is null) Offer("Editable");
             if (lookup)
             {
                 Offer("DisplayMemberPath");
                 Offer("SelectedValuePath");
             }
             if (lookup || editor || Has("Format")) return;
+            if (flag is null) Offer("Editable");
             Offer("Lookup");
             if (flag is null || !isReadOnly)
                 Offer("Editor");

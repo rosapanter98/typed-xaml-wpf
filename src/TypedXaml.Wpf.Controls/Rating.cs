@@ -105,12 +105,17 @@ public sealed partial class Rating : Control
     {
         if (synchronizing) return;
         synchronizing = true;
+        var valueClamped = false;
         try
         {
             var max = Math.Max(1, Maximum);
             if (Maximum != max) SetCurrentValue(MaximumProperty, max);
             var current = Math.Clamp(Value, 0, max);
-            if (Value != current) SetCurrentValue(ValueProperty, current);
+            if (Value != current)
+            {
+                SetCurrentValue(ValueProperty, current);
+                valueClamped = true;
+            }
 
             var list = Stars ?? (Stars = new ObservableCollection<RatingStar>());
             if (list.Count == max)
@@ -133,6 +138,6 @@ public sealed partial class Rating : Control
             synchronizing = false;
         }
 
-        if (raiseEvent) ValueChanged?.Invoke(this, Value);
+        if (raiseEvent || valueClamped) ValueChanged?.Invoke(this, Value);
     }
 }

@@ -31,7 +31,7 @@ internal static partial class GridStress
             static DataGridTextColumn TextColumn(string header, string path) => new()
             {
                 Header = header, Width = 155, SortMemberPath = path,
-                Binding = new Binding(path) { Mode = BindingMode.TwoWay, ValidatesOnExceptions = true }
+                Binding = new Binding(path) { ValidatesOnExceptions = true }
             };
         }
 #if CHECKOUT_VERIFY_COMPONENTS

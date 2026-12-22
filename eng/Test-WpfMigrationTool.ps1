@@ -468,6 +468,12 @@ try {
     try {
         $rules = Run-DotNet 'rules-stdout' @('typed-xaml','ai-rules','--stdout')
         if (!$rules.Contains('TypedXaml.Wpf')) { throw 'AI rules did not print to stdout.' }
+        if (!$rules.Contains('{tx:Resource ') -or $rules.Contains('{Resource ')) {
+            throw 'AI guidance must keep the typed namespace on checked resources even in compact XAML.'
+        }
+        if ($rules -cmatch '(?<!\.)\b(?:RowSpan|ColumnSpan)\s*=') {
+            throw 'AI guidance must qualify Grid.RowSpan and Grid.ColumnSpan on WPF children.'
+        }
         $null = Run-DotNet 'rules-agents' @('typed-xaml','ai-rules','--format','agents')
         $instructions = Join-Path $workspace 'AGENTS.md'
         'Existing project instructions' | Set-Content -LiteralPath $instructions

@@ -1047,22 +1047,31 @@ jobs:
           if ((Get-FileHash -LiteralPath $vsix).Hash -cne $env:VSIX_HASH) {
               throw 'The downloaded VSIX does not match the verified archive.'
           }
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-          $publisher = & $vswhere -latest -products '*' -find 'VSSDK\VisualStudioIntegration\Tools\Bin\VsixPublisher.exe' | Select-Object -First 1
-          if (!$publisher) { throw 'VsixPublisher.exe was not found on the Windows runner.' }
+          # VsixPublisher 18.13 can reject valid credentials (madskristensen/publish-marketplace#4).
+          $tools = Join-Path $env:RUNNER_TEMP 'vsix-publisher-18.12.1606'
+          $archive = "$tools.zip"
+          Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.vssdk.buildtools/18.12.1606/microsoft.vssdk.buildtools.18.12.1606.nupkg' -OutFile $archive -UseBasicParsing
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne 'E0E10656AE1C838D82E1ED68B71C880FB7B9F314698607E581E355A0772EAA6E') {
+              throw 'Unexpected VSIX publisher package hash.'
+          }
+          if (Test-Path -LiteralPath $tools) { Remove-Item -LiteralPath $tools -Recurse -Force }
+          Expand-Archive -LiteralPath $archive -DestinationPath $tools -Force
+          $publisher = Join-Path $tools 'tools/vssdk/bin/VsixPublisher.exe'
+          Write-Host "Using Microsoft.VSSDK.BuildTools 18.12.1606, VsixPublisher $((Get-Item -LiteralPath $publisher).VersionInfo.FileVersion)"
           if (!$env:ACTIONS_ID_TOKEN_REQUEST_URL -or !$env:ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
               throw 'GitHub OIDC token environment variables are missing.'
           }
           $manifest = Get-Content -LiteralPath 'src/TypedXaml.Wpf.VisualStudio/publishManifest.json' -Raw | ConvertFrom-Json
           $oidcSeparator = if ($env:ACTIONS_ID_TOKEN_REQUEST_URL.Contains('?')) { '&' } else { '?' }
           $oidcUri = "$($env:ACTIONS_ID_TOKEN_REQUEST_URL)${oidcSeparator}audience=marketplace.visualstudio.com"
-          $oidcResponse = Invoke-RestMethod -Uri $oidcUri -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)" } -Method Get
+          $oidcResponse = Invoke-RestMethod -Uri $oidcUri -Headers @{ Authorization = "Bearer $($env:ACTIONS_ID_TOKEN_REQUEST_TOKEN)"; Accept = 'application/json' } -Method Get
           if (!$oidcResponse.value) { throw 'Failed to acquire GitHub OIDC token for Visual Studio Marketplace.' }
+          Write-Host "::add-mask::$($oidcResponse.value)"
           # Work around VsixPublisher.exe -oidc omitting ?api-version=7.2-preview.1 (microsoft/vsmarketplace#2310).
           $galleryTokenResponse = Invoke-RestMethod `
               -Uri 'https://marketplace.visualstudio.com/_apis/gallery/token?api-version=7.2-preview.1' `
               -Method Post `
-              -Headers @{ Authorization = "FederatedToken $($oidcResponse.value)"; Accept = 'application/json' } `
+              -Headers @{ Authorization = "FederatedToken $($oidcResponse.value)"; Accept = 'application/json'; 'X-Market-CI-Provider' = 'github-actions' } `
               -ContentType 'application/json' `
               -Body (@{ publisherName = $manifest.publisher } | ConvertTo-Json -Compress)
           # The gallery returns credential, unlike GitHub's OIDC response (value).

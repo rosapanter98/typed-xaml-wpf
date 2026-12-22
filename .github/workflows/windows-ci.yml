@@ -3,18 +3,20 @@ name: Windows CI
 on:
   pull_request:
     paths-ignore:
-      - 'docs/site/**'
+      - 'docs/**'
       - 'README.md'
       - 'CHANGELOG.md'
       - 'LICENSE'
+      - '.github/workflows/publish-nuget.yml'
   push:
     branches:
       - main
     paths-ignore:
-      - 'docs/site/**'
+      - 'docs/**'
       - 'README.md'
       - 'CHANGELOG.md'
       - 'LICENSE'
+      - '.github/workflows/publish-nuget.yml'
   workflow_dispatch:
     inputs:
       full-matrix:
